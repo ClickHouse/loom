@@ -50,7 +50,6 @@ from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import BackendUnavailableError, KnownAsOfInFutureError, ValidationError
 from server.core.past_time import (
     CLOCK_MARGIN_S,
-    Coverage,
     Gap,
     Instants,
     bound_time,
@@ -59,6 +58,7 @@ from server.core.past_time import (
     record_bound_ns,
     resolve_instants,
 )
+from server.core.read_envelope import Coverage
 from server.core.secrets_at_rest import open_sealed, seal
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_temporal import (
@@ -76,6 +76,7 @@ from server.memory.app.past_time import (
     _history_start,
     _window,
 )
+from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import CHANGE_KINDS
 from server.memory.store import past_time as store
 from server.memory.store.past_time import ChangedKey, ChangedPage, ChangeQuery, KeyId
@@ -277,7 +278,7 @@ def _change(row: ChangedKey) -> MemoryChange:
         changed_at=recorded_after if retired_at is None else max(recorded_after, retired_at),
         actor=row.actor,
         source_class=row.source_class,
-        source_trace=row.source_trace,
+        source_trace=trace_body(row.source_trace),
         text_changed=row.text_changed,
         versions_in_window=row.versions_in_window,
     )

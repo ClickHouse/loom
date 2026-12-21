@@ -15,12 +15,15 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     listMemories: vi.fn(),
     memoryChanges: vi.fn(),
+    namespaceHistoryCoverage: vi.fn(async () => ({ coverage: COVERAGE })),
+    // The change list's Agent select reads the namespace's agents.
+    listMemoryAgents: vi.fn(async (): Promise<string[]> => []),
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
     listMine: vi.fn(async () => []),
     isAuthDisabled: () => false,
   };
 });
-import { listMemories, memoryChanges } from "../api";
+import { listMemories, listMemoryAgents, memoryChanges, namespaceHistoryCoverage } from "../api";
 
 const COVERAGE: Coverage = {
   clock: "record",
@@ -341,6 +344,37 @@ describe("Memories at another time", () => {
     expect(screen.getByLabelText("As recorded at")).toBeInTheDocument();
   });
 
+  it("keeps the required user and session when moving from a past list to its changes", async () => {
+    vi.mocked(listMemories).mockResolvedValue(page([entry("a/one")]));
+    vi.mocked(memoryChanges).mockResolvedValue({
+      since: "2030-01-01T09:00:00Z",
+      until: "2030-02-01T09:00:00Z",
+      changes: [],
+      counts: { added: 0, revised: 0, retired: 0, deleted: 1, restored: 0 },
+      truncated: false,
+      next_cursor: null,
+      coverage: COVERAGE,
+    });
+    at("?known_as_of=2030-01-01T09:00:00Z");
+    useStore.setState({ whoami: { authenticated: true, read_scope: "own_session", read_user_pinned: false } });
+    render(<Recent />);
+    fireEvent.change(screen.getByLabelText("User id"), { target: { value: "u1" } });
+    fireEvent.change(screen.getByLabelText("Session id"), { target: { value: "s1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Show memories" }));
+    await screen.findByText("a/one");
+    const scope = { user_id: "u1", session_id: "s1" };
+    expect(vi.mocked(listMemories).mock.calls[0]?.[0]).toMatchObject(scope);
+    expect(screen.getByText(COVERAGE.summary)).toBeInTheDocument();
+    expect(namespaceHistoryCoverage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Changed since" }));
+    await screen.findByTestId("change-list");
+    expect(vi.mocked(memoryChanges).mock.calls[0]?.[0]).toMatchObject(scope);
+    expect(listMemoryAgents).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Back to the list" }));
+    await screen.findByText("a/one");
+    expect(vi.mocked(listMemories).mock.calls.at(-1)?.[0]).toMatchObject(scope);
+  });
+
   it("Changed since lists what changed after the record time, and Back returns to the list", async () => {
     vi.mocked(listMemories).mockResolvedValue(page([entry("a/one")]));
     vi.mocked(memoryChanges).mockResolvedValue({
@@ -366,18 +400,19 @@ describe("Memories at another time", () => {
     expect(window.location.search).toBe("?known_as_of=2030-01-01T09%3A00%3A00Z");
   });
 
-  it("keeps Another time out of a phone's toolbar and offers it in the row under it", async () => {
+  it("keeps Another time out of a narrow page's toolbar and offers it in the row under it", async () => {
     vi.mocked(listMemories).mockResolvedValue({ entries: [], truncated: false, total: 0, today: 0 });
     at("");
     render(<Recent />);
-    // The toolbar's button is drawn from the `sm` width up: a phone's toolbar holds the search.
+    // The toolbar's button is drawn on a page of 960 px or more: a narrower page's toolbar,
+    // a phone's or one beside the Ask AI dock, holds the search.
     const toolbar = await screen.findByRole("button", { name: "Another time" });
-    expect(toolbar).toHaveClass("hidden", "sm:inline-flex");
+    expect(toolbar).toHaveClass("hidden", "@min-[960px]/memories:inline-flex");
     fireEvent.click(screen.getByRole("button", { name: "Filters" }));
     const both = screen.getAllByRole("button", { name: "Another time" });
     expect(both).toHaveLength(2);
     const phone = both.find((button) => button !== toolbar) as HTMLElement;
-    expect(phone.closest(".sm\\:hidden")).not.toBeNull();
+    expect(phone.closest('[class~="@min-[960px]/memories:hidden"]')).not.toBeNull();
     // A button in the tab order, which opens the same control and says so.
     expect(phone.tagName).toBe("BUTTON");
     expect(phone).not.toHaveAttribute("tabindex", "-1");

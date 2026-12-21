@@ -16,9 +16,13 @@ what it saw. The group has four experimental operations, and the dashboard calls
 The run and the two reads are on every SDK and print whole through `loom call`, as in
 `loom call knowledge.schema_checks.run target_kind=document target_key=<source_uri>`,
 `loom call knowledge.schema_checks.get target_kind=document target_key=<source_uri>`
-and `loom call knowledge.schema_checks.list`. `loom knowledge schema-checks list` prints
-the list one line a check, and `loom knowledge schema-checks run` runs one check or
-every check of a namespace ([scheduling](#scheduling)).
+and `loom call knowledge.schema_checks.list`. `loom knowledge schema-checks` has five
+commands. `list` prints the list one line a check. `run` runs one check or every check
+of a namespace ([scheduling](#scheduling)). `show` prints one check with its declared
+columns, its results and the id of each result. `set` attaches a check from a JSON file
+that holds `source` and `objects`, or replaces the one attached: the command reads the
+hash of the content through `memory.get` or `knowledge.get` and binds the check to it.
+`detach` ends a check. `set` and `detach` are a dry run until `--apply`.
 
 A check is evidence about a source, kept beside the content it was written for. It
 changes no content and no review: no read, rank, expiry, pin, stewardship or
@@ -235,7 +239,9 @@ out once and then reports as not run.
 The command prints one tab-separated line for each target as its answer arrives: the
 word `passed`, `unable`, `drift` or `not_run`, the target's kind, key and agent, and a
 detail, which is the count of objects as declared, the reason, the number of findings or
-the refusal. Under a `drift` or an `unable` line it prints one line for each finding:
+the refusal. The line of a target that ran ends with the id of its result, which a
+report cites as `schema_check:<result id>`. Under a `drift` or an `unable` line it
+prints one line for each finding:
 the finding, the column as `database.table.column`, the declared type and the live
 type. The last line counts the targets listed, passed, unable, not run, drifted and
 unanswered. An answer that stops the loop is printed on the error stream with the
@@ -324,7 +330,7 @@ namespace gets the refusal every operation gives.
 ## In the dashboard
 
 The dashboard shows a check beside the content it was written for, in a **Schema
-check** section in two places: a document's preview in the Library, and the drawer of a
+check** section in two places: a document's preview on the Documents page, and the drawer of a
 memory the whole namespace shares. One user's or one session's memory and a sensitive
 memory show no section, as no check binds them.
 
@@ -338,6 +344,9 @@ role, and reads again when the content on screen changes. It shows:
 - the registration's name, and when and by whom the newest result was checked;
 - each declared object that was not as declared, with what was found, and a count of the
   objects that were;
+- what the check declares: the count of its columns, which opens to each column and its
+  declared type, for every role that reads the check;
+- who attached the check and when, for every role that reads the check;
 - **History**: the earlier results, each marked when it is of earlier content or of an
   earlier definition, with **Load older** while the server has an older page.
 
@@ -353,6 +362,10 @@ attaches the check to the current content. After a 503 the section shows the ser
 words and counts down the seconds the answer names before the button is available
 again. The section offers no write to the content.
 
+In state `drift` the section offers **Report this result…**, which opens the
+[report dialog](knowledge-reports.md#dashboard) for the item with the newest result as
+its evidence, and which a role below writer sees unavailable with the role it needs.
+
 A namespace admin attaches, changes, keeps and detaches the check from the same section,
 through `knowledge.schema_checks.set`. Each control stays in view for every role: a
 caller below admin sees it unavailable with the role it needs.
@@ -362,7 +375,7 @@ caller below admin sees it unavailable with the role it needs.
   (`knowledge.query_history.list`) and offers them by name, with one that serves checks
   only marked as such. Each row declares one column: a database picked from the chosen
   registration's allowlist, a table, a column and an optional type. A namespace with no
-  registration gets a line that points to the Library's Query history panel and no form,
+  registration gets a line that points to the Documents page's Query history panel and no form,
   and a stored source that is no longer registered is said, with none selected. The
   dialog checks only that a source is chosen and that every row names its database, table
   and column: the name pattern, the limits and the allowlist are the server's.
@@ -565,6 +578,47 @@ Removing a registration, detaching a check or deleting its target deletes no res
 check that names a removed registration stays attached until an admin changes or
 detaches it, and its runs answer `unable` with `source_removed`.
 
+## Under the Postgres authority
+
+Under the Postgres authority the definitions live in Postgres
+`loom.knowledge_schema_checks`: one row per attached target, keyed by
+`(org, namespace, target_kind, target_key, agent)`, holding its definition. A detach
+deletes the row. A set, a run and both reads take the definitions from there. The results
+stay appended to the ClickHouse table, written as described above, and a run's interval
+and the newest results are read there with sequential consistency.
+
+- A set reads the target's row and the namespace's count against its ceiling and writes
+  the new row in one Postgres transaction. The transaction holds two advisory locks, the
+  namespace's and the org's, the second shared, and both end with it. A set that finds
+  either held answers 503 with a one-second retry and has written nothing. Under the
+  locks an attach reads whether an erasure of the namespace or of the caller started
+  since the call began, and refuses with 422 if one did. It reads the ledger, and while
+  a user erasure is open the caller's spellings in the directory, on the transaction's
+  connection, so a set holds one pooled connection; a ledger or directory it cannot read
+  refuses the set with 422 too. A detach reads no erasure: it writes nothing an erasure
+  would have to reach.
+- Text Postgres cannot store, a NUL character or a lone surrogate, is refused with 422
+  on a set: in the row's key, the source and the actor before any read, in the objects
+  once the registration and the target's head are read. A read that names it finds no
+  check.
+- The Postgres step `pg_schema_checks.erase` deletes a namespace's rows, or rewrites an
+  erased user as `actor`, holding the org's lock exclusive, so a set commits wholly
+  before it or reads the erasure after it. It runs after `schema_checks.delete` and
+  `schema_checks.scrub`, which still reach the results, and a Postgres restore runs it
+  again from the erasure ledger. The residue census and `loom reconcile` count a user's
+  definitions as the step finds them, by the user's spellings as `actor` whatever the
+  user id, through a bitmap read of the index on `(org, actor)`.
+- The first boot copies each attached target's newest ClickHouse definition into
+  Postgres before the process serves, a page of 1,000 rows at a time read with
+  sequential reads (step `heads_copied:knowledge_schema_checks`,
+  [how a table moves](storage-layout.md#how-a-table-moves)). The ClickHouse definitions
+  stay, frozen: no request reads them, and the two ClickHouse steps keep reaching them.
+  A target whose newest definition holds text Postgres cannot store is left out; the log
+  names each such target and counts them at the end of the walk.
+
+Under ClickHouse-only every statement runs on the ClickHouse table, as the sections
+above describe.
+
 ## What fails closed
 
 - A live replica whose schema version is below the table's migration, or a fleet whose
@@ -691,6 +745,10 @@ no decimal family. The account holds `SELECT` on both views and on `src`.
 | `yyyymm`        | `toYYYYMM(ts)`                                 | `UInt`           | `UInt32`           | as declared |
 | `date_diff`     | `dateDiff('day', ts, now())`                   | `Int`            | `Int64`            | as declared |
 
+Where `optimize_if_transform_const_strings_to_lowcardinality` is on, ClickHouse's default
+from 26.12, `multi_if` reads `LowCardinality(String)`. The comparison ignores the
+wrapper, so its finding is the same.
+
 ### Counts
 
 | Count                                              | Value   |
@@ -724,6 +782,10 @@ A build that does not know the `schema_check:` evidence reference refuses it on 
 report, serves a report that holds one without it, and refuses more evidence on that
 report; nothing is gated (rule 145).
 
+The definitions move to Postgres under the Postgres authority only in a release whose
+upgrade is a full stop, so no build that writes them to ClickHouse runs beside one that
+reads them from Postgres (rule 380).
+
 ## Alternatives considered
 
 - **A tracker source.** A tracker source is an entry of the organization's source map,
@@ -746,7 +808,9 @@ report; nothing is gated (rule 145).
   canonical form of a declaration, `evaluate` and `state_of`.
 - `server/knowledge/app/schema_checks.py` — the four handlers, `require_fleet`, and
   `failing_count`, which the reminder pass (`server/memory/app/reminders.py`) calls.
-- `server/knowledge/store/schema_checks.py` — every statement on the table.
+- `server/knowledge/store/schema_checks.py` — every statement on the ClickHouse table.
+- `server/knowledge/store/pg_schema_checks.py` — the definitions under the Postgres
+  authority, and `server/knowledge/app/schema_checks_boot.py`, the first boot's copy.
 - `server/knowledge/store/schema_check_remote.py` — the read of a source: the grant
   checks and the two metadata reads.
 - `server/knowledge/api/ops_schema_checks.py`,
@@ -755,12 +819,14 @@ report; nothing is gated (rule 145).
 - `server/knowledge/app/report_refs.py` — the read of a `schema_check:` reference a
   report cites.
 - `server/cli/knowledge_schema_checks.py` — `loom knowledge schema-checks`: the list,
-  the loop over its targets, the waits and the exit code.
+  the loop over its targets, the waits and the exit code, and the commands that read,
+  attach and detach one check.
 - `server/knowledge/app/query_history_sources.py` — the registration and its two forms.
 - `server/memory/app/stewardship.py`, `server/knowledge/app/document_reads.py` — the
   head readers.
 - `server/erasure/store/steps_ledgers.py` — `delete_schema_checks_by_namespace`,
-  `scrub_schema_checks_by_user`.
+  `scrub_schema_checks_by_user`; `server/erasure/store/steps_pg.py` —
+  `delete_pg_schema_checks_by_namespace`, `scrub_pg_schema_checks_by_user`.
 
 ## Invariants
 

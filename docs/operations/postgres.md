@@ -11,29 +11,54 @@ ClickHouse.
 
 ## Requirements
 
-- Postgres 16 or newer, on a platform other than Windows (every session sets
-  `client_connection_check_interval`, which Postgres on Windows refuses). No extension
-  is needed.
-- A database and a role that owns it (Loom creates the `loom` schema in it).
+- Postgres 16 or newer, on a platform other than Windows, for this database and a router's
+  directory database alike (every session sets `client_connection_check_interval`, which
+  Postgres on Windows refuses).
+- A database and a role that owns it (Loom creates the `loom` schema in it, and the trusted
+  pgcrypto extension, with which Postgres makes the content keys of memories, documents and
+  replay answers).
+- The `pg_repack` 1.5.3 extension in the database, which an administrator installs and
+  creates (`CREATE EXTENSION pg_repack`). Loom rewrites with it a table of keys that holds
+  deleted keys: a user, namespace or org erasure rewrites the table of answer keys, and an
+  erasure, a decision purge or a document purge rewrites the org's content key partition.
+  Document purges run in the privacy purge worker, a source's sync and governance, held-item
+  and opt-out purges and a speaker's erasure. Each fails at that rewrite until `pg_repack`
+  can run ([content keys](../architecture/storage-authority.md#content-keys)). A role that
+  is not a superuser runs it once the administrator grants it
+  `USAGE, CREATE ON SCHEMA repack` and `SELECT ON ALL TABLES IN SCHEMA repack`. Loom's image
+  carries the client of that version; a process run from source needs `pg_repack` 1.5.3 on
+  its `PATH`. Each boot compares the client with the database's extension, and `/v1/health`
+  reports `pg_repack_unusable` while they differ or the role cannot read it.
 - The role may run `pg_logical_emit_message` (the public may by default; the boot refuses
   otherwise and names the `GRANT`).
 - The role may create temporary tables (`TEMP` on the database; an owner can by default):
   each boot checks a partial index's predicate on an empty temporary copy of its table.
+- The role has the privileges of `pg_read_all_stats` (`GRANT pg_read_all_stats TO <role>`),
+  so Loom sees which standbys are attached and another role's open transaction ([long
+  transactions](#long-transactions)); without it Loom starts, and the boot warns.
 - For `LOOM_PG_DURABILITY=synchronous` (the default): at least one synchronous standby
   in another failure domain, so an acknowledged write survives the loss of the primary.
 - `wal_level = logical` if the database will also feed a replication tool; Loom itself
   does not need it.
+- A lock table with room for 5 × P + 200 locks for each connection Loom holds at once, where
+  P is the memory journal's partition count, about 100 with the default settings: a
+  statement on the journal that does not prune its hourly partitions locks each one with its
+  four indexes, and the content keys' 64 partitions with theirs, and its transaction holds
+  them until it ends
+  ([the journal](../architecture/storage-authority.md#the-journal-and-the-vector-stage)).
+  Postgres sizes the table as `max_locks_per_transaction` times `max_connections`, so
+  `max_locks_per_transaction = 1024` covers any connection count with the default settings.
 
 ## Settings
 
-| Setting                                                                 | Value                                                                                                                                                                               |
-| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_STORAGE_AUTHORITY`                                                | `postgres`                                                                                                                                                                          |
-| `LOOM_PG_DSN`                                                           | `postgres://loom:<password>@<host>:5432/<database>?sslmode=verify-full&sslrootcert=<CA file>`, the direct endpoint, never a transaction pooler                                      |
-| `LOOM_PG_POOL_MIN_SIZE`, `LOOM_PG_POOL_MAX_SIZE`                        | pooled connections per Loom process (0 and 20); count them with the sessions below in the [connection budget](#connection-budget)                                                   |
-| `LOOM_PG_DEDICATED_MAX_SESSIONS`, `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | sessions per process outside the pool (4 and 1): request-bounded ones (a source write's lock, a capacity read), and ones with no statement timeout (an erasure, the boot migration) |
-| `LOOM_PG_ACQUIRE_WAIT_MS`                                               | how long a request waits for a pooled connection or a session (250) before it answers 503 `OVERLOADED`                                                                              |
-| `LOOM_PG_DURABILITY`                                                    | `synchronous` (refuse to start without a synchronous standby) or `local`                                                                                                            |
+| Setting                                                                 | Value                                                                                                                                                                                                                                               |
+| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_STORAGE_AUTHORITY`                                                | `postgres`                                                                                                                                                                                                                                          |
+| `LOOM_PG_DSN`                                                           | `postgres://loom:<password>@<host>:5432/<database>?sslmode=verify-full&sslrootcert=<CA file>`, the direct endpoint, never a transaction pooler                                                                                                      |
+| `LOOM_PG_POOL_MIN_SIZE`, `LOOM_PG_POOL_MAX_SIZE`                        | pooled connections per Loom process (0 and 20); count them with the sessions below in the [connection budget](#connection-budget)                                                                                                                   |
+| `LOOM_PG_DEDICATED_MAX_SESSIONS`, `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | sessions per process outside the pool (4 and 1): request-bounded ones (a source write's lock, on a session kept for later writes; a capacity read), and ones for work the pool's statement timeout would cut short (an erasure, the boot migration) |
+| `LOOM_PG_ACQUIRE_WAIT_MS`                                               | how long a request waits for a pooled connection or a session (250) before it answers 503 `OVERLOADED`                                                                                                                                              |
+| `LOOM_PG_DURABILITY`                                                    | `synchronous` (refuse to start without a synchronous standby) or `local`                                                                                                                                                                            |
 
 Name the server's certificate authority and require `sslmode=verify-full`: it checks
 the certificate and the host name, so nothing on the path can pose as the authority and
@@ -73,33 +98,90 @@ One process opens at most
 pool + short sessions + long sessions + 1
 ```
 
-The pool is `LOOM_PG_POOL_MAX_SIZE`, opened on first use. A request that finds every
-connection in use waits `LOOM_PG_ACQUIRE_WAIT_MS` and answers 503 `OVERLOADED` with a
-`Retry-After`. One for an org with no row waits up to a second for the cell state read and
-three of its own waits, then answers 503 `BACKEND_UNAVAILABLE`, which
-`loom.pg.overloaded_total` does not count ([the org
-registry](../architecture/cells.md#the-org-registry)). Background work, and an erasure
-that holds its long session, wait up to `LOOM_PG_STATEMENT_TIMEOUT_MS`. Opening a
-connection is bounded apart, by the statement timeout, and a connect that fails answers
-503 `POSTGRES_UNAVAILABLE`, never `OVERLOADED`. Boot refuses a pool of fewer than 2, which
-one request can hold at once.
+and a web process 5 more: the latch proof connection (a pooled connection its mirror latch
+proofs take in turn and no request takes, [the session
+rule](../architecture/document-sources.md#the-latch-under-the-postgres-authority)), the
+heartbeat connection (a pooled connection its instance heartbeat takes and no request takes,
+so a pool full of requests never ages the process's row out of the live window), 2 for the
+pool's [tenant reserve](../architecture/failure-and-recovery.md#tenant-reserve), which it
+opens only while `LOOM_TENANT_POOL_RESERVE` is above 0 and only for an org holding fewer
+than 2 pooled connections once the rest of the pool is in use, and under the Postgres
+authority its listen session (below). The pool is `LOOM_PG_POOL_MAX_SIZE`, opened on first
+use. A request that finds every connection in use waits `LOOM_PG_ACQUIRE_WAIT_MS` and
+answers 503 `OVERLOADED` with a `Retry-After`. One for an org with no row waits up to a
+second for the cell state read and three of its own waits, then answers 503
+`BACKEND_UNAVAILABLE`, which `loom.pg.overloaded_total` does not count ([the org
+registry](../architecture/cells.md#the-org-registry)). Background work, an erasure that
+holds its long session and a knowledge take-back, a write its request has committed to, wait
+up to `LOOM_PG_STATEMENT_TIMEOUT_MS`. Opening a connection is bounded apart, by the
+statement timeout, and a connect that fails answers 503 `POSTGRES_UNAVAILABLE`, never
+`OVERLOADED`. Boot refuses a pool of fewer than 2, which one request can hold at once.
+`loom.pg.pool.latch_proof_in_use` and `loom.pg.pool.latch_proof_max` report the latch proof
+connection on its own, and `loom.pg.pool.heartbeat_in_use` and `loom.pg.pool.heartbeat_max`
+the heartbeat connection: `loom.pg.pool.size` counts them, and `loom.pg.pool.in_use` and
+`loom.pg.pool.max` do not. A chart workers pod runs the same process with
+`LOOM_SERVES_TRAFFIC=false`: it beats, so it opens the heartbeat connection too.
 
-Sessions outside the pool take a place of their class first, waiting as above:
+Sessions outside the pool take a place of their class first, waiting as above (the
+election's without a wait: a renewal that finds its place held fails at once):
 
-| Class | Cap                                   | Sessions                                                                                                                                 |
-| ----- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| short | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, the capacity read, a CLI command's sessions                                                              |
-| long  | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps, an erasure's or redaction's removal from a pre-copy and its census count, the boot migration, a pre-copy pass's lock |
-| proof | 1                                     | the participant retirement proof, at shutdown and for a stopped process                                                                  |
+| Class    | Cap                                   | Sessions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| -------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| short    | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, on a session kept idle for up to 5 minutes after the write unless a task needs its place; a regression suite write (publish, submit_results, add_draft, dismiss_drafts); the capacity read; a knowledge commit's take-back (a move's or a restore's undo), which waits for its namespace's document lock; a CLI command's sessions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| long     | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps (the regression suites' step included) and, under the Postgres authority, its census count and a restore's count of writes after a replayed erasure, an erasure's or redaction's removal from a pre-copy and its census count, a document purge's removal from a pre-copy and its residue count, an org deletion's removal from a pre-copy and its count, a release of held documents' removal from a pre-copy, a document purge's and a decision purge's delete under the Postgres authority, the org quota recount, the usage meter's read of Postgres bytes, every session `pg.migration_session` opens, wherever it runs (the Postgres migrations' among them), a pre-copy pass's lock, the stream of `loom reconcile`'s bulk republication after a ClickHouse restore, and its walk of the context offload heads after a Postgres restore |
+| proof    | 1                                     | the participant retirement proof, at shutdown and for a stopped process                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| election | 1                                     | the workers election's renewals and release, on the process that holds it: one per deployment, so its 1 is counted once, beside the processes' figures                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| listen   | 1                                     | each web process's cache generations listener under the Postgres authority, held while it serves; a lost one opens again                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
-Work with no statement timeout takes the long class, except in a CLI process: nothing
-else in it competes for its short places, so the reads and copies of a `loom authority
-migrate` pre-copy take short ones. The pass holds its lock on a long place, so they
-still open under a short cap of 1.
+ClickHouse opens sessions of its own, as the SQL surface's role, to read the surface's
+grants: at most `LOOM_SQL_SURFACE_PG_CONNECTIONS` (32) for the whole cell, the role's
+connection limit, so the budget counts it once beside the processes' figures ([SQL
+surface](../reference/sql-surface.md#under-the-postgres-authority)).
+
+The election's session opens with the holder's first renewal and closes at its release, at a
+renewal that fails (the next one opens another) and at one that finds the row taken over or
+gone. A holder that lost its lease by time had its renewals fail, so its session is closed
+before another process can take the election; only a process whose event loop stalled keeps
+its idle session until it resumes and its next renewal finds the row taken over. So a pool
+every request holds cannot cost the holder its lease. Its calls still run on the process's
+event loop, and each one's bound ([what the boot checks](#what-the-boot-checks)) includes
+its wait for that loop: a holder that serves requests and whose loop stalls past the bound
+at two renewals in a row loses its lease. Its takes, and every process's read of the holder,
+use the pool.
+
+Work the pool's statement timeout would cut short takes the long class, with two exceptions.
+A knowledge take-back waits for its namespace's document lock on a short place, until its
+request's write deadline: an erasure in the process, often the one the take-back is for,
+holds the long place for its whole run, and its step holds that lock across its ClickHouse
+reads. A process sends one take-back of a namespace at a time, since they all wait for that
+lock, so a move's take-backs hold one short place between them. And the reads and copies of
+a `loom authority migrate` pre-copy, run by a CLI process where nothing else competes for
+its short places, take short ones. The pass holds its lock on a long place, so they still
+open under a short cap of 1. An org deletion's removal from a pre-copy and its count there
+take long places too, one per transaction, so an erasure's removal can take one between two.
+The removal's statement timeout comes from the time left in the org's share of the pass, the
+count's from the time left in the pass.
+
+A regression suite write holds its short place for its namespace lock's wait (2 s at most)
+and its Postgres reads and insert. A publish that changes a suite's requirement also waits
+there for its audit row's ClickHouse insert, so a slow ClickHouse holds that one longer.
+Suite writes, document source writes and take-backs share the short places, and nothing
+reserves one for any of them: the chart's three are sized for a source write beside two
+suite writes, or beside one suite write and a namespace's take-backs waiting out an erasure.
+A request that finds all of them in use waits `pg_acquire_wait_ms` and answers 503
+`OVERLOADED`. A suite write refused this way sends nothing.
 
 `loom.pg.overloaded_total` counts each wait that ran out by `kind`: `pool` and a class
 name for requests and background work, and `proof` for a retirement proof that waited
 past its deadline, which answers no request.
+
+A source write's lock session is reused: once every advisory lock on it is released, it
+stays open on its short place for the next write, for 5 minutes at most. A task that needs a
+short place ends an idle one at once, and a release that finds a task waiting for a place
+closes its session instead, so the cap and the waits above do not change. The backends open
+do: a process that wrote a document source in the last 5 minutes keeps one or more open.
+`loom.pg.dedicated.idle_locks` counts these idle sessions, which `loom.pg.dedicated.in_use`
+includes.
 
 The `loom.pg.*` gauges are exported whenever `LOOM_PG_DSN` is set, under either
 authority.
@@ -114,12 +196,15 @@ it. A repository's removal registers its erasure after it retired the repository
 so that erasure is never refused: its saga waits the statement timeout for its session,
 and when none frees up, the recovery worker resumes the recorded erasure.
 
-Under the ClickHouse authority, an erasure or a redaction also removes what it erases
-from a pre-copy ([authority migration](../architecture/authority-migration.md)) on a
-long place. Its own writes have committed by then, so it waits for that place up to the
-statement timeout, as background work does. Past that wait a redaction answers 503
-`OVERLOADED`, and an erasure's saga fails at its `authority_copy.forget` step, which the
-recovery worker resumes.
+Under the ClickHouse authority, an erasure, a redaction, a document purge or the release of
+held documents also reaches a pre-copy ([authority
+migration](../architecture/authority-migration.md)) on a long place, and a document purge
+and an erasure's census count there on one too. Its own writes have committed by then, so it
+waits for that place up to the statement timeout, as background work does. Past that wait a
+redaction answers 503 `OVERLOADED`, an erasure's saga fails at its `authority_copy.forget`
+step (a speaker erasure's at `speaker.purge_versions`) or at its census (`verify.residue`),
+which the recovery worker resumes, and a document purge or a release's runner fails, whose
+caller keeps its work for its next run, as after a failed delete.
 
 Every session sends TCP keepalives (30 s idle, then three probes 10 s apart) and sets
 `client_connection_check_interval` to 10 s, so Postgres ends the backends of a pod that
@@ -133,53 +218,83 @@ margin for that window when nodes come and go often.
 
 The chart sets every size and counts what the release can open:
 
-| Value                                                                           | Default | For                                                                     |
-| ------------------------------------------------------------------------------- | ------- | ----------------------------------------------------------------------- |
-| `postgres.poolMaxSize`, `postgres.dedicatedMax`, `postgres.dedicatedLongMax`    | 4, 2, 1 | each web process and the chart's Job pods: 8 connections                |
-| `workers.pgPoolMaxSize`, `workers.pgDedicatedMax`, `workers.pgDedicatedLongMax` | 8, 2, 2 | each workers process, a workers pod's or the web leader's child: 13     |
-| `postgres.connectionBudget`                                                     | unset   | the connections the release may open; set, the render checks it         |
-| `postgres.operatorReserve`                                                      | 16      | `kubectl exec` commands, each at its pod's values                       |
-| `postgres.previousConnections`                                                  | unset   | the running release's figure, for a render that cannot read the cluster |
+| Value                                                                           | Default | For                                                                                                                                          |
+| ------------------------------------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `postgres.poolMaxSize`, `postgres.dedicatedMax`, `postgres.dedicatedLongMax`    | 4, 3, 1 | each web process (14 connections, the reserved 2, the latch proof and heartbeat connections and the listen session included) and Job pod (9) |
+| `workers.pgPoolMaxSize`, `workers.pgDedicatedMax`, `workers.pgDedicatedLongMax` | 8, 2, 2 | each workers pod (14, its heartbeat connection included) and the web leader's child (13)                                                     |
+| `postgres.connectionBudget`                                                     | unset   | the connections the release may open; set, the render checks it                                                                              |
+| `postgres.operatorReserve`                                                      | 16      | `kubectl exec` commands, each at its pod's values                                                                                            |
+| `postgres.sqlSurfaceConnections`                                                | 32      | the SQL surface role's connection limit, `LOOM_SQL_SURFACE_PG_CONNECTIONS`, which ClickHouse's sessions share                                |
+| `postgres.previousConnections`                                                  | unset   | the running release's figure, for a render that cannot read the cluster                                                                      |
 
 A web pod runs `webWorkers` processes (the chart counts 8, the image's most, while it is
 unset, and a set budget requires it). With `workers.enabled` false the web pod that leads
 the workers also runs their child process at the workers sizes. With `postgres.host` set,
 the web Deployment and the workers StatefulSet record what their pods can open in the
 `loom.clickhouse.com/pg-connections` annotation, and each pod its own processes' figure (the
-workers child, which one pod at a time runs, counts once, in the Deployment's):
+workers child, which one pod at a time runs, counts once, in the Deployment's); the web
+Deployment also records the pods it counts in `loom.clickhouse.com/pg-pods`:
 
 ```text
-web     = pods x webWorkers x web process  (+ one workers process with workers.enabled false)
-workers = workers.replicaCount x workers process
-jobs    = (1 + 1 with analyticsExport.enabled) x web process
+web      = pods x webWorkers x web process  (+ one workers process with workers.enabled false)
+workers  = workers.replicaCount x workers pod  (a workers process and its heartbeat connection)
+jobs     = (1 + 1 with analyticsExport.enabled) x job process  (a web process less its 5)
+election = 1, the workers election's session, which one process of the release holds
+surface  = postgres.sqlSurfaceConnections, the SQL surface role's sessions, which ClickHouse opens
 ```
 
-`pods` is `replicaCount`, or `autoscaling.maxReplicas` with autoscaling on. With
-`postgres.connectionBudget` set, every render refuses values that do not fit, and names
-each term:
+No annotation carries `election` or `surface`: the holder of the workers election opens it,
+a web or a workers process, one at a time, and ClickHouse opens the SQL surface's, so the
+budget counts each once.
+
+`pods` is `replicaCount`, or `autoscaling.maxReplicas` with autoscaling on. A rollout runs
+more web pods than that. Kubernetes starts `maxSurge` new pods beside the old ones and stops
+old ones as new ones become available, `maxUnavailable` ahead of them, and a stopping pod
+keeps its connections until it exits without counting against the surge. With
+`postgres.connectionBudget` set the web Deployment's `minReadySeconds` is its pods'
+`terminationGracePeriodSeconds`: a new pod becomes available, and lets the next old ones
+stop, only once the ones stopped before could exit. So a rollout holds at most
 
 ```text
-2 x web + workers + jobs + operator reserve <= budget
-running pods + (web + workers peak) + jobs + operator reserve <= budget
+rollout pods = pods + min(pods, 2 x maxSurge + maxUnavailable)
 ```
 
-The first covers the next rollout from these values: the web Deployment keeps its old pods
-until they terminate, beside the new ones, while the workers StatefulSet runs at most one
+each as Kubernetes rounds it (a percentage of `pods`, up for the surge and down for the
+rest, and an unset one at Kubernetes' 25%), and a publish, which surges every pod, twice the
+pods. With the budget set, every render refuses values that do not fit, and names each term:
+
+```text
+web through a rollout + workers + jobs + election + surface + operator reserve <= budget
+running pods + new web pods + workers peak + jobs + election + surface + operator reserve <= budget
+```
+
+The first covers the next rollout from these values: the rollout pods at the web figure a
+pod, with a second leader's workers child, while the workers StatefulSet runs at most one
 pod an ordinal and deletes the old pod before it creates the new one. The second covers this
 rollout. The running pods are the figures the live Deployments recorded, plus each pod
 outside a Deployment's current ReplicaSet or terminating (an earlier rollout's, a
 scale-down's), at its own figure, plus the StatefulSet's pods at or past both its size and
-the new one (an earlier, larger size's, still terminating). The workers peak is per ordinal
-while the StatefulSet is live: the larger of its size and the new one, times the larger of
-the pod figure its template or any of its live pods records and the new one. Before it is
-live (an install, the upgrade that replaces a workers Deployment, a render without the
-cluster) it is the new `workers` figure. A pod that has ended (evicted, completed) holds no
-connection and is not counted. The chart reads them with `lookup`, which needs the right to
-list the namespace's Deployments, ReplicaSets, StatefulSets and Pods.
+the new one (an earlier, larger size's, still terminating). The web term there is what the
+new pods add to the old: the whole new `web`, unless the live web Deployment records its
+pods and its pods exit within the new `minReadySeconds`. Then old and new pods together are
+the rollout pods of the larger count at the larger pod figure, or each pod at its own
+figure, whichever is less, beside both leaders' workers children. The old pods count the
+live Deployment's replicas where they are more, and so do the new ones with autoscaling on:
+an HPA takes a lowered `maxReplicas` only at its next sync, and the new Deployment keeps the
+live count until then.
+The workers peak is per ordinal while the StatefulSet is live: the larger of its size and
+the new one, times the larger of the pod figure its template or any of its live pods records
+and the new one. Before it is live (an install, the upgrade that replaces a workers
+Deployment, a render without the cluster) it is the new `workers` figure. A pod that has
+ended (evicted, completed) holds no connection and is not counted. The chart reads them with
+`lookup`, which needs the right to list the namespace's Deployments, ReplicaSets,
+StatefulSets and Pods.
 
-With `webWorkers: 8` and the other defaults (3 pods, the workers child, one hook Job and
-the reserve) the release opens 3 x 8 x 8 + 13 = 205, and needs 2 x 205 + 8 + 16 = 434. A
-budget of 900 holds 6 such pods. With nothing changed, the two totals are equal.
+With `webWorkers: 8` and the other defaults (3 pods, `maxSurge: 1`, the workers child, one
+hook Job and the reserve) the release opens 3 x 8 x 14 + 13 = 349, a rollout's web pods 2 x
+112 + 13 more, and it needs 349 + 237 + 9 + 1 + 32 + 16 = 644. A budget of 900 holds 5 such
+pods.
+With nothing changed, the two totals are equal.
 
 With a set budget the chart also refuses `LOOM_WEB_WORKERS`, `LOOM_BACKGROUND_WORKERS`
 and `LOOM_WORKERS_PROCESS` in `env`, `extraEnv`, `secrets.extra` and `settingsFile`,
@@ -197,31 +312,44 @@ Limits of the check:
   `helm upgrade --reuse-values` from an earlier chart keeps its `postgres.poolMaxSize`
   of 20 and renders the sizes it lacks at their defaults; upgrade with
   `--reset-then-reuse-values` to take the new pool size too.
-- `helm template`, `--dry-run=client` and Argo CD render without the cluster, and
-  `lookup` reads nothing. Set `postgres.previousConnections` to the sum of the running
-  Deployments' `loom.clickhouse.com/pg-connections` before an upgrade that lowers a
-  size, or the check counts the old pods at the new values: the web Deployment's, plus a
-  workers Deployment's in the upgrade that replaces it with the StatefulSet. Before an
-  upgrade that lowers `workers.replicaCount` or a workers size, add the running
-  StatefulSet's figure too, an upper bound on its per-ordinal peak.
+- `helm template`, `--dry-run=client` and Argo CD render without the cluster, and `lookup`
+  reads nothing. Set `postgres.previousConnections` to the sum of the running Deployments'
+  `loom.clickhouse.com/pg-connections` before an upgrade that lowers a size, or the check
+  counts the old pods at the new values: the web Deployment's, plus a workers Deployment's
+  in the upgrade that replaces it with the StatefulSet. With it set, the check counts every
+  new web pod beside the old ones, since it cannot see the old pods' count, figure or grace
+  period. A budget sized to a rollout's count, as `values-cell-postgres.yaml`'s is, then
+  refuses the upgrade: check it against the cluster with `helm template --dry-run=server`,
+  and render the upgrade that applies it without `previousConnections`. Before an upgrade
+  that lowers `workers.replicaCount` or a workers size, add the running StatefulSet's figure
+  too, an upper bound on its per-ordinal peak.
 - `helm rollback` and `kubectl rollout restart` apply manifests without rendering them,
   and a render without the cluster cannot see an earlier rollout's pods. For those, run
   one rollout at a time: the next upgrade, rollback or publish only after
+  `kubectl rollout status` returns and no pod of the release is terminating.
+- Evictions. The web PodDisruptionBudget counts ready pods against the Deployment's
+  replicas, so while a rollout's surge pods are ready a node drain or a consolidation can
+  evict as many web pods at once, and a pod not yet ready at any time. Each evicted pod
+  keeps its connections for its grace period while its replacement starts. A node
+  autoscaler acts on its own, and a rollout empties nodes step by step, so before a cell
+  with a budget rolls, pause voluntary disruption of its nodes (for example a disruption
+  budget of zero nodes on the node pool) and drain none by hand. Lift the pause once
   `kubectl rollout status` returns and no pod of the release is terminating.
 - A cell whose workers alone exceed the budget needs a larger Postgres or another cell
   ([attaching a cell](cell-attach.md)).
 
 ### When a cell nears its budget
 
-A cell's web Deployment fits at most
+A cell's web Deployment fits the most `pods` for which
 
 ```text
-pods = (budget - workers - jobs - operator reserve - 2 x workers child)
-       / (2 x webWorkers x web process)
+rollout pods x webWorkers x web process + 2 x workers child
+  <= budget - workers - jobs - election - operator reserve
 ```
 
 where `workers child` is one workers process with `workers.enabled` false, else 0: the web
-term counts it, and the render's check doubles it.
+figure counts it, and a rollout runs two leaders. A Postgres cell at its design peak is
+sized this way ([sizing a cell's web tier](cell-administration.md#size-a-cells-web-tier)).
 
 Past that, or with the cell's Postgres near its storage or write rate, the cell takes no
 more load, and what to do depends on which cell it is:
@@ -259,26 +387,36 @@ has no cells and no Postgres budget; its limits are in
 1. Create the service with **two HA standbys**. With one standby the service
    replicates asynchronously, and an acknowledged write can be lost with the primary.
 2. Create the database and the role, grant the role `pg_read_all_stats` so Loom can
-   see which standbys are attached, and take the **direct** connection string, on port
-   5432, from the service's connection details, not the pooler's: the service's pooler
-   runs in transaction mode.
+   see which standbys are attached and time another role's open transaction, create the
+   `pg_repack` extension in the database as the service's administrator with the role's
+   grants on its schema ([requirements](#requirements)), and take the **direct**
+   connection string, on port 5432, from the service's connection details, not the
+   pooler's: the service's pooler runs in transaction mode.
 3. Set the [settings](#settings) and start Loom. Check that
    `GET /v1/health?include=postgres` reports `postgres.standby` `synchronous`: the boot
    refuses an empty `synchronous_standby_names` and warns when fewer standbys are
    attached than it names ([what the boot checks](#what-the-boot-checks)).
 
-Failover, standby placement and the old primary's fencing are the service's. On
-Kubernetes, the chart's `postgres` values set the [settings](#settings) ([ClickHouse Cloud
-and Managed Postgres](clickhouse-cloud.md)).
+Failover, standby placement and the old primary's fencing are the service's; what Loom needs
+after a failover is in [after a Postgres
+failover](backup-and-recovery.md#after-a-postgres-failover). On Kubernetes, the chart's
+`postgres` values set the [settings](#settings) ([ClickHouse Cloud and Managed
+Postgres](clickhouse-cloud.md)).
 
 ## Self-hosted Postgres
 
-Run Postgres under an HA manager that keeps a synchronous standby, fences the old
-primary on promotion and promotes only a standby that holds every acknowledged commit.
-Configure it in its strict synchronous mode: at least one synchronous standby
-required, and writes refused rather than acknowledged by the primary alone when none
-is attached. A manager that is not strict empties `synchronous_standby_names` when its
-standby drops, and commits are then acknowledged by the primary alone.
+Run Postgres under an HA manager that keeps a synchronous standby, fences the old primary on
+promotion and promotes only a standby that holds every acknowledged commit. Configure it in
+its strict synchronous mode: at least one synchronous standby required, and writes refused
+rather than acknowledged by the primary alone when none is attached. A manager that is not
+strict empties `synchronous_standby_names` when its standby drops, and commits are then
+acknowledged by the primary alone. A failover then, or under `LOOM_PG_DURABILITY=local`, can
+lose an acknowledged take of the workers election and the token it drew: the old holder and
+a new one both run the background workers until the old one's next renewal finds no row, at
+most two thirds of `LOOM_SUPERVISOR_LEASE_TTL_S` after its last acknowledged one, and since
+the new take can draw the same token, the leader-only Postgres writes the election fences
+land from both ([background
+workers](../architecture/failure-and-recovery.md#background-workers)).
 
 Loom checks the standby setting at boot, and `GET /v1/health?include=postgres` reports
 `postgres.standby` while it serves: `synchronous` when the standbys a commit waits for
@@ -308,110 +446,125 @@ synchronous_standby_names = 'FIRST 1 (loom_standby)'
 
 ## What the boot checks
 
-| Check      | Refuses to start when                                                                                                                                                                                                                                                                           |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Connection | `LOOM_PG_DSN` is empty or Postgres does not answer                                                                                                                                                                                                                                              |
-| Migrations | an applied file of `schemas/pg_migrations/` was edited, or one this build lacks is older than its last; the role may not create temporary tables (the boot names the `GRANT`)                                                                                                                   |
-| Durability | with `LOOM_PG_DURABILITY=synchronous`, `synchronous_standby_names` is empty; under any value, the role may not run `pg_logical_emit_message`                                                                                                                                                    |
-| Authority  | the deployment recorded the ClickHouse authority, this ClickHouse holds memory under it, or this Postgres belongs to another deployment                                                                                                                                                         |
-| Cell state | the first read of the cell state rows (`loom.cell_first`, `loom.tenancy_mode`, `loom.cell_self`, `loom.tenancy`) fails; with Postgres migrations pending the process boots gated and unready until a read lands ([troubleshooting](troubleshooting.md#a-process-with-loom_cell-unset-is-gated)) |
+| Check      | Refuses to start when                                                                                                                                                                                                                                                                                                                                   |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Connection | `LOOM_PG_DSN` is empty or Postgres does not answer                                                                                                                                                                                                                                                                                                      |
+| Migrations | an applied file of `schemas/pg_migrations/` was edited, or one this build lacks is older than its last; the role may not create temporary tables (the boot names the `GRANT`)                                                                                                                                                                           |
+| Durability | with `LOOM_PG_DURABILITY=synchronous`, `synchronous_standby_names` is empty; under any value, the role may not run `pg_logical_emit_message`                                                                                                                                                                                                            |
+| Authority  | the deployment recorded the ClickHouse authority, this ClickHouse holds memory under it, or this Postgres belongs to another deployment                                                                                                                                                                                                                 |
+| Replicas   | `loom.memory` is Replicated or Shared and `LOOM_CH_CLUSTER` is unset, lists no host in `system.clusters`, lists fewer hosts than a Replicated `loom.memory` has replicas, or holds more than one shard: a write is published once every replica it lists shows it ([confirmed publication](../architecture/storage-authority.md#confirmed-publication)) |
+| Cell state | the first read of the cell state rows (`loom.cell_first`, `loom.tenancy_mode`, `loom.cell_self`, `loom.tenancy`) fails; with Postgres migrations pending the process boots gated and unready until a read lands ([troubleshooting](troubleshooting.md#a-process-with-loom_cell-unset-is-gated))                                                         |
 
 A migration file and the key and predicate check of an online index with a jsonb field key
 or a predicate each wait at most 5 s for a lock and are tried five times; the check waits
 only behind a session that holds or is waiting for its table's ACCESS EXCLUSIVE lock (such
 as an `ALTER TABLE` queued behind a long transaction). A boot that logs
-`... waited too long for a lock` four times for one of them (the line names the file, or the
-index with `key and predicate check`) and then fails with `LockNotAvailableError` found a
-long transaction, a running `pg_dump` (`pg_stat_activity` names either) or a vacuum or
-manual `ANALYZE` of the table: start again once it has ended. A concurrent index build
-waits without a limit, blocking no reader or writer, for a vacuum or analyze of its table
-and for every transaction that writes its table or is older than the build, whatever table
-that transaction reads; a boot that stays in a build waits for one of them. An
-anti-wraparound or manual vacuum and a manual `ANALYZE` yield to neither wait, so step 3 of
-the [upgrade procedure](upgrades.md#upgrade-procedure) checks for them, and for a
-`pg_dump`, before the deploy. A boot that finds another boot migrating waits for it,
-without a limit, and starts once its migrations are done.
+`...: canceling statement due to lock timeout; trying again` four times for one of them (the
+line names the file, or the index with `key and predicate check`) and then fails with
+`LockNotAvailableError` found a long transaction, a running `pg_dump` (`pg_stat_activity`
+names either) or a vacuum or manual `ANALYZE` of the table: start again once it has ended. A
+concurrent index build waits without a limit, blocking no reader or writer, for a vacuum or
+analyze of its table and for every transaction that writes its table or is older than the
+build, whatever table that transaction reads; a boot that stays in a build waits for one of
+them. An anti-wraparound or manual vacuum and a manual `ANALYZE` yield to neither wait, so
+step 3 of the [upgrade procedure](upgrades.md#upgrade-procedure) checks for them, and for a
+`pg_dump`, before the deploy. A boot that finds another boot migrating waits for it, without
+a limit, and starts once its migrations are done.
 
-Every Loom connection sets `synchronous_commit = on` itself, whatever the server's
-default. The boot warns when fewer standbys are attached than a commit waits for, and
-when its role cannot see `pg_stat_replication`. While they are not attached a commit
-waits for them, up to `LOOM_PG_STATEMENT_TIMEOUT_MS` plus one second, and then answers 503
-`POSTGRES_UNAVAILABLE` with `outcome_unknown`: the cancelled wait leaves the commit on
-the primary alone. The delivery worker publishes it to ClickHouse only once the standbys
-hold it, so a failover in between leaves nothing of it in ClickHouse
+Every Loom connection sets `synchronous_commit = on` itself, whatever the server's default;
+only the cell heartbeat and a cell's reader acknowledgements, rows the next beat or read
+rewrites, commit after the local flush. The boot warns when fewer standbys are attached than
+a commit waits for, when its role cannot see `pg_stat_replication`, and when the role lacks
+`pg_read_all_stats`, without which another role's open transaction escapes the [snapshot
+alert](#long-transactions). While the standbys are not attached a commit waits for them, up
+to `LOOM_PG_STATEMENT_TIMEOUT_MS` plus one second, and then answers 503
+`POSTGRES_UNAVAILABLE` with `outcome_unknown`: the cancelled wait leaves the commit on the
+primary alone. The publication lanes publish it to ClickHouse only once the standbys hold
+it, so a failover in between leaves nothing of it in ClickHouse
 ([storage authority](../architecture/storage-authority.md#only-durable-revisions-are-published)).
-A publisher that sends another session's commit reads it again in a transaction that
-commits a transactional logical message with the prefix `loom.durable`, so a
-change-data-capture consumer of the database receives one per such read; the boot
-refuses a role that may not write one.
+A publisher that sends another session's commit reads it again in a transaction that commits
+a transactional logical message with the prefix `loom.durable`, so a change-data-capture
+consumer of the database receives one per such read; the boot refuses a role that may not
+write one.
+
+The workers election's calls wait for the standbys too, but are cut at a twelfth of
+`LOOM_SUPERVISOR_LEASE_TTL_S` (2.5 s at the default 30). While the standbys' flush lags more
+than that, no process runs the background workers: the holder's renewals are cut, so it
+stops them, and no other process can take the election, since each cut renewal still commits
+on the primary and keeps its row live. A request's commit waits longer, so requests still
+commit, and the workers run again once the lag drops. The holder's `/v1/health` names the
+cut in `workers_lease_unreachable`. A larger `LOOM_SUPERVISOR_LEASE_TTL_S` widens the bound
+and delays the takeover after a holder dies.
+
+Every Loom connection to this database also turns `jit` off. Its statements are index
+lookups that run in milliseconds, and one that binds a page's worth of users or
+fingerprints is estimated past `jit_above_cost`: compiling it would take longer than
+running it.
 
 `GET /v1/health` reports `storage_authority` and, under Postgres, `pg_ok`; with
 `?include=postgres` also a `postgres` block of `standby`, `parked_deliveries`,
-`parked_audits`, `parked_knowledge_deliveries` and `backlog` (each source's pending
-and parked deliveries counted up to `LOOM_PG_BACKLOG_COUNT_CAP`, `capped` past it, the
-oldest one's age and the reading's,
-[pipeline SLOs](monitoring.md#pipeline-slos)), statements the default answer leaves
-out of a liveness probe. `pg_ok` is false when a query on the request pool got no answer
-within two seconds, every pooled connection busy included. `/v1/health/ready` does not
-wait for Postgres: a replica that cannot reach it still serves the planes that do not
-use it. It answers 503 `POSTGRES_UNAVAILABLE` for memory ops, for every knowledge op
-that reads a document's current row from its head or commits one, for search and the
-reads that check heads (`knowledge.search`, `knowledge.outline`,
-`knowledge.synthesize`), and for the dataset ops, which read or commit the dataset
-catalog there (`knowledge.dataset_get`, `knowledge.dataset_approve`, `knowledge.query`).
-The knowledge ops that read or write ClickHouse alone, such as `knowledge.list` and
-`knowledge.dedup_resolve`, keep serving. `knowledge.ingest`, `knowledge.ingest_status`
-and `knowledge.ingest_cancel` answer 503 too, as each reads or commits its job there
-(`loom.knowledge_jobs`); a run stopped by an outage counts that attempt and runs again
-once Postgres answers.
+`parked_audits`, `parked_knowledge_deliveries`, `parked_mirror_deliveries` and `backlog`
+(each source's pending and parked deliveries, `task_outbox`'s task events among them,
+counted up to `LOOM_PG_BACKLOG_COUNT_CAP`, `capped` past it, the oldest one's age and the
+reading's, [pipeline SLOs](monitoring.md#pipeline-slos)), statements left out of the
+default answer. `pg_ok` is false when a query on the request pool got no
+answer within two seconds, every pooled connection busy included. `/v1/health/ready` does
+not wait for Postgres: a replica that cannot reach it still serves the planes that do not
+use it. It answers 503 `POSTGRES_UNAVAILABLE` for memory ops, for every knowledge op that
+reads a document's current row from its head or commits one, for search and the reads that
+check heads (`knowledge.search`, `knowledge.outline`, `knowledge.synthesize`), and for the
+dataset ops, which read or commit the dataset catalog there (`knowledge.dataset_get`,
+`knowledge.dataset_approve`, `knowledge.query`). The knowledge ops that read or write
+ClickHouse alone, such as `knowledge.list` and `knowledge.dedup_resolve`, keep serving.
+`knowledge.ingest`, `knowledge.ingest_status` and `knowledge.ingest_cancel` answer 503 too,
+as each reads or commits its job there (`loom.knowledge_jobs`); a run stopped by an outage
+counts that attempt and runs again once Postgres answers.
 
-`parked_deliveries` counts every memory delivery with an endless lease: revisions
-committed in Postgres that ClickHouse refused `LOOM_PG_DELIVERY_MAX_ATTEMPTS` times, the
-superseded versions whose cleared payload left nothing to send (below), and the
-deliveries `loom reconcile` holds (`last_error` `held by loom reconcile`) until it
-releases them. One whose `targets` holds none of 1, 2 and 4 has its memory row in
-ClickHouse (its search document too when it gets one), its audit row there or in
-`loom.audit_outbox`, and owes only retirements: 8, its deleted decision's record, which
-`decision.chain` still serves until it is retired; 16, the vectors of the version it
-replaced, which search still finds until they are retired (for a `high` row, its fence
-hides the served model's vectors meanwhile). One out of attempts is not retried; its
-`last_error` in `loom.memory_deliveries` holds the error's type and its ClickHouse code,
-HTTP status or Postgres SQLSTATE, never its text, which may quote the memory. This
-statement retries one (never a reconcile hold, which `loom reconcile` releases itself):
+`parked_deliveries` counts every memory delivery with an endless lease: revisions committed
+in Postgres that ClickHouse refused `LOOM_PG_DELIVERY_MAX_ATTEMPTS` times, and the
+superseded versions whose cleared payload left nothing to send (below). One whose `targets`
+holds none of 1, 2 and 4 has its memory row in ClickHouse (its search document too when it
+gets one), its audit row there or in `loom.audit_outbox`, and owes only retirements: 8, its
+deleted decision's record, which `run.get` still serves until it is retired; 16, the
+vectors of the version it replaced, which search still finds until they are retired (for a
+`high` row, its fence hides the served model's vectors meanwhile). One out of attempts is
+not retried; its `last_error` in `loom.memory_deliveries` holds the error's type and its
+ClickHouse code, HTTP status or Postgres SQLSTATE, never its text, which may quote the
+memory. Until it is retried or released, one that still owes its memory row (`targets`
+holds 1) and has a payload to send starts every `graph_relink` sweep no later than its
+commit, so each sweep reads every row written since then
+([delivery](../architecture/storage-authority.md#delivery)). While one owes its memory row
+or search document (`targets` holds 1 or 2), a `memory.search` of its namespace scores it
+from Postgres. While its revision is its key's live head, the search answers with
+`memory.search: writes_parked` in `degraded` when it cannot score it: past the gap's cap
+(`LOOM_PG_SEARCH_OVERLAY_ROWS`), or when the revision has no staged vectors or has them
+under another model. A search with a time field does so for any revision that owes its
+memory row (`targets` holds 1) and whose payload is not cleared
+([search](../architecture/storage-authority.md#search)). Once what refused them is fixed,
+`loom deliveries release --apply` makes the parked deliveries due again with their attempts
+at 0 (`--org`, and `--namespace` with it, narrow it; without `--apply` it counts them). It
+leaves out those whose payload was cleared (below).
 
-```sql
-UPDATE loom.memory_deliveries SET attempts = 0, held = false, lease_until = now() WHERE …
-```
+A publish that ends its process (out of memory on a huge value) counts as an attempt when a
+lane takes its claim over (`last_error` `stopped mid-publish`): at the limit the revision is
+parked, or, when all it still owes is its search document, gets a stub the embedding worker
+fills.
 
-Once the [payload clearing](../architecture/storage-authority.md#payload-clearing) pass
-has run, a build without `010_revision_delivered_at.sql` cannot send a revision whose
-payload was cleared: while such a build serves, a retry leaves those out, adding this to
-its `WHERE` (one primary-key probe per delivery):
+A send that ClickHouse does not answer by its deadline counts nothing unless the revision
+was sent alone and another send of the same process landed, in the same pass or after this
+one started (`last_error` `no answer to a send of this row alone while other inserts
+landed`). So a ClickHouse that is down, hangs every insert or is out of the process's reach
+parks no revision, even while other processes land rows
+([delivery](../architecture/storage-authority.md#delivery)).
 
-```sql
-AND NOT EXISTS (SELECT 1 FROM loom.memory_revisions r
-                WHERE r.org = memory_deliveries.org
-                  AND r.namespace = memory_deliveries.namespace
-                  AND r.seq = memory_deliveries.seq
-                  AND r.row IS NULL)
-```
-
-A publish that ends the worker process (out of memory on a huge value) counts as an
-attempt when the next pass takes its claim over (`last_error` `stopped mid-publish`):
-at the limit the revision is parked, or, when all it still owes is its search
-document, gets a stub the embedding worker fills.
-
-A publish that runs past its ClickHouse statement deadline counts as the rows' own
-failure, since ClickHouse still answers: after a slowdown that parked healthy
-revisions, the retry statement above with `WHERE attempts >= …` retries them all.
-
-One parked with `last_error` `payload cleared, nothing to send` is a version whose
-payload the [payload clearing](../architecture/storage-authority.md#payload-clearing)
-pass cleared and that a later version of its key has replaced: ClickHouse serves the
-key's head, and that version's content is gone (a restore that skipped the
-[runbook](backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)). Its
-audit row is not sent again either: it stays in the revision's `audit` in
-`loom.memory_revisions`. Retrying the delivery cannot succeed; once noted, delete its row:
+One parked with `last_error` `payload cleared, nothing to send` is a version whose payload
+an older build's payload clearing pass cleared and that a later version of its key had
+replaced by the upgrade: ClickHouse serves the key's head, and that version's content is
+gone (a restore that skipped the
+[runbook](backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)). Its audit
+row went to the audit outbox at migration 137, which publishes it. Nothing links the
+delivery to its memory any more, so an erasure leaves it; it holds no content, and the org's
+deletion removes it too. Retrying the delivery cannot succeed; once noted, delete its row:
 
 ```sql
 DELETE FROM loom.memory_deliveries
@@ -456,6 +609,69 @@ keeps the time of its first commit, in a window the audit verifier may have pass
 publisher queues that window to be verified again
 ([verifier](../features/observability/audit.md#the-verifier-worker)).
 
+`parked_mirror_deliveries` counts the security mirror rows (`loom.mirror_deliveries`)
+ClickHouse refused alone `LOOM_PG_DELIVERY_MAX_ATTEMPTS` times. A parked row stays owed:
+every ClickHouse read of that mirror for its org answers 503 `MIRROR_BEHIND`, and so does
+one that waits past `LOOM_PG_MIRROR_WAIT_S` for its table's sender while rows are owed
+([mirrors](../architecture/storage-layout.md#deliveries); the `LoomMirrorBehind` alert, and
+the `loom.pg.mirror_owed`, `loom.pg.mirror_parked` and `loom.pg.mirror_oldest_owed_age_s`
+gauges by table). Once its `last_error` is fixed, `loom deliveries release --apply` makes
+it due again with its attempts at 0.
+
+### Parked task events
+
+A task event reaches `loom.task_events` through `loom.task_outbox`, sent by the
+`task_event_send` worker ([deliveries](../architecture/storage-layout.md#deliveries)).
+`backlog.task_outbox` counts the events waiting and those parked: refused by ClickHouse
+`LOOM_PG_DELIVERY_MAX_ATTEMPTS` times, each time sent alone. An insert ClickHouse did not
+answer counts no attempt. A parked event holds no cursor: a webhook, `task.updates` or
+`task.watch` cursor of its inbox or poster passes it, and the worker logs it with its org,
+inbox, task and seq. Its `last_error` in `loom.task_outbox` holds the error's type and
+code. This statement retries one:
+
+```sql
+UPDATE loom.task_outbox SET attempts = 0, lease_until = NULL WHERE …
+```
+
+The row keeps `fenced_until`, the time its last send started by, since that send may still
+land: the worker claims the row once the insert bound has passed since then, and an erasure
+waits for it. A retried event lands below the cursors that passed it: `task.history` serves
+it, and those cursors do not.
+
+## A ClickHouse replica that does not answer
+
+On a replicated ClickHouse a write is published once every replica of the cluster
+`LOOM_CH_CLUSTER` names shows it
+([confirmed publication](../architecture/storage-authority.md#confirmed-publication)). A
+listed replica that is down or unreachable fails every confirm: the publication lanes clear
+their sends with unconfirmed markers, their sweeps delete none, each marked search document
+keeps its staged vectors in `loom.memory_vector_stage` until its marker goes, and
+`loom.pg.unconfirmed_oldest_age_s` grows. On self-managed replicas a search scores the
+marked writes of a namespace from Postgres until they outnumber
+`LOOM_PG_SEARCH_OVERLAY_ROWS`, or the namespace holds a direct write's marker; it then waits
+`LOOM_PG_PROJECTION_WAIT_MS` and answers 503 `PROJECTION_BEHIND` with
+`a replica the cluster lists did not answer in time`, or with `not on every replica yet`
+when a replica hangs and the wait ends before the confirm fails. A search that answers 503
+after a failed confirm logs one warning with its ClickHouse error code; the lanes log
+`unconfirmed markers not swept`. A rolling restart of the ClickHouse servers does the same
+while each one is down. On SharedMergeTree a search with markers reads sequentially instead,
+and waits on no replica.
+
+To serve searches while a replica is out:
+
+1. Take it out of the load balancer, so no read reaches it.
+2. Remove it from the cluster's `remote_servers` entry on every ClickHouse server, which
+   reloads the file without a restart. A confirm reads the cluster's list each time, so
+   searches and sweeps confirm on the other replicas from then on.
+3. Once it is back and has caught up (`system.replicas`: `queue_size` and `absolute_delay` 0
+   for the `loom` tables), list it again, then return it to the load balancer.
+
+While the list holds fewer hosts than `loom.memory` has replicas, a Loom process that starts
+refuses to boot ([what the boot checks](#what-the-boot-checks)); drop a replica gone for
+good from Keeper (`SYSTEM DROP REPLICA`) instead. A Replicated database's own cluster always
+lists every replica of the database, so taking one out this way needs `LOOM_CH_CLUSTER` to
+name a `remote_servers` cluster of the same replicas.
+
 ## Vacuum and wraparound
 
 Loom sets no autovacuum cost parameters on any table: every table stays in the shared
@@ -470,17 +686,45 @@ fixed count of 1000 dead rows.
 
 Each idempotent request commits at least twice on `loom.idempotency`, so a busy cell
 passes `autovacuum_freeze_max_age` (200,000,000 by default) about daily and every table
-of the database, `memory_revisions` included, takes an anti-wraparound vacuum that often.
+of the database, the idle ones included, takes an anti-wraparound vacuum that often.
 Postgres stops taking writes when the database's transaction id age nears 2^31. The
 retention workers read the ages (`loom.pg.database.xid_age`, `mxid_age`,
-`loom.pg.table.xid_age`), alerting above 1,000,000,000; a healthy database stays under
-about 400,000,000 at the default freeze age. They also read what holds the xmin horizon
-(`loom.pg.database.oldest_xmin_age` by `holder`), alerting above 10,000,000: a long
-transaction, an inactive replication slot or a forgotten prepared transaction stops
-vacuum from removing dead rows in every table and, held long enough, from freezing.
-End the transaction, drop or advance the slot, or commit or roll back the prepared
-transaction. A running VACUUM and a logical walsender are not counted. The reads need no
-grant beyond the server's role.
+`loom.pg.table.xid_age`), and `LoomTransactionIdWraparound` fires above 1,000,000,000; a
+healthy database stays under about 400,000,000 at the default freeze age. They also read
+what holds the xmin horizon (`loom.pg.database.oldest_xmin_age` by `holder`), and
+`LoomXminHorizonHeld` fires above 10,000,000: a long transaction, an inactive replication
+slot or a forgotten prepared transaction stops vacuum from removing dead rows in every table
+and, held long enough, from freezing. End the transaction, drop or advance the slot, or
+commit or roll back the prepared transaction. A running VACUUM and a logical walsender are
+not counted. These transaction id reads need no grant beyond the server's role.
+
+## Long transactions
+
+A snapshot held on the primary (an open transaction, a prepared one, or the `xmin` of a
+replication slot or of a standby's feedback) keeps vacuum from removing the dead rows of the
+delivery queues, and the publication lanes' claims read past them and slow down as it ages.
+The retention workers read the oldest one's age in seconds
+(`loom.pg.database.oldest_snapshot_age_s` by `holder`), and `LoomSnapshotHeld` fires past 60
+seconds ([alerts](alerts.md#loomsnapshotheld)). A session is timed from its `xact_start`,
+which Postgres shows for another role's session only to a role with `pg_read_all_stats`:
+grant it to Loom's role (`GRANT pg_read_all_stats TO <role>`), or another role's open
+transaction reads as no snapshot held. The boot warns when the role lacks it. Keep these
+guards on the cell's primary:
+
+- Every role that connects to the database has a transaction bound, on Postgres 17 and newer
+  `ALTER ROLE <role> SET transaction_timeout = '60s'`, on Postgres 16
+  `ALTER ROLE <role> SET idle_in_transaction_session_timeout = '60s'`, which bounds only the
+  time a session sits idle in a transaction. Each applies to the role's new sessions. The
+  roles Loom's servers, workers and commands connect as (`LOOM_PG_DSN`, for `loom migrate`
+  and `loom cell attach` too) are left out: an erasure page or a migration's index build
+  runs past 60 seconds. `LoomSnapshotHeld` reports such a transaction; nothing ends it. The
+  SQL surface's role carries its own bounds, which `loom migrate` sets or checks.
+- Analytics, `pg_dump` and a replication tool's initial snapshot run against a replica or a
+  restored copy, never the primary: ClickHouse already holds the copies analytics read. The
+  one exception is the SQL surface's role: ClickHouse reads a SQL user's grants from the
+  primary at each query, a few rows by the user's name, so a revoke answers at its commit.
+- Standbys and read replicas run with `hot_standby_feedback = off`, so a query on one holds
+  no snapshot on the primary.
 
 ## Rolling upgrades and rollback
 
@@ -491,8 +735,8 @@ record and writes `loom.memory` directly ([rolling upgrades](../architecture/rol
 ## Backup
 
 Back up Postgres with the provider's or the manager's tooling, and ClickHouse with its
-own. A restore is of one store, followed by `loom reconcile`, which runs again in it
-what the other records past the restore point ([restoring one
+own. A restore is of one store, followed by `loom migrate` and `loom reconcile`, which
+runs again in it what the other records past the restore point ([restoring one
 store](backup-and-recovery.md#restoring-one-store)). A Postgres from another deployment
 refuses to start. `scripts/ops/backup_drill.sh --postgres` times a dump and restore of a
 restored copy of a cell's Postgres

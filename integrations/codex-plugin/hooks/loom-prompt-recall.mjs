@@ -4,21 +4,36 @@
 // One bounded context.pack(mode=task) restricted to the planes a prompt can
 // use mid-session — memories, decisions, procedures — with the prompt as the
 // query. Injects the records the session has not seen (each plane's under its
-// tag; memories that answer alone under none), only when memory is not
-// abstaining and its retrieval_confidence clears the bar. Whole
+// tag; memories that answer alone under none): the home namespace's only when
+// memory is not abstaining and its retrieval_confidence clears the bar, the
+// rows of the namespaces the user took up after them, on the server's own
+// verdict for each namespace (lib/prompt-recall.mjs). Whole
 // records (one is cut, at a sentence and with its key, only when it is the one
 // record there is to give), and none that states code as it was before a
 // change the checkout's HEAD already holds. A record linked to a file of the
 // checkout that the prompt does not name is one line, its key and that file:
 // loom-file-context adds the record at a read of the file (lib/prompt-recall.mjs).
+// A prompt that asks about past sessions ("why did we", "last time": a history
+// cue) also asks for the past-session turns that hold its words, on at most
+// three prompts a session, the first included; they follow the memories.
 //
-//   LOOM_PROMPT_RECALL=first           (default) one attempt, on the first qualifying prompt
+// Before the records, the team vocabulary terms the prompt names that this
+// agent context was not told yet (lib/vocabulary.mjs): matched on this machine
+// from the session start's manifest, or the server's decision where the recall
+// ran, and asked of `namespace.try_ontology` only when the manifest could not
+// answer. It follows the same off-the-record and `loom: no-recall` switches
+// as recall, not its modes: a prompt whose recall is spent still gets its terms.
+//
+//   LOOM_PROMPT_RECALL=first           (default) one attempt, on the first qualifying prompt;
+//                                      a later prompt with a history cue asks for turns alone
 //   LOOM_PROMPT_RECALL=on|off          every qualifying prompt | never
 //                                      (the install option `prompt_recall` does the same;
 //                                      true, yes and 1 read as on, any other value as off)
-//   LOOM_PROMPT_CONTEXT=off            never, whatever the mode above (the install
-//                                      option `prompt_context`)
-//   LOOM_PROMPT_RECALL_MIN_CONF=0.5    skip below this retrieval_confidence
+//   LOOM_PROMPT_CONTEXT=off            never, whatever the mode above, and no team
+//                                      vocabulary (the install option `prompt_context`)
+//   LOOM_VOCABULARY=off                no team vocabulary (the install option `vocabulary`)
+//   LOOM_PROMPT_RECALL_MIN_CONF=0.5    skip the home namespace's records below this
+//                                      retrieval_confidence
 //   LOOM_PROMPT_RECALL_TOP_K=3         hits per plane
 //   LOOM_PROMPT_RECALL_BUDGET=600      context.pack token_budget
 //   LOOM_PROMPT_RECALL_MAX_CHARS=1600  injected text cap; a record that does not fit is left
@@ -27,52 +42,76 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { hookClient } from "../lib/hook-client.mjs";
 import {
-  envNumber,
   envSwitch,
   gitToplevel,
-  hookClient,
   pathUnder,
   planeEnabled,
   postBounded,
   promptRecallMode,
   readStdinJson,
-  requestTimeoutMs,
+  repoHeader,
   resolveScope,
   resolveServerUrl,
   resolveToken,
   runHookMain,
   scheduleExit,
+  vocabularyMode,
 } from "../lib/loom-client.mjs";
 import { holdPromptRecords } from "../lib/file-context.mjs";
-import { codeLookup, memoryRequested, pickAsked, searchQuery, shouldRecall } from "../lib/prompt-pack.mjs";
 import {
-  acceptPack,
-  DEFAULT_MAX_CHARS,
+  codeLookup,
+  historyCue,
+  historyQuery,
+  memoryRequested,
+  pickAsked,
+  searchQuery,
+  shouldRecall,
+} from "../lib/prompt-pack.mjs";
+import {
+  acceptedSections,
   heldCommits,
   leftToFileHook,
+  MEMORY_SECTIONS,
+  RECALL_SECTIONS,
   recallBody,
+  recallBoundMs,
   recallPayload,
+  recallSettings,
   renderRecall,
+  sentQuery,
 } from "../lib/prompt-recall.mjs";
-import { readCache } from "../lib/repo-scope.mjs";
-import { readJsonFile, sessionStatePath, writeCursor, writeJsonFile } from "../lib/tmp-state.mjs";
+import { readCache } from "../lib/repo-due.mjs";
+import { noRecallNow, offView, stripSwitch } from "../lib/session-switches.mjs";
+import { readCursor, readJsonFile, sessionStatePath, writeCursor, writeJsonFile } from "../lib/tmp-state.mjs";
+import {
+  addSeen,
+  agentKeyOf,
+  askVocabulary,
+  forgetVocabulary,
+  localVocabulary,
+  promptVocabulary,
+  readSeen,
+  readVocabularyMatch,
+  vocabularyContext,
+} from "../lib/vocabulary.mjs";
 
 // "first" recalls once, when the task is stated, and leaves later lookups to
 // the model: one bounded call per session.
 const MODE = promptRecallMode();
 const ENABLED = planeEnabled("memory") && MODE !== "off";
+const VOCABULARY = planeEnabled("memory") && vocabularyMode() !== "off";
 // loom-file-context's own switch: off, no read of a file adds a record.
 const FILE_HOOK = envSwitch("LOOM_FILE_CONTEXT", true);
-const MIN_CONF = envNumber("LOOM_PROMPT_RECALL_MIN_CONF", 0.5, { min: 0, max: 1 });
-const TOP_K = Math.round(envNumber("LOOM_PROMPT_RECALL_TOP_K", 3, { min: 1, max: 5 }));
-const BUDGET = Math.round(envNumber("LOOM_PROMPT_RECALL_BUDGET", 600, { min: 200, max: 2000 }));
-const MAX_CHARS = Math.round(envNumber("LOOM_PROMPT_RECALL_MAX_CHARS", DEFAULT_MAX_CHARS, { min: 200 }));
+const { minConf: MIN_CONF, topK: TOP_K, budget: BUDGET, maxChars: MAX_CHARS } = recallSettings();
 
-// context.pack's `deadline_ms` takes no more than a minute.
-const MAX_DEADLINE_MS = 60000;
+// The most prompts of a session that ask for past-session turns.
+const HISTORY_PASSES = 3;
 
 const firstMarkerPath = (sessionId) => sessionStatePath("prompt-recall-first", sessionId, { ext: "" });
+// How many prompts of the session have asked for past-session turns.
+const historyCountPath = (sessionId) => sessionStatePath("prompt-recall-history", sessionId, { ext: "" });
 
 /** Whether `rel` is a file of the checkout at `root`, as the file hook reads one. */
 function checkoutFile(root, rel) {
@@ -140,54 +179,82 @@ export function markFirstPromptDone(sessionId) {
   writeCursor(firstMarkerPath(sessionId), Date.now());
 }
 
-async function main() {
-  if (!ENABLED) {
-    scheduleExit(0);
-    return;
-  }
-  const token = resolveToken();
-  if (!token) {
-    scheduleExit(0);
-    return;
-  }
-  const payload = await readStdinJson();
-  const prompt = String(payload.prompt || "");
+function historyPassesLeft(sessionId) {
+  return HISTORY_PASSES - readCursor(historyCountPath(sessionId));
+}
+
+function markHistoryPass(sessionId) {
+  const file = historyCountPath(sessionId);
+  writeCursor(file, readCursor(file) + 1);
+}
+
+/** The pack sections a prompt asks for. `firstDone` is set under `first` only, where a
+ *  prompt after the first gets here only with a history pass, and asks for the turns
+ *  alone: its memory recall was the first prompt's. */
+function sectionsFor(historyPass, firstDone) {
+  if (firstDone) return ["conversations"];
+  return historyPass ? RECALL_SECTIONS : MEMORY_SECTIONS;
+}
+
+/** The prompt's recall, or null where its gates keep it from running. {res, held, text}:
+ *  the pack's answer (null when none came), the citations of the records earlier prompts
+ *  gave and of those this one gives whole, and the text to print. `vocabulary`: the
+ *  session holds a match file, so the pack is asked for the server's vocabulary decision
+ *  less `seen`. */
+async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary, seen }) {
   // A prompt that names a definition is the code index's to answer, where the code
   // plane runs: by the pointers when they are on, else by the agent's own lookup.
   const lookup = MODE === "first" && planeEnabled("code") ? codeLookup(prompt, token) : null;
+  // A question about past sessions asks memory here: it qualifies for recall, and its
+  // file-linked records come whole (fileHookDefers). memoryRequested leaves it out, so
+  // it keeps its code pointers.
   const asksMemory =
+    historyCue(prompt) ||
     memoryRequested(prompt) ||
     /\b(?:remember|recall|memory|memories|decisions?|conventions?|lessons?|preferences?|constraints?)\b/i.test(
       searchQuery(prompt),
     );
   const namedCodeOnly = lookup?.name && !asksMemory;
-  if (!shouldRecall(prompt, asksMemory) || namedCodeOnly) {
-    scheduleExit(0);
-    return;
-  }
-  if (MODE === "first" && firstPromptDone(payload.session_id)) {
-    scheduleExit(0);
-    return;
-  }
-  if (MODE === "first") markFirstPromptDone(payload.session_id);
+  if (!shouldRecall(prompt, asksMemory) || namedCodeOnly) return null;
+  // A prompt with a history cue asks for past-session turns, on at most
+  // HISTORY_PASSES prompts a session, searched without the cue phrases, which say
+  // when, not what. A prompt without a cue never does, nor one of cue phrases alone
+  // (cueQuery ""), which leaves no word to search the turns for.
+  const cueQuery = historyCue(prompt) ? historyQuery(prompt) : "";
+  const historyPass = cueQuery !== "" && historyPassesLeft(payload.session_id) > 0;
+  const firstDone = MODE === "first" && firstPromptDone(payload.session_id);
+  if (firstDone && !historyPass) return null;
+  const sections = sectionsFor(historyPass, firstDone);
+  if (MODE === "first" && !firstDone) markFirstPromptDone(payload.session_id);
+  if (historyPass) markHistoryPass(payload.session_id);
 
-  const cwd = payload.cwd || process.cwd();
-  const scope = resolveScope(cwd);
+  const query = historyPass ? cueQuery : prompt;
+  const scope = scopeOf();
   const excludeKeys = await rowsInOwnLines(payload.session_id, prompt, token, cwd, scope);
-  // One number for both ends: the hook stops waiting at `bound`, and the server
-  // answers with the sections that finished by three quarters of it (`deadline_ms`).
-  const bound = Math.min(MAX_DEADLINE_MS, Math.max(1, Math.round(requestTimeoutMs())));
   const res = await postBounded(
     "context.pack",
-    recallBody(scope, payload, prompt, { budget: BUDGET, topK: TOP_K, deadlineMs: bound, excludeKeys }),
-    { token, serverUrl: resolveServerUrl(), timeoutMs: bound },
+    recallBody(scope, payload, prompt, {
+      budget: BUDGET,
+      topK: TOP_K,
+      deadlineMs: bound,
+      excludeKeys,
+      sections,
+      historyCue: historyPass,
+      query,
+      includeVocabulary: vocabulary,
+      vocabularySeen: seen,
+      // The server matches the text the local match read, not the history search's.
+      vocabularyQuery: query !== prompt ? prompt : undefined,
+    }),
+    // The server leaves out what the checkout's instruction file already says.
+    { token, serverUrl: resolveServerUrl(), timeoutMs: bound, headers: repoHeader(scope) },
   );
-  if (!acceptPack(res, MIN_CONF)) {
-    scheduleExit(0);
-    return;
-  }
-
   const sp = sessionStatePath("prompt-recall", payload.session_id);
+  const given = readJsonFile(sp, []);
+  const earlier = Array.isArray(given) ? given : [];
+  const accepted = acceptedSections(res, MIN_CONF);
+  if (!accepted.size) return { res, held: new Set(earlier), text: "" };
+
   // The commits the pack lists that HEAD has, asked of git together and beside
   // the event's other scripts: the prompt waits a second for them at most.
   const held = await heldCommits(res, cwd);
@@ -197,17 +264,69 @@ async function main() {
     text,
     seen: nextSeen,
     whole,
-  } = renderRecall(res, readJsonFile(sp, []), {
-    cap: 3,
+  } = renderRecall(res, given, {
     maxChars: MAX_CHARS,
     holds,
     defer,
+    accepted,
   });
   writeJsonFile(sp, nextSeen);
   // A record given whole here is not printed again at a read of its file.
   if (FILE_HOOK) holdPromptRecords(payload.session_id, whole);
-  scheduleExit(0);
+  // A definition left to the file hook or cut gave its key, not its text, so it does not
+  // stand in for its term's vocabulary line.
+  return { res, held: new Set([...earlier, ...whole]), text };
+}
+
+/** The prompt's context. `wait`: the launcher's signal (loom-record), aborted once it no
+ *  longer waits for the answer. */
+async function answer(wait) {
+  if (!ENABLED && !VOCABULARY) return undefined;
+  const token = resolveToken();
+  if (!token) return undefined;
+  const payload = await readStdinJson();
+  // Off the record or under `loom: no-recall`: no request, no vocabulary, and a first
+  // prompt's recall is not spent.
+  const view = offView(payload);
+  if (view.off || noRecallNow(payload, view, "UserPromptSubmit")) return undefined;
+  // Under Codex and the generic wiring the payload still holds the switch line.
+  const prompt = stripSwitch(String(payload.prompt || ""));
+  const session = payload.session_id;
+  const agentKey = agentKeyOf(payload);
+  // No match file: the session start found no term this session delivers.
+  const match = VOCABULARY ? readVocabularyMatch(session) : null;
+  const seen = match ? readSeen(session, agentKey) : [];
+  const cwd = payload.cwd || process.cwd();
+  // Resolved by the first request, if any: a prompt matched locally asks git nothing.
+  let scope;
+  const scopeOf = () => (scope ??= resolveScope(cwd));
+  const bound = recallBoundMs();
+  const ran = ENABLED
+    ? await recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary: Boolean(match), seen })
+    : null;
+  const recallText = ran?.text || "";
+  if (!match) return recallText ? recallPayload(recallText) : undefined;
+  const { block, seenIds, forget } = await promptVocabulary({
+    local: localVocabulary(match, sentQuery(prompt), seen),
+    res: ran?.res,
+    held: ran?.held,
+    isStub: () => match.stub === true,
+    // A recall the server did not answer spent the prompt's bound: no second request.
+    ask: ran && !ran.res ? null : () => askVocabulary(scopeOf(), sentQuery(prompt), seen, token, bound),
+  });
+  if (forget) forgetVocabulary(session);
+  // A block the launcher no longer waits for is never printed: its terms are not told.
+  if (!wait?.aborted) addSeen(session, agentKey, seenIds);
+  const text = [block ? vocabularyContext(block.text) : "", recallText].filter(Boolean).join("\n\n");
   return text ? recallPayload(text) : undefined;
+}
+
+async function main(wait) {
+  try {
+    return await answer(wait);
+  } finally {
+    scheduleExit(0);
+  }
 }
 
 if (process.env.LOOM_HOOK_NO_MAIN !== "1") runHookMain(main);

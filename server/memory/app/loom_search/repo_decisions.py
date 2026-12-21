@@ -52,6 +52,13 @@ async def search_repo_decisions(
         # Kept whole here: the merge elides them as the home search elides its own.
         explain=True,
         tags=mem_input.tags,
+        tags_every=mem_input.tags_every,
+        exclude_tags=mem_input.exclude_tags,
+        # The scoped repository's decisions pass the same tag filter, review check and
+        # date window as the home rows.
+        reviewed_only=mem_input.reviewed_only,
+        since=mem_input.since,
+        until=mem_input.until,
         # Pinned to the stored clip, so a `unit` request spends no body budget on this
         # leg; an excerpt would serve a decision as stored too. bodies="none" still serves
         # keys only.
@@ -72,6 +79,8 @@ async def search_repo_decisions(
     # The parent serves these hits: this pass writes no trace, exposure,
     # recall credit or page of its own (`credit_merged_hits` runs after the merge).
     decision_input._merged_into_parent = True
+    # Its decisions join the parent's hits, and serve their quotes where the parent's do.
+    decision_input._serve_quotes = mem_input._serve_quotes
     try:
         out = await asyncio.wait_for(
             handle_memory_search(decision_input), timeout=settings.memory_repo_decisions_timeout_s
@@ -182,8 +191,10 @@ async def memory_with_repo_decisions(
     if not added:
         return base
     home = base._settled_input or mem_input
-    # the decisions whose code changed move down among the merged rows, as the base's
-    # did; the two searches' scores do not compare, so each keeps its own
+    # the decisions whose code or upstream changed, or that are set aside (marked by their
+    # own pass), move down
+    # among the merged rows, as the base's did; the two searches' scores do not compare,
+    # so each keeps its own
     places = settings.memory_search_code_changed_places
     hits = code_change.rank_down(hits, places, rescore=False)
     # Credited and elided as the base search credits and elides its own: for the hits

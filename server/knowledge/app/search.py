@@ -1,9 +1,10 @@
-"""knowledge.search's legs over `loom.chunks`: the vector leg, the BM25 lexical leg
-and the exact-key leg, each under the same filters (tags, recency, the document's
-date, URI prefix, session, class, format, block type), and their reciprocal-rank fusion.
-A search ordered by date runs the lexical leg alone, newest document first. The vector
-leg of an unfiltered request reads a namespace's verified vector index where it has one
-(`vector_index_read`).
+"""knowledge.search's legs over `loom.chunks`: the vector leg, the BM25 lexical leg,
+the exact-key leg and the literal leg, each under the same filters (tags required and
+excluded, recency, the document's date, URI prefix, session, class, format, block type,
+every word of the query, a literal string), and their reciprocal-rank fusion, the
+literal leg's matches first. A search ordered by date runs the lexical leg alone, newest
+document first. The vector leg of an unfiltered request reads a namespace's verified
+vector index where it has one (`vector_index_read`).
 """
 
 from __future__ import annotations
@@ -14,17 +15,22 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, TypedDict
 
+from server.core.ch import set_query_tag
 from server.core.datetimes import parse_iso_dt
 from server.core.past_time import bound_time
 from server.core.repo_base import _default_client
+from server.core.tag_sql import exact_tag_filter, tag_where
 from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.app import copy_freshness
+from server.knowledge.domain.assigned_source import counted_columns
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.docset import DocSetFilter, docset_sql, literal_any
 from server.knowledge.domain.live_chunks import live_chunk_at_sql, live_chunk_sql
 from server.knowledge.domain.search_cursor import Position
 from server.knowledge.domain.search_order import newest_first
-from server.knowledge.store import source_candidates
+from server.knowledge.store import lexical, source_candidates
+from server.observability import degradations
 
 
 class _CHClient(Protocol):
@@ -48,6 +54,8 @@ class HybridSearchQuery:
     tags: list[str] = field(default_factory=list)
     # Every one of `tags` must be on the chunk, not any one.
     tags_every: bool = False
+    # No chunk carrying any one of these tags; empty leaves none out.
+    exclude_tags: list[str] = field(default_factory=list)
     # Only chunks written in the last this many seconds (`ingested_at`).
     since_seconds: int | None = None
     # Only chunks of documents dated inside the range (`dated_at`); None = any date.
@@ -69,6 +77,18 @@ class HybridSearchQuery:
     tokens: list[str] = field(default_factory=list)
     idfs: list[float] = field(default_factory=list)
     avgdl: float = 0.0
+    # Only chunks whose text or context holds every one of these words (`match: "all"`),
+    # in every leg; empty = no such filter.
+    every_token: list[str] = field(default_factory=list)
+    # Only chunks the document-set filter keeps by their text (a literal string, in any
+    # case or as a whole identifier), in every leg; the default keeps every chunk.
+    docset: DocSetFilter = DocSetFilter()
+    # The literal leg's terms, each matched as a whole identifier (`literal_terms`); set
+    # in process by a fused search under `literal: "auto"`, no operation carries it.
+    # Empty = no literal leg.
+    literals: tuple[str, ...] = ()
+    # This statement is the literal leg's: only chunks holding one of `literals`.
+    literal_leg: bool = False
     # The lexical leg orders by the document's date, newest first, one row per document
     # version, in place of BM25 (`order: "recent"`): it reads no statistics and no vector.
     recent: bool = False
@@ -84,6 +104,14 @@ class HybridSearchQuery:
     # A search at a past record time: the stamp bound the legs read the chunks live at,
     # in the one namespace of `namespaces`. None reads the chunks live now.
     record_ns: int | None = None
+    # The lexical leg ranks without reading rows: its hits are keys and scores
+    # (`ChunkHit.unread`), and the rows of the fused page are read once it is known
+    # (`search_legs.LegPools.read`). Set in process, by a fused search; no operation
+    # carries it.
+    rows_after_fusion: bool = False
+    # Also chunks whose text the original hid; a person's read only. Default reads
+    # leave them out in the scope every leg reads (`_common_where`).
+    include_hidden: bool = False
 
 
 @dataclass(frozen=True)
@@ -127,6 +155,22 @@ class ChunkHit:
     stored_at: tuple[str, str] | None = None
     # The document's date (`dated_at`), on a hit of a search ordered by date; else None.
     dated_at: datetime | None = None
+    # A lexical hit of a fused search whose row is not read: it holds its key and its
+    # scores, no text, and an infinite distance unless a tie needed the exact one.
+    unread: bool = False
+    # Why the original hid the chunk's text (`hidden_text.REASONS`); '' for none.
+    hidden: str = ""
+    # The passages of the chunk's document reads leave out, and the tag-character runs
+    # removed from it (`ChunkStructure.hidden_spans`).
+    hidden_spans: int = 0
+    # Where the chunk's text starts in its document's text, -1 when its metadata records
+    # no `char_start`; and the line it starts on, None when it records no `line_start`.
+    char_start: int = -1
+    line_start: int | None = None
+    # How the legs that ranked the chunk matched it (`MatchedBy` values): `words` for the
+    # lexical leg, `meaning` for the vector leg, `key` for the exact-key leg, `literal`
+    # for the literal leg.
+    matched: tuple[str, ...] = ()
 
     @property
     def section(self) -> str:
@@ -134,6 +178,24 @@ class ChunkHit:
 
 
 RRF_K = 60.0
+# What a hit's place in each leg says matched it (`ChunkHit.matched`).
+_LEG_MATCH: dict[str, str] = {
+    "semantic": "meaning",
+    "lexical": "words",
+    "keys": "key",
+    "literal": "literal",
+}
+
+
+def key_of(hit: ChunkHit) -> source_candidates.VersionKey:
+    """A hit's chunk key, its address and version: the key its row is read at."""
+    return (hit.namespace, hit.source_uri, hit.chunk_idx, hit.doc_version)
+
+
+def fused_order(hit: ChunkHit) -> tuple[bool, float, float, str, str, int, int]:
+    """The order of a fused list: the literal leg's matches first, then score descending,
+    then distance, then the chunk key."""
+    return ("literal" not in hit.matched, -hit.score, hit.distance, *key_of(hit))
 
 
 def fuse_rrf(
@@ -143,29 +205,28 @@ def fuse_rrf(
     top_k: int,
     w_lex: float = 1.0,
     keyed: list[ChunkHit] | None = None,
-    by_version: bool = False,
+    literal: list[ChunkHit] | None = None,
 ) -> list[ChunkHit]:
     """Reciprocal-rank fusion of the legs: score = 1/(k + rank_sem) +
-    w_lex/(k + rank_lex) + 1/(k + rank_key), k = 60, over the union of candidates.
-    A hit present in one leg only takes that leg's term. Ties break on distance,
-    then on the chunk key, so the order is a function of the inputs. `by_version` keys
-    a chunk by its version too, so two versions read as live stay two candidates for a
-    check that keeps one (`pg_serving`), not one merged from both."""
-    keyed = keyed or []
-
-    def chunk_key(h: ChunkHit) -> tuple[str, str, int, int]:
-        return (h.namespace, h.source_uri, h.chunk_idx, h.doc_version if by_version else 0)
-
-    by_key: dict[tuple[str, str, int, int], ChunkHit] = {}
-    for h in [*semantic, *lexical, *keyed]:
-        key = chunk_key(h)
+    w_lex/(k + rank_lex) + 1/(k + rank_key) + 1/(k + rank_lit), k = 60, over the union
+    of candidates. A hit present in one leg only takes that leg's term. The literal leg's
+    matches come first (`fused_order`); ties break on distance, then on the chunk key, so
+    the order is a function of the inputs. A chunk is keyed by its version too, so two
+    versions read as live stay two candidates for the check that keeps one
+    (`pg_serving`), not one merged from both. A lexical hit ranked without its row
+    (`ChunkHit.unread`) that another leg returns takes that leg's row; one no other leg
+    returns stays unread, after the read hits of its score."""
+    keyed, literal = keyed or [], literal or []
+    by_key: dict[source_candidates.VersionKey, ChunkHit] = {}
+    for h in [*semantic, *lexical, *keyed, *literal]:
+        key = key_of(h)
         prev = by_key.get(key)
         if prev is None:
             by_key[key] = h
         else:
             # Merge: keep the smaller distance and the larger leg scores.
             by_key[key] = dataclasses.replace(
-                h,
+                prev if h.unread else h,
                 distance=min(prev.distance, h.distance),
                 section_path=prev.section_path or h.section_path,
                 lexical_score=max(prev.lexical_score, h.lexical_score),
@@ -173,34 +234,65 @@ def fuse_rrf(
                 keys_matched=prev.keys_matched or h.keys_matched,
             )
 
-    def rank(leg: list[ChunkHit]) -> dict[tuple[str, str, int, int], int]:
-        return {chunk_key(h): r + 1 for r, h in enumerate(leg)}
+    def rank(leg: list[ChunkHit]) -> dict[source_candidates.VersionKey, int]:
+        return {key_of(h): r + 1 for r, h in enumerate(leg)}
 
-    sem_rank, lex_rank, key_rank = rank(semantic), rank(lexical), rank(keyed)
+    sem_rank, lex_rank, key_rank, lit_rank = (
+        rank(semantic),
+        rank(lexical),
+        rank(keyed),
+        rank(literal),
+    )
     fused: list[ChunkHit] = []
     for key, h in by_key.items():
         score = 0.0
+        matched: list[str] = []
+        if key in lit_rank:
+            score += 1.0 / (RRF_K + lit_rank[key])
+            matched.append("literal")
         if key in sem_rank:
             score += 1.0 / (RRF_K + sem_rank[key])
+            matched.append("meaning")
         if key in lex_rank and h.lexical_score > 0:
             score += w_lex / (RRF_K + lex_rank[key])
+            matched.append("words")
         if key in key_rank:
             score += 1.0 / (RRF_K + key_rank[key])
-        fused.append(dataclasses.replace(h, score=score))
-    fused.sort(key=lambda h: (-h.score, h.distance, *chunk_key(h)))
+            matched.append("key")
+        fused.append(dataclasses.replace(h, score=score, matched=tuple(matched)))
+    fused.sort(key=fused_order)
     return fused[:top_k]
 
 
-def _structure(chunk_metadata: object) -> dict[str, Any]:
-    """The ChunkHit fields a chunk's metadata records (`read_structure`)."""
-    meta = read_structure(chunk_metadata)
+def one_leg(leg: str, hits: list[ChunkHit]) -> list[ChunkHit]:
+    """`hits`, one leg's page served unfused, each marked with what the leg matched; a
+    leg that names no match kind (one ordered by date, whose reads mark their hits with
+    `recent_match`) leaves them as they are."""
+    match = _LEG_MATCH.get(leg)
+    return [dataclasses.replace(h, matched=(match,)) for h in hits] if match else hits
+
+
+def recent_match(q: HybridSearchQuery) -> tuple[str, ...]:
+    """What matched each hit of a search ordered by date: a query word, or with no word
+    the literal alone, which the served hit names (`_as_search_hits`)."""
+    return ("words",) if q.tokens else ()
+
+
+def _structure(row: dict[str, Any]) -> dict[str, Any]:
+    """The ChunkHit fields of a chunk row beyond its key and provenance: what its
+    metadata records (`read_structure`) and why the original hid its text."""
+    meta = read_structure(row.get("chunk_metadata"))
     return {
+        "char_start": meta.start,
+        "line_start": meta.line_start,
         "section_path": meta.section_path,
         "revision": meta.revision,
         "format": meta.format,
         "block_type": meta.block_type,
         "locator": meta.locator,
         "noise": meta.noise,
+        "hidden": str(row.get("hidden_reason") or ""),
+        "hidden_spans": meta.hidden_spans,
     }
 
 
@@ -243,34 +335,64 @@ async def _no_hits() -> list[ChunkHit]:
     return []
 
 
+async def literal_scan(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> list[ChunkHit]:
+    """The literal leg: the chunks holding one of `q.literals` as a whole identifier,
+    nearest first, `q.top_k` of them. A scan of loom.chunks under that predicate, which
+    the text index prunes (`docset.literal_tokens`): no vector index is read, nor its
+    read recorded. A failure drops the leg, names it in `degraded` and keeps the search.
+    [] without terms, before any statement."""
+    if not q.literals:
+        return []
+    set_query_tag("knowledge.search.literal")
+    try:
+        return await _scan(dataclasses.replace(q, literal_leg=True), ch or _default_client())
+    except Exception as e:  # noqa: BLE001 — an additive leg never fails the search
+        literal_dropped(e)
+        return []
+
+
+def literal_dropped(reason: object = "") -> None:
+    """Record that a literal leg failed and its search went on without it:
+    `knowledge: literal_dropped` in `degraded`, with `reason` (the error, '' for none),
+    and the flag in the search's leg report (`lexical_leg.Report.literal_dropped`), which
+    the documents leg names."""
+    # Imported here: the report's module reads this one's query and hit.
+    from server.knowledge.app import lexical_leg
+
+    degradations.partial("knowledge", "literal_dropped", reason)
+    lexical_leg.note_literal_dropped()
+
+
 async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
     """One vector-ranked scan over loom.chunks with optional tag + recency
-    filters. Returns top-K by cosineDistance ascending.
+    filters. Returns top-K by cosineDistance ascending. An answer that reports
+    coverage counts the copies the scan withheld (`copy_freshness.counted_rows`).
     """
-    where, params = await _where(q, ch)
+    scope, params, held = await _held_where(q, ch)
+    where = _leaving_out(scope, params, held)
 
-    sql = f"""
+    async def nearest_rows(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
+        filters = where if counted is None else scope
+        columns, rows = counted_columns(counted)
+        # A statement that counts its withheld copies reads twice the rows.
+        limit = q.top_k * (2 if rows else 1)
+        sql = f"""
         SELECT
             namespace,
             source_uri,
             chunk_idx,
             doc_version,
-            content,
-            context,
-            tags,
-            chunk_metadata,
-            ingested_at,
-            agent,
-            session_id,
-            toString(source_class) AS source_class,
-            cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
+            {source_candidates.HIT_FIELDS},
+            cosineDistance(embedding, {{q:Array(Float32)}}) AS distance{columns}
         FROM loom.chunks
-        WHERE {" AND ".join(where)}
+        WHERE {" AND ".join(filters)}
         ORDER BY distance ASC
-        LIMIT {{top_k:UInt32}}
-        {vector_search_settings(table="loom.chunks")}
+        LIMIT {{top_k:UInt32}}{rows}
+        {vector_search_settings(limit=limit, table="loom.chunks")}
     """
-    rows = await ch.query_all(sql, params=params)
+        return await ch.query_all(sql, params=params, **lexical.text_index_settings(filters))
+
+    rows = await copy_freshness.counted_rows(held, params, int(q.top_k), nearest_rows)
     return [vector_hit(r, float(r["distance"])) for r in rows]
 
 
@@ -285,7 +407,7 @@ def vector_hit(row: dict[str, Any], distance: float) -> ChunkHit:
         context=row["context"],
         tags=list(row["tags"] or []),
         distance=distance,
-        **_structure(row.get("chunk_metadata")),
+        **_structure(row),
         score=1.0 - distance,
         ingested_at=row.get("ingested_at"),
         **_provenance(row),
@@ -311,14 +433,30 @@ async def _where(
 ) -> tuple[list[str], dict[str, Any]]:
     """The scope and filters of a statement that reads the request's namespaces'
     chunks, without the copies of an assigned source nobody verified within the bound
-    (`copy_freshness`). Every such statement takes its WHERE from here, so none can
-    read without the check. `other_models` turns the scope to the chunks no leg reads:
-    those stored under any embedding model but the request's."""
+    (`copy_freshness`). Every such statement takes its WHERE from here or from
+    `_held_where` and `_leaving_out`, so none can read without the check. `other_models`
+    turns the scope to the chunks no leg reads: those stored under any embedding model
+    but the request's."""
+    where, params, held = await _held_where(q, ch, other_models=other_models)
+    return _leaving_out(where, params, held), params
+
+
+async def _held_where(
+    q: HybridSearchQuery, ch: _CHClient, *, other_models: bool = False
+) -> tuple[list[str], dict[str, Any], copy_freshness.Withheld]:
+    """`_where` before the term that leaves the withheld copies out, and what that term
+    leaves out: a ranked statement that counts them (`copy_freshness.counted_rows`)
+    selects the term's positive form instead."""
     where, params = _common_where(q, other_models=other_models)
-    withheld = (await copy_freshness.withheld(q.org, q.namespaces, ch=ch)).sql(params)
-    if withheld:
-        where.append(withheld)
-    return where, params
+    return where, params, await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
+
+
+def _leaving_out(
+    where: list[str], params: dict[str, Any], held: copy_freshness.Withheld
+) -> list[str]:
+    """`where` with the term that leaves out the copies `held` names, bound in `params`."""
+    term = held.sql(params)
+    return [*where, term] if term else where
 
 
 def _common_where(
@@ -351,6 +489,9 @@ def _common_where(
         "embedding_dim > 0",
         live,
     ]
+    # Scope, not a filter: a vector index holds no hidden chunk, so it still serves.
+    if not q.include_hidden:
+        where.append("hidden = 0")
     filters, bound = _filters(q)
     return where + filters, params | bound
 
@@ -368,10 +509,9 @@ def _filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
     params: dict[str, Any] = {}
     if q.shared_only:
         where.append("user_id = '-'")
-    if q.tags:
-        match = "hasAll" if q.tags_every else "hasAny"
-        where.append(f"{match}(tags, {{tags:Array(String)}})")
-        params["tags"] = q.tags
+    tag_filter = exact_tag_filter(q.tags, every=q.tags_every, exclude=q.exclude_tags)
+    if tag_filter is not None:
+        where.append(tag_where(tag_filter, params))
     if q.since_seconds is not None:
         # Counted back from the time a search at a past time reads at.
         read_at = datetime.now(UTC) if q.record_ns is None else bound_time(q.record_ns)
@@ -410,6 +550,15 @@ def _filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
             clauses.append(f"startsWith(source_uri, {{pfx{i}:String}})")
             params[f"pfx{i}"] = p
         where.append("(" + " OR ".join(clauses) + ")")
+    if q.every_token:
+        terms, bound = lexical.every_token(q.every_token)
+        where += terms
+        params |= bound
+    terms, bound = docset_sql(q.docset)
+    where, params = where + terms, params | bound
+    if q.literal_leg and q.literals:
+        clause, bound = literal_any(q.literals)
+        where, params = [*where, clause], params | bound
     return where, params
 
 
@@ -422,8 +571,10 @@ async def lexical_search(
     document length both counted in the words of the chunk's context and text) among
     the chunks in which a query token has a positive count, top-K by BM25 descending,
     then by distance, then by key (`lexical_leg.rank`). Each hit also carries its
-    cosine distance so fusion has both legs for every candidate. Returns [] when the
-    query has no tokens or the corpus statistics are cold (no avgdl yet)."""
+    cosine distance so fusion has both legs for every candidate; with
+    `q.rows_after_fusion` the hits are keys and scores in that order, and no row is
+    read. Returns [] when the query has no tokens or the corpus statistics are cold
+    (no avgdl yet)."""
     if not q.tokens or not q.idfs or len(q.idfs) != len(q.tokens) or q.avgdl <= 0:
         return []
     # Imported here: the leg's module reads this one's query, hit and filters.
@@ -451,15 +602,27 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
     (`source_candidates.recent_statement`); the hit columns are then read at the page's
     exact keys (`source_candidates.chunks`, 64 a batch), so a row retired between the
     two reads drops out and no other version stands in. No vector is read and no hit
-    is scored: its distance is 1 and its score 0. No hit without tokens."""
-    if not q.tokens:
+    is scored: its distance is 1 and its score 0. A query with no word reads the chunks
+    that hold the request's literal (`contains`); no hit without either."""
+    if not q.tokens and q.docset.contains is None:
         return RecentPage([])
     ch = ch or _default_client()
-    where, params = await _where(q, ch)
-    sql, params = source_candidates.recent_statement(
-        where, {**params, "toks": q.tokens}, page_k=q.top_k, after=q.after
-    )
-    page = await ch.query_all(sql, params=params)
+    scope, params, held = await _held_where(q, ch)
+    params["toks"] = q.tokens
+    where = _leaving_out(scope, params, held)
+
+    async def read_order(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
+        sql, bound = source_candidates.recent_statement(
+            where if counted is None else scope,
+            params,
+            page_k=q.top_k,
+            after=q.after,
+            held=counted,
+        )
+        return await ch.query_all(sql, params=bound)
+
+    # An answer that reports coverage counts the copies the order withheld.
+    page = await copy_freshness.counted_rows(held, params, int(q.top_k), read_order)
     cut_at = None
     if page and len(page) >= q.top_k:
         last = page[-1]
@@ -470,6 +633,7 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
             int(last["doc_version"]),
         )
     keys = [source_candidates.chunk_key(r) for r in page]
+    matched = recent_match(q)
     columns: dict[source_candidates.ChunkKey, dict[str, Any]] = {}
     for start in range(0, len(keys), 64):
         batch = keys[start : start + 64]
@@ -487,9 +651,10 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
             context=columns[key]["context"],
             tags=list(columns[key]["tags"] or []),
             distance=1.0,
-            **_structure(columns[key].get("chunk_metadata")),
+            **_structure(columns[key]),
             ingested_at=columns[key].get("ingested_at"),
             dated_at=parse_iso_dt(ordered["dated_at"]),
+            matched=matched,
             **_provenance(columns[key]),
         )
         for ordered, key in zip(page, keys, strict=True)
@@ -507,7 +672,7 @@ async def answered_before(
     head check serves answered on an earlier page; a version the head refuses says
     nothing about the document's other versions, so the caller judges every one.
     Nothing without a position."""
-    if q.after is None or not addresses or not q.tokens:
+    if q.after is None or not addresses or (not q.tokens and q.docset.contains is None):
         return []
     ch = ch or _default_client()
     where, params = await _where(q, ch)
@@ -536,51 +701,13 @@ async def keys_search(
 ) -> list[ChunkHit]:
     """The exact-key leg: chunks whose `keys` (what their blocks define or read: a
     SQL statement's objects, a TOML key path) include one of the query's candidate
-    keys, the most keys matched first, then by cosine distance. The `keys` bloom
-    index skips the parts with none. Returns [] when the query names no key."""
+    keys, the most keys matched first, then by cosine distance, then by key
+    (`lexical_leg.keys_page`). The ranking reads no vector, and the rows and exact
+    distances are read at the page's keys. The `keys` bloom index skips the granules
+    with none. Returns [] when the query names no key, before any statement."""
     if not q.keys:
         return []
-    ch = ch or _default_client()
-    where, params = await _where(q, ch)
-    params["keys"] = list(q.keys)
-    where.append("hasAny(keys, {keys:Array(String)})")
-    sql = f"""
-        SELECT
-            namespace,
-            source_uri,
-            chunk_idx,
-            doc_version,
-            content,
-            context,
-            tags,
-            chunk_metadata,
-            ingested_at,
-            agent,
-            session_id,
-            toString(source_class) AS source_class,
-            cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
-            arrayIntersect(keys, {{keys:Array(String)}}) AS matched
-        FROM loom.chunks
-        WHERE {" AND ".join(where)}
-        ORDER BY length(matched) DESC, distance ASC
-        LIMIT {{top_k:UInt32}}
-    """
-    rows = await ch.query_all(sql, params=params)
-    return [
-        ChunkHit(
-            namespace=r["namespace"],
-            source_uri=r["source_uri"],
-            chunk_idx=int(r["chunk_idx"]),
-            doc_version=int(r["doc_version"]),
-            content=r["content"],
-            context=r["context"],
-            tags=list(r["tags"] or []),
-            distance=float(r["distance"]),
-            ingested_at=r.get("ingested_at"),
-            score=1.0 - float(r["distance"]),
-            keys_matched=tuple(str(k) for k in (r.get("matched") or [])),
-            **_structure(r.get("chunk_metadata")),
-            **_provenance(r),
-        )
-        for r in rows
-    ]
+    # Imported here: the leg's module reads this one's query, hit and filters.
+    from server.knowledge.app import lexical_leg
+
+    return (await lexical_leg.keys_page(q, ch=ch)).hits

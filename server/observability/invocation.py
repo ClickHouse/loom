@@ -11,15 +11,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
-import re
 from collections.abc import Iterator, Mapping
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple, cast
 
 from server.core.diagnostics import codes_only
 from server.core.errors import TIMEOUT_CODES, LoomServerError, error_class
-from server.core.naming import org_or_sentinel
+from server.core.naming import declared_id, org_or_sentinel
 
-_ID = re.compile(r"[a-zA-Z0-9_.:-]{1,128}")
+Transport = Literal["", "http", "mcp"]
 _declared: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
     "loom_invocation", default=None
 )
@@ -43,11 +42,14 @@ _ATTRIBUTES = {
     "conversation_id": "loom.prompt.conversation_id",
     "prompt_id": "loom.prompt.prompt_id",
     "tool_call_id": "loom.prompt.tool_call_id",
+    "client": "loom.call.client",
     "benchmark_run_id": "loom.benchmark.run_id",
     "benchmark_case_id": "loom.benchmark.case_id",
     "benchmark_variant": "loom.benchmark.variant",
 }
 _DECLARED = tuple(key for key in _ATTRIBUTES if key not in ("origin", "transport", "caller_type"))
+# What a nested bind keeps from the call it runs in.
+_INHERITED = ("transport", "prompt_id", "tool_call_id")
 # A caller cannot claim to be a worker: the server binds that origin itself.
 _ORIGINS = {"tool", "hook", "unknown"}
 _CALLERS = {"plugin", "sdk", "cli", "agent"}
@@ -56,14 +58,10 @@ _REFUSALS = {"input", "auth", "capacity"}
 _TOOL_OBSERVATION = {"langfuse.observation.type": "tool"}
 
 
-def _identifier(value: Any) -> str:
-    return value if isinstance(value, str) and _ID.fullmatch(value) else ""
-
-
 def parse(value: Any) -> dict[str, str]:
     """The caller metadata a request may declare, dropping anything malformed."""
     source = value if isinstance(value, dict) else {}
-    parsed = {key: _identifier(source.get(key)) for key in _DECLARED}
+    parsed = {key: declared_id(source.get(key)) for key in _DECLARED}
     caller = source.get("caller_type")
     if isinstance(caller, str) and caller in _CALLERS:
         parsed["caller_type"] = caller
@@ -87,17 +85,38 @@ def from_headers(headers: Mapping[str, str]) -> dict[str, str]:
 
 @contextlib.contextmanager
 def bind(values: Mapping[str, str]) -> Iterator[None]:
-    token = _declared.set(dict(values))
+    """Declare `values` for the block. A nested bind keeps each `_INHERITED` value of the
+    enclosing call that it does not name: a worker pass run inside a request still runs
+    under its transport and books to its turn."""
+    outer = _declared.get() or {}
+    kept = {key: outer[key] for key in _INHERITED if outer.get(key)}
+    token = _declared.set({**kept, **values})
     try:
         yield
     finally:
         _declared.reset(token)
 
 
+def declared(key: str) -> str:
+    """The value this request declared for `key` (any `_ATTRIBUTES` key, `origin` and
+    `transport` included); '' when absent."""
+    return (_declared.get() or {}).get(key, "")
+
+
+def call_transport() -> Transport:
+    """The transport `mcp_call` or `http_call` bound for the call in flight: '' outside
+    one (a worker, an internal call, a test)."""
+    value = declared("transport")
+    return cast(Transport, value) if value in ("http", "mcp") else ""
+
+
 def stamp(span: Any) -> None:
-    for key, value in (_declared.get() or {}).items():
+    values = _declared.get() or {}
+    for key, value in values.items():
         span.set_attribute(_ATTRIBUTES[key], value)
         span.set_attribute("langfuse.trace.metadata.loom_" + key, value)
+    if conversation := values.get("conversation_id"):
+        span.set_attribute("gen_ai.conversation.id", conversation)
 
 
 def enclosing_span() -> Any:

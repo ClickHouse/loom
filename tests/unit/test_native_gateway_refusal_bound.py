@@ -31,11 +31,18 @@ class RefusalBody(httpx.AsyncByteStream):
                 self.cancelled = True
         if self.kind == "success":
             self.chunks += 1
-            answer = {
-                "choices": [{"delta": {"content": "answer"}, "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
-            }
-            yield b"data: " + json.dumps(answer).encode() + b"\n\ndata: [DONE]\n\n"
+            # The OpenAI provider's Responses API events, in one chunk.
+            frames = [
+                {"type": "response.output_text.delta", "output_index": 0, "delta": "answer"},
+                {
+                    "type": "response.completed",
+                    "response": {
+                        "status": "completed",
+                        "usage": {"input_tokens": 1, "output_tokens": 1},
+                    },
+                },
+            ]
+            yield b"".join(b"data: " + json.dumps(f).encode() + b"\n\n" for f in frames)
         elif self.kind == "oversized":
             for _ in range(8):
                 self.chunks += 1
@@ -84,8 +91,8 @@ async def native_response(monkeypatch: pytest.MonkeyPatch, body: RefusalBody) ->
     )
     monkeypatch.setattr(agent_http, "get_model_client", _http.get_model_client)
 
-    async def request(*_: object) -> tuple[str, dict, dict]:
-        return "https://gateway.example/v1/chat/completions", {"X-Agent": "test"}, {"model": "m"}
+    async def request(*_: object) -> tuple[str, dict, dict, list]:
+        return "https://gateway.example/v1/responses", {"X-Agent": "test"}, {"model": "m"}, []
 
     monkeypatch.setattr(agent_http.HTTPAgentModel, "_request", request)
     try:
@@ -183,7 +190,7 @@ def test_past_its_cap_the_least_recently_held_identity_goes(
     gateway_settings: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "inference_refusal_cooldown_seconds", 30.0)
-    monkeypatch.setattr(gateway._held, "maxsize", 2)
+    monkeypatch.setattr(gateway._held, "_maxsize", 2)
     for agent in ("a", "b", "c"):
         gateway._hold(_refused(agent), {"code": "agent_denied"}, wait=False)
     held = [gateway.identity_of(_refused(a).request.headers) in gateway._held for a in "abc"]

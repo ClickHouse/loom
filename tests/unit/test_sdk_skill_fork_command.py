@@ -7,6 +7,7 @@ the command line, 0 when none is. Each test says in its docstring which defect f
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 from pathlib import Path
@@ -14,7 +15,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli
+from loom import cli, cli_output, cli_skill_fork
 
 from server.core.errors import LoomServerError
 from server.identity.api.models_skills import (
@@ -29,6 +30,8 @@ from server.identity.app.skill_fork import handle_skill_fork
 from server.identity.app.skill_save import handle_skill_save
 from server.identity.app.skills import handle_skill_check, handle_skill_get, handle_skill_list
 from tests.unit import skill_store
+from tests.unit.cli_commands import parsed, session_of
+from tests.unit.cli_notes import NOTED, NOTES, noted
 from tests.unit.principals import NAMESPACE, ORG, acting_as, principal
 from tests.unit.skill_store import ORIGINAL, Skills, folder, save_input
 
@@ -141,7 +144,7 @@ def test_fork_without_apply_writes_nothing(
         "next revision: 1 (a new skill)\n"
         "replaces: nothing\n"
         "nothing was saved. To fork:\n"
-        f"  loom skill fork {SKILL} --namespace {NAMESPACE} --apply\n"
+        f"  loom skill fork {SKILL} --namespace {NAMESPACE} --apply --org {ORG}\n"
     )
     assert server.ops() == ["skill.get", "skill.list", "skill.check"]
     assert server.store.rows == before
@@ -189,7 +192,8 @@ def test_fork_plan_says_equal_text_records_the_original(
     assert "next revision: 2\n" in out
     assert "---" not in out and "are removed" not in out
     assert out.endswith(
-        f"  loom skill fork {SKILL} --namespace {NAMESPACE} --apply --expected-revision 1\n"
+        f"  loom skill fork {SKILL} --namespace {NAMESPACE} --apply --expected-revision 1 "
+        f"--org {ORG}\n"
     )
 
 
@@ -227,7 +231,7 @@ def test_fork_plan_prints_the_command_with_the_revision_it_read(
     new = capsys.readouterr().out.splitlines()[-1]
     assert new == (
         f"  loom skill fork {SKILL} --namespace {NAMESPACE} --apply "
-        "--note 'for the shop'\"'\"'s team'"
+        f"--note 'for the shop'\"'\"'s team' --org {ORG}"
     )
     _save_by_hand(folder(body="First."))
     _save_by_hand(folder(body="Second."), 1)
@@ -238,7 +242,64 @@ def test_fork_plan_prints_the_command_with_the_revision_it_read(
     assert f"replaces: revision 2 (draft), saved by human:alice@example.com at {saved_at}\n" in out
     assert out.endswith(
         "nothing was saved. To fork:\n"
-        f"  loom skill fork {SKILL} --namespace {NAMESPACE} --apply --expected-revision 2\n"
+        f"  loom skill fork {SKILL} --namespace {NAMESPACE} --apply --expected-revision 2 "
+        f"--org {ORG}\n"
+    )
+
+
+def test_the_fork_command_carries_the_session_options(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command of a fork plan, in the text or in `command` of the `--json`
+    plan, leaves out the `--org` and `--server` the plan was read with: copied, it forks
+    into the org and on the server of the default session. Fails too when a plan given no
+    session option prints one."""
+    server.store.original(folder())
+    flags = ["--note", "for the shop's team", "--server", "https://loom.example"]
+    assert _fork(*flags) == 0
+    line = capsys.readouterr().out.splitlines()[-1].strip()
+    assert line == (
+        f"loom skill fork {SKILL} --namespace {NAMESPACE} --apply "
+        f"--note 'for the shop'\"'\"'s team' --org {ORG} --server https://loom.example"
+    )
+    again = parsed(line)
+    assert (again.skill, again.namespace, again.apply) == (SKILL, NAMESPACE, True)
+    assert again.note == "for the shop's team"
+    assert session_of(line) == (ORG, "https://loom.example", None)
+    assert _fork(*flags, "--json") == 0
+    assert json.loads(capsys.readouterr().out)["command"] == line
+    original = {"namespace": ORIGINAL, "name": NAME, "revision": 1, "content_sha256": "a" * 64}
+    bare = cli_skill_fork.fork_plan(NAMESPACE, None, original, {}, {}, {})
+    assert bare["command"] == f"loom skill fork {SKILL} --namespace {NAMESPACE} --apply"
+
+
+def test_the_fork_command_holds_no_credential_of_the_server_address(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `command` of the `--json` plan, or anything else the plan prints,
+    holds the fragment of the `--server` the plan was read with, where a credential can
+    ride."""
+    server.store.original(folder())
+    for flags in (["--json"], []):
+        assert _fork("--server", "https://loom.example#s3cret", *flags) == 0
+        printed = capsys.readouterr()
+        assert "s3cret" not in printed.out + printed.err
+        if flags:
+            command = json.loads(printed.out)["command"]
+        else:
+            command = printed.out.splitlines()[-1].strip()
+        assert command == (
+            f"loom skill fork {SKILL} --namespace {NAMESPACE} --apply "
+            f"--org {ORG} --server https://loom.example"
+        )
+        assert "#" not in command
+    # An address the printer cannot show: the field holds the placeholder as one word.
+    original = {"namespace": ORIGINAL, "name": NAME, "revision": 1, "content_sha256": "a" * 64}
+    hidden = argparse.Namespace(server="https://ci:8443/s3cret@loom.example")
+    session = cli_output.session_words(hidden)
+    plan = cli_skill_fork.fork_plan(NAMESPACE, None, original, {}, {}, {}, session)
+    assert plan["command"] == (
+        f"loom skill fork {SKILL} --namespace {NAMESPACE} --apply --server '<server-url>'"
     )
 
 
@@ -299,9 +360,47 @@ def test_fork_plan_json_is_one_object(server: _Server, capsys: pytest.CaptureFix
         "records_original": False,
         "diff": plan["diff"],
         "names_original_namespace": [],
-        "command": f"loom skill fork {SKILL} --namespace {NAMESPACE} --apply --expected-revision 1",
+        "command": f"loom skill fork {SKILL} --namespace {NAMESPACE} --apply "
+        f"--expected-revision 1 --org {ORG}",
     }
     assert "-Our own line." in plan["diff"] and "+Roll back with the last tag." in plan["diff"]
+
+
+def test_fork_prints_the_servers_notes_on_standard_error(
+    server: _Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the plan is printed without the notes of the answers it shows (the
+    original's read, the target's and the check), in text or under `--json`, whose object
+    is the plan and holds neither key; when a line those answers share is printed twice;
+    when the notes of the listing behind the replaced revision, which is not printed,
+    are; when the line that says no published skill is read comes without the notes of
+    that read or before them; when a fork prints its text without the notes of its
+    answer; or when `--apply --json`, whose answer holds both keys, prints them again."""
+    server.store.original(folder())
+    _save_by_hand(folder(body="Our own line."))
+    plain = []
+    for flags in ((), ("--json",)):
+        assert _fork(*flags) == 0
+        plain.append(capsys.readouterr())
+        assert plain[-1].err == ""
+    for op in ("skill.get", "skill.check", "skill.fork"):
+        noted(monkeypatch, HANDLERS, op)
+    noted(monkeypatch, HANDLERS, "skill.list", {"degraded": ["the listing"]})
+    for flags, before in zip(((), ("--json",)), plain, strict=True):
+        assert _fork(*flags) == 0
+        printed = capsys.readouterr()
+        assert (printed.out, printed.err) == (before.out, NOTES)
+    assert _fork(skill=f"{ORIGINAL}/no-such") == 1
+    assert capsys.readouterr().err == NOTES + MISSING.replace(NAME, "no-such")
+    assert _fork("--apply", "--expected-revision", "1") == 0
+    printed = capsys.readouterr()
+    assert printed.out.startswith(f"saved {FORK} revision 2 as a draft")
+    assert printed.err == NOTES
+    # The same fork again changes nothing, and its answer is printed whole.
+    assert _fork("--apply", "--expected-revision", "2", "--json") == 0
+    printed = capsys.readouterr()
+    answer = json.loads(printed.out)
+    assert printed.err == "" and {name: answer[name] for name in NOTED} == NOTED
 
 
 def test_fork_plan_of_an_unreadable_original_exits_1_and_reads_no_further(
@@ -363,7 +462,7 @@ def test_a_draft_saved_after_the_plan_gives_a_conflict(
     server.store.original(folder())
     _save_by_hand(folder(body="First."))
     assert _fork() == 0
-    assert capsys.readouterr().out.endswith("--apply --expected-revision 1\n")
+    assert capsys.readouterr().out.endswith(f"--apply --expected-revision 1 --org {ORG}\n")
     _save_by_hand(folder(body="Second."), 1)
     assert _fork("--apply", "--expected-revision", "1") == 1
     out = capsys.readouterr().out
@@ -382,7 +481,9 @@ def test_fork_apply_prints_the_original_and_the_findings(
     lines = capsys.readouterr().out.splitlines()
     assert lines[:3] == [
         f"saved {FORK} revision 1 as a draft (content_sha256 {sha})",
-        "Waits for an administrator other than its author, signed in as a person.",
+        "The draft is not served until it is published. second-admin@example.com can "
+        "publish it from the dashboard, the CLI or an SDK; an agent's tool connection does "
+        "not publish.",
         f"Forked from {SKILL}, revision 1.",
     ]
     assert [line.split()[:2] for line in lines[3:]] == [["finding", "original_namespace"]]

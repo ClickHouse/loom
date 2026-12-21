@@ -90,7 +90,7 @@ async def test_the_census_counts_the_copies_promoted_from_a_summary_of_the_users
     )
     assert await _left(ch, "alice") == 3
     assert await _left(ch, "bob") == 1
-    assert erasure_census.steps_to_reopen({HISTORY: 2}, "user_id") == {"shared_versions.delete"}
+    assert erasure_census.steps_to_reopen({HISTORY: 2}, "user_id") == {"memory.retire"}
 
     assert await memory_steps.delete_shared_versions_by_user("o", "alice", ch=ch) == 3
 

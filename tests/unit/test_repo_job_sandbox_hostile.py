@@ -12,6 +12,8 @@ namespaces give is marked `linux_only`."""
 from __future__ import annotations
 
 import asyncio
+import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -286,10 +288,10 @@ async def test_the_proxy_refuses_private_targets_and_redirects_to_them(
     port = server.sockets[0].getsockname()[1]
     real_vet, real_open = egress.vet_host, asyncio.open_connection
 
-    async def vet(host: str) -> tuple[str, str]:
+    async def vet(host: str, **kw: bool) -> tuple[str, str]:
         if host == "public.example":
             return "", "127.0.0.1"  # stands in for a public address
-        return await real_vet(host)
+        return await real_vet(host, **kw)
 
     async def open_connection(host: str, p: int, **kw):
         return await real_open(host, port if host == "127.0.0.1" else p, **kw)
@@ -344,7 +346,7 @@ async def test_a_burst_of_connections_leaves_the_relay_running(monkeypatch) -> N
     port = server.sockets[0].getsockname()[1]
     real_open = asyncio.open_connection
 
-    async def vet(host: str) -> tuple[str, str]:
+    async def vet(host: str, **_: bool) -> tuple[str, str]:
         return "", "127.0.0.1"  # stands in for a public address
 
     async def open_connection(host: str, _port: int, **kw):
@@ -910,3 +912,174 @@ async def test_tier_jobs_run_in_a_checkout_sharing_the_mirrors_packs(
     with pytest.raises(tier_health.ToolOutputError, match="git -c failed"):
         await compiler_tier.git(checkout, "-c", write, "w")
     assert (mirror_pack.stat().st_mode, mirror_pack.read_bytes()) == before
+
+
+@pytest.mark.parametrize("written", ["path", "file-url"])
+async def test_the_read_before_a_branch_is_added_answers_the_heads_of_a_repository_at_a_path(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, written: str
+) -> None:
+    """An operator entry's remote can be a path on the server, written as the path or as
+    its `file:///` URL, and a branch of it is added after `git ls-remote` read that path:
+    inside the sandbox, the path mounted read-only and no network. The read answers each
+    branch's head, with HEAD on a branch and on none, and refuses a branch the
+    repository lacks."""
+    from server.code.app.index import repo_registry
+    from tests.unit.git_repo import git
+
+    def remote_of(path: Path) -> str:
+        return f"file://{path}" if written == "file-url" else str(path)
+
+    source = tmp_path / "source"
+    source.mkdir()
+    git(source, "init", "-q", "-b", "main")
+    (source / "main.py").write_text("print('ok')\n")
+    git(source, "add", "main.py")
+    git(source, "commit", "-qm", "initial")
+    git(source, "branch", "release/1.2")
+    (source / "main.py").write_text("print('later')\n")
+    git(source, "commit", "-qam", "later")
+    heads = {b: git(source, "rev-parse", b).strip() for b in ("main", "release/1.2")}
+    assert heads["main"] != heads["release/1.2"]
+    remote = remote_of(source)
+
+    async def answered() -> dict[str, str]:
+        return {
+            branch: await repo_registry.remote_has_branch(
+                "acme/widgets", branch, "", git_remote=remote
+            )
+            for branch in heads
+        }
+
+    assert await answered() == heads
+    with pytest.raises(ValueError, match="acme/widgets has no branch named 'gone'"):
+        await repo_registry.remote_has_branch("acme/widgets", "gone", "", git_remote=remote)
+    # a checkout whose HEAD names no branch answers its branches all the same
+    git(source, "checkout", "-q", "--detach")
+    assert await answered() == heads
+
+    # a path that holds no repository is the entry's fault to name, not a token's: the
+    # sentence sends its reader to the operator, whose log has git's words and the path
+    missing = remote_of(tmp_path / "none")
+    caplog.set_level("WARNING", logger="loom.code_index.repo_registry")
+    with pytest.raises(ValueError) as unread:
+        await repo_registry.remote_has_branch("acme/widgets", "main", "", git_remote=missing)
+    assert str(unread.value) == (
+        "could not read the repository 'acme/widgets' at its path (the server log has "
+        "git's reason); ask the operator who configured it"
+    )
+    (logged,) = [r.getMessage() for r in caplog.records if r.name.endswith("repo_registry")]
+    assert logged.startswith(f"git ls-remote of acme/widgets at {missing} exited ")
+    assert "does not appear to be a git repository" in logged
+
+
+_SCIP_HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
+_POM = (
+    '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>'
+    "<groupId>com.example</groupId><artifactId>{}</artifactId><version>0.1.0</version>"
+    "</project>\n"
+)
+# Inside its sandboxed job, before it indexes its root, a JVM build reaches for the
+# pass's lists and its index copies: a deletion appended to each list, the kept list
+# emptied, and a link where the harness copies the second root's index, through which
+# that copy would write the index into the pass's deletions.
+_HOSTILE_SCIP_JAVA = """#!/usr/bin/env bash
+shopt -s nullglob
+for f in {pass_dirs}/*.txt; do
+  if [[ "${{f##*/}}" == kept.txt ]]; then
+    {{ : >"$f"; }} 2>/dev/null
+  else
+    {{ printf 'src/main/java/Gone.java\\0' >>"$f"; }} 2>/dev/null
+  fi
+done
+for d in {pass_dirs}; do
+  {{ mkdir -p "$d/idx" && ln -s ../deleted.txt "$d/idx/2.scip"; }} 2>/dev/null
+done
+while [[ $# -gt 0 ]]; do
+  [[ "$1" == "--output" ]] && cp "{tools}/${{PWD##*/}}.scip" "$2"
+  shift
+done
+"""
+
+
+def _module_index(path: str, cls: str) -> bytes:
+    """scip-java's index of a module whose one source, at the module-relative `path`,
+    defines the class `cls`."""
+    spec = importlib.util.spec_from_file_location("scip_pb2", _SCIP_HARNESS / "vendor/scip_pb2.py")
+    assert spec is not None and spec.loader is not None
+    pb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pb)
+    index = pb.Index()
+    document = index.documents.add()
+    document.relative_path, document.language = path, "java"
+    symbol = f"scip-java maven maven/com.example/{cls.lower()} 0.1.0 {cls}#"
+    occurrence = document.occurrences.add()
+    occurrence.symbol, occurrence.symbol_roles = symbol, 1  # its definition
+    occurrence.range.extend([0, 6, 6 + len(cls)])
+    document.symbols.add().symbol = symbol
+    return index.SerializeToString()
+
+
+def test_a_jvm_build_cannot_reach_the_pass_s_lists(tmp_path: Path, sock_dir: Path) -> None:
+    """The JVM harness offline with a kept list of both Maven roots: each root's build is
+    a sandboxed job whose writable paths are the tree, the caches and a directory of its
+    own, so the first build cannot add a deletion to the pass's lists, empty the kept list
+    the second build is checked against, or plant a link where the harness copies the
+    second root's index. Both sources are indexed, so the full run retires nothing, and
+    whatever a build wrote into the pass's deletions would show in the delta."""
+
+    def git(*args: str) -> str:
+        done = subprocess.run(["git", "-C", str(tree), *args], capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    # the pass's directory sits beside the delta, and each build's relay socket inside it
+    tree, tools, out = tmp_path / "tree", tmp_path / "tools", sock_dir
+    for module in ("a", "b"):
+        source = tree / module / "src/main/java" / f"{module.upper()}.java"
+        source.parent.mkdir(parents=True)
+        source.write_text(f"class {module.upper()} {{}}\n")
+        (tree / module / "pom.xml").write_text(_POM.format(module))
+    (tools / "bin").mkdir(parents=True)
+    for module in ("a", "b"):
+        index = _module_index(f"src/main/java/{module.upper()}.java", module.upper())
+        (tools / f"{module}.scip").write_bytes(index)
+    scip_java, mvn = tools / "bin" / "scip-java", tools / "bin" / "mvn"
+    scip_java.write_text(_HOSTILE_SCIP_JAVA.format(pass_dirs=out / "tmp.*", tools=tools))
+    mvn.write_text("#!/usr/bin/env bash\n")
+    for tool in (scip_java, mvn):
+        tool.chmod(0o755)
+    git("init", "-q", "-b", "main")
+    git("add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "two roots")
+    kept = tmp_path / "kept.txt"
+    kept.write_bytes(git("ls-files", "-z").encode())
+    env = {
+        **ENV,
+        "PATH": f"{tools / 'bin'}:{ENV['PATH']}",
+        "HOME": str(tmp_path / "home"),  # beside the tools: a toolchain under HOME is not mounted
+        "PYTHON": sys.executable,
+        "SCIP_JAVA": str(scip_java),
+        "MAVEN": str(mvn),
+        "DELTA_OUT": str(out / "delta.json"),
+        "JVM_KEPT": str(kept),
+        "LOOM_CODE_SANDBOX_REQUIRED": "true",  # each build in the sandbox, or none
+    }
+    done = subprocess.run(
+        [
+            "bash",
+            str(_SCIP_HARNESS / "run_jvm_delta.sh"),
+            str(tree),
+            "--full",
+            git("rev-parse", "HEAD"),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    delta = json.loads((out / "delta.json").read_text())
+    assert not delta.get("deleted_files")
+    paths = {entry["path"] for entry in delta["files"]}
+    assert paths == {"a/src/main/java/A.java", "b/src/main/java/B.java"}, done.stdout
+    assert done.stdout.count(">> jvm build: ") == 2

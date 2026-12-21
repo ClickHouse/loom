@@ -5,7 +5,7 @@ Documents have one clock, the record time. `loom.chunks` keeps the chunks of eve
 published ingestion and `loom.chunk_supersessions` when each was retired, so the
 passages a namespace served at a record time are read with `live_chunk_at_sql`. A
 document unchanged since the time asked answers its current row (`exact`); one written
-since answers the passages of then with today's title, tags and metadata
+since answers the passages of then with today's title, description, tags and metadata
 (`identified`): the full text of an earlier ingestion is not stored.
 
 What such a read never returns: a chunk an erasure stamped, a document an unfinished
@@ -29,7 +29,6 @@ from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import AsOfAmbiguousError, PastTimeUnsupportedError, ValidationError
 from server.core.past_time import (
     KIND_LEVELS,
-    Coverage,
     Gap,
     GapReason,
     Instants,
@@ -41,10 +40,12 @@ from server.core.past_time import (
     resolve_instants,
     settled_at,
 )
+from server.core.read_envelope import Coverage
 from server.core.repo_base import _default_client
 from server.embedding import get_embedder
+from server.embedding.bound import bounded_embed
 from server.erasure.app import ledger_reads
-from server.erasure.domain.scopes import may_cover
+from server.erasure.domain.scopes import may_cover_documents
 from server.identity.app.registration import namespace_retention_days
 from server.knowledge.api.models_knowledge import (
     DocumentPassage,
@@ -54,7 +55,13 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchOutput,
     _SearchHit,
 )
-from server.knowledge.app import copy_freshness, search, vector_index_read
+from server.knowledge.app import (
+    copy_freshness,
+    discussion_hits,
+    lexical_leg,
+    search,
+    vector_index_read,
+)
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import past_time as store
@@ -67,10 +74,15 @@ from server.settings import settings
 # Why the block of a document read names every other kind at `none`.
 _ONE_KIND = "this read answers one kind"
 _NO_ORDINARY_ROW = "mirrored copies keep no history"
-_IDENTIFIED = KIND_LEVELS["documents"][1]
+# Why passages answer at `identified`. A get answers the head row's description beside its
+# title and tags; a search hit carries none, so a search gives the kind's own reason.
+_IDENTIFIED_PASSAGES = "the passages recorded then, with today's title, description and tags"
+# A document deleted since answers its passages with none of today's fields.
+_IDENTIFIED_DELETED = "the passages recorded then, of a document deleted since"
+_IDENTIFIED_SEARCH = KIND_LEVELS["documents"][1]
 
 _TODAYS_EXACT = ["access"]
-_TODAYS_PASSAGES = ["access", "title", "tags"]
+_TODAYS_PASSAGES = ["access", "title", "description", "tags"]
 _TODAYS_SEARCH = ["access", "title", "tags", "ranking", "vectors"]
 # The words of the gap `cut` on a search that left out a document it could return.
 _UNSEARCHED = (
@@ -113,9 +125,9 @@ class _Found:
     """What a read learned beside its answer, for the coverage block."""
 
     level: Level = "identified"
-    reason: str | None = _IDENTIFIED
+    reason: str | None = _IDENTIFIED_PASSAGES
     todays: list[str] = dataclasses.field(default_factory=lambda: list(_TODAYS_PASSAGES))
-    # Answers whose text is an earlier ingestion's while their title and tags are today's.
+    # Answers whose text is an earlier ingestion's while what `todays` names is today's.
     todays_count: int = 0
     # Documents served although a restore without a recorded delete followed the time.
     unrecorded: int = 0
@@ -147,8 +159,14 @@ async def _coverage(org: str, namespace: str, asked: _Asked, found: _Found) -> C
     chunk_days = await _retention_days(org, namespace)
     audit_days = int(settings.retention_audit_log_days)
     # A chunk the window removed is gone, and so is a restore's record: either may have
-    # left since a time older than its window.
-    if any(days > 0 and at < now - timedelta(days=days) for days in (chunk_days, audit_days)):
+    # left since a time older than its window. So may a replaced version of a document
+    # of class `imported`: it was live at the time asked and the purge deletes it once
+    # the window has passed, in a namespace that holds such a document.
+    windows = (timedelta(days=chunk_days), timedelta(days=audit_days))
+    purge = timedelta(seconds=int(settings.knowledge_retired_version_purge_seconds))
+    if any(window and at < now - window for window in windows) or (
+        purge and at < now - purge and await store.holds_imported(org, namespace)
+    ):
         reasons.append(("retention_window", None))
     if not asked.instants.settled:
         reasons.append(("pending", None))
@@ -192,7 +210,8 @@ async def _fenced(org: str, namespace: str, user_id: str, oldest: datetime) -> b
         ledger_reads.LEDGER_CLOCK_MARGIN_S,
     )
     return any(
-        may_cover(str(row["scope_type"]), str(row["scope_value"]), namespace) for row in rows
+        may_cover_documents(str(row["scope_type"]), str(row["scope_value"]), namespace)
+        for row in rows
     )
 
 
@@ -253,7 +272,9 @@ def _now() -> _Asked:
 async def _missing(
     input: KnowledgeGetInput, asked: _Asked, found: _Found | None = None
 ) -> KnowledgeGetOutput:
-    block = await _coverage(input.org, input.namespace, asked, found or _Found())
+    # An answer that holds no document names only `access` as today's.
+    found = dataclasses.replace(found or _Found(), todays=list(_TODAYS_EXACT))
+    block = await _coverage(input.org, input.namespace, asked, found)
     return KnowledgeGetOutput(found=False, source_uri=input.source_uri, history_coverage=block)
 
 
@@ -267,7 +288,7 @@ async def _exact(input: KnowledgeGetInput, head: DocumentRow, asked: _Asked) -> 
         input.namespace, input.source_uri, revision=head.revision, doc_version=head.version
     )
     found = _Found(level="exact", reason=None, todays=list(_TODAYS_EXACT))
-    return _get_output(head, input.source_uri).model_copy(
+    return _get_output(head, input.source_uri, include_hidden=input.include_hidden).model_copy(
         update={
             "as_recorded": "exact",
             "doc_version": head.version,
@@ -281,6 +302,7 @@ async def _exact(input: KnowledgeGetInput, head: DocumentRow, asked: _Asked) -> 
 
 
 async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput:
+    # served: hidden_text.served
     org, ns, uri = input.org, input.namespace, input.source_uri
     # A withheld copy is not read: it answers as an address that holds nothing.
     head = (
@@ -310,6 +332,7 @@ async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput
 
 
 async def _get_revision(input: KnowledgeGetInput, revision: int) -> KnowledgeGetOutput:
+    # served: hidden_text.served
     org, ns, uri = input.org, input.namespace, input.source_uri
     head = (
         None  # a withheld copy, as in `_get_at`
@@ -335,8 +358,8 @@ async def _identified(
     asked: _Asked,
     found: _Found,
 ) -> KnowledgeGetOutput:
-    """The passages of an earlier ingestion with the head row's title, tags and
-    metadata, which are today's; none of the three for a document deleted now, whose
+    """The passages of an earlier ingestion with the head row's title, description, tags
+    and metadata, which are today's; none of the four for a document deleted now, whose
     row is no longer the document's."""
     from server.knowledge.domain.sources import json_object
 
@@ -361,8 +384,14 @@ async def _identified(
                 section_path=list(meta.section_path),
                 doc_version=int(r["doc_version"]),
                 revision=meta.revision,
+                hidden=str(r["hidden_reason"] or ""),
             )
         )
+    # Passages the original hid are left out unless a person asked for them, and counted.
+    shown = [
+        p for p, r in zip(passages, rows, strict=True) if input.include_hidden or not r["hidden"]
+    ]
+    omitted = len(passages) - len(shown)
     newest = max(passages, key=lambda p: p.doc_version)
     retired = (await store.retirements(org, ns, [uri], [newest.doc_version])).get(
         (uri, newest.doc_version)
@@ -378,11 +407,12 @@ async def _identified(
     note_document(ns, uri, revision=newest.revision, doc_version=newest.doc_version)
     found.todays_count = 0 if deleted else 1
     if deleted:
-        found.todays = list(_TODAYS_EXACT)
+        found.reason, found.todays = _IDENTIFIED_DELETED, list(_TODAYS_EXACT)
     return KnowledgeGetOutput(
         found=True,
         source_uri=uri,
         title=None if deleted else head.title,
+        description=None if deleted else head.description,
         content=None,
         tags=None if deleted else head.tags,
         metadata=None if deleted else json_object(head.metadata),
@@ -393,7 +423,8 @@ async def _identified(
         doc_id=head.doc_id,
         revision=newest.revision,
         as_recorded="identified",
-        passages=passages,
+        passages=shown,
+        hidden_omitted=omitted,
         doc_version=newest.doc_version,
         recorded_at=bound_time(newest.doc_version),
         since=since,
@@ -403,12 +434,77 @@ async def _identified(
     )
 
 
+# ------------------------------------------------------------------ passages as served
+
+
+@dataclass(frozen=True)
+class ServedPassages:
+    """The stored text of passages a run was served, and what the documents are now."""
+
+    # By (source_uri, doc_version, chunk_idx).
+    text: dict[tuple[str, int, int], str]
+    # The (source_uri, doc_version) of each ingestion that is still stored.
+    stored: frozenset[tuple[str, int]]
+    # Each document's live revision number and ingestion stamp; a document with no
+    # live ingestion is absent.
+    live: dict[str, tuple[int, int]]
+    # When each ingestion was retired, by (source_uri, doc_version).
+    retired: dict[tuple[str, int], datetime]
+
+
+async def passages_as_served(
+    org: str, namespace: str, named: dict[str, list[tuple[int, int]]]
+) -> ServedPassages:
+    """The passages `named` lists for each document of the namespace, each an
+    (ingestion stamp, chunk) with chunk -1 for the whole document, as they are stored
+    now, by the rules of a document read at a past time: a chunk an erasure stamped,
+    a document an unfinished erasure may cover, and a copy of an assigned source nobody
+    verified within the bound are not returned, and answer as passages never stored.
+    A retired ingestion is read: its text is what the run was served. The whole
+    document's text is not read: `knowledge.get(revision=...)` returns it.
+
+    Under the Postgres authority the read starts once ClickHouse holds what the
+    namespace committed, or answers 503 PROJECTION_BEHIND."""
+    # served: hidden_text.served
+    uris = await copy_freshness.served(org, namespace, list(named))
+    passages = [(uri, v, idx) for uri in uris for v, idx in named[uri] if idx >= 0]
+    wholes = [(uri, v) for uri in uris for v, idx in named[uri] if idx < 0]
+    async with pg_validation.published_reads(org, [namespace]):
+        with sequential_reads(), query_tag("knowledge.past_time.as_served"):
+            rows = await store.passages_named(org, namespace, passages, wholes)
+            retired = await store.retirements(
+                org, namespace, uris, sorted({v for _, v, _ in passages} | {v for _, v in wholes})
+            )
+            heads = await documents_repo.revision_heads(org, namespace, uris)
+    oldest: dict[str, datetime] = {}
+    for r in rows:
+        user = str(r["user_id"])
+        oldest[user] = min(oldest.get(user, r["ingested_at"]), r["ingested_at"])
+    # After the rows were read: an erasure registered meanwhile is seen.
+    fenced = {user for user, first in oldest.items() if await _fenced(org, namespace, user, first)}
+    kept = [r for r in rows if str(r["user_id"]) not in fenced]
+    hidden = {str(r["source_uri"]) for r in rows if str(r["user_id"]) in fenced}
+    return ServedPassages(
+        text={
+            (str(r["source_uri"]), int(r["doc_version"]), int(r["chunk_idx"])): str(r["content"])
+            for r in kept
+            if int(r["named"])
+        },
+        stored=frozenset((str(r["source_uri"]), int(r["doc_version"])) for r in kept),
+        live={
+            uri: (head.revision, head.version) for uri, head in heads.items() if uri not in hidden
+        },
+        retired={key: at for key, at in retired.items() if key[0] not in hidden},
+    )
+
+
 # ------------------------------------------------------------------- knowledge.search
 
 
 def _check_search(input: KnowledgeSearchInput) -> None:
     """Refuse what a search at a past time cannot honour: more than one namespace, an
-    order by date (its page reads today's rows), and live sources."""
+    order by date (its page reads today's rows), live sources and the glossary (it reads
+    today's definitions)."""
     refused = ""
     if input.namespaces:
         refused = "namespaces"
@@ -418,6 +514,8 @@ def _check_search(input: KnowledgeSearchInput) -> None:
         refused = 'order "recent" or a cursor'
     elif input.live_sources:
         refused = "live_sources"
+    elif input.glossary:
+        refused = "glossary"
     if refused:
         raise PastTimeUnsupportedError(
             f"knowledge.search with known_as_of reads one namespace's stored passages in "
@@ -435,6 +533,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     by meaning), and when an unfinished erasure may cover it. The legs read the chunks
     stored under today's embedding model: when an ingestion under another model would
     have passed the same filters and the same drops, the block lists `cut` (`_left_out`)."""
+    from server.knowledge.app import hit_evidence
     from server.knowledge.app import knowledge_search as live
 
     assert input.known_as_of is not None
@@ -446,27 +545,38 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     async with pg_validation.published_reads(org, [ns]):
         with sequential_reads(), query_tag("knowledge.past_time.search"):
             embedder = get_embedder()
-            query_vec = await embedder.embed(input.query)
+            query_vec = await bounded_embed(embedder, input.query)
             endpoint = live._rerank_endpoint(input)
             pool = live._rerank_pool(endpoint)
             query = _query_at(input, asked, embedder.model_name, query_vec, pool)
-            with vector_index_read.reporting() as vector:
+            with vector_index_read.reporting() as vector, lexical_leg.reporting() as lexical:
                 hits = await _ranked_at(input, query)
             restores = await _Restores.after(org, ns, asked)
-            found = _Found(todays=list(_TODAYS_SEARCH), searched=True, cut=restores.cut)
+            found = _Found(
+                reason=_IDENTIFIED_SEARCH,
+                todays=list(_TODAYS_SEARCH),
+                searched=True,
+                cut=restores.cut,
+            )
             kept, heads = await _kept(input, asked, query.embedding_model, hits, restores)
-            results = live._as_search_hits([(ns, kept)])
+            results = live._as_search_hits([(ns, kept)], literal=input.contains is not None)
             results.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
-            reranked_by = ""
+            reranked_by, ordered = "", 0
             if endpoint and len(results) > 1:
-                results, reranked = await live._rerank(endpoint, input.query, results, pool)
-                reranked_by = endpoint if reranked else ""
+                results, ordered = await live._rerank(endpoint, input.query, results, pool)
+                reranked_by = endpoint if ordered else ""
+            hit_evidence.label_ranking(results, reranked_by, ordered)
             if input.collapse_sections:
                 results = live._collapse_by_section(results)
             top = live.noise_last(results)[: input.top_k]
             if input.narrow_spans and top:
                 await live._narrow_spans(embedder, query_vec, top)
             await _mark(org, ns, top, restores, heads, found)
+            await discussion_hits.attach_discussion(
+                org, top, include_turns=input.include_turns, narrow=input.narrow_spans
+            )
+            for hit in top:
+                hit.next = hit_evidence.default_next(hit, input.known_as_of)
             undone = sorted(restores.in_second)
             found.in_second = len(undone) + await store.retired_in_second(
                 org, ns, asked.k_s, besides=undone
@@ -477,6 +587,8 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
                 embedding_model=embedder.model_name,
                 reranked_by=reranked_by,
                 vector_methods=vector.vector_methods(),
+                lexical_methods=lexical.lexical_methods(),
+                tie_shortlisted_legs=lexical.tie_shortlisted_legs(),
                 coverage=await _coverage(org, ns, asked, found),
             )
 
@@ -490,6 +602,7 @@ def _query_at(
     from server.knowledge.domain.date_range import date_range
     from server.knowledge.domain.exact_keys import query_keys
 
+    words = knowledge_bm25.tokenize(input.query)
     return search.HybridSearchQuery(
         org=input.org,
         namespaces=(input.namespace,),
@@ -498,6 +611,7 @@ def _query_at(
         top_k=live.page_rows(input, pool),
         tags=list(input.tags or []),
         tags_every=input.tags_every,
+        exclude_tags=list(input.exclude_tags),
         since_seconds=input.since_seconds,
         dated=date_range(input.since, input.until),
         uri_prefixes=list(input.uri_prefix or []),
@@ -505,9 +619,12 @@ def _query_at(
         source_classes=list(input.source_classes),
         formats=list(input.formats),
         block_types=list(input.block_types),
-        tokens=knowledge_bm25.tokenize(input.query) if input.search_mode != "semantic" else [],
+        every_token=words if input.match == "all" else [],
+        docset=live.docset_of(input),
+        tokens=words if input.search_mode != "semantic" else [],
         keys=query_keys(input.query) if input.search_mode == "hybrid" else [],
         record_ns=asked.k,
+        include_hidden=input.include_hidden,
     )
 
 
@@ -516,7 +633,8 @@ async def _ranked_at(input: KnowledgeSearchInput, query: search.HybridSearchQuer
     from server.knowledge.app.search_legs import collect
 
     legs = await collect(query, input.search_mode, lexical_weight=input.lexical_weight)
-    return legs.ranked()
+    hits, _ = await legs.read(await legs.ranked())
+    return hits
 
 
 async def _left_out(
@@ -532,12 +650,12 @@ async def _left_out(
     (`search._where`), are judged as hits are (`_kept`), so a document absent then,
     deleted since, without a row or fenced does not count, nor, under the Postgres
     authority, an ingestion a newer one stands for; under the ClickHouse authority an
-    ingestion live then beside a newer one counts, as two live ingestions are both
-    served. An ingestion with chunks under the legs' model too is one they read: it does
-    not count, but it takes a place among those judged. The ingestions are judged a step
-    at a time and a kept one ends the judging. More of them than one read takes, none
-    kept, is a read cut at its bound. No address and no number of them reaches the
-    answer."""
+    ingestion live then beside a newer one counts: a search at a past time serves every
+    ingestion live then. An ingestion with chunks under the legs' model too is one they
+    read: it does not count, but it takes a place among those judged. The ingestions are
+    judged a step at a time and a kept one ends the judging. More of them than one read
+    takes, none kept, is a read cut at its bound. No address and no number of them
+    reaches the answer."""
     ch = _default_client()
     where, params = await search._where(query, ch, other_models=True)
     unread = await store.other_model_ingestions(where, params, limit=store.UNREAD_BOUND + 1, ch=ch)

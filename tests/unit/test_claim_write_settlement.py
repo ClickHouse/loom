@@ -28,7 +28,7 @@ class Keeper:
         monkeypatch.setattr(settings, "ch_timeout_write_s", 5)
         monkeypatch.setattr(leases, "take", self.take)
 
-    async def take(self, name: str, *, ttl_s: float, wait_s: float, ch: Any):
+    async def take(self, name: str, *, ttl_s: float, wait_s: float, ch: Any, **polling: Any):
         assert wait_s >= 0
         if name in self.keys and self.keys[name][1] >= self.clock():
             return None

@@ -21,12 +21,31 @@ export interface TraversalNode {
   // Validity window of the edge that reached this node; ISO text, "" when unbounded.
   valid_from?: string;
   valid_to?: string;
-  // Chain from the seed to this node, seed first.
+  // The stored chain to this node; it starts at the seed or another spelling of it.
   path: string[];
   // Reported but not expanded by the hub policy.
   hub?: boolean;
   // The node's co-occurrence degree as the hub policy read it; 0 when off.
   degree?: number;
+  // A closure only: the stored facts from the seed to this node, in order; entity_a is the
+  // end nearer the seed, direction "out" when entity_a is the subject.
+  chain?: PathEdge[];
+}
+
+/** One asked name the namespace's identity widened to more stored names, or hides
+ *  (`server/memory/api/models_identity.py::IdentityEntry`). */
+export interface IdentityEntry {
+  asked: string;
+  namespace?: string | null;
+  display_name: string;
+  /** At most 10: the asked name first, then the display name, then by graph degree. */
+  members_used: string[];
+  members_total: number;
+  /** A person marked the asked name not an entity: the read matched nothing for it. */
+  hidden?: boolean;
+  /** The `same` that joined its cluster, or the `not_entity` that hides it; null when the
+   *  join is automatic. */
+  decision?: { decision_id: string; decision: "same" | "not_entity"; actor: string; decided_at: string } | null;
 }
 
 export interface TraverseResponse {
@@ -39,6 +58,12 @@ export interface TraverseResponse {
   hubs?: string[];
   // Set when `as_of` was sent: the graph is today's, filtered by that date.
   coverage?: Coverage | null;
+  // What the namespace's identity did to the seed: widened it to other stored names, or
+  // hides it; absent when it did neither.
+  identity?: IdentityEntry[];
+  // The sent fields a server a release behind did not apply: `closure` here means it
+  // answered a plain walk.
+  ignored_args?: string[];
 }
 
 export async function traverseFacts(
@@ -51,6 +76,9 @@ export async function traverseFacts(
     as_of?: string;
     max_nodes?: number;
     relations?: string[];
+    // Follow `relations[0]`, which the namespace marks transitive, from the seed: "out"
+    // what it reaches, "in" what reaches it.
+    closure?: "out" | "in";
   } & RequestOpts = {},
 ): Promise<TraverseResponse> {
   return post<TraverseResponse>(
@@ -59,16 +87,32 @@ export async function traverseFacts(
       org: id.org,
       namespace: id.namespace,
       seed_entity: seed,
-      max_hops: opts.max_hops ?? 2,
+      // Sent only when given: the server walks 2 hops, and a closure 4.
+      ...(opts.max_hops !== undefined ? { max_hops: opts.max_hops } : {}),
       top_k_per_hop: opts.top_k_per_hop ?? 12,
       min_co_occur: 1,
       labeled: opts.labeled ?? false,
       max_nodes: opts.max_nodes ?? 200,
       ...(opts.relations && opts.relations.length ? { relations: opts.relations } : {}),
       ...(opts.as_of ? { as_of: opts.as_of } : {}),
+      ...(opts.closure ? { closure: opts.closure } : {}),
     },
     opts.signal,
   );
+}
+
+/** The namespace's accepted relations marked transitive, the ones a closure follows
+ *  (namespace.list_ontology). */
+export async function transitiveRelations(
+  id: { org: string; namespace: string },
+  opts: RequestOpts = {},
+): Promise<string[]> {
+  const r = await post<{ entries: { name: string; transitive?: boolean }[] }>(
+    "/v1/namespace.list_ontology",
+    { org: id.org, namespace: id.namespace, kind: "relation_verb", status: "accepted" },
+    opts.signal,
+  );
+  return r.entries.filter((e) => e.transitive).map((e) => e.name);
 }
 
 // One hop of co-occurrence neighbours (facts.related), for expanding a node
@@ -152,7 +196,8 @@ export async function pathFacts(
 }
 
 // Typed triples about an entity (facts.list), with the rows behind each and
-// the "stale" flag — an open triple whose every source row is superseded.
+// the "stale" flag: a served triple with no live source row. A source's `status` is
+// its row's, "deleted" for a deleted memory.
 export interface FactSourceRef {
   memory_key: string;
   status: string;
@@ -167,6 +212,14 @@ export interface FactRow {
   source_keys: string[];
   sources: FactSourceRef[];
   stale: boolean;
+  // The accepted entity type of each end, "" when it has none; absent from a server a
+  // release behind.
+  subject_type?: string;
+  object_type?: string;
+  // False when the identity joins this subject with another stored name that states a
+  // newer value of this single-valued relation; absent from a server a release behind.
+  current?: boolean;
+  not_current_reason?: string | null;
 }
 
 export async function listFacts(

@@ -14,7 +14,8 @@
     "consumer",
     "mentor_brief",
     "profile",
-    "session_protection"
+    "session_protection",
+    "declare_session_protection"
   ],
   "Agent.methods": {
     "call": [
@@ -66,6 +67,16 @@
       "ops",
       "fields"
     ],
+    "publication": [
+      "publication_id",
+      "namespace",
+      "marker_uri",
+      "retry"
+    ],
+    "published_only": [
+      "hits",
+      "namespace"
+    ],
     "run_scope": [
       "begin_kwargs"
     ],
@@ -101,7 +112,8 @@
     "consumer",
     "mentor_brief",
     "profile",
-    "session_protection"
+    "session_protection",
+    "declare_session_protection"
   ],
   "SyncAgent.__init__": [
     "org",
@@ -119,7 +131,8 @@
     "consumer",
     "mentor_brief",
     "profile",
-    "session_protection"
+    "session_protection",
+    "declare_session_protection"
   ],
   "clients": {
     "account": {
@@ -132,6 +145,7 @@
           "ttl_days",
           "saves_to"
         ],
+        "default_namespace": [],
         "revoke_token": [
           "name"
         ],
@@ -164,9 +178,14 @@
       "methods": {
         "list": [
           "event_type",
+          "actor",
           "since",
           "limit",
-          "cursor"
+          "cursor",
+          "fields",
+          "document",
+          "document_source",
+          "document_day"
         ]
       }
     },
@@ -204,12 +223,19 @@
           "project",
           "revision",
           "include_sections",
-          "full"
+          "full",
+          "include_per_item"
         ],
         "list": [
           "project",
           "mine_only",
-          "limit"
+          "from_session",
+          "limit",
+          "key_prefixes",
+          "state",
+          "repo",
+          "branch",
+          "saved_within_days"
         ],
         "save": [
           "brief_key",
@@ -219,6 +245,7 @@
           "branch",
           "head_sha",
           "session_id",
+          "run_id",
           "trigger",
           "if_revision"
         ]
@@ -303,6 +330,14 @@
         "code": {
           "class": "CodeOps",
           "methods": {
+            "agent_sessions": [
+              "body",
+              "options"
+            ],
+            "agent_use": [
+              "body",
+              "options"
+            ],
             "ask": [
               "body",
               "options"
@@ -323,6 +358,10 @@
               "body",
               "options"
             ],
+            "branch_diff": [
+              "body",
+              "options"
+            ],
             "calibrate": [
               "body",
               "options"
@@ -332,6 +371,14 @@
               "options"
             ],
             "callers": [
+              "body",
+              "options"
+            ],
+            "catch_up": [
+              "body",
+              "options"
+            ],
+            "changed_paths": [
               "body",
               "options"
             ],
@@ -363,6 +410,18 @@
               "body",
               "options"
             ],
+            "diagram": [
+              "body",
+              "options"
+            ],
+            "draft_doc": [
+              "body",
+              "options"
+            ],
+            "draft_targets": [
+              "body",
+              "options"
+            ],
             "edit_context": [
               "body",
               "options"
@@ -388,6 +447,10 @@
               "options"
             ],
             "history": [
+              "body",
+              "options"
+            ],
+            "hook_events": [
               "body",
               "options"
             ],
@@ -419,6 +482,14 @@
               "body",
               "options"
             ],
+            "paths_ingest": [
+              "body",
+              "options"
+            ],
+            "paths_status": [
+              "body",
+              "options"
+            ],
             "pr_check": [
               "body",
               "options"
@@ -439,11 +510,27 @@
               "body",
               "options"
             ],
+            "rename_plan": [
+              "body",
+              "options"
+            ],
             "repo_add": [
               "body",
               "options"
             ],
             "repo_add_branch": [
+              "body",
+              "options"
+            ],
+            "repo_group_delete": [
+              "body",
+              "options"
+            ],
+            "repo_group_list": [
+              "body",
+              "options"
+            ],
+            "repo_group_set": [
               "body",
               "options"
             ],
@@ -455,7 +542,19 @@
               "body",
               "options"
             ],
+            "repo_remove_all": [
+              "body",
+              "options"
+            ],
             "repo_set_access": [
+              "body",
+              "options"
+            ],
+            "repo_set_documents": [
+              "body",
+              "options"
+            ],
+            "repo_set_pr_decisions": [
               "body",
               "options"
             ],
@@ -480,6 +579,10 @@
               "options"
             ],
             "search": [
+              "body",
+              "options"
+            ],
+            "session_timeline": [
               "body",
               "options"
             ],
@@ -518,6 +621,10 @@
             "verify_citations": [
               "body",
               "options"
+            ],
+            "why": [
+              "body",
+              "options"
             ]
           }
         },
@@ -536,11 +643,19 @@
               "body",
               "options"
             ],
+            "document_rules_set": [
+              "body",
+              "options"
+            ],
             "list": [
               "body",
               "options"
             ],
             "move": [
+              "body",
+              "options"
+            ],
+            "settings_set": [
               "body",
               "options"
             ]
@@ -554,6 +669,10 @@
               "options"
             ],
             "allowlist_remove": [
+              "body",
+              "options"
+            ],
+            "bulk_accept": [
               "body",
               "options"
             ],
@@ -669,6 +788,10 @@
               "body",
               "options"
             ],
+            "undo_import": [
+              "body",
+              "options"
+            ],
             "unsave_message": [
               "body",
               "options"
@@ -703,6 +826,10 @@
         "curator": {
           "class": "CuratorOps",
           "methods": {
+            "opinions_request": [
+              "body",
+              "options"
+            ],
             "status": [
               "body",
               "options"
@@ -712,11 +839,11 @@
         "decision": {
           "class": "DecisionOps",
           "methods": {
-            "chain": [
+            "outcome": [
               "body",
               "options"
             ],
-            "outcome": [
+            "pr_block": [
               "body",
               "options"
             ],
@@ -725,6 +852,27 @@
               "options"
             ],
             "record": [
+              "body",
+              "options"
+            ],
+            "review": [
+              "body",
+              "options"
+            ],
+            "review_queue": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "entity": {
+          "class": "EntityOps",
+          "methods": {
+            "decide": [
+              "body",
+              "options"
+            ],
+            "history": [
               "body",
               "options"
             ]
@@ -745,7 +893,28 @@
               "body",
               "options"
             ],
+            "speaker_preview": [
+              "body",
+              "options"
+            ],
             "status": [
+              "body",
+              "options"
+            ],
+            "suppressions_list": [
+              "body",
+              "options"
+            ],
+            "suppressions_remove": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "experiment": {
+          "class": "ExperimentOps",
+          "methods": {
+            "record": [
               "body",
               "options"
             ]
@@ -855,6 +1024,15 @@
             ]
           }
         },
+        "hypothesis": {
+          "class": "HypothesisOps",
+          "methods": {
+            "record": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "inbox": {
           "class": "InboxOps",
           "methods": {
@@ -888,6 +1066,10 @@
               "options"
             ],
             "query": [
+              "body",
+              "options"
+            ],
+            "sql_access": [
               "body",
               "options"
             ]
@@ -929,6 +1111,10 @@
         "knowledge": {
           "class": "KnowledgeOps",
           "methods": {
+            "access_explain": [
+              "body",
+              "options"
+            ],
             "add": [
               "body",
               "options"
@@ -938,6 +1124,10 @@
               "options"
             ],
             "bulk_delete": [
+              "body",
+              "options"
+            ],
+            "catalog": [
               "body",
               "options"
             ],
@@ -973,6 +1163,10 @@
               "body",
               "options"
             ],
+            "covering": [
+              "body",
+              "options"
+            ],
             "dataset_approve": [
               "body",
               "options"
@@ -993,6 +1187,10 @@
               "body",
               "options"
             ],
+            "draft_decide": [
+              "body",
+              "options"
+            ],
             "formats": [
               "body",
               "options"
@@ -1009,6 +1207,10 @@
               "body",
               "options"
             ],
+            "grep": [
+              "body",
+              "options"
+            ],
             "ingest": [
               "body",
               "options"
@@ -1022,6 +1224,26 @@
               "options"
             ],
             "inspect": [
+              "body",
+              "options"
+            ],
+            "legal_hold_get": [
+              "body",
+              "options"
+            ],
+            "legal_hold_list": [
+              "body",
+              "options"
+            ],
+            "legal_hold_place": [
+              "body",
+              "options"
+            ],
+            "legal_hold_release": [
+              "body",
+              "options"
+            ],
+            "legal_hold_update": [
               "body",
               "options"
             ],
@@ -1069,6 +1291,10 @@
               "body",
               "options"
             ],
+            "reports_request_removal": [
+              "body",
+              "options"
+            ],
             "reports_submit": [
               "body",
               "options"
@@ -1109,11 +1335,27 @@
               "body",
               "options"
             ],
+            "source_exclude": [
+              "body",
+              "options"
+            ],
+            "source_held": [
+              "body",
+              "options"
+            ],
+            "source_import_archive": [
+              "body",
+              "options"
+            ],
             "source_inspect": [
               "body",
               "options"
             ],
             "source_list": [
+              "body",
+              "options"
+            ],
+            "source_list_org": [
               "body",
               "options"
             ],
@@ -1145,6 +1387,14 @@
               "body",
               "options"
             ],
+            "source_set_retention": [
+              "body",
+              "options"
+            ],
+            "source_set_rules": [
+              "body",
+              "options"
+            ],
             "source_sync_now": [
               "body",
               "options"
@@ -1162,6 +1412,14 @@
               "options"
             ],
             "source_worker_assign": [
+              "body",
+              "options"
+            ],
+            "source_worker_assign_preview": [
+              "body",
+              "options"
+            ],
+            "source_worker_capabilities": [
               "body",
               "options"
             ],
@@ -1198,6 +1456,14 @@
               "options"
             ],
             "source_worker_register": [
+              "body",
+              "options"
+            ],
+            "source_worker_renew": [
+              "body",
+              "options"
+            ],
+            "source_worker_resources": [
               "body",
               "options"
             ],
@@ -1276,6 +1542,43 @@
             ]
           }
         },
+        "live": {
+          "class": "LiveOps",
+          "methods": {
+            "query": [
+              "body",
+              "options"
+            ],
+            "source_add": [
+              "body",
+              "options"
+            ],
+            "source_approve": [
+              "body",
+              "options"
+            ],
+            "source_check": [
+              "body",
+              "options"
+            ],
+            "source_list": [
+              "body",
+              "options"
+            ],
+            "source_remove": [
+              "body",
+              "options"
+            ],
+            "source_rotate": [
+              "body",
+              "options"
+            ],
+            "source_set_spec": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "memory": {
           "class": "MemoryOps",
           "methods": {
@@ -1296,6 +1599,10 @@
               "options"
             ],
             "apply": [
+              "body",
+              "options"
+            ],
+            "apply_everywhere": [
               "body",
               "options"
             ],
@@ -1324,6 +1631,10 @@
               "options"
             ],
             "bulk_set": [
+              "body",
+              "options"
+            ],
+            "chain": [
               "body",
               "options"
             ],
@@ -1467,6 +1778,14 @@
               "body",
               "options"
             ],
+            "instructions_plan": [
+              "body",
+              "options"
+            ],
+            "instructions_sync": [
+              "body",
+              "options"
+            ],
             "keys": [
               "body",
               "options"
@@ -1587,6 +1906,10 @@
               "body",
               "options"
             ],
+            "set_aside": [
+              "body",
+              "options"
+            ],
             "set_from_messages": [
               "body",
               "options"
@@ -1596,6 +1919,14 @@
               "options"
             ],
             "statuses": [
+              "body",
+              "options"
+            ],
+            "suggestion_decide": [
+              "body",
+              "options"
+            ],
+            "suggestions": [
               "body",
               "options"
             ],
@@ -1624,6 +1955,26 @@
               "options"
             ],
             "update_by_id": [
+              "body",
+              "options"
+            ],
+            "user_corrections_accept": [
+              "body",
+              "options"
+            ],
+            "user_corrections_decline": [
+              "body",
+              "options"
+            ],
+            "user_corrections_dismiss": [
+              "body",
+              "options"
+            ],
+            "user_corrections_list": [
+              "body",
+              "options"
+            ],
+            "user_corrections_undecline": [
               "body",
               "options"
             ],
@@ -1682,6 +2033,10 @@
               "body",
               "options"
             ],
+            "confirm_ontology": [
+              "body",
+              "options"
+            ],
             "delete": [
               "body",
               "options"
@@ -1723,6 +2078,10 @@
               "options"
             ],
             "list": [
+              "body",
+              "options"
+            ],
+            "list_accessible": [
               "body",
               "options"
             ],
@@ -1775,6 +2134,10 @@
               "options"
             ],
             "taxonomy": [
+              "body",
+              "options"
+            ],
+            "try_ontology": [
               "body",
               "options"
             ],
@@ -1841,11 +2204,51 @@
         "org": {
           "class": "OrgOps",
           "methods": {
+            "admin_add": [
+              "body",
+              "options"
+            ],
+            "admin_remove": [
+              "body",
+              "options"
+            ],
             "create": [
               "body",
               "options"
             ],
+            "delete": [
+              "body",
+              "options"
+            ],
+            "domain_add": [
+              "body",
+              "options"
+            ],
+            "domain_list": [
+              "body",
+              "options"
+            ],
+            "domain_remove": [
+              "body",
+              "options"
+            ],
+            "domain_verify": [
+              "body",
+              "options"
+            ],
             "get": [
+              "body",
+              "options"
+            ],
+            "issuers_delete": [
+              "body",
+              "options"
+            ],
+            "issuers_get": [
+              "body",
+              "options"
+            ],
+            "issuers_set": [
               "body",
               "options"
             ],
@@ -1861,6 +2264,14 @@
               "body",
               "options"
             ],
+            "scim_issue": [
+              "body",
+              "options"
+            ],
+            "scim_revoke": [
+              "body",
+              "options"
+            ],
             "set_model_calls": [
               "body",
               "options"
@@ -1869,7 +2280,36 @@
               "body",
               "options"
             ],
+            "sso_delete": [
+              "body",
+              "options"
+            ],
+            "sso_get": [
+              "body",
+              "options"
+            ],
+            "sso_set": [
+              "body",
+              "options"
+            ],
             "update": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "person": {
+          "class": "PersonOps",
+          "methods": {
+            "alias_add": [
+              "body",
+              "options"
+            ],
+            "alias_confirm": [
+              "body",
+              "options"
+            ],
+            "alias_remove": [
               "body",
               "options"
             ]
@@ -1983,10 +2423,40 @@
             ]
           }
         },
+        "question": {
+          "class": "QuestionOps",
+          "methods": {
+            "answer": [
+              "body",
+              "options"
+            ],
+            "ask": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "requirement": {
+          "class": "RequirementOps",
+          "methods": {
+            "record": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "run": {
           "class": "RunOps",
           "methods": {
+            "active": [
+              "body",
+              "options"
+            ],
             "begin": [
+              "body",
+              "options"
+            ],
+            "compare_revisions": [
               "body",
               "options"
             ],
@@ -2002,7 +2472,15 @@
               "body",
               "options"
             ],
+            "intent": [
+              "body",
+              "options"
+            ],
             "list": [
+              "body",
+              "options"
+            ],
+            "progress": [
               "body",
               "options"
             ],
@@ -2032,6 +2510,10 @@
         "session": {
           "class": "SessionOps",
           "methods": {
+            "brief_close": [
+              "body",
+              "options"
+            ],
             "brief_delete": [
               "body",
               "options"
@@ -2268,6 +2750,10 @@
               "body",
               "options"
             ],
+            "source_set_audience": [
+              "body",
+              "options"
+            ],
             "source_set_mapping": [
               "body",
               "options"
@@ -2282,6 +2768,15 @@
           "class": "UiOps",
           "methods": {
             "vitals": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "usage": {
+          "class": "UsageOps",
+          "methods": {
+            "month": [
               "body",
               "options"
             ]
@@ -2388,7 +2883,19 @@
           "include_ambiguous",
           "candidate_min_confidence",
           "pr_number",
+          "repo_group",
           "include_lessons"
+        ],
+        "catch_up": [
+          "path",
+          "prefix",
+          "symbol",
+          "repo",
+          "since",
+          "until",
+          "remember",
+          "limit",
+          "namespace"
         ],
         "context_pack": [
           "pr_number",
@@ -2462,6 +2969,7 @@
           "exclude_globs",
           "langs",
           "namespaces",
+          "repo_group",
           "lead",
           "at_commit"
         ],
@@ -2481,6 +2989,7 @@
           "diff",
           "exclude_authors",
           "pr_number",
+          "repo_group",
           "include_lessons"
         ],
         "index_status": [
@@ -2525,6 +3034,16 @@
           "pr_number",
           "top_k"
         ],
+        "rename_plan": [
+          "name",
+          "new_name",
+          "symbol_id",
+          "changed_paths",
+          "include_mentions",
+          "offset",
+          "format",
+          "namespace"
+        ],
         "repos": [
           "org"
         ],
@@ -2535,7 +3054,8 @@
           "sections",
           "token_budget",
           "store",
-          "open"
+          "open",
+          "order"
         ],
         "search": [
           "query",
@@ -2551,6 +3071,7 @@
           "exclude_globs",
           "langs",
           "namespaces",
+          "repo_group",
           "include_lessons"
         ],
         "symbol": [
@@ -2568,6 +3089,7 @@
           "near_paths",
           "pr_number",
           "namespaces",
+          "repo_group",
           "presence",
           "lead",
           "at_commit"
@@ -2596,6 +3118,15 @@
           "base_namespace",
           "pr_number",
           "limit"
+        ],
+        "why": [
+          "path",
+          "start_line",
+          "end_line",
+          "repo",
+          "at_commit",
+          "limit_prs",
+          "namespace"
         ]
       }
     },
@@ -2620,7 +3151,9 @@
           "decision",
           "peer_id",
           "reason",
-          "resolved_by"
+          "resolved_by",
+          "approved_sha256",
+          "peer_approved_sha256"
         ]
       }
     },
@@ -2663,6 +3196,9 @@
           "only_sections",
           "include_decisions",
           "namespace_scope",
+          "reviewed_only",
+          "include_vocabulary",
+          "include_per_item",
           "user_id",
           "session_id",
           "run_id",
@@ -2695,11 +3231,15 @@
         ],
         "delete": [
           "thread_id",
+          "ref",
           "confirm_thread_id",
           "agent_id"
         ],
         "get": [
           "thread_id",
+          "ref",
+          "window",
+          "max_chars",
           "include_messages",
           "limit",
           "offset",
@@ -2715,6 +3255,14 @@
         ],
         "search": [
           "query",
+          "phrase",
+          "search_mode",
+          "order",
+          "since",
+          "until",
+          "repo",
+          "mine",
+          "namespace_scope",
           "thread_id",
           "role",
           "run_id",
@@ -2739,18 +3287,14 @@
           "group_by",
           "namespace",
           "agent",
-          "operation"
+          "operation",
+          "measures"
         ]
       }
     },
     "decision": {
       "class": "DecisionClient",
       "methods": {
-        "chain": [
-          "memory_key",
-          "direction",
-          "max_hops"
-        ],
         "outcome": [
           "memory_key",
           "realized_outcome",
@@ -2760,7 +3304,8 @@
           "query",
           "category",
           "top_k",
-          "with_outcome_only"
+          "with_outcome_only",
+          "namespaces"
         ],
         "record": [
           "category",
@@ -2773,6 +3318,8 @@
           "decision_maker",
           "caused_by",
           "influenced_by",
+          "depends_on",
+          "supersedes",
           "tags",
           "run_id",
           "session_id",
@@ -2780,14 +3327,44 @@
           "valid_at",
           "files",
           "source_resource_id",
-          "source_class"
+          "source_class",
+          "answered_via"
+        ],
+        "review": [
+          "memory_id",
+          "action",
+          "if_match_sha256",
+          "outcome",
+          "reasoning",
+          "alternatives",
+          "reason",
+          "note"
+        ],
+        "review_queue": [
+          "origin",
+          "source",
+          "has_check_flags",
+          "needs_evidence",
+          "participant_mine",
+          "window_days",
+          "source_uri",
+          "memory_key",
+          "marked_wrong",
+          "include_quotes",
+          "limit",
+          "cursor"
         ]
       }
     },
     "deployment": {
       "class": "DeploymentClient",
       "methods": {
-        "health": [],
+        "discard_models": [
+          "config_id"
+        ],
+        "health": [
+          "include"
+        ],
         "models": [],
         "release_claim": [
           "org",
@@ -2895,6 +3472,9 @@
             "consumers": [
               "body"
             ],
+            "discard_model_configuration": [
+              "body"
+            ],
             "events_tail": [
               "body"
             ],
@@ -2952,6 +3532,15 @@
             "sso_unlink": [
               "body"
             ],
+            "tenant_inflight_set": [
+              "body"
+            ],
+            "tenant_quota_list": [
+              "body"
+            ],
+            "tenant_quota_set": [
+              "body"
+            ],
             "token_mint": [
               "body"
             ],
@@ -2984,24 +3573,63 @@
           "requester",
           "include_tombstoned"
         ],
+        "list": [
+          "limit",
+          "status",
+          "cursor",
+          "person_email"
+        ],
         "request": [
           "scope_type",
           "scope_value",
           "requester",
-          "urgency"
+          "urgency",
+          "reference",
+          "preview_sha256"
         ],
         "request_namespace": [
           "namespace",
           "requester",
           "urgency"
         ],
+        "request_speaker_from_preview": [
+          "preview",
+          "requester",
+          "keep_titles",
+          "include_naming_decisions",
+          "retitle_later",
+          "reference",
+          "report_id"
+        ],
         "request_user_id": [
           "user_id",
           "requester",
           "urgency"
         ],
+        "speaker_preview": [
+          "namespaces",
+          "emails",
+          "slack_user_ids",
+          "speaker_names",
+          "upstream_ids",
+          "left_out_slack_user_ids",
+          "selection",
+          "earlier",
+          "earlier_revisions"
+        ],
         "status": [
           "erasure_id"
+        ],
+        "suppressions_list": [
+          "namespace",
+          "person_email",
+          "limit",
+          "cursor"
+        ],
+        "suppressions_remove": [
+          "namespace",
+          "entry_id",
+          "confirm"
         ]
       }
     },
@@ -3016,7 +3644,10 @@
           "limit",
           "sort_by",
           "include_sources",
-          "min_co_occur"
+          "min_co_occur",
+          "as_of",
+          "include_source_status",
+          "provenance"
         ],
         "path": [
           "entity_a",
@@ -3030,7 +3661,8 @@
         ],
         "related": [
           "entity",
-          "top_k"
+          "top_k",
+          "as_of"
         ],
         "traverse": [
           "seed_entity",
@@ -3042,7 +3674,8 @@
           "relations",
           "hub_degree",
           "hub_share",
-          "rank_by"
+          "rank_by",
+          "closure"
         ]
       }
     },
@@ -3088,10 +3721,17 @@
           "content",
           "source_uri",
           "title",
+          "description",
           "tags",
           "metadata",
           "source_link",
-          "source_modified_at"
+          "source_modified_at",
+          "expected_revision",
+          "derived_from",
+          "replaces",
+          "change_note",
+          "expected_draft_sha256",
+          "decisions"
         ],
         "bulk_add": [
           "entries",
@@ -3112,14 +3752,44 @@
           "confirm_duplicate_uri"
         ],
         "delete": [
-          "source_uri"
+          "source_uri",
+          "expected_revision"
         ],
         "download": [
           "source_uri"
         ],
         "get": [
           "source_uri",
+          "include_superseded",
+          "lines",
+          "chars",
+          "reply_chars",
+          "known_as_of",
+          "revision",
+          "include_hidden",
+          "include_turns",
+          "turns_cursor",
+          "draft",
+          "draft_id"
+        ],
+        "get_pages": [
+          "source_uri",
+          "chars",
+          "lines",
+          "reply_chars",
+          "include_hidden",
           "include_superseded"
+        ],
+        "grep": [
+          "pattern",
+          "mode",
+          "uri_prefix",
+          "namespaces",
+          "ignore_case",
+          "context",
+          "limit",
+          "cursor",
+          "include_hidden"
         ],
         "ingest": [
           "upload_id",
@@ -3130,7 +3800,11 @@
           "metadata",
           "expected_revision",
           "allow_partial",
-          "options"
+          "options",
+          "source_link",
+          "source_modified_at",
+          "source_class",
+          "transcription"
         ],
         "ingest_cancel": [
           "ingestion_id"
@@ -3140,6 +3814,10 @@
           "source_uri",
           "wait",
           "timeout_s",
+          "language",
+          "diarize",
+          "vocabulary",
+          "participants",
           "ingest_args"
         ],
         "ingest_status": [
@@ -3156,7 +3834,21 @@
           "fields",
           "since",
           "until",
-          "order"
+          "order",
+          "delimiter",
+          "tags_none",
+          "stale",
+          "repo",
+          "cause",
+          "rests_on",
+          "mine",
+          "holds_hidden_text",
+          "hidden_not_checked",
+          "exclude_replaced",
+          "has_open_draft",
+          "my_drafts",
+          "protected",
+          "deleted_only"
         ],
         "outline": [
           "source_uri",
@@ -3174,10 +3866,17 @@
           "top_k",
           "uri_prefix",
           "tags_every",
+          "exclude_tags",
           "since",
           "until",
           "order",
           "cursor",
+          "match",
+          "contains",
+          "contains_whole",
+          "include_hidden",
+          "include_turns",
+          "coverage",
           "extra"
         ],
         "search_page": [
@@ -3187,10 +3886,17 @@
           "top_k",
           "uri_prefix",
           "tags_every",
+          "exclude_tags",
           "since",
           "until",
           "order",
           "cursor",
+          "match",
+          "contains",
+          "contains_whole",
+          "include_hidden",
+          "include_turns",
+          "coverage",
           "extra"
         ],
         "synthesize": [
@@ -3200,7 +3906,8 @@
           "window_chars",
           "max_answer_chars",
           "max_windows",
-          "user_id"
+          "user_id",
+          "include_turns"
         ],
         "upload": [
           "data",
@@ -3211,15 +3918,23 @@
           "content",
           "source_uri",
           "title",
+          "description",
           "tags",
           "metadata",
           "source_link",
-          "source_modified_at"
+          "source_modified_at",
+          "expected_revision",
+          "derived_from",
+          "replaces",
+          "change_note",
+          "expected_draft_sha256",
+          "decisions"
         ],
         "wait_for_ingest": [
           "ingestion_id",
           "timeout_s",
-          "poll_s"
+          "poll_s",
+          "max_poll_s"
         ]
       }
     },
@@ -3237,7 +3952,8 @@
           "destination",
           "reason",
           "approver",
-          "approved_sha256"
+          "approved_sha256",
+          "value"
         ]
       }
     },
@@ -3320,7 +4036,8 @@
           "fields",
           "known_as_of",
           "as_of",
-          "stated_dates_only"
+          "stated_dates_only",
+          "include_per_item"
         ],
         "bulk_set": [
           "entries",
@@ -3429,7 +4146,9 @@
           "confidence",
           "run_id",
           "weight",
-          "tombstone"
+          "tombstone",
+          "reaffirm",
+          "successor_key"
         ],
         "list": [
           "prefix",
@@ -3447,7 +4166,8 @@
           "fields",
           "known_as_of",
           "stated_dates_only",
-          "cursor"
+          "cursor",
+          "include_per_item"
         ],
         "lock": [
           "memory_key",
@@ -3500,7 +4220,9 @@
           "valid_to",
           "char_limit",
           "relations",
-          "dry_run"
+          "dry_run",
+          "proposed",
+          "citations"
         ],
         "promote": [
           "memory_key",
@@ -3565,6 +4287,8 @@
           "query",
           "memory_type",
           "tags",
+          "tags_every",
+          "exclude_tags",
           "scope",
           "user_id",
           "session_id",
@@ -3596,11 +4320,14 @@
           "known_as_of",
           "as_of",
           "stated_dates_only",
+          "since",
+          "until",
           "include_tags",
           "include_usage",
           "include_duplicates",
           "exclude_keys",
           "explain",
+          "coverage",
           "extra"
         ],
         "search_trace": [
@@ -3642,7 +4369,9 @@
           "valid_to",
           "char_limit",
           "relations",
-          "dry_run"
+          "dry_run",
+          "proposed",
+          "citations"
         ],
         "set_from_messages": [
           "messages",
@@ -3828,7 +4557,15 @@
           "classify_prompt_template",
           "default_conflict_policy",
           "tag_registry",
-          "retrieval_defaults"
+          "retrieval_defaults",
+          "review_policy",
+          "curator_mode",
+          "reminder_inbox",
+          "proposal_policy",
+          "user_corrections",
+          "link_suggestions",
+          "coverage_sweep",
+          "document_review"
         ],
         "register_category": [
           "name",
@@ -3917,7 +4654,8 @@
         "list": [
           "prefix",
           "tags",
-          "limit"
+          "limit",
+          "agent_id"
         ],
         "locate": [
           "memory_key",
@@ -4008,9 +4746,75 @@
         ]
       }
     },
+    "questions": {
+      "class": "QuestionsClient",
+      "methods": {
+        "answer": [
+          "question_id",
+          "choice",
+          "text",
+          "note",
+          "namespace"
+        ],
+        "ask": [
+          "question",
+          "options",
+          "recommended",
+          "run_id",
+          "recommended_reason",
+          "context",
+          "links",
+          "to",
+          "deadline",
+          "force",
+          "idempotency_key",
+          "wait_seconds"
+        ],
+        "dismiss": [
+          "question_id",
+          "reason",
+          "namespace"
+        ],
+        "get": [
+          "question_id",
+          "inbox"
+        ],
+        "list": [
+          "all",
+          "namespaces",
+          "statuses",
+          "inboxes",
+          "limit",
+          "newest_first"
+        ],
+        "open_inboxes": [
+          "namespaces"
+        ],
+        "wait": [
+          "question_id",
+          "inbox",
+          "timeout_s"
+        ]
+      }
+    },
     "run": {
       "class": "RunClient",
       "methods": {
+        "active": [
+          "namespaces",
+          "repos",
+          "states",
+          "mine",
+          "actors",
+          "clients",
+          "task_id",
+          "pr_number",
+          "closed_within_seconds",
+          "stuck_idle_seconds",
+          "limit",
+          "my_repos",
+          "with_intents"
+        ],
         "begin": [
           "goal",
           "user_request",
@@ -4024,7 +4828,24 @@
           "role",
           "metadata",
           "budget_usd",
-          "budget_seconds"
+          "budget_seconds",
+          "requirements",
+          "repo",
+          "branch",
+          "head_sha",
+          "base_commit",
+          "task_id",
+          "presence"
+        ],
+        "compare_revisions": [
+          "key",
+          "baseline",
+          "compared",
+          "kind",
+          "task_set",
+          "run_namespaces",
+          "since",
+          "until"
         ],
         "complete": [
           "run_id",
@@ -4039,7 +4860,12 @@
           "duration_ms",
           "metadata",
           "reflection",
-          "retain"
+          "retain",
+          "used_versions",
+          "summary",
+          "checks",
+          "commits",
+          "pr_number"
         ],
         "get": [
           "run_id"
@@ -4052,6 +4878,17 @@
           "reason",
           "ref"
         ],
+        "intent": [
+          "run_id",
+          "paths",
+          "symbols",
+          "diff",
+          "summary",
+          "source",
+          "repo",
+          "branch",
+          "subagent"
+        ],
         "list": [
           "agent",
           "session_id",
@@ -4061,11 +4898,32 @@
           "grade",
           "offset",
           "order_by",
-          "q"
+          "q",
+          "served_key",
+          "served_kind"
+        ],
+        "progress": [
+          "run_id",
+          "doing",
+          "turn_open",
+          "waiting",
+          "signal_seq",
+          "last_action",
+          "repo",
+          "branch",
+          "head_sha",
+          "base_commit",
+          "task_id",
+          "checks",
+          "commits",
+          "pr_number"
         ],
         "reliance": [
           "run_id",
-          "namespaces"
+          "namespaces",
+          "request_id",
+          "include_content",
+          "keys"
         ],
         "retract_credit": [
           "run_id",
@@ -4076,6 +4934,7 @@
         "revision_runs": [
           "key",
           "kind",
+          "report_id",
           "since",
           "until",
           "limit",
@@ -4104,7 +4963,8 @@
         "cancel": [
           "task_id",
           "reason",
-          "fence"
+          "fence",
+          "namespace"
         ],
         "claim": [
           "task_id",
@@ -4117,7 +4977,8 @@
           "note"
         ],
         "counts": [
-          "inbox"
+          "inbox",
+          "question_namespaces"
         ],
         "create": [
           "inbox",
@@ -4164,7 +5025,9 @@
           "kinds",
           "owner",
           "limit",
-          "fields"
+          "fields",
+          "newest_first",
+          "for_me"
         ],
         "list_inboxes": [
           "mine_everywhere",
@@ -4425,17 +5288,26 @@
     "INVALID_RESPONSE_CODE",
     "IdempotentConflict",
     "LOOM_TOOL_SPECS",
+    "Locked",
     "LoomError",
     "NETWORK_ERROR_CODE",
+    "NotAppliedError",
     "NotFound",
+    "OlderReplicaError",
     "OpsClient",
+    "PartResult",
     "PastTimeNotAnswered",
     "PreconditionFailed",
+    "Publication",
+    "PublicationError",
+    "PublicationSet",
+    "Question",
     "ROLE_RANK",
     "RateLimit",
     "RateLimited",
     "Resumed",
     "RetryPolicy",
+    "SecretRefused",
     "Session",
     "SyncAgent",
     "TokenClaims",

@@ -75,7 +75,10 @@ async def test_findings_cite_the_revision_memory_get_serves(
         assert [(e["agent"], e["content_sha256"]) for e in stale["evidence"]] == [
             ("t", upd["content_sha256"])
         ]
-        assert rep["coverage"]["rules_skipped"] == []
+        # the org indexes no repository: `event_stale` does not apply, and that is named
+        # without making the report incomplete
+        assert rep["coverage"]["rules_skipped"] == [] and rep["coverage"]["complete"]
+        assert rep["skipped"] == ["event_stale: repo_not_indexed"]
 
 
 @pytest.mark.asyncio

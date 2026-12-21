@@ -6,6 +6,12 @@ import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useNewDialogs } from "../lib/newDialogs";
 import { Header } from "./Header";
+import { replacePage } from "../lib/navigation";
+
+vi.mock("../lib/navigation", async (orig) => ({
+  ...(await orig<typeof import("../lib/navigation")>()),
+  replacePage: vi.fn(),
+}));
 
 // The header says what the role lets you do. A viewer on a claim-only namespace gets a
 // disabled "+ New" that names the reason, not a live one the server would refuse. The
@@ -148,6 +154,40 @@ describe("Header", () => {
     expect(listMine.mock.calls.length).toBeLessThanOrEqual(1);
   });
 
+  // Fails if a repository's trunk offers a memory or a document its review leaves out, to a
+  // maintainer as a live menu, or to a reader as "Needs writer", a role a repository never
+  // grants.
+  for (const role of ["viewer", "admin"] as const) {
+    it(`leaves New out on a repository's trunk (${role})`, async () => {
+      const trunk: MyNamespaceEntry = { ...jwtOnly[0], namespace: "code-shop", role, kind: "code" };
+      listMine.mockResolvedValue([trunk]);
+      useStore.setState({
+        identity: { ...identity, namespace: "code-shop" },
+        myNamespaces: [trunk],
+        whoami: { authenticated: true, subject: "maya", org: "dev", roles: [], namespaces: ["code-shop"] },
+      });
+      render(<Header />);
+      // The role comes from the store's rows at once: no list_mine read to wait for.
+      await act(async () => {});
+      expect(screen.queryByRole("button", { name: "New" })).toBeNull();
+      expect(screen.queryByText(/Needs writer/)).toBeNull();
+    });
+  }
+
+  // Fails if a dialog opened on a memory namespace stays open, adding there, after a switch
+  // to a code namespace.
+  it("closes an open New dialog on a switch to a code namespace", async () => {
+    listMine.mockResolvedValue(jwtOnly);
+    useStore.setState({ whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles: ["WRITER"] } });
+    useNewDialogs.setState({ memory: true });
+    render(<Header />);
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    const code: MyNamespaceEntry = { ...jwtOnly[0], namespace: "code-shop", kind: "code" };
+    act(() => useStore.setState({ identity: { ...identity, namespace: "code-shop" }, myNamespaces: [code] }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(useNewDialogs.getState().memory).toBe(false);
+  });
+
   it("never locks New while the role is unknown", async () => {
     listMine.mockRejectedValue(new Error("offline"));
     useStore.setState({ whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles: ["WRITER"] } });
@@ -176,7 +216,10 @@ describe("Header", () => {
     localStorage.setItem("loom_token_v1", `${b64({ alg: "HS256" })}.${b64({ org: "*", sub: "ada" })}.sig`);
     try {
       render(<Header />);
-      expect(screen.getByLabelText("Search Loom")).toHaveAttribute("placeholder", "Search profile, memories, library…");
+      expect(screen.getByLabelText("Search Loom")).toHaveAttribute(
+        "placeholder",
+        "Search profile, memories, documents…",
+      );
     } finally {
       localStorage.removeItem("loom_token_v1");
     }
@@ -281,6 +324,47 @@ it("names the account menu after the signed-in subject and org", async () => {
   const menu = await screen.findByRole("menu", { name: "Signed in as w@example.com, org dev" });
   expect(screen.getByText("Signed in as").closest("[aria-hidden='true']")).not.toBeNull();
   expect(menu).toContainElement(screen.getByRole("menuitem", { name: "Settings" }));
+});
+
+// A platform admin works in the org it opened from Admin → Orgs: the menu names that org and
+// goes back to the token's own. Nobody else's menu reads the tab's opened org.
+it("names a platform admin's opened org and goes back to the token's own", async () => {
+  listMine.mockResolvedValue(jwtOnly);
+  sessionStorage.setItem("loom_opened_org_v1", "acme");
+  try {
+    useStore.setState({ whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles: ["WRITER"] } });
+    const { unmount } = render(<Header />);
+    await userEvent.click(screen.getByRole("button", { name: "Account: w@example.com" }));
+    await screen.findByRole("menu", { name: "Signed in as w@example.com, org dev" });
+    expect(screen.queryByRole("menuitem", { name: /Back to org/ })).toBeNull();
+    unmount();
+    useStore.setState({
+      whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles: ["platform_admin"] },
+    });
+    render(<Header />);
+    await userEvent.click(screen.getByRole("button", { name: "Account: w@example.com" }));
+    await screen.findByRole("menu", { name: "Signed in as w@example.com, org acme, Platform admin" });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Back to org dev" }));
+    expect(sessionStorage.getItem("loom_opened_org_v1")).toBeNull();
+    expect(replacePage).toHaveBeenCalledWith("/admin/users");
+  } finally {
+    sessionStorage.clear();
+  }
+});
+
+// The menu names the admin role the token wields: a platform_admin it does not wield names none.
+it.each([
+  [["org_admin"], undefined, ", Org admin"],
+  [["platform_admin"], undefined, ", Platform admin"],
+  [["platform_admin"], ["writer"], ""],
+])("names the admin role of %j (wielded %j) in the account menu", async (roles, wielded, said) => {
+  listMine.mockResolvedValue(jwtOnly);
+  useStore.setState({
+    whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles, wielded_roles: wielded },
+  });
+  render(<Header />);
+  await userEvent.click(screen.getByRole("button", { name: "Account: w@example.com" }));
+  await screen.findByRole("menu", { name: `Signed in as w@example.com, org dev${said}` });
 });
 
 // With auth off nobody signs in: the menu says the page acts as the single user, and has

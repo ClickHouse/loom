@@ -77,8 +77,11 @@ def test_list_ontology_answers_the_rows_it_reads(monkeypatch: pytest.MonkeyPatch
         ]
     )
     _use(monkeypatch, ch, "server.identity.app.namespace_ontology")
+    # The namespace's own entries: without `origin` the seed relations are listed too.
     out = asyncio.run(
-        handle_namespace_list_ontology(NamespaceListOntologyInput(org="o", namespace="purged"))
+        handle_namespace_list_ontology(
+            NamespaceListOntologyInput(org="o", namespace="purged", origin="namespace")
+        )
     )
     assert len(out.entries) == 1 and isinstance(out.entries[0], _OntologyEntry)
     assert out.entries[0].name == "customer" and out.entries[0].description == ""
@@ -86,7 +89,7 @@ def test_list_ontology_answers_the_rows_it_reads(monkeypatch: pytest.MonkeyPatch
 
     empty = asyncio.run(
         handle_namespace_list_ontology(
-            NamespaceListOntologyInput(org="o", namespace="purged", status=None)
+            NamespaceListOntologyInput(org="o", namespace="purged", status=None, origin="namespace")
         )
     )
     assert empty.entries == [] and "status" not in ch.calls[1][1]
@@ -165,7 +168,10 @@ def test_threads_aggregate_alias_does_not_shadow_the_agent_filter(
     differs."""
     from server.knowledge.api.models_conversations import ConversationThreadsInput
     from server.knowledge.app.conversations import handle_conversation_threads
+    from server.knowledge.store import conversations as conversation_repo
+    from tests.unit.session_reach_fakes import no_directory_rows
 
+    monkeypatch.setattr(conversation_repo, "session_reach_rows", no_directory_rows)
     ts = datetime(2026, 9, 15, 6, 0)
     ch = _FakeCH(
         all_returns=[

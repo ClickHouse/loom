@@ -17,6 +17,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.identity.domain.read_scope import (
+    NARROW_REFUSED_OPS,
     NARROW_SAFE_OPS,
     SCOPED_OPS,
     WHOLE_NAMESPACE,
@@ -28,6 +29,7 @@ from server.identity.domain.read_scope import (
     row_in_read_scope,
     scope_where,
 )
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.store.rows import Identity
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.transport import gates
@@ -174,10 +176,15 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "memory.backlinks",
         "memory.dedup_list",
         "decision.precedents",
+        "decision.review",  # a decision's review records are the namespace's, not a user's
+        "decision.review_queue",  # the namespace's waiting decisions, not a user's
         "profile.activity",
         "erasure.request",
         "erasure.status",
         "erasure.list",
+        "erasure.speaker_preview",  # a speaker's words in every user's meetings and chats
+        "erasure.suppressions_list",  # an entry keeps a person out of every user's writes
+        "erasure.suppressions_remove",
         "audit.list",
         "cost.agent_summary",
         "agents.connected",
@@ -196,6 +203,14 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "knowledge.suites.submit_results",
         "knowledge.suites.add_draft",  # nor does a draft: it is the namespace's
         "knowledge.suites.dismiss_drafts",
+        "code.agent_use",  # an agent-use row carries its principal: no read filters by user
+        "code.agent_sessions",
+        "code.session_timeline",
+        "code.hook_events",  # writes the hook events those three show
+        "code.why",  # its linked runs carry no user filter
+        "code.catch_up",  # as code.why
+        "code.repo.remove",  # a retirement erases every user's rows in the namespace
+        "code.repo.remove_all",
     ],
 )
 def test_ops_that_cannot_bound_their_answer_are_refused(name: str) -> None:
@@ -238,9 +253,11 @@ def test_a_read_naming_another_user_is_refused_at_admission() -> None:
         "memory.set",
         "memory.bulk_set",
         "memory.delete",
+        "memory.delete_version",
         "memory.pin",
         "memory.lock",
         "memory.touch",
+        "session.brief_close",
         "session.brief_delete",
         "working_memory.set",
         "profile.set",
@@ -251,7 +268,7 @@ def test_a_read_naming_another_user_is_refused_at_admission() -> None:
 def test_a_pinned_token_never_names_another_user_on_any_op(name: str) -> None:
     op = OPERATIONS_BY_NAME[name]
     for other in ("u2", "*"):
-        with pytest.raises(AuthInsufficientError):
+        with pytest.raises(AuthInsufficientError, match="pinned to user_id"):
             gates.read_scope(op, PINNED, SimpleNamespace(user_id=other, session_id="-"))
 
 
@@ -269,6 +286,16 @@ def test_a_write_naming_no_user_writes_as_the_pinned_one() -> None:
     assert (out.user_id, out.session_id) == ("u1", "s1")
     # A namespace-scoped token writes what the body says.
     assert gates.read_scope(OPERATIONS_BY_NAME["memory.set"], _auth(), body) is body
+
+
+def test_a_versioned_delete_under_a_pinned_token_deletes_as_the_pinned_user() -> None:
+    """memory.delete_version serves a token pinned to one user, as memory.delete does: a
+    body naming no user deletes the pinned user's row, at the version it names."""
+    from server.memory.api.models_crud import MemoryDeleteVersionInput
+
+    body = MemoryDeleteVersionInput(org="o", namespace="n", agent="a", memory_key="k", version=7)
+    out = gates.read_scope(OPERATIONS_BY_NAME["memory.delete_version"], PINNED, body)
+    assert (out.user_id, out.session_id, out.version) == ("u1", "-", 7)
 
 
 def test_a_write_under_an_unresolved_scope_is_refused() -> None:
@@ -299,12 +326,17 @@ _ACTS_AS_A_USER = [
     "memory.append_batch",
     "memory.bulk_set",
     "memory.delete",
+    "memory.delete_version",
     "memory.import",
     "memory.lock",
     "memory.outcome",
     "memory.pin",
     "memory.set",
+    # A set-aside changes the caller's own rows: unresolved, it would act as user '-'.
+    "memory.set_aside",
     "memory.set_from_messages",
+    # A decision sets a kind on the caller's own rows: unresolved, it would act as user '-'.
+    "memory.suggestion_decide",
     "memory.touch",
     "memory.unlock",
     "memory.unpin",
@@ -315,6 +347,9 @@ _ACTS_AS_A_USER = [
     "profile.set",
     "run.begin",
     "run.complete",
+    # A report resolves its run inside the scope: unresolved, no run is in it.
+    "run.progress",
+    "session.brief_close",
     "session.brief_delete",
     "session.brief_save",
     "working_memory.append",
@@ -369,16 +404,23 @@ def test_the_gate_refuses_an_unpinned_own_user_token_on_an_unscoped_op() -> None
 def _readers() -> list[Any]:
     from server.memory.app import curation, profile_search
     from server.memory.store import (
+        code_links,
         conflicts,
         definition_claims,
+        event_refs,
         history,
         reads,
+        scope_ended,
         session_briefs,
         worklist,
     )
     from server.tasks.store import runs
 
     return [
+        code_links.heads_by_identity,
+        code_links.served_heads,
+        event_refs.cued_in_namespace,
+        event_refs.has_cued_refs,
         worklist.ranked,
         reads.live_tally,
         reads.identity_tally,
@@ -400,6 +442,9 @@ def _readers() -> list[Any]:
         session_briefs.listing,
         curation.fetch_timeline,
         profile_search.search_profile,
+        scope_ended.session_runs,
+        scope_ended.scoped_lines,
+        scope_ended.own_scoped_rows,
     ]
 
 
@@ -485,7 +530,9 @@ async def test_history_conflicts_and_briefs_carry_the_scope() -> None:
     await conflicts.conflicted_keys("o", "n", scope=U1, ch=ch)
     await session_briefs.current(ch, "o", "n", "b", scope=U1)
     await session_briefs.by_revision(ch, "o", "n", "b", 2, scope=U1)
-    await session_briefs.listing(ch, "o", "n", scope=U1)
+    await session_briefs.listing(
+        ch, "o", "n", filters=session_briefs.ListFilters(owner_prefix=""), limit=10, scope=U1
+    )
     _bound_to_u1(ch)
 
 
@@ -509,6 +556,65 @@ async def test_the_worklist_ranking_bounds_both_reads_of_memory() -> None:
     assert "scope_uid" not in ch.calls[0][0]
 
 
+async def test_the_out_of_date_reads_carry_the_scope() -> None:
+    """The refs of a namespace, whether it holds one, and the heads they name: each binds
+    the user under `own_user`, the session too under `own_session`, and neither over the
+    whole namespace."""
+    from server.memory.store import code_links, event_refs
+
+    memory = ("n", "a", "u1", "s1", "k", "00000000-0000-0000-0000-000000000001")
+
+    async def reads(scope: ReadFilters) -> _CH:
+        ch = _CH()
+        await event_refs.cued_in_namespace("o", "n", scope=scope, cns="code-w", ch=ch)
+        await event_refs.cued_in_namespace("o", "n", scope=scope, keys=["k"], ch=ch)
+        await event_refs.has_cued_refs("o", "n", ["code-w"], scope=scope, ch=ch)
+        await code_links.heads_by_identity("o", [memory], scope=scope, ch=ch)
+        assert len(ch.calls) == 4
+        return ch
+
+    own_user = await reads(U1)
+    _bound_to_u1(own_user)
+    assert not any("scope_sid" in sql or "scope_sid" in p for sql, p in own_user.calls)
+    own_session = await reads(S1)
+    _bound_to_u1(own_session)
+    assert all(
+        "session_id = {scope_sid:String}" in sql and p["scope_sid"] == "s1"
+        for sql, p in own_session.calls
+    )
+    whole = await reads(WHOLE_NAMESPACE)
+    assert not any("scope_" in sql or "scope_uid" in p for sql, p in whole.calls)
+
+
+async def test_the_served_heads_read_carries_the_scope() -> None:
+    """The served heads of the identities a hit's links name: the read binds the user
+    under `own_user`, the session too under `own_session`, and over the whole namespace
+    its statement ends with the status predicate and takes the org and the identities
+    alone."""
+    from server.memory.store import code_links
+
+    ident = ("n", "a", "u1", "s1", "k")
+
+    async def read(scope: ReadFilters) -> tuple[str, dict[str, Any]]:
+        ch = _CH()
+        await code_links.served_heads("o", [ident], scope=scope, ch=ch)
+        ((sql, params),) = ch.calls
+        return sql, params
+
+    served = "AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')"
+    sql, params = await read(U1)
+    assert sql.endswith(served + " AND user_id = {scope_uid:String}")
+    assert params["scope_uid"] == "u1" and "scope_sid" not in params
+    sql, params = await read(S1)
+    assert sql.endswith(
+        served + " AND user_id = {scope_uid:String} AND session_id = {scope_sid:String}"
+    )
+    assert (params["scope_uid"], params["scope_sid"]) == ("u1", "s1")
+    sql, params = await read(WHOLE_NAMESPACE)
+    assert sql.endswith(served) and "scope_" not in sql
+    assert params == {"org": "o", "idents": [ident]}
+
+
 async def test_policy_decisions_carry_the_scope() -> None:
     from server.identity.store import policy
 
@@ -521,7 +627,7 @@ async def test_timeline_and_the_profile_leg_carry_the_scope() -> None:
     from server.memory.app import curation, profile_search
 
     ch = _CH()
-    await curation.fetch_timeline(org="o", namespace="n", entity="acme", scope=U1, ch=ch)
+    await curation.fetch_timeline(org="o", namespace="n", entities=["acme"], scope=U1, ch=ch)
     await profile_search.search_profile(
         "o", ["n"], "q", top_k=3, lexical=lambda *a: False, scope=U1, ch=ch
     )
@@ -571,14 +677,19 @@ async def test_recall_thread_cannot_lift_an_own_session_read() -> None:
 
 async def test_the_conversation_leg_answers_nothing_under_a_bounded_scope(monkeypatch) -> None:
     from server.knowledge.app import conversations
-    from server.memory.app.loom_search import fanout
+    from server.memory.app.loom_search.sections import run_sections
+    from tests.unit._search_plan import NO_DEADLINE, search_plan
 
-    async def _boom(_input: Any) -> Any:
+    async def _boom(_input: Any, **_: Any) -> Any:
         raise AssertionError("the conversation search ran under a bounded scope")
 
     monkeypatch.setattr(conversations, "handle_conversation_search", _boom)
-    out = await fanout._conversation_leg(SimpleNamespace(), U1)
-    assert out.hits == []
+    _bind(PINNED, U1)
+    plan = await search_plan(
+        org="o", namespace="n", query="q", namespace_scope="this", sections=["conversations"]
+    )
+    [result] = await run_sections(plan, NO_DEADLINE)
+    assert (result.leg.state, result.leg.reason) == ("skipped", "identity")
 
 
 def test_a_conflict_verdict_names_only_peers_inside_the_scope() -> None:
@@ -627,13 +738,21 @@ async def test_the_review_badge_counts_are_cached_per_scope() -> None:
     conflicts_ops.reset_conflicts_count_cache()
     seen: list[ReadFilters] = []
 
-    async def count_review(org: str, namespace: str, *, scope: ReadFilters) -> tuple[int, int]:
+    async def count_review(
+        org: str, namespace: str, *, scope: ReadFilters, **_: Any
+    ) -> tuple[int, int, int]:
         seen.append(scope)
-        return (7, 2) if scope is WHOLE_NAMESPACE else (1, 0)
+        return (7, 2, 5) if scope is WHOLE_NAMESPACE else (1, 0, 1)
 
+    # Without `backlog` the count reads no split.
     repo = SimpleNamespace(count_review=count_review)
-    assert await conflicts_ops._review_counts_cached(repo, "o", "n", WHOLE_NAMESPACE) == (7, 2)
-    assert await conflicts_ops._review_counts_cached(repo, "o", "n", U1) == (1, 0)
+    assert await conflicts_ops._review_counts_cached(repo, "o", "n", WHOLE_NAMESPACE) == (
+        7,
+        2,
+        5,
+        None,
+    )
+    assert await conflicts_ops._review_counts_cached(repo, "o", "n", U1) == (1, 0, 1, None)
     assert seen == [WHOLE_NAMESPACE, U1]
     conflicts_ops.reset_conflicts_count_cache()
 
@@ -685,7 +804,16 @@ def _set_write(**body: Any) -> Any:
     from server.memory.api.models_crud import MemorySetInput
 
     inp = MemorySetInput(org="o", namespace="n", agent="a", user_id="u1", value="v", **body)
-    return SimpleNamespace(input=inp, retyped_from="", version=1, new_sha="new", memory_id="mine")
+    # a first write of the key: no live row (`existing`) to revise
+    return SimpleNamespace(
+        input=inp,
+        existing=None,
+        retyped_from="",
+        version=1,
+        new_sha="new",
+        memory_id="mine",
+        memory_row={},
+    )
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
@@ -800,13 +928,18 @@ async def test_conflicts_list_drops_peers_outside_the_scope() -> None:
     ]
     ch = _CH(located, [{"mid": "p-in"}], [])
     rows = await conflicts.list_conflicted("o", "n", scope=U1, ch=ch)
-    assert rows[0]["conflict_with"] == ["p-in"]
+    # The peer left out is not named, but that one was is said.
+    assert (rows[0]["conflict_with"], rows[0]["conflict_with_hidden"]) == (["p-in"], True)
     _bound_to_u1(ch, every=False)
     assert "{scope_uid:String}" in ch.calls[1][0]
+    ch = _CH([{**located[0], "conflict_with": ["p-in"]}], [{"mid": "p-in"}], [])
+    rows = await conflicts.list_conflicted("o", "n", scope=U1, ch=ch)
+    assert (rows[0]["conflict_with"], rows[0]["conflict_with_hidden"]) == (["p-in"], False)
     # Unbounded, no lookup: every peer stays.
     ch = _CH([dict(located[0])], [])
     rows = await conflicts.list_conflicted("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
     assert rows[0]["conflict_with"] == ["p-in", "p-out"] and len(ch.calls) == 2
+    assert not rows[0].get("conflict_with_hidden")
 
 
 def test_code_symbol_attaches_no_lessons_under_a_narrowed_scope() -> None:
@@ -826,6 +959,7 @@ def _candidate(mid: str, uid: str, value: str, *, pinned: bool = False) -> dict[
         "memory_id": mid,
         "memory_key": f"k/{mid}",
         "dist": 0.01,
+        "scope_tags": [],
         "pinned": pinned,
         "value": value,
         "agent": "a",
@@ -838,6 +972,7 @@ async def _verdict(rows: list[dict[str, Any]], value: str, user_id: str = "u1") 
     from server.memory.app.conflicts import check_on_commit
 
     return await check_on_commit(
+        write_scope=EVERYWHERE_KEY,
         new_user_id=user_id,
         org="o",
         namespace="n",
@@ -887,12 +1022,26 @@ def test_a_bounded_token_may_lift_its_own_lock_and_pin() -> None:
         gates.read_scope(OPERATIONS_BY_NAME[name], PINNED, SimpleNamespace(user_id="-"))
 
 
+def test_a_bounded_token_lists_draft_targets_and_cannot_draft_a_document() -> None:
+    """code.draft_doc writes the trunk's decisions, which no user filter bounds, into a
+    document every reader of the namespace reads: a bounded token is refused before the
+    handler. code.draft_targets reads the code index and the trunk's waiting drafts only."""
+    body = SimpleNamespace(user_id="-")
+    with pytest.raises(AuthInsufficientError):
+        gates.read_scope(OPERATIONS_BY_NAME["code.draft_doc"], PINNED, body)
+    gates.read_scope(OPERATIONS_BY_NAME["code.draft_targets"], PINNED, body)
+
+
 def test_every_code_op_is_classified_by_name() -> None:
-    # Some code ops read memory, so a new one must be classified on its own.
+    # Some code ops read memory, so a new one must be classified on its own: served as it
+    # is, served under the scope, or refused.
     assert "code." not in NARROW_SAFE_OPS
     code_ops = {op.name for op in ALL_OPERATIONS if op.name.startswith("code.")}
-    unclassified = sorted(n for n in code_ops if n not in NARROW_SAFE_OPS and n not in SCOPED_OPS)
-    assert not unclassified, unclassified
+    served = {n for n in code_ops if n in NARROW_SAFE_OPS or n in SCOPED_OPS}
+    refused = code_ops & NARROW_REFUSED_OPS
+    assert not sorted(code_ops - served - refused)
+    # One class each: a name in both would read as served and be refused.
+    assert not sorted(served & refused)
 
 
 def test_a_narrowed_namespace_admin_cannot_start_an_erasure(
@@ -937,7 +1086,7 @@ def test_code_ops_under_an_unresolved_scope_are_admitted_and_their_memory_reads_
 ) -> None:
     """A code-index op has a user field and no session field, so under an own_session
     ceiling its scope never resolves; it is admitted (it reaches no user's rows) and a
-    memory read inside it raises the bound refusal."""
+    memory read inside it raises the bound refusal or is not made."""
     token = _auth(read_scope="own_session", read_user_id="u1")
     gates.read_scope(OPERATIONS_BY_NAME[name], token, SimpleNamespace(user_id="u1"))
     with pytest.raises(IdentityIncompleteError):

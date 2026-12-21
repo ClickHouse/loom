@@ -125,6 +125,14 @@ class _Directory:
         self.pings += 1
         self._check()
 
+    async def routing(self) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
+        return [], []
+
+    async def org_feed(
+        self, after: int, limit: int, top: int | None = None
+    ) -> tuple[int, list[Any]]:
+        return 0, []
+
 
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch) -> _Directory:
@@ -146,6 +154,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Directory:
         "placement_read",
         "ping",
         "set_limit",
+        "routing",
+        "org_feed",
     ):
         monkeypatch.setattr(directory, name, getattr(d, name))
     return d
@@ -628,6 +638,43 @@ def test_the_router_runs_only_against_a_directory_of_its_own(
     monkeypatch.setattr(settings, "router_pg_dsn", dsn)
     monkeypatch.setattr(settings, "pg_dsn", memory)
     assert (refused in router_cli._refusal()) if refused else router_cli._refusal() == ""
+
+
+@pytest.mark.parametrize(
+    ("key_id", "held", "code", "says"),
+    [
+        (9, 0, 2, "no key 9 is set"),
+        (2, 0, 2, "key 2 is the newest"),
+        (1, 3, 1, "3 rows are held under key 1"),
+        (1, 0, 0, "no row is held under key 1"),
+    ],
+    ids=["unknown", "newest", "rows left", "removable"],
+)
+def test_check_key_clears_a_key_only_when_no_row_is_held_under_it(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    key_id: int,
+    held: int,
+    code: int,
+    says: str,
+) -> None:
+    from server.cli.app import main
+    from server.router import identity
+
+    asked: list[int] = []
+
+    async def rows_under(key: int) -> int:
+        asked.append(key)
+        return held
+
+    monkeypatch.setattr(router_cli, "_refusal", lambda: "")
+    monkeypatch.setattr(identity, "keyring", lambda: {1: b"old", 2: b"new"})
+    monkeypatch.setattr(identity, "rows_under", rows_under)
+    monkeypatch.setattr(directory, "close", AsyncMock())
+    assert main(["router", "identity", "check-key", str(key_id)]) == code
+    out = capsys.readouterr()
+    assert says in out.out + out.err
+    assert asked == ([key_id] if key_id == 1 else [])  # a refused key reads no row
 
 
 def _state(client: TestClient, name: str = "eu-1", *, token: str = TOKEN) -> Any:

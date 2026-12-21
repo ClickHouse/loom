@@ -32,11 +32,23 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 
 OP = "knowledge.citations.check"
-NOT_THERE = {"verdict": "not_in_cited_revision", "reason": "", "recheck": "", "text_sha256": ""}
+NOT_THERE = {
+    "verdict": "not_in_cited_revision",
+    "reason": "",
+    "recheck": "",
+    "text_sha256": "",
+    "discussion": None,
+}
 
 
-def _unchecked(reason: str) -> dict[str, str]:
-    return {"verdict": "unchecked", "reason": reason, "recheck": "", "text_sha256": ""}
+def _unchecked(reason: str) -> dict[str, Any]:
+    return {
+        "verdict": "unchecked",
+        "reason": reason,
+        "recheck": "",
+        "text_sha256": "",
+        "discussion": None,
+    }
 
 
 def _nonce() -> str:
@@ -255,8 +267,8 @@ def test_edit_supersedes_in_both_modes(kb: Kb) -> None:
 
 
 def test_hash_reference_is_found_after_rechunk(kb: Kb) -> None:
-    """`loom rechunk` writes each document's stored text again through
-    `knowledge.upsert`: the revision moves and the text does not."""
+    """`loom rechunk --apply` writes a document it cuts again through `knowledge.upsert`
+    with its stored text: the revision moves and the text does not."""
     nonce = _nonce()
     text = _runbook(nonce)
     uri = kb.add(text)
@@ -342,17 +354,14 @@ def test_deleted_is_missing_then_found_after_restore(kb: Kb) -> None:
 
 
 def test_hit_of_older_revision_is_superseded(kb: Kb) -> None:
-    """Under the ClickHouse authority `knowledge.add` over a live source leaves the older
-    chunks searchable. A reference built from such a hit names the older revision."""
-    health = httpx.get(f"{kb.base}/v1/health", timeout=10).json()
-    if health.get("storage_authority") != "clickhouse":
-        pytest.skip("under the Postgres authority an add retires the older chunks")
+    """A reference built from a hit names the revision the hit was read from; once a later
+    `knowledge.add` at the address replaces that text, the reference answers superseded."""
     old = _nonce()
     uri = kb.add(f"The first text names {old} only once, in this sentence.")
-    kb.add("The second text names nothing that the first one did.", uri=uri)
-    assert kb.revision(uri) == 2
     hit = _hit(kb, old, uri, search_mode="lexical")
     assert hit["revision"] == 1
+    kb.add("The second text names nothing that the first one did.", uri=uri)
+    assert kb.revision(uri) == 2
     [answer] = kb.check(
         _cite(hit["source_uri"], f"The first text names {old}", version=hit["revision"])
     )

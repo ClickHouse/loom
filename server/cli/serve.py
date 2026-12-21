@@ -1,12 +1,13 @@
 """`loom serve` (boot the control plane under uvicorn), `loom lite` (the same on
 embedded chDB) and `loom migrate` (apply schema migrations through
-`server.core.schema.migrate`).
+`server.core.schema.migrate`, under the provider fence).
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+from collections.abc import Callable
 from typing import Any
 
 
@@ -50,9 +51,54 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
 
 def _cmd_lite(args: argparse.Namespace) -> int:
+    import sys
+
     from server.cli import lite
 
+    if args.ephemeral and (args.path or args.restore_cleanup):
+        # An ephemeral start makes the directory it removes: it never removes a named one.
+        print("loom lite: --ephemeral goes without --path and --restore-cleanup", file=sys.stderr)
+        return 2
+    if args.restore_cleanup:
+        return lite.restore_cleanup(args)
+    if args.apply:
+        print("loom lite: --apply goes with --restore-cleanup", file=sys.stderr)
+        return 2
     return lite.run(args)
+
+
+def _cmd_lite_service(args: argparse.Namespace) -> int:
+    from server.cli import lite, lite_service
+
+    args.port = lite.port_of(args)
+    return lite_service.run(args)
+
+
+def _lite_location(parser: argparse.ArgumentParser, *, port_note: str = "") -> None:
+    parser.add_argument(
+        "--port", type=int, help=f"Loopback port to serve on (default: 7777){port_note}"
+    )
+    parser.add_argument("--path", help="Data directory (default: LOOM_CHDB_PATH, ~/.loom/lite)")
+
+
+def _add_lite_service(parser: argparse.ArgumentParser) -> None:
+    service = parser.add_subparsers().add_parser(
+        "service", help="Run Lite at login for this user on Windows, macOS or Linux."
+    )
+    service.set_defaults(func=_cmd_lite_service)
+    commands = service.add_subparsers(dest="subcommand", required=True)
+    # Keep the location parsed before `service install` unless explicitly overridden.
+    install = commands.add_parser(
+        "install", help="Install and start the user service.", argument_default=argparse.SUPPRESS
+    )
+    _lite_location(install)
+    commands.add_parser("status", help="Show the service, its data directory and server health.")
+    commands.add_parser("start", help="Start the installed service.")
+    commands.add_parser("stop", help="Stop the service until the next login or start.")
+    commands.add_parser("restart", help="Restart the service to read loom.env again.")
+    commands.add_parser("uninstall", help="Stop and remove the service, keeping the data.")
+    logs = commands.add_parser("logs", help="Show recent service logs.")
+    logs.add_argument("--follow", action="store_true", help="Keep printing new log lines.")
 
 
 # `loom migrate` mirrors server/core/schema/migrate.py's flags explicitly:
@@ -74,6 +120,12 @@ def _add_migrate_flags(p_migrate: argparse.ArgumentParser) -> None:
     p_migrate.add_argument(
         "--migrations-dir", default=None, help="Directory containing NNN_*.sql files"
     )
+    p_migrate.add_argument(
+        "--discard-failed-model-change",
+        action="store_true",
+        help="Apply the files beside a model change that failed before publication, "
+        "then discard it",
+    )
 
 
 def _migrate_argv(args: argparse.Namespace) -> list[str]:
@@ -88,9 +140,51 @@ def _migrate_argv(args: argparse.Namespace) -> list[str]:
 
 
 def _cmd_migrate(args: argparse.Namespace) -> int:
-    from server.core.schema.migrate import main as migrate_main
+    """Pending files apply under the provider fence (`run_fenced_migrations`); under
+    Postgres, Postgres's pending files apply first (`run_postgres_migrations`), after the
+    ClickHouse preflight, and the copy of the document source sync states and the first
+    Postgres boot's one-time steps run last (`run_postgres_copies`)."""
 
-    return migrate_main(_migrate_argv(args))
+    from server.cli._ch import run_fenced_migrations, run_postgres_copies, run_postgres_migrations
+    from server.core import pg
+    from server.core.schema.migrate import main as migrate_main
+    from server.settings import settings
+
+    if args.discard_failed_model_change and (
+        args.status or args.dry_run or args.target is not None or args.migrations_dir
+    ):
+        import sys
+
+        # A preview changes nothing, and the discard follows every file of this build.
+        print(
+            "  ✗ --discard-failed-model-change applies every pending file, then discards: "
+            "it goes without --status, --dry-run, --target and --migrations-dir",
+            file=sys.stderr,
+        )
+        return 2
+    fenced: list[bool] = []
+
+    def fence(apply: Callable[[], int]) -> int:
+        fenced.append(True)
+        return run_fenced_migrations(
+            apply,
+            wait_s=settings.boot_migrate_lease_wait_s,
+            discard_failed=args.discard_failed_model_change,
+        )
+
+    rc = migrate_main(
+        _migrate_argv(args),
+        fence=fence,
+        prepare=run_postgres_migrations if pg.enabled() else None,
+    )
+    if rc == 0 and args.discard_failed_model_change and not fenced:
+        # No file was pending: the flag still discards (a rerun after a cut-short discard).
+        rc = fence(lambda: 0)
+    if rc == 0 and pg.enabled() and not (args.status or args.dry_run):
+        # Once every file applied, before any server starts: a boot then finds it ended. A
+        # migration to a target version leaves the one-time steps to the boot.
+        rc = run_postgres_copies(one_time_steps=args.target is None)
+    return rc
 
 
 def _add_serve_and_migrate_parsers(sub: Any) -> None:
@@ -117,16 +211,41 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
         "lite",
         help="Run Loom Lite: the server on embedded chDB, for one user on this machine.",
     )
-    p_lite.add_argument(
-        "--port", type=int, default=7777, help="Loopback port to serve on (default: 7777)"
-    )
-    p_lite.add_argument(
-        "--path", default=None, help="Data directory (default: LOOM_CHDB_PATH, ~/.loom/lite)"
-    )
+    _lite_location(p_lite, port_note=". 0 takes a free port, for a start in the foreground")
     p_lite.add_argument(
         "--open", action="store_true", help="Open the dashboard in a browser once it is up"
     )
+    p_lite.add_argument(
+        "--ephemeral",
+        action="store_true",
+        help="Serve a new temporary directory, removed when Lite stops, on a free port "
+        "unless --port names one: for a test or a run that keeps nothing",
+    )
+    p_lite.add_argument(
+        "--ready-file",
+        metavar="FILE",
+        help='Once Lite serves, write {"pid", "server_pid", "port", "url", "path"} to FILE, '
+        "and remove it when Lite stops. A FILE an earlier start left is removed first",
+    )
+    p_lite.add_argument(
+        "--stop-on-stdin-close",
+        action="store_true",
+        help="Stop Lite when its standard input closes, for a caller that holds a pipe to "
+        "it: Lite then stops when the caller closes the pipe or exits",
+    )
+    p_lite.add_argument(
+        "--restore-cleanup",
+        action="store_true",
+        help="With Lite stopped, after restoring its data directory from a backup: apply "
+        "this release's migrations, then run `loom restore-cleanup` on it under Lite's "
+        "settings and key. The cleanup is a dry run unless --apply, and the migrations "
+        "apply either way; serves nothing",
+    )
+    p_lite.add_argument(
+        "--apply", action="store_true", help="With --restore-cleanup: apply the cleanup"
+    )
     p_lite.set_defaults(func=_cmd_lite)
+    _add_lite_service(p_lite)
 
     p_migrate = sub.add_parser(
         "migrate",

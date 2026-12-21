@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import zlib from "node:zlib";
-import { postBounded, postFireAndForget, requestJson } from "../lib/loom-client.mjs";
+import { postBounded, postBoundedResult, postFireAndForget, repoHeader, requestJson } from "../lib/loom-client.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 
 // No credential from this machine may reach the fake servers below.
@@ -49,6 +49,39 @@ test("postBounded returns the body of a 2xx answer and sends the bearer", async 
     assert.equal(s.seen[0].url, "/v1/x.y");
     assert.equal(s.seen[0].headers.authorization, "Bearer t0k");
     assert.deepEqual(JSON.parse(s.seen[0].body), { a: 1 });
+  } finally {
+    await s.close();
+  }
+});
+
+test("repoHeader names the scope's repository, and the client only for one whose instruction files the server reads", () => {
+  const scope = { repo: { id: "0123456789", slug: "o/r" } };
+  assert.deepEqual(repoHeader(scope, "claude-code"), {
+    "X-Loom-Repo": "repo:0123456789",
+    "X-Loom-Client": "claude-code",
+  });
+  assert.deepEqual(repoHeader(scope, "codex"), { "X-Loom-Repo": "repo:0123456789", "X-Loom-Client": "codex" });
+  assert.deepEqual(repoHeader(scope, "cursor"), { "X-Loom-Repo": "repo:0123456789" });
+  // No repository (outside a checkout, or a checkout with no remote): nothing to name.
+  assert.deepEqual(repoHeader({ repo: null }, "claude-code"), {});
+  assert.deepEqual(repoHeader(null), {});
+});
+
+test("postBounded and postBoundedResult add the headers a caller passes to that request alone", async () => {
+  const s = await server(json(200, { ok: 1 }));
+  try {
+    const headers = repoHeader({ repo: { id: "0123456789" } }, "codex");
+    await postBounded("x.y", {}, { token: "t", serverUrl: s.url, headers });
+    await postBoundedResult("x.y", {}, { token: "t", serverUrl: s.url, headers });
+    await postBounded("x.y", {}, { token: "t", serverUrl: s.url });
+    assert.deepEqual(
+      s.seen.map((r) => [r.headers["x-loom-repo"], r.headers["x-loom-client"], r.headers.authorization]),
+      [
+        ["repo:0123456789", "codex", "Bearer t"],
+        ["repo:0123456789", "codex", "Bearer t"],
+        [undefined, undefined, "Bearer t"],
+      ],
+    );
   } finally {
     await s.close();
   }
@@ -152,12 +185,59 @@ test("an error names its cause, and a body that stops arriving ends at the bound
       status: 0,
       body: null,
       error: "The operation was aborted due to timeout",
+      code: "TIMEOUT",
     });
     const t0 = Date.now();
     assert.deepEqual(await requestJson(`${stall.url}/v1/x`, { timeoutMs: 300 }), { status: 200, body: null });
     assert.ok(Date.now() - t0 < 2000, "the bound held");
   } finally {
     await Promise.all([hang.close(), stall.close()]);
+  }
+});
+
+test("requestJson names ECONNREFUSED for a closed port", async () => {
+  assert.equal((await requestJson("http://127.0.0.1:9/v1/x", { timeoutMs: 1000 })).code, "ECONNREFUSED");
+  // Every address of the name refused: the code is the first refusal's.
+  assert.equal((await requestJson("http://localhost:9/v1/x", { timeoutMs: 1000 })).code, "ECONNREFUSED");
+});
+
+test("requestJson names TIMEOUT for an aborted request", async () => {
+  const hang = await server(() => {});
+  try {
+    const r = await requestJson(`${hang.url}/v1/x`, { timeoutMs: 200 });
+    assert.deepEqual([r.status, r.code], [0, "TIMEOUT"]);
+  } finally {
+    await hang.close();
+  }
+});
+
+test("requestJson names the code of a server URL or header Node refuses, and sends nothing", async () => {
+  // A base URL with no scheme: its host reads as the scheme.
+  assert.equal((await requestJson("localhost:9/v1/x", { timeoutMs: 1000 })).code, "ERR_INVALID_PROTOCOL");
+  assert.equal((await requestJson("/v1/x", { timeoutMs: 1000 })).code, "ERR_INVALID_URL");
+  const s = await server(json(200, {}));
+  try {
+    const send = (headers) => requestJson(`${s.url}/v1/x`, { body: {}, headers, timeoutMs: 1000 });
+    assert.equal((await send({ "x-loom-hook-name": "a\nb" })).code, "ERR_INVALID_CHAR");
+    assert.equal((await send({ "x loom": "a" })).code, "ERR_INVALID_HTTP_TOKEN");
+    assert.equal((await send({ "x-loom-hook-name": undefined })).code, "ERR_HTTP_INVALID_HEADER_VALUE");
+    assert.equal(s.seen.length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
+test("postBoundedResult without a token answers NO_TOKEN and sends nothing", async () => {
+  const s = await server(json(200, {}));
+  try {
+    assert.deepEqual(await postBoundedResult("x", {}, { token: "", serverUrl: s.url }), {
+      status: 0,
+      body: null,
+      code: "NO_TOKEN",
+    });
+    assert.equal(s.seen.length, 0);
+  } finally {
+    await s.close();
   }
 });
 
@@ -181,6 +261,34 @@ test("no credential means no request", async () => {
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(s.seen.length, 0);
   } finally {
+    await s.close();
+  }
+});
+
+test("a token that is not printable ASCII is put on no request, and no request goes without a bearer in its place", async () => {
+  const s = await server(json(200, { ok: 1 }));
+  const write = process.stderr.write;
+  process.stderr.write = () => true;
+  try {
+    for (const odd of ["sk-madeéup-key", "sk-made\u0001up-key"]) {
+      process.env.LOOM_API_KEY = odd;
+      assert.equal(await postBounded("x.y", {}, { serverUrl: s.url }), null, JSON.stringify(odd));
+      assert.deepEqual(await postBoundedResult("x.y", {}, { serverUrl: s.url }), {
+        status: 0,
+        body: null,
+        code: "NO_TOKEN",
+      });
+      postFireAndForget("x.y", {}, { serverUrl: s.url });
+    }
+    // A request with a token of its own lands after them: the server saw it alone.
+    assert.deepEqual(await postBounded("x.after", {}, { token: "t", serverUrl: s.url }), { ok: 1 });
+    assert.deepEqual(
+      s.seen.map((r) => r.url),
+      ["/v1/x.after"],
+    );
+  } finally {
+    process.stderr.write = write;
+    delete process.env.LOOM_API_KEY;
     await s.close();
   }
 });

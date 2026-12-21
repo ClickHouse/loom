@@ -43,12 +43,16 @@ export {
   IdempotentConflict,
   IdempotentInProgress,
   INVALID_RESPONSE_CODE,
+  Locked,
   LoomError,
   NETWORK_ERROR_CODE,
+  NotAppliedError,
   NotFound,
+  OlderReplicaError,
   PastTimeNotAnswered,
   PreconditionFailed,
   RateLimited,
+  SecretRefused,
   TimeoutError,
   ValidationError,
   WrongCell,
@@ -71,10 +75,13 @@ export {
 } from "./logging.js";
 export type { KeySource, MachineLoginOptions, TokenProvider } from "./machine.js";
 export { MachineLogin, machineLogin } from "./machine.js";
+export { notApplied } from "./not-applied.js";
 export type { CursorPage } from "./pagination.js";
 export { collect, paginate } from "./pagination.js";
 export type { PointerReply, PointerRequest, PointerUnit } from "./pointers.js";
 export { blockFor as pointerBlockFor, searchRequest as pointerRequest } from "./pointers.js";
+export type { AddOptions, PartResult, PublicationOptions, PublicationSet } from "./publication.js";
+export { Publication, PublicationError, publishedOnly } from "./publication.js";
 export type { RetryOverride, RetryPolicy, RetryTimeouts } from "./retry.js";
 export { backoffDelayMs, DEFAULT_RETRY_POLICY, resolveRetryPolicy } from "./retry.js";
 export { DEFAULT_RETRY_AFTER_S, MAX_RETRY_AFTER_S, parseRetryAfter, retryAfterFrom } from "./retry-after.js";

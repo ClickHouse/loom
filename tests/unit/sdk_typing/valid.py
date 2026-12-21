@@ -37,9 +37,23 @@ async def main() -> None:
     except RateLimited as e:
         _after: float = e.retry_after_s
     await agent.memory.set("k", "v", tags=["t"], ttl_seconds=60, on_expire="tombstone")
+    await agent.memory.set(
+        "k2",
+        "v",
+        proposed=True,
+        citations=[{"ref": {"key": "doc://a", "version": 3}, "quote": "the quoted words here"}],
+    )
+    await agent.conflicts.resolve(
+        "m1", "confirm", peer_id="m2", reason="r", approved_sha256="a", peer_approved_sha256="b"
+    )
     got = await agent.memory.get("k", fields=["value"])
     if got is not None:
         _value: object = got.get("value")
+    written = await agent.memory.set("k3", "v")
+    _version: int = written["version"]
+    _coalesced: bool = written.get("coalesced", False)
+    listed = await agent.memory.list(prefix="k", fields=["memory_key"])
+    _keys: list[str] = [entry["memory_key"] for entry in listed["entries"]]
     hits = await agent.memory.search("deploy window", top_k=3, tags=["ops"])
     pack = Datapack("acme", "support", api_key="k")
     bot = pack.agent("bot")

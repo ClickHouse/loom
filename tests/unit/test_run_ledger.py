@@ -18,9 +18,18 @@ from unittest.mock import patch
 import pytest
 from pydantic import ValidationError
 
+from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import NotFoundError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
-from server.tasks.api.models_run import RunBeginInput, RunCompleteInput, RunGetInput, RunListInput
+from server.tasks.api.models_run import (
+    RunBeginInput,
+    RunCode,
+    RunCommit,
+    RunCompleteInput,
+    RunGetInput,
+    RunListInput,
+    RunPending,
+)
 from server.tasks.store import runs as runs_store
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -38,10 +47,14 @@ class _FakeCH:
 
     async def query_one(self, sql, params=None):
         self.calls.append(("one", sql, params or {}))
+        if "FROM loom.run_state" in sql:
+            return None  # the scripts hold run rows; no run has live state
         return self.one.pop(0) if self.one else None
 
     async def query_all(self, sql, params=None):
         self.calls.append(("all", sql, params or {}))
+        if "FROM loom.run_intents" in sql:
+            return []  # nor intents
         return self.all.pop(0) if self.all else []
 
     async def insert(self, table, rows, settings=None):
@@ -87,6 +100,7 @@ def _run_row(**over: Any) -> dict[str, Any]:
 def env(monkeypatch):
     from server.memory import store as memory_repo
     from server.tasks.app import run as h
+    from server.tasks.app import run_progress
 
     fake = _FakeCH()
     events: list[dict[str, Any]] = []
@@ -94,7 +108,22 @@ def env(monkeypatch):
     async def record(**kw):
         events.append(kw)
 
+    async def no_decisions(*_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    async def no_code(*_: Any, **__: Any) -> RunCode:
+        return RunCode()
+
+    async def no_questions(*_: Any, **__: Any) -> list[Any]:
+        return []
+
     monkeypatch.setattr(memory_repo, "record_usage_event", record)
+    # run.get's decisions come from the memory plane's own client, its commits from the
+    # code plane's.
+    monkeypatch.setattr(run_progress, "decisions_for_runs", no_decisions)
+    monkeypatch.setattr(run_progress.run_links, "for_run", no_code)
+    # And its questions from the task plane's.
+    monkeypatch.setattr(run_progress, "questions_for_run", no_questions)
     monkeypatch.setattr(h, "_now", lambda: datetime(2026, 9, 11, 12, 0, 42, 500000))
     with patch.object(h, "get_client", return_value=fake):
         yield fake, events, h
@@ -136,7 +165,8 @@ def test_begin_with_the_run_sentinel_gets_a_server_made_id(env) -> None:
     )
     assert len(out.run_id) == 32 and out.run_id != "-"
     assert fake.inserted[0][1][0]["run_id"] == out.run_id
-    assert fake.calls == []  # nothing claimed, no prior row read
+    # Nothing claimed, no prior run row read, and a new run reads no live state.
+    assert fake.calls == []
 
 
 def test_the_begin_hint_names_the_run_on_writes_and_the_header_on_reads(env) -> None:
@@ -249,9 +279,11 @@ def test_a_close_records_the_retain_mode_it_applied(env, monkeypatch) -> None:
     # With no `retain` on the call, the deployment's default is the mode applied.
     monkeypatch.setattr(settings, "memory_run_complete_retain", "expire")
     assert _closed_with(env, _run_row()) == {"k": 1, "retain": "expire"}
-    # A close that replaces an earlier one records its own mode.
-    closed = _run_row(status="completed", completed_at=T0, metadata='{"retain":"expire"}')
-    assert _closed_with(env, closed, retain="keep") == {"retain": "keep"}
+    # A close that replaces the server's records its own mode.
+    closed = _run_row(
+        status="completed", completed_at=T0, metadata='{"retain":"keep","closed_by":"idle"}'
+    )
+    assert _closed_with(env, closed, retain="demote") == {"retain": "demote"}
 
 
 def test_a_cut_metadata_keeps_the_mode_the_close_applied(env) -> None:
@@ -377,6 +409,26 @@ def test_truncated_metadata_keeps_the_session_run(env) -> None:
     other_form = {"session_run": "r-of-another-run"}
     cut = json.loads(h._metadata_json({**other_form, "notes": "x" * h._METADATA_LIMIT}))
     assert set(cut) == {"_truncated", "_bytes"}
+
+
+def test_truncated_metadata_keeps_the_off_record_mark(env) -> None:
+    """Fails when metadata past the limit drops a coding plugin's off-the-record mark: the
+    run would then fold as hollow on the Runs page. Only the shapes the plugin sends are
+    kept."""
+    _, _, h = env
+    mark = {"off_record": True, "off_record_spans": 2}
+    end = {**mark, "session_end_reason": "exit", "notes": "x" * h._METADATA_LIMIT}
+    cut = _closed_with(env, _run_row(), metadata=end)
+    assert cut.pop("_truncated") is True and cut.pop("_bytes") > h._METADATA_LIMIT
+    assert cut == {"retain": "keep", **mark}
+    for other in (
+        {"off_record": "true", "off_record_spans": True},
+        {"off_record": 1, "off_record_spans": -1},
+        {"off_record": False, "off_record_spans": 1001},
+        {"off_record_spans": 2.0},
+    ):
+        cut = json.loads(h._metadata_json({**other, "notes": "x" * h._METADATA_LIMIT}))
+        assert set(cut) == {"_truncated", "_bytes"}, other
 
 
 def test_complete_unknown_run_is_not_found(env) -> None:
@@ -581,10 +633,22 @@ def test_get_derives_written_observed_recalled_and_run_cost(env) -> None:
     assert out.found and out.run is not None
     assert out.run.status == "completed" and out.run.memories_used == ["ci:flaky"]
     assert out.run.started_at == "2026-09-11T12:00:00.000Z" and out.run.metadata == {"k": 1}
-    assert out.memories_written == ["w1", "w2"] and out.observations == 3
+    assert out.run.memories_written == ["w1", "w2"] and out.observations == 3
     assert out.recalled == -1 and out.turns == 12 and out.cost_usd == 0.4321
     cost_call = [c for c in fake.calls if "agent_turn_usage" in c[1]][0]
     assert cost_call[2]["sid"] == "s1"
+
+
+def test_get_answers_an_active_runs_writes_once_read_live(env) -> None:
+    """Fails when run.get answers the run's writes twice: `run.memories_written` is the
+    live read, which an active run's stored column (written at the close) lacks."""
+    fake, _, h = env
+    fake.one.append(_run_row())
+    fake.all.append([{"memory_key": "dash.slow.cause"}])
+    fake.one.append({"n": 0})
+    out = asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
+    assert out.run is not None and out.run.memories_written == ["dash.slow.cause"]
+    assert "memories_written" not in out.model_dump()
 
 
 def test_begin_stores_the_budget_and_complete_carries_it(env) -> None:
@@ -743,6 +807,442 @@ def test_a_run_without_a_session_reads_no_cost(env) -> None:
     assert not [c for c in fake.calls if "agent_turn_usage" in c[1]]
 
 
+def test_a_read_of_run_get_that_fails_raises_its_own_error(env, monkeypatch) -> None:
+    """The decisions are read beside the run's other reads; a read that fails still
+    raises its own error, never a group of them, so the transport maps it as before."""
+    fake, _, h = env
+    fake.one.append(_run_row())
+
+    async def failing(*_: Any, **__: Any) -> int:
+        raise LookupError("written keys")
+
+    monkeypatch.setattr(h.runs_store, "written_keys", failing)
+    with pytest.raises(LookupError, match="written keys"):
+        asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
+
+
+def test_a_begin_refuses_a_requirement_id_given_twice(env) -> None:
+    fake, _, h = env
+    from server.core.errors import ValidationError as Refused
+
+    with pytest.raises(Refused, match="requirement ids must be unique: R1"):
+        _begin(h, requirements=[{"id": "R1"}, {"id": "R2"}, {"id": "R1", "text": "again"}])
+    # Refused before the claim and the row: nothing is written.
+    assert fake.calls == [] and fake.inserted == []
+
+
+def test_requirements_are_bounded_on_the_wire() -> None:
+    for refused in (
+        {"id": ""},
+        {"id": "has space"},
+        {"id": "x" * 41},
+        {"id": "R", "text": "t" * 301},
+    ):
+        with pytest.raises(ValidationError):
+            RunBeginInput(org="o", namespace="n", agent="a", goal="g", requirements=[refused])
+    with pytest.raises(ValidationError):
+        RunBeginInput(
+            org="o",
+            namespace="n",
+            agent="a",
+            goal="g",
+            requirements=[{"id": f"R{i}"} for i in range(21)],
+        )
+
+
+def test_get_answers_the_stored_summary_requirements_and_decisions(env, monkeypatch) -> None:
+    fake, _, h = env
+    from server.memory.api.models_decision import DecisionRow
+    from server.tasks.app import run_progress
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def decisions(org: str, ns: str, run_ids: list[str], *, per_run: int) -> dict[str, Any]:
+        asked.append((org, ns, run_ids, per_run))
+        return {"r1": [DecisionRow(memory_key="d1", outcome="pin the image", run_id="r1")]}
+
+    monkeypatch.setattr(run_progress, "decisions_for_runs", decisions)
+    row = _run_row(
+        summary='{"done":"pinned the image","dropped":["a retry loop"]}',
+        requirements='[{"id":"R1","text":"CI is green"},{"id":"R2","text":""}]',
+    )
+    out = _get_with(env, row, cost=0.0)
+    assert out.summary is not None and out.summary.done == "pinned the image"
+    assert out.summary.dropped == ["a retry loop"]
+    assert [(r.id, r.text, r.covered) for r in out.requirements] == [
+        ("R1", "CI is green", False),
+        ("R2", "", False),
+    ]
+    assert [d.memory_key for d in out.decisions] == ["d1"]
+    # One read for the run, in its namespace.
+    assert asked == [("o", "n", ["r1"], 50)]
+
+
+def _summary(name: str, latest: str, streak: int, failing: int, **over: Any) -> dict[str, Any]:
+    """A row of the summaries read, its times as the driver answers them."""
+    epoch = datetime(1970, 1, 1)
+    return {
+        "namespace": "n",
+        "run_id": "r1",
+        "name": name,
+        "last_ran_at": T0,
+        "failures": failing,
+        "last_fail": epoch,
+        "reqs": [],
+        "req_pass": ([], []),
+        "latest_result": latest,
+        "streak_n": streak,
+        "failing_n": failing,
+        "failing_since_ms": 0,
+        **over,
+    }
+
+
+def test_get_answers_the_runs_checks_their_coverage_and_a_failing_streak(env, monkeypatch) -> None:
+    """pytest passed naming R1 after its last failure; ruff failed three times in a row:
+    R1 is covered, R2 is not, and the run reads stuck on the repeated failure."""
+    from server.tasks.app import run_progress
+
+    ms = lambda at: int((at - datetime(1970, 1, 1)).total_seconds() * 1000)  # noqa: E731
+    failing_since = T0 - timedelta(minutes=3)
+    rows = [
+        _summary("ruff", "fail", 3, 3, failing_since_ms=ms(failing_since), last_fail=T0),
+        _summary(
+            "pytest",
+            "pass",
+            1,
+            0,
+            reqs=["R1"],
+            req_pass=(["R1"], [ms(T0)]),
+            last_fail=T0 - timedelta(minutes=1),
+        ),
+    ]
+    asked: list[Any] = []
+
+    async def summaries(ch: Any, org: str, pairs: Any, *, concurrency: int = 1) -> Any:
+        asked.append((org, pairs))
+        return rows
+
+    async def recent(ch: Any, org: str, ns: str, run_id: str, *, limit: int) -> Any:
+        asked.append((ns, run_id, limit))
+        return [
+            {
+                "check_id": "c1",
+                "name": "ruff",
+                "command": "ruff check",
+                "result": "fail",
+                "summary": "2 errors",
+                "requirement": "",
+                "source": "ci",
+                "subagent": "",
+                "ran_at": T0,
+                "duration_ms": 120,
+                "actor": "svc:ci",
+            }
+        ]
+
+    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any]:
+        return {"actor": "human:ana@x.io", "live_signal_at": T0, "turn_open": True}
+
+    monkeypatch.setattr(run_progress.checks_store, "summaries", summaries)
+    monkeypatch.setattr(run_progress.checks_store, "recent", recent)
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", state)
+    row = _run_row(requirements='[{"id":"R1","text":"CI is green"},{"id":"R2","text":""}]')
+    out = _get_with(env, row, cost=0.0)
+    assert [(r.id, r.covered) for r in out.requirements] == [("R1", True), ("R2", False)]
+    assert [(c.name, c.latest, c.streak, c.requirements) for c in out.checks] == [
+        ("pytest", "pass", 1, ["R1"]),
+        ("ruff", "fail", 3, []),
+    ]
+    assert out.checks[1].model_dump() == {
+        "name": "ruff",
+        "latest": "fail",
+        "streak": 3,
+        "failures": 3,
+        "last_ran_at": "2026-09-11T12:00:00.000Z",
+        "requirements": [],
+    }
+    (listed,) = out.check_runs
+    assert (listed.check_id, listed.ran_at, listed.actor) == (
+        "c1",
+        "2026-09-11T12:00:00.000Z",
+        "svc:ci",
+    )
+    assert out.state is not None and (out.state.state, out.state.reason) == (
+        "stuck",
+        "repeated_failure",
+    )
+    assert out.state.state_since == "2026-09-11T11:57:00.000Z"
+    assert ("o", [("n", "r1")]) in asked and ("n", "r1", 200) in asked
+
+
+def test_a_failed_check_read_answers_none_and_says_so(env, monkeypatch) -> None:
+    from server.observability import degradations
+    from server.tasks.app import run_progress
+
+    async def failing(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("run_checks unreadable")
+
+    monkeypatch.setattr(run_progress.checks_store, "summaries", failing)
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda p, e, r="": noted.append((p, e)))
+    out = _get_with(env, _run_row(requirements='[{"id":"R1"}]'), cost=0.0)
+    assert out.found and out.checks == [] and out.check_runs == []
+    assert [(r.id, r.covered) for r in out.requirements] == [("R1", False)]
+    assert noted == [("run_get", "checks_failed")]
+
+
+def test_get_reads_a_malformed_or_empty_column_as_none(env) -> None:
+    out = _get_with(env, _run_row(summary="{not json", requirements='{"id":"R1"}'), cost=0.0)
+    assert out.summary is None and out.requirements == []
+    out = _get_with(env, _run_row(summary="", requirements="[]"), cost=0.0)
+    assert out.summary is None and out.requirements == [] and out.decisions == []
+
+
+def test_a_failed_decision_read_answers_none_and_says_so(env, monkeypatch) -> None:
+    from server.observability import degradations
+    from server.tasks.app import run_progress
+
+    async def failing(*_: Any, **__: Any) -> dict[str, Any]:
+        raise RuntimeError("records unreadable")
+
+    monkeypatch.setattr(run_progress, "decisions_for_runs", failing)
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda p, e, r="": noted.append((p, e)))
+    out = _get_with(env, _run_row(summary='{"done":"x","dropped":[]}'), cost=0.0)
+    assert out.found and out.decisions == [] and out.summary is not None
+    assert noted == [("run_get", "decisions_failed")]
+
+
+def test_a_failed_live_state_read_answers_none_and_says_so(env, monkeypatch) -> None:
+    from server.observability import degradations
+    from server.tasks.app import run_progress
+
+    async def failing(*_: Any, **__: Any) -> None:
+        raise RuntimeError("run_state unreadable")
+
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", failing)
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda p, e, r="": noted.append((p, e)))
+    out = _get_with(env, _run_row(), cost=0.0)
+    assert out.found and out.state is None and out.own is False
+    assert noted == [("run_get", "state_failed")]
+
+
+def test_get_lists_the_runs_intents_in_its_repository(env, monkeypatch) -> None:
+    from server.tasks.app import run_progress
+
+    asked: list[tuple[str, ...]] = []
+
+    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any]:
+        return {"repo_id": "aaaaaaaaaa", "actor": ""}
+
+    async def for_run(ch: Any, org: str, repo_id: str, ns: str, run_id: str) -> Any:
+        asked.append((org, repo_id, ns, run_id))
+        seen = {"seen_first": T0, "seen_last": T0 + timedelta(minutes=5)}
+        key = {"repo_id": repo_id, "path": "src/a.py", "symbol": "", "source": "edited"}
+        return [{**key, "kind": "path", **seen}]
+
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", state)
+    monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
+    out = _get_with(env, _run_row(), cost=0.0)
+    assert [i.model_dump() for i in out.intents] == [
+        {
+            "repo_id": "aaaaaaaaaa",
+            "path": "src/a.py",
+            "symbol": "",
+            "source": "edited",
+            "kind": "path",
+            "first_seen": "2026-09-11T12:00:00.000Z",
+            "last_seen": "2026-09-11T12:05:00.000Z",
+        }
+    ]
+    assert not out.intents_expired
+    assert asked == [("o", "aaaaaaaaaa", "n", "r1")]
+
+
+@pytest.mark.parametrize(
+    ("days", "stored", "expired"),
+    [
+        (40, {"repo_id": "aaaaaaaaaa", "actor": ""}, True),
+        (1, {"repo_id": "aaaaaaaaaa", "actor": ""}, False),
+        (31, {"repo_id": "", "actor": ""}, True),
+        (31, None, True),
+        (29, None, False),
+    ],
+    ids=["older", "younger", "no-repository", "no-state", "no-state-younger"],
+)
+def test_a_run_older_than_its_intents_says_they_expired(
+    env, monkeypatch, days: int, stored: dict[str, Any] | None, expired: bool
+) -> None:
+    """Read from the run's row: a state row expires with the intents, so a run whose
+    state is gone, or names no repository, is judged by when it began too."""
+    from server.tasks.app import run_progress
+
+    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any] | None:
+        return stored
+
+    async def for_run(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", state)
+    monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
+    started = naive_utc_now_ms() - timedelta(days=days)
+    out = _get_with(env, _run_row(started_at=started), cost=0.0)
+    assert out.intents == [] and out.intents_expired is expired
+
+
+def test_a_run_with_no_live_state_lists_its_intents_in_any_repository(env, monkeypatch) -> None:
+    """A run an older build began records under the repository its call names: with no
+    state to name one, its intents are read in every repository."""
+    from server.tasks.app import run_progress
+
+    asked: list[str] = []
+
+    async def for_run(ch: Any, org: str, repo_id: str, ns: str, run_id: str) -> Any:
+        asked.append(repo_id)
+        seen = {"seen_first": T0, "seen_last": T0}
+        return [
+            {"repo_id": repo, "path": "src/a.py", "symbol": "", "source": "edited", "kind": "path"}
+            | seen
+            for repo in ("aaaaaaaaaa", "bbbbbbbbbb")
+        ]
+
+    monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
+    started = naive_utc_now_ms() - timedelta(days=31)
+    out = _get_with(env, _run_row(started_at=started), cost=0.0)
+    # One path in two repositories is two intents, each naming its repository.
+    assert [(i.repo_id, i.path, i.kind) for i in out.intents] == [
+        ("aaaaaaaaaa", "src/a.py", "path"),
+        ("bbbbbbbbbb", "src/a.py", "path"),
+    ]
+    assert not out.intents_expired
+    assert asked == [""]
+
+
+@pytest.mark.parametrize("repo_id", ["aaaaaaaaaa", ""])
+def test_a_code_index_row_is_listed_only_to_a_reader_of_that_index(
+    env, monkeypatch, repo_id: str
+) -> None:
+    """A writer who reads the code index recorded a diff: its callers (one in a group
+    member) and its symbol at its file. A viewer of the namespace who cannot read a
+    repository's code namespace is listed none of that repository's, as run.intent
+    answers none of them: any would show that the repository is indexed. Its files and
+    unplaced symbols are listed to anyone, with or without a live state naming the
+    repository."""
+    from server.tasks.app import repo_ref, run_progress
+
+    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any]:
+        return {"repo_id": repo_id, "actor": ""}
+
+    rows = [
+        ("aaaaaaaaaa", "billing/models.py", "", "path"),
+        ("aaaaaaaaaa", "", "pkg.unknown", "symbol"),
+        ("aaaaaaaaaa", "billing/models.py", "pkg.Invoice", "symbol"),
+        ("aaaaaaaaaa", "billing/api.py", "pkg.Invoice", "radius"),
+        ("bbbbbbbbbb", "svc/use.py", "pkg.Invoice", "radius"),
+    ]
+
+    async def for_run(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        seen = {"seen_first": T0, "seen_last": T0, "source": "edited"}
+        return [{"repo_id": r, "path": p, "symbol": s, "kind": k, **seen} for r, p, s, k in rows]
+
+    gated: list[str] = []
+
+    async def readable(org: str, repo: str, *, noted_as: str) -> str:
+        gated.append(repo)
+        return "code-acme-lib" if repo == "bbbbbbbbbb" else ""
+
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", state)
+    monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
+    monkeypatch.setattr(repo_ref, "readable_code_namespace", readable)
+    out = _get_with(env, _run_row(), cost=0.0)
+    assert [(i.repo_id, i.path, i.symbol, i.kind) for i in out.intents] == [
+        rows[0],
+        rows[1],
+        rows[4],
+    ]
+    assert sorted(gated) == ["aaaaaaaaaa", "bbbbbbbbbb"], "each repository is gated once"
+
+
+def test_an_mcp_session_run_reads_no_intents(env, monkeypatch) -> None:
+    """A run that records no intents never reads as one whose intents expired."""
+    from server.tasks.app import run_progress
+
+    asked: list[str] = []
+
+    async def for_run(ch: Any, org: str, repo_id: str, ns: str, run_id: str) -> Any:
+        asked.append(run_id)
+        return []
+
+    monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
+    started = naive_utc_now_ms() - timedelta(days=40)
+    out = _get_with(env, _run_row(run_id="mcp-" + "a" * 40, started_at=started), cost=0.0)
+    assert out.intents == [] and out.intents_expired is False
+    assert asked == []
+
+
+@pytest.mark.parametrize("unread", ["state", "intents"])
+def test_intents_that_could_not_be_read_never_read_as_expired(env, monkeypatch, unread) -> None:
+    from server.observability import degradations
+    from server.tasks.app import run_progress
+
+    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any]:
+        if unread == "state":
+            raise RuntimeError("run_state unreadable")
+        return {"repo_id": "aaaaaaaaaa", "actor": ""}
+
+    async def for_run(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("run_intents unreadable")
+
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", state)
+    monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda p, e, r="": noted.append((p, e)))
+    started = naive_utc_now_ms() - timedelta(days=40)
+    out = _get_with(env, _run_row(started_at=started), cost=0.0)
+    assert out.intents == [] and out.intents_expired is False
+    assert noted == [("run_get", f"{unread}_failed")]
+
+
+def test_get_answers_the_runs_commits_from_the_repository_its_state_names(env, monkeypatch) -> None:
+    from server.tasks.app import run_progress
+
+    asked: list[tuple[str, ...]] = []
+
+    async def for_run(org: str, ns: str, run_id: str, repo_id: str) -> RunCode:
+        asked.append((org, ns, run_id, repo_id))
+        return RunCode(
+            commits=[RunCommit(sha="a" * 40, repo_id="abc1234567", state="pending")],
+            pending=[RunPending(sha="a" * 40, repo_id="abc1234567", cause="not_merged")],
+        )
+
+    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any]:
+        return {"actor": "human:ana@x.io", "repo_id": "abc1234567"}
+
+    monkeypatch.setattr(run_progress.run_links, "for_run", for_run)
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", state)
+    out = _get_with(env, _run_row(), cost=0.0)
+    assert asked == [("o", "n", "r1", "abc1234567")]
+    assert [c.sha for c in out.code.commits] == ["a" * 40]
+    assert out.code.pending[0].cause == "not_merged"
+
+
+def test_a_failed_code_read_answers_empty_and_says_so(env, monkeypatch) -> None:
+    from server.observability import degradations
+    from server.tasks.app import run_progress
+
+    async def failing(*_: Any, **__: Any) -> RunCode:
+        raise RuntimeError("links unreadable")
+
+    monkeypatch.setattr(run_progress.run_links, "for_run", failing)
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda p, e, r="": noted.append((p, e)))
+    out = _get_with(env, _run_row(), cost=0.0)
+    assert out.found and out.code == RunCode()
+    assert noted == [("run_get", "code_failed")]
+
+
 def test_get_missing_run(env) -> None:
     fake, _, h = env
     fake.one.append(None)
@@ -778,7 +1278,9 @@ def test_list_filters_and_orders_newest_first(env) -> None:
 
 def test_list_memory_activity_is_a_where_clause_not_a_client_slice(env) -> None:
     """The Runs page's fold runs inside the query so LIMIT counts visible
-    runs — otherwise the newest 100 of a chatty consumer can all be hollow."""
+    runs — otherwise the newest 100 of a chatty consumer can all be hollow. It reads the
+    run rows alone: `loom.memory` holds no index on `run_id`, so reading a run's writes
+    there reads the namespace's rows."""
     fake, _, h = env
     fake.all.append([_run_row(run_id="r9", memories_used=["k"])])
     fake.one.append({"n": 1})
@@ -790,8 +1292,11 @@ def test_list_memory_activity_is_a_where_clause_not_a_client_slice(env) -> None:
     pages = [(sql, params) for _, sql, params in fake.calls if "ORDER BY" in sql]
     sql, params = pages[0]
     clause = sql.split("WHERE", 1)[1].split("ORDER BY", 1)[0]
-    assert "(notEmpty(memories_used) OR notEmpty(memories_written))" in clause
+    assert runs_store.MEMORY_ACTIVE in clause
     assert params == {"org": "o", "ns": "n", "lim": 100, "off": 0}
+    # The count beside the page filters the same rows.
+    (count,) = [sql for _, sql, _ in fake.calls if "count()" in sql]
+    assert runs_store.MEMORY_ACTIVE in count
 
     fake.all.append([])
     fake.one.append({"n": 0})
@@ -799,10 +1304,51 @@ def test_list_memory_activity_is_a_where_clause_not_a_client_slice(env) -> None:
     pages = [sql for _, sql, _ in fake.calls if "ORDER BY" in sql]
     assert len(pages) == 2
     sql = pages[1]
-    assert "(empty(memories_used) AND empty(memories_written))" in sql.split("WHERE", 1)[1]
+    assert runs_store.HOLLOW in sql.split("WHERE", 1)[1]
+    assert not [sql for _, sql, _ in fake.calls if "loom.memory" in sql]
 
     with pytest.raises(ValidationError):
         RunListInput(org="o", namespace="n", memory_activity="hollow")  # type: ignore[arg-type]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_list_memory_activity_keeps_off_record_and_active_runs() -> None:
+    """The fold on the production table: `with` keeps a run that relied on or wrote a
+    memory, one a coding plugin marked off the record, also in a cut marker, and an active
+    run, whose lists its close writes; `without` keeps the rest, a mark that is not `true`
+    included. The page and its count agree."""
+    rows = [
+        # run_id, status, memories_used, memories_written, metadata
+        ("used", "completed", "['k']", "[]", "{}"),
+        ("written", "failed", "[]", "['k']", "{}"),
+        ("off", "completed", "[]", "[]", '{"off_record":true,"off_record_spans":1}'),
+        ("cut", "completed", "[]", "[]", '{"_truncated":true,"_bytes":9000,"off_record":true}'),
+        ("open", "active", "[]", "[]", "{}"),
+        ("hollow", "completed", "[]", "[]", '{"session_end_reason":"exit"}'),
+        ("not-off", "cancelled", "[]", "[]", '{"off_record":false}'),
+        ("said-off", "completed", "[]", "[]", '{"off_record":"true"}'),
+    ]
+    values = ", ".join(
+        f"('o', 'n', 'a', '{run_id}', 'g', '{status}', {used}, {written}, '{meta}')"
+        for run_id, status, used, written, meta in rows
+    )
+    ch = LocalCH(
+        ddl("agent_runs"),
+        "INSERT INTO loom.agent_runs (org, namespace, agent, run_id, goal, status,"
+        f" memories_used, memories_written, metadata) VALUES {values}",
+    )
+
+    def listed(fold: str) -> tuple[list[str], int]:
+        page = asyncio.run(
+            runs_store.list_runs(
+                ch, "o", "n", where=[fold], params={}, limit=10, offset=0, order_by="started_desc"
+            )
+        )
+        n = asyncio.run(runs_store.count_runs(ch, "o", "n", where=[fold], params={}))
+        return sorted(r["run_id"] for r in page), n
+
+    assert listed(runs_store.MEMORY_ACTIVE) == (["cut", "off", "open", "used", "written"], 5)
+    assert listed(runs_store.HOLLOW) == (["hollow", "not-off", "said-off"], 3)
 
 
 def test_run_ops_are_registered_and_run_list_is_mcp_hidden() -> None:
@@ -1009,8 +1555,10 @@ def test_the_sweep_closes_a_client_run_no_request_named(env, monkeypatch) -> Non
     assert table == "loom.agent_runs"
     assert (written["status"], written["completed_at"]) == ("completed", NOW)
     assert json.loads(written["metadata"]) == {"k": 1, "closed_by": "idle", "retain": "keep"}
-    # One above the version the sweep read: a begin or complete that landed since stands.
-    assert written["version"] == PICKED_VERSION + 1
+    # One second of ns above the version the sweep read: a begin or complete that landed
+    # since stands, and the session brief fills since, each one above the row it read, do
+    # not.
+    assert written["version"] == PICKED_VERSION + 1_000_000_000
     assert events == []  # no outcome: nothing credited
     kind, sql, params = fake.calls[0]
     assert kind == "all" and "ORDER BY rand()" in sql and params == {"idle": IDLE, "lim": 500}
@@ -1112,3 +1660,355 @@ def test_a_callers_complete_after_an_idle_close_drops_the_mark(env) -> None:
     written = fake.inserted[-1][1][0]
     assert written["status"] == "failed" and "version" not in written  # the clock's version
     assert json.loads(written["metadata"]) == {"k": 1, "pr": 7, "retain": "keep"}
+
+
+def test_a_close_after_the_clients_keeps_its_account_and_adds_the_rest(env) -> None:
+    """Fails when a close sent after the client's own credits a memory that close
+    reported again, judges the run again (an outcome on what it adds), writes over how it
+    said the run ended, leaves the run's end at that close (which cuts the session it
+    closes out of run.get's turns and cost), or drops what it adds: the memories no close
+    reported, its retain, metadata and recalled keys, as a coding plugin's session-end
+    close sends them after the agent's."""
+    fake, events, h = env
+    fake.one.append(
+        _run_row(
+            status="completed",
+            completed_at=T0,
+            duration_ms=5,
+            confidence=0.9,
+            final_response="Raised the login timeout.",
+            memories_used=["auth.login.timeout"],
+            used_versions=[7],
+            metadata='{"k": 1, "retain": "keep"}',
+        )
+    )
+    fake.all.append([{"memory_id": "id-b", "memory_key": "ci:flaky"}])
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id="r1",
+                status="failed",
+                confidence=0.1,
+                memories_used=["auth.login.timeout", "ci:flaky"],
+                retain="demote",
+                recalled_keys=["auth.login.timeout"],
+                metadata={"off_record": True, "off_record_spans": 1},
+            )
+        )
+    )
+    assert out.already_closed is True
+    assert (out.status, out.retain) == ("completed", "demote") and out.duration_ms > 5
+    # Only the memory no close reported is credited, as used: the first close said how
+    # the run ended. This close ends the run, its live state with it.
+    (credit,) = [p for _, sql, p in fake.calls if "memory_key IN" in sql]
+    assert "auth.login.timeout" not in str(credit) and "ci:flaky" in str(credit)
+    assert [(e["memory_id"], e["event_type"]) for e in events] == [("id-b", "used")]
+    assert [sql for _, sql, _ in fake.calls if "FROM loom.run_state" in sql]
+    written = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
+    assert written["status"] == "completed" and written["completed_at"] > T0
+    assert written["duration_ms"] == out.duration_ms
+    assert written["confidence"] == 0.9
+    assert written["final_response"] == "Raised the login timeout."
+    assert (written["memories_used"], written["used_versions"]) == (
+        ["auth.login.timeout", "ci:flaky"],
+        [7, 0],
+    )
+    assert json.loads(written["metadata"]) == {
+        "k": 1,
+        "retain": "demote",
+        "off_record": True,
+        "off_record_spans": 1,
+        "recalled_keys": ["auth.login.timeout"],
+        "closes": 2,
+    }
+
+
+def test_a_later_close_counts_the_clients_closes(env) -> None:
+    """Fails when a close after the client's own leaves no count of the client's closes,
+    which the run's page reads to say the status is the first close's and the response
+    the newest; when a first close, or a client's close of a run the server closed,
+    stores one; or when a client's own `closes` is stored, on a begin or on a close."""
+    closed = {"status": "completed", "completed_at": T0}
+    # A first close stores none, and drops the one the client sent.
+    assert "closes" not in _closed_with(env, _run_row(), metadata={"closes": 9})
+    # The second client close stores 2, the third 3, whatever the client sent.
+    second = _closed_with(env, _run_row(**closed), metadata={"closes": 9, "note": "x"})
+    assert (second["closes"], second["note"]) == (2, "x")
+    third = _run_row(**closed, metadata=json.dumps({"retain": "keep", "closes": 2}))
+    assert _closed_with(env, third)["closes"] == 3
+    # A client's close of a run the server closed is its first.
+    idle = _run_row(**closed, metadata='{"retain":"keep","closed_by":"idle"}')
+    assert "closes" not in _closed_with(env, idle)
+    # A begin drops the key a client sent.
+    fake, _, h = env
+    _begin(h, metadata={"closes": 2, "pr": 7})
+    assert _stored_metadata(fake) == {"pr": 7}
+
+
+def test_a_cut_metadata_keeps_the_count_of_closes(env) -> None:
+    """Fails when metadata past the limit drops `closes`: the run's page would then show
+    a later close's response as the only close's."""
+    closed = _run_row(status="completed", completed_at=T0, metadata='{"retain":"keep"}')
+    cut = _closed_with(env, closed, metadata={"notes": "x" * env[2]._METADATA_LIMIT})
+    assert cut.pop("_truncated") is True and cut.pop("_bytes") > env[2]._METADATA_LIMIT
+    assert cut == {"retain": "keep", "closes": 2}
+
+
+def test_a_close_sent_again_credits_nothing(env) -> None:
+    """Fails when a close resent after the client's own credits its memories twice or
+    changes how the run ended."""
+    fake, events, h = env
+    fake.one.append(
+        _run_row(
+            status="completed",
+            completed_at=T0,
+            duration_ms=5,
+            memories_used=["auth.login.timeout"],
+            metadata='{"k": 1, "retain": "keep"}',
+        )
+    )
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id="r1",
+                status="completed",
+                memories_used=["auth.login.timeout"],
+            )
+        )
+    )
+    assert out.already_closed is True and (out.used_applied, out.evidence_applied) == (0, 0)
+    assert events == [] and not [sql for _, sql, _ in fake.calls if "memory_key IN" in sql]
+    written = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
+    assert (written["status"], written["memories_used"]) == ("completed", ["auth.login.timeout"])
+
+
+def test_a_later_close_tags_its_reflection_with_the_status_the_run_keeps(env, monkeypatch) -> None:
+    """Fails when a close after the client's tags its reflection with its own status,
+    which the run's row does not hold."""
+    from server.tasks.api.models_run import RunReflection
+
+    fake, _, h = env
+    tagged: list[list[str]] = []
+
+    async def write_reflection(**kw: Any) -> None:
+        tagged.append(kw["tags"])
+
+    monkeypatch.setattr(h.run_feedback, "write_reflection", write_reflection)
+    fake.one.append(_run_row(status="completed", completed_at=T0))
+    asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id="r1",
+                status="failed",
+                reflection=RunReflection(what_worked=["batching"]),
+            )
+        )
+    )
+    assert "status:completed" in tagged[0] and "status:failed" not in tagged[0]
+
+
+def test_a_later_close_keeps_each_version_with_its_key() -> None:
+    """Fails when a close that adds a key with a version to a run whose stored keys have
+    none moves that version onto a stored key, or when either side's versions are lost."""
+    from server.tasks.app import run as h
+
+    def credit(keys: list[str], versions: list[int]) -> Any:
+        return h._UsageCredit(used_keys=keys, id_rows=[], used_versions=versions)
+
+    held = ["a", "b"]
+    assert h._with_held({"used_versions": []}, held, credit(["c"], [9])) == (
+        ["a", "b", "c"],
+        [0, 0, 9],
+    )
+    assert h._with_held({"used_versions": [7, 8]}, held, credit(["c"], [])) == (
+        ["a", "b", "c"],
+        [7, 8, 0],
+    )
+    assert h._with_held({"used_versions": []}, held, credit(["c"], [])) == (["a", "b", "c"], [])
+
+
+def test_a_later_close_applies_no_retain_the_first_applied(env, monkeypatch) -> None:
+    """Fails when a close after the client's applies the mode the first close applied
+    again, which compounds a demotion, or the deployment's default when it names none; a
+    mode it names that differs applies."""
+    from server.memory.app import run_retention
+    from server.settings import settings
+
+    fake, _, h = env
+    monkeypatch.setattr(settings, "memory_run_complete_retain", "keep")
+    applied: list[str] = []
+
+    async def retain(ch, org, namespace, run_id, mode, now, **_):
+        applied.append(mode)
+        return run_retention.Counts()
+
+    monkeypatch.setattr(h, "_retain", retain)
+    for sent, mode, ran in (
+        ("", "demote", []),
+        ("demote", "demote", []),
+        ("expire", "expire", ["expire"]),
+    ):
+        applied.clear()
+        fake.one.append(
+            _run_row(status="completed", completed_at=T0, metadata='{"retain":"demote"}')
+        )
+        out = asyncio.run(
+            h.handle_run_complete(
+                RunCompleteInput(
+                    org="o", namespace="n", run_id="r1", status="completed", retain=sent
+                )
+            )
+        )
+        written = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
+        assert (out.retain, json.loads(written["metadata"])["retain"], applied) == (mode, mode, ran)
+
+
+def test_a_later_close_keeps_a_runs_memories_used_to_one_reports_limit(env) -> None:
+    """Fails when closes after the client's grow a run's `memories_used` past what one
+    report may name, or when a key that resolves to no memory takes the room left."""
+    fake, events, h = env
+    held = [f"k{i}" for i in range(499)]
+    fake.one.append(_run_row(status="completed", completed_at=T0, memories_used=held))
+    fake.all.append(
+        [{"memory_id": "id-a", "memory_key": "new.a"}, {"memory_id": "id-b", "memory_key": "new.b"}]
+    )
+    asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id="r1",
+                status="completed",
+                memories_used=["k0", "gone.key", "new.a", "new.b"],
+            )
+        )
+    )
+    assert [(e["memory_id"], e["event_type"]) for e in events] == [("id-a", "used")]
+    written = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
+    assert written["memories_used"] == [*held, "new.a"]
+
+
+def test_a_clients_close_after_the_servers_applies_the_default_retain(env, monkeypatch) -> None:
+    """Fails when a client's close after a close the server made, which applied `keep`,
+    takes that `keep` for the mode a close already applied and skips the deployment's
+    default."""
+    from server.memory.app import run_retention
+    from server.settings import settings
+
+    fake, _, h = env
+    monkeypatch.setattr(settings, "memory_run_complete_retain", "demote")
+    applied: list[str] = []
+
+    async def retain(ch, org, namespace, run_id, mode, now, **_):
+        applied.append(mode)
+        return run_retention.Counts()
+
+    monkeypatch.setattr(h, "_retain", retain)
+    meta = '{"retain":"keep","closed_by":"idle"}'
+    fake.one.append(_run_row(status="completed", completed_at=T0, metadata=meta))
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(org="o", namespace="n", run_id="r1", status="completed")
+        )
+    )
+    assert (out.already_closed, out.retain, applied) == (False, "demote", ["demote"])
+
+
+@pytest.mark.parametrize("closer", ['["idle"]', '{"by": "idle"}'])
+def test_a_closed_by_that_is_no_text_is_a_clients_close(env, closer: str) -> None:
+    """Fails when a `closed_by` an older build stored as a client sent it, a list or an
+    object, fails the close instead of reading as a client's: the stored close stands."""
+    fake, events, h = env
+    fake.one.append(
+        _run_row(status="completed", completed_at=T0, metadata=f'{{"closed_by": {closer}}}')
+    )
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(org="o", namespace="n", run_id="r1", status="failed")
+        )
+    )
+    assert (out.already_closed, out.status) == (True, "completed") and events == []
+
+
+def test_a_closed_by_the_server_never_writes_is_a_clients_close(env) -> None:
+    """Fails when a `closed_by` a client stored, such as `sdk_close`, makes its run take
+    another close as its first: the stored close stands."""
+    fake, events, h = env
+    fake.one.append(
+        _run_row(
+            status="completed",
+            completed_at=T0,
+            duration_ms=5,
+            memories_used=["auth.login.timeout"],
+            metadata='{"closed_by":"sdk_close"}',
+        )
+    )
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id="r1",
+                status="failed",
+                memories_used=["auth.login.timeout"],
+            )
+        )
+    )
+    assert (out.already_closed, out.status) == (True, "completed")
+    assert events == []
+
+
+@pytest.mark.parametrize("closed_by", ["idle", "mcp_idle", "mcp_session_end"])
+def test_a_run_the_server_closed_takes_its_clients_close_once(env, closed_by: str) -> None:
+    """A close the server made (the idle sweep, an MCP session's end) judged nothing: the
+    client's close after it lands and credits, and the row it writes names no server
+    close, so a third close is the second of the client's."""
+    fake, events, h = env
+    fake.one.append(
+        _run_row(
+            status="completed",
+            completed_at=T0,
+            duration_ms=1,
+            metadata=json.dumps({"k": 1, "closed_by": closed_by}),
+        )
+    )
+    fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky"}])
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o", namespace="n", run_id="r1", status="failed", memories_used=["ci:flaky"]
+            )
+        )
+    )
+    assert out.already_closed is False and out.harm_applied == 1
+    assert [e["event_type"] for e in events] == ["used", "harm"]
+    written = fake.inserted[-1][1][0]
+    assert written["status"] == "failed" and "closed_by" not in json.loads(written["metadata"])
+
+
+def test_a_client_cannot_mark_a_close_as_the_servers(env) -> None:
+    """Only the server writes `closed_by`: one a client sends on a begin or a close is
+    dropped, or the client's close could be completed again."""
+    fake, _, h = env
+    _begin(h, metadata={"closed_by": "idle", "pr": 7})
+    assert _stored_metadata(fake) == {"pr": 7}
+    assert _closed_with(env, _run_row(), metadata={"closed_by": "idle", "pr": 7}) == {
+        "k": 1,
+        "pr": 7,
+        "retain": "keep",
+    }
+
+
+def test_truncated_metadata_keeps_the_servers_close_mark(env) -> None:
+    """Fails when metadata past the limit drops `closed_by`: the run would then read as
+    closed by its client, whose status and credit no later close replaces."""
+    _, _, h = env
+    cut = json.loads(h._metadata_json({"closed_by": "idle", "notes": "x" * h._METADATA_LIMIT}))
+    assert cut.pop("_truncated") is True and cut.pop("_bytes") > h._METADATA_LIMIT
+    assert cut == {"closed_by": "idle"}

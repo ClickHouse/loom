@@ -255,7 +255,7 @@ async def test_a_capture_marks_its_facts_about_the_files_its_session_changed(
     assert state.session_changes == ("/repo/src/reader.py",)
     # The capture's client named the commit that holds the change, beside its other tags.
     state.extra_tags = ["source:claude-code", f"change:{_COMMIT}", "change:log"]
-    fix_records.settle(state, None, [])
+    await fix_records.settle(state, None, [])
     assert [f["tags"] for f in state.extracted_facts] == [
         ["code", session_change.TAG, f"change:{_COMMIT}"],
         # A fact about the changed file that still holds, and one whose text names a

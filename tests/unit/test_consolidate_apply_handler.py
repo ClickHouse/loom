@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from loom.cli_memory import CLAIM_HELD
 
+from server.core import org_quota
 from server.core.ch_params import FIELD_BYTES, fits
 from server.core.errors import OverloadedError
 from server.core.hashing import sha256_value
@@ -31,6 +32,7 @@ from server.memory.app.consolidate_apply import (
     handle_memory_consolidate_apply,
 )
 from server.memory.domain.consolidate_hash import cluster_hash
+from server.memory.domain.delete_marks import set_aside_trace
 from server.memory.store import MemoryRow
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_memory_consolidate_handler import (
@@ -45,6 +47,7 @@ from tests.unit.test_memory_consolidate_handler import (
     _PerCluster,
     _two_row_cluster,
     _wire,
+    retiring_seen,
 )
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
@@ -347,6 +350,22 @@ async def test_a_replay_says_already_applied_and_writes_nothing(
     assert len(world.ch.inserts) == sent and world.embedder.calls == 1
     # The members that are gone are read in one read, not one for each.
     assert [sorted(ids) for ids in world.id_reads] == [[_NAME_ID, _FOOD_ID]]
+
+
+@pytest.mark.asyncio
+async def test_a_replay_over_a_summary_set_aside_since_says_already_applied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A set-aside keeps the summary's text and stores its trace behind a prefix.
+    world = _World(monkeypatch, _two_row_cluster())
+    (cluster,) = await _previewed(world, _LLM(_DOG))
+    assert _outcomes(await _apply([cluster])) == [("applied", "")]
+    world.settle()
+    (summary,) = world.summaries()
+    summary["source_trace"] = set_aside_trace(summary["source_trace"])
+    sent = len(world.ch.inserts)
+    assert _outcomes(await _apply([cluster])) == [("already_applied", "")]
+    assert len(world.ch.inserts) == sent
 
 
 @pytest.mark.asyncio
@@ -680,3 +699,17 @@ def test_a_request_outside_its_bounds_is_refused(clusters: list[dict[str, Any]])
     sent["members"] = [{**m, "value": "v", "value_truncated": False} for m in whole["members"]]
     accepted = MemoryConsolidateApplyInput(org="o", namespace="n", agent="a", clusters=[sent])
     assert len(accepted.clusters[0].members) == 2
+
+
+@pytest.mark.asyncio
+async def test_an_applied_summary_write_retires_the_two_members_it_replaces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The applied merge's summary write is marked as retiring its two members, which the
+    Postgres commit counts against the head it adds."""
+    world = _World(monkeypatch, _two_row_cluster())
+    (cluster,) = await _previewed(world, _LLM(_DOG))
+    seen = retiring_seen(monkeypatch)
+    out = await _apply([cluster])
+    assert [(c.status, c.canonical_key) for c in out.clusters] == [("applied", "dog")]
+    assert seen == [2] and org_quota.retiring_heads() == 0

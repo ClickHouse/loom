@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from unittest.mock import patch
 
@@ -13,7 +13,13 @@ from server.erasure.store import census
 from server.knowledge.app.search import HybridSearchQuery, _common_where
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.serving import Serving
-from server.knowledge.store import source_access, source_candidates, source_documents, sources
+from server.knowledge.store import (
+    slack_removals,
+    source_access,
+    source_candidates,
+    source_documents,
+    sources,
+)
 from tests.analyzer.cases._common import MODEL, NS, ORG, SMALL_VEC, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH
 
@@ -112,7 +118,11 @@ async def _chunk_count(_ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _history(ch: RecordingCH, c: dict[str, Any]) -> None:
     kind = "notion"
-    await sources.worker_history_exists(ch=ch)
+    account = ["8f14e45f-ceea-467f-a0e6-2b1f3c9d0a11"]
+    await sources.worker_restore_inventory(ch=ch)
+    await sources.worker_account_sources(ORG, account, ch=ch)
+    await sources.erase_worker_accounts(ORG, NS, account, ch=ch)
+    await census.worker_account_residue(ORG, account, ch=ch)
     await sources.worker_history_owners(org=ORG, ch=ch)
     await sources.worker_history_owners(ch=ch)
     await sources.connected_history(ch=ch)
@@ -127,8 +137,15 @@ async def _history(ch: RecordingCH, c: dict[str, Any]) -> None:
     await census.connected_restore_residue(ch=ch)
 
 
+async def _slack_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
+    # The retention-returns probe's days, from the start of a round and after its cursor.
+    for after in (("", date(1970, 1, 1)), ("C0123ABCD", date(2026, 11, 3))):
+        await slack_removals.retention_removed_days(ORG, NS, "eng-slack", after=after, ch=ch)
+
+
 def cases() -> list[Case]:
     return [
+        Case("slack_retention_removed_days", slack_removals.__name__, _slack_removals, {}),
         Case(
             "connected_source_history",
             sources.__name__,

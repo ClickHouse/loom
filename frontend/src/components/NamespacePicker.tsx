@@ -7,9 +7,9 @@ import type { PickerDialogOpen } from "./NamespacePickerList";
 import { invalidateShared } from "../lib/sharedReads";
 import { savePick, useStore } from "../lib/state";
 import { WILDCARD_NAMESPACE } from "../lib/namespace";
-import { Loading } from "./ui";
+import { Loading } from "./ui/Loading";
 import { PopoverTrigger } from "./ui/Menu";
-import { useClamped } from "./ui/TextClamp";
+import { useClamped } from "./ui/useClamped";
 import { Tip } from "./ui/Tooltip";
 // The open panel (search, list, footer) is drawn only once the picker opens: its code loads
 // on idle after first paint, or at that first open.
@@ -87,6 +87,10 @@ export function NamespacePicker() {
           }
         });
     }
+    // An org namespace no row of the person's names opens as a link through the reach does.
+    const { orgNamespaces, addReachedNamespace } = useStore.getState();
+    const orgRow = orgNamespaces.find((r) => r.namespace === ns);
+    if (orgRow && !picked) addReachedNamespace(orgRow);
     setIdentity({ ...identity, namespace: ns });
     savePick(ns);
     setOpen(false);

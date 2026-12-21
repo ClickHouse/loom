@@ -18,7 +18,7 @@ from typing import Any
 import server.memory.store as memory_repo
 from server.core import pg
 from server.core.naming import is_anonymous_user, session_spellings
-from server.identity.domain.read_scope import scope_and
+from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.app import conflicts
 from server.memory.app import standing as row_standing
 from server.memory.app.auto_resolution import (
@@ -30,7 +30,7 @@ from server.memory.app.auto_resolution import (
     refuse_outranked,
     settle_retirements,
 )
-from server.memory.domain import lock
+from server.memory.domain import fact_scope, lock, memory_stage
 from server.memory.domain.memory_types import is_namespace_definition
 from server.memory.store import pg_memory
 
@@ -87,22 +87,31 @@ def same_key_victims(
 ) -> list[dict[str, Any]]:
     """Pure: which live rows retire behind the rows a write just inserted.
 
-    `new_rows` carry `memory_id` and `memory_key` (the last row for a key is
-    the newest when a caller sent a key twice); `live_rows` are the
-    namespace's live rows for those keys with their embedding identity
-    (`namespace`, `agent`, `user_id`, `session_id`) and `pinned`. A live row
-    retires when it shares a key with a new row, is not one of the new rows,
-    is not pinned and is not a definition's namespace-wide row (`live_rows` carry
-    `memory_type`); `superseded_by` is the new row's id."""
-    newest_by_key: dict[str, str] = {}
+    `new_rows` carry `memory_id`, `memory_key` and the columns their stage is read
+    from (`memory_stage.row_stage`; the last row for a key is the newest when a
+    caller sent a key twice); `live_rows` are the namespace's live rows for those
+    keys with their embedding identity (`namespace`, `agent`, `user_id`,
+    `session_id`) and `pinned`. A live row retires when it shares a key with a new
+    row, is not one of the new rows, is not pinned and is not a definition's
+    namespace-wide row (`live_rows` carry `memory_type`); `superseded_by` is the
+    new row's id. A key whose newest new row is undecided retires nothing: an
+    undecided row disputes nothing. A live row retires only behind a new row of its
+    own scope key (`fact_scope.scope_key` over `tags` and `session_id`, which both
+    sides carry): an everywhere row and a session note of one key never retire each
+    other, and a live row whose tags were not read retires behind none."""
+    newest_by_key: dict[str, tuple[str, tuple[str, ...]]] = {}
     new_ids: set[str] = set()
     for r in new_rows:
         key = str(r.get("memory_key") or "")
         mid = str(r.get("memory_id") or "")
         if not key or not mid:
             continue
-        newest_by_key[key] = mid
         new_ids.add(mid)
+        if memory_stage.row_stage(r) == "undecided":
+            newest_by_key.pop(key, None)
+        else:
+            scope = fact_scope.scope_key(r.get("tags") or (), str(r.get("session_id") or ""))
+            newest_by_key[key] = (mid, scope)
     out: list[dict[str, Any]] = []
     for m in live_rows:
         key = str(m.get("memory_key") or "")
@@ -111,11 +120,17 @@ def same_key_victims(
             continue
         if is_namespace_definition(m):
             continue  # only a write of the namespace-wide row itself revises it
-        out.append(_victim(m, newest_by_key[key]))
+        newest, scope = newest_by_key[key]
+        tags = m.get("tags")
+        if tags is None or fact_scope.scope_key(tags, str(m.get("session_id") or "")) != scope:
+            continue
+        out.append(victim(m, newest))
     return out
 
 
-def _victim(row: Mapping[str, Any], superseded_by: str) -> dict[str, Any]:
+def victim(row: Mapping[str, Any], superseded_by: str) -> dict[str, Any]:
+    """What `supersede_duplicates` retires of a live row: its id, identity, key and value,
+    behind the row `superseded_by`."""
     return {
         "memory_id": str(row.get("memory_id") or ""),
         "namespace": str(row.get("namespace") or ""),
@@ -136,7 +151,8 @@ async def keys_held_elsewhere(
     such a pair, since a shared key is not proof of one attribute. None for the
     anonymous user (`-`, or a user_id sent empty), whose sessions are separate tasks: a
     verdict there could only clear a flag, and a fresh write has none. Inside the
-    writer's read scope only; a 'high' row is never a peer."""
+    writer's read scope only; a 'high' row is never a peer, nor an undecided one, which
+    is no rule to contradict (the resolver judges no unflagged idea)."""
     if not memory_rows:
         return set()
     # The stored values as they are: a session sent empty is stored "", so a '-'
@@ -168,6 +184,7 @@ async def keys_held_elsewhere(
             and not (str(h["agent"]) == params["own_agent"] and str(h["session_id"]) in own)
             and h.get("sensitivity") != "high"
             and h.get("status") in ("active", "conflicted")
+            and memory_stage.row_stage(h) != "undecided"
         }
     in_scope = scope_and(scope, params)
     rows = await ch.query_all(
@@ -179,7 +196,8 @@ async def keys_held_elsewhere(
           AND NOT (agent = {{own_agent:String}}
                    AND session_id IN {{own_sessions:Array(String)}})
           AND tombstoned_at IS NULL AND sensitivity != 'high'
-          AND status IN ('active', 'conflicted'){in_scope}
+          AND status IN ('active', 'conflicted')
+          AND NOT {memory_stage.UNDECIDED_SQL}{in_scope}
         """,
         params=params,
     )
@@ -193,40 +211,63 @@ async def _live_same_key_rows(
     org: str, namespace: str, keys: list[str], *, ch: Any, user_id: str = ""
 ) -> list[dict[str, Any]]:
     """The live rows of `keys` in the write's scope that a same-key write may retire,
-    each with its identity, type, value and `pinned`. Under Postgres the authority's heads: a
-    first write of the key in another session answers at its commit, before ClickHouse
-    holds it. A write that names its user, under a namespace-wide token, reads that
-    user's rows only; a write that names no user keeps the request's scope."""
+    each with its identity, type, value, `pinned` and `tags`. Under Postgres the
+    authority's heads: a write of the key in another session answers at its commit, before
+    ClickHouse holds it. A write that names its user, under a namespace-wide token, reads
+    that user's rows only; a write that names no user keeps the request's scope."""
     scope = conflicts._writer_scope(user_id)
     if scope is None:
         return []
+    return await live_rows(org, namespace, keys, ch=ch, scope=scope)
+
+
+async def live_rows(
+    org: str,
+    namespace: str,
+    keys: list[str],
+    *,
+    ch: Any,
+    scope: ReadFilters,
+    superseded_by: str = "",
+) -> list[dict[str, Any]]:
+    """The live rows of `keys` inside `scope` that a supersession may retire, each with its
+    identity, type, status, value, `pinned` and `tags`; with `superseded_by`, also the rows
+    already superseded behind that row. Under Postgres the authority's heads."""
     if pg.enabled():
         heads = await pg_memory.live_key_heads(org, namespace, keys, scope=scope)
+        behind = ("superseded", superseded_by) if superseded_by else None
         return [
             {
                 "memory_id": str(h["memory_id"]),
                 **{c: h[c] for c in ("namespace", "agent", "user_id", "session_id")},
                 "memory_key": h["memory_key"],
                 "memory_type": h["memory_type"],
+                "status": h.get("status"),
                 "value": h.get("value"),
                 "pinned": h.get("pinned"),
+                "tags": h.get("tags"),
             }
             for h in heads
             if h.get("status") in _SUPERSEDABLE
+            or (h.get("status"), h.get("superseded_by")) == behind
         ]
     # The rows this write inserted moments ago must be visible so they are recognised as
     # the new rows and not retired themselves (CH Cloud replicas; no-op on plain
     # MergeTree).
     params: dict[str, Any] = {"org": org, "ns": namespace, "keys": keys}
     in_scope = scope_and(scope, params)
+    statuses = "status IN ('active', 'duplicate', 'conflicted')"
+    if superseded_by:
+        params["by"] = superseded_by
+        statuses = f"({statuses} OR (status = 'superseded' AND superseded_by = {{by:String}}))"
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT toString(memory_id) AS memory_id, namespace, agent, user_id, session_id,
-               memory_key, memory_type, value, pinned
+               memory_key, memory_type, status, value, pinned, tags
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
-          AND status IN ('active', 'duplicate', 'conflicted'){in_scope}
+          AND {statuses}{in_scope}
         SETTINGS select_sequential_consistency = 1
         """,
         params=params,
@@ -243,9 +284,12 @@ async def supersede_same_key_rows(
     follows: list[Follow],
     policy: str | None = None,
     agent: str = "",
+    flagged: set[str] | None = None,
 ) -> int:
     """Retire every older live row that shares a key with one of `new_rows`; the
     retired pairs go to `follows`, for the caller to follow once its relations are in.
+    A row of `new_rows` that an older row outranks is flagged `conflicted` beside it
+    instead (`refuse_outranked`), and its id added to `flagged` when the flag landed.
 
     Only under `newest_wins`; every other policy leaves same-key rows live for the
     conflict resolver to judge.
@@ -308,12 +352,14 @@ async def supersede_same_key_rows(
                 agent=agent,
                 intent=intent,
             )
-            await refuse_outranked(
+            landed = await refuse_outranked(
                 org=org,
                 namespace=namespace,
                 kept=kept_entries(tracker.outranked, planned),
                 path=SAME_KEY_NEWEST_WINS,
             )
+            if flagged is not None:
+                flagged |= landed
         log.info(
             "same-key supersession (%s): %d older rows retired behind %d keys in %s/%s",
             policy,

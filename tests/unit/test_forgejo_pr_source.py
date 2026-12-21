@@ -20,8 +20,10 @@ import pytest
 
 from server.clients import forgejo
 from server.clients.github import GitHubError, RateLimited
+from server.code.app import pr_decisions_state
 from server.code.domain.index import repos as r
-from server.code.domain.index.remote import forgejo_api_repo, pr_web_url
+from server.code.domain.index.remote import forgejo_api_repo, issue_web_url, pr_web_url
+from server.code.domain.pr_decisions import DEFAULT
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 
@@ -120,12 +122,31 @@ def test_api_url_needs_an_owner_and_a_repository() -> None:
 
 
 def test_pr_web_url_per_host() -> None:
-    assert pr_web_url("acme/widgets", 7) == "https://github.com/acme/widgets/pull/7"
+    github = "https://github.com/acme/widgets/pull/7"
+    assert pr_web_url("acme/widgets", 7, git_remote="", pr_source="github") == github
+    # Without the entry's PR source, the server and so its link form are unknown: an
+    # `owner/name` on a server with no PR source is not a github.com repository.
+    assert pr_web_url("acme/widgets", 7, git_remote="", pr_source="") == ""
     assert (
-        pr_web_url("forgejo.example.org/acme/widgets", 7)
-        == "https://forgejo.example.org/acme/widgets/pulls/7"
+        pr_web_url("forgejo.example.org/acme/widgets", 7, git_remote="", pr_source="github") == ""
     )
-    assert pr_web_url("", 7) == "" and pr_web_url("acme/widgets", 0) == ""
+    assert pr_web_url("", 7, git_remote="", pr_source="github") == ""
+    assert pr_web_url("acme/widgets", 0, git_remote="", pr_source="github") == ""
+
+
+def test_issue_web_url_per_host() -> None:
+    github = "https://github.com/acme/widgets/issues/7"
+    assert issue_web_url("acme/widgets", 7, git_remote="", pr_source="github") == github
+    forgejo = "https://forgejo.example.org/acme/widgets/issues/7"
+    assert issue_web_url("acme/widgets", 7, git_remote=REMOTE, pr_source="forgejo") == forgejo
+    # Where a pull request has no known page, an issue has none either.
+    for repo, source in (
+        ("acme/widgets", ""),
+        ("github.com/acme/widgets", "github"),
+        ("", "github"),
+    ):
+        assert issue_web_url(repo, 7, git_remote="", pr_source=source) == ""
+    assert issue_web_url("acme/widgets", 0, git_remote="", pr_source="github") == ""
 
 
 # ---- the client over recorded responses --------------------------------------------
@@ -181,7 +202,7 @@ async def test_merged_prs_since_filters_the_base_branch_and_reads_files_in_utc()
     # 14:28:29+01:00 is 13:28:29 UTC, stored naive.
     assert pr.merged_at == datetime(2026, 11, 26, 13, 28, 29)
     assert pr.files == ["docs/contributor/customization.md"]
-    assert pr.target_branch == "next"
+    assert pr.target_branch == "next" and pr.head_ref == "feature/locale-loading"
     assert pr.author == "bob" and pr.assignees == ["alice"]
     assert [p.updated_at for p in prs] == sorted(p.updated_at for p in prs)
     first = calls[0]
@@ -261,6 +282,36 @@ async def test_merged_prs_back_to_walks_by_close_time_and_resumes_after_a_close_
 
 
 @pytest.mark.asyncio
+async def test_merged_pr_none_when_not_merged() -> None:
+    pulls = FIXTURE["pulls_closed_recentupdate"]
+    merged = next(p for p in pulls if p["number"] == 2231)
+    closed = next(p for p in pulls if p["number"] == 2277)
+    routes = {
+        "/pulls/2231": merged,
+        "/pulls/2277": closed,
+        "/pulls/2231/files": FIXTURE["pull_files"],
+    }
+    calls: list[httpx.Request] = []
+    with patch.object(forgejo, "get_client", return_value=_replay(routes, calls)):
+        assert await forgejo.merged_pr(API, "tok", 2277) is None
+        pr = await forgejo.merged_pr(API, "tok", 2231)
+    assert [c.url.path.removeprefix("/api/v1/repos/acme/widgets") for c in calls] == [
+        "/pulls/2277",
+        "/pulls/2231",
+        "/pulls/2231/files",
+    ]
+    assert pr is not None and pr.number == 2231
+    assert pr.merged_at == datetime(2026, 11, 26, 13, 28, 29)
+    assert pr.files == ["docs/contributor/customization.md"]
+    assert pr.author_association == "", "Forgejo names no association"
+    with (
+        patch.object(forgejo, "get_client", return_value=_replay({}, [])),
+        pytest.raises(GitHubError),
+    ):
+        await forgejo.merged_pr(API, "tok", 1)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "limited"),
     [(429, True), (403, False), (404, False)],
@@ -273,6 +324,20 @@ async def test_errors_are_the_github_client_errors(status: int, limited: bool) -
     ):
         await forgejo.merged_prs_since(API, "tok", None)
     assert isinstance(exc.value, RateLimited) is limited
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_is_a_github_error_and_its_body_is_no_answer() -> None:
+    """Fails when a list read answered a redirect takes the redirect's body, a JSON
+    array here, as the list."""
+    moved = (302, [{"filename": "a.py"}], {"Location": "https://elsewhere.example/files"})
+    calls: list[httpx.Request] = []
+    with (
+        patch.object(forgejo, "get_client", return_value=_replay({"/pulls/1/files": moved}, calls)),
+        pytest.raises(GitHubError, match="-> 302: "),
+    ):
+        await forgejo.pr_files(API, "tok", 1)
+    assert len(calls) == 1
 
 
 @pytest.mark.asyncio
@@ -321,6 +386,9 @@ async def test_worker_writes_pr_rows_for_a_forgejo_entry(monkeypatch: pytest.Mon
         patch("server.code.store.index.CodeRepo", return_value=repo),
         patch("server.code.domain.index.repos.configured_repos", return_value=[_forgejo_entry()]),
         patch.object(forgejo, "get_client", return_value=_replay(routes, calls)),
+        patch.object(w.run_links, "resolve_pending", AsyncMock()),
+        # The trunk's PR decision switches: read-back off, so the pass queues nothing.
+        patch.object(pr_decisions_state, "read_state", AsyncMock(return_value=DEFAULT)),
     ):
         result = await w.run_pass()
     assert result.errors == [] and result.prs_upserted == 4 and result.reviews_upserted == 0
@@ -329,10 +397,39 @@ async def test_worker_writes_pr_rows_for_a_forgejo_entry(monkeypatch: pytest.Mon
     row = next(x for x in rows if x["pr_number"] == 2231)
     assert row["files"] == ["docs/contributor/customization.md"]
     assert row["target_branch"] == "next" and row["namespace"] == "code-w"
+    assert row["head_ref"] == "feature/locale-loading"
     assert {q.url.path.rsplit("/", 1)[-1] for q in calls} <= {"pulls", "files"}
     assert all(str(q.url).startswith(API) for q in calls)
     newest = max(forgejo._parse_dt(p["updated_at"]) or datetime.min for p in pulls if p["merged"])
     assert repo.set_state.call_args.args[2:] == ("pr_cursor", newest.isoformat())
+
+
+@pytest.mark.asyncio
+async def test_a_pass_counts_the_prs_of_every_entry() -> None:
+    from dataclasses import replace
+
+    from server.code.workers import pr_history as w
+
+    repo = AsyncMock()
+
+    async def _state(org: str, ns: str, key: str) -> str:
+        return {"git_head": "a" * 40, "pr_cursor": "2026-01-01T00:00:00"}.get(key, "")
+
+    repo.get_state.side_effect = _state
+    repo.gh_item_titles.return_value = {}
+    pulls = FIXTURE["pulls_closed_recentupdate"]
+    routes = {**_no_files(pulls), "/pulls": pulls, "/pulls/2231/files": FIXTURE["pull_files"]}
+    entries = [_forgejo_entry(), replace(_forgejo_entry(), namespace="code-v")]
+    with (
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch("server.code.domain.index.repos.configured_repos", return_value=entries),
+        patch.object(forgejo, "get_client", return_value=_replay(routes, [])),
+        patch.object(w.run_links, "resolve_pending", AsyncMock()),
+        # The trunk's PR decision switches: read-back off, so the pass queues nothing.
+        patch.object(pr_decisions_state, "read_state", AsyncMock(return_value=DEFAULT)),
+    ):
+        result = await w.run_pass()
+    assert result.errors == [] and result.prs_upserted == 8  # 4 for each entry
 
 
 @pytest.mark.asyncio
@@ -345,7 +442,10 @@ async def test_worker_skips_a_host_with_no_pr_source() -> None:
         patch("server.code.domain.index.repos.configured_repos", return_value=[cfg]),
     ):
         result = await w.run_pass()
-    assert result.note == "PR history is not available for git remotes"
+    assert result.note == (
+        "PR history is not available for git remotes; "
+        "on a server whose #N names a pull request, set the entry's forge to git"
+    )
 
 
 @pytest.mark.asyncio
@@ -524,6 +624,9 @@ async def test_the_worker_reads_past_ten_pages_of_other_branches_to_its_cursor()
         patch("server.code.store.index.CodeRepo", return_value=repo),
         patch("server.code.domain.index.repos.configured_repos", return_value=[_forgejo_entry()]),
         patch.object(forgejo, "get_client", return_value=_replay(routes, [])),
+        patch.object(w.run_links, "resolve_pending", AsyncMock()),
+        # The trunk's PR decision switches: read-back off, so the pass queues nothing.
+        patch.object(pr_decisions_state, "read_state", AsyncMock(return_value=DEFAULT)),
     ):
         result = await w.run_pass()
     assert result.errors == []
@@ -698,7 +801,7 @@ def test_a_pr_link_keeps_the_port_of_the_remote() -> None:
     )
     link = "https://forgejo.example.org:8443/acme/widgets/pulls/7"
     assert forgejo_api_repo(cfg.git_remote).startswith("https://forgejo.example.org:8443/")
-    assert pr_web_url(cfg.repo, 7, git_remote=cfg.git_remote, forge=cfg.forge) == link
+    assert pr_web_url(cfg.repo, 7, git_remote=cfg.git_remote, pr_source=cfg.pr_source) == link
     (candidate,) = br.merge_legs(
         br.Attribution(),
         [{"pr_number": 7, "title": "Fix"}],
@@ -706,11 +809,11 @@ def test_a_pr_link_keeps_the_port_of_the_remote() -> None:
         branch_points=[],
         repo=cfg.repo,
         git_remote=cfg.git_remote,
-        forge=cfg.forge,
+        pr_source=cfg.pr_source,
     )
     assert candidate.url == link
     # An SSH remote's port is its SSH port: the link is the API's, on HTTPS's own.
     ssh = "ssh://git@forgejo.example.org:2222/acme/widgets.git"
-    assert pr_web_url(cfg.repo, 7, git_remote=ssh, forge="forgejo") == (
+    assert pr_web_url(cfg.repo, 7, git_remote=ssh, pr_source="forgejo") == (
         "https://forgejo.example.org/acme/widgets/pulls/7"
     )

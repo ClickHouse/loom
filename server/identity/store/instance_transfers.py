@@ -1,7 +1,9 @@
 """Repository for instance transfers (migration 156): the ledger `loom.instance_transfers`,
 one row per transfer version read with FINAL; the bytes of a stored bundle,
 `loom.instance_transfer_parts`; and `loom.instance_transfer_orgs`, the orgs each
-transfer's bundle, map or plan names, which an erasure of an org reads to drop it."""
+transfer's bundle, map or plan names, which an erasure of an org reads to drop it. Under
+the Postgres authority a transfer is a job (`pg_transfers`), and a boot carries into jobs
+what a ClickHouse-only build left in the ledger (`page`, `drop_transfers`)."""
 
 from __future__ import annotations
 
@@ -11,11 +13,13 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core.ch import own_write_reads
+from server.core import governance_journal
+from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.ch_params import chunks
 from server.core.ch_writes import encodable_row
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
+from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.identity.domain.instance_map import DELETED_VERSION
 
 LEDGER = "loom.instance_transfers"
@@ -43,6 +47,9 @@ COLUMNS = (
     "updated_at",
     "expires_at",
 )
+# An upload that took no part for this long was left: it is failed and its parts dropped. Not
+# a setting: far longer than any client waits between parts.
+UPLOAD_IDLE = timedelta(hours=1)
 # Committed before the call returns: the next read, a poll or the worker, must see it.
 _SYNC = {"async_insert": 0, "wait_for_async_insert": 1}
 
@@ -129,6 +136,30 @@ async def recent(limit: int, *, ch: _CHClient | None = None) -> list[dict[str, A
             params={"limit": limit},
         )
     return rows
+
+
+async def page(after: str, limit: int, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
+    """Up to `limit` transfers whose id sorts after `after`, in id order, each its latest
+    version, map and result included: what a boot under the Postgres authority carries
+    into jobs."""
+    ch = ch or _default_client()
+    with own_write_reads():
+        rows: list[dict[str, Any]] = await ch.query_all(
+            f"SELECT {', '.join(COLUMNS)} FROM {LEDGER} FINAL WHERE id > {{after:String}} "
+            "ORDER BY id LIMIT {limit:UInt32}",
+            params={"after": after, "limit": limit},
+        )
+    return rows
+
+
+async def drop_transfers(transfer_ids: Sequence[str], *, ch: _CHClient | None = None) -> None:
+    """Delete every version of each transfer: one carried into a job."""
+    ch = ch or _default_client()
+    with governance_journal.not_journalled("store.settled"):
+        for some in chunks(sorted(transfer_ids)):
+            await ch.execute(
+                f"DELETE FROM {LEDGER} WHERE id IN {{ids:Array(String)}}", params={"ids": some}
+            )
 
 
 async def open_transfers(
@@ -218,6 +249,21 @@ async def held_parts(transfer_id: str, *, ch: _CHClient | None = None) -> list[i
     return [int(r["seq"]) for r in rows]
 
 
+async def holding_parts(transfer_ids: Sequence[str], *, ch: _CHClient | None = None) -> list[str]:
+    """Which of the transfers still hold a part."""
+    ch = ch or _default_client()
+    held: list[str] = []
+    with own_write_reads():
+        for some in chunks(sorted(transfer_ids)):
+            rows = await ch.query_all(
+                f"SELECT DISTINCT transfer_id FROM {PARTS} "
+                "WHERE transfer_id IN {ids:Array(String)}",
+                params={"ids": some},
+            )
+            held += [str(r["transfer_id"]) for r in rows]
+    return held
+
+
 async def index_orgs(
     transfer_id: str, orgs: Sequence[str], expires_at: datetime, *, ch: _CHClient | None = None
 ) -> None:
@@ -232,13 +278,35 @@ async def index_orgs(
     )
 
 
+async def indexed_orgs(
+    transfer_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, set[str]]:
+    """The orgs the index names for each of the transfers; one it names no org for has no
+    entry. Sequential: a row was written, or deleted by an erasure, on any replica. A
+    decision read: a reconcile after a Postgres restore ends a transfer by what it
+    answers. The ids go in parts that each fit a form field."""
+    ch = ch or _default_client()
+    named: dict[str, set[str]] = {}
+    with sequential_reads(), decision_reads():
+        for some in chunks(sorted(transfer_ids)):
+            rows = await ch.query_all(
+                f"SELECT DISTINCT transfer_id, org FROM {ORGS} "
+                "WHERE transfer_id IN {ids:Array(String)}",
+                params={"ids": some},
+            )
+            for r in rows:
+                named.setdefault(str(r["transfer_id"]), set()).add(str(r["org"]))
+    return named
+
+
 async def drop_parts(transfer_id: str, *, ch: _CHClient | None = None) -> None:
     """Delete a transfer's stored bundle. The rows naming its orgs stay, a day past its
     ledger row, unless an erasure of one of them deletes them."""
     ch = ch or _default_client()
-    await ch.execute(
-        f"DELETE FROM {PARTS} WHERE transfer_id = {{id:String}}", params={"id": transfer_id}
-    )
+    with governance_journal.not_journalled("store.settled"):
+        await ch.execute(
+            f"DELETE FROM {PARTS} WHERE transfer_id = {{id:String}}", params={"id": transfer_id}
+        )
 
 
 async def drop_older_versions(
@@ -248,10 +316,20 @@ async def drop_older_versions(
     deleted one: an older version holds the map and the result until a merge would
     collapse them."""
     ch = ch or _default_client()
-    await ch.execute(
-        f"DELETE FROM {LEDGER} WHERE id = {{id:String}} AND version < {{below:UInt64}}",
-        params={"id": transfer_id, "below": below},
-    )
+    with governance_journal.not_journalled("store.superseded"):
+        await ch.execute(
+            f"DELETE FROM {LEDGER} WHERE id = {{id:String}} AND version < {{below:UInt64}}",
+            params={"id": transfer_id, "below": below},
+        )
+
+
+def _erasure_label(row: dict[str, Any]) -> str:
+    """How a refusal names an erasure: its id, or a session delete by its namespace and
+    time, which says more to the operator than the id of a saga a writer started."""
+    if row["scope_type"] != "session":
+        return str(row["id"])
+    at = row["requested_at"]
+    return f"a session delete in {row['session_namespace']} at {at:%Y-%m-%d %H:%M} UTC"
 
 
 async def erased_since(
@@ -261,22 +339,24 @@ async def erased_since(
     unfinished: bool = False,
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """Ids of erasures of `orgs` requested at or after `since`, whatever their status: a
+    """The erasures of `orgs` requested at or after `since`, whatever their status: a
     bundle stored since may hold what they delete. With `unfinished`, also every one that
-    has not completed, however old: its saga may yet reach a transfer named by the orgs.
-    Sequential: a request acknowledged on another replica counts. The orgs go in parts
-    that each fit a form field."""
+    has not completed, however old (a session saga's for 6 days: an older checkpoint its
+    TTL left is not one): its saga may yet reach a transfer named by the orgs. The first
+    10 by id, each as `_erasure_label` names it. Sequential: a request acknowledged on
+    another replica counts. The orgs go in parts that each fit a form field."""
     ch = ch or _default_client()
     cut = (since - _CLOCK_MARGIN).replace(microsecond=0)
-    open_ = " OR status != 'completed'" if unfinished else ""
-    found: set[str] = set()
+    open_ = f" OR (status != 'completed' AND {LIVE_SESSION_ROWS})" if unfinished else ""
+    found: dict[str, str] = {}
     with own_write_reads():
         for part in chunks(sorted(set(orgs))):
             rows = await ch.query_all(
-                "SELECT toString(id) AS id FROM loom.erasure_requests FINAL "
-                "WHERE org IN {orgs:Array(String)} "
+                "SELECT toString(id) AS id, scope_type, requested_at, "
+                "JSONExtractString(scope_value, 'namespace') AS session_namespace "
+                "FROM loom.erasure_requests FINAL WHERE org IN {orgs:Array(String)} "
                 f"AND (requested_at >= {{since:DateTime}}{open_}) ORDER BY id LIMIT 10",
                 params={"orgs": part, "since": cut},
             )
-            found |= {str(r["id"]) for r in rows}
-    return sorted(found)[:10]
+            found |= {str(r["id"]): _erasure_label(r) for r in rows}
+    return [found[i] for i in sorted(found)[:10]]

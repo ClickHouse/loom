@@ -102,7 +102,7 @@ async def _run_pass() -> dict[str, Any]:
             rec.outcome = {"waiting": "a live process runs an older build"}
             return rec.outcome
         stamps = await retention_overrides.backfilled_stamps(settings, ch, fresh=True)
-        lightweight = await retention_state.lightweight_updates(ch)
+        lightweight = await retention_state.lightweight_tables(ch)
         states = await retention_state.table_states(ch)
         outcome: dict[str, Any] = {}
         gauges: dict[str, dict[tuple[tuple[str, str], ...], float]] = defaultdict(dict)
@@ -136,7 +136,7 @@ async def restamp_table(
     columns: frozenset[str],
     state: TableState,
     *,
-    lightweight: bool,
+    lightweight: frozenset[str],
     gauges: dict[str, dict[tuple[tuple[str, str], ...], float]],
 ) -> dict[str, int]:
     """One table's step: check what is in flight, then start a run when one is due."""

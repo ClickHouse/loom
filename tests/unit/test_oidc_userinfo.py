@@ -34,7 +34,7 @@ _THIN = {"sub": "u1", "email": "ada@example.com", "name": "Ada"}  # no email_ver
 
 @pytest.fixture(autouse=True)
 def _provider(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def doc() -> dict[str, Any]:
+    async def doc(p: Any = None) -> dict[str, Any]:
         return {
             "authorization_endpoint": f"{_ISS}/authorize",
             "userinfo_endpoint": _USERINFO,
@@ -150,7 +150,7 @@ async def test_an_id_token_without_a_subject_sends_no_read(monkeypatch) -> None:
 
 
 async def test_a_provider_without_the_endpoint_leaves_the_claims(monkeypatch) -> None:
-    async def doc() -> dict[str, Any]:
+    async def doc(p: Any = None) -> dict[str, Any]:
         return {"authorization_endpoint": f"{_ISS}/authorize"}
 
     seen = _userinfo(monkeypatch, _answer(sub="u1", email_verified=True))
@@ -283,7 +283,7 @@ async def test_a_userinfo_outage_at_sign_in_answers_unavailable_and_revokes(monk
     _sign_in(monkeypatch, _THIN, refresh_token="r1")
     revoked: list[str] = []
 
-    async def revoke(token: str) -> None:
+    async def revoke(token: str, **kw: Any) -> None:
         revoked.append(token)
 
     counted = AsyncMock()
@@ -316,13 +316,13 @@ async def test_a_userinfo_outage_at_refresh_retries_rather_than_ending_the_role(
 ) -> None:
     _userinfo(monkeypatch, lambda request: httpx.Response(503))
 
-    async def thin(_t: str) -> dict[str, Any]:
+    async def thin(_t: str, **kw: Any) -> dict[str, Any]:
         return dict(_THIN)
 
     monkeypatch.setattr(oidc, "verify_id_token_without_nonce", thin)
     grant = {"roles": ["platform_admin"], "verified_email": "ada@example.com"}
     with pytest.raises(oidc.PROVIDER_AWAY):
-        await oauth._still_in_admin_group(grant, "t", "at-2")  # type: ignore[arg-type]
+        await oauth._still_in_group(grant, oidc.env(), "t", "at-2")  # type: ignore[arg-type]
 
 
 async def test_a_refresh_reads_the_group_with_the_access_token_issued_beside_it(
@@ -333,10 +333,10 @@ async def test_a_refresh_reads_the_group_with_the_access_token_issued_beside_it(
         _answer(sub="u1", email="ada@example.com", email_verified=True, groups=["admins"]),
     )
 
-    async def thin(_t: str) -> dict[str, Any]:
+    async def thin(_t: str, **kw: Any) -> dict[str, Any]:
         return dict(_THIN)
 
     monkeypatch.setattr(oidc, "verify_id_token_without_nonce", thin)
     grant = {"roles": ["platform_admin"], "verified_email": "ada@example.com"}
-    assert await oauth._still_in_admin_group(grant, "t", "at-2")  # type: ignore[arg-type]
+    assert await oauth._still_in_group(grant, oidc.env(), "t", "at-2")  # type: ignore[arg-type]
     assert [r.headers["authorization"] for r in seen] == ["Bearer at-2"]

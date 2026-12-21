@@ -8,17 +8,20 @@ the directory and the account lookup are faked."""
 
 from __future__ import annotations
 
+import dataclasses
+import itertools
 import time
 from types import SimpleNamespace
 from typing import Any
 
+import jwt
 import pytest
 from fastapi import HTTPException
 
 from server.auth import authz, context, delegation, revocation
 from server.auth.delegation import DEFAULT_TTL_DAYS, delegate
 from server.auth.directory import ClassificationUnavailable
-from server.auth.jwt import AuthInfo, TokenError, mint_token, verify_token
+from server.auth.jwt import AuthInfo, AuthorizationClaims, TokenError, mint_token, verify_token
 from server.core import grant_cache
 from server.operations.base import Role, grant_rank
 
@@ -136,6 +139,86 @@ async def _child(parent: AuthInfo, requested: dict[str, str | None], **kw: Any) 
         is_service_account=kw.pop("is_service_account", True),
     )
     return verify_token(d.mint(kw.pop("subject", "sa:bot")))
+
+
+@pytest.mark.asyncio
+async def test_a_child_token_does_not_inherit_capture_origin(world) -> None:
+    admin = _login()
+    approved = await delegate(
+        admin,
+        org=ORG,
+        requested={"a": "writer"},
+        scoped=True,
+        ttl_seconds=3600,
+        is_service_account=True,
+    )
+    parent = verify_token(approved.mint("sa:capture", capture_origin="claude-code"))
+    assert parent.capture_origin == "claude-code"
+    child_claims = await delegate(
+        parent,
+        org=ORG,
+        requested={"a": "writer"},
+        scoped=False,
+        ttl_seconds=None,
+        is_service_account=True,
+    )
+    child = verify_token(child_claims.mint("sa:child"))
+    assert child.capture_origin == ""
+    assert child.roles == (Role.WRITER,)
+    assert child.parents == (*parent.parents, parent.token_id)
+    assert await _reaches(child, "a", Role.WRITER)
+
+
+@pytest.mark.asyncio
+async def test_a_child_of_a_flagged_bots_token_narrows_as_the_bot_does(world) -> None:
+    """Fails when a token minted from a flagged bot's token drops the bot's flags, which
+    would serve the child wider than the bot, or when an unflagged parent's child gains
+    a claim."""
+    from server.auth.bot_flags import BotFlags
+
+    world["grants"][(ORG, "a", "sa:triage")] = Role.WRITER
+    grants_only = BotFlags(grants_only=True, grants_only_max_role=Role.WRITER)
+    for flags in (BotFlags(), grants_only):
+        parent = _login(subject="sa:triage", bot_flags=flags)
+        d = await delegate(
+            parent,
+            org=ORG,
+            requested={"a": "writer"},
+            scoped=True,
+            ttl_seconds=3600,
+            is_service_account=True,
+        )
+        token = d.mint("sa:triage-child")
+        claims = jwt.decode(token, options={"verify_signature": False})
+        assert claims.get("bot_flags") == (
+            {"grants_only": True, "grants_only_max_role": "writer"} if flags.grants_only else None
+        )
+        assert verify_token(token).bot_flags == flags
+        assert d.as_auth("sa:triage-child").bot_flags == flags
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", [True, False])
+async def test_a_child_of_a_ceiling_bound_call_stays_ceiling_bound(world, bound: bool) -> None:
+    """Fails when a token minted under a strict bot's call for a person reads code past the
+    bot's roles, or when any other token's child is narrowed to its claim's code reads."""
+    world["grants"][(ORG, "a", "alice")] = Role.WRITER
+    parent = _scoped()
+    if bound:  # as `gateway.effective_auth` makes it for a strict bot acting for alice
+        parent = dataclasses.replace(parent, subject="alice", creator="alice", ceiling_bound=True)
+    d = await delegate(
+        parent,
+        org=ORG,
+        requested={"a": "viewer"},
+        scoped=True,
+        ttl_seconds=3600,
+        is_service_account=True,
+    )
+    token = d.mint("sa:child-1")
+    claims = jwt.decode(token, options={"verify_signature": False})
+    assert claims.get("ceiling_bound") is (True if bound else None)
+    assert verify_token(token).ceiling_bound is bound
+    assert d.as_auth("sa:child-1").ceiling_bound is bound
 
 
 async def _reaches(token: AuthInfo, ns: str, role: Role = Role.VIEWER, org: str = ORG) -> bool:
@@ -620,7 +703,7 @@ async def test_the_account_cache_is_bounded(monkeypatch: pytest.MonkeyPatch) -> 
     ch = _AccountCH({})
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr("server.auth.aliases.subject_aliases", _no_aliases)
-    monkeypatch.setattr(delegation._account_active, "maxsize", 3)
+    monkeypatch.setattr(delegation._account_active, "_maxsize", 3)
     for i in range(10):
         await delegation.creator_account_active(ORG, f"c{i}")
     assert len(delegation._account_active) <= 3
@@ -633,7 +716,7 @@ async def test_past_its_cap_the_least_recent_account_reads_again(
     ch = _AccountCH({})
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr("server.auth.aliases.subject_aliases", _no_aliases)
-    monkeypatch.setattr(delegation._account_active, "maxsize", 2)
+    monkeypatch.setattr(delegation._account_active, "_maxsize", 2)
     for creator in ("a", "b", "a", "c"):
         await delegation.creator_account_active(ORG, creator)
     assert ch.reads == 3  # the second check of a is a hit
@@ -682,7 +765,9 @@ async def test_another_orgs_request_is_refused_before_any_account_read(
     child = await _child(_login(), {"*": None})
     monkeypatch.setattr(delegation, "creator_account_active", account_active)
     for org in ("evil-1", "evil-2"):
-        with pytest.raises(PermissionError, match="^token is for another org$"):
+        with pytest.raises(
+            PermissionError, match="^token is for another org: the token's org is 'o'$"
+        ):
             await authz.check_authorized(child, Role.VIEWER, org, "a")
     assert reads == []
 
@@ -771,8 +856,12 @@ async def test_an_ancestor_cutoff_is_judged_by_the_ancestors_own_iat(
     raw_grandchild = await _mint_from(child, "sa:g")
     monkeypatch.setattr(revocation, "_revoked_before", {"sa:old": now - 60})
     for raw in (raw_child, raw_grandchild):
-        with pytest.raises(TokenError, match="parent"):
+        with pytest.raises(TokenError, match="parent") as refused:
             verify_token(raw)
+        # A revoked principal gets no new token either, so the next step names both.
+        assert str(refused.value).endswith(
+            "is revoked; get a new token, or ask an org admin if a new one is refused too"
+        )
     # the creator's cutoff is judged by the root's iat
     monkeypatch.setattr(revocation, "_revoked_before", {"alice": now - 5000})
     with pytest.raises(TokenError, match="creator"):
@@ -961,6 +1050,107 @@ async def test_a_primary_scoped_token_writes_by_its_role_map(world) -> None:
     assert not await _reaches(bound, "a", Role.WRITER)
 
 
+def _claim(**kw: Any) -> delegation.Delegated:
+    """The claims of a token about to be minted."""
+    base: dict[str, Any] = {
+        "org": ORG,
+        "namespaces": ["a", "b", "c"],
+        "roles": [],
+        "ns_roles": None,
+        "write_namespaces": None,
+        "read_scope": "",
+        "read_user_id": "",
+        "ttl_seconds": None,
+        "parents": [],
+        "parent_subjects": [],
+        "parent_iats": [],
+        "creator": "",
+        "is_service_account": True,
+    }
+    return delegation.Delegated(**{**base, **kw})
+
+
+def test_writable_namespaces_answers_the_listed_names_writes_answers() -> None:
+    """`writes` is `ceiling_role` at write for one name; `writable_namespaces` answers it
+    for every listed name, for each shape of claim."""
+    answers: set[str] = set()
+    for namespaces, roles, ns_roles, creator, write_claim in itertools.product(
+        # A list, one that names `a` twice, and one that lists `*`.
+        (["a", "b", "c"], ["a", "b", "a"], ["a", "*"]),
+        # None, each one alone, and two in both orders: the highest of a list counts.
+        (
+            [],
+            ["viewer"],
+            ["writer"],
+            ["admin"],
+            ["platform_admin"],
+            ["viewer", "admin"],
+            ["admin", "viewer"],
+        ),
+        (
+            None,  # flat
+            {"a": "viewer", "b": "writer", "c": "admin"},
+            # Entries that are no grant role, `c` left out, and one that names `*`.
+            {"a": " Writer ", "b": "owner"},
+            {"a": "org_admin", "b": "writer", "*": "writer"},
+        ),
+        ("", "alice"),
+        (None, ["a", "x"], ["b", "*"]),
+    ):
+        claim = _claim(
+            namespaces=namespaces,
+            roles=roles,
+            ns_roles=ns_roles,
+            creator=creator,
+            write_namespaces=write_claim,
+        )
+        expected = {ns for ns in claim.namespaces if claim.writes(ns)}
+        assert set(claim.writable_namespaces()) == expected, claim
+        listed = set(claim.namespaces)
+        answers.add("none" if not expected else "all" if expected == listed else "some")
+    # The table holds each answer: an equality between two empty sets alone proves nothing.
+    assert answers == {"none", "some", "all"}
+
+
+@pytest.mark.parametrize("scoped", [False, True], ids=["flat", "ns_roles"])
+def test_writable_namespaces_builds_one_identity_and_asks_no_claim_reader(
+    monkeypatch: pytest.MonkeyPatch, scoped: bool
+) -> None:
+    """One identity a call, and no reader that walks a claim once for each name asked."""
+    named = [f"team-{i:02d}" for i in range(20)]
+    claim = _claim(
+        namespaces=named,
+        roles=[] if scoped else ["writer"],
+        ns_roles=dict.fromkeys(named, "writer") if scoped else None,
+        write_namespaces=named[::2],
+        creator="alice",
+    )
+    calls: list[str] = []
+
+    def record(owner: Any, name: str) -> None:
+        """Stand in for `owner.name` with a recorder that answers the real function."""
+        real = getattr(owner, name)
+
+        def stand_in(*args: Any, **kwargs: Any) -> Any:
+            calls.append(name)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, stand_in)
+
+    record(delegation.Delegated, "as_auth")
+    record(delegation, "ceiling_role")
+    for reader in ("effective_role", "can_access", "can_write"):
+        record(AuthorizationClaims, reader)
+    assert claim.writable_namespaces() == frozenset(named[::2])
+    assert calls == ["as_auth"]
+    # The recorders are the readers `writes` asks. For one name it reaches `ceiling_role`,
+    # which reads the write claim and, by the shape of the claim, the role map or the list.
+    calls.clear()
+    assert claim.writes(named[0])
+    reader = "effective_role" if scoped else "can_access"
+    assert set(calls) == {"as_auth", "ceiling_role", "can_write", reader}
+
+
 async def test_the_dev_mode_parent_is_a_flat_writer() -> None:
     from server.identity.app import me_service_accounts
 
@@ -1009,7 +1199,7 @@ async def test_a_mint_reads_the_parents_revocations_from_the_store(
     monkeypatch.setattr(delegation, "_refuse_a_revoked_parent", _REFUSE_A_REVOKED_PARENT)
     asked: list[list[str]] = []
 
-    async def cutoffs(subjects: list[str]) -> dict[str, int | None]:
+    async def cutoffs(subjects: list[str], *, org: str = "") -> dict[str, int | None]:
         asked.append(subjects)
         return {s: c for s, c in revoked.items() if s in subjects}
 
@@ -1036,20 +1226,24 @@ async def test_a_mint_judges_each_ancestor_by_its_own_issue_time(world, monkeypa
         issued_at=now,
     )
 
-    async def cutoffs(subjects: list[str]) -> dict[str, int | None]:
+    async def cutoffs(subjects: list[str], *, org: str = "") -> dict[str, int | None]:
         return {"sa:root": now - 50}  # narrowed after the root ancestor was issued
 
     monkeypatch.setattr(revocation, "cutoffs", cutoffs)
     with pytest.raises(HTTPException) as e:
         await _child(parent, {"a": None})
     assert e.value.status_code == 401
+    assert e.value.detail["message"] == (
+        "this token or one it was made from is revoked; get a new token, or ask an org admin "
+        "if a new one is refused too"
+    )
 
 
 async def test_a_mint_from_an_ended_sign_in_session_is_refused(world, monkeypatch) -> None:
     # A logout ends a first-party session too; a stale replica still takes its token.
     monkeypatch.setattr(delegation, "_refuse_a_revoked_parent", _REFUSE_A_REVOKED_PARENT)
 
-    async def cutoffs(subjects: list[str]) -> dict[str, int | None]:
+    async def cutoffs(subjects: list[str], *, org: str = "") -> dict[str, int | None]:
         return {}
 
     async def revoked_outright(jti: str) -> bool:
@@ -1066,7 +1260,7 @@ async def test_a_mint_from_an_ended_sign_in_session_is_refused(world, monkeypatc
 async def test_a_mint_whose_revocation_read_fails_mints_nothing(world, monkeypatch) -> None:
     monkeypatch.setattr(delegation, "_refuse_a_revoked_parent", _REFUSE_A_REVOKED_PARENT)
 
-    async def cutoffs(subjects: list[str]) -> dict[str, int | None]:
+    async def cutoffs(subjects: list[str], *, org: str = "") -> dict[str, int | None]:
         raise RuntimeError("ClickHouse is away")
 
     monkeypatch.setattr(revocation, "cutoffs", cutoffs)

@@ -560,6 +560,131 @@ async def test_a_delete_that_could_not_finish_is_failed_with_its_deferred_503(
     assert [rows[0]["done"] for t, rows in ch.inserts if t == "loom.delete_version_checks"] == [0]
 
 
+def _under_postgres(monkeypatch: pytest.MonkeyPatch, heads: dict[str, MemoryRow]) -> Any:
+    """Postgres mode with its commit faked: the admission's recheck of each key runs
+    against `heads`, the key's head when the commit locks it, and no other row of a key
+    is served. Returns the rows each commit wrote (`committed`) and the steps of the
+    versioned delete that ran (`steps`): its key lease, delete checks, publication wait
+    and history reads, each of which raises."""
+    import server.memory.store as memory_repo
+    from server.core import pg
+    from server.memory.app import pg_admission
+    from server.memory.store import pg_publish
+
+    seen = SimpleNamespace(committed=[], steps=[])
+
+    async def _commit(rows: Any, *, admission: Any, **_: Any) -> Any:
+        for key in admission.head_keys:
+            admission.recheck(key, heads.get(key[-1]))
+        seen.committed.extend(rows)
+        return SimpleNamespace()
+
+    async def _publish(*_: Any, **__: Any) -> None:
+        return None
+
+    async def _served_key_rows(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return []
+
+    def _step(name: str) -> Any:
+        def run(*_: Any, **__: Any) -> Any:
+            seen.steps.append(name)
+            raise AssertionError(f"the versioned delete's {name}")
+
+        return run
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_publish, "commit", _commit)
+    monkeypatch.setattr(pg_publish, "publish", _publish)
+    monkeypatch.setattr(memory_repo, "served_key_rows", _served_key_rows)
+    monkeypatch.setattr(key_write_lock.key_write_locks, "hold", _step("key lease"))
+    monkeypatch.setattr(pg_admission, "wait_key_published", _step("publication wait"))
+    monkeypatch.setattr(memory_repo, "record_delete_check", _step("delete check"))
+    monkeypatch.setattr(memory_repo, "fetch_version_rows", _step("history read"))
+    monkeypatch.setattr(memory_repo, "versions_above", _step("history read"))
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_deletes_take_no_key_lease_and_no_clickhouse_insert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under Postgres each row is deleted by the plain delete held to the resolved head,
+    which its commit checks: no key lease, delete check, publication wait or history read
+    per row, and ClickHouse takes no insert. As the versioned delete does, it retires only
+    the removed value's own chunks."""
+    from server.memory.app import set_chunks
+
+    ch = _CH()
+    rows = {key: _row(key) for key in ("a", "b", "c")}
+    _stub(monkeypatch, rows, ch)
+    pg_mode = _under_postgres(monkeypatch, rows)
+    chunks_of: list[tuple[str, bool]] = []
+
+    async def _tombstone_chunks(row: Any, *, only_its_own: bool = False, **_: Any) -> int:
+        chunks_of.append((row.memory_key, only_its_own))
+        return 0
+
+    monkeypatch.setattr(set_chunks, "tombstone_row_chunks_fail_open", _tombstone_chunks)
+
+    out = await handle_memory_apply(
+        MemoryApplyInput(
+            **_ID, target=_rows("a", "b", "c"), action="delete", reason="stale", dry_run=False
+        )
+    )
+    assert [(r.memory_key, r.status, r.detail) for r in out.rows] == [
+        (key, "applied", "") for key in ("a", "b", "c")
+    ]
+    tombstones = pg_mode.committed
+    assert [(r["memory_key"], r["tombstoned_at"] is not None) for r in tombstones] == [
+        (key, True) for key in ("a", "b", "c")
+    ]
+    assert [r.version for r in out.rows] == [r["version"] for r in tombstones]
+    assert all(r["version"] > 100 for r in tombstones)
+    assert chunks_of == [(key, True) for key in ("a", "b", "c")]
+    assert pg_mode.steps == [] and ch.inserts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moved", ["before_the_read", "before_the_commit"])
+async def test_under_postgres_a_delete_of_a_head_that_moved_is_refused(
+    monkeypatch: pytest.MonkeyPatch, moved: str
+) -> None:
+    """A write since `resolve` is not deleted: whether the delete's own read finds it (the
+    409 of `expected_version`) or only its commit does (the head recheck), the row is
+    refused with the one detail and nothing is committed."""
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a")}, ch)
+    later = _row("a", version=200, value="edited since")
+    pg_mode = _under_postgres(monkeypatch, {"a": later})
+    _later_head(monkeypatch, ch, later, seen_by_the_handler=moved == "before_the_read")
+
+    out = await handle_memory_apply(_enforce("delete"))
+    assert [(r.status, r.detail) for r in out.rows] == [("refused", ROW_CHANGED_DETAIL)]
+    assert pg_mode.committed == pg_mode.steps == [] and ch.inserts == []
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_key_another_agent_holds_is_a_noop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The resolved row was deleted since and another agent of the same user holds the
+    key: the delete reads the call's exact identity only, so it answers `noop` and leaves
+    the other agent's row."""
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a")}, ch)
+    other = _row("a", agent="other", version=300)
+    pg_mode = _under_postgres(monkeypatch, {"a": other})
+
+    async def _get_by_key(identity: Any, key: str, **_: Any) -> MemoryRow | None:
+        return other if identity.agent == "*" else None
+
+    monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+
+    out = await handle_memory_apply(_enforce("delete"))
+    assert [(r.status, r.detail) for r in out.rows] == [("noop", "")]
+    assert pg_mode.committed == pg_mode.steps == [] and ch.inserts == []
+
+
 # ------------------------------------------------- the head the call resolved
 
 _ACTIONS: dict[str, dict[str, Any]] = {
@@ -616,8 +741,9 @@ async def test_each_action_writes_over_the_head_the_call_resolved(
     monkeypatch: pytest.MonkeyPatch, action: str
 ) -> None:
     """Each action names the version `resolve` returned to the write that makes it: the
-    versioned delete, the touch and the lock by `expected_version`, a label and a demote
-    by an exact insert over the resolved row."""
+    versioned delete (on ClickHouse; under Postgres, the `test_under_postgres_*` cases), the
+    touch and the lock by `expected_version`, a label and a demote by an exact insert over
+    the resolved row."""
     import server.memory.store as memory_repo
     from server.memory.api.models_crud import MemoryDeleteVersionOutput, MemoryTouchOutput
     from server.memory.api.models_lock import MemoryLockOutput
@@ -632,7 +758,7 @@ async def test_each_action_writes_over_the_head_the_call_resolved(
         return MemoryDeleteVersionOutput(tombstoned=True, version=4243)
 
     async def _plain_delete(_: Any) -> None:
-        raise AssertionError("memory.apply deletes through the versioned delete only")
+        raise AssertionError("on ClickHouse memory.apply deletes through the versioned delete")
 
     async def _touch(inp: Any, **kw: Any) -> MemoryTouchOutput:
         seen["expire"] = (inp.memory_key, kw.get("expected_version"))
@@ -858,11 +984,15 @@ async def test_label_and_demote_write_version_rows_and_mirror(
 ) -> None:
     reemits: list[tuple[str, dict[str, Any]]] = []
 
-    async def _reemit(org, ns, agent, user_id, session_id, key, *, ch=None, **overrides):
-        reemits.append((key, overrides))
+    async def _reemit(items, *, of_content):
+        from server.core.hashing import served_content_sha256
+
+        # `_row` carries no content hash: the value's scopes the copy
+        assert of_content == {k: served_content_sha256(f"v:{k[-1]}") for k, _ in items}
+        reemits.extend((key[-1], overrides) for key, overrides in items)
         return 1
 
-    monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_key", _reemit)
+    monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_keys", _reemit)
     ch = _CH()
     _stub(monkeypatch, {"a": _row("a"), "b": _row("b", tags=["q3", "done"])}, ch)
     out = await handle_memory_apply(
@@ -879,7 +1009,8 @@ async def test_label_and_demote_write_version_rows_and_mirror(
     written = ch.inserts[0][1][0]
     assert written["memory_key"] == "a" and written["tags"] == ["q3", "infra", "done"]
     assert ch.executes == []  # No UPDATE on the vector table
-    assert reemits == [("a", {"tags": ["q3", "infra", "done"]})]
+    # at the version row's version: a later write's search row is left as it is
+    assert reemits == [("a", {"tags": ["q3", "infra", "done"], "version": written["version"]})]
 
     ch2 = _CH()
     _stub(
@@ -900,7 +1031,268 @@ async def test_label_and_demote_write_version_rows_and_mirror(
     assert out.applied == 1 and out.refused == 1  # read_only refuses a value write
     assert ch2.inserts[0][1][0]["confidence"] == 0.4
     assert ch2.executes == []
-    assert reemits[-1] == ("a", {"confidence": 0.4})
+    assert reemits[-1] == ("a", {"confidence": 0.4, "version": ch2.inserts[0][1][0]["version"]})
+
+
+class _Searched(_CH):
+    """A `_CH` whose memory_embeddings read answers the search row of the head that is
+    live by then: `later`, a set that lands right after the label's version row."""
+
+    def __init__(self, search_row: dict[str, Any], later: MemoryRow | None) -> None:
+        super().__init__()
+        self.search_row = search_row
+        self.later = later
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        await super().insert(table, rows, **kw)
+        if table == "loom.memory" and self.later is not None:
+            from server.memory.store.rows import build_memory_version_row, identity_key
+
+            # drawn right after the label's row, whatever the clock reads
+            later = self.later.model_copy(update={"version": rows[0]["version"] + 1})
+            self.heads[identity_key(later)] = build_memory_version_row(later)
+            self.search_row |= {
+                "content_excerpt": later.value,
+                "content_sha256": later.content_sha256,
+                "tags": later.tags,
+                "version": later.version,
+            }
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        if "FROM loom.memory_embeddings FINAL" in sql:
+            return [dict(self.search_row)]
+        return await super().query_all(sql, params, **kw)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "later_value",
+    [None, "a later value", "v:a"],
+    ids=["alone", "a_set_of_other_content_lands", "a_set_of_the_same_value_lands"],
+)
+async def test_a_label_mirrors_only_its_own_search_row(
+    monkeypatch: pytest.MonkeyPatch, later_value: str | None
+) -> None:
+    """A set that lands between the label's read and its mirror keeps its own tags on
+    its search row, whatever its value: the label applies to the row the call read."""
+    from server.core.hashing import sha256_value
+
+    head = _row("a", content_sha256=sha256_value("v:a"))
+    later = _row(
+        "a",
+        value=later_value,
+        content_sha256=sha256_value(later_value),
+        tags=["fresh"],
+    )
+    search_row = {
+        **{k: getattr(head, k) for k in ("org", "namespace", "agent", "user_id", "session_id")},
+        "memory_key": "a",
+        "scope": "private",
+        "embedding_model": "m",
+        "created_at": _NOW,
+        "embedding_dim": 3,
+        "embedding": [0.1, 0.2, 0.3],
+        "content_excerpt": "v:a",
+        "content_sha256": head.content_sha256,
+        "tags": head.tags,
+        "confidence": 0.8,
+        "version": 200,
+        "status": "active",
+    }
+    ch = _Searched(search_row, later if later_value is not None else None)
+    _stub(monkeypatch, {"a": head}, ch)
+    out = await handle_memory_apply(
+        MemoryApplyInput(
+            **_ID,
+            target=_rows("a"),
+            action="label",
+            reason="close q3",
+            dry_run=False,
+            label={"tags": ["done"], "mode": "add"},
+        )
+    )
+    assert out.applied == 1
+    copies = [r for table, rows in ch.inserts if table == "loom.memory_embeddings" for r in rows]
+    if later_value is not None:
+        assert copies == []
+    else:
+        (labelled,) = [r for table, rows in ch.inserts if table == "loom.memory" for r in rows]
+        assert [(r["tags"], r["version"]) for r in copies] == [
+            (["q3", "infra", "done"], labelled["version"])
+        ]
+
+
+# ------------------------------------------------- a demote row's confidence
+
+
+def _demotion(
+    target: dict[str, Any], demote: dict[str, Any], *, dry_run: bool = True
+) -> MemoryApplyInput:
+    return MemoryApplyInput(
+        **_ID, target=target, action="demote", reason="aging", demote=demote, dry_run=dry_run
+    )
+
+
+def _confidences(out: Any) -> list[tuple[str, float | None, float | None]]:
+    return [(r.status, r.confidence, r.confidence_after) for r in out.rows]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("demote", "after"),
+    [
+        ({"confidence_factor": 0.5}, 0.4),
+        ({"confidence_delta": -0.3}, 0.5),
+        ({"confidence_delta": -0.9}, 0.05),  # the default floor
+        ({"confidence_factor": 0.5, "floor": 0.6}, 0.6),
+        ({"confidence_delta": 0.5}, 1.0),
+    ],
+)
+async def test_a_demote_dry_run_row_carries_the_confidence_before_and_after(
+    monkeypatch: pytest.MonkeyPatch, demote: dict[str, Any], after: float
+) -> None:
+    """A preview says what the demotion does to each row: the head's confidence and the
+    clamped result, computed without a write. A row that says only `would_apply` fails."""
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a")}, ch)
+    out = await handle_memory_apply(_demotion({"keys": ["a"]}, demote))
+    assert _confidences(out) == [("would_apply", 0.8, after)]
+    assert ch.inserts == []
+
+
+@pytest.mark.asyncio
+async def test_a_head_read_as_a_float32_answers_four_decimals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The column is a Float32, so a head written at 0.8 is read as 0.800000011920929: the
+    row answers the four decimals a demotion writes, not the widened value."""
+    from server.core.numbers import float32
+
+    stored = float32(0.8)
+    assert stored != 0.8
+    _stub(monkeypatch, {"a": _row("a", confidence=stored)}, _CH())
+    out = await handle_memory_apply(_demotion({"keys": ["a"]}, {"confidence_factor": 0.5}))
+    assert _confidences(out) == [("would_apply", 0.8, 0.4)]
+
+
+@pytest.mark.asyncio
+async def test_an_applied_demote_row_carries_the_confidence_it_replaced_and_the_one_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a")}, ch)
+    out = await handle_memory_apply(_enforce("demote"))
+    assert _confidences(out) == [("applied", 0.8, 0.4)]
+    (written,) = _memory_rows(ch)
+    assert written["confidence"] == 0.4
+
+
+@pytest.mark.asyncio
+async def test_a_demote_that_changes_nothing_answers_equal_confidences(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A head at the floor: the preview answers `would_apply` and the enforcing call
+    `noop`, both with the same value twice, and nothing is written. Equal values are not
+    a status: a head stored with more than four decimals is written at four, and that
+    row answers `applied` with one value twice."""
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a", confidence=0.05)}, ch)
+    preview = await handle_memory_apply(_demotion({"keys": ["a"]}, {"confidence_factor": 0.5}))
+    assert _confidences(preview) == [("would_apply", 0.05, 0.05)]
+    enforced = await handle_memory_apply(_enforce("demote"))
+    assert _confidences(enforced) == [("noop", 0.05, 0.05)]
+    assert ch.inserts == []
+
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a", confidence=0.33333)}, ch)
+    rounded = await handle_memory_apply(
+        _demotion(_rows("a"), {"confidence_delta": 0.0}, dry_run=False)
+    )
+    assert _confidences(rounded) == [("applied", 0.3333, 0.3333)]
+    (written,) = _memory_rows(ch)
+    assert written["confidence"] == 0.3333
+
+
+@pytest.mark.asyncio
+async def test_a_refused_or_failed_demote_row_carries_no_confidence(
+    monkeypatch: pytest.MonkeyPatch, memory_insert_keeper: Any
+) -> None:
+    """A row the demotion does not reach states no confidence: one a lock refuses, one
+    named at another version, one with no live head, one whose head moved during the
+    call and one whose write failed. A `no_delete` lock does not refuse a demotion, so
+    that row carries both values."""
+    half = {"confidence_factor": 0.5}
+    locked = {"a": _row("a", lock_mode="read_only", lock_reason="hold")}
+    ch = _CH()
+    _stub(monkeypatch, locked, ch)
+    by_keys = await handle_memory_apply(_demotion({"keys": ["a"]}, half))
+    by_rows = await handle_memory_apply(_enforce("demote"))
+    assert _confidences(by_keys) == _confidences(by_rows) == [("refused", None, None)]
+
+    _stub(monkeypatch, {"a": _row("a")}, ch)
+    at_another_version = await handle_memory_apply(_enforce("demote", version=99))
+    assert at_another_version.rows[0].detail == ROW_CHANGED_SINCE_PREVIEW_DETAIL
+    assert _confidences(at_another_version) == [("refused", None, None)]
+    no_live_head = await handle_memory_apply(_demotion(_rows("elsewhere"), half, dry_run=False))
+    assert no_live_head.rows[0].detail == NO_LIVE_HEAD_DETAIL
+    assert _confidences(no_live_head) == [("refused", None, None)]
+
+    _later_head(monkeypatch, ch, _row("a", version=200, value="edited since"))
+    moved = await handle_memory_apply(_enforce("demote"))
+    assert moved.rows[0].detail == ROW_CHANGED_DETAIL
+    assert _confidences(moved) == [("refused", None, None)]
+    assert ch.inserts == []
+
+    class _Failing(_CH):
+        async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+            raise RuntimeError("Code: 62. the insert did not land")
+
+    _stub(monkeypatch, {"a": _row("a")}, _Failing())
+    failed = await handle_memory_apply(_enforce("demote"))
+    assert _confidences(failed) == [("failed", None, None)]
+    memory_insert_keeper.advance(1000)  # an unanswered insert keeps its fence until then
+
+    _stub(monkeypatch, {"a": _row("a", lock_mode="no_delete", lock_reason="audit")}, _CH())
+    kept = await handle_memory_apply(_demotion({"keys": ["a"]}, half))
+    assert _confidences(kept) == [("would_apply", 0.8, 0.4)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["delete", "expire", "lock", "label"])
+async def test_rows_of_another_action_carry_no_confidence(
+    monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """Only a demotion changes a confidence: a row of any other action states neither
+    value, and the answer still holds both keys."""
+    _stub(monkeypatch, {"a": _row("a")}, _CH())
+    out = await handle_memory_apply(
+        MemoryApplyInput(
+            **_ID, target={"keys": ["a"]}, action=action, reason="r", **_ACTIONS[action]
+        )
+    )
+    assert _confidences(out) == [("would_apply", None, None)]
+    dumped = out.rows[0].model_dump()
+    assert (dumped["confidence"], dumped["confidence_after"]) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_the_mcp_result_keeps_a_demote_rows_confidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The result an MCP call returns drops diagnostic keys by name and null values at
+    every depth: the two numbers stay on the row that states them, and a refused row
+    carries neither key."""
+    from server.transport.lean_results import lean
+
+    rows = {"a": _row("a"), "c": _row("c", lock_mode="read_only", lock_reason="hold")}
+    _stub(monkeypatch, rows, _CH())
+    out = await handle_memory_apply(_demotion({"keys": ["a", "c"]}, {"confidence_factor": 0.5}))
+    would_apply, refused = lean(out.model_dump(mode="json"), top=True)["rows"]
+    assert (would_apply["status"], refused["status"]) == ("would_apply", "refused")
+    assert (would_apply["confidence"], would_apply["confidence_after"]) == (0.8, 0.4)
+    assert "confidence" not in refused and "confidence_after" not in refused
 
 
 # ------------------------------------------------- the rows a preview showed
@@ -1155,6 +1547,8 @@ async def test_a_row_with_no_live_head_is_refused_as_not_found_and_not_matched(
         "pinned": False,
         "verified": False,
         "has_files": False,
+        "confidence": None,
+        "confidence_after": None,
     }
     assert missing.detail == NO_LIVE_HEAD_DETAIL
     assert found.status == ("would_apply" if dry_run else "noop")
@@ -1209,7 +1603,7 @@ async def test_one_failing_row_leaves_the_rows_after_it_applied_and_reported(
     async def _no_mirror(*_: Any, **__: Any) -> int:
         return 1
 
-    monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_key", _no_mirror)
+    monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_keys", _no_mirror)
     out = await handle_memory_apply(
         MemoryApplyInput(
             **_ID,

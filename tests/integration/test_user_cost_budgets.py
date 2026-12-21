@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import pytest
 
+from tests.integration._eventually import budget_read_bound_s, eventually
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -112,6 +114,19 @@ async def test_budget_policy_status_warning_stream_and_user_erasure(
                 await asyncio.sleep(0.1)
             raise AssertionError(f"missing warning users {expected}: {warnings()}")
 
+        async def status_when(user_id: str, holds: Callable[[dict[str, Any]], bool]) -> Any:
+            """The status of `user_id` once the answering process has read the namespace
+            since the last ledger insert or cap change: each process answers from its
+            own entry until it reads the namespace again."""
+
+            async def answered() -> dict[str, Any] | None:
+                status = await post("cost.budget_status", namespace=namespace, user_id=user_id)
+                return status if holds(status) else None
+
+            return await eventually(
+                answered, max_wait=budget_read_bound_s(), interval=0.25, description=user_id
+            )
+
         spend("alice", 1.7)
         spend("bob", 0.1)
         alice = await post("cost.budget_status", namespace=namespace, user_id="alice")
@@ -134,8 +149,8 @@ async def test_budget_policy_status_warning_stream_and_user_erasure(
         }
 
         spend("alice", 0.5)
-        alice = await post("cost.budget_status", namespace=namespace, user_id="alice")
-        assert alice["over_cap"] and not alice["namespace_over_cap"]
+        alice = await status_when("alice", lambda status: status["over_cap"])
+        assert not alice["namespace_over_cap"]
         pinned = mint_test_token(
             org=org, namespaces=[namespace], roles=["viewer"], read_user_id="alice"
         )
@@ -151,8 +166,8 @@ async def test_budget_policy_status_warning_stream_and_user_erasure(
             owner_email="owner@example.com",
             daily_cost_cap_usd=2,
         )
-        bob = await post("cost.budget_status", namespace=namespace, user_id="bob")
-        assert not bob["over_cap"] and bob["namespace_over_cap"]
+        bob = await status_when("bob", lambda status: status["namespace_over_cap"])
+        assert not bob["over_cap"]
         await wait_warnings({"alice", "-"})
         await post(
             "namespace.register",
@@ -160,7 +175,7 @@ async def test_budget_policy_status_warning_stream_and_user_erasure(
             owner_email="owner@example.com",
             daily_user_cost_cap_usd=0.05,
         )
-        await post("cost.budget_status", namespace=namespace, user_id="bob")
+        await status_when("bob", lambda status: status["over_cap"])
         await wait_warnings({"alice", "bob", "-"})
         erased = await post(
             "erasure.request",
@@ -181,7 +196,7 @@ async def test_warning_insert_start_deadline_is_enforced_by_clickhouse(ch_client
     from server.core import rmt_carry
     from server.core.ch import get_client, set_query_tag
     from server.core.errors import BackendUnavailableError
-    from server.tasks.store import budget_notifications
+    from server.tasks.store import inbox_notices
 
     ch = get_client()
     await ch.connect()
@@ -213,7 +228,7 @@ async def test_warning_insert_start_deadline_is_enforced_by_clickhouse(ch_client
     try:
         with rmt_carry.under_lease(time.monotonic() - 100):
             with pytest.raises(BackendUnavailableError):
-                await budget_notifications.insert_event(row)
+                await inbox_notices.insert_event(row)
         rows = ch_client.query(
             "SELECT count() FROM loom.task_events WHERE org = {org:String} AND task_id = {id:UUID}",
             parameters={"org": org, "id": event_id},

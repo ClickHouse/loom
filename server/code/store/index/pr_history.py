@@ -12,7 +12,7 @@ the author of the change it is indexing) and the backfill's.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from typing import Any, TypedDict, cast
 
@@ -23,6 +23,40 @@ from server.code.store.index.sql import (
     _head_bound_having,
     _hex,
 )
+from server.core.repo_base import query_all_sliced
+
+
+class CodeRow(TypedDict):
+    """One row of a namespace's change history a login wrote: a merged change, a review
+    comment, an issue (or an unmerged change's item row), or a merged change's
+    description read back for decisions."""
+
+    number: int
+    row_kind: str  # change | review_comment | issue | read_back
+    time: datetime  # merged, commented, opened or queued
+
+
+# The rows `logins` wrote in one namespace's change history, the whole ledger: the history,
+# review and item rows by their `author`, an item row of a change the history holds once
+# (as its history row), and the read-back rows, which hold no author, by their change.
+# Every leg stays in the (org, namespace) key range.
+_BY_LOGINS = """org = {org:String} AND namespace = {ns:String}
+      AND lower(author) IN {logins:Array(String)}"""
+_CHANGES = f"""(SELECT pr_number FROM loom.code_pr_history FINAL
+      WHERE {_BY_LOGINS} AND tombstoned_at IS NULL)"""
+_AUTHOR_ROWS = f"""
+    SELECT pr_number AS number, 'change' AS row_kind, merged_at AS time
+    FROM loom.code_pr_history FINAL WHERE {_BY_LOGINS} AND tombstoned_at IS NULL
+    UNION ALL
+    SELECT pr_number, 'review_comment', comment_created_at FROM loom.code_pr_reviews FINAL
+    WHERE {_BY_LOGINS} AND tombstoned_at IS NULL
+    UNION ALL
+    SELECT number, if(is_pr, 'change', 'issue'), opened_at FROM loom.code_gh_items FINAL
+    WHERE {_BY_LOGINS} AND tombstoned_at IS NULL AND number NOT IN {_CHANGES}
+    UNION ALL
+    SELECT pr_number, 'read_back', toDateTime(queued_at) FROM loom.code_pr_decision_reads FINAL
+    WHERE org = {{org:String}} AND namespace = {{ns:String}} AND pr_number IN {_CHANGES}
+"""
 
 
 class PrFacts(TypedDict):
@@ -61,6 +95,61 @@ class PrHistoryMixin(CodeRepoBase):
         )
         return {int(r["pr_number"]): _hex(r.get("sha")) for r in rows or [] if r.get("sha")}
 
+    async def prs_by_head_refs(
+        self, org: str, ns: str, branches: Sequence[str], since: datetime
+    ) -> list[dict[str, Any]]:
+        """The PRs merged at or after `since` from one of `branches`, which come lower-cased:
+        `pr_number`, `branch_key` (ClickHouse's `lower(head_ref)`), `opened_at`, `merged_at`
+        and `merge_commit_sha` (hex, '' for none). The whole ledger, as the link resolver
+        reads it: a PR merged past the indexed head merged all the same. The names are
+        bound a slice at a time, and each row depends on one name."""
+        rows = await query_all_sliced(
+            self._ch,
+            """
+            SELECT pr_number, lower(head_ref) AS branch_key, opened_at, merged_at,
+                   merge_commit_sha
+            FROM loom.code_pr_history FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND lower(head_ref) IN {branches:Array(String)} AND merged_at >= {since:DateTime}
+              AND tombstoned_at IS NULL
+            LIMIT 5000
+            """,
+            {"org": org, "ns": ns, "branches": sorted({b for b in branches if b}), "since": since},
+            "branches",
+        )
+        return [r | {"merge_commit_sha": _hex(r.get("merge_commit_sha"))} for r in rows]
+
+    async def pr_merges(
+        self, org: str, ns: str, *, prs: Sequence[int], shas: Sequence[str]
+    ) -> list[dict[str, Any]]:
+        """The merge commit, time and head branch of each PR among `prs`, and of each PR
+        whose merge commit is among `shas`: `pr_number`, `merge_commit_sha` (hex, '' for
+        none), `merged_at`, `head_ref` ('' for a fork's). The whole ledger, as
+        `prs_by_head_refs`. A resolver pass binds the PRs its pending links may name and
+        the trunk's shas among them, at most 500 of each, one field each; `run.get` and a
+        run's report bind PR numbers alone. An empty list binds no arm: the merge commit
+        is no key column, so its arm reads the namespace's whole ledger, where PR numbers
+        alone read their own granules."""
+        nums, heads = sorted(set(prs)), sorted(set(shas))
+        arms = []
+        if nums:
+            arms.append("pr_number IN {prs:Array(UInt32)}")
+        if heads:
+            arms.append("merge_commit_sha IN {shas:Array(String)}")
+        if not arms:
+            return []
+        rows = await self._ch.query_all(
+            f"""
+            SELECT pr_number, merge_commit_sha, merged_at, head_ref
+            FROM loom.code_pr_history FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND tombstoned_at IS NULL AND ({" OR ".join(arms)})
+            LIMIT 5000
+            """,
+            {"org": org, "ns": ns, "prs": nums, "shas": heads},
+        )
+        return [r | {"merge_commit_sha": _hex(r.get("merge_commit_sha"))} for r in rows]
+
     async def pr_numbers_merged_on(self, org: str, ns: str, day: date) -> set[int]:
         """The PRs the ledger holds merged on one UTC day, tombstoned ones too, so the
         history walk reads only the others and never writes a tombstoned PR back."""
@@ -89,6 +178,90 @@ class PrHistoryMixin(CodeRepoBase):
         if not rows:
             return ""
         return _hex(rows[0].get("merge_commit_sha")).strip()
+
+    async def ledger_horizon_row(self, org: str, ns: str, *, branch: str) -> dict[str, Any] | None:
+        """The ledger's oldest merge into `branch` (any branch for ''): `merge_sha` (hex)
+        and `merged_at`, the PR number breaking a tie; None when it holds none. The whole
+        ledger: its oldest merge is where its history begins, wherever the head is."""
+        row = await self._ch.query_one(
+            f"""
+            SELECT merge_commit_sha AS merge_sha, merged_at
+            FROM loom.code_pr_history FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND tombstoned_at IS NULL AND merge_commit_sha != ''
+              {_branch_predicate(branch)}
+            ORDER BY merged_at ASC, pr_number ASC
+            LIMIT 1
+            """,
+            {"org": org, "ns": ns, "branch": branch},
+        )
+        if not row:
+            return None
+        return {"merge_sha": _hex(row.get("merge_sha")), "merged_at": row["merged_at"]}
+
+    async def prs_merged_after(
+        self,
+        org: str,
+        ns: str,
+        *,
+        paths: Sequence[str],
+        dirs: Sequence[str],
+        since_at: datetime,
+        since_pr: int,
+        until_at: datetime | None,
+        branch: str,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """The merged PRs after the position `(since_at, since_pr)` that touched one of
+        `paths` or a file under one of `dirs` (each ending in `/`, or '' for every file),
+        merged up to `until_at` (None: the indexed head) into `branch` ('' for any),
+        oldest first by `(merged_at, pr_number)`, at most `limit`: `pr_number`, `title`,
+        `author`, `merged_at` and `scope_files`, the PR's files inside the scope. The pair
+        decides the order and the start, so two PRs merged in one second are never split
+        by a page that ends between them. Only the files inside the scope are read back,
+        never the whole list, and only the arms the scope names are rendered: a read of
+        `paths` alone is one the `files` bloom index prunes."""
+        keep: list[str] = []  # of one file `f`
+        touched: list[str] = []  # of the row's `files`
+        if paths:
+            keep.append("has({paths:Array(String)}, f)")
+            touched.append("hasAny(files, {paths:Array(String)})")
+        if dirs:
+            under = "arrayExists(d -> startsWith(f, d), {dirs:Array(String)})"
+            keep.append(under)
+            touched.append(f"arrayExists(f -> {under}, files)")
+        if not touched:
+            return []
+        params: dict[str, Any] = {
+            "org": org,
+            "ns": ns,
+            "paths": list(paths),
+            "dirs": list(dirs),
+            "since_at": since_at,
+            "since_pr": int(since_pr),
+            "branch": branch,
+            "lim": max(1, int(limit)),
+        }
+        until = ""
+        if until_at is not None:
+            until, params["until_at"] = "AND merged_at <= {until_at:DateTime}", until_at
+        return await self._ch.query_all(
+            f"""
+            SELECT pr_number, title, author, merged_at,
+                   arrayFilter(f -> {" OR ".join(keep)}, files) AS scope_files
+            FROM loom.code_pr_history FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+              AND merged_at >= {{since_at:DateTime}}
+              AND (merged_at, pr_number) > ({{since_at:DateTime}}, {{since_pr:UInt32}})
+              {until}
+              AND ({" OR ".join(touched)})
+              {_head_bound()}
+              {_branch_predicate(branch)}
+            ORDER BY merged_at ASC, pr_number ASC
+            LIMIT {{lim:UInt32}}
+            """,
+            params,
+        )
 
     async def newest_merge_among(self, org: str, ns: str, shas: list[str]) -> int:
         """The merge time (unix seconds) of the newest live ledger row whose merge commit
@@ -930,3 +1103,67 @@ class PrHistoryMixin(CodeRepoBase):
             },
         )
         return rows
+
+    async def rows_by_author(
+        self, org: str, ns: str, logins: Sequence[str], *, limit: int
+    ) -> tuple[list[CodeRow], int]:
+        """(the rows `logins` wrote in the namespace's change history, newest first, at most
+        `limit`; how many more there are). The whole ledger, as an erasure reads it, a
+        login compared case-insensitively. One statement reads one row past `limit`, and
+        only then a second counts them all."""
+        wanted = sorted({login.strip().lower() for login in logins if login.strip()})
+        if not wanted:
+            return [], 0
+        params = {"org": org, "ns": ns, "logins": wanted, "lim": limit + 1}
+        rows = cast(
+            list[CodeRow],
+            await self._ch.query_all(
+                f"SELECT number, row_kind, time FROM ({_AUTHOR_ROWS})"
+                " ORDER BY time DESC, row_kind, number LIMIT {lim:UInt32}",
+                params,
+            ),
+        )
+        if len(rows) <= limit:
+            return rows, 0
+        counted = await self._ch.query_one(f"SELECT count() AS n FROM ({_AUTHOR_ROWS})", params)
+        total = int((counted or {}).get("n") or 0)
+        return rows[:limit], max(total, len(rows)) - limit
+
+    async def authors_by_namespace(
+        self,
+        org: str,
+        namespaces: Sequence[str],
+        logins: Sequence[str],
+        *,
+        limit: int,
+        where: str = "",
+        params: Mapping[str, Any] | None = None,
+    ) -> dict[str, list[str]]:
+        """namespace -> each of `logins` as its history, review or item rows write it, for
+        those of `namespaces` holding a live row by one, as `rows_by_author` reads them, by
+        name, at most `limit`; `where` and `params`, a caller's org-wide view
+        (`auth_context.every_namespace_scope`), keep only the namespaces it reads. A login
+        is compared case-insensitively and answered in each spelling the rows hold. Each
+        leg stays in the (org, namespace) key range."""
+        wanted = sorted({login.strip().lower() for login in logins if login.strip()})
+        if not wanted or not namespaces:
+            return {}
+        legs = " UNION DISTINCT ".join(
+            f"SELECT namespace, author FROM loom.{table} FINAL WHERE org = {{org:String}}"
+            " AND namespace IN {nss:Array(String)}"
+            " AND lower(author) IN {logins:Array(String)} AND tombstoned_at IS NULL"
+            " GROUP BY namespace, author"
+            for table in ("code_pr_history", "code_pr_reviews", "code_gh_items")
+        )
+        rows = await self._ch.query_all(
+            f"SELECT namespace, groupUniqArray(author) AS authors FROM ({legs}) WHERE 1{where}"
+            " GROUP BY namespace ORDER BY namespace LIMIT {lim:UInt32}",
+            {
+                **(params or {}),
+                "org": org,
+                "nss": sorted(namespaces),
+                "logins": wanted,
+                "lim": limit,
+            },
+        )
+        return {str(r["namespace"]): sorted(map(str, r["authors"])) for r in rows}

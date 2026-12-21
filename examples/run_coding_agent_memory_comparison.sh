@@ -66,7 +66,7 @@ export NO_PROXY="${NO_PROXY:+$NO_PROXY,}127.0.0.1,localhost"
 export no_proxy="${no_proxy:+$no_proxy,}127.0.0.1,localhost"
 started_db=1
 bash dev/ci_start_clickhouse.sh >&2
-python -m server.core.schema.migrate >"$scratch/migrate.log" 2>&1 || {
+python -m server.cli migrate >"$scratch/migrate.log" 2>&1 || {
   cat "$scratch/migrate.log" >&2
   exit 1
 }

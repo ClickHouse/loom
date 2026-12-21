@@ -39,6 +39,9 @@ class CodeIngestResult:
     rechunked: int = 0  # files re-ingested this pass because the extractor stamp moved
     # Of those, files whose scoped stages found nothing to write
     rechunk_identical: int = 0
+    # Repository documents whose retirement a legal hold kept back this pass, each
+    # recorded once as a deferral
+    repo_documents_deferred: int = 0
     # Untouched files re-resolved because a touched file
     # changed the name table they depend on, and declined sites bound
     # directly when their name gained its single definition
@@ -68,7 +71,7 @@ class CodeIngestResult:
     partial: bool = False
     resume: str = ""
     # The first cut of each phase (`commits`, `bootstrap`,
-    # `walk`), so the next pass starts each phase at the entry this one
+    # `walk`, `documents`), so the next pass starts each phase at the entry this one
     # starved; `resume` shows them all, first cut first.
     cuts: dict[str, str] = field(default_factory=dict)
     # Every (org, namespace) a cut or a held model call stopped this pass before it was
@@ -131,6 +134,8 @@ _PHASE_OF_LEG = {
     "walk": "walk",
     "rechunk": "walk",
     "heal": "walk",
+    "retire": "walk",
+    "documents": "documents",
 }
 
 
@@ -235,6 +240,7 @@ class RepoPass:
     self_service: bool
     bootstrap: bool = False  # no watermark, self-service: a slice of the first index
     walk: bool = False  # a watermark: the reconcile and the re-chunk are owed
+    documents: bool = False  # the entry holds the Markdown documents option
     commits: int = 0  # new commits this pass indexed for the entry (the table-count trigger)
     # The entry's new commits, oldest first, left for the
     # pass-wide scheduler instead of ingested in the entry's turn.

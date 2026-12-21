@@ -24,6 +24,9 @@ NO_COVERAGE: dict[str, str] = {
         "its input is the search's, and its handler refuses every time field with "
         "PAST_TIME_UNSUPPORTED: it scores today's vectors"
     ),
+    "code.changed_paths": (
+        "its `as_of` is a commit, not a time: the indexed commit the paths are compared with"
+    ),
 }
 
 

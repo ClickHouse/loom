@@ -4,14 +4,18 @@ code.review_brief.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from server.code.api.models_common import _CodeIdentity, _drop_unset_overlay, _PrPostImage
+from server.core.content_tag import CONTENT
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyChars
+from server.tasks.api.models_run import LinkedRun
 
 
-class CodePrCheckInput(_CodeIdentity):
+class CodePrCheckInput(_CodeIdentity, ReplyChars, PerItemInput):
     """A PR draft asks whether a PR like it already exists. Every field is
     defaulted; the handler raises ValidationError after the gate when
     neither a title, changed paths nor an issue number is given."""
@@ -39,7 +43,7 @@ class CodePrCheckOutput(BaseModel):
     # [{pr_number, state: open|merged|closed, title, author, opened_at, merged_at,
     #   closed_at, relation: duplicate|related, score, evidence: [str], shared_paths,
     #   files_total, linked_issues, labels, found_by: [leg], features}]
-    items: list[dict[str, Any]] = Field(default_factory=list)
+    items: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # the top candidate sits in the upper related band: a human should look
     undecided: bool = False
     # heuristic (every leg read) | lower_bound (a leg was unavailable) | unavailable
@@ -49,7 +53,7 @@ class CodePrCheckOutput(BaseModel):
     # rows read per leg, or "unavailable: <reason>"
     legs: dict[str, Any] = Field(default_factory=dict)
     # what the draft became: title_tokens, paths, symbols, issues
-    draft: dict[str, Any] = Field(default_factory=dict)
+    draft: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
 
@@ -59,7 +63,7 @@ class CodePrCheckOutput(BaseModel):
 # ============================================================
 
 
-class CodeReviewBriefInput(_CodeIdentity, _PrPostImage):
+class CodeReviewBriefInput(_CodeIdentity, _PrPostImage, ReplyChars, PerItemInput):
     """A merged PR's review brief: the point read of what the ingest built at merge —
     touched symbols with callers and fan-in, coverage verdicts, setting facts,
     regression history, blame of the deleted lines, path classes, the tracker record and
@@ -69,7 +73,10 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage):
     repository's design decisions and constraints that govern the PR's files. `tier`
     selects sections (trivial: paths + symbols; standard: + tests, settings, history,
     risk, rationale; full: + blame, qa); `sections` narrows further; a positive
-    `token_budget` limits the returned rows."""
+    `token_budget` limits the returned rows; `order: reading` adds the served symbol rows
+    as steps in call order. `runs` lists the runs linked to the PR that the caller reads,
+    with their checks, requirement coverage and decisions, and those it sees as presence,
+    with their checks and requirement coverage alone."""
 
     # The PR to brief; 0 = find it by `merge_sha`. Required with `open`. A PR merged
     # after the commit the namespace indexes answers `missing`, as an unknown PR.
@@ -91,12 +98,13 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage):
             "do_not_flag",
             "rationale",
         ]
-    ] = Field(default_factory=list)
+    ] = Field(default_factory=list, fail_fast=True)
 
     # Which sections: trivial (paths, symbols), standard (+ tests,
     # settings, history, risk, rationale) or full (+ blame, qa).
     tier: Literal["trivial", "standard", "full"] = "standard"
-    # Estimated-token cap on served sections; 0 (default) is unlimited.
+    # Estimated-token cap on served sections, the reading order's steps included; 0
+    # (default) is unlimited. `runs` and the rationale's `run_rows` are outside it.
     token_budget: int = Field(default=0, ge=0)
     # Whether a brief this call builds on a miss is stored for the next reader (the
     # default), and whether a stored brief of an older payload version is rebuilt: a read
@@ -116,12 +124,19 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage):
     # in the PR ledger, refusing with NOT_IN_LEDGER a PR the ledger does not hold inside
     # the indexed head; false by default, not with `open`.
     history_at_merge: bool = False
+    # `stored` (default) serves the symbols section as built; `reading` adds its rows as
+    # `sections.symbols.steps` in call order, then the PR's test files, each file's first
+    # step with up to 3 decisions and 3 conventions.
+    order: Literal["stored", "reading"] = "stored"
 
 
 class CodeReviewBriefOutput(BaseModel):
     @model_serializer(mode="wrap")
     def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return _drop_unset_overlay(handler(self))
+        data = _drop_unset_overlay(handler(self))
+        if data.get("order") == "stored":
+            data.pop("order")  # the stored order is the default: the answer names no order
+        return data
 
     # The brief's answer, read off its sections before any of them: gaps (act on
     # `verdict_causes`) | no_source_change | nothing_to_check (each source line it
@@ -211,7 +226,33 @@ class CodeReviewBriefOutput(BaseModel):
     # budget drops `definitions` and counts each row it trims in its file's group, adding a
     # group without `definitions` for a file not there yet), `collapsed` ({registration |
     # factory | constructor | one_line: count}) for the wiring the PR adds that it lists as
-    # counts, not rows, and marks a function an open PR's overlay adds `via: added`.
-    sections: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    # counts, not rows, and marks a function an open PR's overlay adds `via: added`. With
+    # `order: reading`, `symbols` adds `order: reading`, `steps` ([{step, kind: symbol |
+    # test, path, qualified_name, start_line, end_line (0: unknown), depth, role: entry |
+    # callee | test, called_by, decisions: [CodeDecisionRef], conventions: [{rule,
+    # verdict, line}]}], over the rows served; a file's decisions and conventions are on its
+    # first step only) and `reading_causes` (what the order did not read or serve:
+    # `ids_unread`, `edges_unread`, `edges_cut`, `conventions_timed_out`,
+    # `conventions_failed`, `conventions_unknown:<n>`, `decisions_unread`,
+    # `decisions_paths_left:<n>`, `not_ordered:<n>`, `step_refs_cut:<n>`, `steps_cut:<n>`);
+    # its `tokens` and `tokens_used` count the steps, which a positive `token_budget`
+    # covers. `rationale` adds `run_rows`: the decisions of `runs`, newest first within a
+    # run, as [CodeDecisionRef] with `via: run`, leaving out a (namespace, key) its served
+    # `rows` (the trunk code namespace) or an earlier run row cite, at most
+    # `code_review_brief_rationale_rows`; its verdict does not read them, and neither its
+    # `tokens` nor a `token_budget` counts them.
+    sections: Annotated[dict[str, dict[str, Any]], CONTENT] = Field(default_factory=dict)
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
+    # The order the symbols section was served in: `reading` when the request asked for it
+    # and the section was served (its `steps`), else `stored`, which is left off the wire.
+    order: Literal["stored", "reading"] = "stored"
+    # The runs linked to the PR (by the run naming it, a `Loom-Run:` trailer, its branch or
+    # its head) in namespaces the caller reads, ordered by start, at most 10: each with its
+    # summary, its requirements and whether checks cover them, its check results and its
+    # 10 newest decisions. A run the caller sees as presence (`presence_only`) carries its
+    # requirement ids with their coverage and its checks' names, latest results and
+    # streaks alone. Empty when no brief was found, for a token narrowed below the
+    # namespace, for a namespace with no repository configured, and when the read failed
+    # (`degraded` names `runs_unread`).
+    runs: list[LinkedRun] = Field(default_factory=list)

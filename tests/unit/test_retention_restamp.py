@@ -525,11 +525,14 @@ async def test_a_fold_recalculates_each_patched_partition_before_the_next_run(
     gauges: dict[str, Any] = defaultdict(dict)
     world.recalculated = {"p1"}
     step = worker.restamp_table
-    assert await step(None, TABLE, COLUMNS, folding, lightweight=True, gauges=gauges) == {
-        "folding": 1
-    }
+    assert await step(
+        None, TABLE, COLUMNS, folding, lightweight=frozenset({TABLE}), gauges=gauges
+    ) == {"folding": 1}
     world.states, world.old_patches = [], False
-    assert await step(None, TABLE, COLUMNS, folding, lightweight=True, gauges=gauges) == {}
+    assert (
+        await step(None, TABLE, COLUMNS, folding, lightweight=frozenset({TABLE}), gauges=gauges)
+        == {}
+    )
     assert world.states[0].fold_at == EPOCH  # the fold finished: runs may start again
 
 

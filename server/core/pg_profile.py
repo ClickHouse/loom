@@ -19,6 +19,7 @@ from typing import Any, Literal
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import pg
+from server.core.cell_ch import WHOLE_SETTINGS
 from server.core.ch_errors import error_code
 from server.core.ch_writes import committed_insert_settings
 from server.core.error_summary import error_summary
@@ -105,6 +106,19 @@ async def check_durability() -> Durability:
     return verdict
 
 
+async def check_stats_grant() -> bool:
+    """Whether this role reads another role's transaction state (`pg_read_all_stats`), with
+    a warning when it does not: Postgres then hides another role's `xact_start`, and the
+    snapshot gauge times only Loom's own transactions."""
+    seen = bool(await pg.fetchval("SELECT pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')"))
+    if not seen:
+        log.warning(
+            "Postgres: this role lacks pg_read_all_stats, so another role's open transaction "
+            "reads as no snapshot held (LoomSnapshotHeld); GRANT pg_read_all_stats TO the role"
+        )
+    return seen
+
+
 async def standby_now() -> Literal["synchronous", "primary_only", "waiting"] | None:
     """How a commit made now is acknowledged, what `/v1/health` reports: "synchronous" (the
     standbys it waits for are attached), "primary_only" (none is named: an HA manager that
@@ -121,7 +135,7 @@ async def standby_now() -> Literal["synchronous", "primary_only", "waiting"] | N
 
 _CH_RECORD = (
     "SELECT authority, epoch, deployment_id FROM loom.storage_authority FINAL "
-    "SETTINGS select_sequential_consistency = 1"
+    f"SETTINGS select_sequential_consistency = 1, {WHOLE_SETTINGS}"
 )
 
 
@@ -157,7 +171,7 @@ async def check_configured(ch: Any) -> None:
     (`pg.expect_deployment`), so a command that never touches memory (a token
     revocation) runs while Postgres is down."""
     recorded = await recorded_authority(ch)
-    if settings.storage_authority == "postgres":
+    if pg.enabled():
         if not settings.pg_dsn:
             raise AuthorityMismatch(pg.NO_DSN)
         if recorded is None:
@@ -166,6 +180,20 @@ async def check_configured(ch: Any) -> None:
                 "deployment, or one not booted yet with LOOM_BOOT_MIGRATE on"
             )
         pg.expect_deployment((str(recorded["deployment_id"]), int(recorded["epoch"])))
+
+
+async def check_recorded_deployment(ch: Any) -> None:
+    """Under Postgres, refuse a `LOOM_PG_DSN` that names another database than the
+    deployment ClickHouse records, before a step that writes to Postgres ahead of the
+    boot's authority check: Postgres's migrations, and the provider configuration lock,
+    a `loom.leases` row that fences ClickHouse's. A record of another authority refuses
+    too. A fresh install records none and is not checked; ClickHouse-only reads nothing."""
+    if not pg.enabled():
+        return
+    recorded = await _recorded_matching(ch, warn=False)
+    if recorded is not None:
+        pg.expect_deployment((str(recorded["deployment_id"]), int(recorded["epoch"])))
+        await pg.verify_deployment()
 
 
 async def _ch_holds_memory(ch: Any) -> bool:
@@ -204,13 +232,12 @@ async def require_authority(ch: Any) -> None:
         await _check_recorded(ch)
         return
     recorded = await _ch_record(ch)
-    if recorded is not None and (
-        settings.storage_authority == "clickhouse" or await _pg_record() is not None
-    ):
+    if recorded is not None and (not pg.enabled() or await _pg_record() is not None):
         await _require_authority(ch)  # both records written: a check, no lease
         return
-    # Waits past the lease's life, so a holder that died before writing is outlived.
-    async with leases.holding("storage_authority", ttl_s=60, wait_s=120, ch=ch) as held:
+    # Waits past the lease's life, so a holder that died before writing is outlived. A
+    # KeeperMap key in both modes: a replica configured for either authority contends.
+    async with leases.keeper_holding("storage_authority", ttl_s=60, wait_s=120, ch=ch) as held:
         if not held:
             raise AuthorityMismatch("another replica held the authority record past 120 s")
         await _require_authority(ch)
@@ -222,7 +249,7 @@ async def _check_recorded(ch: Any) -> None:
     checks the record there is; under Postgres one must be there, written by a boot
     that ran its migrations."""
     recorded = await _recorded_matching(ch)
-    if settings.storage_authority == "clickhouse":
+    if not pg.enabled():
         return
     import asyncpg
 
@@ -247,7 +274,7 @@ async def _recorded_matching(ch: Any, *, warn: bool = True) -> dict[str, Any] | 
     """ClickHouse's record (`ch_record_if_migrated`), refused when it names another
     authority than the configured one."""
     recorded = await ch_record_if_migrated(ch, warn=warn)
-    if recorded is not None and recorded["authority"] != settings.storage_authority:
+    if recorded is not None and recorded["authority"] != pg.authority():
         raise _other_authority(recorded)
     return recorded
 
@@ -265,16 +292,18 @@ MOVE_IT = (
 def _other_authority(recorded: dict[str, Any]) -> AuthorityMismatch:
     if recorded["authority"] == "migrating":
         return AuthorityMismatch(MIGRATING.format(epoch=recorded["epoch"]))
+    fix = "set LOOM_STORAGE_AUTHORITY to match"
+    if recorded["authority"] == "clickhouse" and pg.enabled():
+        fix += f"; {MOVE_IT}"
     return AuthorityMismatch(
         f"this deployment's memory authority is {recorded['authority']} "
-        f"(epoch {recorded['epoch']}); set LOOM_STORAGE_AUTHORITY to match"
+        f"(epoch {recorded['epoch']}); {fix}"
     )
 
 
 async def _require_authority(ch: Any) -> None:
-    configured = settings.storage_authority
     recorded = await _ch_record(ch)
-    if configured == "clickhouse":
+    if not pg.enabled():
         if recorded is None:
             await _ch_write(ch, "clickhouse", 1, str(uuid.uuid4()))
         elif recorded["authority"] != "clickhouse":
@@ -282,11 +311,7 @@ async def _require_authority(ch: Any) -> None:
         return
     held = await _pg_record()
     if recorded is not None and recorded["authority"] != "postgres":
-        if recorded["authority"] == "migrating":
-            raise _other_authority(recorded)
-        raise AuthorityMismatch(
-            f"this ClickHouse holds memory under the ClickHouse authority; {MOVE_IT}"
-        )
+        raise _other_authority(recorded)
     if recorded is None:
         if await _ch_holds_memory(ch):
             raise AuthorityMismatch(
@@ -350,9 +375,9 @@ async def pending_files() -> list[str]:
 
 
 async def start() -> list[str]:
-    """Open Postgres, apply its migrations and check its durability: the Postgres
-    profile's boot steps before `require_authority`. Returns the Postgres migration
-    files a process that applies none skipped."""
+    """Open Postgres, apply its migrations and check its durability and the role's stats
+    grant: the Postgres profile's boot steps before `require_authority`. Returns the
+    Postgres migration files a process that applies none skipped."""
     from server.core.schema import pg_migrate
 
     if (
@@ -372,4 +397,5 @@ async def start() -> list[str]:
     else:
         pending = await pending_files()
     await check_durability()
+    await check_stats_grant()
     return pending

@@ -1,6 +1,6 @@
-"""The SDK's document writes pass a document's source link and source date:
-`knowledge.add` and `knowledge.upsert` take both as arguments, and a `knowledge.bulk_add`
-entry carries them as it is given."""
+"""The SDK's document writes pass a document's description, source link and source
+date: `knowledge.add` and `knowledge.upsert` take each as an argument sent only when
+given, and a `knowledge.bulk_add` entry carries them as it is given."""
 
 from __future__ import annotations
 
@@ -64,6 +64,25 @@ async def test_add_upsert_and_bulk_add_pass_the_link_and_the_date(
         ("knowledge.upsert", {"source_modified_at": DATE}),
     ]
     assert bodies[2][1]["entries"] == entries
+
+
+async def test_add_and_upsert_send_the_description_only_when_given(
+    bodies: list[tuple[str, dict[str, Any]]],
+) -> None:
+    """Fails when either write drops the description, or sends one the caller did not
+    give; an empty one is sent, since the caller gave it."""
+    async with _agent() as a:
+        await a.knowledge.add("text", source_uri="u", description="Read me first.")
+        await a.knowledge.upsert("text", source_uri="u", description="")
+        await a.knowledge.add("text", source_uri="u")
+        await a.knowledge.upsert("text", source_uri="u")
+    sent = [(op, {k: v for k, v in body.items() if k == "description"}) for op, body in bodies]
+    assert sent == [
+        ("knowledge.add", {"description": "Read me first."}),
+        ("knowledge.upsert", {"description": ""}),
+        ("knowledge.add", {}),
+        ("knowledge.upsert", {}),
+    ]
 
 
 def test_the_sync_agent_passes_both_too(bodies: list[tuple[str, dict[str, Any]]]) -> None:

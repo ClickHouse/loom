@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import time
 from typing import Any
 
@@ -29,13 +30,14 @@ from server.operations.base import Role
 from tests.unit.principals import acting_as
 from tests.unit.test_connected_source_publication import _MIRROR
 from tests.unit.test_connected_source_publication import _World as _PublicationWorld
+from tests.unit.test_crawl_authority import _HELD_TO_GRANT
 from tests.unit.test_crawl_authority import _World as _CrawlWorld
 from tests.unit.test_crawl_registration import _token
 from tests.unit.test_crawl_signing_authority import key_view as key_view
 from tests.unit.test_crawl_worker_observation import _file
 from tests.unit.test_google_workspace import account as account
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.claim_cap]
+pytestmark = [pytest.mark.asyncio, pytest.mark.claim_cap, pytest.mark.usefixtures("draw_scope")]
 
 
 class _World(_CrawlWorld, _PublicationWorld):
@@ -83,7 +85,8 @@ class _World(_CrawlWorld, _PublicationWorld):
         assert (org, mirror, tag) == ("team", _MIRROR, "source-id:" + self.source.source_id)
         return []
 
-    async def read_states(self, org: str, namespace: str, names: list[str]):
+    async def read_states(self, org: str, namespace: str, sources: dict[str, str], **_: Any):
+        names = list(sources)
         assert self.source is not None and org == "team"
         assert (namespace, names) in (
             (_MIRROR, [self.source.source_id]),
@@ -143,6 +146,13 @@ class _World(_CrawlWorld, _PublicationWorld):
             ]
         if "FROM loom.documents FINAL" in query:
             assert params["org"] == "team"
+            if "uris" in params:
+                # A turn's read of the copies whose lists it compares, by address.
+                return [
+                    row
+                    for row in self.document_writes
+                    if row["namespace"] == params["ns"] and row["source_uri"] in params["uris"]
+                ]
             return [
                 row
                 for row in self.document_writes
@@ -239,8 +249,8 @@ def _reader_token() -> str:
     return _token(sid="reader-session")
 
 
-async def _register(world: _World) -> None:
-    with acting_as(verify_token(_token())):
+async def _register(world: _World, **token: Any) -> None:
+    with acting_as(verify_token(_token(**token))):
         result = await ops.handle_knowledge_source_add(_input(world))
         assert result.name == "documents" and not result.dry_run
     assert world.source is not None and world.source.crawl_customer_id == "workspace"
@@ -305,7 +315,8 @@ async def test_current_administrator_loss_during_registration_never_publishes_so
     world: _World,
 ) -> None:
     world.lose_during_proof = True
-    with acting_as(verify_token(_token())), pytest.raises((ValidationError, PermissionError)):
+    held_to_grant = verify_token(_token(**_HELD_TO_GRANT))
+    with acting_as(held_to_grant), pytest.raises((ValidationError, PermissionError)):
         await ops.handle_knowledge_source_add(_input(world))
     assert world.provider_calls and world.source is None and not world.document_writes
 
@@ -313,7 +324,7 @@ async def test_current_administrator_loss_during_registration_never_publishes_so
 async def test_actual_embedding_wait_cannot_publish_after_registrant_loses_namespace_admin(
     world: _World,
 ) -> None:
-    await _register(world)
+    await _register(world, **_HELD_TO_GRANT)
     world.lose_during_embedding = True
     with pytest.raises(PermissionError):
         await _turn(world)
@@ -424,14 +435,53 @@ async def test_registration_re_reads_grants_only_at_its_permit_and_commit(
     from server.auth import source_registration
 
     reads: list[bool] = []
-    real = source_registration.Approval.validate
+    real = source_registration.Approval._validate
 
-    async def recorded(self: Any, *, fresh: bool = True) -> None:
+    async def recorded(self: Any, fresh: bool) -> None:
         reads.append(fresh)
-        await real(self, fresh=fresh)
+        await real(self, fresh)
 
-    monkeypatch.setattr(source_registration.Approval, "validate", recorded)
+    monkeypatch.setattr(source_registration.Approval, "_validate", recorded)
     await _register(world)
     # Every Directory step keeps the org's grant caches; only the permit, the captured
     # approval and the commit under the lease re-read the grants.
     assert reads.count(True) == 3 and reads.count(False) > 3
+
+
+async def test_a_quiet_turn_sends_the_stated_number_of_requests(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a quiet turn of a crawl source (one person who reaches one document)
+    sends more or fewer requests than tests/unit/source_quiet_turns.py and the page
+    state: the store's calls and the directory and delegation calls together."""
+    from tests.unit.source_quiet_turns import by_name
+
+    async def stored(org: str, mirror: str, tag: str) -> list[dict[str, str]]:
+        """The copies the first turn wrote, as the store reads them back."""
+        return [
+            {
+                "source_uri": row["source_uri"],
+                "file_id": json.loads(row["metadata"])["ingested_from"],
+                "source_revision": json.loads(row["metadata"])["source_revision"],
+                "read_at": "",
+                "text_sha256": "",
+                "searchable": "1",
+                "access_json": row["access_json"],
+                "inline_pictures": "",
+                "stored_content_sha256": "",
+            }
+            for row in world.document_writes
+            if tag in row["tags"]
+        ]
+
+    await _register(world)
+    first = await _turn(world)
+    assert (first.status, first.complete, first.changed) == ("ok", True, 1)
+    monkeypatch.setattr(source_store, "every_copy", stored)
+    written = len(world.document_writes)
+    before = len(world.provider_calls), len(world.native_requests)
+    quiet = await _turn(world)
+    assert (quiet.status, quiet.complete, quiet.changed, quiet.removed) == ("ok", True, 0, 0)
+    assert len(world.document_writes) == written
+    sent = len(world.provider_calls) - before[0] + len(world.native_requests) - before[1]
+    assert sent == by_name("crawl").requests

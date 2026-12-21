@@ -29,7 +29,7 @@ on a row.
 
 | Op | Use it to |
 |---|---|
-| `memory.set` | Store or revise one fact (`memory_key`, `value`, `tags`, `entities`, `confidence`, `valid_at`, `source_resource_id`, `ttl_seconds`). |
+| `memory.set` | Store or revise one fact (`memory_key`, `value`, `tags`, `entities`, `confidence`, `valid_at`, `source_resource_id`, `ttl_seconds`); `pinned: true` keeps it over later writes that do not pin. |
 | `memory.set_from_messages` | Hand over a transcript; the server extracts the durable facts under short keys. |
 | `memory.search`‡ | Ranked hits with scores, `abstain` and provenance. `recipe`: `fast`, `balanced`, `quality`, `verbatim`, `code`, `temporal`, `graph`. |
 | `memory.ask` | A synthesized answer with citations, or an abstain. |
@@ -37,7 +37,7 @@ on a row.
 | `memory.get`, `memory.bulk_get`‡, `memory.list` | Read by exact key, many keys, or a key `prefix` (`memory.list` matches `agent`, `user_id` and `session_id` exactly; `"*"` on a field matches every value of it). |
 | `memory.update`, `memory.update_by_id` | Revise an existing row; `if_match_sha256` refuses a stale overwrite. |
 | `memory.delete` | Retire a fact by key: yours, else the same user's row under another agent. |
-| `memory.pin`† | Save a fact and protect it: a write that does not pin never replaces it. |
+| `memory.pin`† | The same write as `memory.set` with `pinned: true`. |
 | `memory.link` | Assert an edge between two keys (`supersedes`, `supports`, `depends_on`, `caused`). |
 | `memory.move` | Rename keys and leave redirects, so old readers keep working. |
 | `memory.history`†, `memory.provenance`, `memory.lineage`† | Every version of a key; where a row came from. |
@@ -48,6 +48,32 @@ Memory types: `semantic` (default, embedded and searched), `episodic` and
 `profile` (stored, not searched), `procedural` (procedure bodies). A row
 detected or declared `sensitivity: "high"` is never embedded and is read by
 key only.
+
+Repository rules: call `loom_op` with `op="memory.instructions_plan"`†,
+`namespaces` (the namespace you write), `repo` (the remote URL without
+credentials), `files` (the root instruction files as `{path, text}`, secrets
+removed), `target_path` (the file to edit, if not the default) and `client`.
+If `diff` is empty, change nothing. Otherwise write `new_text` only if the
+file still has the text you sent, show the diff, and never commit. Hiding
+merged rules from later sessions needs the Loom plugin or the CI workflow.
+
+## History — what memory held at another time
+
+Two clocks. `known_as_of` is record time: what Loom had recorded by that
+instant. `as_of` is world time: what held on that date. `search.query`†,
+`memory.search`‡, `memory.get`, `memory.list` and `memory.ask` take both;
+`knowledge.get` takes `known_as_of` or `revision`, `knowledge.search`
+`known_as_of`. An answer for another time carries a `coverage` block
+(`history_coverage` on a document) that says what it could answer for. An
+answer without the block, or one that names the argument in
+`ignored_args`, is today's state.
+
+| Op | Use it to |
+|---|---|
+| `namespace.history_coverage`† | Learn, before a read of the past, from when history is retained and what a read at that time can answer for. Reads no content. |
+| `memory.changes`† | List the keys that changed between two record times (`since`, `until`), how and by whom. No values: read a text with `memory.get` and `version`. |
+| `memory.history`† | One key's versions, newest first; `since`, `until` and `cursor` page a period. |
+| `memory.amend`† | Correct what a key said about a past period that is over (`valid_from`, `valid_to`); the current text stays the newest version. |
 
 ## Typed records — tables of facts with identity
 
@@ -73,10 +99,14 @@ here and one short claim pointing at it in memory.
 |---|---|
 | `knowledge.upsert`† | Add or replace the document at a `source_uri` (preferred for anything you may update). |
 | `knowledge.add`, `knowledge.bulk_add` | Store one, or up to 500, documents. |
-| `knowledge.search`‡ | Hybrid passage search (vector and keyword). |
+| `knowledge.search` | Hybrid passage search (vector and keyword). |
 | `knowledge.get`, `knowledge.outline`† | The full text; the table of contents or one section. |
 | `knowledge.synthesize`† | Run a task (a summary, an evidence sweep) over whole documents. |
 | `knowledge.list` | Inventory by tag or URI prefix. |
+| `knowledge.corrections.open`†, `knowledge.corrections.checkpoint`†, `knowledge.corrections.close`†, `knowledge.corrections.get`† | Investigate a reported or doubtful fact as one bounded record and end it with a change plan that cites its evidence; a person who administers the namespace accepts the plan. |
+| `knowledge.corrections.list`†, `knowledge.corrections.cancel`† | Your corrections, every one for an admin (`interrupted: true`: open and gone idle); end an open one, or reject a closed one's plan, with a `reason`. |
+| `knowledge.reports.submit`†, `knowledge.reports.get`†, `knowledge.reports.list`†, `knowledge.reports.evidence`† | Report a problem with a fact or document that is not yours to change; read your report's `state` and the maintainer's `reason`; list the ones you filed (`filed_by_me`); add references (`run:<id>`, `gap:<id>`), never text, when the state is `needs_evidence`. |
+| `knowledge.suites.add_draft`† | File a draft test case for the regression suite that covers a `memory_key`, when an answer was wrong in a way a later change must not repeat; a maintainer adds or dismisses it. |
 
 ## Working memory — state you are told, not state you search for
 
@@ -146,7 +176,7 @@ yourself on any other call that takes one.
 | Op | Use it to |
 |---|---|
 | `conversation.append` | Store a turn of a thread (only when the namespace owner turned logging on; `stored: false` otherwise). Idempotent on `msg_id`. |
-| `conversation.search`†‡, `conversation.threads` | Find past turns; list threads. |
+| `conversation.search`†, `conversation.threads` | Find past turns; list threads. |
 | `session.brief_save`†, `session.brief_get`†, `session.brief_list`† | Save and restore the condensed state of one line of work for a later session or another agent. |
 
 Storing a turn does not create a memory; send the transcript to
@@ -194,6 +224,7 @@ the billing service".
 | Op | Use it to |
 |---|---|
 | `conflicts.list`, `conflicts.resolve` | Contradictions waiting for a decision; settle one (admin, or a workload trust's agent on its own namespace). |
+| `memory.definitions.disputes`† | The names whose current definitions differ; none is preferred, so show both or ask which applies. |
 | `blacklist.add`†, `blacklist.list`‡ | Refuse a pattern the user never wants stored (422 `BLACKLISTED`). |
 | `namespace.validate` | An integrity report for the namespace; fix the findings on keys you wrote. |
 | `namespace.audit` | Find whole-namespace mistakes (documents as memories, hash keys, coordination as memory). |

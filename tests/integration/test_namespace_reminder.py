@@ -68,12 +68,16 @@ pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 ERIN = "erin@example.com"
 OWNER = "owner@example.com"
-# The `waiting` counts of a namespace with no proposal, report, draft or schema check.
+# The `waiting` counts of a namespace with no proposal, report, draft, open mark or
+# schema check.
 NOTHING_ELSE = {
     "proposals_pending": 0,
     "proposals_oldest_days": 0,
     "reports_open": 0,
     "drafts_pending": 0,
+    "stale_sections": 0,
+    "stale_sections_oldest_days": 0,
+    "document_drafts_pending": 0,
     "schema_checks_failing": 0,
 }
 _COLUMNS = [
@@ -310,7 +314,7 @@ async def test_the_setting_round_trips_and_a_user_erasure_reaches_a_seeded_remin
     assert erased["residue_count"] == 0, erased
     step = {s["step"]: s["rows_affected"] for s in erased["steps"]}
     # Both versions, or the one a merge has folded them into.
-    assert step["tasks.reminder_delete"] in (1, 2), erased["steps"]
+    assert step["tasks.person_delete"] in (1, 2), erased["steps"]
     # No row version of the reminder that names the user is left; the others are.
     assert _tasks(ch_client, org, "task_id = {id:UUID}", id=names_erin) == set()
     assert _tasks(ch_client, org, REMINDER_ACCOUNTS, spellings=[ERIN]) == set()
@@ -360,7 +364,7 @@ async def test_a_user_erasure_beside_a_namespace_erasure_leaves_no_reminder(
         assert held
         monkeypatch.setattr(steps_ledgers.leases, "holding", brief_wait)
         with pytest.raises(BackendUnavailableError):
-            await steps_ledgers.delete_reminder_tasks_by_user(org, [ERIN])
+            await steps_ledgers.delete_person_tasks_by_user(org, [ERIN])
         with pytest.raises(BackendUnavailableError):
             await steps_ledgers.delete_tasks_by_namespace(org, main)
         monkeypatch.undo()
@@ -1086,11 +1090,11 @@ async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
     ), done
     brief = await _brief_of(api, main, inbox, next_week)
     assert brief["waiting"] == {
+        **NOTHING_ELSE,
         "proposals_pending": 1,
         "proposals_oldest_days": 15,
         "reports_open": 1,
         "drafts_pending": 1,
-        "schema_checks_failing": 0,
     }
     assert brief["objective"] == (
         f"Waiting in {main}: 1 item unavailable, 1 with nobody to act, "
@@ -1107,6 +1111,73 @@ async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
     for word in (proposal_key, proposal_text, problem, term, draft_id, "Revenue kept"):
         assert _tasks(ch_client, org, "position(brief, {word:String}) > 0", word=word) == set()
         assert _tasks(ch_client, org, "position(title, {word:String}) > 0", word=word) == set()
+
+
+def _open_document_draft(
+    ch_client: Any, org: str, namespace: str, uri: str, base: int, made: datetime
+) -> str:
+    """An agent's open draft of `uri` on revision `base`, made at `made`, and its id."""
+    from server.memory.store.rows import next_version
+
+    draft_id = str(uuid.uuid4())
+    ch_client.command(
+        "INSERT INTO loom.document_drafts (org, namespace, source_uri, draft_id, actor, "
+        "content, content_sha256, change_note, base_revision, state, created_at, updated_at, "
+        "version) VALUES ({org:String}, {ns:String}, {uri:String}, {id:UUID}, "
+        "'process:docs-bot', 'Raise the limit to 50.', '', 'raises the limit', "
+        "{base:UInt64}, 'open', {made:DateTime64(3)}, {made:DateTime64(3)}, {v:UInt64})",
+        parameters={
+            "org": org,
+            "ns": namespace,
+            "uri": uri,
+            "id": draft_id,
+            "base": base,
+            "made": made,
+            "v": next_version(),
+        },
+    )
+    return draft_id
+
+
+async def test_an_open_document_draft_posts_with_its_age_and_an_outdated_one_does_not(
+    api: _Api, ch_client: Any, own_passes: Pass
+) -> None:
+    """AC 50: fails when an agent's document draft that waits for a person is missing
+    from the week's task or its age, when its address, note or id reaches the task, or
+    when a draft a later revision outdated is still counted."""
+    org, ns = api.org, "waiting-document-draft"
+    inbox = await _reminded(api, ns)
+    now = naive_utc_now()
+    uri = "runbooks/limits.md"
+    await api.post(
+        "knowledge.upsert", namespace=ns, source_uri=uri, title="Limits", content="Limit: 5.\n"
+    )
+    draft_id = _open_document_draft(ch_client, org, ns, uri, 1, now - timedelta(days=8, hours=1))
+    done = await own_passes(now)
+    assert (done["namespaces"], done["posted"], done["failed"]) == (1, 1, 0), done
+    brief = await _brief_of(api, ns, inbox, reminder_rules.week_key(now))
+    assert brief["waiting"] == {
+        **NOTHING_ELSE,
+        "document_drafts_pending": 1,
+        "document_drafts_oldest_days": 8,
+    }
+    assert brief["objective"] == f"Waiting in {ns}: 1 document draft to review (oldest 8 days)."
+    for word in (uri, draft_id, "raises the limit", "Raise the limit"):
+        assert _tasks(ch_client, org, "position(brief, {word:String}) > 0", word=word) == set()
+        assert _tasks(ch_client, org, "position(title, {word:String}) > 0", word=word) == set()
+
+    # A person publishes revision 2 over the draft's base: it reads outdated and nothing
+    # waits the next week.
+    await api.post(
+        "knowledge.upsert",
+        namespace=ns,
+        source_uri=uri,
+        title="Limits",
+        content="Limit: 6.\n",
+        expected_revision=1,
+    )
+    done = await own_passes(now + timedelta(days=7))
+    assert (done["posted"], done["failed"]) == (0, 0), done
 
 
 _NAMESPACE_COLUMNS = ["org", "namespace", "owner_email", "reminder_inbox"]
@@ -1258,7 +1329,13 @@ async def _assigned_sources(org: str, verified: dict[str, timedelta]) -> dict[st
         at = stamps[namespace].isoformat()
         detail = {"status": "ok", "verified_at": at, "turn_ended_at": at}
         await sources_store.write_state(
-            org, namespace, source.name, state_value="", detail=detail, ch=rows
+            org,
+            namespace,
+            source.name,
+            source_id=source.source_id,
+            state_value="",
+            detail=detail,
+            ch=rows,
         )
         await sources_store.insert_assigned_source(source, ch=rows)
     for table in (sources_store.STATE_TABLE, sources_store.TABLE):
@@ -1410,24 +1487,28 @@ _ROUND_NAMESPACES, _ROUND_WITHHELD = 2000, 200
 _ROUND_START_SECONDS = 5
 
 
-def _stamp_reads(ch_client: Any, org: str, since: datetime) -> dict[tuple[str, str], int]:
+def _stamp_reads(ch_client: Any, org: str, since: datetime) -> dict[tuple[str, bool, str], int]:
     """The statements of the stamp read (query tag `knowledge.copy_stamps`) that named
-    the org since `since`, counted by the table read and the namespace named."""
+    the org since `since`, counted by the table read, whether it is the read of the
+    switches still retiring copies, and the namespace named."""
     ch_client.command("SYSTEM FLUSH LOGS query_log")
     rows = ch_client.query(
-        "SELECT tables[1] AS read, extract(query, {named:String}) AS namespace, count() AS n "
+        "SELECT tables[1] AS read, position(query, 'startsWith(state_key') > 0 AS switches, "
+        "extract(query, {named:String}) AS namespace, count() AS n "
         "FROM system.query_log "
         "WHERE type = 'QueryFinish' AND is_initial_query "
         "AND event_time >= {since:DateTime} "
         "AND startsWith(log_comment, 'knowledge.copy_stamps') "
-        "AND position(query, {org:String}) > 0 GROUP BY read, namespace",
+        "AND position(query, {org:String}) > 0 GROUP BY read, switches, namespace",
         parameters={
             "named": "(round-\\d{4})",
             "org": org,
             "since": since.replace(tzinfo=None, microsecond=0),
         },
     ).result_rows
-    return {(str(read), str(namespace)): int(n) for read, namespace, n in rows}
+    return {
+        (str(read), bool(switches), str(namespace)): int(n) for read, switches, namespace, n in rows
+    }
 
 
 @pytest.mark.slow
@@ -1441,12 +1522,12 @@ async def test_a_round_over_2000_namespaces_reads_each_namespaces_stamps_once(
     """2,000 namespaces that named an inbox, each with one assigned source, 200 of them
     withheld. A pass stops starting namespaces at its budget and the next continues
     after its cursor. Fails when, over one round, a namespace is derived twice or not
-    at all, its stamps are read by more than one registry statement and one state
-    statement, or another number of tasks than 200 carries the key. Then eight passes
-    at once over the 200 namespaces, the stamp read failing for the first: fails when
-    that pass posts or cancels a task (stamps read as no withheld source cancel the
-    week's task as `nothing waits`), or a namespace ends with another number of tasks
-    of the week than one."""
+    at all, its stamps are read by more than one registry statement, one state
+    statement and one statement of the switches, or another number of tasks than 200
+    carries the key. Then eight passes at once over the 200 namespaces, the stamp read
+    failing for the first: fails when that pass posts or cancels a task (stamps read as
+    no withheld source cancel the week's task as `nothing waits`), or a namespace ends
+    with another number of tasks of the week than one."""
     org = worker_source_org(api.org)
     names = [f"round-{i:04d}" for i in range(_ROUND_NAMESPACES)]
     withheld = names[:: _ROUND_NAMESPACES // _ROUND_WITHHELD]
@@ -1505,8 +1586,12 @@ async def test_a_round_over_2000_namespaces_reads_each_namespaces_stamps_once(
     assert derived == dict.fromkeys(names, 1)
     reads = _stamp_reads(ch_client, org, since)
     assert reads == {
-        (table, name): 1
-        for table in (sources_store.TABLE, sources_store.STATE_TABLE)
+        (table, switches, name): 1
+        for table, switches in (
+            (sources_store.TABLE, False),
+            (sources_store.STATE_TABLE, False),
+            (sources_store.STATE_TABLE, True),
+        )
         for name in names
     }, sorted(reads.items())[:5]
     carrying = ch_client.query(

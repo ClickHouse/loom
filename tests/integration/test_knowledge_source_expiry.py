@@ -26,6 +26,7 @@ import pytest
 
 from tests.integration._eventually import within_cache_life
 from tests.integration._resources import unique_org
+from tests.integration._source_states import rewrite_detail
 from tests.integration.test_assigned_source_ch import _aged, _row
 from tests.integration.test_source_worker_turn_ch import (
     DIGEST,
@@ -314,19 +315,19 @@ def _imported(base: str, worker: str, org: str, names: set[str]) -> dict[str, st
 def _left(ch_client: Any, org: str, name: str, status: str, ago: timedelta, **more: Any) -> None:
     """The sync state of the source `name` as a worker left it whose last turn ended
     `status` and that last verified the source `ago` ago."""
-    key = f"knowledge_source:{name}"
-    rows = ch_client.query(
-        "SELECT state_value, detail FROM loom.code_index_state FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND state_key = {key:String}",
-        parameters={"org": org, "ns": HOME, "key": key},
-    ).result_rows
-    value, stored = (rows[0][0], json.loads(rows[0][1])) if rows else ("", {})
     at = (datetime.now(UTC) - ago).replace(microsecond=0).isoformat()
-    detail = {**stored, "status": status, "verified_at": at, "turn_ended_at": at, **more}
-    ch_client.insert(
-        "loom.code_index_state",
-        [[org, HOME, key, value, json.dumps(detail)]],
-        column_names=["org", "namespace", "state_key", "state_value", "detail"],
+    rewrite_detail(
+        ch_client,
+        org,
+        HOME,
+        name,
+        lambda stored: {
+            **stored,
+            "status": status,
+            "verified_at": at,
+            "turn_ended_at": at,
+            **more,
+        },
     )
 
 
@@ -627,20 +628,42 @@ async def test_an_owner_only_source_is_never_counted(
     worker_source_org: Any,
     connected: Any,
 ) -> None:
-    """Fails when a worker-marked source whose copies only its owner reads is counted by
-    the pass or by the list: its sync state would be silent and expired this week were
-    it an assigned source, as the one beside it shows."""
+    """Fails when a source worker's registration, whose copies only its owner reads, is
+    counted by the pass or by the list: its sync state would be silent and expired this
+    week were it an assigned source, as the one beside it shows."""
     from server.knowledge.app import source_retirements as cleanup
-    from server.knowledge.domain.sources import MIRRORED_ACCESS
+    from server.knowledge.domain.mcp_identity import ResourceIdentity
+    from server.knowledge.domain.mcp_worker_source import (
+        WORKER_SOURCE_VERSION,
+        WorkerSourceConfig,
+        encode_worker_source,
+    )
     from server.knowledge.store import sources as store
 
     org = worker_source_org(unique_org("expiry-owner-only"))
     assigned = dataclasses.replace(_row(org, "11111111-2222-4333-8444-666666666666"), name="seen")
     await store.insert_assigned_source(assigned)
-    private = dataclasses.replace(_row(org), access=MIRRORED_ACCESS)
-    assert private.worker_history is not None
-    columns = store._history_columns(private, private.worker_history)
-    await store._insert(private, columns, ch=None)
+    config = WorkerSourceConfig(
+        version=WORKER_SOURCE_VERSION,
+        worker_id=uuid.UUID(int=3),
+        profile_digest=DIGEST,
+        approval_generation=1,
+        owner_connection_id=uuid.UUID(int=4),
+        owner_connection_generation=1,
+        selection_generation=1,
+        mode="snapshot",
+        reader_policy="owner_only",
+    )
+    private = encode_worker_source(
+        org=org,
+        namespace=HOME,
+        name="notes",
+        source_id=uuid.uuid4(),
+        owner="vera",
+        config=config,
+        selection=(ResourceIdentity(type="resource", id="page-1"),),
+    )
+    await store.insert_worker_registration(private)
     expired = (datetime.now(UTC) - timedelta(days=1)).replace(microsecond=0).isoformat()
     for name in ("notes", "seen"):
         _left(ch_client, org, name, "ok", timedelta(days=2), copies_expired_at=expired)

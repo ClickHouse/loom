@@ -8,14 +8,24 @@ from datetime import datetime
 from functools import partial
 from typing import Any
 
+from server.auth import authz
+from server.auth.fail_closed import note_answered_unverified
+from server.code.app.groups import listed_members
 from server.core.ch import get_client
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
-from server.core.errors import ValidationError
+from server.core.errors import AuthInsufficientError, ValidationError
 from server.erasure.domain.failure_reason import caller_audit_subject
+from server.identity.app.policy_gate import gate_row
 from server.insights.api.models_audit import AuditListInput, AuditListOutput, AuditListRow
 from server.insights.store import audit as audit_repo
+from server.knowledge.app import sources
+from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain.source_links import document_addresses, is_slack_message_link
+from server.knowledge.domain.sources import normalize_name
 from server.memory.app.copy_rule_audit import readable_sources
+from server.observability.store.erasure_audit import erasure_rows_shown
+from server.operations.base import Role
 from server.operations.read_projection import project_rows
 
 
@@ -112,7 +122,78 @@ async def _finish_the_write(
     return rows, bool(older)
 
 
+# The documents one day's deletion check reads: a recording source holds a few dozen
+# meetings a day at most.
+# not a setting: CheckDocument.tsx and cli_audit.py hold the same cap to say a check reached it
+MAX_DAY_DOCUMENTS = 100
+
+
+async def _require_admin(org: str, namespace: str | None, field: str, refusal: str) -> str:
+    """The namespace a document check names, once the caller is its admin: one check per
+    call, never per row."""
+    if not namespace:
+        raise ValidationError(f"{field}: name the namespace the document lives in")
+    reach = await authz.row_reach(org, namespace, Role.ADMIN)
+    if reach is None:  # an admin check that could not be read: the server's refusal
+        note_answered_unverified()
+    if not reach:
+        raise AuthInsufficientError(refusal)
+    return namespace
+
+
+async def _document_check(input: AuditListInput) -> str | None:
+    """The namespace a document check names, once its fields are valid and the caller is
+    that namespace's admin; None when the call sends no document field. Reads no store:
+    `_document_match` does, once the namespace's history rules were asked. A blank value
+    is refused: read as no filter, it would answer every row as the check."""
+    by_day = input.document_source is not None or input.document_day is not None
+    if input.document is not None:
+        if not input.document.strip():
+            raise ValidationError("document: give the document's address or a link to it")
+        if by_day:
+            raise ValidationError("document: send it alone, or document_source with document_day")
+        return await _require_admin(
+            input.org,
+            input.namespace,
+            "document",
+            "Checking a document's deletion record needs a namespace admin.",
+        )
+    if not by_day:
+        return None
+    if input.document_source is None or input.document_day is None:
+        raise ValidationError("document_source and document_day: send both")
+    if not normalize_name(input.document_source):
+        raise ValidationError("document_source: give the source's name")
+    return await _require_admin(
+        input.org,
+        input.namespace,
+        "document_source",
+        "Checking a source's deletions needs a namespace admin.",
+    )
+
+
+async def _document_match(input: AuditListInput, ns: str) -> tuple[list[str], list[str]]:
+    """The (address hashes, addresses) the document check of namespace `ns` matches rows
+    on, for a call `_document_check` admitted. `document` takes every address the value
+    may name a stored document by; `document_source` with `document_day` the hashes of
+    that source's documents the day's `.removed` and `.deferred` rows name, ([], [])
+    when there are none."""
+    if input.document is not None:
+        slack = is_slack_message_link(input.document)
+        teams = await sources.slack_team_ids(input.org, ns) if slack else ()
+        addresses = document_addresses(input.document, slack_team_ids=teams)
+        return [address_sha256(a) for a in addresses], addresses
+    assert input.document_source is not None and input.document_day is not None
+    # Stored lower-case, as every source op reads the name it is given.
+    source = normalize_name(input.document_source)
+    hashes = await audit_repo.removed_on_day(
+        input.org, ns, source, input.document_day, limit=MAX_DAY_DOCUMENTS
+    )
+    return hashes, []
+
+
 async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
+    checked = await _document_check(input)
     ch = get_client()
     scope_where = ""
     params: dict[str, Any] = {}
@@ -120,37 +201,58 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         # The op sets skip_namespace_authz so the org-wide read reaches the
         # handler; a named namespace takes the gate here, as a read of it would
         # (restricted, collections, delegated tokens), and an empty page when it
-        # refuses, so the answer confirms nothing.
+        # refuses, so the answer confirms nothing. The check notes the namespace it
+        # admits the caller on, and the transport writes its restricted-access audit row
+        # once the handler has answered (`gates.handled`).
         from server.auth.authz import row_in_scope
-        from server.auth.context import current_auth
-        from server.identity.app.restricted_access import note_restricted_access
 
-        if not await row_in_scope(input.org, input.namespace):
+        if not await row_in_scope(input.org, input.namespace, files_row=True):
             return AuditListOutput(rows=[], next_cursor=None)
-        await note_restricted_access(
-            current_auth(),
-            op="audit.list",
-            org=input.org,
-            namespace=input.namespace,
-            transport="op",
-        )
+        await gate_row("audit.list")
         scope_where = " AND namespace = {ns:String}"
         params["ns"] = input.namespace
+        if input.namespace == "-":
+            # The org's own rows, and the erasures that span namespaces (`erasure_rows_shown`).
+            from server.auth.context import org_wide_read_hidden, readable_collections
+
+            term, bound = erasure_rows_shown(
+                input.org,
+                await org_wide_read_hidden(input.org),
+                await readable_collections(input.org),
+            )
+            scope_where += term
+            params.update(bound)
     else:
-        from server.auth.context import resolve_org_scope
+        from server.auth.context import readable_collections, resolve_org_scope
 
         scope = await resolve_org_scope(input.org)
         if not scope.accessible:
             return AuditListOutput(rows=[], next_cursor=None)
         scope_where = scope.where
         params.update(scope.params)
+        if scope.names is None:
+            # An erasure that spans namespaces files its rows under `-`, which a scope of the
+            # whole org admits; a member's lists namespaces only.
+            term, bound = erasure_rows_shown(
+                input.org, scope.hidden, await readable_collections(input.org)
+            )
+            scope_where += term
+            params.update(bound)
+    # Read after the scope gate: a call a history rule refuses reads no store.
+    document = await _document_match(input, checked) if checked is not None else None
+    matched = document[0] if document is not None else None
+    if document == ([], []):
+        # No document the day names; after the scope gate, which notes the read.
+        return AuditListOutput(rows=[], next_cursor=None, document_sha256s=[])
     read_page = partial(
         audit_repo.list_page,
         input.org,
         scope_where=scope_where,
         scope_params=params,
         event_type=input.event_type,
+        actors=input.actor,
         since=input.since,
+        document=document,
         limit=input.limit + 1,  # +1 to detect "more"
         ch=ch,
     )
@@ -158,20 +260,24 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     page = await read_page(before=before)
     # The page's last write is read again under the same cursor.
     page, has_more = await _finish_the_write(page, input.limit, partial(read_page, before=before))
-    # A copy rule run's source counts go only to a caller who reads that source. Decided
-    # before the field projection, so a call that asks for `subject` alone gets the same.
-    readable = await readable_sources(
-        input.org, ((r.event_type, r.subject) for r in page), op="audit.list"
-    )
+    # A copy's source name, and a copy rule run's source counts, go only to a caller who
+    # reads that source, and a repository group's members only to one `code.repos` lists
+    # them to. Decided before the field projection, so a call that asks for `subject`
+    # alone gets the same.
+    events = [(r.event_type, r.subject) for r in page]
+    readable = await readable_sources(input.org, events, op="audit.list")
+    listed = await listed_members(input.org, events)
     rows = [
         AuditListRow(
             **{
                 **r.model_dump(),
-                "subject": caller_audit_subject(r.event_type, r.subject, readable_sources=readable),
+                "subject": caller_audit_subject(
+                    r.event_type, r.subject, readable_sources=readable, listed_members=listed
+                ),
             }
         )
         for r in page
     ]
     next_cursor = _encode_cursor(page[-1].ts, page[-1].request_id) if rows and has_more else None
     project_rows(rows, AuditListRow, input.fields, always=frozenset({"ts"}))
-    return AuditListOutput(rows=rows, next_cursor=next_cursor)
+    return AuditListOutput(rows=rows, next_cursor=next_cursor, document_sha256s=matched)

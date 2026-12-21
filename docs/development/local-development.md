@@ -57,7 +57,7 @@ pip install -e ".[dev,code]"
 
 ## A local ClickHouse
 
-Any ClickHouse 26.4 or later works ([ClickHouse requirements](../operations/deployment.md#clickhouse-requirements)); `loom ch-setup` prepares one Loom did not start. For a schema dump that matches CI, use the bundled config (the `loom_reader` user, the NLP flags, the Lemmagen3 dictionary and an embedded Keeper) through one of:
+Any ClickHouse 26.8.66.20 or later works ([ClickHouse requirements](../operations/deployment.md#clickhouse-requirements)); `loom ch-setup` prepares one Loom did not start. For a schema dump that matches CI, use the bundled config (the `loom_reader` user, the NLP flags, the Lemmagen3 dictionary and an embedded Keeper) through one of:
 
 ```bash
 # 1. the CI container: same image and config CI uses, on 8123 / 9000
@@ -115,6 +115,8 @@ make frontend-dev     # Vite on :5173, proxying /v1 and /mcp to the server on :7
 npm --prefix frontend run test    # vitest (unit, component, axe)
 npm --prefix frontend run e2e     # Playwright specs in frontend/e2e/
 ```
+
+In a vitest spec a `findBy*` query or a `waitFor` from `frontend/src/test/rtl.tsx` waits up to the deadline `frontend/src/test/setup.ts` sets (`asyncUtilTimeout`), so a test passes no `timeout` of its own unless it needs a shorter or a longer wait; vitest's own `vi.waitFor` does not read that deadline and keeps its own 1 s default. `frontend/vitest.config.ts` sets no `testTimeout`, so a case has vitest's 5 s; a case whose own work takes about a second or more when its file runs alone passes its own test timeout, as the third argument of `it` or once for a file whose every case does that work (`vi.setConfig`), under a comment that names the work.
 
 Open `http://localhost:7777/` and paste a token (`loom mint-token … --save` writes `~/.loom/token`), or use it without one in `single-user` mode.
 

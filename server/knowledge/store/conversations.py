@@ -7,8 +7,10 @@ or page through recent threads.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import math
 from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -16,24 +18,44 @@ from typing import Any, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 
-from server.core import bm25, org_registry
-from server.core.ch import caller_shaped, own_write_reads, sequential_reads
+from server.core import org_registry, pg, pg_registry
+from server.core.ch import own_write_reads, sequential_reads
 from server.core.ch_errors import WIDTH_MISMATCH_CODE, error_code
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import OverloadedError
+from server.core.key_range import after_key_params, after_key_sql, upto_key_params, upto_key_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors import codes_state
 from server.identity.domain.read_scope import ReadFilters, scope_where
+from server.knowledge.domain import turn_liveness, turn_saves
 from server.knowledge.domain.conversations import (
     EMBEDDED_EXCERPT_CHARS,
     LISTED_MARGIN_CHARS,
     THREAD_EXCERPT_CHARS,
     TITLE_REFUSED,
     ConversationRole,
+    without_title_refused,
 )
+from server.knowledge.domain.session_reach import Reach, reach_sql
+from server.knowledge.store import pg_conversation_states, pg_threads, thread_turns
 from server.settings import settings
+
+# The projection's rows a statement over one message, one thread or a list of threads reads
+# for their tombstones (`turn_liveness`), bound as the statement binds its own rows.
+_KEY_BOUND = (
+    "org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String} "
+    "AND agent = {agent:String} AND msg_id = {mid:String}"
+)
+_THREAD_BOUND = "org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String}"
+_THREADS_BOUND = (
+    "org = {org:String} AND namespace = {ns:String} AND thread_id IN {tids:Array(String)}"
+)
+
+
+def _live(bound: str) -> str:
+    return turn_liveness.live_sql(bound, heads=pg.enabled())
 
 
 @asynccontextmanager
@@ -66,6 +88,9 @@ class MessageRow(BaseModel):
     metadata: str = "{}"
     tokens: int = 0
     ts: datetime
+    # Whom the turn belongs to (`session_owner()`); '' for a turn written before writers
+    # were recorded.
+    writer: str = ""
 
 
 class MessageInsert(BaseModel):
@@ -87,6 +112,8 @@ class MessageInsert(BaseModel):
     is_saved: bool = False
     saved_at: datetime | None = None
     ts: datetime | None = None  # CH supplies now() when None
+    # Whom the turn belongs to (`session_owner()`), which session reach compares; '' is nobody's.
+    writer: str = ""
 
 
 class ThreadRow(TypedDict):
@@ -139,6 +166,8 @@ class ConversationEmbeddingRow(TypedDict):
     is_saved: bool
     saved_at: datetime | None
     ts: datetime
+    # The turn's writer, copied from its message row.
+    writer: str
 
 
 def _hydrate(row: dict[str, Any]) -> MessageRow:
@@ -156,6 +185,7 @@ def _hydrate(row: dict[str, Any]) -> MessageRow:
         metadata=row.get("metadata", "{}") or "{}",
         tokens=int(row.get("tokens", 0) or 0),
         ts=row["ts"],
+        writer=row.get("writer", "") or "",
     )
 
 
@@ -189,6 +219,7 @@ async def append(
         "tokens": int(msg.tokens),
         "is_saved": msg.is_saved,
         "saved_at": msg.saved_at,
+        "writer": msg.writer,
     }
     if msg.ts is not None:
         row["ts"] = msg.ts
@@ -223,12 +254,12 @@ async def message_exists(
     ch = ch or _default_client()
     with own_write_reads():
         row = await ch.query_one(
-            """
+            f"""
             SELECT 1 AS ok FROM loom.conversations
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND agent = {agent:String} AND thread_id = {tid:String}
-              AND msg_id = {mid:String}
-              AND (tombstoned_at IS NULL OR NOT {live_only:Bool})
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND agent = {{agent:String}} AND thread_id = {{tid:String}}
+              AND msg_id = {{mid:String}}
+              AND ({_live(_KEY_BOUND)} OR NOT {{live_only:Bool}})
             LIMIT 1
             """,
             params={
@@ -260,6 +291,8 @@ class StoredMessage(BaseModel):
     tombstoned: bool
     # Rows not yet saved for `user_id` (unflagged, or owned by '-').
     unsaved: int
+    # The latest row's writer, which a re-embed of the stored turn keeps.
+    writer: str = ""
 
 
 async def message_state(
@@ -276,23 +309,25 @@ async def message_state(
     when no row exists. Matches the rows `message_exists` dedupes on, so
     save_message decides on the same rows an append would skip over."""
     ch = ch or _default_client()
+    tombstoned = turn_liveness.tombstoned_sql(_KEY_BOUND, heads=pg.enabled())
     with own_write_reads():
         row = await ch.query_one(
-            """
+            f"""
             SELECT count() AS n,
                    argMax(role, ts) AS role,
                    argMax(content, ts) AS content,
                    argMax(user_id, ts) AS last_user_id,
                    argMax(run_id, ts) AS run_id,
+                   argMax(writer, ts) AS writer,
                    max(ts) AS last_ts,
                    max(saved_at) AS last_saved_at,
                    groupUniqArray(user_id) AS owners,
-                   countIf(tombstoned_at IS NOT NULL) > 0 AS tombstoned,
-                   countIf(NOT is_saved OR user_id != {uid:String}) AS unsaved
+                   countIf({tombstoned}) > 0 AS tombstoned,
+                   countIf(NOT is_saved OR user_id != {{uid:String}}) AS unsaved
             FROM loom.conversations
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND agent = {agent:String} AND thread_id = {tid:String}
-              AND msg_id = {mid:String}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND agent = {{agent:String}} AND thread_id = {{tid:String}}
+              AND msg_id = {{mid:String}}
             """,
             params={
                 "org": org,
@@ -305,7 +340,7 @@ async def message_state(
         )
     if not row or not int(row["n"]):
         return None
-    return StoredMessage(
+    stored = StoredMessage(
         role=str(row["role"]),
         content=str(row["content"]),
         user_id=str(row.get("last_user_id") or "-"),
@@ -315,6 +350,41 @@ async def message_state(
         owners=tuple(sorted(str(o) for o in row["owners"])),
         tombstoned=bool(row["tombstoned"]),
         unsaved=int(row["unsaved"]),
+        writer=str(row.get("writer") or ""),
+    )
+    if not pg.enabled():
+        return stored
+    return _with_head(stored, await _head(org, namespace, (thread_id, agent, msg_id)), user_id)
+
+
+async def _head(
+    org: str, namespace: str, key: tuple[str, str, str]
+) -> pg_conversation_states.Head | None:
+    """The message's head; None for a key Postgres cannot store, which has none."""
+    if pg.unstorable((org, namespace, *key)):
+        return None
+    return (await pg_conversation_states.read_by_keys([(org, namespace, key)])).get(
+        (org, namespace, key)
+    )
+
+
+def _with_head(
+    stored: StoredMessage, head: pg_conversation_states.Head | None, user_id: str
+) -> StoredMessage:
+    """Under the Postgres authority a message's saved state is its head's, exact at its
+    commit, whatever the rows' flags say: its saver is one of the owners and the message's
+    user, and its rows are saved for `user_id` only when the head is saved by that user."""
+    saver = head.user_id if head is not None and head.user_id not in ("-", "") else ""
+    saved = head is not None and head.is_saved
+    return stored.model_copy(
+        update={
+            "user_id": saver or stored.user_id,
+            "saved_at": to_naive_utc(head.saved_at) if saved and head is not None else None,
+            "owners": tuple(sorted({*stored.owners, saver} - {""})),
+            "tombstoned": stored.tombstoned
+            or (head is not None and head.tombstoned_at is not None),
+            "unsaved": 0 if saved and saver == user_id else 1,
+        }
     )
 
 
@@ -363,39 +433,44 @@ async def embedding_state(
     many of its live rows still lack the saved flag or the owner. `role` and
     `content` are the turn this agent holds under the key."""
     ch = ch or _default_client()
+    # The message's copies under any agent, whose tombstones the turn reads.
+    copies = _live(
+        "org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String} "
+        "AND msg_id = {mid:String}"
+    )
     with own_write_reads():
         row = await ch.query_one(
-            """
-            WITH agent = {agent:String} AND tombstoned_at IS NULL AS live
-            SELECT countIf(live AND embedding_model = {model:String}
+            f"""
+            WITH agent = {{agent:String}} AND tombstoned_at IS NULL AS live
+            SELECT countIf(live AND embedding_model = {{model:String}}
                            AND embedding_dim > 0) AS current,
-                   countIf(live AND (NOT is_saved OR user_id != {uid:String})) AS unsaved,
-                   countIf(live AND user_id NOT IN ('-', '', {uid:String})) AS foreign,
-                   countIf(tombstoned_at IS NULL AND embedding_model = {model:String}
+                   countIf(live AND (NOT is_saved OR user_id != {{uid:String}})) AS unsaved,
+                   countIf(live AND user_id NOT IN ('-', '', {{uid:String}})) AS foreign,
+                   countIf(tombstoned_at IS NULL AND embedding_model = {{model:String}}
                            AND embedding_dim > 0) AS key_current,
-                   countIf(tombstoned_at IS NULL AND embedding_model = {model:String}
-                           AND user_id NOT IN ('-', '', {uid:String})) AS key_foreign,
-                   countIf(agent != {agent:String} AND tombstoned_at IS NULL
-                           AND embedding_model = {model:String}
+                   countIf(tombstoned_at IS NULL AND embedding_model = {{model:String}}
+                           AND user_id NOT IN ('-', '', {{uid:String}})) AS key_foreign,
+                   countIf(agent != {{agent:String}} AND tombstoned_at IS NULL
+                           AND embedding_model = {{model:String}}
                            AND agent NOT IN (
                                SELECT agent FROM loom.conversations
-                               WHERE org = {org:String} AND namespace = {ns:String}
-                                 AND thread_id = {tid:String} AND msg_id = {mid:String}
-                                 AND tombstoned_at IS NULL AND role = {role:String}
-                                 AND lower(hex(SHA256(content))) = {sha:String}))
+                               WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                                 AND thread_id = {{tid:String}} AND msg_id = {{mid:String}}
+                                 AND {copies} AND role = {{role:String}}
+                                 AND lower(hex(SHA256(content))) = {{sha:String}}))
                            AS key_other_agent,
-                   maxOrNullIf(ts, embedding_model = {model:String}) AS version_ts,
+                   maxOrNullIf(ts, embedding_model = {{model:String}}) AS version_ts,
                    (SELECT count() FROM loom.conversations
-                    WHERE org = {org:String} AND namespace = {ns:String}
-                      AND thread_id = {tid:String} AND msg_id = {mid:String}
-                      AND agent != {agent:String} AND tombstoned_at IS NULL
+                    WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                      AND thread_id = {{tid:String}} AND msg_id = {{mid:String}}
+                      AND agent != {{agent:String}} AND {copies}
                       AND role IN ('user', 'assistant')
-                      AND NOT (role = {role:String}
-                               AND lower(hex(SHA256(content))) = {sha:String}))
+                      AND NOT (role = {{role:String}}
+                               AND lower(hex(SHA256(content))) = {{sha:String}}))
                        AS key_other_turn
             FROM loom.conversation_embeddings FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND thread_id = {tid:String} AND msg_id = {mid:String}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND thread_id = {{tid:String}} AND msg_id = {{mid:String}}
             """,
             params={
                 "org": org,
@@ -439,6 +514,10 @@ async def saved_message_owner(
     while the append was embedding marked the rows it could see, not this one."""
     if table not in SAVED_MESSAGE_TABLES:
         raise ValueError(f"not a saved-message table: {table}")
+    if table == "loom.conversations" and pg.enabled():
+        # The head, exact at its commit: its publication may not have landed yet.
+        head = await _head(org, namespace, (thread_id, agent, msg_id))
+        return head.user_id if head is not None and head.is_saved else None
     ch = ch or _default_client()
     final = " FINAL" if table == "loom.conversation_embeddings" else ""
     with own_write_reads():
@@ -464,6 +543,24 @@ async def saved_message_owner(
 SAVED_MESSAGE_TABLES = ("loom.conversations", "loom.conversation_embeddings")
 
 
+def _embedding_versions(replace: str, where: str) -> str:
+    """A new version of each of a turn's embedding rows that `where` selects, with the
+    columns `replace` sets. It copies the row's latest version (`FINAL`, so a row handed to
+    another agent's copy is that copy's) at its own `ts`, and the later insert wins the
+    tie (`ReplacingMergeTree(ts)`). `where` runs in a subquery: beside the `REPLACE` it
+    would read the replaced values."""
+    return f"""
+        INSERT INTO loom.conversation_embeddings
+        SELECT * REPLACE ({replace})
+        FROM (
+            SELECT * FROM loom.conversation_embeddings FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND agent = {{agent:String}} AND thread_id = {{tid:String}}
+              AND msg_id = {{mid:String}} AND {where}
+        )
+        """
+
+
 async def mark_message_saved(
     table: str,
     org: str,
@@ -480,12 +577,38 @@ async def mark_message_saved(
     run_id included — as written. A synchronous mutation, so the next
     saved-message search sees it; rows already saved for the user are skipped.
 
-    Only rows nobody owns ('-') or `user_id` owns are claimed, in the mutation
-    itself: mutations on a table apply in order, so of two saves claiming one
-    unowned turn the first takes it and the second matches nothing."""
+    Only rows nobody owns ('-') or `user_id` owns are claimed. Under ClickHouse-only
+    the mutation itself decides: mutations on a table apply in order, so of two saves
+    claiming one unowned turn the first takes it and the second matches nothing. Under
+    the Postgres authority an embedding row takes a version row instead, an insert of
+    what a sequential read selects, so only `saved_message_write_lock`, which the
+    callers hold, keeps two saves apart; a turn's rows are refused, since its head takes
+    the save (`state_saves.claim`)."""
     if table not in SAVED_MESSAGE_TABLES:
         raise ValueError(f"not a saved-message table: {table}")
+    if table == "loom.conversations" and pg.enabled():
+        raise ValueError("under the Postgres authority a save claims the message's head")
     ch = ch or _default_client()
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "tid": thread_id,
+        "mid": msg_id,
+        "uid": user_id,
+        # bound: a replicated table refuses now64() in the ClickHouse-only mutation
+        "at": naive_utc_now(),
+    }
+    if table == "loom.conversation_embeddings" and pg.enabled():
+        sql = _embedding_versions(
+            "true AS is_saved, {uid:String} AS user_id, "
+            "coalesce(saved_at, {at:DateTime64(3, 'UTC')}) AS saved_at",
+            "tombstoned_at IS NULL AND user_id IN ('-', '', {uid:String}) "
+            "AND (NOT is_saved OR user_id != {uid:String})",
+        )
+        with sequential_reads():
+            await ch.execute(sql, params)
+        return
     await ch.execute(
         f"""
         ALTER TABLE {table}
@@ -498,17 +621,42 @@ async def mark_message_saved(
           AND (NOT is_saved OR user_id != {{uid:String}})
         SETTINGS mutations_sync = 2
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "agent": agent,
-            "tid": thread_id,
-            "mid": msg_id,
-            "uid": user_id,
-            # bound: a replicated table refuses now64() in a mutation
-            "at": naive_utc_now(),
-        },
+        params=params,
     )
+
+
+async def write_saved_embeddings(
+    org: str,
+    namespace: str,
+    agent: str,
+    thread_id: str,
+    msg_id: str,
+    *,
+    user_id: str,
+    is_saved: bool,
+    saved_at: datetime | None,
+    ch: _CHClient,
+) -> None:
+    """Under the Postgres authority, after a ClickHouse restore: a version row of each
+    live embedding row of a turn with the saver, flag and `saved_at` its head holds. The
+    head decides then, so unlike `mark_message_saved` no owner check applies."""
+    sql = _embedding_versions(
+        "{saved:Bool} AS is_saved, {uid:String} AS user_id, "
+        "{at:Nullable(DateTime64(3, 'UTC'))} AS saved_at",
+        "tombstoned_at IS NULL",
+    )
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "tid": thread_id,
+        "mid": msg_id,
+        "uid": user_id,
+        "saved": is_saved,
+        "at": saved_at,
+    }
+    with sequential_reads():
+        await ch.execute(sql, params)
 
 
 async def unsave_message(
@@ -527,11 +675,14 @@ async def unsave_message(
     """Withdraw `user_id`'s saved rows of a turn in `table` (one of
     SAVED_MESSAGE_TABLES): clear the flag, or remove an unrecorded transcript
     and retire its vector. Only rows saved by that user change. The synchronous
-    mutation makes the next saved-message search omit the turn."""
+    mutation makes the next saved-message search omit the turn. Under the Postgres
+    authority an embedding row takes a version row instead, as `mark_message_saved`
+    writes it."""
     if table not in SAVED_MESSAGE_TABLES:
         raise ValueError(f"not a saved-message table: {table}")
     ch = ch or _default_client()
-    removing_embedding = remove and table == "loom.conversation_embeddings"
+    embeddings = table == "loom.conversation_embeddings"
+    removing_embedding = remove and embeddings
     if removing_embedding:
         # One vector can index another agent's live copy of this turn.
         await tombstone_embeddings(
@@ -544,6 +695,42 @@ async def unsave_message(
             preserve_saved=False,
             ch=ch,
         )
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "tid": thread_id,
+        "mid": msg_id,
+        "uid": user_id,
+        "when": when,
+    }
+    if embeddings and pg.enabled():
+        replace = "false AS is_saved, NULL AS saved_at"
+        where = "is_saved AND user_id = {uid:String}"
+        if remove:
+            replace += ", {when:DateTime} AS tombstoned_at"
+        else:
+            where = "tombstoned_at IS NULL AND " + where
+        with sequential_reads():
+            await ch.execute(_embedding_versions(replace, where), params)
+        return
+    if table == "loom.conversations" and pg.enabled():
+        # The head takes the unsave (`state_saves`); a removing one deletes the rows the
+        # claim covered, which keep the user their writer wrote. A saved head holds no
+        # tombstone, so the rows' stamp is the whole liveness test.
+        if remove:
+            await ch.execute(
+                f"""
+                DELETE FROM loom.conversations
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND agent = {{agent:String}} AND thread_id = {{tid:String}}
+                  AND msg_id = {{mid:String}} AND {turn_liveness.stamp_sql()}
+                  AND user_id IN ('-', '', {{uid:String}})
+                SETTINGS lightweight_deletes_sync = 2
+                """,
+                params=params,
+            )
+        return
     deleting = remove and table == "loom.conversations"
     tombstone = ", tombstoned_at = {when:DateTime}" if removing_embedding else ""
     statement = (
@@ -562,15 +749,7 @@ async def unsave_message(
           AND is_saved AND user_id = {{uid:String}}
         SETTINGS {sync} = 2
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "agent": agent,
-            "tid": thread_id,
-            "mid": msg_id,
-            "uid": user_id,
-            "when": when,
-        },
+        params=params,
     )
 
 
@@ -591,16 +770,12 @@ async def list_saved_messages(
     (saved_at, thread_id, msg_id). Grouped per message: a save racing a
     transcript append can leave two rows of one turn, and a page lists it once.
     `before` is the last key of the previous page. `content` is the message's first
-    `listed` characters, what the listing checks and cuts."""
+    `listed` characters, what the listing checks and cuts.
+
+    Under the Postgres authority the saved keys and their `saved_at` are the user's
+    claims in the projection, or the thread's versions when the call names one, each
+    confirmed on its latest version."""
     ch = ch or _default_client()
-    where = [
-        "org = {org:String}",
-        "namespace = {ns:String}",
-        "c.saved_at IS NOT NULL",
-        "is_saved",
-        "tombstoned_at IS NULL",
-        "user_id = {uid:String}",
-    ]
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -608,13 +783,30 @@ async def list_saved_messages(
         "lim": int(limit),
         "listed": int(listed),
     }
+    where = ["org = {org:String}", "namespace = {ns:String}"]
+    saved_at, joined = "c.saved_at", ""
+    if pg.enabled():
+        bound = _THREAD_BOUND
+        if not conversation_id:
+            bound = turn_saves.claimed_bound(_NAMESPACE_STATES, "{uid:String}")
+        # A saved key's latest version holds no tombstone: a tombstone is terminal.
+        where += [turn_liveness.stamp_sql(), turn_saves.saved_by_sql("{uid:String}", bound)]
+        saved_at = f"states.{turn_saves.SAVED_AT}"
+        joined = turn_saves.state_join(bound)
+    else:
+        where += [
+            "c.saved_at IS NOT NULL",
+            "is_saved",
+            "tombstoned_at IS NULL",
+            "user_id = {uid:String}",
+        ]
     if agent not in ("*", "-"):
         where.append("agent = {agent:String}")
         params["agent"] = agent
     if conversation_id:
         where.append("thread_id = {tid:String}")
         params["tid"] = conversation_id
-    where.extend(scope_where(scope, params))
+    where.extend(_read_scope(scope, params))
     having = ""
     if before is not None:
         having = (
@@ -626,8 +818,8 @@ async def list_saved_messages(
         f"""
         SELECT thread_id, msg_id, any(role) AS role,
                argMax(substringUTF8(content, 1, {{listed:UInt32}}), ts) AS content,
-               max(c.saved_at) AS saved_at
-        FROM loom.conversations AS c
+               max({saved_at}) AS saved_at
+        FROM loom.conversations AS c{joined}
         WHERE {" AND ".join(where)}
         GROUP BY thread_id, msg_id
         {having}
@@ -636,6 +828,20 @@ async def list_saved_messages(
         """,
         params=params,
     )
+
+
+_NAMESPACE_STATES = "org = {org:String} AND namespace = {ns:String}"
+
+
+def _read_scope(scope: ReadFilters, params: dict[str, Any]) -> list[str]:
+    """`scope_where` over the messages the user `{uid}` saved. Under the Postgres authority
+    each one's user is its saver, so an own_user token reads them only as that user."""
+    if not pg.enabled():
+        return scope_where(scope, params)
+    if not scope.narrowed:
+        return []
+    params["scope_uid"] = scope.user_id
+    return ["{uid:String} = {scope_uid:String}"]
 
 
 async def saved_message_ids(
@@ -656,10 +862,12 @@ async def saved_message_ids(
         "namespace = {ns:String}",
         "thread_id = {tid:String}",
         "msg_id IN {mids:Array(String)}",
-        "is_saved",
-        "tombstoned_at IS NULL",
-        "user_id = {uid:String}",
     ]
+    if pg.enabled():
+        bound = _THREAD_BOUND + " AND msg_id IN {mids:Array(String)}"
+        where += [turn_liveness.stamp_sql(), turn_saves.saved_by_sql("{uid:String}", bound)]
+    else:
+        where += ["is_saved", "tombstoned_at IS NULL", "user_id = {uid:String}"]
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -670,7 +878,7 @@ async def saved_message_ids(
     if agent not in ("*", "-"):
         where.append("agent = {agent:String}")
         params["agent"] = agent
-    where.extend(scope_where(scope, params))
+    where.extend(_read_scope(scope, params))
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT msg_id FROM loom.conversations
@@ -679,104 +887,6 @@ async def saved_message_ids(
         params=params,
     )
     return {str(r["msg_id"]) for r in rows}
-
-
-async def lexical_saved_messages(
-    org: str,
-    namespace: str,
-    agent: str,
-    tokens: list[str],
-    *,
-    scope: ReadFilters,
-    user_id: str,
-    conversation_id: str | None = None,
-    role: str | None = None,
-    limit: int = 20,
-    ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
-    """Okapi BM25 over the whole text of `user_id`'s saved messages, best
-    first, rows scoring 0 dropped. The corpus is one user's explicit saves, so
-    its statistics (size, average length, per-token document frequency) are
-    computed in the same statement rather than kept in a term-frequency view.
-    One row per message: a save racing an append can leave two rows of a turn."""
-    if not tokens:
-        return []
-    ch = ch or _default_client()
-    where = [
-        "org = {org:String}",
-        "namespace = {ns:String}",
-        "is_saved",
-        "tombstoned_at IS NULL",
-        "user_id = {uid:String}",
-    ]
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "uid": user_id,
-        "toks": list(tokens),
-        "lim": int(limit),
-    }
-    if agent not in ("*", "-"):
-        where.append("agent = {agent:String}")
-        params["agent"] = agent
-    if conversation_id:
-        where.append("thread_id = {tid:String}")
-        params["tid"] = conversation_id
-    if role:
-        where.append("role = {role:String}")
-        params["role"] = role
-    where.extend(scope_where(scope, params))
-    words = f"arrayFilter(t -> length(t) >= {bm25.MIN_TERM_LEN}, splitByNonAlpha(lowerUTF8(body)))"
-    score = bm25.bm25_sum_sql(
-        "[tf]",
-        "[log(1 + (s.n - count() OVER (PARTITION BY word) + 0.5) / "
-        "(count() OVER (PARTITION BY word) + 0.5))]",
-        dl="dl",
-        avgdl="greatest(s.avgdl, 1.0)",
-    )
-    # Count matching terms as rows; capturing every document's word array in a
-    # lambda over query tokens copies that array once per token.
-    with caller_shaped():
-        return await ch.query_all(
-            f"""
-            WITH docs AS (
-                SELECT thread_id, msg_id, any(role) AS msg_role, argMax(content, ts) AS body,
-                       max(ts) AS saved_at, {words} AS words
-                FROM loom.conversations
-                WHERE {" AND ".join(where)}
-                GROUP BY thread_id, msg_id
-            ),
-            stats AS (
-                SELECT count() AS n, avg(length(words)) AS avgdl FROM docs
-            ),
-            terms AS (
-                SELECT thread_id, msg_id, word, count() AS tf,
-                       any(dl) AS dl, any(saved_at) AS saved_at
-                FROM (
-                    SELECT thread_id, msg_id, saved_at, words, length(words) AS dl FROM docs
-                )
-                ARRAY JOIN words AS word
-                WHERE word IN {{toks:Array(String)}}
-                GROUP BY thread_id, msg_id, word
-            ),
-            scored AS (
-                SELECT thread_id, msg_id, saved_at, {score} AS term_score
-                FROM terms CROSS JOIN stats AS s
-            ),
-            ranked AS (
-                SELECT thread_id, msg_id, max(saved_at) AS saved_at, sum(term_score) AS score
-                FROM scored
-                GROUP BY thread_id, msg_id
-                ORDER BY score DESC, saved_at DESC
-                LIMIT {{lim:UInt32}}
-            )
-            SELECT d.thread_id AS thread_id, d.msg_id AS msg_id, d.msg_role AS role,
-                   d.body AS content, d.saved_at AS saved_at, r.score AS score
-            FROM ranked AS r INNER JOIN docs AS d USING (thread_id, msg_id)
-            ORDER BY score DESC, saved_at DESC
-            """,
-            params=params,
-        )
 
 
 async def namespace_logging_enabled(
@@ -795,8 +905,12 @@ async def namespace_logging_enabled(
     are both "nobody has expressed a preference": defaulting those to on would
     keep transcripts for a namespace whose owner never answered the question.
 
-    Turn it on per namespace with `conversation.set_logging` or that switch.
+    Turn it on per namespace with `conversation.set_logging` or that switch. Under the
+    Postgres authority it reads the registry's head.
     """
+    if pg.enabled():
+        row = await pg_registry.row(org, namespace, ("conversation_logging_enabled",))
+        return bool(row and row["conversation_logging_enabled"])
     ch = ch or _default_client()
     r = await ch.query_one(
         """
@@ -810,6 +924,38 @@ async def namespace_logging_enabled(
     if r is None or r.get("e") is None:
         return False
     return bool(r["e"])
+
+
+# The registry columns session reach reads.
+_REACH_COLUMNS = ("namespace", "owner_email", "conversation_logging_enabled", "retention_days")
+
+
+async def session_reach_rows(
+    org: str, namespaces: list[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The directory facts session reach reads for each of `namespaces` that has a row: its
+    owner, its Record conversations switch and its retention days, with the org's retention
+    days beside them. Primary-key lookups on (org, namespace). Under the Postgres authority
+    one Postgres statement reads the registry's head and the org's retention days."""
+    if pg.enabled():
+        return await pg_registry.select(
+            (*_REACH_COLUMNS, pg_registry.ORG_DAYS),
+            "org = $1 AND namespace = ANY($2::text[])",
+            org,
+            list(namespaces),
+        )
+    ch = ch or _default_client()
+    return await ch.query_all(
+        """
+        SELECT namespace, owner_email, conversation_logging_enabled, retention_days,
+               (SELECT any(retention_days) FROM loom.org_retention FINAL
+                WHERE org = {org:String}) AS org_retention_days
+        FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+        LIMIT {n:UInt32}
+        """,
+        params={"org": org, "nss": list(namespaces), "n": len(namespaces)},
+    )
 
 
 async def insert_thread(
@@ -905,93 +1051,68 @@ def embedding_insert_settings(vector: list[float]) -> dict[str, Any]:
     return committed_insert_settings()
 
 
-async def tombstone_thread(
+# A thread metadata row that shows the titler's work: a title, or its mark that it
+# refused one (`shows_titler_work` in Python). Binds `refused` to TITLE_REFUSED.
+TITLED_ROW = "(title != '' OR JSONExtractBool(metadata, {refused:String}))"
+# Thread metadata ClickHouse reads as a JSON object (`readable_metadata` in Python). The
+# titler leaves a thread with any other alone: its refusal mark would replace it.
+READABLE_METADATA = "(JSONType(metadata) = 'Object')"
+
+
+async def untitle_emptied_threads(
     org: str,
     namespace: str,
-    agent: str,
-    thread_id: str,
+    thread_ids: Collection[str],
     *,
     when: datetime,
     ch: _CHClient | None = None,
-) -> dict[str, int]:
-    """Soft-delete one thread: messages + thread row + the embeddings no other agent
-    holds (see `tombstone_embeddings`).
-
-    Sets `tombstoned_at = when`; read paths here filter
-    `tombstoned_at IS NULL`, so rows vanish from subsequent fetch / list
-    / search / count. Returns `{table_name: rows tombstoned}`; for
-    loom.conversation_embeddings, turns (one per turn however many embedding models
-    hold it).
-    """
+) -> None:
+    """Blank the title, and drop the titler's refusal mark, of each of `thread_ids` that
+    holds no live turn of any agent: the titler wrote them from the turns just removed.
+    The row stays live, so the titler titles the thread again once turns reach it. A new
+    ReplacingMergeTree(updated_at) version per row, not a mutation; an equal `updated_at`
+    keeps the later insert. Under the Postgres authority the thread heads are blanked
+    (`pg_threads.untitle`) and their publications carry it here."""
+    if not thread_ids:
+        return
     ch = ch or _default_client()
-    params = {
-        "org": org,
-        "ns": namespace,
-        "agent": agent,
-        "tid": thread_id,
-        "now": when,
-    }
-    counts: dict[str, int] = {}
-
-    # 1. Embeddings: every turn the agent logged in the thread, a compacted one too.
-    await tombstone_embeddings(org, namespace, agent, thread_id, msg_ids=None, when=when, ch=ch)
-
-    # 2. Messages.
-    await ch.execute(
-        """
-        ALTER TABLE loom.conversations
-        UPDATE tombstoned_at = {now:DateTime}
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND agent = {agent:String}
-          AND thread_id = {tid:String} AND tombstoned_at IS NULL
-        SETTINGS mutations_sync = 2
-        """,
-        params=params,
-    )
-    msg_n = await ch.query_one(
-        """
-        SELECT count() AS n FROM loom.conversations
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND agent = {agent:String}
-          AND thread_id = {tid:String} AND tombstoned_at IS NOT NULL
-        """,
-        params=params,
-    )
-    counts["loom.conversations"] = int(msg_n["n"]) if msg_n else 0
-
-    # 3. Embeddings again, for a turn appended during the delete
-    # (`tombstone_embedding_if_message_gone` says why this closes the race).
-    await tombstone_embeddings(org, namespace, agent, thread_id, msg_ids=None, when=when, ch=ch)
-    # One per turn (FINAL, however many embedding models hold it), earlier calls'
-    # tombstones included, as the messages count is. Sequential: the tombstones are
-    # inserts, which another replica may not have yet.
+    if pg.enabled():
+        # The titles are the heads': ClickHouse finds the emptied threads, Postgres blanks.
+        live = await thread_turns.live_threads(org, namespace, thread_ids, ch=ch)
+        await pg_threads.untitle(org, namespace, set(thread_ids) - live)
+        return
+    # Sequential: a title another replica wrote, and the turns' waited tombstones.
     with sequential_reads():
-        emb_n = await ch.query_one(
+        rows = await ch.query_all(
             f"""
-            SELECT uniqExact(msg_id) AS n FROM loom.conversation_embeddings FINAL
+            SELECT {_THREAD_COLUMNS} FROM loom.conversation_threads FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND thread_id = {{tid:String}} AND tombstoned_at IS NOT NULL
-              AND {_THREAD_TURNS}
+              AND thread_id IN {{tids:Array(String)}} AND tombstoned_at IS NULL
+              AND {TITLED_ROW}
+              AND thread_id NOT IN (
+                  SELECT thread_id FROM loom.conversations
+                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                    AND thread_id IN {{tids:Array(String)}} AND tombstoned_at IS NULL
+              )
             """,
-            params=params,
+            params={
+                "org": org,
+                "ns": namespace,
+                "tids": sorted(thread_ids),
+                "refused": TITLE_REFUSED,
+            },
         )
-    counts["loom.conversation_embeddings"] = int(emb_n["n"]) if emb_n else 0
-
-    # 4. Thread row.
-    await ch.execute(
-        """
-        ALTER TABLE loom.conversation_threads
-        UPDATE tombstoned_at = {now:DateTime}
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND agent = {agent:String}
-          AND thread_id = {tid:String} AND tombstoned_at IS NULL
-        SETTINGS mutations_sync = 2
-        """,
-        params=params,
-    )
-    counts["loom.conversation_threads"] = 1  # at most one thread row per identity tuple
-
-    return counts
+    if rows:
+        untitled = [
+            {
+                **r,
+                "title": "",
+                "metadata": without_title_refused(r["metadata"]),
+                "updated_at": max(when, r["updated_at"]),
+            }
+            for r in rows
+        ]
+        await ch.insert("loom.conversation_threads", untitled, settings=committed_insert_settings())
 
 
 # One turn of a thread, however many agents logged it: its id and its content, since a
@@ -1001,85 +1122,6 @@ async def tombstone_thread(
 # The cursor is a wire format the other build of a rollout reads, so carrying the hash
 # too is a change under docs/architecture/rolling-upgrades.md, rule 4.
 TURN = "msg_id, cityHash64(content)"
-
-
-async def search_substring(
-    org: str,
-    namespaces: list[str],
-    agent: str,
-    query: str,
-    *,
-    scope: ReadFilters,
-    thread_id: str | None = None,
-    role: str | None = None,
-    run_id: str | None = None,
-    user_id: str | None = None,
-    saved_only: bool = False,
-    limit: int = 50,
-    ch: _CHClient | None = None,
-) -> list[MessageRow]:
-    """Case-insensitive substring search over loom.conversations in
-    `namespaces`, in one statement.
-
-    The lexical fallback for conversation.search when the embedder is
-    unavailable. Ordering is `ts DESC` (recency-first); cosineDistance
-    is not relevant for substring matches.
-    """
-    ch = ch or _default_client()
-    where = [
-        "org = {org:String}",
-        "namespace IN {nss:Array(String)}",
-        "positionCaseInsensitive(content, {q:String}) > 0",
-        "tombstoned_at IS NULL",
-    ]
-    params: dict[str, Any] = {
-        "org": org,
-        "nss": list(namespaces),
-        "q": query,
-        "limit": int(limit),
-    }
-    # "*"/"-" spans every agent, as the vector search does.
-    if agent not in ("*", "-"):
-        where.append("agent = {agent:String}")
-        params["agent"] = agent
-    if thread_id:
-        where.append("thread_id = {thread_id:String}")
-        params["thread_id"] = thread_id
-    if role:
-        where.append("role = {role:String}")
-        params["role"] = role
-    if run_id is not None:
-        where.append("run_id = {run_id:String}")
-        params["run_id"] = run_id
-    if user_id is not None:
-        where.append("user_id = {user_id:String}")
-        params["user_id"] = user_id
-    where.extend(scope_where(scope, params))
-    if saved_only:
-        where.append("is_saved")
-
-    columns = """org, namespace, agent, thread_id, msg_id, role, content,
-               reasoning, user_id, run_id, metadata, tokens, ts"""
-    source = f"loom.conversations WHERE {' AND '.join(where)}"
-    if agent in ("*", "-"):
-        # Across agents a turn two agents logged comes back once, collapsed before the
-        # limit so the page holds `limit` turns, on the thread read's key (`TURN`) and as
-        # its first copy, the one a thread read shows.
-        source = f"""(
-            SELECT {columns} FROM {source}
-            ORDER BY ts ASC, agent ASC
-            LIMIT 1 BY namespace, thread_id, {TURN}
-        )"""
-    rows = await ch.query_all(
-        f"""
-        SELECT {columns}
-        FROM {source}
-        ORDER BY ts DESC
-        LIMIT {{limit:UInt32}}
-        """,
-        params=params,
-    )
-    return [_hydrate(r) for r in rows]
 
 
 async def list_thread(
@@ -1092,9 +1134,11 @@ async def list_thread(
     after: tuple[datetime, str] | None = None,
     limit: int = 500,
     order: str = "asc",
+    reach: Reach,
     ch: _CHClient | None = None,
 ) -> list[MessageRow]:
-    """Ordered messages within one thread, with optional cursor pagination.
+    """Ordered messages within one thread that the caller's `reach` holds, with optional
+    cursor pagination.
 
     `after`: `(ts, msg_id)` of the previous page's last row — returns
     only messages strictly after it. `run_id`: restrict to one agent run.
@@ -1106,18 +1150,19 @@ async def list_thread(
     """
     direction = "DESC" if str(order).lower() == "desc" else "ASC"
     ch = ch or _default_client()
-    where = [
-        "org = {org:String}",
-        "namespace = {ns:String}",
-        "thread_id = {tid:String}",
-        "tombstoned_at IS NULL",
-    ]
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
         "tid": thread_id,
         "limit": int(limit),
     }
+    where = [
+        "org = {org:String}",
+        "namespace = {ns:String}",
+        "thread_id = {tid:String}",
+        _live(_THREAD_BOUND),
+        reach_sql(reach, params),
+    ]
     if agent is not None:
         where.append("agent = {agent:String}")
         params["agent"] = agent
@@ -1141,7 +1186,7 @@ async def list_thread(
         params["run_id"] = run_id
 
     columns = """org, namespace, agent, thread_id, msg_id, role, content,
-               reasoning, user_id, run_id, metadata, tokens, ts"""
+               reasoning, user_id, run_id, metadata, tokens, ts, writer"""
     if agent is not None:
         # One agent's read pages its own rows as stored, in the one WHERE; its count is
         # the same rows (count_thread_msgs).
@@ -1159,16 +1204,23 @@ async def list_thread(
             ORDER BY ts ASC, msg_id ASC, cityHash64(content) ASC, agent ASC
             LIMIT 1 BY {TURN}
         )"""
-    rows = await ch.query_all(
-        f"""
+    order_by = f"ts {direction}, msg_id {direction}, cityHash64(content) {direction}"
+    sql = f"""
         SELECT {columns}
         FROM {source}
         {"WHERE " + " AND ".join(page_where) if page_where else ""}
-        ORDER BY ts {direction}, msg_id {direction}, cityHash64(content) {direction}
+        ORDER BY {order_by}
         LIMIT {{limit:UInt32}}
-        """,
-        params=params,
-    )
+        """
+    if pg.enabled():
+        # Each message shows its saver as its user, as a save's rewrite shows it
+        # ClickHouse-only (`turn_saves`).
+        user = turn_saves.user_column("c")
+        joined = turn_saves.state_join(_THREAD_BOUND)
+        sql = (
+            f"SELECT c.* REPLACE ({user} AS user_id) FROM ({sql}) AS c{joined} ORDER BY {order_by}"
+        )
+    rows = await ch.query_all(sql, params=params)
     return [_hydrate(r) for r in rows]
 
 
@@ -1178,10 +1230,11 @@ async def count_thread_msgs(
     agent: str | None,
     thread_id: str,
     *,
+    reach: Reach,
     ch: _CHClient | None = None,
 ) -> int:
-    """Turns in one (org, ns, agent, thread_id): the rows its list pages
-    through. `agent=None` counts every agent's distinct turns (`TURN`): two
+    """Turns in one (org, ns, agent, thread_id) that the caller's `reach` holds: the rows
+    its list pages through. `agent=None` counts every agent's distinct turns (`TURN`): two
     agents logging the same turn store it under one content-hashed id, which a
     read across agents shows once.
 
@@ -1190,6 +1243,7 @@ async def count_thread_msgs(
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace, "tid": thread_id}
+    reach_clause = reach_sql(reach, params)
     agent_clause = ""
     if agent is not None:
         agent_clause = "AND agent = {agent:String}"
@@ -1202,7 +1256,8 @@ async def count_thread_msgs(
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
           AND thread_id = {{tid:String}}
-          AND tombstoned_at IS NULL
+          AND {_live(_THREAD_BOUND)}
+          AND {reach_clause}
           {agent_clause}
         """,
         params=params,
@@ -1220,16 +1275,18 @@ async def recent_threads(
     agent: str | None = None,
     count_turns: bool = True,
     last_turn: bool = True,
+    reach: Reach,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The namespace's threads with a live message in the window. Most recent first, ties
-    by thread_id; `offset` skips that many. Each carries its message count and first/last
-    seen. `count_turns`: the message count is the thread's distinct turns, as an opened
-    thread shows; off, the window's raw row count (for a caller that does not read the
-    count). `last_turn`: the latest message's agent (`last_agent`), role and first
+    """The namespace's threads with a live message in the caller's `reach` in the window.
+    Most recent first, ties by thread_id; `offset` skips that many. Each carries its message
+    count, first/last seen and last turn, all read from the turns in reach. `count_turns`:
+    the message count is the thread's distinct turns, as an opened thread shows; off, the
+    window's raw row count (for a caller that does not read the count). `last_turn`: the
+    latest message's agent (`last_agent`), role and first
     `THREAD_EXCERPT_CHARS + LISTED_MARGIN_CHARS` characters (`last_content`, so the listing
     can check them for a high shape before it cuts the excerpt); off, they are empty. With
-    both off the page is one statement."""
+    both off, the page's threads are not read whole."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -1238,29 +1295,17 @@ async def recent_threads(
         "lim": limit,
         "off": offset,
     }
+    # Both statements: a thread with no turn in reach is not listed, and the count and the
+    # last turn of a listed one are read from the turns in reach.
+    reach_clause = reach_sql(reach, params)
     agent_clause = ""
     if agent:
         agent_clause = " AND agent = {agent:String}"
         params["agent"] = agent
-    rows = await ch.query_all(
-        f"""
-        SELECT
-            thread_id,
-            count()                                          AS msg_count,
-            min(ts)                                          AS first_seen,
-            max(ts)                                          AS last_seen
-        FROM loom.conversations
-        WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
-          AND ts > now() - toIntervalDay({{wd:UInt32}})
-          AND tombstoned_at IS NULL
-          {agent_clause}
-        GROUP BY thread_id
-        ORDER BY last_seen DESC, thread_id ASC
-        LIMIT {{lim:UInt32}} OFFSET {{off:UInt32}}
-        """,
-        params=params,
-    )
+    if pg.enabled():
+        rows = await _recent_live_threads(ch, params, reach_clause + agent_clause)
+    else:
+        rows = await _recent_unstamped_threads(ch, params, reach_clause, agent_clause)
     blank = {"last_agent": "", "last_role": "", "last_content": ""}
     if not rows or not (count_turns or last_turn):
         return [{**r, **blank} for r in rows]
@@ -1285,7 +1330,8 @@ async def recent_threads(
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
           AND thread_id IN {{tids:Array(String)}}
-          AND tombstoned_at IS NULL
+          AND {_live(_THREADS_BOUND)}
+          AND {reach_clause}
           {agent_clause}
         GROUP BY thread_id
         """,
@@ -1312,6 +1358,95 @@ async def recent_threads(
             }
         )
     return out
+
+
+async def _recent_unstamped_threads(
+    ch: _CHClient, params: dict[str, Any], reach_clause: str, agent_clause: str
+) -> list[dict[str, Any]]:
+    """`recent_threads`' page ClickHouse-only, where a removed turn's rows carry a stamp:
+    one statement over the window's unstamped rows."""
+    return await ch.query_all(
+        f"""
+        SELECT
+            thread_id,
+            count()                                          AS msg_count,
+            min(ts)                                          AS first_seen,
+            max(ts)                                          AS last_seen
+        FROM loom.conversations
+        WHERE org = {{org:String}}
+          AND namespace = {{ns:String}}
+          AND ts > now() - toIntervalDay({{wd:UInt32}})
+          AND tombstoned_at IS NULL
+          AND {reach_clause}
+          {agent_clause}
+        GROUP BY thread_id
+        ORDER BY last_seen DESC, thread_id ASC
+        LIMIT {{lim:UInt32}} OFFSET {{off:UInt32}}
+        """,
+        params=params,
+    )
+
+
+# not a setting: the least a short page of `recent_threads` widens its candidates by
+_RECENT_WIDEN = 4
+
+
+async def _recent_live_threads(
+    ch: _CHClient, params: dict[str, Any], terms: str
+) -> list[dict[str, Any]]:
+    """`recent_threads`' page under the Postgres authority, where a removed turn's rows
+    carry no stamp. Candidate threads come from their unstamped rows, and the page from
+    their live turns in the window: the candidates widen until the page's last thread sorts
+    before every thread they leave out."""
+    limit, offset = int(params["lim"]), int(params["off"])
+    end = offset + limit
+    asked = offset + 2 * limit
+    recent = "ts > now() - toIntervalDay({wd:UInt32})"
+    while True:
+        candidates = await ch.query_all(
+            f"""
+            SELECT thread_id, max(ts) AS last_seen
+            FROM loom.conversations
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND {recent} AND {turn_liveness.stamp_sql()} AND {terms}
+            GROUP BY thread_id
+            ORDER BY last_seen DESC, thread_id ASC
+            LIMIT {{asked:UInt32}}
+            """,
+            params={**params, "asked": asked},
+        )
+        kept: list[dict[str, Any]] = []
+        for part in chunks([str(r["thread_id"]) for r in candidates]):
+            kept += await ch.query_all(
+                f"""
+                SELECT thread_id, count() AS msg_count, min(ts) AS first_seen,
+                       max(ts) AS last_seen
+                FROM loom.conversations
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND thread_id IN {{tids:Array(String)}} AND {recent}
+                  AND {_live(_THREADS_BOUND)} AND {terms}
+                GROUP BY thread_id
+                """,
+                params={**params, "tids": part},
+            )
+        # Newest live turn first, ties by thread_id.
+        kept.sort(key=lambda r: str(r["thread_id"]))
+        kept.sort(key=lambda r: r["last_seen"], reverse=True)
+        if len(candidates) < asked:
+            break
+        # A thread left out has no live turn newer than the last candidate's rows.
+        if len(kept) >= end and _sorts_before(kept[end - 1], candidates[-1]):
+            break
+        asked *= max(_RECENT_WIDEN, math.ceil(2 * limit / max(len(kept), 1)))
+    return kept[offset:end]
+
+
+def _sorts_before(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Whether thread `a` comes no later than `b` in the list: newer first, ties by
+    thread_id."""
+    if a["last_seen"] != b["last_seen"]:
+        return bool(a["last_seen"] > b["last_seen"])
+    return str(a["thread_id"]) <= str(b["thread_id"])
 
 
 async def thread_titles(
@@ -1342,24 +1477,68 @@ async def live_threads(
     namespace: str,
     thread_ids: list[str],
     *,
+    reach: Reach,
     ch: _CHClient | None = None,
 ) -> set[str]:
-    """Those of `thread_ids` that hold a live message in the namespace. A deleted or
+    """Those of `thread_ids` that hold a live message in the namespace within the caller's
+    `reach`, as `conversation.get` opens a thread from its turns in reach. A deleted or
     erased thread's tombstoned messages count for nothing. The caller binds a list that
     fits one parameter."""
     if not thread_ids:
         return set()
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "tids": thread_ids, "n": len(thread_ids)}
+    reach_clause = reach_sql(reach, params)
     rows = await ch.query_all(
-        """
+        f"""
         SELECT DISTINCT thread_id FROM loom.conversations
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND thread_id IN {tids:Array(String)} AND tombstoned_at IS NULL
-        LIMIT {n:UInt32}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND thread_id IN {{tids:Array(String)}} AND {_live(_THREADS_BOUND)}
+          AND {reach_clause}
+        LIMIT {{n:UInt32}}
         """,
-        params={"org": org, "ns": namespace, "tids": thread_ids, "n": len(thread_ids)},
+        params=params,
     )
     return {str(r["thread_id"]) for r in rows}
+
+
+async def live_turns(
+    org: str,
+    namespace: str,
+    thread_ids: list[str],
+    msg_ids: list[str],
+    *,
+    reach: Reach,
+    ch: _CHClient | None = None,
+) -> dict[str, set[str]]:
+    """Of `thread_ids`, each that holds a live message in the namespace within the caller's
+    `reach`, with those of `msg_ids` that name a live message of it in reach. A thread whose
+    named messages were all deleted maps to an empty set. Each msg_id is matched in every
+    thread, so the caller keeps of a thread's ids those it asked of that thread, and binds
+    lists that fit one parameter."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "tids": thread_ids,
+        "mids": msg_ids,
+        "n": len(thread_ids),
+    }
+    reach_clause = reach_sql(reach, params)
+    rows = await ch.query_all(
+        f"""
+        SELECT thread_id,
+               groupUniqArrayIf(msg_id, msg_id IN {{mids:Array(String)}}) AS live_msgs
+        FROM loom.conversations
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND thread_id IN {{tids:Array(String)}} AND {_live(_THREADS_BOUND)}
+          AND {reach_clause}
+        GROUP BY thread_id
+        LIMIT {{n:UInt32}}
+        """,
+        params=params,
+    )
+    return {str(r["thread_id"]): {str(m) for m in r.get("live_msgs") or ()} for r in rows}
 
 
 async def live_messages(
@@ -1373,23 +1552,82 @@ async def live_messages(
     """Every live message of one thread, oldest first, a compaction summary ahead of
     the turns at its `ts` (it sits at its first source's `ts`, so it leads the window it
     was written over). loom.conversations is a plain MergeTree: FINAL is illegal there
-    (code 181), and conversation.append's existence check keeps msg_ids unique."""
+    (code 181), and conversation.append's existence check keeps msg_ids unique.
+
+    Under the Postgres authority the read is sequential: a compaction that missed an
+    earlier one's tombstones on a lagging replica would restate those turns again."""
     ch = ch or _default_client()
-    return await ch.query_all(
-        """
-        SELECT msg_id, role, content, ts, metadata, user_id, run_id, is_saved
-        FROM loom.conversations
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND agent = {agent:String}
-          AND thread_id = {tid:String}
-          AND tombstoned_at IS NULL
+    bound = _THREAD_BOUND + " AND agent = {agent:String}"
+    user, saved, joined = "user_id", "is_saved", ""
+    if pg.enabled():
+        # Each turn's saved state and user are its key's latest version (`turn_saves`).
+        user = f"{turn_saves.user_column()} AS user_id"
+        saved = f"states.{turn_saves.SAVED} AS is_saved"
+        joined = turn_saves.state_join(bound)
+    with sequential_reads() if pg.enabled() else contextlib.nullcontext():
+        return await ch.query_all(
+            f"""
+        SELECT msg_id, role, content, ts, metadata, {user}, run_id, {saved}, writer
+        FROM loom.conversations{joined}
+        WHERE org = {{org:String}}
+          AND namespace = {{ns:String}}
+          AND agent = {{agent:String}}
+          AND thread_id = {{tid:String}}
+          AND {_live(bound)}
         ORDER BY ts ASC,
           NOT (role = 'system' AND notEmpty(JSONExtractArrayRaw(metadata, 'compacted_from'))),
           msg_id ASC
         """,
-        params={"org": org, "ns": namespace, "agent": agent, "tid": thread_id},
+            params={"org": org, "ns": namespace, "agent": agent, "tid": thread_id},
+        )
+
+
+async def removed_msg_ids(
+    org: str,
+    namespace: str,
+    agent: str,
+    thread_id: str,
+    msg_ids: Collection[str],
+    writers: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Those of `msg_ids` whose turn in one agent's thread, written by one of `writers`,
+    was removed and left its tombstone (`conversation.undo_import`, a compaction): the
+    turns conversation.import answers `deleted` for, read on the rows its existence check
+    reads. A turn a session delete or an erasure purged has no row left and is not among
+    them. Another writer's turn is never read: its removal would answer whether it held a
+    given text."""
+    wanted = sorted({m for m in msg_ids if m})
+    if not wanted or not writers:
+        return set()
+    ch = ch or _default_client()
+    removed = turn_liveness.tombstoned_sql(
+        _THREAD_BOUND + " AND agent = {agent:String} AND msg_id IN {mids:Array(String)}",
+        heads=pg.enabled(),
     )
+    with own_write_reads():
+        rows = await ch.query_all(
+            f"""
+            SELECT DISTINCT msg_id FROM loom.conversations
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND thread_id = {{tid:String}} AND agent = {{agent:String}}
+              AND msg_id IN {{mids:Array(String)}}
+              AND writer IN {{writers:Array(String)}}
+              AND {removed}
+            LIMIT {{n:UInt32}}
+            """,
+            params={
+                "org": org,
+                "ns": namespace,
+                "agent": agent,
+                "tid": thread_id,
+                "mids": wanted,
+                "writers": sorted(set(writers)),
+                "n": len(wanted),
+            },
+        )
+    return {str(r["msg_id"]) for r in rows}
 
 
 async def tombstone_messages(
@@ -1446,16 +1684,18 @@ async def tombstone_embedding_if_message_gone(
 ) -> None:
     """Retire a late embedding if its source was removed while embedding ran.
 
-    Unsave deletes unrecorded transcripts; delete and compaction leave tombstones.
+    Unsave deletes unrecorded transcripts and a session delete purges its turns;
+    compaction leaves tombstones.
     Reconciliation keeps a live peer's vector and identity in either case.
     """
     ch = ch or _default_client()
+    gone = turn_liveness.removed_at_sql(_KEY_BOUND, heads=pg.enabled())
     with sequential_reads():
         row = await ch.query_one(
-            """
-            SELECT count() AS n, max(tombstoned_at) AS gone FROM loom.conversations
-            WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String}
-              AND thread_id = {tid:String} AND msg_id = {mid:String}
+            f"""
+            SELECT count() AS n, {gone} AS gone FROM loom.conversations
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
+              AND thread_id = {{tid:String}} AND msg_id = {{mid:String}}
             """,
             params={"org": org, "ns": namespace, "agent": agent, "tid": thread_id, "mid": msg_id},
         )
@@ -1471,16 +1711,6 @@ async def tombstone_embedding_if_message_gone(
         )
 
 
-# Every embedding row of an agent's turns in a thread: rows it wrote (one whose message
-# row is gone included: the conversation retention TTL expires message rows only), and
-# rows of a turn it logged that another agent wrote last.
-_THREAD_TURNS = """(agent = {agent:String} OR msg_id IN (
-            SELECT msg_id FROM loom.conversations
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND agent = {agent:String} AND thread_id = {tid:String}
-          ))"""
-
-
 # Rows written by build N-1 and by earlier builds hold the first 240 characters of the
 # turn, and a re-embed keeps that excerpt. A row's excerpt is compared whole against a
 # peer's content cut at this length and at EMBEDDED_EXCERPT_CHARS. It is not
@@ -1488,26 +1718,38 @@ _THREAD_TURNS = """(agent = {agent:String} OR msg_id IN (
 _SHORT_EXCERPT_CHARS = 240  # not a setting: stored rows are matched at this length
 
 
-# Live copies of the thread's turns that search indexes (user and
-# assistant turns, and compaction summaries); `full` is the text append embeds.
-_PEER_TURNS = """
-    SELECT msg_id, agent, role, run_id, user_id, is_saved, saved_at, ts,
-      substringUTF8(content, 1, {embedded:UInt32}) AS full
-    FROM loom.conversations
-    WHERE org = {org:String} AND namespace = {ns:String}
-      AND thread_id = {tid:String}
-      AND (agent != {agent:String} OR ({preserve_saved:Bool} AND is_saved))
-      AND tombstoned_at IS NULL
+def _peer_turns() -> str:
+    """Live copies of the thread's turns that search indexes (user and assistant turns,
+    and compaction summaries); `full` is the text append embeds. Under the Postgres
+    authority a copy's saved state and user are its key's latest version
+    (`turn_saves`), which a hand-off writes onto the embedding."""
+    state, saved, joined = "user_id, is_saved, saved_at", "is_saved", ""
+    if pg.enabled():
+        saved = f"states.{turn_saves.SAVED}"
+        state = (
+            f"{turn_saves.user_column()} AS user_id, {saved} AS is_saved,"
+            f" states.{turn_saves.SAVED_AT} AS saved_at"
+        )
+        joined = turn_saves.state_join(_THREAD_BOUND)
+    return f"""
+    SELECT msg_id, agent, role, run_id, {state}, writer, ts,
+      substringUTF8(content, 1, {{embedded:UInt32}}) AS full
+    FROM loom.conversations{joined}
+    WHERE org = {{org:String}} AND namespace = {{ns:String}}
+      AND thread_id = {{tid:String}}
+      AND (agent != {{agent:String}} OR ({{preserve_saved:Bool}} AND {saved}))
+      AND {_live(_THREAD_BOUND)}
       AND (role IN ('user', 'assistant')
            OR (role = 'system' AND notEmpty(JSONExtractArrayRaw(metadata, 'compacted_from'))))
 """
 
 
-# Each peer copy with the text a row would hold for it at either excerpt length.
-_PEER_COPIES = (
-    "SELECT msg_id, agent, arrayJoin([full, substringUTF8(full, 1, {short:UInt32})]) AS excerpt"
-    " FROM (" + _PEER_TURNS + ")"
-)
+def _peer_copies() -> str:
+    """Each peer copy with the text a row would hold for it at either excerpt length."""
+    return (
+        "SELECT msg_id, agent, arrayJoin([full, substringUTF8(full, 1, {short:UInt32})])"
+        " AS excerpt FROM (" + _peer_turns() + ")"
+    )
 
 
 _RECONCILE_ROUNDS = 8
@@ -1523,14 +1765,14 @@ def _unheld_embeddings(turns: str) -> str:
         " AND thread_id = {tid:String} AND tombstoned_at IS NULL AND "
         + turns
         + " AND (msg_id, content_excerpt, agent) NOT IN"
-        " (SELECT msg_id, excerpt, agent FROM (" + _PEER_COPIES + "))"
+        " (SELECT msg_id, excerpt, agent FROM (" + _peer_copies() + "))"
     )
 
 
 def _reconcile_sql(turns: str) -> str:
     """A version row for each unheld row: passed to the latest peer copy that holds
-    it (its agent, role, run and user, so it answers that copy's searches and
-    erasure), or tombstoned when none does. `matched` marks a join match: an unmatched
+    it (its agent, role, run, user and writer, so it answers that copy's searches,
+    reach and erasure), or tombstoned when none does. `matched` marks a join match: an unmatched
     row reads its default, 0 (any field of `holder`, the agent included, can be
     empty).
 
@@ -1551,6 +1793,7 @@ def _reconcile_sql(turns: str) -> str:
         f" if({keep}, p.holder.4, e.user_id) AS user_id,"
         f" if({keep}, p.holder.5, e.is_saved) AS is_saved,"
         f" if({keep}, p.holder.6, e.saved_at) AS saved_at,"
+        f" if({keep}, p.holder.7, e.writer) AS writer,"
         f" if({keep}, NULL, {{now:DateTime}}) AS tombstoned_at)"
         f" FROM (SELECT u.*, if({own}, s.src, u.content_excerpt) AS embedded,"
         f" ({own}) OR lengthUTF8(u.content_excerpt) != {{short:UInt32}} AS known"
@@ -1560,8 +1803,8 @@ def _reconcile_sql(turns: str) -> str:
         " WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String}"
         " GROUP BY agent, msg_id) AS s ON u.agent = s.agent AND u.msg_id = s.msg_id) AS e"
         " LEFT JOIN (SELECT msg_id, full, 1 AS matched,"
-        " argMax((agent, role, run_id, user_id, is_saved, saved_at), ts) AS holder"
-        " FROM (" + _PEER_TURNS + ") GROUP BY msg_id, full) AS p"
+        " argMax((agent, role, run_id, user_id, is_saved, saved_at, writer), ts) AS holder"
+        " FROM (" + _peer_turns() + ") GROUP BY msg_id, full) AS p"
         " ON e.msg_id = p.msg_id AND e.embedded = p.full"
     )
 
@@ -1572,15 +1815,12 @@ async def tombstone_embeddings(
     agent: str,
     thread_id: str,
     *,
-    msg_ids: list[str] | None,
+    msg_ids: list[str],
     when: datetime,
     preserve_saved: bool = True,
     ch: _CHClient | None = None,
 ) -> None:
-    """Tombstone the embeddings of `agent`'s turns in one thread: `msg_ids`, or every
-    turn it logged there (`_THREAD_TURNS`) plus the rows whose own agent holds no live
-    message for the turn (a late hand-off, a compaction by an earlier build, or a
-    message the retention TTL expired).
+    """Tombstone the embeddings of `agent`'s turns `msg_ids` in one thread.
 
     The embeddings key has no agent, so a turn several agents logged is one row. It
     stays while another agent holds a live copy with the row's text, and passes to that
@@ -1597,37 +1837,14 @@ async def tombstone_embeddings(
         "short": _SHORT_EXCERPT_CHARS,
         "preserve_saved": preserve_saved,
     }
+    turns = "msg_id IN {ids:Array(String)}"
     # Sequential reads: on a multi-replica service a lagging replica could miss a turn
     # appended just before, leaving its embedding live once its message is tombstoned.
     with sequential_reads():
-        if msg_ids is None:
-            # The rows `_THREAD_TURNS` selects, by key, read once: a row selected only
-            # through `agent` (its message row gone) stops matching once handed to a
-            # peer, and the re-read must still see it if that hand-off lands late. Rows
-            # whose own agent holds no live message for the turn (deleted, compacted or
-            # expired) are added: a late hand-off can land one there after this call's
-            # snapshot, and the resend reaches it only this way, even once retention has
-            # removed that agent's message row. A writer stores the message before its
-            # embedding, so no row being written matches.
-            rows = await ch.query_all(
-                "SELECT DISTINCT embedding_model, msg_id FROM loom.conversation_embeddings FINAL"
-                " WHERE org = {org:String} AND namespace = {ns:String}"
-                " AND thread_id = {tid:String} AND tombstoned_at IS NULL AND ("
-                + _THREAD_TURNS
-                + " OR (agent, msg_id) NOT IN (SELECT agent, msg_id FROM loom.conversations"
-                " WHERE org = {org:String} AND namespace = {ns:String}"
-                " AND thread_id = {tid:String} AND tombstoned_at IS NULL))",
-                params=params,
-            )
-            turns = "(embedding_model, msg_id) IN {keys:Array(Tuple(String, String))}"
-            keys = [(str(r["embedding_model"]), str(r["msg_id"])) for r in rows]
-            parts = [{**params, "keys": p} for p in chunks(keys)]
-        else:
-            turns = "msg_id IN {ids:Array(String)}"
-            parts = [{**params, "ids": p} for p in chunks(msg_ids)]
-        for bound in parts:
-            # A reconcile can read a peer's copy as live and land after that peer's whole
-            # delete. So it repeats until a read taken after its last write finds no
+        for part in chunks(msg_ids):
+            bound = {**params, "ids": part}
+            # A reconcile can read a peer's copy as live and land after that peer removed
+            # its copy. So it repeats until a read taken after its last write finds no
             # unheld row; a round goes again only when a write landed on these turns
             # between its reconcile and that read.
             for _ in range(_RECONCILE_ROUNDS):
@@ -1651,42 +1868,72 @@ async def titler_candidates(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Recent threads with at least `min_turns` live messages in namespaces that record
-    conversations, untitled, not deleted and not marked `title_refused`, most recent first;
-    none of `exclude_orgs` (orgs whose model calls are switched off, and those
-    `org_registry.work_refused` lists)."""
+    conversations, untitled, not deleted, not marked `title_refused` and with metadata
+    ClickHouse reads (`READABLE_METADATA`), most recent first; none of `exclude_orgs` (orgs
+    whose model calls are switched off, and those `org_registry.work_refused` lists).
+
+    Under the Postgres authority the first statement takes `2 x limit` candidates by their
+    unstamped rows, and a second, bounded by the candidates, keeps those whose live turns
+    still reach `min_turns`."""
     ch = ch or _default_client()
+    heads = pg.enabled()
     params: dict[str, Any] = {
         "wh": window_hours,
         "mt": min_turns,
-        "lim": limit,
+        "lim": 2 * limit if heads else limit,
         "refused": TITLE_REFUSED,
     }
     waiting = org_registry.ch_refused_sql("c.org", sorted(exclude_orgs), params, "off")
+    with pg_registry.skipping("c.org") as registry:  # an owing org waits for a later pass
+        waiting += await registry.term(params)
+        candidates = await ch.query_all(
+            f"""
+            SELECT c.org AS org, c.namespace AS namespace, c.thread_id AS thread_id,
+                   argMax(c.agent, c.ts) AS agent, count() AS n, min(c.ts) AS created_at
+            FROM loom.conversations AS c
+            INNER JOIN loom.namespaces AS n FINAL
+                    ON c.org = n.org AND c.namespace = n.namespace
+            WHERE n.active = true AND n.conversation_logging_enabled = true
+              AND {turn_liveness.stamp_sql("c")}
+              AND c.ts > now() - toIntervalHour({{wh:UInt32}}){waiting}
+              -- Titled and deleted threads are not candidates: skipped after
+              -- the LIMIT, they filled it every pass and older untitled
+              -- threads were never reached. Nor is a thread marked
+              -- title_refused: its title, or every opening turn, read as high.
+              -- Nor one whose metadata the titler leaves alone.
+              AND (c.org, c.namespace, c.thread_id) NOT IN (
+                  SELECT org, namespace, thread_id FROM loom.conversation_threads FINAL
+                  WHERE tombstoned_at IS NOT NULL OR title != ''
+                     OR JSONExtractBool(metadata, {{refused:String}})
+                     OR NOT {READABLE_METADATA}
+              )
+            GROUP BY c.org, c.namespace, c.thread_id
+            HAVING n >= {{mt:UInt32}}
+            ORDER BY max(c.ts) DESC
+            LIMIT {{lim:UInt32}}
+            """,
+            params=params,
+        )
+    if not heads or not candidates:
+        return candidates
+    keys = [(str(r["org"]), str(r["namespace"]), str(r["thread_id"])) for r in candidates]
+    bound = "(org, namespace, thread_id) IN {keys:Array(Tuple(String, String, String))}"
+    # The live turns are filtered in a subquery: in this SELECT's WHERE, the key tuple's
+    # `agent` would name the `argMax` alias, an aggregate ClickHouse refuses there.
     return await ch.query_all(
         f"""
-        SELECT c.org AS org, c.namespace AS namespace, c.thread_id AS thread_id,
-               argMax(c.agent, c.ts) AS agent, count() AS n, min(c.ts) AS created_at
-        FROM loom.conversations AS c
-        INNER JOIN loom.namespaces AS n FINAL
-                ON c.org = n.org AND c.namespace = n.namespace
-        WHERE n.active = true AND n.conversation_logging_enabled = true
-          AND c.tombstoned_at IS NULL
-          AND c.ts > now() - toIntervalHour({{wh:UInt32}}){waiting}
-          -- Titled and deleted threads are not candidates: skipped after
-          -- the LIMIT, they filled it every pass and older untitled
-          -- threads were never reached. Nor is a thread marked
-          -- title_refused: its title, or every opening turn, read as high.
-          AND (c.org, c.namespace, c.thread_id) NOT IN (
-              SELECT org, namespace, thread_id FROM loom.conversation_threads FINAL
-              WHERE tombstoned_at IS NOT NULL OR title != ''
-                 OR JSONExtractBool(metadata, {{refused:String}})
-          )
-        GROUP BY c.org, c.namespace, c.thread_id
+        SELECT org, namespace, thread_id, argMax(agent, ts) AS agent, count() AS n,
+               min(ts) AS created_at
+        FROM (
+            SELECT org, namespace, thread_id, agent, ts FROM loom.conversations
+            WHERE {bound} AND ts > now() - toIntervalHour({{wh:UInt32}}) AND {_live(bound)}
+        )
+        GROUP BY org, namespace, thread_id
         HAVING n >= {{mt:UInt32}}
-        ORDER BY max(c.ts) DESC
+        ORDER BY max(ts) DESC
         LIMIT {{lim:UInt32}}
         """,
-        params=params,
+        params={"keys": keys, "wh": window_hours, "mt": min_turns, "lim": limit},
     )
 
 
@@ -1729,13 +1976,78 @@ async def opening_turns(
 ) -> list[dict[str, Any]]:
     """The first live user/assistant turns of a thread (any agent), oldest first."""
     ch = ch or _default_client()
+    live = _live("org = {o:String} AND namespace = {ns:String} AND thread_id = {tid:String}")
     return await ch.query_all(
-        """
+        f"""
         SELECT role, content FROM loom.conversations
-        WHERE org = {o:String} AND namespace = {ns:String} AND thread_id = {tid:String}
-          AND tombstoned_at IS NULL AND role IN ('user', 'assistant')
+        WHERE org = {{o:String}} AND namespace = {{ns:String}} AND thread_id = {{tid:String}}
+          AND {live} AND role IN ('user', 'assistant')
         ORDER BY ts ASC, msg_id ASC
-        LIMIT {lim:UInt32}
+        LIMIT {{lim:UInt32}}
         """,
         params={"o": org, "ns": namespace, "tid": thread_id, "lim": limit},
     )
+
+
+# The live rows ClickHouse-only saved, which the first Postgres-mode boot copies into heads,
+# walked by thread in the table's key order.
+_SAVED_LIVE = "is_saved AND tombstoned_at IS NULL"
+_SAVED_WALK = ("org", "namespace", "thread_id")
+
+
+async def saved_row_count(cap: int, *, ch: _CHClient | None = None) -> int:
+    """The live saved rows, counted up to `cap` + 1: the copy's size, read from the two
+    columns that decide it."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        f"SELECT count() AS n FROM (SELECT 1 FROM loom.conversations WHERE {_SAVED_LIVE} "
+        "LIMIT {cap:UInt64})",
+        params={"cap": cap + 1},
+    )
+    return int(row["n"]) if row else 0
+
+
+async def saved_page(
+    after: tuple[str, str, str], rows: int, *, ch: _CHClient | None = None
+) -> tuple[list[dict[str, Any]], tuple[str, str, str] | None]:
+    """The saved messages of the threads past `after` in the table's key order, about
+    `rows` saved rows' worth, cut at a thread's end so no message spans two pages: one row
+    per message key that has a saved row, with its saver (the latest saved row's
+    `user_id`), its first `saved_at` (`first_saved`) and the newest `ts` of its live rows
+    (`last_ts`). Also the page's last thread, None when the page is the table's last.
+
+    The bounds are written column by column, so the primary index reads only the page's
+    range (`server.core.key_range`), and the rows are read from the page's saved threads
+    alone."""
+    ch = ch or _default_client()
+    kinds = ("String",) * len(_SAVED_WALK)
+    span = after_key_sql(_SAVED_WALK, kinds)
+    params: dict[str, Any] = {**after_key_params(after), "skip": max(rows - 1, 0)}
+    with sequential_reads():
+        cut = await ch.query_one(
+            f"SELECT org, namespace, thread_id FROM loom.conversations "
+            f"WHERE {span} AND {_SAVED_LIVE} "
+            "ORDER BY org, namespace, thread_id LIMIT 1 OFFSET {skip:UInt64}",
+            params=params,
+        )
+        last = None if cut is None else (cut["org"], cut["namespace"], cut["thread_id"])
+        if last is not None:
+            span += " AND " + upto_key_sql(_SAVED_WALK, kinds)
+            params.update(upto_key_params(last))
+        found = await ch.query_all(
+            f"""
+            SELECT org, namespace, thread_id, agent, msg_id,
+                   argMaxIf(user_id, ts, is_saved) AS user_id,
+                   coalesce(minIf(saved_at, is_saved), maxIf(ts, is_saved)) AS first_saved,
+                   max(ts) AS last_ts
+            FROM loom.conversations
+            WHERE {span} AND tombstoned_at IS NULL AND (org, namespace, thread_id) IN (
+                SELECT org, namespace, thread_id FROM loom.conversations
+                WHERE {span} AND {_SAVED_LIVE})
+            GROUP BY org, namespace, thread_id, agent, msg_id
+            HAVING countIf(is_saved) > 0
+            ORDER BY org, namespace, thread_id, agent, msg_id
+            """,
+            params=params,
+        )
+    return found, last

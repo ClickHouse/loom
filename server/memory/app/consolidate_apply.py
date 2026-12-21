@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import server.memory.store as memory_repo
-from server.core import leases
+from server.core import governance_journal, leases, org_quota
 from server.core.ch import sequential_reads
 from server.core.errors import OverloadedError
 from server.core.hashing import hash_text, sha256_value
@@ -39,6 +39,7 @@ from server.memory.app import consolidate, suite_holds
 from server.memory.app.drops import record_drop
 from server.memory.domain import merge_guard
 from server.memory.domain.consolidate_hash import cluster_hash
+from server.memory.domain.delete_marks import trace_body
 
 log = logging.getLogger(__name__)
 
@@ -149,7 +150,7 @@ async def _summary_there(
             head is not None
             and head.tombstoned_at is None
             and hash_text(head.content_sha256) == text_sha
-            and head.source_trace == "memory.consolidate"
+            and trace_body(head.source_trace) == "memory.consolidate"
         ):
             return head
     return None
@@ -216,16 +217,18 @@ async def _write(
     if not verdict.ok:
         return _answer(sent, SKIPPED, UNSAFE_MERGE)
     try:
-        canonical_row = await consolidate._write_canonical(
-            ch,
-            input,
-            embedder,
-            cluster,
-            canonical_key=sent.canonical_key,
-            canonical_value=sent.canonical_value,
-            now_naive=now,
-            claimed=set(),  # clusters are written one at a time: each reads the last one's rows
-        )
+        # The members are retired next: the summary adds no head to the org's count.
+        with org_quota.retiring(len(cluster)):
+            canonical_row = await consolidate._write_canonical(
+                ch,
+                input,
+                embedder,
+                cluster,
+                canonical_key=sent.canonical_key,
+                canonical_value=sent.canonical_value,
+                now_naive=now,
+                claimed=set(),  # clusters are written one at a time: each reads the last's rows
+            )
     except consolidate._HeldSince:
         return _answer(sent, SKIPPED, CHANGED)  # a member moved between the read and the write
     except consolidate._Unmerged as e:
@@ -428,5 +431,6 @@ async def handle_memory_consolidate_apply(
             if time.monotonic() - asked >= _APPLY_SECONDS:
                 answers.append(_answer(sent, SKIPPED, NOT_REACHED))  # the caller resends it
                 continue
-            answers.append(await _apply(ch, embedder, input, sent, cover))
+            with governance_journal.not_journalled("memory.consolidate"):
+                answers.append(await _apply(ch, embedder, input, sent, cover))
     return MemoryConsolidateApplyOutput(clusters=answers)

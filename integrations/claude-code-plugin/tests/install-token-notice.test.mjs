@@ -14,6 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { installTokenNotice } from "../lib/plugin-options.mjs";
 import { assertMode, hostEnv } from "./host-env.mjs";
+import { switchesShown } from "./shown-notices.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-session-start.mjs", import.meta.url));
 const CODEX_HOOK = fileURLToPath(new URL("../../codex-plugin/hooks/loom-session-start.mjs", import.meta.url));
@@ -58,6 +59,7 @@ function home(config) {
 
 /** The hook as Claude Code runs its plugin's, or the `command` given. */
 function run(dir, env, command = null) {
+  switchesShown(dir);
   return new Promise((resolve) => {
     const child = spawn(process.execPath, command || [HOOK, "SessionStart"], {
       cwd: dir,
@@ -133,12 +135,34 @@ test("an install token written over a config that named another server is saved 
     // the hook saved the install URL for the status script, in this session's tmp
     const stateFile = () => fs.readdirSync(dir).find((f) => /^loom-install-[0-9a-f]{12}\.json$/.test(f));
     const state = () => JSON.parse(fs.readFileSync(path.join(dir, stateFile()), "utf8"));
-    assert.deepEqual(state(), { url, plugin: true, mode: "code", pointers: "auto", context: "", recall: "" });
+    assert.deepEqual(state(), {
+      url,
+      plugin: true,
+      mode: "code",
+      pointers: "auto",
+      context: "",
+      recall: "",
+      native: "",
+      review: "",
+      localFirst: "",
+      prDecisions: "",
+    });
     const second = await run(dir, env);
     assert.equal(second.includes(NOTICE), false, "the saved token is the one the MCP entry sends");
     // a session without the option saves the default endpoint's base, and a hand-wired one drops the file
     await run(dir, { LOOM_BASE_URL: url });
-    assert.deepEqual(state(), { url, plugin: true, mode: "both", pointers: "auto", context: "", recall: "" });
+    assert.deepEqual(state(), {
+      url,
+      plugin: true,
+      mode: "both",
+      pointers: "auto",
+      context: "",
+      recall: "",
+      native: "",
+      review: "",
+      localFirst: "",
+      prDecisions: "",
+    });
     await run(dir, { LOOM_BASE_URL: url }, GENERIC);
     assert.equal(stateFile(), undefined);
   } finally {
@@ -238,5 +262,65 @@ test("LOOM_API_KEY is saved for the helper of Claude Code's plugin, never over a
   } finally {
     srv.close();
     for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a session whose LOOM_API_KEY is not printable ASCII is told so and, beside a saved token, which token the Loom tools send", async () => {
+  const { srv, url, sent } = await server();
+  const refusal =
+    "Loom: the token from LOOM_API_KEY must be printable ASCII: " +
+    "it holds a line break or another character outside printable ASCII";
+  const odd = "sk-made\tup-key";
+  const config = (dir) => path.join(dir, ".loom", "config.json");
+  const beside = home({ token: "cfg.tok", url });
+  const alone = home(null);
+  try {
+    // Claude Code shows the person the line; the session's context holds it and the notice after it.
+    const told = JSON.parse(await run(beside, { LOOM_BASE_URL: url, LOOM_API_KEY: odd }));
+    assert.equal(told.systemMessage, refusal);
+    assert.equal(told.hookSpecificOutput.hookEventName, "SessionStart");
+    const context = told.hookSpecificOutput.additionalContext;
+    const notice = "Loom: the hooks use LOOM_API_KEY, which Claude Code does not pass to the loom MCP tools.";
+    assert.ok(context.startsWith(`${refusal}\n\n${notice}`), context);
+    assert.ok(context.includes("and send another token saved there."), context);
+    // The token to save is the hooks' once it is corrected.
+    const fix = `correct the LOOM_API_KEY token, then save it as \`token\` in ${config(beside)} and restart Claude Code.`;
+    assert.ok(context.endsWith(`Tell the user once: ${fix}\n`), context);
+    assert.equal(context.includes("save the LOOM_API_KEY token"), false, context);
+    assert.doesNotMatch(JSON.stringify(told), /sk-made|up-key|cfg\.tok/);
+    assert.equal(JSON.parse(fs.readFileSync(config(beside), "utf8")).token, "cfg.tok");
+    // Nothing saved: the token is saved where the helper reads, so the helper
+    // finds a token, refuses it too and signs nobody up; the line is all that is said.
+    const only = JSON.parse(await run(alone, { LOOM_BASE_URL: url, LOOM_API_KEY: odd }));
+    assert.deepEqual(only, {
+      systemMessage: refusal,
+      hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `${refusal}\n` },
+    });
+    assert.equal(JSON.parse(fs.readFileSync(config(alone), "utf8")).token, odd);
+    // Nothing is sent with the token, and nothing without one in its place.
+    assert.deepEqual(sent, []);
+  } finally {
+    srv.close();
+    for (const dir of [beside, alone]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a saved token that is not printable ASCII is named alone, whatever server it was saved for", async () => {
+  const { srv, url, sent } = await server();
+  const dir = home({ token: "sk-made\tup-key", url: SAVED_FOR });
+  const refusal =
+    `Loom: the token from ${path.join(dir, ".loom", "config.json")} must be printable ASCII: ` +
+    "it holds a line break or another character outside printable ASCII";
+  try {
+    // The Loom tools send no bearer for that token: no line says they send it to the entry's server.
+    const told = JSON.parse(await run(dir, { LOOM_BASE_URL: url }));
+    assert.deepEqual(told, {
+      systemMessage: refusal,
+      hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `${refusal}\n` },
+    });
+    assert.deepEqual(sent, []);
+  } finally {
+    srv.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -9,6 +9,7 @@ import logging
 from typing import Any
 
 from server.core.errors import caller_text
+from server.core.ttl_cache import TtlCache
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_types import SearchHit
@@ -119,6 +120,13 @@ async def fetch_session_summaries(
         where.append("session_id IN {session_ids:Array(String)}")
         params["session_ids"] = [str(x) for x in session_ids]
     where_sql = " AND ".join(where)
+    # Leave room for source-state exclusions and, across agents, duplicate sessions.
+    # The shortlist stays bounded; source checks precede deduplication and top-n.
+    lim = int(n) * _SESSION_SUMMARY_OVERFETCH
+    params["lim"] = lim
+    codes = vector_search_settings(
+        limit=lim, table="loom.session_summaries", column="summary_embedding"
+    )
     sql = f"""
         SELECT agent, user_id, session_id, version,
                summary_text,
@@ -140,11 +148,8 @@ async def fetch_session_summaries(
         -- shortlist.
         ORDER BY distance ASC
         LIMIT {{lim:UInt32}}
-        {vector_search_settings(table="loom.session_summaries", column="summary_embedding")}
+        {codes}
     """
-    # Leave room for source-state exclusions and, across agents, duplicate sessions.
-    # The shortlist stays bounded; source checks precede deduplication and top-n.
-    params["lim"] = int(n) * _SESSION_SUMMARY_OVERFETCH
     try:
         rows = await ch.query_all(sql, params=params)
         from server.memory.store.summary_sources import current_summary_sources
@@ -188,8 +193,13 @@ async def fetch_session_summaries(
 # not only @handles) without an LLM enrichment call or a
 # per-query round trip. Keyed by (org, sorted namespaces); values are lowercased
 # entity strings. Populated only while the read leg is enabled.
-# (org, namespaces) -> (read_at, entities, failed read's text or "")
-_SUMMARY_ENTITY_CACHE: dict[tuple[str, tuple[str, ...]], tuple[float, frozenset[str], str]] = {}
+# (org, namespaces) -> (read's start, entities, failed read's text or ""); the reader checks
+# the start against the live TTL too.
+_SUMMARY_ENTITY_CACHE: TtlCache[tuple[str, tuple[str, ...]], tuple[float, frozenset[str], str]] = (
+    TtlCache(
+        lambda: settings.memory_summary_entity_ttl_s, name="memory.summary_entities", maxsize=4096
+    )
+)
 
 
 async def summary_entities_present(ch: Any, org: str, namespaces: list[str]) -> frozenset[str]:
@@ -226,7 +236,7 @@ async def summary_entities_present(ch: Any, org: str, namespaces: list[str]) -> 
         degradations.partial("memory.search", "summary_entities_unread", e)
         log.warning("summary_entities_present failed (fail-open): %s", e)
         ents, failure = frozenset(), caller_text(e)
-    _SUMMARY_ENTITY_CACHE[key] = (now, ents, failure)
+    _SUMMARY_ENTITY_CACHE.put(key, (now, ents, failure), started=now)
     return ents
 
 
@@ -297,7 +307,7 @@ async def fetch_entity_summaries(
         ORDER BY distance ASC, entity ASC
         LIMIT 1 BY entity
         LIMIT {{n:UInt32}}
-        {vector_search_settings(table="loom.entity_summaries", column="summary_embedding")}
+        {vector_search_settings(limit=n, table="loom.entity_summaries", column="summary_embedding")}
     """
     try:
         rows = await ch.query_all(sql, params=params)

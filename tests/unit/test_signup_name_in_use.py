@@ -279,37 +279,124 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
     read = set(namespace_tables())
     left_out = set(census_tables("namespace")) - read
     assert left_out == {
-        "loom.idempotency",  # counted org-wide: no namespace column
+        "loom.idempotency",  # counted org-wide: it names a namespace only for a replay
         "loom.instance_transfer_orgs",  # counted org-wide: no namespace column
         "loom.memory_code_link_queue",  # a week-long queue, not ordered by org
         "loom.llm_response_cache",  # a week-long cache, not ordered by org
         "loom.memory_code_links",  # beside loom.memory rows
+        "loom.memory_event_refs",  # beside loom.memory rows
         "loom.blob_uploads",  # beside loom.document_blobs rows
         "loom.memory_usage_events",  # a request's use of a memory, beside loom.memory rows
         "loom.code_answers",  # its own predicate: an answer cache quoting loom.memory rows
+        "loom.document_anchors",  # beside loom.documents rows, ordered by code namespace
+        "loom.document_mark_events",  # beside loom.documents rows, ordered by repository
+        "loom.decision_sources",  # its own predicate: a decision's edges, by either namespace
+        "loom.document_links",  # its own predicate: a page's edges, by either namespace
+        "loom.document_link_targets",  # the same edges, ordered by their target
+        "loom.decision_proposals",  # its own predicate: proposed versions, by either namespace
+        "loom.ontology_code_refs",  # its own predicate: vocabulary refs, by code namespace
+        "loom.item_link_ends",  # beside loom.item_links rows, ordered by end
+        "loom.address_aliases",  # beside loom.address_alias_owners rows, ordered by alias
+        "loom.link_audit_labels",  # its own predicate: a sample, by either namespace
     }
     assert {"loom.memory", "loom.documents", "loom.chunks", "loom.code_chunks"} <= read
 
 
 def test_every_table_the_lookup_reads_is_ordered_by_org_and_namespace() -> None:
     """A free name reads each table to the end of its (org, namespace) range: a new
-    census table keyed otherwise would be a scan on every sign-up."""
+    census table keyed otherwise would read every tenant's rows on every sign-up. A
+    state table keyed otherwise reads its keys of the name from a projection sorted by
+    it."""
     schema = (clickhouse_local.ROOT / "schemas" / "schema.sql").read_text()
-    # keyed otherwise, each a small table or the org's rows
+    # reads one org's rows: each a few rows per org or the org's task history
     lead_of = {
         "loom.tasks": "org, inbox",
         "loom.task_events": "org, inbox",
         "loom.task_inboxes": "org, inbox",
         "loom.qa_sources": "org, name",
-        "loom.erasure_requests": "id",
-        "loom.sso_links": "email, org, namespace",
-        "loom.sql_access": "user_name, org, namespace",  # one row per SQL user's grant
+        # a row per repository, namespace and memory, and a watermark per repository and
+        # namespace
+        "loom.memory_instruction_refs": "org, repo_id",
+        # a row per run, file and symbol a run reports, kept 30 days
+        "loom.run_intents": "org, repo_id",
+        # a row per commit and pull request a run reports, kept until erasure: the org's
+        # run history
+        "loom.code_run_links": "org, repo_id",
+    }
+    projected = {
+        "loom.sso_links": "org, namespace",
+        "loom.sql_access": "org, namespace",
+        "loom.erasure_requests": "org, scope_type, scope_value",
     }
     for table in [*namespace_tables(), *namespace_census.STATE_TABLES]:
         body = schema.split(f"CREATE TABLE IF NOT EXISTS {table}\n", 1)[1].split(";", 1)[0]
-        key = re.search(r"ORDER BY \(?([^)\n]*)", body)
+        if table in projected:
+            keys = re.findall(r"PROJECTION \w+\s+\(\s+SELECT[^)]*?ORDER BY\s+([^)]*)\)", body)
+            assert any(" ".join(k.split()).startswith(projected[table]) for k in keys), table
+            continue
+        key = re.search(r"\nORDER BY \(?([^)\n]*)", body)
         assert key is not None, table
         assert key.group(1).startswith(lead_of.get(table, "org, namespace")), (table, key)
+
+
+_LINK = (
+    "INSERT INTO loom.sso_links (email, org, namespace, linked, version)"
+    " VALUES ('kim@x.test', '{org}', '{ns}', {live}, {version})"
+)
+_SQL_GRANT = (
+    "INSERT INTO loom.sql_access (user_name, org, namespace, granted, updated_at)"
+    " VALUES ('acme_bi', '{org}', '{ns}', {live}, toDateTime64({version}, 3))"
+)
+_ERASURE = (
+    "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester, status,"
+    " version) VALUES ('{id}', '{org}', 'namespace', '{ns}', 'op',"
+    " if({live}, 'in_progress', 'completed'), {version})"
+)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("row", [_LINK, _SQL_GRANT, _ERASURE])
+def test_a_state_key_lookup_answers_for_the_newest_version_of_the_name_only(row: str) -> None:
+    """The three state tables not sorted by the name list its keys, then read their
+    newest versions: a key whose newest version is not live counts for nothing while
+    its older live one sits unmerged in another part, and a live row under another name
+    or org does not count for this one. An erasure request is keyed by its id alone, so
+    its newest version can name another scope or org than the older one that listed it."""
+
+    def _row(org: str = "dev", ns: str = "team", *, live: int, version: int, key: int = 1) -> str:
+        return row.format(org=org, ns=ns, live=live, version=version, id=f"{key:032x}")
+
+    elsewhere = [
+        _row(ns="other", live=1, version=1, key=2),
+        _row(org="elsewhere", live=1, version=1, key=3),
+    ]
+    assert not _in_use(_local_ch(*elsewhere))
+    assert _in_use(_local_ch(*elsewhere, _row(live=1, version=1)))
+    assert _in_use(_local_ch(_row(live=0, version=1), _row(live=1, version=2)))
+    assert not _in_use(_local_ch(*elsewhere, _row(live=1, version=1), _row(live=0, version=2)))
+    if row == _ERASURE:
+        # The old version lists the id; only the outer filter rejects the newest version.
+        moved = [_row(ns="other", live=1, version=2), _row(org="elsewhere", live=1, version=2)]
+        for newest in moved:
+            assert not _in_use(_local_ch(_row(live=1, version=1), newest))
+
+
+def test_the_lookup_reads_each_table_once_and_three_state_tables_twice() -> None:
+    """On a replicated or shared table, every table a statement reads under sequential
+    reads costs a Keeper round trip (docs/architecture/security.md), so the count of
+    table reads is the lookup's cost."""
+    sent: list[str] = []
+
+    class _Recorder:
+        async def query_one(self, sql: str, params: Any = None) -> None:
+            sent.append(sql)
+
+    tables = namespace_tables()
+    asyncio.run(namespace_census.in_use("dev", "team", tables, ch=_Recorder()))  # type: ignore[arg-type]
+    reads = re.findall(r"\bFROM (loom\.\w+)", sent[0])
+    assert len(reads) == len(tables) + len(namespace_census.STATE_TABLES) + 3
+    twice = {t for t in reads if reads.count(t) == 2}
+    assert twice == {"loom.sso_links", "loom.sql_access", "loom.erasure_requests"}
 
 
 def _directory_in_use(ch: clickhouse_local.LocalCH, **kw: Any) -> bool:
@@ -324,8 +411,9 @@ def test_a_row_a_request_wrote_about_itself_counts_unless_the_caller_skips_them(
     table: str,
 ) -> None:
     """A lookup that ran over its latency budget writes a `loom.events` row under the name
-    it asked about, registered or not; the other four tables are written the same way."""
-    traced = _local_ch(f"INSERT INTO {table} (org, namespace) VALUES ('dev', 'team')")
+    it asked about, registered or not; the other tables are written the same way. The row
+    is a recent one, inside every table's TTL."""
+    traced = _local_ch(f"INSERT INTO {table} (org, namespace, ts) VALUES ('dev', 'team', now())")
     assert _directory_in_use(traced)
     assert not _directory_in_use(traced, skip_request_traces=True)
 
@@ -366,15 +454,17 @@ def test_the_in_use_read_is_sequential_for_every_caller(monkeypatch: pytest.Monk
 def test_a_memory_only_postgres_holds_marks_the_name_in_use(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With the Postgres authority, a memory committed but not yet delivered to
-    ClickHouse is in no census table there."""
-    from server.core import pg
+    """With the Postgres authority, a memory or repository entry committed but not yet
+    delivered to ClickHouse is in no census table there."""
+    from server.core import mode_steps, pg, pg_code_repos
     from server.identity.app.directory import IdentityDirectory
 
     asked: list[tuple[Any, ...]] = []
+    statements: list[str] = []
 
     async def _fetchrow(sql: str, *args: Any) -> Any:
         asked.append(args)
+        statements.append(sql)
         return {"?column?": 1} if args == ("dev", "team") else None
 
     async def _ch_finds_nothing(*_a: Any, **_k: Any) -> bool:
@@ -382,10 +472,12 @@ def test_a_memory_only_postgres_holds_marks_the_name_in_use(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetchrow", _fetchrow)
+    monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
     monkeypatch.setattr(namespace_census, "in_use", _ch_finds_nothing)
     assert asyncio.run(IdentityDirectory().in_use("dev", "team"))
     assert not asyncio.run(IdentityDirectory().in_use("dev", "other"))
     assert asked == [("dev", "team"), ("dev", "other")]
+    assert "FROM loom.code_repos WHERE org = $1 AND namespace = $2 AND active" in statements[0]
 
 
 def test_a_collection_name_is_not_signed_up(ch: _CH) -> None:
@@ -448,14 +540,15 @@ def test_a_tracker_source_feeding_the_name_marks_it_in_use() -> None:
 
 @needs_clickhouse
 def test_another_subjects_live_grant_holds_back_the_owners_completion() -> None:
-    """`grants.held_by_another`: the owner's own grant, under any case, and another's
+    """`grants.held_by_others`: the owner's own grant, under any case, and another's
     revoked grant do not count; another's live grant does."""
     from server.identity.store import grants as grants_repo
 
     def _held(*rows: str) -> bool:
         ch = _local_ch(*rows)
         subjects = ["kim", "kim@corp.test"]  # one person's spellings
-        return asyncio.run(grants_repo.held_by_another("dev", "team", subjects, ch=ch))  # type: ignore[arg-type]
+        held = asyncio.run(grants_repo.held_by_others("dev", ["team"], subjects, ch=ch))  # type: ignore[arg-type]
+        return held == {"team"}
 
     assert not _held(_grant("Kim", 1))
     assert not _held(_grant("Kim@Corp.test", 1))

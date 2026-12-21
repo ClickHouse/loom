@@ -1,11 +1,15 @@
 import { memo, useId, useMemo, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Icon } from "@clickhouse/click-ui/Icon";
-import type { Identity, MemoryListEntry } from "../api";
-import { getMemory } from "../api";
+import type { Identity, InstructionRef, MemoryListEntry } from "../api";
+import { getMemory, rowIdentity } from "../api";
 import { AgentBadge } from "./AgentBadge";
+import { KindBadge } from "./KindBadge";
 import { ListRow, TagList } from "./ui";
 import { ListTime } from "./ui/ListTime";
+import { Tip } from "./ui/Tooltip";
+import { refBadge } from "../lib/instructionRefs";
+import { scopeBadge } from "../lib/factScope";
 import { truncate, previewValue, SENSITIVE_LABEL } from "../lib/format";
 import { detectEncodedValue, detectEncodedRecord } from "../lib/encoded";
 import { useAbortableEffect } from "../lib/hooks";
@@ -57,6 +61,26 @@ export function valuePairs(v: unknown): string | null {
     .join(" · ");
 }
 
+/** One badge per repository whose instruction file carries the memory, or whose review
+ *  declined it. Inside the card's open button: no tab stop, the tooltip opens on hover and
+ *  a screen reader hears its text in the button's description. */
+function InstructionRefBadges({ refs }: { refs: InstructionRef[] }) {
+  return refs.map((ref) => {
+    const badge = refBadge(ref);
+    return (
+      <Tip key={`${ref.repo}:${ref.path ?? ""}`} content={badge.tip} disabled={!badge.tip} describes={false}>
+        <span className="inline-flex min-w-0 shrink-0 list-row-control">
+          <Badge text={badge.text} state={badge.state} size="sm" aria-hidden="true" />
+          <span className="sr-only">
+            , {badge.text}
+            {badge.tip && ` (${badge.tip})`}
+          </span>
+        </span>
+      </Tip>
+    );
+  });
+}
+
 interface MemoryCardProps {
   identity: Identity;
   entry: MemoryListEntry;
@@ -67,15 +91,17 @@ interface MemoryCardProps {
   /** Space on the card: the Memories list selects it instead of opening it. */
   onToggle?: (key: string) => void;
   active: boolean;
-  /** When true, the card flags an active conflict on this memory_key.
-   *  Parent (Recent/Pinned) fetches conflicts.list once per namespace
-   *  and passes the result down so each card doesn't refetch. */
+  /** Whether to show the row's own conflict badge. */
   hasConflict?: boolean;
   /** Clicking a tag chip on the card calls this with the tag.
    *  Parent decides whether to filter, search, or navigate. */
   onTagClick?: (tag: string) => void;
   /** Tags the list is filtered by, lowercased: their chips read as pressed. */
   activeTags?: ReadonlySet<string>;
+  /** Pressing an undecided row's "undecided" chip calls this (the list's Undecided status). */
+  onStageClick?: () => void;
+  /** The list shows undecided rows only: the "undecided" chip reads as pressed. */
+  stageActive?: boolean;
   /** When set, the card omits its own border + background + padding so
    *  a parent wrapper can host the visual card (e.g. the Recent view's
    *  bulk-select row, where the checkbox lives inside the same card
@@ -107,6 +133,8 @@ export const MemoryCard = memo(function MemoryCard({
   hasConflict = false,
   onTagClick,
   activeTags,
+  onStageClick,
+  stageActive,
   embedded = false,
   value: preloaded,
   meta,
@@ -130,27 +158,40 @@ export const MemoryCard = memo(function MemoryCard({
   useAbortableEffect(
     (signal, live) => {
       if (sensitive || preloaded !== undefined) return;
-      // memory.get requires the strict identity tuple that wrote the row. The
-      // list view queries cross-agent (agent="*"), so we use each entry's own
-      // agent from the list response, falling back to the current
-      // identity.agent only when the server didn't populate it.
-      const writerIdentity: Identity = {
-        ...identity,
-        agent: entry.agent || identity.agent,
-      };
-      getMemory(writerIdentity, entry.memory_key, { signal })
+      const writer = rowIdentity({ ...identity, namespace: entry.namespace || identity.namespace }, entry);
+      getMemory(writer, entry.memory_key, { signal })
         .then((res) => {
           if (!live()) return;
-          if (res && res.found) setFetched(describe(res.value));
+          // A missed key can resolve to another writer's row, or follow a redirect.
+          if (
+            res?.found &&
+            !res.resolved_from &&
+            res.agent === writer.agent &&
+            res.user_id === writer.user_id &&
+            res.session_id === writer.session_id
+          )
+            setFetched(describe(res.value));
         })
         .catch(() => {
           /* fail-quiet — card just shows no value */
         });
     },
-    [identity.org, identity.namespace, identity.agent, entry.memory_key, entry.agent, preloaded, sensitive],
+    [
+      identity.org,
+      identity.namespace,
+      identity.agent,
+      entry.namespace,
+      entry.memory_key,
+      entry.agent,
+      entry.user_id,
+      entry.session_id,
+      preloaded,
+      sensitive,
+    ],
   );
 
   const shown = preview ?? fetched;
+  const scope = scopeBadge(entry);
   const value = shown ? shown.value : null;
   const encoded = shown ? shown.encoded : false;
   const pairs = shown ? shown.pairs : false;
@@ -195,6 +236,23 @@ export const MemoryCard = memo(function MemoryCard({
                 <span className="sr-only">, conflicts with another memory in the namespace — open to review</span>
               </span>
             )}
+            {/* The server's stage, never a tag: a pin decides a row whatever its tags. The
+                focusable "undecided" chip below carries what it means. */}
+            {entry.stage === "undecided" && (
+              <span className="inline-flex shrink-0">
+                <Badge text="Undecided" state="neutral" size="sm" aria-hidden="true" />
+                <span className="sr-only">, undecided: put forward in a session, never decided</span>
+              </span>
+            )}
+            {/* Refuted or set aside: a person browsing never reads the row as current. */}
+            <KindBadge state={entry.kind_state} />
+            {/* Where the row applies: an automatic recall serves it only there. */}
+            {scope && (
+              <span className="inline-flex shrink-0">
+                <Badge text={scope} state="neutral" size="sm" aria-hidden="true" />
+                <span className="sr-only">, {scope}</span>
+              </span>
+            )}
             {entry.verification === "stale" && (
               <span className="inline-flex shrink-0">
                 <Badge text="Stale verification" state="warning" size="sm" aria-hidden="true" />
@@ -233,6 +291,7 @@ export const MemoryCard = memo(function MemoryCard({
                 <span className="sr-only">, verified by {entry.verified_by || "—"}</span>
               </>
             )}
+            {entry.instruction_refs && <InstructionRefBadges refs={entry.instruction_refs} />}
             {/* The meta slot: the parent's meta, the writer, the time. Flush right; under 640 px its own line. */}
             <span className="flex min-w-0 basis-full items-center gap-2 text-text-muted sm:ml-auto sm:basis-auto sm:shrink-0">
               {meta}
@@ -263,6 +322,9 @@ export const MemoryCard = memo(function MemoryCard({
         tags={entry.tags ?? []}
         onTagClick={onTagClick}
         activeTags={activeTags}
+        stage={entry.stage}
+        onStageClick={onStageClick}
+        stageActive={stageActive}
         className="mt-2 pointer-events-none [&>*]:pointer-events-auto"
       />
     </>

@@ -3,7 +3,11 @@ served, and a section still running then is left out and named."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
+import textwrap
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -13,6 +17,7 @@ from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 from server.memory.app import context_pack
 from server.memory.app.context_pack import handle_context_pack
+from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain.search_types import SearchHit
 from server.observability import degradations
 
@@ -93,6 +98,12 @@ async def test_a_stopped_memories_section_names_the_decisions_it_would_have_writ
     assert _sections(out) == ["procedures"]
     assert out.partial_reason == "deadline 200 ms: memories, decisions not finished"
     assert legs.stopped == ["memories"]
+    # The coverage names the cut section; `decisions` is written by `memories`, no leg.
+    assert out.coverage is not None and not out.coverage.complete
+    assert [(leg.leg, leg.state, leg.reason) for leg in out.coverage.legs] == [
+        ("memories", "cut_off", "deadline"),
+        ("procedures", "searched", None),
+    ]
 
 
 async def test_sections_that_finish_inside_the_deadline_make_a_whole_answer(
@@ -107,6 +118,8 @@ async def test_sections_that_finish_inside_the_deadline_make_a_whole_answer(
     assert _sections(out) == ["memories", "procedures"]
     assert (out.partial, out.partial_reason) == (False, "")
     assert legs.stopped == []
+    assert out.coverage is not None and out.coverage.complete
+    assert [leg.leg for leg in out.coverage.legs] == ["memories", "procedures"]
 
 
 async def test_without_a_deadline_the_pack_waits_for_every_section(
@@ -123,6 +136,36 @@ async def test_without_a_deadline_the_pack_waits_for_every_section(
     assert _sections(out) == ["memories", "procedures"]
     assert (out.partial, out.partial_reason) == (False, "")
     assert legs.stopped == []
+
+
+async def test_a_weekly_count_the_deadline_cuts_leaves_the_pack_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A startup pack's count of ended session and branch memories is no section: one the
+    deadline cuts is stopped, names nothing in `partial_reason` and answers no count, so
+    the plugin asks again at its next start."""
+    legs = _Legs(monkeypatch)
+    for released in legs.release.values():
+        released.set()
+    stopped: list[str] = []
+
+    async def slow_count(*_a: Any) -> Any:
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            stopped.append("scoped_ended")
+            raise
+
+    monkeypatch.setattr(context_pack, "scoped_ended", slow_count)
+    since = datetime(2026, 12, 5, tzinfo=UTC)
+
+    out = await handle_context_pack(
+        _request(mode="startup", deadline_ms=200, scoped_ended_since=since)
+    )
+
+    assert _sections(out) == ["memories", "procedures"]
+    assert (out.partial, out.partial_reason, out.scoped_ended) == (False, "", None)
+    assert stopped == ["scoped_ended"]
 
 
 # --- `namespace_scope: taken_up` under a deadline ---------------------------------------
@@ -169,15 +212,18 @@ async def test_a_cut_memories_section_names_the_taken_up_section(
     # The search answered and the read of the home hit's writers never does: the
     # taken-up section is left out with the memories section it is named beside.
     def _hit(namespace: str, key: str, text: str) -> _MemorySearchHit:
-        return _MemorySearchHit(
-            namespace=namespace,
-            memory_key=key,
-            memory_type="semantic",
-            content_excerpt=text,
-            distance=0.1,
-            similarity=0.9,
-            rank_score=0.9,
-            author="" if namespace == "ns" else "human:lee",
+        return stamp_row_tags(
+            _MemorySearchHit(
+                namespace=namespace,
+                memory_key=key,
+                memory_type="semantic",
+                content_excerpt=text,
+                distance=0.1,
+                similarity=0.9,
+                rank_score=0.9,
+                author="" if namespace == "ns" else "human:lee",
+            ),
+            (),
         )
 
     async def _answers(input: Any) -> MemorySearchOutput:
@@ -294,3 +340,108 @@ async def test_a_late_home_answer_is_served_beside_a_slow_taken_up_read(
     assert 0.7 <= waited < 0.75, "the home answer came late, and the pack inside its share"
     assert "taken_up_memories" not in out.sections
     assert "memory.search: taken_up_namespace_dropped (team)" in degradations.current()
+
+
+async def test_a_section_that_raised_is_named_unavailable_with_its_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    legs = _Legs(monkeypatch)
+    legs.release["memories"].set()
+
+    async def failing(st: Any) -> None:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(context_pack, "_pack_procedures", failing)
+    out = await handle_context_pack(_request())
+
+    assert out.coverage is not None and not out.coverage.complete
+    assert [(leg.leg, leg.state, leg.reason) for leg in out.coverage.legs] == [
+        ("memories", "searched", None),
+        ("procedures", "unavailable", "INTERNAL_ERROR"),
+    ]
+
+
+def test_the_coverage_lists_sections_in_the_order_their_producers_run() -> None:
+    """`_PACK_SECTIONS` is the producers' order; a section added to one and not the
+    other would go unlisted or be listed out of order."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(context_pack._section_work)))
+    [returned] = [n.value for n in ast.walk(tree) if isinstance(n, ast.Return)]
+    assert isinstance(returned, ast.Dict)
+    keys = tuple(k.value for k in returned.keys if isinstance(k, ast.Constant))
+    assert keys == context_pack._PACK_SECTIONS
+
+
+async def test_a_narrowed_pack_reads_no_conversation_or_run_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under a request narrowed to one user or session the pack reads no past
+    conversation and no runs manifest. Fails when either is read, or when its leg reads
+    anything but skipped for `identity`: a searched leg would tell the agent that no past
+    conversation or run exists."""
+    from server.identity.app import request_scope
+    from server.knowledge.app import session_search
+    from server.memory.app import runs_manifest
+
+    legs = _Legs(monkeypatch)
+    for released in legs.release.values():
+        released.set()
+    read: list[str] = []
+
+    async def conversations(_q: Any) -> Any:
+        read.append("conversations")
+        raise AssertionError("a narrowed pack searched past conversations")
+
+    async def manifest(**_kw: Any) -> tuple[str, int]:
+        read.append("runs")
+        return "", 0
+
+    monkeypatch.setattr(session_search, "search", conversations)
+    monkeypatch.setattr(runs_manifest, "runs_manifest", manifest)
+    monkeypatch.setattr(request_scope, "request_narrowed", lambda: True)
+    request = _request(include_conversations=True, include_runs=True)
+    request.only_sections = [*request.only_sections, "conversations", "runs"]
+
+    out = await handle_context_pack(request)
+
+    assert read == []
+    assert out.coverage is not None and out.coverage.complete
+    assert [(leg.leg, leg.state, leg.reason) for leg in out.coverage.legs] == [
+        ("memories", "searched", None),
+        ("procedures", "searched", None),
+        ("conversations", "skipped", "identity"),
+        ("runs", "skipped", "identity"),
+    ]
+
+
+async def test_a_section_without_the_words_it_searches_by_is_skipped_for_no_query() -> None:
+    """A pack whose query holds no word long enough to index searches no conversation,
+    and one with neither a query nor a situation searches no memory, procedure or
+    document. Fails when one of those legs reads searched: its empty section would pass
+    for a search that found nothing."""
+
+    def legs(out: ContextPackOutput) -> list[tuple[str, str, str | None]]:
+        assert out.coverage is not None
+        return [(leg.leg, leg.state, leg.reason) for leg in out.coverage.legs]
+
+    short = ContextPackInput(
+        org="o",
+        namespace="ns",
+        agent="a",
+        query="go to it",
+        include_conversations=True,
+        only_sections=["conversations"],
+    )
+    blank = ContextPackInput(
+        org="o",
+        namespace="ns",
+        agent="a",
+        include_knowledge=True,
+        only_sections=["memories", "procedures", "knowledge"],
+    )
+
+    assert legs(await handle_context_pack(short)) == [("conversations", "skipped", "no_query")]
+    assert legs(await handle_context_pack(blank)) == [
+        ("memories", "skipped", "no_query"),
+        ("procedures", "skipped", "no_query"),
+        ("knowledge", "skipped", "no_query"),
+    ]

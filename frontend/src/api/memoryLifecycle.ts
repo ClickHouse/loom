@@ -52,12 +52,22 @@ export interface MemoryEvidenceItem {
   observed_at: string | null;
   content: string;
   span: string;
+  /** The recorded conversation the turn is in, when the caller can open it; "" otherwise. */
+  thread_id?: string;
+  /** The turn in that conversation while it is live; "" otherwise. */
+  msg_id?: string;
+  /** Whether `thread_id` names a conversation the caller can open; null for a turn whose
+   *  capture named no session, for a memory, and for an evidence row the caller cannot
+   *  read. A server that predates turn links leaves it out. */
+  recorded?: boolean | null;
 }
 
+/** `degraded` names `memory.evidence: turn_links_unread` when the conversation links could
+ *  not be read: no item then carries one, whether or not its session is recorded. */
 export async function memoryEvidence(
   id: Identity,
   memoryKey: string,
-): Promise<{ found: boolean; items: MemoryEvidenceItem[]; truncated: boolean }> {
+): Promise<{ found: boolean; items: MemoryEvidenceItem[]; truncated: boolean; degraded?: string[] }> {
   return post("/v1/memory.evidence", { ...id, memory_key: memoryKey, limit: 20 });
 }
 
@@ -67,8 +77,16 @@ export interface MemoryBacklinkEdge {
   created_at: string;
 }
 
-/** POST /v1/memory.backlinks: the typed links into and out of a memory, and the session
- *  digests that cite it. */
+/** One document resting on a decision, in a namespace the caller reads. */
+export interface RestingDocument {
+  namespace: string;
+  source_uri: string;
+  title: string;
+}
+
+/** POST /v1/memory.backlinks: the typed links into and out of a memory, the session
+ *  digests that cite it and, for a decision, up to 20 documents resting on it with how many
+ *  there are (counted up to 1,000). A server a release behind sends neither resting field. */
 export async function memoryBacklinks(
   id: Identity,
   memoryKey: string,
@@ -77,6 +95,8 @@ export async function memoryBacklinks(
   links_in: MemoryBacklinkEdge[];
   links_out: MemoryBacklinkEdge[];
   digests: { session_id: string; date: string }[];
+  resting_documents?: RestingDocument[];
+  resting_documents_total?: number;
 }> {
   return post("/v1/memory.backlinks", { ...id, memory_key: memoryKey, limit: 20 });
 }
@@ -111,6 +131,18 @@ export async function reviseMemoryById(
   });
 }
 
+/** The answer of memory.redact. The three counts are what was removed with the version:
+ *  decision records, cached answers and precedents made from it. A server that does not
+ *  count one leaves it out. */
+export interface RedactAnswer {
+  redacted: boolean;
+  refused_head: boolean;
+  redacted_at?: string | null;
+  records_deleted?: number;
+  cache_rows_deleted?: number;
+  precedent_rows_deleted?: number;
+}
+
 /** POST /v1/memory.redact (ADMIN): scrub one past version's value, keeping its row and
  *  audit trail. The live version is refused (`refused_head`); `redacted: false` otherwise
  *  means the version is not recorded or the caller is not admin of its namespace. */
@@ -119,7 +151,7 @@ export async function redactMemoryVersion(
   memoryId: string,
   versionText: string,
   reason: string,
-): Promise<{ redacted: boolean; refused_head: boolean }> {
+): Promise<RedactAnswer> {
   // Under the Postgres storage authority the redaction first waits until no server process can
   // still be copying the version into ClickHouse, which can outlast the 60 s default.
   return post(
@@ -142,13 +174,16 @@ export interface AmendAnswer {
 
 /** POST /v1/memory.amend: `value` as what the key held from `span.from` up to, not
  *  including, `span.to`. The current text is kept; `amended: false` means no live row
- *  carries the key. `id` is the row's own identity (`rowIdentity`). */
+ *  carries the key. `id` is the row's own identity (`rowIdentity`). `ifMatchSha256` is the
+ *  hash of the current value as the caller read it: the server refuses the amend with
+ *  409 PRECONDITION_FAILED once that value moved. A caller that read no hash sends none. */
 export async function amendMemory(
   id: Identity,
   memoryKey: string,
   span: { from: string; to: string },
   value: unknown,
   reason: string,
+  ifMatchSha256?: string,
 ): Promise<AmendAnswer> {
   return post("/v1/memory.amend", {
     ...id,
@@ -157,5 +192,6 @@ export async function amendMemory(
     valid_from: span.from,
     valid_to: span.to,
     ...(reason ? { reason } : {}),
+    ...(ifMatchSha256 ? { if_match_sha256: ifMatchSha256 } : {}),
   });
 }

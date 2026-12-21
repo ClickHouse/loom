@@ -37,7 +37,9 @@ are neither described nor embedded (`embed_excluded`).
 `ingest_file` is the single choke point: the worker, the backfill CLI, the
 reconcile heal and the extractor re-chunk all pass through it, so an
 excluded path's existing rows are tombstoned by whichever of them next
-touches the file — no separate purge.
+touches the file. A file nothing touches again is tombstoned by the ingest
+pass's retirement scan (`ingest_pass._retire_refused`), which reads the
+live rows against these rules.
 """
 
 from __future__ import annotations

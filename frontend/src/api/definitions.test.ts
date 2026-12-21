@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { declareAppliesTo, listDefinitionDisputes, NotADefinition } from "./definitions";
+import {
+  allowBoth,
+  confirmDisagreement,
+  declareAppliesTo,
+  listDefinitionDisputes,
+  listDefinitions,
+  NotADefinition,
+} from "./definitions";
 
 // What a definition applies to is written into its stored value: read with memory.get, the
 // `applies_to` key replaced, and written back with memory.set under the hash the claim was
@@ -76,6 +83,26 @@ describe("listDefinitionDisputes", () => {
   });
 });
 
+describe("listDefinitions", () => {
+  // Fails when a read of today sends the field, or a read at a time leaves it out: a
+  // server then answers today's list for the time asked.
+  it("listDefinitions sends known_as_of only when a time is chosen", async () => {
+    const calls = serve({});
+    const then = "2030-01-31T09:00:00Z";
+    await listDefinitions(ID, { known_as_of: then });
+    await listDefinitions(ID, { known_as_of: null });
+    await listDefinitions(ID, { known_as_of: "" });
+    await listDefinitions(ID);
+    const op = "memory.definitions.list";
+    expect(calls).toEqual([
+      [op, { ...ID, known_as_of: then }],
+      [op, ID],
+      [op, ID],
+      [op, ID],
+    ]);
+  });
+});
+
 describe("declareAppliesTo", () => {
   it("replaces applies_to in the stored value and writes it back under the claim's hash", async () => {
     const calls = serve(STORED);
@@ -126,6 +153,27 @@ describe("declareAppliesTo", () => {
     expect(calls[1][1].value).toEqual({ term: "Active user", body: "Signed in during the last 30 days." });
   });
 
+  it("writes the period and the reason into applies_to and drops an empty one", async () => {
+    const calls = serve(STORED);
+    await declareAppliesTo(ID, CLAIM, {
+      team: "",
+      product: "Cloud",
+      effective_from: "2024-01-01",
+      effective_to: "",
+      note: "Replaced by the 90-day window.",
+    });
+    expect(calls[1][1].value).toEqual({
+      term: "Active user",
+      body: "Signed in during the last 30 days.",
+      applies_to: { product: "Cloud", effective_from: "2024-01-01", note: "Replaced by the 90-day window." },
+    });
+    expect(calls[1][1].if_match_sha256).toBe(CLAIM.content_sha256);
+    // Every entry empty: no scope is left on the definition.
+    const none = serve(STORED);
+    await declareAppliesTo(ID, CLAIM, { team: "", product: "", effective_from: "", effective_to: "", note: "" });
+    expect(none[1][1].value).toEqual({ term: "Active user", body: "Signed in during the last 30 days." });
+  });
+
   it.each([
     ["a text", { ...STORED, value: "Active user: signed in." }],
     ["a list", { ...STORED, value: ["Active user"] }],
@@ -134,5 +182,51 @@ describe("declareAppliesTo", () => {
     const calls = serve(stored);
     await expect(declareAppliesTo(ID, CLAIM, { team: "Finance" })).rejects.toBeInstanceOf(NotADefinition);
     expect(calls.map(([op]) => op)).toEqual(["memory.get"]);
+  });
+});
+
+describe("a decision about two definitions", () => {
+  const FIRST = { memory_id: "id-a", content_sha256: "a".repeat(64) };
+  const SECOND = { memory_id: "id-b", content_sha256: "b".repeat(64) };
+  const sent = (decision: string) => [
+    [
+      "conflicts.resolve",
+      {
+        ...ID,
+        memory_id: "id-a",
+        peer_id: "id-b",
+        decision,
+        reason: "Two teams count different windows",
+        approved_sha256: FIRST.content_sha256,
+        peer_approved_sha256: SECOND.content_sha256,
+      },
+    ],
+  ];
+  function answer(resolved: boolean) {
+    const calls: Array<[string, Record<string, unknown>]> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        const { consumer: _, ...body } = JSON.parse(String(init.body));
+        calls.push([String(url).split("/v1/")[1], body]);
+        return Response.json({ resolved });
+      }),
+    );
+    return calls;
+  }
+
+  it("sends decision confirm with both hashes, and answers whether it was recorded", async () => {
+    const calls = answer(true);
+    expect(await confirmDisagreement(ID, FIRST, SECOND, "Two teams count different windows")).toBe(true);
+    expect(calls).toEqual(sent("confirm"));
+    const refused = answer(false);
+    expect(await confirmDisagreement(ID, FIRST, SECOND, "Two teams count different windows")).toBe(false);
+    expect(refused).toEqual(sent("confirm"));
+  });
+
+  it("sends decision allow for two definitions that both apply", async () => {
+    const calls = answer(true);
+    expect(await allowBoth(ID, FIRST, SECOND, "Two teams count different windows")).toBe(true);
+    expect(calls).toEqual(sent("allow"));
   });
 });

@@ -6,9 +6,11 @@ just finished writing whether it left its own namespace consistent. This
 handler is that call: the same class of invariants, scoped to one
 (org, namespace), returned with samples the caller can act on.
 
-Nineteen checks, each a read over existing tables (the four `code_unlinked_*` share
+Twenty checks, each a read over existing tables (the four `code_unlinked_*` share
 one). No mutation, no new storage. A check that fails to run is reported in `skipped` and the
-rest still return — the report closes a task, it must never fail one. Under
+rest still return — the report closes a task, it must never fail one. A `keys` list too
+long for one bound parameter, or one UTF-8 cannot encode, is refused before any check:
+every check but `event_stale` binds the list whole. Under
 Postgres the checks start once ClickHouse holds what the namespace committed
 (`pg_validation.published_reads`; as for a search, the wait may publish another
 writer's lapsed deliveries); a wait that runs out, or a Postgres that does not
@@ -37,16 +39,19 @@ from collections import Counter
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from server.core import ch_params
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
+from server.core.errors import ValidationError
 from server.identity.api.models_namespace_catalog import (
     NamespaceValidateInput,
     NamespaceValidateOutput,
     _NamespaceValidateFinding,
 )
 from server.identity.app.report_rules import RuleContract, RuleLog, attach_evidence
-from server.memory.app import code_unlinked
+from server.memory.app import code_unlinked, event_ref_reads
 from server.memory.app.search import pg_validation
+from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.trust import STALE_SQL
 
 log = logging.getLogger(__name__)
@@ -275,7 +280,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         SELECT count() OVER () AS total, memory_key,
                toString(memory_id) AS memory_id, confidence, agent
         {_LIVE} AND status = 'active' AND confidence < {{floor:Float32}}
-          AND source_trace = '' AND source_resource_id = ''
+          AND {TRACE_BODY_SQL} = '' AND source_resource_id = ''
         ORDER BY confidence ASC, memory_key
         LIMIT {{lim:UInt32}}
         """,
@@ -420,6 +425,20 @@ _CONTRACT: dict[str, RuleContract] = {
             "the name are English."
         ),
     ),
+    # Its predicate is `event_refs.marks` and its cue list `event_refs.CUE_CLASSES`: a
+    # change to either raises this version.
+    "event_stale": RuleContract(
+        "usage_heuristic",
+        2,
+        exceptions=(
+            "Only repositories the caller may read; only references made from the memory as "
+            "it is now; an issue closed as a duplicate is not counted."
+        ),
+        uncertainty=(
+            "The cue list is fixed English and a citation in in-flight wording is counted; a "
+            "memory written in another language is not."
+        ),
+    ),
     "code_unlinked_no_repository": RuleContract(
         "usage_heuristic",
         1,
@@ -540,6 +559,32 @@ class _RenameEdits:
         return [{"total": len(found), **m} for m in found[: params["lim"]]]
 
 
+# Read from the event refs rather than with SQL of its own: the refs, the PR-history
+# mirror and the caller's grants decide which memory is out of date.
+_EVENT_STALE = (
+    "warning",
+    'A memory that calls a PR or issue unfinished ("until #4127 lands") whose item merged or '
+    "closed after the memory was written. Ask its writer whether to update, delete or keep "
+    "it (memory.verify after the event keeps it); never change someone else's memory on "
+    "your own judgement. Only repositories you may read are counted, and only references "
+    "made from the memory as it is now.",
+)
+
+# The out-of-date memories `event_stale` counts.
+_EVENT_STALE_COUNTED = 1000
+
+
+async def _event_stale(params: dict[str, Any]) -> list[dict[str, Any]]:
+    """`event_stale`'s rows, newest event first, in the shape the SQL checks give."""
+    marked, _more = await event_ref_reads.marked_memories(
+        params["org"], params["ns"], keys=params["keys"], limit=_EVENT_STALE_COUNTED
+    )
+    return [
+        {"total": len(marked), **event_ref_reads.sample_of(m).model_dump(exclude={"phrase"})}
+        for m in marked[: params["lim"]]
+    ]
+
+
 # A served memory that names code and holds no link, by cause: a read shows it exactly
 # as one whose code is current. One read (`code_unlinked.unlinked`) answers the four.
 _CODE_UNLINKED: dict[str, tuple[str, str]] = {
@@ -601,10 +646,35 @@ def meaning(check: str) -> str:
     return {
         "code_links_stale": _CODE_LINKS_STALE[1],
         "code_rename_edits": _CODE_RENAME_EDITS[1],
+        "event_stale": _EVENT_STALE[1],
     }.get(check, "")
 
 
+_KEYS_TOO_LONG = "keys is too long for one read; send fewer or shorter keys"
+
+
+def _require_one_parameter(keys: list[str]) -> None:
+    """Refuse `keys` that one bound parameter cannot carry. Every check but `event_stale`
+    binds the list whole, and a check whose parameter is refused lands in `skipped` while
+    the report still reads `healthy`."""
+    # The rendering is never shorter than the characters it renders, so a list whose
+    # characters alone pass the bound is refused unrendered: a list as long as a request
+    # may be takes seconds to render.
+    if sum(map(len, keys)) > ch_params.FIELD_BYTES:
+        raise ValidationError(_KEYS_TOO_LONG, field="keys")
+    # `fits` encodes the list to measure it, so a key UTF-8 cannot encode is refused first.
+    if not ch_params.encodes(keys):
+        raise ValidationError(
+            "`keys` holds a lone surrogate (half of a UTF-16 pair), which UTF-8 cannot encode",
+            field="keys",
+        )
+    # The keys travel as one bound parameter, which ClickHouse refuses past its field limit.
+    if not ch_params.fits(keys):
+        raise ValidationError(_KEYS_TOO_LONG, field="keys")
+
+
 async def handle_namespace_validate(input: NamespaceValidateInput) -> NamespaceValidateOutput:
+    _require_one_parameter(input.keys)
     rules = RuleLog()
     published = pg_validation.published_reads(
         input.org, [input.namespace], lambda reason: rules.skip(pg_validation.PROJECTION, reason)
@@ -671,6 +741,20 @@ async def _validate(input: NamespaceValidateInput, rules: RuleLog) -> NamespaceV
     for name, (severity, detail, sql) in _CHECKS.items():
         await run(name, severity, detail, functools.partial(ch.query_all, sql, params=params))
     await run("code_links_stale", *_CODE_LINKS_STALE, functools.partial(_code_links_stale, params))
+    # Named in `skipped`, not counted as zero, where no ref can mark: a report of nothing
+    # found would read as nothing out of date. The rule does not apply there, so the report
+    # stays complete; a failed read of the cause (RegistryUnread while the code registry
+    # is unread) makes it incomplete. The cause reads the code registry outside `run`.
+    try:
+        cause = await event_ref_reads.event_stale_skip_cause(input.org, input.namespace)
+    except Exception as exc:  # noqa: BLE001 — advisory report; one failed check must not sink the rest
+        log.warning("namespace.validate event_stale skipped: %s", exc)
+        rules.skip("event_stale", type(exc).__name__)
+    else:
+        if cause:
+            rules.not_applicable("event_stale", cause)
+        else:
+            await run("event_stale", *_EVENT_STALE, functools.partial(_event_stale, params))
     renames = _RenameEdits(params)
     await run("code_rename_edits", *_CODE_RENAME_EDITS, renames.rows, lambda: renames.totals)
     unlinked = _code_unlinked(params)

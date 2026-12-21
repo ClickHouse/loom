@@ -8,6 +8,8 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import {
+  clientProcess,
+  hostContext,
   processIdentity,
   projectReceiptKey,
   publishProject,
@@ -135,6 +137,24 @@ test("the helper walks past a Windows shell named with .exe to its client", asyn
   try {
     publishProject({ cwd: tmp, session_id: "s" }, { pid: 10, identity, tmp });
     assert.equal((await sessionProject({ pid: 20, identity, tmp, waitMs: 0 }))?.session, "s");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("publish and lookup key the same client under a shell", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-project-test-"));
+  const client = { pid: 10, parent: 1, born: "client", name: "codex" };
+  const shell = { pid: 20, parent: 10, born: "shell", name: "sh" };
+  const identity = (pid) => (pid === 10 ? client : pid === 20 ? shell : null);
+  try {
+    // A host that starts its hooks under a shell: the hook's parent is the shell.
+    assert.deepEqual(clientProcess({ pid: 20, identity }), client);
+    assert.equal(publishProject({ cwd: tmp, session_id: "s" }, { pid: 20, identity, tmp })?.session, "s");
+    assert.equal(hostContext(client, { tmp })?.session, "s");
+    assert.equal((await sessionProject({ pid: 20, identity, tmp, waitMs: 0 }))?.session, "s");
+    assert.equal(hostContext({ ...client, born: "reused" }, { tmp }), null);
+    assert.equal(hostContext(null, { tmp }), null);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

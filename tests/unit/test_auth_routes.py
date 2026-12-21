@@ -13,8 +13,9 @@ from starlette.testclient import TestClient
 
 import server.auth.revocation as rev
 from server.auth import keyring, routes
-from server.auth.jwt import RevocationUnavailable, mint_token
+from server.auth.jwt import AuthUnavailable, RevocationUnavailable, mint_token
 from server.settings import settings
+from tests import end_user_issuer
 
 
 def _client() -> TestClient:
@@ -90,6 +91,28 @@ def test_whoami_without_a_bearer_is_unauthenticated() -> None:
     assert r.status_code == 200 and r.json()["authenticated"] is False and r.json()["reason"]
 
 
+def test_an_op_call_with_no_token_is_told_the_header_and_where_a_token_comes_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a call that sends no token where one is required is answered
+    `missing bearer token` alone, with no word of the header or where a token comes from."""
+    from server.transport import http as http_mod
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    r = TestClient(app).post("/v1/memory.get", json={"memory_key": "k"})
+    assert r.status_code == 401
+    assert r.json()["detail"] == {
+        "code": "AUTH_INVALID",
+        "message": "missing bearer token: send `Authorization: Bearer <token>`; `loom login` "
+        "signs a terminal in, and the dashboard's Settings → Tokens makes a token",
+        "reason": "missing",
+    }
+
+
 def test_whoami_with_a_bad_token_is_a_200_with_the_reason() -> None:
     r = _client().get("/v1/whoami", headers={"Authorization": "Bearer nope"})
     assert r.status_code == 200
@@ -97,17 +120,25 @@ def test_whoami_with_a_bad_token_is_a_200_with_the_reason() -> None:
     assert body["authenticated"] is False and body["reason"]
 
 
-def test_whoami_while_revocation_is_unloaded_is_a_retryable_503(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "wait",
+    [
+        RevocationUnavailable("revocation list not loaded"),
+        AuthUnavailable("provisioning cannot be checked yet", reason="provisioning"),
+    ],
+    ids=["revocation", "provisioning"],
+)
+def test_whoami_while_the_token_cannot_be_judged_yet_is_a_retryable_503(
+    monkeypatch: pytest.MonkeyPatch, wait: AuthUnavailable
 ) -> None:
-    def _unavailable(_token: str) -> None:
-        raise RevocationUnavailable("revocation list not loaded")
-
-    monkeypatch.setattr(routes, "authenticate_token", AsyncMock(side_effect=_unavailable))
+    """Fails when a wait other than a bot's unenforced flags is not retried after 5 s, or
+    names a reason the wire gives only `bot_flags_pending`."""
+    monkeypatch.setattr(routes, "authenticate_token", AsyncMock(side_effect=wait))
     r = _client().get("/v1/whoami", headers={"Authorization": "Bearer t"})
     assert r.status_code == 503
     assert r.headers["Retry-After"] == "5"
-    assert r.json()["detail"]["code"] == "AUTH_UNAVAILABLE"
+    detail = r.json()["detail"]
+    assert detail["code"] == "AUTH_UNAVAILABLE" and "reason" not in detail
 
 
 def test_whoami_with_a_valid_token_returns_its_claims(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -118,20 +149,241 @@ def test_whoami_with_a_valid_token_returns_its_claims(monkeypatch: pytest.Monkey
     assert (body["subject"], body["org"], body["namespaces"]) == ("alice", "o", ["n"])
     assert body["roles"] == ["WRITER"] and body["is_service_account"] is True
     assert body["wielded_roles"] == ["WRITER"] and body["delegated"] is False
+    assert body["reads_org"] is False
     assert isinstance(body["iat"], int)
-    assert set(body) == {
-        "authenticated",
-        "subject",
-        "org",
-        "namespaces",
-        "roles",
-        "wielded_roles",
-        "is_service_account",
-        "delegated",
-        "kid",
-        "exp",
-        "iat",
-    }
+    assert set(body) == _WHOAMI_KEYS
+    # No acting-for header: the bearer's own subject, acting for no one.
+    assert (body["effective_subject"], body["impersonated_by"]) == ("alice", "")
+
+
+_WHOAMI_KEYS = {
+    "authenticated",
+    "subject",
+    "org",
+    "namespaces",
+    "roles",
+    "wielded_roles",
+    "is_service_account",
+    "delegated",
+    "reads_org",
+    "kid",
+    "exp",
+    "iat",
+    "effective_subject",
+    "impersonated_by",
+    "bot_flags",
+}
+
+
+def test_whoami_reports_the_fleets_bot_flags_and_a_bot_tokens_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when whoami echoes the token's claim as `bot_flags`, which is always the
+    fleet's state, or lists a bot token's flags in another shape than `bots.list`."""
+    from server.auth import bot_flags
+
+    async def pending() -> str:
+        return "pending"
+
+    monkeypatch.setattr(bot_flags, "state", pending)
+    monkeypatch.setattr(rev, "_loaded", True)
+    person = mint_token(subject="alice", org="o", namespaces=["n"], roles=["writer"])
+    body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {person}"}).json()
+    assert body["bot_flags"] == "pending" and "flags" not in body
+    claim = {"grants_only": True, "grants_only_max_role": "writer"}
+    for flags in (None, claim):
+        token = mint_token(
+            subject="sa:triage", org="o", namespaces=["n"], roles=["admin"], bot_flags=flags
+        )
+        headers = {"Authorization": f"Bearer {token}"}
+        body = _client().get("/v1/whoami", headers=headers).json()
+        assert body["bot_flags"] == "pending"
+        assert body["flags"] == bot_flags.flags_out(bot_flags.from_claim(flags), row=False)
+        assert "delegation" not in body["flags"]
+    assert body["flags"]["grants_only"] is True
+    assert body["flags"]["grants_only_max_role"] == "writer"
+    # A flat token carries no namespace roles: no `ceiling` that would read as unbounded.
+    assert set(body) == _WHOAMI_KEYS | {"flags"}
+
+
+@pytest.mark.parametrize(
+    "claim", [{"require_audience": True}, {"read_only": True, "reads_as": ["support"]}]
+)
+def test_whoami_refuses_a_bot_token_whose_flags_this_server_does_not_enforce(
+    monkeypatch: pytest.MonkeyPatch, claim: dict[str, object]
+) -> None:
+    """Fails when a bot token carrying a flag this build cannot enforce is answered as a
+    good token, or refused in a way the client would drop it for."""
+    monkeypatch.setattr(rev, "_loaded", True)
+    token = mint_token(
+        subject="sa:triage", org="o", namespaces=["n"], roles=["viewer"], bot_flags=claim
+    )
+    r = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 503 and r.headers["Retry-After"] == "30"
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("AUTH_UNAVAILABLE", "bot_flags_pending")
+
+
+class _Counter:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, str]] = []
+
+    def add(self, _n: int, attributes: dict[str, str]) -> None:
+        self.calls.append(attributes)
+
+
+def _whoami_as(subject: str, acting_for: str) -> dict[str, object]:
+    token = mint_token(subject=subject, org="o", namespaces=["n"], roles=["viewer"])
+    headers = {"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": acting_for}
+    r = _client().get("/v1/whoami", headers=headers)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_whoami_reports_the_subject_a_trusted_caller_acts_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when whoami ignores the acting-for header a trusted caller sends, or reports
+    the acted-for subject's roles in place of the bearer's."""
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(settings, "trusted_callers", "gateway")
+    body = _whoami_as("gateway", "x")
+    assert (body["effective_subject"], body["impersonated_by"]) == ("x", "gateway")
+    assert body["subject"] == "gateway" and body["roles"] == ["VIEWER"]
+    assert body["acting_for_mode"] == "attribution"
+    assert set(body) == _WHOAMI_KEYS | {"acting_for_mode"}
+
+
+def test_whoami_describes_a_strict_bots_call_for_a_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when whoami describes the bearer alone rather than the identity a strict
+    bot's call for a person runs as, which the op endpoint serves."""
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(settings, "trusted_callers", "sa:chat")
+    token = mint_token(
+        subject="sa:chat",
+        org="o",
+        namespaces=["a", "r"],
+        roles=[],
+        ns_roles={"a": "viewer", "r": "writer"},
+        bot_flags={"acting_for": "strict"},
+    )
+    headers = {"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": "alice@example.com"}
+    body = _client().get("/v1/whoami", headers=headers).json()
+    assert (body["effective_subject"], body["impersonated_by"]) == ("alice@example.com", "sa:chat")
+    assert body["acting_for_mode"] == "strict"
+    assert body["ceiling"] == [
+        {"namespace": "a", "role": "viewer"},
+        {"namespace": "r", "role": "writer"},
+    ]
+    # Without the header the bot reads as itself: its roles bound it, and it acts for nobody.
+    alone = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
+    assert "acting_for_mode" not in alone and alone["ceiling"] == body["ceiling"]
+
+
+def test_whoami_from_an_untrusted_bearer_ignores_the_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(settings, "trusted_callers", "gateway")
+    body = _whoami_as("sa:bot", "x")
+    assert (body["subject"], body["effective_subject"], body["impersonated_by"]) == (
+        "sa:bot",
+        "sa:bot",
+        "",
+    )
+
+
+@pytest.mark.parametrize("acted_for", ["bob", "nobody@example.com"])
+def test_whoami_never_checks_the_acted_for_subject(
+    monkeypatch: pytest.MonkeyPatch, acted_for: str
+) -> None:
+    """A subject revoked outright (`bob`) or unknown to Loom is reported as sent: whoami
+    runs no acted-for check, which would refuse `bob` however it were called, and the
+    answer echoes the name and says nothing of its grants, roles or existence."""
+    from server.auth import authz
+
+    async def _refuses(*_a: object, **_k: object) -> None:
+        raise AssertionError("whoami checked the acted-for subject")
+
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(rev, "_revoked_jtis", frozenset({"bob"}))
+    monkeypatch.setattr(rev, "_revoked_folded", frozenset({"bob"}))
+    monkeypatch.setattr(settings, "trusted_callers", "gateway")
+    monkeypatch.setattr(authz, "check_acted_for", _refuses)
+    body = _whoami_as("gateway", acted_for)
+    assert body["effective_subject"] == acted_for
+    assert set(body) == _WHOAMI_KEYS | {"acting_for_mode"}
+
+
+def test_whoami_from_an_end_user_token_names_the_service_that_signed_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An end user runs for the issuer that signed its token, as its ledger rows record:
+    `impersonated_by` names that issuer, with or without an acting-for header, which an
+    end user's token may not send."""
+    private, public = end_user_issuer.new_key()
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(
+        settings, "jwt_end_user_issuers_json", end_user_issuer.issuers_setting(public)
+    )
+    token = end_user_issuer.mint("acme", "u-1", private_pem=private)
+    for acting_for in ({}, {"X-Loom-On-Behalf-Of": "x"}):
+        headers = {"Authorization": f"Bearer {token}", **acting_for}
+        r = _client().get("/v1/whoami", headers=headers)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert (body["subject"], body["effective_subject"], body["impersonated_by"]) == (
+            "user:u-1",
+            "user:u-1",
+            end_user_issuer.ISSUER,
+        )
+
+
+def test_whoami_refuses_a_subject_no_trusted_caller_may_act_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A grant principal is refused as the op transports refuse it, and counted."""
+    from server.observability import metrics
+
+    counter = _Counter()
+    monkeypatch.setattr(metrics, "_auth_refusals", counter)
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(settings, "trusted_callers", "gateway")
+    token = mint_token(subject="gateway", org="o", namespaces=["n"], roles=["viewer"])
+    headers = {"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": "group:staff"}
+    r = _client().get("/v1/whoami", headers=headers)
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert [c["loom.transport"] for c in counter.calls] == ["http"]
+
+
+@pytest.mark.parametrize(
+    ("scope", "user", "expected"),
+    [
+        (None, "pinned", "own_user"),
+        ("namespace", "pinned", "own_user"),
+        ("own_user", None, "own_user"),
+        ("own_session", "pinned", "own_session"),
+        ("own_session", None, "own_session"),
+    ],
+)
+def test_whoami_reports_read_requirements_without_the_user_id(
+    monkeypatch: pytest.MonkeyPatch, scope: str | None, user: str | None, expected: str
+) -> None:
+    monkeypatch.setattr(rev, "_loaded", True)
+    token = mint_token(
+        subject="alice",
+        org="o",
+        namespaces=["n"],
+        roles=["viewer"],
+        read_scope=scope,
+        read_user_id=user,
+    )
+    body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
+    assert body["read_scope"] == expected
+    assert body["read_user_pinned"] is bool(user)
+    assert "read_user_id" not in body
 
 
 @pytest.mark.parametrize(
@@ -175,6 +427,84 @@ def test_whoami_lists_the_roles_the_checks_count_beside_the_minted_ones(
     assert body["roles"] == ["PLATFORM_ADMIN"]
     assert body["wielded_roles"] == wielded
     assert body["delegated"] is ("creator" in claims)
+
+
+def test_whoami_lists_a_scoped_tokens_namespace_roles_and_where_it_saves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A token scoped per namespace acts by its `ns_roles`, not its empty `roles`: the answer
+    lists them, and the namespace a call that names none saves to."""
+    monkeypatch.setattr(rev, "_loaded", True)
+    token = mint_token(
+        subject="ben",
+        org="o",
+        namespaces=["gated", "notes"],
+        roles=[],
+        ns_roles={"gated": "admin", "notes": "viewer"},
+        saves_to="gated",
+        is_service_account=False,
+    )
+    body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
+    assert body["roles"] == [] and body["wielded_roles"] == []
+    assert body["ns_roles"] == {"gated": "admin", "notes": "viewer"}
+    assert body["saves_to"] == "gated"
+
+
+_DELEGATED = {
+    "creator": "alice",
+    "parents": ["parent-jti"],
+    "parent_subjects": ["alice"],
+    "parent_iats": [1],
+}
+
+
+@pytest.mark.parametrize(
+    ("org", "namespaces", "roles", "claims", "reads"),
+    [
+        pytest.param("o", ["personal-alice"], ["org_admin"], {}, True, id="org admin"),
+        pytest.param(
+            "o",
+            ["personal-alice"],
+            ["org_admin"],
+            {"session_id": "s1", "first_party": True},
+            True,
+            id="org admin's dashboard session",
+        ),
+        pytest.param("o", ["n"], ["platform_admin"], {}, True, id="platform admin"),
+        pytest.param("o", ["*"], ["admin"], {}, True, id="star claim"),
+        pytest.param("o", ["*"], ["viewer"], {}, True, id="star claim viewer"),
+        pytest.param("o", ["n"], ["admin"], {}, False, id="named claim"),
+        pytest.param("*", ["*"], ["org_admin"], {}, False, id="token of every org"),
+        pytest.param("o", ["*"], ["admin"], _DELEGATED, False, id="delegated star claim"),
+        pytest.param(
+            "o", ["personal-alice"], ["org_admin"], {"session_id": "s1"}, False, id="third party"
+        ),
+        pytest.param("o", ["*"], ["admin"], {"ns_roles": {"n": "admin"}}, False, id="scoped"),
+    ],
+)
+def test_whoami_says_whether_the_token_reads_past_its_claims(
+    monkeypatch: pytest.MonkeyPatch,
+    org: str,
+    namespaces: list[str],
+    roles: list[str],
+    claims: dict[str, object],
+    reads: bool,
+) -> None:
+    """`reads_org`: the gate admits the token in its own org past the namespaces its claim
+    names (`context.reads_past_claims`), so the dashboard opens a link to one of them."""
+    monkeypatch.setattr(rev, "_loaded", True)
+    token = mint_token(
+        subject="alice",
+        org=org,
+        namespaces=namespaces,
+        roles=roles,
+        is_service_account=False,
+        ttl_seconds=3600,
+        **claims,  # type: ignore[arg-type]
+    )
+    body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
+    assert body["authenticated"] is True, body
+    assert body["reads_org"] is reads
 
 
 def test_the_app_serves_the_routes() -> None:

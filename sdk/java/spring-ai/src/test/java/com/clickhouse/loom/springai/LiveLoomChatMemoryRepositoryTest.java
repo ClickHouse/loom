@@ -23,8 +23,9 @@ import org.springframework.ai.chat.messages.UserMessage;
 
 /**
  * Against a running Loom: {@code LOOM_LIVE_BASE_URL=http://localhost:7777 mvn verify}. The token
- * ({@code LOOM_API_KEY}, none on a single-user server) needs the admin role: the test turns
- * recording on with {@code conversation.set_logging} and deletes its thread.
+ * ({@code LOOM_API_KEY}, none on a single-user server) is an admin's, or a writer's in a
+ * namespace of their own: the test turns recording on with {@code conversation.set_logging}
+ * and deletes its thread.
  */
 @EnabledIfEnvironmentVariable(named = "LOOM_LIVE_BASE_URL", matches = ".+")
 class LiveLoomChatMemoryRepositoryTest {

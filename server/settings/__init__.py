@@ -37,6 +37,7 @@ from server.settings.catalog import (
     ErasureSettings,
     ExtractionSettings,
     KnowledgeSettings,
+    LiveSettings,
     McpSettings,
     MemoryAskSettings,
     MemorySearchSettings,
@@ -52,6 +53,9 @@ from server.settings.catalog import (
     TaskSettings,
     TrackerSettings,
     is_builtin_cohere,
+    local_rerank_alias,
+    local_rerank_refusal,
+    local_rerank_unserved,
 )
 
 
@@ -68,6 +72,84 @@ def _named_in(dotenv_settings: PydanticBaseSettingsSource) -> str | None:
 # upload counts toward the age the originals sweep reads.
 DOCUMENT_UPLOAD_BUDGET_S = 300  # not a setting: a bound the min-age floor relies on
 
+# The names of the settings a change of which is checked against the sources' turns
+# (`server.knowledge.app.copy_bounds`): the bound past which a worker's copies are
+# deleted, the one past which they are withheld, and how often a source lists in full.
+COPY_MAX_AGE_SETTING = "knowledge_source_worker_copy_max_age_seconds"
+COPY_WITHHOLD_SETTING = "knowledge_source_worker_copy_withhold_seconds"
+FULL_SYNC_INTERVAL_SETTING = "knowledge_source_sync_full_interval_seconds"
+# The name of a source's document bound, whose override above what an older build reads
+# waits for the fleet (`server.insights.app.setting_gates`).
+MAX_DOCUMENTS_SETTING = "knowledge_source_max_documents"
+
+# The setting whose `enforce` waits for every live process to run the outbound host check
+# and, while the implicit listing is off, to read that setting
+# (`server.insights.app.setting_gates`).
+OUTBOUND_HOSTS_MODE_SETTING = "outbound_hosts_mode"
+# The setting whose `false` waits for every live process to read it: an older one keeps
+# listing the hosts below beside the allowlist (`server.insights.app.setting_gates`).
+OUTBOUND_HOSTS_IMPLICIT_SETTING = "outbound_hosts_implicit"
+# The setting whose last entry, taken away under `enforce`, waits as that `false` does: an
+# older process leaves a stored `enforce` out beside an empty list.
+OUTBOUND_HOSTS_ALLOWLIST_SETTING = "outbound_hosts_allowlist"
+
+# The bound on the people one namespace keeps out after person erasures, whose override
+# above what an older build reads waits for the fleet (`server.insights.app.setting_gates`).
+KEEP_OUT_MAX_SETTING = "erasure_keep_out_max_entries"
+
+# The cap on a mirrored source's permission bound, which the refusal of a larger bound and
+# `loom doctor`'s count of the sources read at the cap name.
+PERMISSION_LAG_CAP_SETTING = "knowledge_source_permission_lag_max_seconds"
+
+# The bound on one person's email aliases, which a refusal past it names
+# (`server.auth.alias_rows.refusal`).
+ALIAS_MAX_SETTING = "knowledge_identity_alias_max_per_person"
+
+# The settings that name a destination a checked sender calls: while
+# `outbound_hosts_implicit` is true the outbound host check lists the host of every URL
+# in them (`server.core.hosts.configured_hosts`). A URL in any other setting (a browser
+# origin or redirect, Loom's own address, a span filter) lists nothing, so it never
+# widens the operator's list.
+ENDPOINT_SETTINGS = frozenset(
+    {
+        # model, embedding and rerank providers, and the gateway's token endpoint
+        "anthropic_base_url",
+        "embedding_base_url",
+        "inference_token_url",
+        "local_llm_base_url",
+        "openai_base_url",
+        "rerank_endpoints_json",
+        # the document extractors and object store
+        "document_extractor_url",
+        "document_extractors_json",
+        "document_s3_endpoint_url",
+        # identity providers
+        "jwt_end_user_issuers_json",
+        "oidc_backchannel_base_url",
+        "oidc_issuer",
+        # the cell router and the deployment behind the shared host
+        "cell_router_url",
+        "router_upstream_probe_url",
+        "router_upstream_url",
+        # repositories and the proxy their git goes through, the coverage source and
+        # Langfuse
+        "code_coverage_source_url",
+        "code_git_proxy_url",
+        "code_git_remote",
+        "code_repos_json",
+        "langfuse_url",
+    }
+)
+
+# The names of the settings that hold or queue a vector index build or bound its parts,
+# as `server.core.vectors.index.budget` answers with them: a `build` row's `limit`, the
+# status's `budget_limit`.
+VECTOR_BUDGET_SETTING = "vector_index_memory_budget_bytes"
+VECTOR_ORG_SHARE_SETTING = "vector_index_memory_org_share_max"
+VECTOR_BUILDS_SETTING = "vector_index_builds_in_flight"
+VECTOR_ORG_BUILDS_SETTING = "vector_index_builds_in_flight_per_org"
+VECTOR_PART_BUDGET_SETTING = "vector_index_part_budget"
+
 # What `storage=chdb` (Loom Lite) changes from the server's defaults (`_lite_defaults`).
 LITE_DEFAULTS: dict[str, Any] = {
     "auth_required": False,
@@ -82,6 +164,19 @@ LITE_DEFAULTS: dict[str, Any] = {
     "assistant_enabled": True,
     # The chDB engine shares the server's memory: one full-size upload at a time.
     "max_in_flight_uploads": 1,
+    # One process serves requests and workers: with sign-in on and more scheduled copy
+    # rules due than one pass runs, the next pass still waits the worker's interval.
+    "copy_rule_runs_behind_interval_seconds": 900,
+    # No compiler tier: Lite installs no SCIP producer, and one found on a host short of
+    # its memory re-runs its whole job (~15 GB for scip-python) every pass. A switch the
+    # user sets turns its tier back on. COMPILER_TIER_SWITCHES (observability/problems.py)
+    # lists the tiers; test_chdb.py fails when one of them is on under Lite.
+    "code_scip_delta_enabled": False,
+    "code_scip_full_enabled": False,
+    "code_scip_ts_delta_enabled": False,
+    "code_scip_py_delta_enabled": False,
+    "code_scip_go_delta_enabled": False,
+    "code_scip_jvm_delta_enabled": False,
 }
 # Ask AI's model, unless the operator names a provider of their own: a free model on the
 # machine's own Ollama, the default `local_llm_base_url`.
@@ -93,6 +188,7 @@ LITE_DIRECTORIES = {
     "code_scip_checkout_dir": "var/code_repos/checkout",
     "code_scip_lock_dir": "var/cron/locks",
     "code_scip_go_modcache": "var/gocache",
+    "code_scip_jvm_cache": "var/jvmcache",
 }
 
 
@@ -114,6 +210,7 @@ class Settings(
     ObservabilitySettings,
     MemorySettings,
     KnowledgeSettings,
+    LiveSettings,
     TaskSettings,
     NamespaceSettings,
     ErasureSettings,
@@ -158,7 +255,9 @@ class Settings(
         self._loaded_from = dict(LOADING)
 
     @classmethod
-    def validated(cls, values: Mapping[str, Any]) -> Settings:
+    def validated(
+        cls, values: Mapping[str, Any], *, dashboard_local_llm_root: str = ""
+    ) -> Settings:
         """`values` (every field) validated as one object under the rules a load runs,
         reading no source: the environment and the files were read at load and may have
         changed or broken since. `model_validate` would run `__init__`, which reads them.
@@ -166,9 +265,18 @@ class Settings(
         out = cls.__new__(cls)
         # What `BaseModel.__init__` runs, with a validation context.
         cls.__pydantic_validator__.validate_python(
-            dict(values), self_instance=out, context={RECHECK: True}
+            dict(values),
+            self_instance=out,
+            context={RECHECK: True, "dashboard_local_llm_root": dashboard_local_llm_root},
         )
         return out
+
+    def rerank_defaults(self) -> dict[str, str]:
+        """The code and knowledge search default rerankers, stripped, by variable."""
+        return {
+            "LOOM_CODE_SEARCH_RERANK_DEFAULT": self.code_search_rerank_default.strip(),
+            "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT": self.knowledge_search_rerank_default.strip(),
+        }
 
     def loaded_from(self, source: str) -> frozenset[str]:
         """The fields `source` (env, env_file, env_copied_from_env_file, settings_file,
@@ -237,6 +345,7 @@ class Settings(
             "LOOM_STORAGE_AUTHORITY=postgres": self.storage_authority == "postgres",
             "LOOM_CELL": bool(self.cell),
             "LOOM_REPLICA_COUNT above 1": self.replica_count > 1,
+            "LOOM_CH_ANALYST_HOST": bool(self.ch_analyst_host),
         }
         if self.ch_reader_user:
             raise ValueError(
@@ -310,19 +419,20 @@ class Settings(
         return self
 
     @model_validator(mode="after")
-    def _check_rerank_defaults_behind_the_gateway(self) -> Settings:
-        """`builtin:cohere` calls Cohere's own API, and the code and knowledge rerankers
-        fail open: while the gateway is required, neither default may name it."""
+    def _check_rerank_defaults(self) -> Settings:
+        """The code and knowledge rerankers fail open, so a default they could never run is
+        refused at load: `builtin:cohere`, which calls Cohere's own API, while the gateway
+        is required, and a `builtin:local` alias that is not pinned or that
+        `local_rerankers` does not list. Whether fastembed is installed is the server's
+        check at boot (`boot.require_local_rerank_package`), so a script that only reads
+        the settings runs without the package."""
         why = self.gateway_required_by()
-        if not why:
-            return self
-        defaults = {
-            "LOOM_CODE_SEARCH_RERANK_DEFAULT": self.code_search_rerank_default,
-            "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT": self.knowledge_search_rerank_default,
-        }
-        for env, value in defaults.items():
-            if is_builtin_cohere(value.strip()):
+        served = self.local_reranker_aliases()
+        for env, name in self.rerank_defaults().items():
+            if why and is_builtin_cohere(name):
                 raise ValueError(f"{why} refuses {env}=builtin:cohere: rerank through the gateway")
+            if refusal := local_rerank_refusal(name, served, package=False):
+                raise ValueError(f"{env}={name}: {refusal}")
         return self
 
     @model_validator(mode="after")
@@ -414,12 +524,31 @@ def log_unknown_env_keys() -> None:
 
 
 __all__ = [
+    "ALIAS_MAX_SETTING",
     "BUILTIN_COHERE",
+    "COPY_MAX_AGE_SETTING",
+    "COPY_WITHHOLD_SETTING",
     "DEV_JWT_SECRET",
     "DOCUMENT_UPLOAD_BUDGET_S",
+    "ENDPOINT_SETTINGS",
     "EndUserIssuer",
+    "FULL_SYNC_INTERVAL_SETTING",
+    "KEEP_OUT_MAX_SETTING",
+    "MAX_DOCUMENTS_SETTING",
+    "OUTBOUND_HOSTS_ALLOWLIST_SETTING",
+    "OUTBOUND_HOSTS_IMPLICIT_SETTING",
+    "OUTBOUND_HOSTS_MODE_SETTING",
+    "PERMISSION_LAG_CAP_SETTING",
     "Settings",
+    "VECTOR_BUDGET_SETTING",
+    "VECTOR_BUILDS_SETTING",
+    "VECTOR_ORG_BUILDS_SETTING",
+    "VECTOR_ORG_SHARE_SETTING",
+    "VECTOR_PART_BUDGET_SETTING",
     "is_builtin_cohere",
+    "local_rerank_alias",
+    "local_rerank_refusal",
+    "local_rerank_unserved",
     "log_unknown_env_keys",
     "settings",
 ]

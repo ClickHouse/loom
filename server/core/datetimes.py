@@ -16,7 +16,7 @@ The parser's canonical behaviour:
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, overload
 
 # ClickHouse DateTime is 32-bit epoch-seconds: it can only represent
@@ -67,6 +67,16 @@ def parse_iso_dt(raw: object) -> datetime | None:
     return None
 
 
+def parse_iso_aware(stored: object) -> datetime | None:
+    """A stored ISO time with its offset, in UTC; None for anything else, a time with no
+    offset included."""
+    try:
+        at = datetime.fromisoformat(str(stored or ""))
+    except ValueError:
+        return None
+    return at.astimezone(UTC) if at.tzinfo is not None else None
+
+
 def ago(seconds: int) -> str:
     """How long ago, for a line a reader skims: "just now", "12 min ago", "3 h ago",
     "5 d ago"."""
@@ -96,6 +106,17 @@ def naive_utc_now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+def to_whole_ms(dt: datetime) -> datetime:
+    """`dt` truncated to whole milliseconds, what a DateTime64(3) column keeps, so a write
+    answers the time a read of its row returns."""
+    return dt.replace(microsecond=dt.microsecond // 1000 * 1000)
+
+
+def naive_utc_now_ms() -> datetime:
+    """`naive_utc_now()` truncated to whole milliseconds (`to_whole_ms`)."""
+    return to_whole_ms(naive_utc_now())
+
+
 def naive_utc_now_seconds() -> datetime:
     """`naive_utc_now()` truncated to whole seconds (DateTime has no sub-second part)."""
     return datetime.now(UTC).replace(tzinfo=None, microsecond=0)
@@ -113,9 +134,27 @@ def to_naive_utc(dt: datetime | None) -> datetime | None:
     return dt.astimezone(UTC).replace(tzinfo=None) if dt.tzinfo else dt
 
 
+def iso_utc_ms(value: Any) -> str:
+    """A time as an answer carries it: ISO 8601 UTC to the millisecond with a trailing Z,
+    an aware datetime converted and a naive one read as UTC; '' for None, and any other
+    value as its text."""
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return to_naive_utc(value).isoformat(timespec="milliseconds") + "Z"
+    return str(value)
+
+
 def to_naive_utc_second(dt: datetime) -> datetime:
     """`dt` as naive UTC to the second, as a ClickHouse DateTime holds it."""
     return to_naive_utc(dt).replace(microsecond=0)
+
+
+def end_of_second(t: datetime) -> datetime:
+    """The last tick of the second holding `t`. A DateTime column stores a time to the
+    second and an event time keeps the microsecond, so a stored second reads as its end:
+    an event in that second counts as before it."""
+    return t.replace(microsecond=0) + timedelta(seconds=1, microseconds=-1)
 
 
 @overload

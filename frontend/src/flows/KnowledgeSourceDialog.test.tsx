@@ -7,24 +7,31 @@
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   addKnowledgeSource,
   checkKnowledgeSource,
+  inspectKnowledgeSource,
   removeKnowledgeSource,
   rotateKnowledgeSource,
   syncKnowledgeSourceNow,
   updateKnowledgeSource,
 } from "../api/knowledgeSources";
+import type { CodeRepoSummary } from "../api/code";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { listTimeTitle } from "../lib/format";
+import { sharedCodeRepos } from "../lib/sharedReads";
+import { useStore } from "../lib/state";
 import {
+  notRemovedForGoodMessage,
+  REMOVAL_WORDS,
   sourceAddBody,
   type AccessRule,
   type KnowledgeSource,
   type KnowledgeSourceSyncNowResult,
   type SourceForm,
+  type WorkerKind,
 } from "../lib/knowledgeSources";
 import { axeViolations, unlabeledControls } from "../test/axe";
 import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
@@ -42,6 +49,9 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => {
     ...actual,
     addKnowledgeSource: vi.fn(),
     checkKnowledgeSource: vi.fn(),
+    inspectKnowledgeSource: vi.fn(async () => {
+      throw new Error("unread");
+    }),
     removeKnowledgeSource: vi.fn(),
     rotateKnowledgeSource: vi.fn(),
     syncKnowledgeSourceNow: vi.fn(),
@@ -52,6 +62,10 @@ vi.mock("../components/Toast", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../components/Toast")>();
   return { ...actual, toast: vi.fn() };
 });
+vi.mock("../lib/sharedReads", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/sharedReads")>()),
+  sharedCodeRepos: vi.fn(async () => []),
+}));
 
 const SECRET = "secret-value-7f3a";
 const KEY = `{"type": "service_account", "private_key": "${SECRET}"}`;
@@ -113,6 +127,32 @@ const addResult = (dryRun: boolean, stated: { access_rule?: AccessRule | null } 
   ...stated,
 });
 
+const codeRepo = (name: string, over: Partial<CodeRepoSummary> = {}) =>
+  ({
+    namespace: `code-${name}`,
+    repo: `acme/${name}`,
+    repo_key: `github.com/acme/${name}`,
+    ...over,
+  }) as CodeRepoSummary;
+
+/** The dialog after an add an older server stored without a field: Close only, no success
+ *  toast, no line offers a retry or shows a wire name, and `onAdded` was told the add is
+ *  not complete, so the page toasts no success either. */
+function expectAddedWithout(onAdded: ReturnType<typeof vi.fn>) {
+  const dialog = screen.getByRole("dialog");
+  // The footer's Close, beside the frame's own close button.
+  expect(
+    within(dialog)
+      .getAllByRole("button", { name: "Close" })
+      .map((b) => b.textContent),
+  ).toContain("Close");
+  expect(within(dialog).queryByRole("button", { name: "Add source" })).toBeNull();
+  expect(dialog.textContent).not.toMatch(/Try again|_/);
+  expect(toast).not.toHaveBeenCalledWith(expect.anything(), "ok");
+  expect(onAdded).toHaveBeenCalledTimes(1);
+  expect(onAdded.mock.lastCall?.[3]).toBe(false);
+}
+
 function renderAdd(onAdded = vi.fn()) {
   render(<AddSourceDialog open onOpenChange={() => {}} {...NS} label="Acme/x" noun="repository" onAdded={onAdded} />);
   return onAdded;
@@ -144,7 +184,7 @@ describe("AddSourceDialog", () => {
     expect(add).toBeEnabled();
     fireEvent.click(add);
     // The stored source's answer says everyone who can see the place reads the copies.
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, true));
     expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[2]).toBe(false);
     expectKeyNowhere();
     expect(unlabeledControls(document.body)).toEqual([]);
@@ -263,7 +303,7 @@ describe("AddSourceDialog", () => {
       await screen.findByText("Nobody can read the copies while sign-in is off on this deployment."),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, false));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, false, true));
   });
 
   it.each<[string, { access_rule?: AccessRule | null }]>([
@@ -309,6 +349,70 @@ describe("AddSourceDialog", () => {
     expect(add).toBeDisabled();
     fireEvent.click(add);
     expect(addKnowledgeSource).toHaveBeenCalledTimes(1);
+  });
+
+  // A shared source's documents describe a repository the person reads: each is tagged with
+  // it, so the names it writes as code become anchors there (FR-1).
+  it("sends the repository a shared source's documents describe, and none by default", async () => {
+    vi.mocked(sharedCodeRepos).mockResolvedValue([codeRepo("api"), codeRepo("secret", { readable: false })]);
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    await fill();
+    const select = await screen.findByLabelText("Repository its documents describe");
+    expect(select).toHaveTextContent("None");
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    expect(sentBody(0)).not.toHaveProperty("repo");
+    await userEvent.click(select);
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    expect(within(options).queryByText("acme/secret")).toBeNull();
+    await userEvent.click(within(options).getByText("acme/api"));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({ repo: "github.com/acme/api", dry_run: true });
+    expect(await axeViolations(document.body)).toEqual([]);
+    // A connected account's source takes no repository here.
+    fireEvent.click(screen.getByRole("radio", { name: "My connected account" }));
+    expect(screen.queryByLabelText("Repository its documents describe")).toBeNull();
+  });
+
+  it("says the source was added without the repository, as a warning with Close", async () => {
+    vi.mocked(sharedCodeRepos).mockResolvedValue([codeRepo("api")]);
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      ...(dryRun ? {} : { ignored_args: ["repo"] }),
+    }));
+    const onAdded = renderAdd();
+    await fill();
+    await userEvent.click(await screen.findByLabelText("Repository its documents describe"));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    await userEvent.click(within(options).getByText("acme/api"));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, false));
+    expect(sentBody(1)).toMatchObject({ repo: "github.com/acme/api", dry_run: false });
+    expect(await screen.findByRole("status", { name: "" })).toHaveTextContent("Added without the repository.");
+    expectAddedWithout(onAdded);
+  });
+
+  // Fails when a field the add sent outside a fixed list reads as stored, or its line
+  // offers a step no control takes or shows the switch's words as if mining were missing.
+  it("says the source was added without the mining switch it turned off", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      ...(dryRun ? {} : { ignored_args: ["mine_decisions"] }),
+    }));
+    const onAdded = renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    const line = await screen.findByText("Added without decision mining off.");
+    expect(line.closest('[role="status"]')).not.toBeNull();
+    expect(sentBody(1)).toMatchObject({ mine_decisions: false, dry_run: false });
+    expectAddedWithout(onAdded);
   });
 
   it("keeps the form-changed line for a form that changed, not for a missing rule", async () => {
@@ -384,6 +488,98 @@ describe("AddSourceDialog", () => {
     edit({ ...shared, mine_decisions: undefined });
     expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
   });
+
+  async function chooseAuthorTags(label: string) {
+    await userEvent.click(await screen.findByLabelText("Author tags"));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    await userEvent.click(within(options).getByText(label));
+  }
+
+  // An option the request dropped would leave the kind's default; one sent for the kind's
+  // default would store a value the person never chose; one shown for a connected account's
+  // source would offer a choice the server refuses.
+  it("the author tags are sent only once chosen, on add and on edit", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    expect(sentBody(0)).not.toHaveProperty("kind_options");
+    await chooseAuthorTags("On");
+    // The check did not read the option: the add stays on.
+    expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({ kind_options: { author_tags: true }, dry_run: false });
+    expect(unlabeledControls(document.body)).toEqual([]);
+    fireEvent.click(screen.getByRole("radio", { name: "My connected account" }));
+    expect(screen.queryByLabelText("Author tags")).toBeNull();
+    cleanup();
+
+    vi.mocked(updateKnowledgeSource).mockResolvedValue({
+      ...addResult(false),
+      items: [],
+      include: [],
+      added: [],
+      removed: [],
+    });
+    const edit = (source: KnowledgeSource) =>
+      render(<EditSourceItemsDialog {...NS} source={source} canManage onClose={() => {}} onUpdated={() => {}} />);
+    edit({ ...EDITED, kind_options: { author_tags: null }, author_tag_types: [] });
+    await chooseAuthorTags("Off");
+    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    expect(await screen.findByText(/author tags turned off\./)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "decks", {
+      kind_options: { author_tags: false },
+    });
+    cleanup();
+    // A stored value is not offered back to the kind's default, which an update cannot send.
+    edit({ ...EDITED, kind_options: { author_tags: true }, author_tag_types: ["", "meeting_transcript"] });
+    await userEvent.click(await screen.findByLabelText("Author tags"));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    expect(within(options).queryByText("Kind default")).toBeNull();
+    cleanup();
+    // A source that takes no options, and an older server's answer, have no select.
+    edit({ ...EDITED, kind_options: null });
+    expect(screen.queryByLabelText("Author tags")).toBeNull();
+    cleanup();
+    edit(EDITED);
+    expect(screen.queryByLabelText("Author tags")).toBeNull();
+  });
+
+  // A first sync without the comments asked for would wait for each file's next change to
+  // add them; a box shown for a connected account's source would offer what is refused.
+  it("sends the comments choice on a shared Drive add only when ticked", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    await fill();
+    const box = screen.getByRole("checkbox", { name: "Comments" });
+    expect(box).not.toBeChecked();
+    expect(screen.getByText(/ends with its comments and their replies, at most 500/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    expect(sentBody(0)).not.toHaveProperty("kind_options");
+    await userEvent.click(box);
+    // The check did not read the option: the add stays on.
+    expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({ kind_options: { include_comments: true }, dry_run: false });
+    expect(unlabeledControls(document.body)).toEqual([]);
+    cleanup();
+
+    vi.mocked(addKnowledgeSource).mockClear();
+    renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).not.toHaveProperty("kind_options");
+    fireEvent.click(screen.getByRole("radio", { name: "My connected account" }));
+    expect(screen.queryByRole("checkbox", { name: "Comments" })).toBeNull();
+  });
 });
 
 const MINING = "Mine decisions from these documents";
@@ -444,7 +640,7 @@ describe("AddSourceDialog's kinds", () => {
     const kinds = within(screen.getByRole("radiogroup", { name: "Kind" }))
       .getAllByRole("radio")
       .map((r) => r.getAttribute("aria-label"));
-    expect(kinds).toEqual(["Google Drive", "Linear", "Notion", "Zoom transcripts"]);
+    expect(kinds).toEqual(["Google Drive", "Linear", "Notion", "Zoom transcripts", "Slack channels"]);
     expect(screen.getByRole("radio", { name: "Google Drive" })).toHaveAttribute("aria-checked", "true");
   });
 
@@ -517,6 +713,158 @@ describe("AddSourceDialog's kinds", () => {
     expectKeyNowhere();
     expect(unlabeledControls(document.body)).toEqual([]);
     expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  it("sends a Zoom source's recording links, on unless turned off, and fails when they were not added", async () => {
+    const onAdded = renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "standups" } });
+    await typeInto(/^Meetings/, "81234567890");
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    const links = screen.getByRole("switch", { name: "Recording links" });
+    expect(links).toBeChecked();
+    expect(
+      screen.getByText(/People outside your Zoom account may be asked for the recording's passcode/),
+    ).toBeInTheDocument();
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? addResult(true) : { ...addResult(false), ignored_args: ["recording_links"] },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/The credential reads the meetings/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({ kind: "recording", recording_links: true, dry_run: false });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Added without recording links. Turn recording links on once every replica runs this build.",
+    );
+    expectAddedWithout(onAdded);
+  });
+
+  it("adds a Zoom source with its links off and warns of nothing an older server ignored", async () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "standups" } });
+    await typeInto(/^Meetings/, "81234567890");
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    fireEvent.click(screen.getByRole("switch", { name: "Recording links" }));
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? addResult(true) : { ...addResult(false), ignored_args: ["recording_links"] },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/The credential reads the meetings/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({ recording_links: false });
+    expect(screen.queryByText(/Added without/)).toBeNull();
+  });
+
+  // Fails when a retention switched on is not sent, sent off, or when a server that
+  // ignored it is not reported while the source keeps every document.
+  it("sends a retention switched on, and fails when the server did not apply it", async () => {
+    const onAdded = renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "standups" } });
+    await typeInto(/^Meetings/, "81234567890");
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    const retention = screen.getByRole("switch", { name: "Delete automatically" });
+    expect(retention).not.toBeChecked();
+    expect(screen.getByText("Transcripts are kept until someone deletes them in Loom.")).toBeInTheDocument();
+    fireEvent.click(retention);
+    expect(screen.getByRole("spinbutton", { name: /days after the meeting/ })).toHaveValue(30);
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? addResult(true) : { ...addResult(false), ignored_args: ["retention"] },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/The credential reads the meetings/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(0)).toMatchObject({ retention: { retention_days: 30 }, dry_run: true });
+    expect(sentBody(1)).toMatchObject({ retention: { retention_days: 30 }, dry_run: false });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Added without retention. Open Privacy and retention… after the upgrade.",
+    );
+    expectAddedWithout(onAdded);
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("Retention 30 days"), expect.anything());
+  });
+
+  // Fails when one line per field, a repeated next step or a retry is shown for an add an
+  // older server stored without both its retention and its links.
+  it("says once what an add stored without two fields, each next step once", async () => {
+    const onAdded = renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "standups" } });
+    await typeInto(/^Meetings/, "81234567890");
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    fireEvent.click(screen.getByRole("switch", { name: "Delete automatically" }));
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? addResult(true) : { ...addResult(false), ignored_args: ["recording_links", "retention"] },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/The credential reads the meetings/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Added without retention and recording links. Open Privacy and retention… after the upgrade. Turn recording links on once every replica runs this build.",
+    );
+    expectAddedWithout(onAdded);
+  });
+
+  // Fails when a Zoom add drops `follow_store`, keeps saying the transcripts stay until
+  // someone deletes them, or misreports the reloaded source: an older server drops the
+  // nested field without naming it, so only the read-back says it was not applied.
+  it.each([
+    [false, true],
+    [true, false],
+  ])("sends follow_store on a Zoom add; the source read back follows: %s, noted: %s", async (following, noted) => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "standups" } });
+    await typeInto(/^Meetings/, "81234567890");
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    expect(screen.getByText("Transcripts are kept until someone deletes them in Loom.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("switch", { name: "Delete transcripts Zoom has deleted" }));
+    expect(screen.getByText("Transcripts are kept while Zoom has them.")).toBeInTheDocument();
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/The credential reads the meetings/);
+    vi.mocked(inspectKnowledgeSource).mockResolvedValueOnce({ follow_store: following } as Awaited<
+      ReturnType<typeof inspectKnowledgeSource>
+    >);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(0)).toMatchObject({ retention: { follow_store: true }, dry_run: true });
+    expect(sentBody(1)).toMatchObject({ retention: { follow_store: true }, dry_run: false });
+    await waitFor(() => expect(inspectKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs"));
+    await act(async () => {
+      await vi.mocked(inspectKnowledgeSource).mock.results[0]?.value;
+    });
+    const note =
+      "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… after the upgrade.";
+    if (noted) expect(toast).toHaveBeenCalledWith(note, "info");
+    else expect(toast).not.toHaveBeenCalledWith(note, expect.anything());
+  });
+
+  it("adds a source without retention and warns of nothing", async () => {
+    renderAdd();
+    await fill();
+    await checkAndAdd(/The key reads the folders/);
+    expect(sentBody(1)).not.toHaveProperty("retention");
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("can't apply retention"), "info");
+  });
+
+  // Fails when a Notion source's retention leaves out `all`, or a Slack source can turn on a
+  // retention this build does not apply.
+  it("names every document on a Notion source and offers a Slack source's retention", async () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Notion" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Delete automatically" }));
+    expect(
+      screen.getByText(
+        "Every document. This source holds no meeting transcripts, so retention applies to every document.",
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Slack channels" }));
+    expect(screen.getByRole("switch", { name: "Delete automatically" })).toBeEnabled();
+    expect(screen.queryByText(/does not apply retention or exclusion rules/)).toBeNull();
   });
 
   it("routes Meet notes and transcripts through the shared folder form", async () => {
@@ -715,6 +1063,7 @@ describe("SyncNowDialog", () => {
     vi.mocked(syncKnowledgeSourceNow).mockResolvedValue({ name: "design-docs", enabled: false });
     const onRequested = vi.fn();
     render(<SyncNowDialog open onOpenChange={() => {}} {...NS} name="design-docs" onRequested={onRequested} />);
+    expect(screen.getByText(/this source is the next one Loom syncs/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("checkbox", { name: /List every document/ }));
     fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
     await waitFor(() => expect(onRequested).toHaveBeenCalled());
@@ -726,39 +1075,157 @@ describe("SyncNowDialog", () => {
   const PAST = "2026-01-01T00:02:00+00:00";
   const LATER = new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d+Z$/, "+00:00");
   const NEXT_PASS = "Requested. It starts at the next scheduled pass.";
-  it.each<[string, Partial<KnowledgeSourceSyncNowResult>, boolean, string]>([
-    ["now", { starts_after: PAST }, false, "Sync starts within a minute"],
-    ["later", { starts_after: LATER }, false, `Sync starts at ${listTimeTitle(LATER)}`],
-    ["empty", { starts_after: "" }, false, NEXT_PASS],
+  it.each<[string, Partial<KnowledgeSourceSyncNowResult>, WorkerKind | null, string]>([
+    ["now", { starts_after: PAST }, null, "Sync starts within a minute"],
+    ["later", { starts_after: LATER }, null, `Sync starts at ${listTimeTitle(LATER)}`],
+    ["empty", { starts_after: "" }, null, NEXT_PASS],
     // A server that does not answer the time yet: read as an empty one.
-    ["a server without the time", {}, false, NEXT_PASS],
+    ["a server without the time", {}, null, NEXT_PASS],
     // Nothing starts with sync off, whatever time the server answered.
     [
       "sync disabled",
       { enabled: false, starts_after: PAST },
-      false,
+      null,
       "Requested. Sync is off on this deployment: nothing runs until it is on.",
     ],
     // A worker subject starts an assigned source's turn, not the sync worker.
-    ["an assigned source", { starts_after: "" }, true, "Requested. Its worker starts it at its next check."],
-  ])("the confirmation states the start: %s", async (_case, answer, assigned, words) => {
+    ["an assigned source", { starts_after: "" }, "assigned", "Requested. Its worker starts it at its next check."],
+    // The answer's word for the copies follows the start.
+    [
+      "an assigned source whose answer words its copies",
+      { starts_after: "", copies: "kept" },
+      "assigned",
+      "Requested. Its worker starts it at its next check. Stored copies are kept.",
+    ],
+  ])("the confirmation states the start: %s", async (_case, answer, worker, words) => {
     vi.mocked(syncKnowledgeSourceNow).mockResolvedValue({ name: "design-docs", enabled: true, ...answer });
     render(
-      <SyncNowDialog
-        open
-        onOpenChange={() => {}}
-        {...NS}
-        name="design-docs"
-        assigned={assigned}
-        onRequested={() => {}}
-      />,
+      <SyncNowDialog open onOpenChange={() => {}} {...NS} name="design-docs" worker={worker} onRequested={() => {}} />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith(words, "ok"));
   });
+
+  // Fails when a registration is offered a full listing the server ignores, or when its
+  // request is said to start at the sync worker's pass with nothing said of its copies.
+  it("a registered source's sync request offers no full listing", async () => {
+    vi.mocked(syncKnowledgeSourceNow).mockResolvedValue({
+      name: "wiki",
+      enabled: true,
+      starts_after: "",
+      copies: "kept",
+    });
+    const onRequested = vi.fn();
+    render(
+      <SyncNowDialog open onOpenChange={() => {}} {...NS} name="wiki" worker="registered" onRequested={onRequested} />,
+    );
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    // The request waits for the source's turn: it is not moved ahead of the others.
+    expect(
+      screen.getByText(
+        "Records a request: Loom reads every selected resource again at this source's next turn. Nothing is fetched while you wait.",
+      ),
+    ).toBeInTheDocument();
+    expect(await axeViolations(document.body)).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
+    await waitFor(() => expect(onRequested).toHaveBeenCalled());
+    expect(syncKnowledgeSourceNow).toHaveBeenCalledWith(NS, "wiki", false);
+    expect(toast).toHaveBeenCalledWith("Requested. It is read again at its next turn. Stored copies are kept.", "ok");
+  });
+
+  // Fails when a source paused after the list was read refuses with words that do not say
+  // it is paused, or when a replica that serves no refresh reads as the caller's fault.
+  it("a paused refusal reads as paused", async () => {
+    vi.mocked(syncKnowledgeSourceNow).mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: "SOURCE_PAUSED",
+        message: "source 'wiki' is paused; resume it with knowledge.source.update (paused: false), then ask again",
+      }),
+    );
+    const onRequested = vi.fn();
+    render(
+      <SyncNowDialog open onOpenChange={() => {}} {...NS} name="wiki" worker="registered" onRequested={onRequested} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Paused: resume it first\./);
+    expect(onRequested).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+    vi.mocked(syncKnowledgeSourceNow).mockRejectedValueOnce(
+      new ApiError({ status: 422, code: "SOURCE_WORKER_OWNED", message: "source 'wiki' is owned by a source worker" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Not changed: the server that answered does not pause or refresh worker sources yet. Try again.",
+      ),
+    );
+  });
 });
 
 describe("RetireSourceDialog", () => {
+  // Fails when a restorable retirement leaves out what it does to the decisions, or a
+  // removal for good says its documents can be restored.
+  it("says what retiring the documents does to the decisions mined from them", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValueOnce({
+      decisions: { unfrozen: 5, frozen: 1 },
+    } as Awaited<ReturnType<typeof inspectKnowledgeSource>>);
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="mirrored"
+        onRetired={vi.fn()}
+      />,
+    );
+    const said =
+      "5 decisions mined from them will be retired; 1 a person kept stays. The documents can be restored for 89 days; restoring within 14 days also brings back their decisions.";
+    // A mirrored source's copies are retired restorably with it.
+    await waitFor(() => expect(inspectKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs", expect.anything()));
+    expect(await screen.findByText(said)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: REMOVAL_WORDS.forGood }));
+    expect(screen.queryByText(said)).not.toBeInTheDocument();
+    expect(screen.getByText(REMOVAL_WORDS.forGoodBody)).toBeInTheDocument();
+  });
+
+  // Fails when retiring a source without its documents leaves out that its retention ends
+  // and its pending deletion is cancelled, or says so when the documents go too.
+  it("says the retention ends and a pending deletion is cancelled when the documents stay", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValueOnce({} as Awaited<ReturnType<typeof inspectKnowledgeSource>>);
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="namespace"
+        retentionDays={30}
+        pendingChanges={[
+          {
+            id: "pc_31",
+            cause: "retention",
+            deletes_at: "2026-12-13T14:00:00Z",
+            documents: 214,
+            by_type: { meeting_transcript: 214 },
+          },
+        ]}
+        onRetired={vi.fn()}
+      />,
+    );
+    const ends = "Its retention ends with it: the documents you keep stay until someone deletes them.";
+    const cancelled =
+      "The pending deletion of 214 meeting transcripts is cancelled; they stay with the documents you keep.";
+    expect(screen.getByText(ends)).toBeInTheDocument();
+    expect(screen.getByText(cancelled)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: REMOVAL_WORDS.forGood }));
+    expect(screen.queryByText(ends)).toBeNull();
+    expect(screen.queryByText(cancelled)).toBeNull();
+  });
+
   function renderRetire(enabled: boolean, onRetired: () => void, access: string) {
     render(
       <RetireSourceDialog
@@ -774,12 +1241,22 @@ describe("RetireSourceDialog", () => {
     return onRetired;
   }
 
+  // Fails when the toast drops the count of an assigned source's copies still live, or
+  // says they will be removed once none is left.
   it.each([
-    { pending: 0, said: "Retired design-docs; its copies are removed" },
-    { pending: 1, said: "Retired design-docs; 1 copy is still being removed" },
-    { pending: 40, said: "Retired design-docs; 40 copies are still being removed" },
-  ])("retires an assigned source with its copies, $pending left", async ({ pending, said }) => {
-    vi.mocked(removeKnowledgeSource).mockResolvedValue({ name: "design-docs", documents_pending: pending });
+    { pending: 0, word: "retiring", said: "Retired design-docs; its copies are removed" },
+    { pending: 1, word: "retiring", said: "Retired design-docs; 1 copy is still being removed" },
+    { pending: 40, word: "retiring", said: "Retired design-docs; 40 copies are still being removed" },
+    // An answer without the word keeps the count too.
+    { pending: 40, word: "", said: "Retired design-docs; 40 copies are still being removed" },
+    // A source that held no copy: the word says so.
+    { pending: 0, word: "none", said: "Retired design-docs. Nothing is stored for this source." },
+  ])("retires an assigned source with its copies, $pending left after $word", async ({ pending, word, said }) => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: pending,
+      ...(word ? { copies: word } : {}),
+    });
     const onRetired = vi.fn();
     render(
       <RetireSourceDialog
@@ -789,7 +1266,7 @@ describe("RetireSourceDialog", () => {
         name="design-docs"
         enabled
         access="namespace"
-        assigned
+        worker="assigned"
         onRetired={onRetired}
       />,
     );
@@ -803,7 +1280,7 @@ describe("RetireSourceDialog", () => {
     fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
     fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
     await waitFor(() => expect(onRetired).toHaveBeenCalled());
-    expect(removeKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs", "design-docs", true);
+    expect(removeKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs", "design-docs", null);
     expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(said);
   });
 
@@ -811,11 +1288,12 @@ describe("RetireSourceDialog", () => {
     vi.mocked(removeKnowledgeSource).mockResolvedValue({ name: "design-docs", documents_pending: 0 });
     const onRetired = renderRetire(enabled, vi.fn(), "mirrored");
     expect(screen.getByText(/Mirrored copies are always queued for retirement/)).toBeInTheDocument();
-    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    // Retired restorably unless they are removed for good.
+    expect(screen.getByRole("checkbox", { name: REMOVAL_WORDS.forGood })).not.toBeChecked();
     fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
     fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
     await waitFor(() => expect(onRetired).toHaveBeenCalled());
-    expect(removeKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs", "design-docs", true);
+    expect(removeKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs", "design-docs", null);
     const message = String(vi.mocked(toast).mock.calls[0]?.[0]);
     expect(message).toContain("mirrored copies are queued for retirement");
     expect(message).not.toMatch(/documents stay|no documents left/);
@@ -831,15 +1309,22 @@ describe("RetireSourceDialog", () => {
     const onRetired = renderRetire(enabled, vi.fn(), "delegated");
     expect(screen.getByText(/stored access mode is one this dashboard does not know/)).toBeInTheDocument();
     expect(screen.queryByText(/documents it wrote stay/)).not.toBeInTheDocument();
-    const request = screen.getByRole("checkbox", { name: "Request retirement of imported documents" });
+    const request = screen.getByRole("checkbox", { name: REMOVAL_WORDS.forGood });
     expect(request).not.toBeChecked();
     if (requested) fireEvent.click(request);
     fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
     fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
     await waitFor(() => expect(onRetired).toHaveBeenCalled());
-    expect(removeKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs", "design-docs", requested);
+    expect(removeKnowledgeSource).toHaveBeenCalledWith(
+      NS,
+      "design-docs",
+      "design-docs",
+      requested ? { reason: "privacy", requester: "" } : null,
+    );
     expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toBe(
-      "Retired design-docs; its stored access mode decides whether imported copies are retired",
+      requested
+        ? "Retired design-docs; 7 documents are still being removed for good"
+        : "Retired design-docs; its stored access mode decides whether imported copies are retired",
     );
   });
 
@@ -851,20 +1336,151 @@ describe("RetireSourceDialog", () => {
     fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
     fireEvent.click(retire);
     await waitFor(() => expect(onRetired).toHaveBeenCalled());
-    expect(removeKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs", "design-docs", false);
+    expect(removeKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs", "design-docs", null);
     expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe("Retired design-docs; its documents stay");
   });
 
-  it("with sync off, says the documents wait until sync is on", async () => {
-    vi.mocked(removeKnowledgeSource).mockResolvedValue({ name: "design-docs", documents_pending: 1 });
+  // Fails when a removal for good is sent without the reason and requester asked, or a
+  // requester the server refuses reads as a failure of the server.
+  it("removes the documents for good with the reason and requester asked", async () => {
+    const before = useStore.getState().whoami;
+    onTestFinished(() => useStore.setState({ whoami: before }));
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ana@example.com", org: "acme", roles: ["admin"] },
+    });
+    vi.mocked(removeKnowledgeSource)
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "BAD_CONFIG",
+          message: "requester",
+          detail: { reason: "requester_invalid" },
+        }),
+      )
+      .mockResolvedValueOnce({ name: "design-docs", documents_pending: 1, change_id: "pc_7" });
     const onRetired = renderRetire(false, vi.fn(), "namespace");
-    fireEvent.click(screen.getByRole("checkbox", { name: /Also retire the documents/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: REMOVAL_WORDS.forGood }));
+    // The requester defaults to the signed-in person, whom the server records.
+    const requester = screen.getByLabelText(REMOVAL_WORDS.requester);
+    expect(requester).toHaveValue("");
+    expect(requester).toHaveAttribute("placeholder", "ana@example.com");
+    fireEvent.click(screen.getByRole("radio", { name: "Legal" }));
+    fireEvent.change(requester, { target: { value: "bo" } });
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    expect(await screen.findByText(REMOVAL_WORDS.requesterInvalid)).toBeInTheDocument();
+    fireEvent.change(requester, { target: { value: "bo@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(removeKnowledgeSource).toHaveBeenLastCalledWith(NS, "design-docs", "design-docs", {
+      reason: "legal",
+      requester: "bo@example.com",
+    });
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe("Retired design-docs; 1 document is still being removed for good");
+  });
+
+  // Fails when a server a release behind, which retires the documents restorably and names
+  // the reason in `ignored_args`, is said to have removed them for good.
+  it("says a server a release behind did not remove the documents for good", async () => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: 7,
+      ignored_args: ["reason"],
+    });
+    const onRetired = renderRetire(true, vi.fn(), "namespace");
+    fireEvent.click(screen.getByRole("checkbox", { name: REMOVAL_WORDS.forGood }));
     fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
     fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
     await waitFor(() => expect(onRetired).toHaveBeenCalled());
-    expect(removeKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs", "design-docs", true);
-    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(
-      "Retired design-docs; its 1 document is retired once sync is on for this deployment",
+    const [said, kind] = vi.mocked(toast).mock.calls[0] ?? [];
+    expect([said, kind]).toEqual([notRemovedForGoodMessage("design-docs"), "error"]);
+    expect(String(said)).toMatch(/not removed for good/);
+  });
+});
+
+describe("RetireSourceDialog and legal holds", () => {
+  it("tells an admin the held documents stay before the documents are retired", async () => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: 7,
+      documents_on_hold: 3,
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="namespace"
+        documentsOnHold={3}
+        onRetired={onRetired}
+      />,
     );
+    const said = "3 documents are on legal hold; they stay until the hold is released.";
+    // Keeping the documents keeps the held ones too: nothing to say yet.
+    expect(screen.queryByText(said)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: REMOVAL_WORDS.forGood }));
+    expect(screen.getByText(said)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toMatch(/\. 3 documents on legal hold stay\.$/);
+  });
+
+  it("tells anyone else after the retirement that documents a namespace admin preserves stay", async () => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: 7,
+      documents_on_hold: 3,
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="namespace"
+        onRetired={onRetired}
+      />,
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: REMOVAL_WORDS.forGood }));
+    // The list answers the held count to an admin alone: nothing to warn of beforehand.
+    expect(screen.queryByText(/on legal hold/)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toMatch(
+      /\. 3 documents preserved by a namespace admin stay\.$/,
+    );
+  });
+
+  it("says one held document in the singular", async () => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: 0,
+      documents_on_hold: 1,
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="mirrored"
+        documentsOnHold={1}
+        onRetired={onRetired}
+      />,
+    );
+    expect(screen.getByText("1 document is on legal hold; it stays until the hold is released.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toMatch(/ 1 document on legal hold stays\.$/);
   });
 });

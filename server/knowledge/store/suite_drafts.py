@@ -6,8 +6,12 @@ whose `content` is empty) and no revision of its suite holds its id: each read d
 that from the draft's rows and the `case_ids` of `loom.knowledge_suites`, so a publish
 that takes a draft writes no row here. No stamp decides the state: a draft and its
 dismissal may be written through replicas whose clocks differ. Only `pending` selects
-`content`, the column that holds the draft's text; `pending_counts` and `pending_ids`
-test whether it is empty, which reads the column's sizes and not its text."""
+`content`, the column that holds the draft's text; `pending_counts`, `pending_suites`
+and `pending_ids` test whether it is empty, which reads the column's sizes and not its
+text.
+
+Under the Postgres authority the drafts live in Postgres alone
+(`server/knowledge/app/suite_stores.py`)."""
 
 from __future__ import annotations
 
@@ -21,7 +25,7 @@ _SCOPE = "org = {org:String} AND namespace = {ns:String}"
 _ONE_SUITE = _SCOPE + " AND suite = {suite:String}"
 # Pending drafts one read serves: the ceiling, and the drafts filed at once that passed
 # it. A suite never holds more pending drafts than a few above the ceiling.
-_MAX_SERVED = 2 * MAX_PENDING_DRAFTS  # not a setting: follows the ceiling
+MAX_SERVED = 2 * MAX_PENDING_DRAFTS  # not a setting: follows the ceiling
 
 
 def _pending(where: str, *, columns: str = "", text: str = "", narrowed: str = "") -> str:
@@ -60,7 +64,7 @@ async def pending(
     """The suite's pending drafts, oldest first, or those of them `case_ids` names: each
     with its id, its case as stored (`content`), who filed it and when."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace, "suite": suite, "lim": _MAX_SERVED}
+    params: dict[str, Any] = {"org": org, "ns": namespace, "suite": suite, "lim": MAX_SERVED}
     narrowed = ""
     if case_ids is not None:
         narrowed = " AND case_id IN {ids:Array(String)}"
@@ -95,6 +99,26 @@ async def pending_counts(
         params=params,
     )
     return {str(r["suite"]): int(r["pending"]) for r in rows}
+
+
+async def pending_suites(
+    org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The suites of the namespace that hold a pending draft, at most `limit`: the suite
+    whose oldest pending draft was filed first leads, then by name. Each row holds the
+    suite's name (`suite`), how many pending drafts it holds (`pending`), when the oldest
+    of them was filed (`oldest_at`) and how many such suites the namespace has (`total`).
+    One statement, and no draft text."""
+    ch = ch or _default_client()
+    rows: list[dict[str, Any]] = await ch.query_all(
+        "SELECT suite, pending, oldest_at, count() OVER () AS total FROM ("
+        "SELECT suite, count() AS pending, min(filed_at) AS oldest_at FROM ("
+        # Not `drafted_at`: an aggregate under its column's name would shadow the column.
+        + _pending(_SCOPE, columns=", filed_at", text=", min(drafted_at) AS filed_at")
+        + ") GROUP BY suite) ORDER BY oldest_at, suite LIMIT {lim:UInt32}",
+        params={"org": org, "ns": namespace, "lim": limit},
+    )
+    return rows
 
 
 async def pending_ids(

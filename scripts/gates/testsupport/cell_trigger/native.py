@@ -109,7 +109,7 @@ def pg_census_sql():
     counts = []
     for label, table in (
         ("head", "memory_current"),
-        ("revision", "memory_revisions"),
+        ("revision", "memory_journal"),
         ("delivery", "memory_deliveries"),
         ("audit", "audit_outbox"),
         ("error", "memory_deliveries"),
@@ -118,10 +118,12 @@ def pg_census_sql():
             label, "TRUE"
         )
         limit = 45501 if label in {"head", "revision"} else 1
+        # A partition drop's carry-forward copies a journal row under its seq: one each.
+        rows = "DISTINCT org,namespace,seq" if label == "revision" else "1"
         for scope in ("global", "scope"):
             where = predicate + (" AND org=$1 AND namespace=$2" if scope == "scope" else "")
             counts.append(
-                f"(SELECT count(*) FROM (SELECT 1 FROM loom.{table} WHERE "
+                f"(SELECT count(*) FROM (SELECT {rows} FROM loom.{table} WHERE "
                 f"{where} LIMIT {limit}) bounded) AS {label}_{scope}"
             )
     return (
@@ -280,13 +282,19 @@ def pg_page_sql():
         "source_class",
         "request_id",
     )
+
+    # A head and a journal row store the row without the fields their typed columns hold:
+    # each is compared with those columns laid over it, as Loom's readers serve it.
+    def typed(alias):
+        return ",".join(f"'{k}',{alias}.{k}" for k in c if k != "seq")
+
     fields = (
         [f"c.{k} AS c_{k}" for k in c]
-        + ["c.row::text AS head"]
+        + [f"(c.row||jsonb_build_object({typed('c')}))::text AS head"]
         + [f"r.{k} AS r_{k}" for k in r]
         + [
-            "r.row::text AS revision",
-            "r.audit::text AS audit",
+            f"((r.payload->'row')||jsonb_build_object({typed('r')}))::text AS revision",
+            "(r.payload->'audit')::text AS audit",
             "d.targets",
             "d.attempts",
             "d.last_error",
@@ -300,14 +308,15 @@ def pg_page_sql():
         "SELECT "
         + ",".join(fields)
         + (
-            " FROM loom.memory_current c JOIN loom.memory_revisions r ON "
-            "(r.org,r.namespace,r.seq)=(c.org,c.namespace,c.seq) LEFT "
-            "JOIN loom.memory_deliveries d ON "
+            " FROM loom.memory_current c JOIN LATERAL (SELECT * FROM "
+            "loom.memory_journal j WHERE (j.org,j.namespace,j.seq)="
+            "(c.org,c.namespace,c.seq) ORDER BY j.committed_at DESC LIMIT 1) r "
+            "ON true LEFT JOIN loom.memory_deliveries d ON "
             "(d.org,d.namespace,d.seq)=(c.org,c.namespace,c.seq) WHERE "
             "c.org=$1 AND c.namespace=$2 AND c.memory_id=ANY($3::uuid[]) "
             "AND octet_length(c.row::text)<=65536 AND "
-            "octet_length(r.row::text)<=65536 AND "
-            "octet_length(r.audit::text)<=16384 AND "
+            "octet_length((r.payload->'row')::text)<=65536 AND "
+            "octet_length((r.payload->'audit')::text)<=16384 AND "
         )
         + sizes
         + (
@@ -793,7 +802,7 @@ def _observe_request_phase(function, stage, sample_var, origin, emit, tag):
 HTTP_PHASES = (
     "_begin_request",
     "_extract_auth",
-    "_read_body",
+    "_parse_body",
     "_authorize",
     "_bind_context_and_policy",
     "_stamp_admitted_tenant",
@@ -1602,17 +1611,15 @@ async def proof(
                 == [{"owner_email": "benchmark", "default_conflict_policy": "append_only"}],
                 "native registered namespace",
             )
+            # Under the Postgres authority the grants' head holds the registration grant.
+            granted = await conn.fetch(
+                "SELECT subject,role FROM loom.namespace_grants WHERE org=$1 AND namespace=$2 "
+                "AND subject='benchmark' AND revoked_at IS NULL",
+                org,
+                ns,
+            )
             need(
-                await rows(
-                    ch,
-                    (
-                        f"SELECT subject,role FROM `{db}`.namespace_grants FINAL "
-                        f"WHERE org={{org:String}} AND namespace={{ns:String}} AND "
-                        f"subject='benchmark' AND revoked_at IS NULL"
-                    ),
-                    params,
-                )
-                == [{"subject": "benchmark", "role": "admin"}],
+                [dict(r) for r in granted] == [{"subject": "benchmark", "role": "admin"}],
                 "native registration grant",
             )
             need(
@@ -1728,14 +1735,7 @@ async def proof(
                     "prior native participant not positively retired",
                 )
         need(serving == 1, "single native serving participant")
-        beat = await rows(
-            ch,
-            (
-                f"SELECT fingerprint,cell,tenancy_mode FROM "
-                f"`{db}`.cell_heartbeats WHERE instance_id={{id:String}}"
-            ),
-            {"id": instance},
-        )
+        beat = list((await instances.read_cell_rows([instance], conn)).values())
         need(len(beat) == 1, "API heartbeat")
         value = json.loads(beat[0]["fingerprint"])
         need(

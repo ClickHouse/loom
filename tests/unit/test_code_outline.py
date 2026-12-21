@@ -402,18 +402,29 @@ def test_outline_keeps_a_dot_directory_path(monkeypatch):
 
 
 def test_large_lane_containers_take_the_outline_path_not_only_the_member_fold_set():
-    """Rust trait / impl, a vitest suite, a TypeScript const object and a Prisma model are
-    outlined like a C++ class once they span the threshold; the member fold's narrower
-    set (callers of a class fold its methods' callers) is a separate constant."""
+    """Rust trait / impl, a Swift extension, a vitest suite, a TypeScript const object and a
+    Prisma model are outlined like a C++ class once they span the threshold; the member
+    fold's narrower set (callers of a class fold its methods' callers) is a separate
+    constant."""
     from server.code.app.symbol.dispatch import _MEMBER_FOLD_KINDS
     from server.code.app.symbol.outline import AUTO_OUTLINE_MIN_LINES, _is_large_container
 
     def row(kind: str, lines: int) -> dict[str, Any]:
         return {"kind": kind, "start_line": 10, "end_line": 10 + lines - 1}
 
-    for kind in ("trait", "impl", "suite", "const", "model", "class", "struct", "interface"):
+    for kind in (
+        "trait",
+        "impl",
+        "type_extension",
+        "suite",
+        "const",
+        "model",
+        "class",
+        "struct",
+        "interface",
+    ):
         assert _is_large_container(row(kind, AUTO_OUTLINE_MIN_LINES)), kind
         assert not _is_large_container(row(kind, AUTO_OUTLINE_MIN_LINES - 1)), kind
     assert not _is_large_container(row("function", 5000)), "a long function keeps its body"
     assert not _is_large_container(row("namespace", 5000)), "a namespace has no skeleton"
-    assert "trait" not in _MEMBER_FOLD_KINDS and "namespace" in _MEMBER_FOLD_KINDS
+    assert "impl" not in _MEMBER_FOLD_KINDS and "namespace" in _MEMBER_FOLD_KINDS

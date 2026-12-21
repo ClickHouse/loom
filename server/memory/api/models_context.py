@@ -8,25 +8,43 @@ conversation snippets.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from datetime import datetime
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import (
+    BaseModel,
+    Field,
+    PrivateAttr,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
+from server.code.domain.event_coverage import EventCoverage, OutOfDateGap
+from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
-from server.memory.api.models_common import _Identity
+from server.core.read_envelope import Applied, Coverage
+from server.identity.api.models_vocabulary import VocabularyManifest
+from server.identity.domain.vocabulary_match import MATCH_TEXT_CHARS
+from server.knowledge.api.models_discussion import DiscussionHit
+from server.memory.api.models_common import IdentityName, _Identity
+from server.memory.api.models_kinds import KindStateOptional
+from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
+from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 
-class ContextPackInput(_Identity):
+class ContextPackInput(_Identity, ReplyChars, PerItemInput):
     # The user the pack reads for; "-" reads every user in the memories, profile,
     # procedures, runs and other_namespaces sections, and the rows filed under no user
     # in the stack and working-memory sections.
-    user_id: str = Field(default=SENTINEL)
+    user_id: IdentityName = Field(default=SENTINEL)
     # The session that reads: its rows fill the stack and working-memory sections ("-":
     # the rows under no session), and bound the memories, decisions and procedures
     # sections only when `read_scope` is "own_session".
-    session_id: str = Field(default=SENTINEL)
+    session_id: IdentityName = Field(default=SENTINEL)
     query: str = Field(
         default="",
         description="Optional task/question used to select relevant memories and docs.",
@@ -43,9 +61,9 @@ class ContextPackInput(_Identity):
     )
     # Size cap of the rendered pack in tokens (about 4 characters each), not counting
     # the `skills` section, which adds at most 200 tokens, the `other_namespaces`
-    # section, which adds at most 400, and the `taken_up_memories` section, which adds
-    # at most 300; a longer pack is cut and `truncated` is set. No other section is
-    # shorter with those three than without.
+    # section, which adds at most 400, plus a 500-token allowance its guides share, and the
+    # `taken_up_memories` section, which adds at most 300; a longer pack is cut and
+    # `truncated` is set. No other section is shorter with those three than without.
     token_budget: int = Field(default=2000, ge=200, le=12000)
     # How many hits each search-backed section asks for (procedures and the stack's
     # knowledge layer cap it at 5).
@@ -75,8 +93,12 @@ class ContextPackInput(_Identity):
     mode: Literal["startup", "task", "debug", "handoff"] = "task"
     # Add a `knowledge` section of matching document chunks; needs a `query`.
     include_knowledge: bool = False
-    # Add a `conversations` section of matching past messages; needs a `query`.
+    # Add a `conversations` section of past-session turns that match the query's rare words
+    # (two in one turn, one with `history_cue`); needs a `query`.
     include_conversations: bool = False
+    # The query asks about past sessions ("why did we", "last time"): the `conversations`
+    # section drops the cue's own words and needs one rare word in a turn, not two.
+    history_cue: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # The runs manifest — one line per recent session of this
     # identity (date, run status and goal, tool calls by kind with errors,
     # files touched, digest), newest first, `runs_limit` rows. The
@@ -91,14 +113,15 @@ class ContextPackInput(_Identity):
     # Per-section token budgets that override the mode's defaults, keyed by
     # section name; a section never gets fewer than 80 tokens.
     section_token_budgets: dict[str, int] = Field(
-        default_factory=dict, json_schema_extra=MCP_HIDDEN
+        default_factory=dict, json_schema_extra=MCP_HIDDEN, fail_fast=True
     )
     # Optional caller-specified block ordering. Values are section names: skills,
     # other_namespaces, working_memory, profile, namespace_health, namespace_guide,
-    # mentor, memory_stack, memories, taken_up_memories, procedures, decisions,
-    # knowledge, conversations, runs. Empty keeps Loom's default ordering. An order that
-    # puts a section ahead of skills or other_namespaces lets the pack's cut fall inside
-    # them; taken_up_memories follows memories by default, and the cut can fall inside it.
+    # mentor, vocabulary, memory_stack, memories, taken_up_memories, procedures,
+    # decisions, knowledge, conversations, runs. Empty keeps Loom's default ordering. An
+    # order that puts a section ahead of skills or other_namespaces lets the pack's cut
+    # fall inside them; taken_up_memories follows memories by default, and the cut can
+    # fall inside it.
     block_order: list[str] = Field(
         default_factory=list, max_length=16, json_schema_extra=MCP_HIDDEN
     )
@@ -127,21 +150,96 @@ class ContextPackInput(_Identity):
             "mentor",
             "other_namespaces",
             "skills",
+            "vocabulary",
         ]
-    ] = Field(default_factory=list, max_length=14)
+    ] = Field(default_factory=list, max_length=15)
     # Decision-typed hits leave the memories block and render as their own
     # tagged <decisions> section carrying the structured record (scenario,
     # outcome, realized outcome). Same search, one more plane on the wire.
     include_decisions: bool = True
+    # Keep only memory rows that a person other than their writer attested at their current
+    # content. The `memories` and `decisions` sections are filtered, and so is
+    # `taken_up_memories`; every other section is left out and named in `section_meta` and
+    # in the last line of `rendered`.
+    reviewed_only: bool = False
     # How long the caller waits for the answer, in ms (0 = no deadline): a section still
     # running after three quarters of it is left out, and the answer says `partial`.
     deadline_ms: int = Field(default=0, ge=0, le=60000, json_schema_extra=MCP_HIDDEN)
+    # A startup pack also counts the caller's memories kept for one session or branch of
+    # this repository (`x-loom-repo`) that ended since this time (`scoped_ended`): the
+    # plugin sends when it last printed that count or was answered none. It asks again a
+    # week after either at the earliest. None = no count.
+    scoped_ended_since: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # Set only by a session-start hook that prints the "Loom: needs attention" section.
+    # With mode "startup" and an X-Loom-Repo header, the pack carries `out_of_date` and
+    # leaves the memories it lists out of its own sections, because the hook prints them
+    # in slot 1. The MCP transport always sends false.
+    attention_slot: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # The "Team vocabulary" section: None follows the mode (on in startup and task modes
+    # unless only_sections leaves it out); true adds it even when only_sections leaves it
+    # out, and always answers section_meta.vocabulary (`none` when nothing is delivered
+    # here, `dropped` when it could not be decided); false leaves it out.
+    include_vocabulary: bool | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # Vocabulary entries ('<kind>/<name>') the session already holds: not served again,
+    # and still counted as held when a governed definition of the same term is weighed.
+    # At most 200.
+    vocabulary_seen: list[Annotated[str, Field(max_length=420)]] = Field(
+        default_factory=list, max_length=200, json_schema_extra=MCP_HIDDEN
+    )
+    # The text the vocabulary is matched against when it is not `query`: a coding-agent
+    # plugin sends the prompt here when its recall searches other words.
+    vocabulary_query: str | None = Field(
+        default=None, max_length=MATCH_TEXT_CHARS, json_schema_extra=MCP_HIDDEN
+    )
+    # Startup only: also return `vocabulary_manifest`, what a coding-agent plugin needs to
+    # match prompts and files itself.
+    vocabulary_manifest: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+
+
+class ScopedEnded(BaseModel):
+    # How many ended, and the newest five distinct keys.
+    count: int = 0
+    keys: list[str] = Field(default_factory=list)
+
+
+class OutOfDateItem(BaseModel):
+    """One of the caller's own out-of-date memories, as slot 1 prints it."""
+
+    memory_key: str
+    memory_id: str
+    # 'Out of date: project/auth-refactor "Auth refactor in progress; …" — PR #4127 merged
+    # 2026-12-09.', at most 128 characters.
+    line: Annotated[str, CONTENT]
+    event: EventFlag
+
+
+class OutOfDateSlot(BaseModel):
+    """Slot 1 of the plugins' "Loom: needs attention" section: the caller's own memories of
+    the checkout's repository that a merged or closed PR or issue made out of date, or why
+    none can be checked."""
+
+    # What slot 1 prints, newest event first: one under the Codex client, else two.
+    items: list[OutOfDateItem] = Field(default_factory=list)
+    # The caller's own out-of-date memories of this repository, at most 50: for a request
+    # narrowed to one user or session, those inside its read scope. Those not in `items`
+    # stay in the pack's sections with their label.
+    total: int = 0
+    # The line under the items: when to ask the user and how to keep one; "" with no item.
+    # A request narrowed to one user or session is named no keep operation.
+    instruction: str = ""
+    # Why out-of-date checks are off or partial and who fixes it: set only when `items` is
+    # empty, coverage is not on, a fix exists, and a memory here names this repository's
+    # PRs or issues or no such ref can exist yet.
+    gap: OutOfDateGap | None = None
+    # The coverage of the header's repository; one the caller may not read reads as one
+    # not indexed here.
+    coverage: EventCoverage
 
 
 class ContextBlock(BaseModel):
     label: str
     section: str
-    rendered: str
+    rendered: Annotated[str, CONTENT]
     tokens_estimate: int
     citations: list[str] = Field(default_factory=list)
     priority: int = 0
@@ -149,27 +247,51 @@ class ContextBlock(BaseModel):
     source_count: int = 0
 
 
-class ContextUseGuidance(BaseModel):
+class ContextUseGuidance(DecisionTrustOptional, KindStateOptional):
+    @model_serializer(mode="wrap")
+    def _omit_unchanged(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.upstream_changed is None:
+            data.pop("upstream_changed", None)
+        return without_unset_trust(data, self)
+
     section: str
     citation: str
     item_index: int = Field(description="Zero-based item index within the rendered section.")
     use_guidance: UseGuidance
+    # True when a memory the item rests on changed after it was written or last
+    # confirmed (its line prints `(upstream changed: …)`); off the wire otherwise.
+    upstream_changed: bool | None = None
+
+
+class ContextDiscussion(BaseModel):
+    """Who said the passage a pack line cites from a meeting or chat, and when."""
+
+    section: str = Field(description="The rendered section the item is in (`knowledge`).")
+    citation: str = Field(description="The citation the item's line prints in its bracket.")
+    item_index: int = Field(description="Zero-based item index within the rendered section.")
+    discussion: DiscussionHit = Field(
+        description="Who said the passage the item cites and when: the meeting's or chat's "
+        "fields and its first and last cited turns, their char ranges in the passage."
+    )
 
 
 class ContextPackOutput(BaseModel):
     # The (namespace, memory_key) of each stored row whose item line `rendered` still
     # holds, which the op records as served to the agent. Private, never on the wire.
     _served_rows: list[tuple[str, str]] = PrivateAttr(default_factory=list)
-    # The same rows as a read receipt records them (`read_receipts.Item`): a row printed
-    # from a search hit at that hit's version. Private, never on the wire.
+    # What a read receipt records for the lines `rendered` still holds
+    # (`read_receipts.Item`): a row printed from a search hit at that hit's version, and
+    # the document passage of a knowledge line, which is no served row. Private, never
+    # on the wire.
     _served_items: list[Any] = PrivateAttr(default_factory=list)
 
     # The pack as one text: each non-empty section in a `<name>` tag, in block order,
     # cut to `token_budget` plus the `skills`, `other_namespaces` and `taken_up_memories`
-    # sections (at most 200, 400 and 300 tokens).
-    rendered: str
+    # sections (at most 200, 400 plus 500 its guides share, and 300 tokens).
+    rendered: Annotated[str, CONTENT]
     # Each section's body by name, in block order; sections that rendered nothing are absent.
-    sections: dict[str, str]
+    sections: Annotated[dict[str, str], CONTENT]
     # One entry per non-empty section: label, body, token estimate, citations,
     # source count, and `priority` (its position in block order).
     blocks: list[ContextBlock] = Field(default_factory=list)
@@ -177,8 +299,14 @@ class ContextPackOutput(BaseModel):
         default_factory=list,
         description="Guidance for the cited items retained in the rendered pack.",
     )
+    discussion: list[ContextDiscussion] = Field(
+        default_factory=list,
+        description="Who said each retained item cited from a meeting or chat, and when.",
+    )
     # Per-section details by name: source count, citations, whether it was cut, its
     # size, its token budget and fill ratio (above 1.0 means it was cut). The
+    # `memories` and `decisions` entries carry the memory search's `abstain`, `retrieval_risk`
+    # and `retrieval_confidence`; when every hit is a decision, only `decisions` does. The
     # `other_namespaces` entry also names the `namespaces` it serves, the ones whose
     # pinned rows did not all fit (`pins_cut`) and its `added_chars`, the characters
     # the pack may exceed `token_budget * 4` by. The `skills` entry carries its own
@@ -233,3 +361,23 @@ class ContextPackOutput(BaseModel):
     # The deadline and the sections it left out (`deadline 3000 ms: procedures not
     # finished`); empty when `partial` is false.
     partial_reason: str = ""
+    # The caller's session and branch memories that ended since `scoped_ended_since`;
+    # None when the request sent no such time, is not a startup pack, or the count was
+    # not read in time.
+    scoped_ended: ScopedEnded | None = None
+    # Slot 1 of the plugins' "Loom: needs attention" section: set only on a startup pack
+    # that sets `attention_slot` and carries an X-Loom-Repo header; null otherwise.
+    out_of_date: OutOfDateSlot | None = None
+    # What the pack covers, in the summary view: one leg per section the request asked
+    # for, in pack order (`searched`, `cut_off` by the deadline, `unavailable` with the
+    # error code, or skipped by the request), the sources of the namespaces its knowledge
+    # section read and how current each is, the copies it left out for their state, and
+    # one sentence.
+    coverage: Coverage | None = None
+    # Startup with vocabulary_manifest: the compiled team vocabulary for local matching;
+    # null when the namespace delivers no entry or delivery is off.
+    vocabulary_manifest: VocabularyManifest | None = None
+    # Request options served differently from how they were asked: the
+    # `include_per_item` entry, with how many mirrored documents the caller may read
+    # that the knowledge section and the memory stack left out.
+    applied: list[Applied] = Field(default_factory=list)

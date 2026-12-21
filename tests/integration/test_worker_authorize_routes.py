@@ -15,7 +15,8 @@ import json
 import logging
 import ssl
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from dataclasses import replace
 from http.cookies import SimpleCookie
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
 _KEY_ID = "0123456789abcdef"
 _FAMILY = {"iss", "aud", "iat", "exp", "operation", "binding"}
 _START, _FINISH, _ENROLL = "/v1/authorize/start", "/v1/authorize/finish", "/v1/enroll"
+_REVOKE = "/v1/authorize/revoke"
 _UNAVAILABLE = (200, {"status": "unavailable"})
 
 
@@ -59,8 +61,9 @@ def _json(body: dict[str, Any], status: int = 200) -> httpx.Response:
 
 
 class _Worker:
-    """The source worker: it answers the address, stores a token for a redeemed code, and
-    attests only a connection it stored."""
+    """The source worker: it answers the address, stores a token for a redeemed code,
+    attests only a connection it stored, and deletes a stored token when asked to revoke
+    its connection."""
 
     def __init__(self, worker_id: UUID, grant_key: Ed25519PrivateKey) -> None:
         self.worker_id = worker_id
@@ -69,12 +72,22 @@ class _Worker:
         self.stored: dict[str, dict[str, Any]] = {}
         self.calls: list[str] = []
         self.redeemed: list[str] = []
+        # The connection of every revocation, in the order they arrived.
+        self.revoked: list[str] = []
         self.codes: list[str] = []
         # How many more calls of a path answer 429.
         self.overloaded: dict[str, int] = {}
+        # A path's next calls answer a status: how many more, and which.
+        self.refusing: dict[str, tuple[int, int]] = {}
+        self.denies_enrollment = False
         # Awaited when a call is answered 429, before the caller can ask again.
         self.when_overloaded: Callable[[], Awaitable[None]] | None = None
         self.drops_after_redeeming = False
+        # Awaited once a call of a path was served (a finish has stored its token),
+        # before its answer or its drop.
+        self.served: dict[str, Callable[[], Awaitable[None]]] = {}
+        # The word a revocation answers; `kept` leaves the record as it is.
+        self.revocation = "deleted"
         # How long a request is in service, so that requests made at once overlap.
         self.service_seconds = 0.0
         self.inflight = self.peak = 0
@@ -84,7 +97,11 @@ class _Worker:
         self.peak = max(self.peak, self.inflight)
         try:
             await asyncio.sleep(self.service_seconds)
-            answer = self._answer(request)
+            try:
+                answer = self._answer(request)
+            finally:
+                if request.url.path in self.served:
+                    await self.served[request.url.path]()
             if answer.status_code == 429 and self.when_overloaded:
                 await self.when_overloaded()
             return answer
@@ -97,6 +114,10 @@ class _Worker:
         if self.overloaded.get(path):
             self.overloaded[path] -= 1
             return _json({"status": "overloaded"}, 429)
+        left, status = self.refusing.get(path, (0, 0))
+        if left:
+            self.refusing[path] = (left - 1, status)
+            return _json({"status": "denied" if status == 403 else "unavailable"}, status)
         claims = jwt.decode(
             request.headers["authorization"].removeprefix("Bearer "),
             self.grant_verifier,
@@ -108,7 +129,7 @@ class _Worker:
         connection = binding["connection_id"]
         if path == _ENROLL:
             assert request.content == b"{}" and claims["operation"] == "enroll"
-            stored = self.stored.get(connection)
+            stored = None if self.denies_enrollment else self.stored.get(connection)
             if stored is None or any(
                 stored[name] != binding[name]
                 for name in ("org", "requester", "worker_id", "profile_digest")
@@ -118,6 +139,12 @@ class _Worker:
             statement["iss"] = f"urn:loom:source-worker:{self.worker_id}"
             return _json({"statement": jwt.encode(statement, self.key, algorithm="EdDSA")})
         assert request.content == b"" and binding["generation"] == 1
+        if path == _REVOKE:
+            assert set(claims) == _FAMILY and claims["operation"] == "authorize_revoke"
+            self.revoked.append(connection)
+            if self.revocation == "deleted":
+                self.stored.pop(connection, None)
+            return _json({"status": "ok", "credential": self.revocation})
         if path == _START:
             assert set(claims) == _FAMILY | {"state"}
             assert claims["operation"] == "authorize_start"
@@ -342,6 +369,33 @@ class _World:
             response.headers.get("set-cookie", ""),
         )
 
+    def finishing(self, token: str, state: str, cookie: str) -> asyncio.Task[Any]:
+        """A finish as the request's own task, for a test that cancels the request."""
+        from server.core import request_work
+        from server.knowledge.app import connection_routes as routes
+
+        body = json.dumps({"state": state, "code": "the-code"}).encode()
+        request = self._request(
+            "/v1/worker-connect/finish", token, body, cookie=cookie, on_behalf=False
+        )
+        with request_work.http_owner(request.scope):
+            return asyncio.create_task(routes.worker_finish(request))
+
+    async def audited(self) -> list[tuple[str, dict[str, Any]]]:
+        """The event type and the subject of each audit row of the organization."""
+        from server.core.ch import get_client
+
+        rows = await get_client().query_all(
+            "SELECT event_type, subject FROM loom.audit_log WHERE org = {org:String}",
+            {"org": self.org},
+        )
+        return [(row["event_type"], json.loads(row["subject"])) for row in rows]
+
+    def orphaned(self, connection: str) -> list[tuple[str, dict[str, Any]]]:
+        """The one audit row that names a connection whose token may be left."""
+        subject = {"worker_id": str(self.worker_id), "connection_id": connection}
+        return [("worker_account.orphaned", subject)]
+
     async def erasure_starts(self, conn: Connection) -> None:
         """An unfinished erasure of the collection, as the ledger records one."""
         await conn.execute(
@@ -372,6 +426,16 @@ class _World:
             str(row["connection_id"]): (row["subject"], row["generation"], row["active"])
             for row in rows
         }
+
+    async def link_seconds(self, conn: Connection) -> dict[str, int | None]:
+        """Each account row of the organization with the seconds its link has left on
+        the Postgres clock: None for a row no link is in flight on."""
+        rows = await conn.fetch(
+            "SELECT connection_id, (link_until - extract(epoch FROM statement_timestamp()))::int"
+            " AS left FROM loom.mcp_worker_accounts WHERE org = $1",
+            self.org,
+        )
+        return {str(row["connection_id"]): row["left"] for row in rows}
 
     @property
     def connected(self) -> tuple[int, dict[str, Any]]:
@@ -470,6 +534,40 @@ async def test_finish_links_the_account_at_generation_one(
 
 
 @pytest.mark.asyncio
+async def test_the_account_row_is_written_before_the_worker_is_sent_the_code(
+    world: _World, pg_conn: Connection
+) -> None:
+    """When the worker has stored the token, the account's row names the connection:
+    the caller's, at generation 1, inactive, with the deadline of its link. The link
+    activates that row and clears the deadline."""
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    entry = await world.entry(state)
+    assert entry is not None
+    connection = entry["connection_id"]
+    rows: list[dict[str, tuple[str, int, bool]]] = []
+    left: list[dict[str, int | None]] = []
+
+    async def stored() -> None:
+        rows.append(await world.accounts(pg_conn))
+        left.append(await world.link_seconds(pg_conn))
+
+    world.worker.served = {_FINISH: stored}
+    assert (await world.finish(alice, state, cookie))[:2] == world.connected
+    assert rows == [{connection: ("alice", 1, False)}]
+    (seconds,) = (found[connection] for found in left)
+    assert seconds is not None and 0 < seconds <= 120
+    origin = await pg_conn.fetchrow(
+        "SELECT agent, user_id, session_id, actor, source_class, resource_space"
+        " FROM loom.mcp_worker_accounts WHERE org = $1",
+        world.org,
+    )
+    assert tuple(origin) == ("-", "-", "session-alice", "human:alice", "asserted", None)
+    assert await world.accounts(pg_conn) == {connection: ("alice", 1, True)}
+    assert await world.link_seconds(pg_conn) == {connection: None}
+
+
+@pytest.mark.asyncio
 async def test_a_finish_without_the_cookie_or_by_another_person_links_nothing(
     world: _World, pg_conn: Connection
 ) -> None:
@@ -562,7 +660,10 @@ async def test_standing_lost_while_an_overloaded_worker_is_asked_again_hands_ove
     world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch, lost: str
 ) -> None:
     from server.core.pg import PgPoolBusyError
+    from server.knowledge.app import mcp_worker_credentials as credentials
     from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    owner_transaction = accounts.owner_transaction
 
     def busy(_account: object) -> None:
         raise PgPoolBusyError("no pooled connection")
@@ -577,12 +678,24 @@ async def test_standing_lost_while_an_overloaded_worker_is_asked_again_hands_ove
 
     alice = world.person("alice")
     state, cookie = await world.started(alice)
+    entry = await world.entry(state)
+    assert entry is not None
     world.worker.overloaded = {_FINISH: 1}
     # Standing is lost while the finish waits to ask the worker again.
     world.worker.when_overloaded = loses_standing
     assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
-    assert world.worker.calls == [_START, _FINISH]
-    assert world.worker.codes == [] and await world.accounts(pg_conn) == {}
+    assert world.worker.calls == [_START, _FINISH] and world.worker.codes == []
+    if lost != "store":
+        assert await world.accounts(pg_conn) == {}
+        return
+    # The store that refused the read refused the removal of the row the first ask
+    # wrote: it stays inactive, with its deadline, and the pass removes it.
+    assert await world.accounts(pg_conn) == {entry["connection_id"]: ("alice", 1, False)}
+    monkeypatch.setattr(accounts, "owner_transaction", owner_transaction)
+    await _past_the_deadline(world, pg_conn)
+    assert await credentials.undo_expired_links() == 1
+    assert world.worker.revoked == [entry["connection_id"]]
+    assert await world.accounts(pg_conn) == {} and await world.audited() == []
 
 
 @pytest.mark.asyncio
@@ -875,3 +988,728 @@ async def test_the_worker_stops_answering_after_it_redeemed_the_code(
     state, cookie = await world.started(alice)
     assert (await world.finish(alice, state, cookie))[:2] == world.connected
     assert len(await world.accounts(pg_conn)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_finish_the_worker_did_not_answer_leaves_no_token(
+    world: _World, pg_conn: Connection
+) -> None:
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    # The worker stores the token and drops the connection.
+    world.worker.drops_after_redeeming = True
+    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    assert len(world.worker.redeemed) == 1
+    # Loom had the worker delete the token before it answered.
+    assert world.worker.calls == [_START, _FINISH, _REVOKE] and world.worker.stored == {}
+    assert await world.accounts(pg_conn) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_finish_whose_link_failed_leaves_no_token(
+    world: _World, pg_conn: Connection
+) -> None:
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    entry = await world.entry(state)
+    assert entry is not None
+    # The worker redeems the code and stores the token, then refuses the enrollment
+    # that would link the account.
+    world.worker.denies_enrollment = True
+    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    assert world.worker.redeemed == [entry["connection_id"]]
+    assert world.worker.calls == [_START, _FINISH, _ENROLL, _REVOKE]
+    assert world.worker.stored == {} and await world.accounts(pg_conn) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", ["denied", "overloaded"])
+async def test_a_finish_the_worker_refused_asks_for_no_cleanup(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """A worker that answers `denied` or `overloaded` left no token, so no revocation
+    follows either."""
+    from server.knowledge.app import mcp_worker_authorize
+
+    monkeypatch.setattr(mcp_worker_authorize, "_FINISH_SECONDS", 1.0)
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    if refusal == "denied":
+        world.worker.refusing = {_FINISH: (1, 403)}
+    else:
+        world.worker.overloaded = {_FINISH: 10**6}
+    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    assert world.worker.count(_REVOKE) == 0 and await world.accounts(pg_conn) == {}
+
+
+@pytest.mark.asyncio
+async def test_three_unconfirmed_cleanups_record_the_connection_and_no_secret(
+    world: _World, pg_conn: Connection, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The token stays in the worker's mount with no account row to name it: one audit
+    row names the worker and the connection, for the operator to delete the record."""
+    from server.core.ch import get_client
+
+    marker = f"planted-{uuid4().hex}"
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    world.worker.drops_after_redeeming = True
+    world.worker.refusing = {_REVOKE: (10**6, 503)}
+    began = time.monotonic()
+    with caplog.at_level(logging.DEBUG):
+        answer = await world.finish(alice, state, cookie, code=marker)
+    assert answer[:2] == world.unavailable
+    # Three asks 200 ms apart, none confirmed: the answer is the same word.
+    assert world.worker.calls == [_START, _FINISH, _REVOKE, _REVOKE, _REVOKE]
+    assert 0.4 <= time.monotonic() - began < 15
+    (connection,) = world.worker.stored
+    assert await world.accounts(pg_conn) == {}
+    assert marker not in caplog.text and state not in caplog.text
+
+    async def rows() -> list[dict[str, Any]]:
+        return await get_client().query_all(
+            "SELECT event_type, namespace, actor, subject FROM loom.audit_log "
+            "WHERE org = {org:String}",
+            {"org": world.org},
+        )
+
+    (row,) = await eventually(rows, description="the orphaned audit row")
+    assert (row["event_type"], row["namespace"]) == ("worker_account.orphaned", world.namespace)
+    assert row["actor"] == "human:alice"
+    assert json.loads(row["subject"]) == {
+        "worker_id": str(world.worker_id),
+        "connection_id": connection,
+    }
+    assert marker not in row["subject"] and state not in row["subject"]
+
+
+async def _held(world: _World, path: str) -> tuple[asyncio.Task[Any], str]:
+    """A finish whose call of `path` the worker has served and not yet answered: the
+    request's task, and the connection."""
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    entry = await world.entry(state)
+    assert entry is not None
+    served = asyncio.Event()
+
+    async def hold() -> None:
+        served.set()
+        await asyncio.Event().wait()  # until the request is cancelled
+
+    world.worker.served = {path: hold}
+    task = world.finishing(alice, state, cookie)
+    async with asyncio.timeout(30):
+        await served.wait()
+    return task, str(entry["connection_id"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", [_FINISH, _ENROLL])
+async def test_a_finish_cancelled_after_the_worker_stored_the_token_leaves_no_token(
+    world: _World, pg_conn: Connection, path: str
+) -> None:
+    """The request is cancelled while the worker holds the answer to the finish, or to
+    the enrollment that links the account: the entry is spent and no account row names
+    the token, so the worker deletes it before the cancellation goes on."""
+    task, connection = await _held(world, path)
+    assert world.worker.redeemed == [connection] and connection in world.worker.stored
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert world.worker.revoked == [connection] and world.worker.stored == {}
+    assert await world.accounts(pg_conn) == {}
+    assert await world.audited() == []
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_finish_whose_cleanup_is_unconfirmed_records_the_connection(
+    world: _World, pg_conn: Connection
+) -> None:
+    task, connection = await _held(world, _FINISH)
+    world.worker.refusing = {_REVOKE: (10**6, 503)}
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    # The three asks and the audit row ran to their end before the cancellation went on.
+    assert world.worker.count(_REVOKE) == 3 and connection in world.worker.stored
+    assert await world.accounts(pg_conn) == {}
+    assert await world.audited() == world.orphaned(connection)
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_finish_whose_worker_is_silent_records_the_connection_in_its_bound(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stopping server waits a few seconds for what a cancelled request left running:
+    the cleanup of a cancelled finish stops asking in less, and the audit row follows."""
+    from server.knowledge.app import mcp_worker_authorize
+
+    monkeypatch.setattr(mcp_worker_authorize, "_CLEANUP_SECONDS", 0.5)
+    task, connection = await _held(world, _FINISH)
+
+    async def silent() -> None:
+        await asyncio.Event().wait()
+
+    world.worker.served = {_REVOKE: silent}
+    began = time.monotonic()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        async with asyncio.timeout(15):
+            await task
+    # One ask, ended at the bound and not at the finish's 30 seconds. The worker gave
+    # no answer, so the connection is recorded whatever the worker did.
+    assert 0.5 <= time.monotonic() - began < 15
+    assert world.worker.count(_REVOKE) == 1
+    assert await world.audited() == world.orphaned(connection)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_finish_cancelled_during_its_cleanup_records_the_connection_in_its_bound(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The finish failed with no cancellation and its cleanup is asking a silent worker
+    when the request is cancelled, as a stopping server cancels it: that cleanup stops
+    asking inside the same bound, and the audit row follows."""
+    from server.knowledge.app import mcp_worker_authorize
+
+    monkeypatch.setattr(mcp_worker_authorize, "_CLEANUP_SECONDS", 0.5)
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    # The worker stores the token and drops the connection: the finish fails.
+    world.worker.drops_after_redeeming = True
+    asked = asyncio.Event()
+
+    async def silent() -> None:
+        asked.set()
+        await asyncio.Event().wait()
+
+    world.worker.served = {_REVOKE: silent}
+    task = world.finishing(alice, state, cookie)
+    async with asyncio.timeout(30):
+        await asked.wait()
+    (connection,) = world.worker.redeemed
+    task.cancel()
+    # The channel gives a silent worker 5 seconds an ask, and the finish 30 in all.
+    with pytest.raises(asyncio.CancelledError):
+        async with asyncio.timeout(4):
+            await task
+    assert world.worker.count(_REVOKE) == 1
+    assert await world.accounts(pg_conn) == {}
+    assert await world.audited() == world.orphaned(connection)
+
+
+@pytest.mark.asyncio
+async def test_a_finish_cancelled_again_during_its_cleanup_still_records_the_connection(
+    world: _World, pg_conn: Connection
+) -> None:
+    task, connection = await _held(world, _FINISH)
+    # The worker keeps the record, so the audit row is owed: it is written after the
+    # worker's answer, which a cleanup the second cancellation ended would never reach.
+    world.worker.revocation = "kept"
+    asked, answer = asyncio.Event(), asyncio.Event()
+
+    async def slow() -> None:
+        asked.set()
+        await answer.wait()
+
+    world.worker.served = {_REVOKE: slow}
+    task.cancel()
+    async with asyncio.timeout(30):
+        await asked.wait()
+    task.cancel()  # a second cancellation, while the worker is answering
+    answer.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert world.worker.revoked == [connection] and connection in world.worker.stored
+    assert await world.accounts(pg_conn) == {}
+    assert await world.audited() == world.orphaned(connection)
+
+
+@pytest.mark.asyncio
+async def test_a_stopping_servers_drain_waits_for_the_cleanup_of_a_finish_cancelled_in_its_link(
+    world: _World, pg_conn: Connection
+) -> None:
+    """A finish cancelled while the worker holds the enrollment's answer spends its
+    challenge before its cleanup starts. The drain a stopping server runs meanwhile
+    waits for the cleanup all the same."""
+    from server.core import shielded
+
+    task, connection = await _held(world, _ENROLL)
+    task.cancel()
+    await asyncio.sleep(0)  # the cancellation is unwinding; no cleanup has started
+    assert world.worker.revoked == []
+    assert await shielded.drain() == []
+    assert world.worker.revoked == [connection] and world.worker.stored == {}
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ended", ["answer lost", "cancelled"])
+async def test_a_link_that_committed_unheard_ends_disconnected(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch, ended: str
+) -> None:
+    """The link's transaction commits and the finish does not hear it: the commit's
+    answer is lost, or the request is cancelled as the commit returns. The account row
+    is active by then, so the cleanup revokes it before the worker deletes the token:
+    the account ends disconnected, not connected with no token."""
+    from contextlib import asynccontextmanager
+
+    from server.core import pg
+    from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
+
+    owner_transaction, consume = enrollment.owner_transaction, enrollment.consume_challenge
+    consumed: list[bool] = []
+
+    async def consuming(conn: Connection, challenge: Any, **kwargs: Any) -> bool:
+        consumed.append(await consume(conn, challenge, **kwargs))
+        return consumed[-1]
+
+    @asynccontextmanager
+    async def unheard(account: Any) -> AsyncIterator[Connection]:
+        async with owner_transaction(account) as conn:
+            yield conn
+        # The transaction that linked the account has committed. Once: the cleanup's
+        # own transaction is heard.
+        if consumed == [True]:
+            consumed.append(False)
+            if ended == "cancelled":
+                request = asyncio.current_task()
+                assert request is not None
+                request.cancel()
+                await asyncio.sleep(0)
+            raise pg.PostgresUnavailableError("the commit's answer was lost", outcome_unknown=True)
+
+    monkeypatch.setattr(enrollment, "consume_challenge", consuming)
+    monkeypatch.setattr(enrollment, "owner_transaction", unheard)
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    if ended == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await world.finish(alice, state, cookie)
+    else:
+        assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    assert consumed == [True, False]
+    (connection,) = world.worker.redeemed
+    assert world.worker.revoked == [connection] and world.worker.stored == {}
+    rows = await pg_conn.fetch(
+        "SELECT connection_id, subject, generation, active, actor FROM loom.mcp_worker_accounts"
+        " WHERE org = $1",
+        world.org,
+    )
+    assert [tuple(row) for row in rows] == [(UUID(connection), "alice", 1, False, "human:alice")]
+    # The worker deleted the token and no account is connected: nothing is left to record.
+    assert await world.audited() == []
+
+
+@pytest.mark.asyncio
+async def test_a_finish_that_fails_after_its_retry_window_still_has_the_worker_delete_the_token(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call in flight is not cut at the end of the finish's window for retries, so it
+    can fail after it. The cleanup's bound starts at the failure: the worker is asked."""
+    from server.knowledge.app import mcp_worker_authorize
+
+    # The window is over by the time the worker's answer is lost.
+    monkeypatch.setattr(mcp_worker_authorize, "_FINISH_SECONDS", 0.0)
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    world.worker.drops_after_redeeming = True
+    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    assert world.worker.calls == [_START, _FINISH, _REVOKE] and world.worker.stored == {}
+    assert await world.accounts(pg_conn) == {} and await world.audited() == []
+
+
+@pytest.mark.asyncio
+async def test_a_cleanup_that_cannot_revoke_the_row_still_has_the_worker_delete_the_token(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Postgres refuses the cleanup's revocation of Loom's row: the worker is asked all
+    the same, so the token does not stay."""
+    from server.core import pg
+    from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
+
+    revocations: list[int] = []
+
+    async def refused(_conn: Connection, _account: Any, *, generation: int, **_: Any) -> bool:
+        revocations.append(generation)
+        raise pg.PostgresUnavailableError("Postgres refused the revocation")
+
+    monkeypatch.setattr(enrollment, "revoke_account", refused)
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    world.worker.drops_after_redeeming = True
+    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    (connection,) = world.worker.redeemed
+    assert revocations == [1]
+    assert world.worker.revoked == [connection] and world.worker.stored == {}
+    assert await world.accounts(pg_conn) == {} and await world.audited() == []
+
+
+@pytest.mark.asyncio
+async def test_a_cleanup_whose_row_revocation_is_never_answered_asks_the_worker_on_time(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Postgres takes the cleanup's transaction and then answers nothing, neither the
+    revocation of Loom's row nor the rollback once the revocation is given up. The
+    cleanup stops waiting at its bound and asks the worker with the time that is left,
+    so the token does not stay."""
+    from server.core import shielded
+    from server.knowledge.app import mcp_worker_authorize
+    from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
+
+    asked, answers = asyncio.Event(), asyncio.Event()
+
+    async def silent(_conn: Connection, _account: Any, **_: Any) -> bool:
+        asked.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await answers.wait()  # the rollback of the cancelled statement waits too
+        return False
+
+    monkeypatch.setattr(enrollment, "revoke_account", silent)
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    world.worker.drops_after_redeeming = True
+    task = world.finishing(alice, state, cookie)
+    async with asyncio.timeout(30):
+        await asked.wait()
+    began = time.monotonic()
+    # The cleanup's own bound, from its first statement: a finish still waiting for
+    # Postgres then is not cancelled here, and ends once Postgres answers below.
+    done, _ = await asyncio.wait({task}, timeout=mcp_worker_authorize._CLEANUP_SECONDS)
+    elapsed = time.monotonic() - began
+    answers.set()
+    response = await task
+    assert await shielded.drain() == []  # the revocation the cleanup gave up has unwound
+    assert done == {task} and elapsed < mcp_worker_authorize._CLEANUP_SECONDS
+    assert (response.status_code, json.loads(response.body)) == world.unavailable
+    (connection,) = world.worker.redeemed
+    assert world.worker.revoked == [connection] and world.worker.stored == {}
+    assert await world.accounts(pg_conn) == {} and await world.audited() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "asks"),
+    [
+        ("no routes", 0),
+        ("worker removed", 0),
+        ("profile removed", 0),
+        ("operator's profile", 0),
+        ("kept", 1),
+        ("deleted", 1),
+    ],
+)
+async def test_only_a_deleted_answer_ends_a_cleanup_without_a_record(
+    world: _World, pg_conn: Connection, answer: str, asks: int
+) -> None:
+    """Every answer a revocation can give for the connection of a finish Loom did not
+    link. `unreached` (the routes name no such worker or profile) and `kept` without a
+    call (a profile no person authorizes) send the worker nothing, and `kept` from the
+    worker left a record: none says the token is gone, so each is recorded."""
+    from server.knowledge.app import mcp_worker_runtime as runtime
+
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    routes = runtime.current_routes()
+    assert routes is not None
+    # The routes this process holds once the worker has stored the token.
+    later = {
+        "no routes": None,
+        "worker removed": replace(routes, _channels=MappingProxyType({})),
+        "profile removed": replace(routes, _profiles=MappingProxyType({})),
+    }
+
+    async def stored() -> None:
+        if answer in later:
+            world.monkeypatch.setattr(runtime, "_routes", later[answer])
+        elif answer == "operator's profile":
+            world.provision(person_authorization=False)
+        else:
+            world.worker.revocation = answer
+
+    world.worker.served = {_FINISH: stored}
+    world.worker.drops_after_redeeming = True
+    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    (connection,) = world.worker.redeemed
+    assert world.worker.count(_REVOKE) == asks
+    assert await world.accounts(pg_conn) == {}
+    assert (connection in world.worker.stored) == (answer != "deleted")
+    assert await world.audited() == ([] if answer == "deleted" else world.orphaned(connection))
+
+
+@pytest.mark.asyncio
+async def test_a_person_erased_inside_the_ten_minutes_links_nothing(
+    world: _World, pg_conn: Connection
+) -> None:
+    """An owner erasure follows the revocation of the person's sign-in: their finish is
+    refused at the bearer check, so no code reaches the worker and nothing is linked."""
+    from server.auth import revocation
+    from server.knowledge.app import connected_accounts
+
+    # A revocation by subject reaches every organization: a name no other test uses.
+    name = f"erased-{uuid4().hex}"
+    person = world.person(name)
+    state, cookie = await world.started(person)
+    await revocation.revoke(name, reason="worker authorize test")
+    await connected_accounts.stop_subjects(
+        [name], org=world.org, revoke=False, erase_owner=True, respect_cutoff=True
+    )
+    with pytest.raises(HTTPException) as refused:
+        await world.finish(person, state, cookie)
+    assert refused.value.status_code == 401
+    assert world.worker.calls == [_START] and world.worker.stored == {}
+    assert await world.accounts(pg_conn) == {}
+
+
+async def _link_not_completed(world: _World, monkeypatch: pytest.MonkeyPatch) -> str:
+    """A link that did not complete and ran no cleanup: the connection. The worker
+    holds the token and the account's row is the link's, inactive with its deadline
+    ahead."""
+    from server.knowledge.app import mcp_worker_authorize
+
+    async def no_cleanup(write: Coroutine[Any, Any, None], *, name: str) -> None:
+        write.close()
+
+    task, connection = await _held(world, _FINISH)
+    monkeypatch.setattr(mcp_worker_authorize, "finish_cleanup", no_cleanup)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    world.worker.served = {}
+    assert connection in world.worker.stored and world.worker.revoked == []
+    return connection
+
+
+async def _past_the_deadline(world: _World, conn: Connection) -> None:
+    """Move the deadline of the organization's link into the past."""
+    moved = await conn.execute(
+        "UPDATE loom.mcp_worker_accounts SET link_until = 0"
+        " WHERE org = $1 AND link_until IS NOT NULL",
+        world.org,
+    )
+    assert moved == "UPDATE 1"
+
+
+@pytest.mark.asyncio
+async def test_a_link_that_did_not_complete_is_undone_by_the_pass(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row written before the code was sent names the connection of a link that did
+    not complete: once the link's deadline has passed, the pass has the worker delete
+    the token and removes the row."""
+    from server.knowledge.app import mcp_worker_credentials as credentials
+    from server.knowledge.workers import worker_account_links
+
+    connection = await _link_not_completed(world, monkeypatch)
+    assert await world.accounts(pg_conn) == {connection: ("alice", 1, False)}
+    (left,) = (await world.link_seconds(pg_conn)).values()
+    assert left is not None and left > 0
+    # A link inside its deadline may still be running: the pass leaves it.
+    assert await credentials.undo_expired_links() == 0
+    assert world.worker.count(_REVOKE) == 0 and connection in world.worker.stored
+    assert await world.accounts(pg_conn) == {connection: ("alice", 1, False)}
+    await _past_the_deadline(world, pg_conn)
+    await worker_account_links.run_pass()
+    assert world.worker.revoked == [connection] and world.worker.stored == {}
+    assert await world.accounts(pg_conn) == {} and await world.audited() == []
+    # Nothing is left for the next pass.
+    assert await credentials.undo_expired_links() == 0
+    assert world.worker.count(_REVOKE) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["refused", "kept"])
+async def test_an_undo_the_worker_does_not_confirm_records_the_connection(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """The worker did not answer `deleted`, so the token may stay in its mount: the pass
+    names the connection in one audit row under the person's actor, then removes the
+    row."""
+    from server.core.ch import get_client
+    from server.knowledge.app import mcp_worker_credentials as credentials
+
+    connection = await _link_not_completed(world, monkeypatch)
+    await _past_the_deadline(world, pg_conn)
+    if answer == "refused":
+        world.worker.refusing = {_REVOKE: (10**6, 503)}
+    else:
+        world.worker.revocation = "kept"
+    assert await credentials.undo_expired_links() == 1
+    assert world.worker.count(_REVOKE) == (3 if answer == "refused" else 1)
+    assert connection in world.worker.stored and await world.accounts(pg_conn) == {}
+
+    async def rows() -> list[dict[str, Any]]:
+        return await get_client().query_all(
+            "SELECT event_type, namespace, actor, subject FROM loom.audit_log "
+            "WHERE org = {org:String}",
+            {"org": world.org},
+        )
+
+    (row,) = await eventually(rows, description="the orphaned audit row")
+    assert (row["event_type"], row["namespace"]) == ("worker_account.orphaned", world.namespace)
+    assert row["actor"] == "human:alice"
+    assert json.loads(row["subject"]) == {
+        "worker_id": str(world.worker_id),
+        "connection_id": connection,
+    }
+    # The row is gone, so no later pass records the connection again.
+    assert await credentials.undo_expired_links() == 0
+    assert await world.audited() == world.orphaned(connection)
+
+
+@pytest.mark.asyncio
+async def test_an_undo_whose_audit_row_is_not_written_keeps_the_row(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row is the only record of the connection until the audit row is written: a
+    pass whose audit row is not written keeps it, and the next pass records the
+    connection and removes it."""
+    from server.knowledge.app import mcp_worker_credentials as credentials
+    from server.observability import audit
+
+    connection = await _link_not_completed(world, monkeypatch)
+    await _past_the_deadline(world, pg_conn)
+    world.worker.revocation = "kept"
+    emit = audit.emit
+
+    async def unwritten(*_args: Any, **_kwargs: Any) -> str:
+        return ""  # what `audit.emit` answers when its insert failed
+
+    monkeypatch.setattr(audit, "emit", unwritten)
+    assert await credentials.undo_expired_links() == 1
+    assert await world.accounts(pg_conn) == {connection: ("alice", 1, False)}
+    assert await world.audited() == []
+    monkeypatch.setattr(audit, "emit", emit)
+    assert await credentials.undo_expired_links() == 1
+    assert world.worker.revoked == [connection, connection]
+    assert await world.accounts(pg_conn) == {}
+    assert await world.audited() == world.orphaned(connection)
+
+
+@pytest.mark.asyncio
+async def test_a_pass_asks_nobody_while_configured_routes_are_not_loaded(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process whose routes file is configured and not loaded cannot tell which worker
+    holds a token: with a link past its deadline the pass fails as an erasure's does and
+    keeps the row; with none it has nothing to ask about and succeeds."""
+    from server.core.errors import OverloadedError
+    from server.knowledge.app import mcp_worker_credentials as credentials
+    from server.knowledge.app import mcp_worker_runtime as runtime
+    from server.settings import settings
+
+    connection = await _link_not_completed(world, monkeypatch)
+    monkeypatch.setattr(runtime, "_routes", None)
+    monkeypatch.setattr(settings, "knowledge_source_worker_routes_file", "/etc/loom/routes.json")
+    assert await credentials.undo_expired_links() == 0
+    await _past_the_deadline(world, pg_conn)
+    with pytest.raises(OverloadedError, match="worker-credential cleanup is incomplete; retry"):
+        await credentials.undo_expired_links()
+    assert world.worker.count(_REVOKE) == 0 and connection in world.worker.stored
+    assert await world.accounts(pg_conn) == {connection: ("alice", 1, False)}
+    assert await world.audited() == []
+
+
+@pytest.mark.asyncio
+async def test_a_pass_in_a_deployment_with_no_routes_file_records_the_connection(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no routes file there is no worker to ask: the connection is recorded for the
+    operator and the row removed."""
+    from server.knowledge.app import mcp_worker_credentials as credentials
+    from server.knowledge.app import mcp_worker_runtime as runtime
+    from server.settings import settings
+
+    connection = await _link_not_completed(world, monkeypatch)
+    await _past_the_deadline(world, pg_conn)
+    monkeypatch.setattr(runtime, "_routes", None)
+    monkeypatch.setattr(settings, "knowledge_source_worker_routes_file", "")
+    assert await credentials.undo_expired_links() == 1
+    assert world.worker.count(_REVOKE) == 0 and connection in world.worker.stored
+    assert await world.accounts(pg_conn) == {}
+    assert await world.audited() == world.orphaned(connection)
+
+
+@pytest.mark.asyncio
+async def test_a_link_past_its_deadline_is_refused(world: _World, pg_conn: Connection) -> None:
+    """The link activates the row only inside its deadline. Past it the pass may be
+    undoing the connection, so the link is refused and the finish cleans up as for any
+    refused link."""
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    entry = await world.entry(state)
+    assert entry is not None
+
+    async def late() -> None:
+        # The worker's statement is on its way back when the deadline passes.
+        await _past_the_deadline(world, pg_conn)
+
+    world.worker.served = {_ENROLL: late}
+    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    assert world.worker.calls == [_START, _FINISH, _ENROLL, _REVOKE]
+    assert world.worker.revoked == [entry["connection_id"]] and world.worker.stored == {}
+    assert await world.accounts(pg_conn) == {} and await world.audited() == []
+
+
+@pytest.mark.asyncio
+async def test_a_finish_whose_connection_holds_another_row_sends_no_code(
+    world: _World, pg_conn: Connection
+) -> None:
+    """The link's row is written over no row the connection already holds: the finish
+    sends the worker no code, answers `unavailable` and leaves that row as it is."""
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    entry = await world.entry(state)
+    assert entry is not None
+    connection = entry["connection_id"]
+    # A disconnected account on the connection: no link in flight.
+    await pg_conn.execute(
+        "INSERT INTO loom.mcp_worker_accounts (org, namespace, agent, subject, session_id,"
+        " actor, source_class, worker_id, profile_digest, connection_id, generation, active)"
+        " VALUES ($1, $2, '-', 'alice', 'session-alice', 'human:alice', 'asserted',"
+        " $3, $4, $5, 1, false)",
+        world.org,
+        world.namespace,
+        world.worker_id,
+        world.digest,
+        UUID(connection),
+    )
+    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    assert world.worker.calls == [_START] and world.worker.codes == []
+    assert await world.accounts(pg_conn) == {connection: ("alice", 1, False)}
+    assert await world.link_seconds(pg_conn) == {connection: None}
+    assert await world.audited() == []
+
+
+@pytest.mark.asyncio
+async def test_a_link_in_flight_is_not_listed(world: _World, pg_conn: Connection) -> None:
+    """While its link is in flight the row is not an account to its owner: the member
+    page shows the profile with no account."""
+    from server.auth.bearer import verify_bearer_header
+    from server.auth.context import set_current_auth
+    from server.knowledge.api.models_worker_setup import WorkerAccountsInput
+    from server.knowledge.app.mcp_worker_setup_accounts import handle_worker_accounts
+
+    task, connection = await _held(world, _FINISH)
+    assert await world.accounts(pg_conn) == {connection: ("alice", 1, False)}
+    alice = world.person("alice")
+
+    async def listed() -> Any:
+        set_current_auth(await verify_bearer_header(f"Bearer {alice}"))
+        return await handle_worker_accounts(
+            WorkerAccountsInput(org=world.org, namespace=world.namespace)
+        )
+
+    answer = await asyncio.create_task(listed())
+    assert answer.status == "ok"
+    (person,) = answer.profiles
+    assert (person.profile_digest, person.authorization) == (world.digest, "person")
+    assert not person.account_linked and person.connection_id is None
+    assert person.connection_generation == "0"
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert world.worker.stored == {} and await world.accounts(pg_conn) == {}

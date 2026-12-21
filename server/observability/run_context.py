@@ -23,6 +23,10 @@ An MCP call binds a second value: the id its session's reads are labelled with
 binds none: its session has no run. `run.begin` never takes the label and opens a run
 under its own id, so it records this value on the run's row, which ties the session's
 reads to the run.
+
+A third value is the run the `X-Loom-Run-Id` header claims (`set_claimed_run`), which an op
+that takes its run from the header resolves (`server.tasks.app.run_resolve`). Over MCP it is
+bound per POST and never from the assistant toolset, whose header is an answer id.
 """
 
 from __future__ import annotations
@@ -36,6 +40,7 @@ RUN_ID_MAX_CHARS = 128
 
 ledger_run_var: ContextVar[str] = ContextVar("loom_ledger_run", default="")
 session_run_var: ContextVar[str] = ContextVar("loom_session_run", default="")
+claimed_run_var: ContextVar[str] = ContextVar("loom_claimed_run", default="")
 
 
 def clean_run_id(value: object) -> str:
@@ -75,8 +80,24 @@ def set_session_run(run_id: object) -> Token[str]:
     return session_run_var.set(clean_run_id(run_id))
 
 
+def claimed_run() -> str:
+    """The run the request's `X-Loom-Run-Id` header claims ('' for none, and in an
+    assistant call, whose header is an answer id). The run resolver and the MCP claim step
+    (`mcp_call._input_with_claimed_run`) read it, and each accepts it only for an active
+    run the caller may act on."""
+    return claimed_run_var.get()
+
+
+def set_claimed_run(value: object) -> Token[str]:
+    """Bind the run the request's header claims. A transport binds it per request (per
+    POST over MCP, whose batch entries share the header), so a call's reset leaves it."""
+    return claimed_run_var.set(clean_run_id(value))
+
+
 __all__ = [
     "RUN_ID_MAX_CHARS",
+    "claimed_run",
+    "claimed_run_var",
     "clean_run_id",
     "current_ledger_run",
     "current_session_run",
@@ -84,6 +105,7 @@ __all__ = [
     "ledger_run_var",
     "reset_ledger_run",
     "session_run_var",
+    "set_claimed_run",
     "set_ledger_run",
     "set_session_run",
 ]

@@ -9,7 +9,8 @@ fn output() -> Value {
         "shared_memory_key": "key", "promotion_event": "event",
         "reversible_until": "2020-01-01T00:00:00Z", "found": false,
         "updated": false, "thread_id": "thread",
-        "tombstoned_at": "2020-01-01T00:00:00Z", "rows_affected": {}, "total": 0,
+        "erasure_id": "erasure", "status": "completed",
+        "deleted_at": "2020-01-01T00:00:00Z", "rows_affected": {}, "total": 0,
         "compacted": false, "messages_summarized": 0,
         "conversation_id": "thread", "message_id": "message", "ts": "2020-01-01T00:00:00Z"
     })

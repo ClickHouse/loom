@@ -16,21 +16,24 @@ from __future__ import annotations
 
 import html
 import logging
+import time
 from datetime import UTC, datetime
 from typing import Any, Protocol
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
 from server.auth import local_orgs, tenancy
 from server.auth.attempts import Attempts, address_key, client_address
-from server.core import org_admins, org_names
+from server.core import org_admins, org_names, pg, pg_registry, write_deadline
 from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
     LoomServerError,
     WrongCellError,
 )
+from server.core.naming import sent_name_refusal
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -81,9 +84,14 @@ class OrgDirectory(Protocol):
         *,
         display_name: str | None = None,
         claim: tuple[bytes, int, int] | None = None,
+        state: org_names.OrgState | None = None,
     ) -> dict[str, Any]: ...
 
     async def claimed(self, name: str, claim_version: int, claim_hash: bytes) -> dict[str, Any]: ...
+
+    async def delete(
+        self, name: str, actor: str, *, grace_s: int, immediate: bool, reason: str
+    ) -> dict[str, Any]: ...
 
     async def list_rows(
         self,
@@ -138,10 +146,13 @@ class _Router:
         *,
         display_name: str | None = None,
         claim: tuple[bytes, int, int] | None = None,
+        state: org_names.OrgState | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"name": name, "version": version, "actor": actor}
         if display_name is not None:
             body["display_name"] = display_name
+        if state is not None:
+            body["state"] = state
         if claim is not None:
             body["owner_claim_sha256"] = claim[0].hex()
             body["owner_claim_version"] = claim[1]
@@ -155,6 +166,18 @@ class _Router:
             "owner_claim_sha256": claim_hash.hex(),
         }
         return await ask_directory(name, "org claim", "POST", "/claimed", json=body)
+
+    async def delete(
+        self, name: str, actor: str, *, grace_s: int, immediate: bool, reason: str
+    ) -> dict[str, Any]:
+        body = {
+            "name": name,
+            "actor": actor,
+            "grace_s": grace_s,
+            "immediate": immediate,
+            "reason": reason,
+        }
+        return await ask_directory(name, "org delete", "POST", "/delete", json=body)
 
     async def list_rows(
         self,
@@ -199,12 +222,14 @@ async def update_row(
     *,
     display_name: str | None = None,
     claim: tuple[bytes, int] | None = None,
+    state: org_names.OrgState | None = None,
 ) -> dict[str, Any]:
-    """Change org `name`'s row at `version`: its display name, or with `claim` (hash, claim
-    version) a reissued owner claim. The row at the next version."""
+    """Change org `name`'s row at `version`: its display name, with `claim` (hash, claim
+    version) a reissued owner claim, or with `state` a suspension or a reactivation. The
+    row at the next version."""
     reissued = (*claim, _ttl_s()) if claim else None
     return await org_directory().update(
-        name, version, actor, display_name=display_name, claim=reissued
+        name, version, actor, display_name=display_name, claim=reissued, state=state
     )
 
 
@@ -307,6 +332,7 @@ async def _form(request: Request) -> dict[str, str]:
 async def _not_held(org: str) -> Response | None:
     """The page that refuses `org` when this cell does not hold it, else None. No
     principal: nothing is placed."""
+    write_deadline.start()  # before the check that admits the org
     try:
         await tenancy.ensure_held(org, None)
     except WrongCellError:
@@ -317,7 +343,7 @@ async def _not_held(org: str) -> Response | None:
         )
     except LoomServerError as e:
         log.warning("org claim of %r: the cell check did not answer: %s", org, e.code)
-        return _page("<h2>Claiming is unavailable right now</h2><p>Try again shortly.</p>", 503)
+        return _try_again()
     return None
 
 
@@ -328,7 +354,9 @@ async def _checked(form: dict[str, str], address: str) -> org_admins.Claimable |
     if await _failed_by_address.blocked(address):
         return _page("<h2>Too many tries from here</h2><p>Try again in 15 minutes.</p>", 429)
     org, claim, email = (form.get(k, "").strip() for k in ("org", "claim", "email"))
-    found = await org_directory().claimable(org) if org else None
+    # An org name past the bound a call may send is no org's: the directory is not asked.
+    named = bool(org) and not sent_name_refusal("org", org)
+    found = await org_directory().claimable(org) if named else None
     claim_email = email if found is not None and found.binds_email else ""
     if found is None or not found.admits(claim, claim_email):
         await _failed_by_address.record(address)
@@ -362,8 +390,9 @@ async def claim_landing(request: Request) -> Response:
     named += f", claimed for {html.escape(email)}.</p>" if email else ".</p>"
     if settings.oauth_login_provider == "oidc":
         how = (
-            "<p>Sign in with your identity provider to become the org's admin. Use an "
-            "email that has not signed in to this Loom before: one email has one account.</p>"
+            "<p>Sign in with your identity provider to become the org's admin. One email "
+            "signs in to one account: an email whose one account is in this org makes that "
+            "account the org's admin, and any other email must have no account here yet.</p>"
             '<button type="submit">Sign in and claim</button>'
         )
     else:
@@ -450,17 +479,32 @@ def _refusal(e: HTTPException) -> Response:
 
 
 async def _account_exists(org: str, namespace: str) -> bool:
-    from server.auth.directory import directory
+    from server.auth import jit
     from server.core.ch import get_client, sequential_reads
 
-    ch = get_client()
+    if pg.enabled():
+        return await pg_registry.exists(org, namespace) or await jit.holds_state(org, namespace)
     with sequential_reads():
-        row = await ch.query_one(
+        row = await get_client().query_one(
             "SELECT 1 AS x FROM loom.namespaces FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
             params={"org": org, "ns": namespace},
         )
-        return row is not None or await directory().in_use(org, namespace, ch=ch)
+    return row is not None or await jit.holds_state(org, namespace)
+
+
+def _no_free_name() -> Response:
+    """An IdP redeem's refusal when the names JIT would give the email are in use."""
+    return _page(
+        "<h2>No account name is free for this email here</h2><p>Nothing was spent: the "
+        "claim still works.</p>",
+        409,
+    )
+
+
+def _try_again(*, nothing_spent: bool = False) -> Response:
+    spent = " Nothing was spent: the claim still works." if nothing_spent else ""
+    return _page(f"<h2>Claiming is unavailable right now</h2><p>Try again shortly.{spent}</p>", 503)
 
 
 async def _redeem_new_account(
@@ -471,34 +515,40 @@ async def _redeem_new_account(
     contact_email: str,
     password_hash: str,
 ) -> Response:
-    """`_redeem` once the account name is free and, for a password account, its email is
-    in no other password account of the org: under the claims self-signup holds on the
-    name, the account and the email, so a sign-up of the same name cannot pass the same
-    checks meanwhile. Nothing is spent when a check refuses."""
+    """`_redeem` once the account name is free and its email is in no other password
+    account of the org (a password redeem) or in no active account of it (an IdP redeem):
+    under the claims self-signup holds on the name, the account and the email, so a sign-up
+    or a JIT sign-in of the same name or email cannot pass the same checks meanwhile.
+    Nothing is spent when a check refuses."""
+    from server.auth.jit import accounts_naming, admin_row_live
     from server.auth.self_signup import email_in_use, refuse_empowered, signup_claims
     from server.core.ch import get_client
 
     org = found.org
     try:
         async with signup_claims(org, namespace, contact_email):
+            if not password_hash:
+                # JIT writes under the email's claim, so an account of the email it wrote
+                # since `finish_oidc` read shows here, and the retry binds it.
+                if any(a["active"] for a in await accounts_naming(org, contact_email)):
+                    return _try_again(nothing_spent=True)
+                # Taken since the walk, which passes it on the retry. No `refuse_empowered`:
+                # as under JIT, a grant on the email's own name is the person's.
+                if await admin_row_live(org, namespace) or await _account_exists(org, namespace):
+                    return _try_again(nothing_spent=True)
+                return await _redeem(found, claim, email, namespace, contact_email, "")
             ch = get_client()
             await refuse_empowered(ch, org, namespace)
             if await _account_exists(org, namespace):
-                if password_hash:
-                    return _page('<p class="error">That name is taken.</p>', 409)
-                # The name is the email's: an account of it, active or not, is in the org.
-                return _page(
-                    "<h2>This email already had an account in this org</h2><p>Claim the "
-                    "org with another email. Nothing was spent: the claim still works.</p>",
-                    409,
-                )
-            if password_hash and await email_in_use(ch, org, contact_email):
+                return _page('<p class="error">That name is taken.</p>', 409)
+            if await email_in_use(ch, org, contact_email):
                 return _page('<p class="error">That email already has an account here.</p>', 409)
             return await _redeem(found, claim, email, namespace, contact_email, password_hash)
     except HTTPException as e:
         return _refusal(e)
 
 
+@pg_registry.landing()
 async def _redeem(
     found: org_admins.Claimable,
     claim: str,
@@ -508,11 +558,75 @@ async def _redeem(
     password_hash: str,
 ) -> Response:
     """Spend the claim in the directory, then make the owner's account and org admin row.
-    Nothing else is written unless the directory spent the claim."""
+    Nothing else is written unless the directory spent the claim, but for the owner's row
+    of the router's email-to-org index, posted first: a post that fails spends nothing,
+    and a row with no account only misroutes a sign-in once."""
+    from server.auth import identity_index
     from server.auth.jit import JIT_TAG
     from server.auth.self_signup import provision_account
-    from server.observability import audit
 
+    org = found.org
+    try:
+        await identity_index.account_added(
+            contact_email, org, role="owner", verified=not password_hash
+        )
+    except LoomServerError as e:
+        log.warning("org claim of %r: the index did not take the owner's row: %s", org, e)
+        return _try_again(nothing_spent=True)
+    refused = await _spend(found, claim, email)
+    if refused is not None:
+        return refused
+    try:
+        # The admin row first: a password account without it could not be made an admin
+        # again, since a reissued claim's redeem refuses a taken name (an SSO account is
+        # bound instead, `_bind`). A failed account write revokes the row (`_ungrant`).
+        await org_admins.grant(org, namespace)
+        await provision_account(
+            org=org,
+            namespace=namespace,
+            subject=namespace,
+            contact_email=contact_email,
+            password_hash=password_hash,
+            description="Created by the org's owner claim.",
+            tags=[] if password_hash else [JIT_TAG],
+            index_role="",  # posted before the spend
+        )
+    except Exception as e:  # noqa: BLE001 — the claim is spent: say so, whatever failed
+        log.error("org claim of %r: spent, but the account was not made: %s", org, e)
+        # A grant refused its lease wrote nothing. Any other failure may follow a row that
+        # landed, the grant's own included: a write can land and still raise.
+        if not isinstance(e, org_admins.LeaseRefused):
+            await _ungrant(org, namespace)
+        return _page(
+            "<h2>The claim is spent, but your account was not made</h2>"
+            "<p>Ask a platform admin to reissue the org's claim.</p>",
+            503,
+        )
+    return await _claimed_by(org, namespace, password=bool(password_hash))
+
+
+async def _bind(found: org_admins.Claimable, claim: str, email: str, subject: str) -> Response:
+    """Spend the claim and make `subject`, the SSO account the IdP-vouched email signs in
+    to, an org admin. The account exists and is the person's, so nothing else is written,
+    and nothing is revoked when the grant fails: a reissued claim binds it again."""
+    org = found.org
+    refused = await _spend(found, claim, email)
+    if refused is not None:
+        return refused
+    try:
+        await org_admins.grant(org, subject)
+    except Exception as e:  # noqa: BLE001 — the claim is spent: say so, whatever failed
+        log.error("org claim of %r: spent, but %r was not made an org admin: %s", org, subject, e)
+        return _page(
+            "<h2>The claim is spent, but you were not made the org's admin</h2>"
+            "<p>Ask a platform admin to reissue the org's claim.</p>",
+            503,
+        )
+    return await _claimed_by(org, subject, password=False)
+
+
+async def _spend(found: org_admins.Claimable, claim: str, email: str) -> Response | None:
+    """Spend the claim in the directory: None once spent, else the page that answers."""
     org = found.org
     claim_hash = org_admins.stored_hash(claim, org, email)
     # Checked again: an IdP redeem reaches here from its callback, not through `_checked`.
@@ -525,60 +639,60 @@ async def _redeem(
         if e.code == "OWNER_CLAIM_SPENT":
             return _page(f"<h2>This claim is spent</h2><p>{html.escape(e.message)}.</p>", 409)
         log.warning("org claim of %r: the directory did not spend it: %s", org, e.code)
-        return _page("<h2>Claiming is unavailable right now</h2><p>Try again shortly.</p>", 503)
-    try:
-        # The admin row first: an account without it could not be made an admin again by a
-        # reissued claim's redeem, which refuses a taken name. A failed account write
-        # revokes the row again (`_ungrant`).
-        await org_admins.grant(org, namespace)
-        await provision_account(
-            org=org,
-            namespace=namespace,
-            subject=namespace,
-            contact_email=contact_email,
-            password_hash=password_hash,
-            description="Created by the org's owner claim.",
-            tags=[] if password_hash else [JIT_TAG],
-        )
-    except Exception as e:  # noqa: BLE001 — the claim is spent: say so, whatever failed
-        log.error("org claim of %r: spent, but the account was not made: %s", org, e)
-        await _ungrant(org, namespace)
-        return _page(
-            "<h2>The claim is spent, but your account was not made</h2>"
-            "<p>Ask a platform admin to reissue the org's claim.</p>",
-            503,
-        )
+        return _try_again()
+    return None
+
+
+async def _claimed_by(org: str, subject: str, *, password: bool) -> Response:
+    from server.observability import audit
+
     await audit.emit(
         "auth.org_owner_claimed",
         org=org,
-        namespace=namespace,
-        actor=namespace,
-        subject={"org": org, "namespace": namespace},
+        namespace=subject,
+        actor=subject,
+        subject={"org": org, "namespace": subject},
     )
-    if password_hash:
-        done = "<p>Sign in at this address with your account name or email and your password.</p>"
+    if password:
+        # The sign-in names the default org unless told: the link names this one.
+        shown = html.escape(org)
+        done = (
+            f'<p><a href="/?org={html.escape(quote(org, safe=""))}">Sign in to {shown}</a> with '
+            "your account name or email and your password. The link fills in the Org field of "
+            "the sign-in.</p>"
+        )
     else:
         done = '<p><a href="/me?sign_in=sso">Sign in</a> with your identity provider.</p>'
     return _page(f"<h2>Org {html.escape(org)} is yours</h2>{done}")
 
 
 async def _ungrant(org: str, subject: str) -> None:
-    """Revoke the admin row a failed redeem granted, so no later account of that name
-    inherits org_admin. A reissued claim's redeem under the name grants it again."""
+    """Revoke the admin row a failed redeem granted. A revoke that fails leaves the row
+    live: no other account can take its name (`jit.free_name`, sign-up refuses it), and
+    `auth.org_owner_ungrant_failed` names it for `remove_org_admin`."""
+    from server.observability import audit
+
     try:
         await org_admins.revoke(org, subject)
     except Exception as e:  # noqa: BLE001 — best effort: the 503 page answers either way
         log.error("org claim of %r: the admin row of %r is left live: %s", org, subject, e)
+        await audit.emit(
+            "auth.org_owner_ungrant_failed",
+            org=org,
+            namespace=subject,
+            actor=subject,
+            subject={"org": org, "namespace": subject},
+        )
 
 
 async def finish_oidc(pending: dict[str, Any], email: str, upstream: str) -> Response:
-    """The IdP vouched for `email` in a redeem the claim landing started: refuse an email
-    that already reaches an account (one email signs in to one account), and otherwise
-    spend the claim and make the owner's SSO account in the org. The IdP's refresh token is
-    not kept."""
-    from server.auth import oidc, sso_links
-    from server.auth.jit import account_name
-    from server.auth.login import resolve_identity_for_email
+    """The IdP vouched for `email` in a redeem the claim landing started. The email's one SSO
+    account in the claim's org becomes an org admin; an email with no account in the org
+    gets a new SSO account there, named as JIT names one; an email that reaches anything
+    else is refused (one email signs in to one account). The IdP's refresh token is not
+    kept."""
+    from server.auth import oidc
+    from server.auth.login import SignInUnavailable
 
     await oidc.revoke(upstream)
     org, claim, claim_email = pending["org"], pending["claim"], pending.get("claim_email", "")
@@ -593,17 +707,74 @@ async def finish_oidc(pending: dict[str, Any], email: str, upstream: str) -> Res
             403,
         )
     try:
-        reached = await resolve_identity_for_email(ident) or await sso_links.reaching(ident)
-    except BackendUnavailableError:
-        return _page("<h2>Claiming is unavailable right now</h2><p>Try again shortly.</p>", 503)
+        return await _redeem_for_email(found, claim, claim_email, ident)
+    except (BackendUnavailableError, SignInUnavailable):
+        return _try_again()
+
+
+async def _redeem_for_email(
+    found: org_admins.Claimable, claim: str, claim_email: str, ident: str
+) -> Response:
+    """`finish_oidc` once the claim and the email check out. The accounts are read as of
+    every write that landed, so a JIT sign-in that just made the email's account on another
+    replica is bound, not passed. Under `oidc_jit_org_mode=personal` a sign-in resolves in
+    the org it names, so only the claimed org's accounts are read: one elsewhere does not
+    block the redeem."""
+    from server.auth import identity_index, jit, scim, sso_links
+    from server.auth.login import handle_refusal, resolve_identity_for_email
+    from server.auth.revocation import subjects_revoked
+    from server.core.ch import own_write_reads
+
+    org = found.org
+    within = org if identity_index.personal() else ""
+    # Reach first: a JIT account written after this read shows in a later read, and the
+    # retry binds it.
+    with own_write_reads():
+        reached = await sso_links.reaching(ident, platform_org=within)
+        identity = await resolve_identity_for_email(ident, platform_org=within) if reached else None
     if reached:
+        subject = reached[0][1] if len(reached) == 1 and reached[0][0] == org else ""
+        if (
+            not subject
+            or identity is None
+            or identity[:2] != (subject, org)
+            or not jit.is_their_account(await jit.registry_row(org, subject), ident)
+        ):
+            return _page(
+                "<h2>This email already has a Loom account</h2><p>One email signs in to one "
+                "account, so claim the org with an email that has not signed in here yet. "
+                "Nothing was spent: the claim still works.</p>",
+                409,
+            )
+        # The checks a sign-in makes: an offboarded person's account can still be active,
+        # and a subject that cannot sign in gets no org admin row either.
+        if (
+            handle_refusal(subject)
+            or await subjects_revoked([subject], issued_at=int(time.time()), org=org)
+            or await scim.refuses_subject(subject, org=org, verified_email=ident)
+        ):
+            return _page(
+                "<h2>This account cannot sign in</h2><p>Nothing was spent: the claim still "
+                "works.</p>",
+                403,
+            )
+        return await _bind(found, claim, claim_email, subject)
+    accounts = await jit.accounts_naming(org, ident)
+    if any(a["active"] and a["sso"] for a in accounts):
+        return _try_again(nothing_spent=True)  # JIT wrote it since: the retry binds it
+    if await jit.refuses_new_account(org, ident, accounts):
         return _page(
-            "<h2>This email already has a Loom account</h2><p>One email signs in to one "
-            "account, so claim the org with an email that has not signed in here yet. "
-            "Nothing was spent: the claim still works.</p>",
+            "<h2>This email already had an account in this org</h2><p>Claim the org with "
+            "another email. Nothing was spent: the claim still works.</p>",
             409,
         )
-    return await _redeem_new_account(found, claim, claim_email, account_name(ident), ident, "")
+    # JIT's walk, so both give the email the same name.
+    walked, name = await jit.free_name(org, ident, jit.account_name(ident))
+    if walked is jit.Name.THEIRS:
+        return _try_again(nothing_spent=True)  # as above, written since the accounts read
+    if walked is jit.Name.NONE_FREE:
+        return _no_free_name()
+    return await _redeem_new_account(found, claim, claim_email, name, ident, "")
 
 
 def attach(app: Any) -> None:

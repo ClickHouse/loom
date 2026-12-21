@@ -304,7 +304,7 @@ async def _ctor_gap_verdict(
     floors: dict[str, Any],
 ) -> CodeVerifyOutput | None:
     """A `calls` claim whose OBJECT is a constructor, in an index whose tier for the
-    subject predates constructor calls through factories: the missing edge has a known
+    subject may lack constructor calls through factories: the missing edge has a known
     cause (`std::make_shared<T>(...)` in the body binds no edge yet), so the verdict names
     it instead of the generic "name mentioned, no edge". None when the gap does not
     apply."""
@@ -318,7 +318,7 @@ async def _ctor_gap_verdict(
         verdict="not_established",
         reason="ctor_edges_absent",
         explanation=f"no call edge from {input.subject} to {input.object}; the object is a "
-        "constructor and this index predates constructor calls through factories "
+        "constructor and this index may lack constructor calls through factories "
         f"(std::make_shared<T>, std::make_unique<T>) — a construction of `{bare}` in the "
         "subject may bind no edge yet.",
         floors={**floors, "epistemic": "lower_bound", "causes": ["ctor_edges_absent"]},
@@ -334,7 +334,7 @@ async def _verify_unused(
     graph_floors: dict[str, str],
 ) -> CodeVerifyOutput:
     """`unused`: any recorded caller edge refutes; none is never a proof. A constructor
-    subject in an index that predates constructor calls through factories says so: the
+    subject in an index that may lack constructor calls through factories says so: the
     class may be constructed where no edge says so."""
     with code_span("verify.edge_lookup", kind=input.kind) as sp:
         rows = _prefer_scip_edges(
@@ -370,7 +370,7 @@ async def _verify_unused(
                 verdict="not_established",
                 reason="ctor_edges_absent",
                 explanation=f"no caller edges recorded for {input.subject}, a constructor, "
-                "in an index that predates constructor calls through factories "
+                "in an index that may lack constructor calls through factories "
                 "(std::make_shared<T>, std::make_unique<T>) — the class may "
                 "be constructed where no edge says so; grep the class name.",
                 floors={

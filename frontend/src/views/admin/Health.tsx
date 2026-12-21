@@ -1,13 +1,17 @@
-import { useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
+import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
-import { useStore, useIdentity } from "../../lib/state";
+import { setViewParam, urlParam, useStore, useIdentity } from "../../lib/state";
+import { oneOf } from "../../lib/oneOf";
 import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import {
+  CONSOLIDATION_RUNS_LIMIT,
   getJson,
+  getMemoryById,
   listConsolidations,
   type ConsolidationRunRow,
   getExtractionQuality,
@@ -22,74 +26,55 @@ import { Skeleton, TableSkeleton } from "../../components/Skeleton";
 import { EmptyState } from "../../components/EmptyState";
 import { ListState } from "../../components/ui/ListState";
 import { ApiError } from "../../lib/errors";
+import { errorLine } from "../../lib/errorWords";
+import * as words from "../../lib/maintenanceWords";
+import * as workerWords from "../../lib/backgroundWorkerWords";
 import { ListTime } from "../../components/ui/ListTime";
-import { parseChTime } from "../../lib/format";
+import { TipTarget } from "../../components/ui/TipTarget";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { PageContainer } from "../../layout/PageContainer";
-import { Alert, LoadingSkeleton, PageHeader, Stat, TabTrigger } from "../../components/ui";
+import {
+  Alert,
+  LoadingSkeleton,
+  MetaList,
+  MetaRow,
+  PageHeader,
+  SectionHeading,
+  Stat,
+  TabTrigger,
+  TextClamp,
+} from "../../components/ui";
 import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
 import { isCollectionName } from "../../lib/namespace";
+import { administered } from "./administered";
 import { NamespaceHealthPanel } from "./NamespaceHealth";
 import { ProjectionFailuresPanel } from "./ProjectionFailures";
 import { RepairsPanel } from "./Repairs";
 import { AssistantHealthRow } from "./AssistantHealthRow";
 
-// The worker whose row carries what its passes counted (`counts`, `counts_28d`).
+// The worker whose counts are drawn in its row (`counts`, `counts_28d`).
 const RETIRE_WORKER = "knowledge_source_retire";
 
-// Friendly label + blurb per worker; unknown workers fall through to
-// a default rendering (raw name + "background worker").
-const WORKER_INFO: Record<string, { label: string; blurb: string }> = {
-  embedding_worker: {
-    label: "Memory indexing",
-    blurb: "Embeds new memories so they show up in search.",
-  },
-  audit_verifier: {
-    label: "Audit integrity",
-    blurb: "Hourly tamper-check on the audit log.",
-  },
-  erasure_recovery: {
-    label: "Erasure retry",
-    blurb: "Re-runs failed data-erasure requests.",
-  },
-  entity_extractor: {
-    label: "Entity extraction",
-    blurb: "Tags people/places/things on new memories.",
-  },
-  dedup_worker: {
-    label: "Memory dedup",
-    blurb: "Merges semantically-near-duplicate memories.",
-  },
-  conflicts_worker: {
-    label: "Conflict detection",
-    blurb: "Flags memories that disagree with each other.",
-  },
-  knowledge_source_requests: {
-    label: "Sync requests",
-    blurb: "Starts a source's sync when someone asks for it.",
-  },
-  copy_rule_runs: {
-    label: "Copy rule schedules",
-    blurb: "Runs each scheduled copy rule when it is due.",
-  },
-  [RETIRE_WORKER]: {
-    label: "Source copy retirement",
-    blurb: "Removes the copies of removed sources and of sources nobody verified.",
-  },
-};
+// What `/v1/admin/workers.status` answers as a worker's `state`.
+const KNOWN_STATES: ReadonlySet<string> = new Set(["healthy", "degraded", "stalled", "disabled", "waiting"]);
 
 interface WorkerRow {
   name: string;
+  // False for a worker the process that answers does not run: the row is off.
   effective: boolean;
+  // The server's verdict on the row; absent when it sent none.
+  state?: string;
+  // The server's sentence on what the worker does.
+  description?: string;
   disabled_reason?: string;
+  // The server's sentence on why the worker is off.
+  disabled_detail?: string;
+  // The mode the worker runs under, when the process that answers is not in it.
+  outside_mode?: string;
   interval_seconds?: number;
-  // The wait after a pass that found no work, when the worker has one.
-  idle_interval_seconds?: number;
-  // How long one pass may run before it reports again.
-  max_pass_seconds?: number;
   // last_run_at: latest tick regardless of outcome (success iff
   // consecutive_failures==0); last_error: set only on a failed tick.
   last_run_at?: string;
@@ -97,6 +82,9 @@ interface WorkerRow {
   consecutive_failures?: number;
   total_runs?: number;
   last_error?: string;
+  // The class of the last failure. The server sends it to every caller, and the text only
+  // to one every org admits.
+  last_error_kind?: string;
   // The store's contribution. Under blue/green this process (the web tier) runs no
   // worker; the backend merges the freshest loom.worker_status row per worker in, and
   // says where it came from.
@@ -107,6 +95,18 @@ interface WorkerRow {
   // ran ("manual" = an operator ran it).
   namespace?: string;
   trigger?: string;
+  // Where the row's last pass was read: "store" for a stored pass, "registry" for one the
+  // process that answers ran.
+  source?: string;
+  // A stored pass's counts, and its outcome as JSON text.
+  items_planned?: number;
+  items_done?: number;
+  llm_calls?: number;
+  spent_usd?: number;
+  partial_failures?: number;
+  detail?: string;
+  // The outcome of the last pass the process that answers ran to its end.
+  last_outcome?: Record<string, unknown>;
   // What the newest stored pass counted, and the reading of the passes of 28 days; each
   // absent when the server sent none.
   counts?: Record<string, number>;
@@ -127,6 +127,8 @@ interface WorkersStore {
 // entry that is not an object is dropped, so a malformed body renders empty, never throws.
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+// A string with something in it: an empty one reads as absent.
+const text = (v: unknown): string | undefined => str(v) || undefined;
 const isPassStatus = (v: unknown): v is PassStatus => typeof v === "string" && Object.hasOwn(PASS_PILL, v);
 // The numbers of an object; undefined for anything that is not an object.
 const numbers = (v: unknown): Record<string, number> | undefined =>
@@ -139,20 +141,31 @@ function parseWorkerRow(name: string | undefined, b: unknown): WorkerRow | null 
   return {
     name,
     effective: b.effective === true,
+    state: text(b.state),
+    description: text(b.description),
     disabled_reason: str(b.disabled_reason),
+    disabled_detail: text(b.disabled_detail),
+    outside_mode: text(b.outside_mode),
     interval_seconds: num(b.interval_seconds),
-    idle_interval_seconds: num(b.idle_interval_seconds),
-    max_pass_seconds: num(b.max_pass_seconds),
     last_run_at: str(b.last_run_at),
     last_duration_ms: num(b.last_duration_ms),
     consecutive_failures: num(b.consecutive_failures),
     total_runs: num(b.total_runs),
     last_error: str(b.last_error),
+    last_error_kind: text(b.last_error_kind),
     last_pass_status: isPassStatus(b.last_pass_status) ? b.last_pass_status : undefined,
     reporting_from: str(b.reporting_from),
     rows_written: num(b.rows_written),
     namespace: str(b.namespace),
     trigger: str(b.trigger),
+    source: text(b.source),
+    items_planned: num(b.items_planned),
+    items_done: num(b.items_done),
+    llm_calls: num(b.llm_calls),
+    spent_usd: num(b.spent_usd),
+    partial_failures: num(b.partial_failures),
+    detail: text(b.detail),
+    last_outcome: isRecord(b.last_outcome) ? b.last_outcome : undefined,
     counts: numbers(b.counts),
     counts_28d: numbers(b.counts_28d),
     first_pass_at: isRecord(b.counts_28d) ? str(b.counts_28d.first_pass_at) : undefined,
@@ -211,66 +224,75 @@ function parseWorkersStatus(d: unknown): { rows: WorkerRow[]; store: WorkersStor
   return { rows: parsed.filter((r): r is WorkerRow => r !== null), store };
 }
 
-type HealthTab = "workers" | "extraction" | "opmix" | "consolidations" | "namespace" | "repairs" | "projections";
-// One name per tab, for its trigger and the document title.
-const HEALTH_TABS: Record<HealthTab, string> = {
-  workers: "Workers",
-  extraction: "Extraction quality",
-  opmix: "Operation mix",
-  consolidations: "Consolidations",
-  namespace: "Namespace",
-  repairs: "Repairs",
-  projections: "Projection failures",
-};
+// Loaded with its tab: the boot chunk carries no part of it.
+const HealthSources = lazy(() => import("./HealthSources").then((m) => ({ default: m.HealthSources })));
+
+// Health answers two questions, one tab each: is Loom working right now, and is what it
+// stores any good; a third lists the state of every source an admin runs. One name per tab,
+// for its trigger and the document title.
+const HEALTH_TABS = { working: "Is it working", good: "Is it good", sources: "Sources" } as const;
+type HealthTab = keyof typeof HEALTH_TABS;
+const TAB_IDS = Object.keys(HEALTH_TABS) as HealthTab[];
+
+// The tab each section is on: the problems an admin acts on, then the quality of what is
+// stored. `?tab=<section>` opens that tab scrolled to the section.
+const SECTION_TAB = {
+  workers: "working",
+  projections: "working",
+  repairs: "working",
+  extraction: "good",
+  opmix: "good",
+  namespace: "good",
+  consolidations: "good",
+} as const satisfies Record<string, HealthTab>;
+type SectionId = keyof typeof SECTION_TAB;
+const SECTION_IDS = Object.keys(SECTION_TAB) as SectionId[];
+
+/** What the address's `tab` asks for: a tab, or a section and the tab it is on; neither for
+ *  any other value (another page's tab rides a navigation here). */
+function asked(value: string | null): { tab: HealthTab | null; section: SectionId | null } {
+  const section = oneOf(SECTION_IDS, value);
+  return section ? { tab: SECTION_TAB[section], section } : { tab: oneOf(TAB_IDS, value), section: null };
+}
 
 export function Health() {
   const identity = useIdentity();
-  const [hasConsolidations, setHasConsolidations] = useState(false);
-  // Each operator tab follows the gate of the endpoint it reads: Workers is
-  // /v1/admin/workers.status (PLATFORM_ADMIN), Operation mix is ops.health (ORG_ADMIN).
+  // Each operator section follows the gate of the endpoint it reads: the workers are
+  // /v1/admin/workers.status (PLATFORM_ADMIN); the operation mix (ops.health) and the
+  // projection failures are ORG_ADMIN. A section for the org or the platform is hidden from
+  // a role that cannot read it.
   const whoami = useStore((s) => s.whoami);
   const seesWorkers = hasPlatformAdminClaim(whoami);
-  const seesOpMix = hasOrgAdminClaim(whoami);
-  // Namespace reads memory.health (VIEWER); every repair is ADMIN, as memory.sweep_expired
-  // is, and none reads on open; Projection failures is ORG_ADMIN, like Operation mix.
-  // Both are this namespace's, so they stay for every role: a role that cannot read or
-  // repair sees the tab with what it needs, and nothing is read for it.
+  const seesOrg = hasOrgAdminClaim(whoami);
+  // Sources lists every source of the org for an org or platform admin, and those of the
+  // namespaces they administer for a namespace admin; it is hidden from anyone else.
+  const mine = useStore((s) => s.myNamespaces);
+  const seesSources = seesOrg || seesWorkers || administered(whoami, mine).length > 0;
+  // The namespace's section reads memory.health (VIEWER); every repair is ADMIN, as
+  // memory.sweep_expired is, and none reads on open. Both are this namespace's, so they stay
+  // for every role: a role that cannot read or repair sees the section with what it needs,
+  // and nothing is read for it.
   const roleRead = useNamespaceRoleRead(identity.namespace);
   // With no namespace picked neither has a namespace to read or repair.
   const noNamespace = identity.namespace ? null : NO_NAMESPACE_PICKED;
   const namespaceReason = noNamespace ?? callReason("memory.health", roleRead, whoami, identity.namespace);
   const repairsReason = noNamespace ?? callReason("memory.sweep_expired", roleRead, whoami, identity.namespace);
-  const [tab, setTab] = useState<HealthTab>(seesWorkers ? "workers" : "extraction");
-
-  // Drop the consolidations sub-tab entirely until a run has landed, and with no namespace.
-  useAbortableEffect(
-    (signal, live) => {
-      if (!identity.namespace) {
-        setHasConsolidations(false);
-        return;
-      }
-      listConsolidations({ org: identity.org, namespace: identity.namespace }, { limit: 1, signal })
-        .then((r) => {
-          if (live()) setHasConsolidations((r.rows || []).length > 0);
-        })
-        .catch(() => {
-          if (live()) setHasConsolidations(false);
-        });
-    },
-    [identity.org, identity.namespace],
-  );
-
-  // A tab gated by the token's claim or by its data can vanish on a switch; Extraction quality is always there.
-  const shown: Record<HealthTab, boolean> = {
-    workers: seesWorkers,
-    extraction: true,
-    opmix: seesOpMix,
-    consolidations: hasConsolidations,
-    namespace: true,
-    repairs: true,
-    projections: seesOpMix,
+  // A reader who sees neither the workers nor the projection failures opens on what the
+  // namespace stores: their "Is it working" holds the repairs alone.
+  const home: HealthTab = seesWorkers || seesOrg ? "working" : "good";
+  // The address is read once, as the page opens; a tab picked after it drops the section.
+  const [at, setAt] = useState(() => asked(urlParam("tab")));
+  // Another page's tab leaves the address once, as the page opens.
+  useEffect(() => {
+    if (urlParam("tab") !== null && asked(urlParam("tab")).tab === null) setViewParam("tab", null);
+  }, []);
+  // A tab the role does not see opens the home tab.
+  const open = at.tab === "sources" && !seesSources ? home : (at.tab ?? home);
+  const selectTab = (tab: HealthTab) => {
+    setAt({ tab, section: null });
+    setViewParam("tab", tab === home ? null : tab);
   };
-  const open = shown[tab] ? tab : "extraction";
+  const arrived = (id: SectionId) => at.section === id;
 
   return (
     <PageContainer>
@@ -278,77 +300,182 @@ export function Health() {
         <PageHeader
           title="Health"
           tab={HEALTH_TABS[open]}
-          description="Check workers, extraction, and namespace health, and run repairs your role allows."
+          description="Whether Loom is working right now, and whether what it stores is any good."
         />
       </div>
       <AssistantHealthRow />
-      <Tabs value={open} onValueChange={(v) => setTab(v as HealthTab)}>
+      <Tabs value={open} onValueChange={(v) => selectTab(oneOf(TAB_IDS, v) ?? home)}>
         <Tabs.TriggersList className="mb-5" aria-label="Health">
-          {seesWorkers && (
-            <TabTrigger value="workers" icon="settings">
-              {HEALTH_TABS.workers}
-            </TabTrigger>
-          )}
-          <TabTrigger value="extraction" icon="sparkle">
-            {HEALTH_TABS.extraction}
+          <TabTrigger value="working" icon="activity">
+            {HEALTH_TABS.working}
           </TabTrigger>
-          {seesOpMix && (
-            <TabTrigger value="opmix" icon="pie-chart">
-              {HEALTH_TABS.opmix}
-            </TabTrigger>
-          )}
-          {hasConsolidations && (
-            <TabTrigger value="consolidations" icon="cards">
-              {HEALTH_TABS.consolidations}
-            </TabTrigger>
-          )}
-          <TabTrigger value="namespace" icon="database">
-            {HEALTH_TABS.namespace}
+          <TabTrigger value="good" icon="check-in-circle">
+            {HEALTH_TABS.good}
           </TabTrigger>
-          <TabTrigger value="repairs" icon="refresh">
-            {HEALTH_TABS.repairs}
-          </TabTrigger>
-          {seesOpMix && (
-            <TabTrigger value="projections" icon="warning">
-              {HEALTH_TABS.projections}
+          {seesSources && (
+            <TabTrigger value="sources" icon="database">
+              {HEALTH_TABS.sources}
             </TabTrigger>
           )}
         </Tabs.TriggersList>
-        {seesWorkers && (
-          <Tabs.Content value="workers">
-            <WorkersPanel />
-          </Tabs.Content>
-        )}
-        <Tabs.Content value="extraction">
-          <ExtractionQualityPanel />
+        <Tabs.Content value="working">
+          <div className="space-y-8">
+            {seesWorkers && (
+              <Section
+                id="workers"
+                title="Background workers"
+                about="The jobs Loom runs in the background for every org on this deployment. A worker with failures, or stalled, needs the cause in its error fixed; Details shows its last pass."
+                arrived={arrived("workers")}
+              >
+                <WorkersPanel />
+              </Section>
+            )}
+            {seesOrg && (
+              <Section
+                id="projections"
+                title="Writes not fully indexed"
+                about="Projection failures: writes whose embedding, graph link or summary could not be built, so search can miss what they saved. Retry them once the cause in the error is fixed, or dismiss one that no longer matters."
+                arrived={arrived("projections")}
+              >
+                <ProjectionFailuresPanel />
+              </Section>
+            )}
+            <RepairsSection unavailable={repairsReason} arrived={arrived("repairs")} />
+          </div>
         </Tabs.Content>
-        {seesOpMix && (
-          <Tabs.Content value="opmix">
-            <OpMixPanel />
-          </Tabs.Content>
-        )}
-        {hasConsolidations && (
-          <Tabs.Content value="consolidations">
-            <ConsolidationsPanel />
-          </Tabs.Content>
-        )}
-        <Tabs.Content value="namespace">
-          {namespaceReason ? (
-            <p className="m-0 text-sm text-text-muted">{namespaceReason}</p>
-          ) : (
-            <NamespaceHealthPanel />
-          )}
+        <Tabs.Content value="good">
+          <div className="space-y-8">
+            <Section
+              id="extraction"
+              title="Extraction quality"
+              about="How many memories proposed from conversations reviewers approved or rejected, by namespace. A low approve ratio means extraction saves noise and its rules need tuning."
+              arrived={arrived("extraction")}
+            >
+              <ExtractionQualityPanel />
+            </Section>
+            {seesOrg && (
+              <Section
+                id="opmix"
+                title="How agents use memory"
+                about="What agents' recent calls did: read, create, revise or delete. Memory that only grows and is never revised goes stale; many reads per write can mean an agent is polling. The calls this dashboard and Ask AI make for you are not counted."
+                arrived={arrived("opmix")}
+              >
+                <OpMixPanel />
+              </Section>
+            )}
+            <Section
+              id="namespace"
+              title="This namespace's memory"
+              about="How much of what this namespace stores is recalled, how often people correct their agents, the gates its searches use and its recent extractions. Many silent memories or a rising correction rate mean what it stores needs review."
+              arrived={arrived("namespace")}
+            >
+              {namespaceReason ? (
+                <p className="m-0 text-sm text-text-muted">{namespaceReason}</p>
+              ) : (
+                <NamespaceHealthPanel />
+              )}
+            </Section>
+            <ConsolidationsSection arrived={arrived("consolidations")} />
+          </div>
         </Tabs.Content>
-        <Tabs.Content value="repairs">
-          <RepairsPanel key={`${identity.org}/${identity.namespace}`} unavailable={repairsReason} />
-        </Tabs.Content>
-        {seesOpMix && (
-          <Tabs.Content value="projections">
-            <ProjectionFailuresPanel />
+        {seesSources && (
+          <Tabs.Content value="sources">
+            <Suspense fallback={<TableSkeleton label="Loading the sources" />}>
+              <HealthSources />
+            </Suspense>
           </Tabs.Content>
         )}
       </Tabs>
     </PageContainer>
+  );
+}
+
+/**
+ * One part of a Health tab: a plain heading, a sentence or two on what it shows and what to
+ * do about it, then the part itself. `arrived`: the address named this section, so it scrolls
+ * into view as it mounts. `fold` makes the heading fold the part (Repairs).
+ */
+function Section({
+  id,
+  title,
+  about,
+  arrived,
+  fold,
+  children,
+}: {
+  id: SectionId;
+  title: string;
+  about: string;
+  arrived: boolean;
+  fold?: { open: boolean; onToggle: () => void; controls: string };
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (arrived) ref.current?.scrollIntoView({ block: "start" });
+  }, [arrived]);
+  return (
+    <section ref={ref} aria-labelledby={`health-${id}`}>
+      <SectionHeading id={`health-${id}`} level={2} label={title} fold={fold} />
+      <p className="m-0 mb-3 text-sm text-text-muted">{about}</p>
+      {children}
+    </section>
+  );
+}
+
+/** The repairs, folded until a person opens them or the address names them: they are tools,
+ *  not a state, and a healthy page stays short. The fold stays as it is across a namespace
+ *  switch; the panel is mounted per org and namespace (its key), so the switch starts its
+ *  inputs over. It reads nothing until a repair is pressed. */
+function RepairsSection({ unavailable, arrived }: { unavailable: string | null; arrived: boolean }) {
+  const identity = useIdentity();
+  const [open, setOpen] = useState(arrived);
+  return (
+    <Section
+      id="repairs"
+      title="Repairs"
+      about="Fixes run by hand by an admin of this namespace: apply expiries, re-embed, remove an extractor's facts, roll back, and snapshot or restore. Each asks before it changes anything."
+      arrived={arrived}
+      fold={{ open, onToggle: () => setOpen((v) => !v), controls: "health-repairs-body" }}
+    >
+      <div id="health-repairs-body" hidden={!open}>
+        <RepairsPanel key={`${identity.org}/${identity.namespace}`} unavailable={unavailable} />
+      </div>
+    </Section>
+  );
+}
+
+/** Merged memories, once the namespace has a consolidation run: a read of one run decides
+ *  whether the section shows, and with no namespace there is none. */
+function ConsolidationsSection({ arrived }: { arrived: boolean }) {
+  const identity = useIdentity();
+  const [has, setHas] = useState(false);
+  useAbortableEffect(
+    (signal, live) => {
+      if (!identity.namespace) {
+        setHas(false);
+        return;
+      }
+      listConsolidations({ org: identity.org, namespace: identity.namespace }, { limit: 1, signal })
+        .then((r) => {
+          if (live()) setHas((r.rows || []).length > 0);
+        })
+        .catch(() => {
+          if (live()) setHas(false);
+        });
+    },
+    [identity.org, identity.namespace],
+  );
+  if (!has) return null;
+  return (
+    <Section
+      id="consolidations"
+      title="Merged memories"
+      about="Consolidation runs that merged similar memories into one summary. A failed or skipped run says why, and Details lists what it merged."
+      arrived={arrived}
+    >
+      <ConsolidationsPanel />
+    </Section>
   );
 }
 
@@ -358,30 +485,6 @@ function fmtInterval(seconds: number): string {
   if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
   if (seconds < 86400) return `${Math.round(seconds / 3600)} hr`;
   return `${Math.round(seconds / 86400)} d`;
-}
-
-type WorkerStatus = "healthy" | "degraded" | "stalled" | "disabled" | "waiting";
-
-function statusOf(w: WorkerRow): WorkerStatus {
-  if (!w.effective) return "disabled";
-  if ((w.consecutive_failures ?? 0) > 0) return "degraded";
-  // The store's verdict on the last pass counts like a registry failure — a timed-out or
-  // failed pass in the workers colour is an issue here, where the operator looks.
-  if (w.last_pass_status === "failed" || w.last_pass_status === "timeout" || w.last_pass_status === "partial") {
-    return "degraded";
-  }
-  const lastRun = parseChTime(w.last_run_at);
-  if (!lastRun) return "waiting";
-  // Stalled = last tick older than 3× the longer of its waits: the interval, or the idle
-  // interval a worker that runs back to back (interval 0) keeps when it finds no work.
-  // Neither known → healthy. A worker reports when a pass ends, so one whose pass may
-  // outlast two waits is given one wait and one whole pass instead.
-  const cadence = Math.max(w.interval_seconds ?? 0, w.idle_interval_seconds ?? 0);
-  if (cadence > 0) {
-    const ageMs = Date.now() - lastRun.getTime();
-    if (ageMs > Math.max(cadence * 3, cadence + (w.max_pass_seconds ?? 0)) * 1000) return "stalled";
-  }
-  return "healthy";
 }
 
 // Pill per pass verdict. `ok` needs no pill — the dot says it.
@@ -420,11 +523,147 @@ const WORKER_HEADERS = [
   { label: "Every", width: "80px" },
 ];
 
+/** What a row's last pass answered as its outcome: the JSON object a stored pass keeps in
+ *  `detail`, or the outcome of a pass the answering process ran. A stored row also carries
+ *  the `last_outcome` of an older pass of that process, which is not its last pass.
+ *  `asSent` is a stored detail that is no JSON object. */
+function passOutcome(w: WorkerRow): { outcome?: Record<string, unknown>; asSent?: string } {
+  // After a failed pass the registry's outcome is an older pass's, or on a private source the
+  // code the row's error line says. A failed pass sent without its text still names its kind.
+  if (w.source === "registry") return w.last_error || w.last_error_kind ? {} : { outcome: w.last_outcome };
+  if (w.source !== "store" || !w.detail) return {};
+  try {
+    const parsed: unknown = JSON.parse(w.detail);
+    if (isRecord(parsed)) return { outcome: parsed };
+  } catch {
+    // The server cuts a long detail, which leaves text that is no JSON.
+  }
+  return { asSent: w.detail };
+}
+
+/** The badge of a worker that is off, with the server's sentence on why as its tooltip.
+ *  Neutral: the text of Click UI's `disabled` badge is under 4.5:1 against its fill. */
+function OffBadge({ w }: { w: WorkerRow }) {
+  const badge = (
+    <Badge
+      size="sm"
+      state="neutral"
+      text={
+        w.outside_mode
+          ? workerWords.NOT_RUN_IN_THIS_MODE
+          : w.disabled_reason === "disabled_by_setting"
+            ? "Off in config"
+            : w.disabled_reason || "Disabled"
+      }
+    />
+  );
+  return w.disabled_detail ? <TipTarget tip={w.disabled_detail}>{badge}</TipTarget> : badge;
+}
+
+/**
+ * Behind "Details", what the row's last pass counted: why the worker is off, for one that
+ * is; the pass's counts and its outcome; the counts the server answers for the worker,
+ * named as the newest stored pass's on a row not read from the store. It draws nothing for a
+ * row with no pass and for a pass with nothing to list.
+ */
+function WorkerDetails({ w }: { w: WorkerRow }) {
+  const [open, setOpen] = useState(false);
+  if (!w.last_run_at) return null;
+  const why = w.effective ? undefined : w.disabled_detail;
+  const { outcome, asSent } = passOutcome(w);
+  // `counts` are the newest stored pass's: the row's pass on a stored row; on a row whose pass
+  // the answering process ran, that pass once its row is stored, else the one before it.
+  const stored = w.source === "store";
+  // A count the list, a sentence or the row says of the same pass is not an outcome row as
+  // well.
+  const skip = new Set(stored ? Object.keys(w.counts ?? {}) : []);
+  for (const key of ["items_planned", "items_done", "rows_written"] as const) {
+    if (w[key] !== undefined) skip.add(key);
+  }
+  const outcomes = outcome ? workerWords.outcomeRows(w.name, outcome, skip) : [];
+  // The retirement worker's counts are in its row.
+  const counts = workerWords.countLines(w.name, w.name === RETIRE_WORKER ? {} : (w.counts ?? {}));
+  const counted = counts.sentences.length > 0 || counts.pairs.length > 0;
+  const calls = w.llm_calls ?? 0;
+  const spent = w.spent_usd ?? 0;
+  const failures = w.partial_failures ?? 0;
+  const listed =
+    w.items_done !== undefined ||
+    w.rows_written !== undefined ||
+    calls > 0 ||
+    spent > 0 ||
+    failures > 0 ||
+    outcomes.length > 0 ||
+    asSent !== undefined;
+  if (!why && !listed && !counted) return null;
+
+  return (
+    <div className="mt-0.5">
+      <Button
+        type="empty"
+        htmlType="button"
+        iconLeft={open ? "chevron-down" : "chevron-right"}
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+      >
+        {workerWords.DETAILS}
+      </Button>
+      {open && (
+        <div className="mt-2 max-w-full p-2 text-xs text-text-muted bg-surface-2 rounded overflow-x-auto leading-relaxed">
+          {why && <div>{why}</div>}
+          {listed && (
+            <MetaList aria-label={workerWords.LAST_PASS} className={why ? "mt-1" : ""}>
+              {w.items_done !== undefined && (
+                <MetaRow label={workerWords.ITEMS}>{workerWords.itemsWords(w.items_done, w.items_planned)}</MetaRow>
+              )}
+              {w.rows_written !== undefined && (
+                <MetaRow label={workerWords.ROWS_WRITTEN}>{w.rows_written.toLocaleString()}</MetaRow>
+              )}
+              {calls > 0 && <MetaRow label={workerWords.MODEL_CALLS}>{calls.toLocaleString()}</MetaRow>}
+              {spent > 0 && <MetaRow label={workerWords.SPEND}>{workerWords.spendWords(spent)}</MetaRow>}
+              {failures > 0 && (
+                <MetaRow label={workerWords.PARTIAL_FAILURES} tone="warn">
+                  {failures.toLocaleString()}
+                </MetaRow>
+              )}
+              {outcomes.map((row) => (
+                // A key this build has no words for is drawn as the key.
+                <MetaRow key={row.key} label={row.label ?? <span className="font-mono">{row.key}</span>}>
+                  {row.text}
+                </MetaRow>
+              ))}
+              {asSent !== undefined && (
+                <MetaRow label={workerWords.DETAIL} mono className="whitespace-pre-wrap">
+                  {asSent}
+                </MetaRow>
+              )}
+            </MetaList>
+          )}
+          {counted && !stored && <div className="mt-1">{workerWords.NEWEST_STORED_PASS}</div>}
+          {counts.sentences.map((sentence) => (
+            <div key={sentence} className="mt-1">
+              {sentence}
+            </div>
+          ))}
+          {counts.pairs.map(([key, value]) => (
+            <div key={key} className="mt-1">
+              <span className="font-mono">{key}</span>: {value.toLocaleString()}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function WorkersPanel() {
   const [rows, setRows] = useState<WorkerRow[] | null>(null);
   const [store, setStore] = useState<WorkersStore | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [showAll, setShowAll] = useState(false);
+  // With every worker healthy the toolbar's "All systems running" is the section's answer,
+  // and the table opens on request.
+  const [listed, setListed] = useState(false);
   const [error, setError] = useState<unknown>(null);
   // workers.status is on `admin_router`, which admits a platform admin alone
   // (`server/insights/app/admin_routes.py::require_admin`). Without that claim the panel
@@ -459,18 +698,19 @@ export function WorkersPanel() {
 
   if (!canReadWorkers) return <p className="m-0 text-sm text-text-muted">{NEEDS_PLATFORM_ADMIN}</p>;
 
-  const issues = (rows || []).filter((w) => {
-    const s = statusOf(w);
-    return s === "degraded" || s === "stalled";
-  });
+  // The state is the server's: the page judges no worker by its times or its counts.
+  const issues = (rows || []).filter((w) => w.state === "degraded" || w.state === "stalled");
   const effective = (rows || []).filter((w) => w.effective);
+  // On, with no state this build knows: the page cannot say they are running.
+  const unknown = effective.filter((w) => !w.state || !KNOWN_STATES.has(w.state));
   // "all systems running" needs a report from somewhere — this process's registry or the
   // store — not merely a configured worker list.
   const reporting = effective.filter((w) => !!w.last_run_at);
-  const allHealthy = rows !== null && issues.length === 0 && reporting.length > 0;
+  const allHealthy = rows !== null && issues.length === 0 && unknown.length === 0 && reporting.length > 0;
+  const folded = allHealthy && !listed;
   const colours = Array.from(new Set((store?.reporters ?? []).filter(Boolean).map(colourOf)));
 
-  // Hide disabled-by-config rows unless "Show all" is on.
+  // Hide the rows off by a setting or by the mode unless "Show all" is on.
   const visible = (rows || []).filter(
     (w) => showAll || w.effective || (w.disabled_reason && w.disabled_reason !== "disabled_by_setting"),
   );
@@ -478,6 +718,11 @@ export function WorkersPanel() {
 
   return (
     <div>
+      {/* Above the bar, as the projection failures' org badge is: beside the verdict and
+          Refresh it leaves a 375 px bar no room. */}
+      <div className="mb-3">
+        <ScopeBadge kind="loom-wide" />
+      </div>
       <ListToolbar
         label="Workers status"
         search={false}
@@ -487,15 +732,21 @@ export function WorkersPanel() {
             : undefined
         }
       >
-        <ScopeBadge kind="loom-wide" />
         {/* With no rows at all the empty state below says it. */}
         {!error &&
           rows !== null &&
           rows.length > 0 &&
           (allHealthy ? (
             <Badge text="All systems running" state="success" />
-          ) : issues.length > 0 ? (
-            <Badge text={`${issues.length} ${issues.length === 1 ? "issue" : "issues"}`} state="danger" />
+          ) : issues.length > 0 || unknown.length > 0 ? (
+            <>
+              {issues.length > 0 && (
+                <Badge text={`${issues.length} ${issues.length === 1 ? "issue" : "issues"}`} state="danger" />
+              )}
+              {unknown.length > 0 && (
+                <span className="truncate text-sm text-text-muted">{workerWords.stateUnknownFor(unknown.length)}</span>
+              )}
+            </>
           ) : (
             <span className="truncate text-sm text-text-muted">No workers reporting</span>
           ))}
@@ -510,7 +761,19 @@ export function WorkersPanel() {
           Refresh
         </BusyButton>
       </ListToolbar>
-      {!error && rows !== null && colours.length > 0 && (
+      {!error && allHealthy && (
+        <Button
+          type="empty"
+          htmlType="button"
+          iconLeft={listed ? "chevron-down" : "chevron-right"}
+          onClick={() => setListed((v) => !v)}
+          aria-expanded={listed}
+          className="mb-3"
+        >
+          {`Workers (${visible.length})`}
+        </Button>
+      )}
+      {!error && rows !== null && colours.length > 0 && !folded && (
         <p className="mb-3 text-xs text-text-muted" data-testid="reporting-colours">
           Reporting from {colours.join(", ")}
           {store?.rows ? (
@@ -538,7 +801,7 @@ export function WorkersPanel() {
           icon="settings"
           title={rows.length === 0 ? "No workers reporting" : "Nothing to show"}
           description={
-            rows.length === 0 ? "No worker status came back for this page." : "All workers are disabled in config."
+            rows.length === 0 ? "No worker status came back for this page." : workerWords.EVERY_WORKER_DISABLED
           }
           action={rows.length > 0 ? { label: "Show all", onClick: () => setShowAll(true) } : undefined}
         />
@@ -557,34 +820,28 @@ export function WorkersPanel() {
           }
         />
       )}
-      {!error && rows !== null && visible.length > 0 && (
+      {!error && rows !== null && visible.length > 0 && !folded && (
         <div className="space-y-1.5" data-testid="workers-list" aria-busy={refreshing || undefined}>
           <Table
             aria-label="Workers"
             size="sm"
             headers={WORKER_HEADERS}
             rows={visible.map((w) => {
-              const status = statusOf(w);
-              const info = WORKER_INFO[w.name] || {
-                label: w.name.replace(/_/g, " "),
-                blurb: "Background worker.",
-              };
-              const pill = w.last_pass_status ? PASS_PILL[w.last_pass_status] : null;
+              const off = !w.effective;
+              const pill = !off && w.last_pass_status ? PASS_PILL[w.last_pass_status] : null;
+              const streak = w.consecutive_failures ?? 0;
               const from = colourOf(w.reporting_from);
               const written = w.rows_written ?? 0;
               return {
                 id: w.name,
-                isDisabled: status === "disabled",
                 items: [
                   {
                     overflowMode: "wrap",
                     label: (
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-medium text-text">{info.label}</span>
-                          <span className="text-xs text-text-muted font-mono">{w.name}</span>
-                        </div>
-                        <div className="text-xs text-text-muted mt-0.5">{info.blurb}</div>
+                        <div className="text-sm font-medium text-text font-mono">{w.name}</div>
+                        {/* As the server sent it: no Markdown is rendered. */}
+                        {w.description && <div className="text-xs text-text-muted mt-0.5">{w.description}</div>}
                       </div>
                     ),
                   },
@@ -592,36 +849,36 @@ export function WorkersPanel() {
                     overflowMode: "wrap",
                     label: (
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        {status === "healthy" && !pill && <Badge size="sm" state="success" text="Healthy" />}
-                        {(w.consecutive_failures ?? 0) > 0 && (
+                        {w.state === "healthy" && !pill && <Badge size="sm" state="success" text="Healthy" />}
+                        {streak > 0 && (
                           <Badge
                             size="sm"
                             state="danger"
-                            text={`${w.consecutive_failures} consecutive failure${(w.consecutive_failures ?? 0) === 1 ? "" : "s"}${(w.consecutive_failures ?? 0) >= 3 ? ", degraded" : ""}`}
+                            text={`${streak} consecutive failure${streak === 1 ? "" : "s"}`}
                           />
                         )}
-                        {pill && status !== "disabled" && <Badge size="sm" state={pill.state} text={pill.label} />}
-                        {status === "stalled" && (
+                        {pill && <Badge size="sm" state={pill.state} text={pill.label} />}
+                        {w.state === "degraded" && streak === 0 && !pill && (
+                          <Badge size="sm" state="danger" text={workerWords.DEGRADED} />
+                        )}
+                        {w.state === "stalled" && (
                           <Badge size="sm" state="warning" text="Stalled — overdue for a tick" />
                         )}
-                        {status === "disabled" && (
-                          <Badge
-                            size="sm"
-                            state="disabled"
-                            text={
-                              w.disabled_reason === "disabled_by_setting"
-                                ? "Off in config"
-                                : w.disabled_reason || "Disabled"
-                            }
-                          />
+                        {!w.state && !off && (
+                          <TipTarget tip={workerWords.STATE_UNKNOWN_TIP}>
+                            <Badge size="sm" state="neutral" text={workerWords.STATE_UNKNOWN} />
+                          </TipTarget>
                         )}
+                        {/* A state this build has no badge for, as sent. */}
+                        {w.state && !KNOWN_STATES.has(w.state) && <Badge size="sm" state="neutral" text={w.state} />}
+                        {off && <OffBadge w={w} />}
                       </div>
                     ),
                   },
                   {
                     overflowMode: "wrap",
                     label:
-                      status === "disabled" ? (
+                      off && !w.last_run_at ? (
                         <span className="text-xs text-text-muted">—</span>
                       ) : (
                         <div className="text-xs text-text-muted tabular">
@@ -657,10 +914,18 @@ export function WorkersPanel() {
                           ) : (
                             <>No pass reported yet</>
                           )}
-                          {w.last_error && status !== "healthy" && (
-                            <span className="block text-danger mt-0.5">Error: {w.last_error.slice(0, 200)}</span>
+                          {/* The kind stands in for a text the server did not send, and a
+                              note in words says where that text is. */}
+                          {(w.last_error || w.last_error_kind) && w.state !== "healthy" && (
+                            <span className="block text-danger mt-0.5">
+                              Error: {(w.last_error || w.last_error_kind || "").slice(0, 200)}
+                              {!w.last_error && (
+                                <span className="text-text-muted"> · {workerWords.ERROR_TEXT_IN_LOG}</span>
+                              )}
+                            </span>
                           )}
                           {w.name === RETIRE_WORKER && <RetirementCounts w={w} />}
+                          <WorkerDetails w={w} />
                         </div>
                       ),
                   },
@@ -681,12 +946,12 @@ export function WorkersPanel() {
           />
           {hiddenByConfig > 0 && !showAll && (
             <Button type="empty" htmlType="button" fillWidth iconLeft="eye" onClick={() => setShowAll(true)}>
-              {`Show ${hiddenByConfig} worker${hiddenByConfig === 1 ? "" : "s"} disabled in config`}
+              {workerWords.showDisabled(hiddenByConfig)}
             </Button>
           )}
           {showAll && hiddenByConfig === 0 && (
             <Button type="empty" htmlType="button" fillWidth iconLeft="eye-closed" onClick={() => setShowAll(false)}>
-              Hide config-disabled workers
+              {workerWords.HIDE_DISABLED}
             </Button>
           )}
         </div>
@@ -746,15 +1011,34 @@ export function parseOpMix(d: unknown): OpMixData | null {
   };
 }
 
+/** What an op_mix check says of a whole-org count it left out, from `data.read`. */
+function readOf(check: OpsHealthCheck): unknown {
+  return isRecord(check.data) ? check.data.read : undefined;
+}
+
 /** ops.health's op_mix answer, with the scope it was read for: a report ({check, data}), a
  *  check the server ran but could not compute (data: null — status "fail", detail says
  *  why), or null when the request was refused (an answer always carries the op_mix
- *  check). Any other failed read is said as one. */
+ *  check). Any other failed read is said as one. The whole org is counted only for a
+ *  caller that reads all of it: anyone else gets `data.read` instead of counts,
+ *  `not_permitted` (the org is counted per namespace for them, so its choice gives way
+ *  to a note and a picked namespace keeps its report) or `unread` (their reach could not
+ *  be read: a failed read, with Retry). */
 export function OpMixPanel() {
   const identity = useIdentity();
   const [pickedScope, setPickedScope] = useState<"namespace" | "org">("namespace");
+  // The org whose whole-org count answered `not_permitted`.
+  const [perNamespaceIn, setPerNamespaceIn] = useState<string | null>(null);
+  const perNamespace = perNamespaceIn === identity.org;
   // With no namespace picked the org is the only scope there is.
-  const scope = identity.namespace ? pickedScope : "org";
+  const scope = identity.namespace ? (perNamespace ? "namespace" : pickedScope) : "org";
+  // The scope toggle unmounts with the focus its Whole org button held: the note in its
+  // place takes it, which also has it read out.
+  const perNamespaceNote = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (perNamespace && document.activeElement === document.body)
+      perNamespaceNote.current?.focus({ preventScroll: true });
+  }, [perNamespace]);
   const [op, setOp] = useState<
     { check: OpsHealthCheck; data: OpMixData | null; scope: typeof scope } | null | undefined
   >(undefined);
@@ -786,8 +1070,16 @@ export function OpMixPanel() {
           if (!live()) return;
           const check = r.checks.find((c) => c.name === "op_mix");
           // Every answer carries the op_mix check: one without it is a failed read.
-          if (check) setOp({ check, data: parseOpMix(check.data), scope: asked });
-          else setError(new Error("The health check answered without the operation mix"));
+          if (!check) setError(new Error("The health check answered without the operation mix"));
+          else if (readOf(check) === "unread")
+            setError(new Error("The server could not read which of the org's namespaces you read"));
+          else if (readOf(check) === "not_permitted") {
+            setPerNamespaceIn(identity.org);
+            // A picked namespace keeps its report: only its Whole org choice goes. The scope
+            // falls back to the namespace, whose read the effect sends next; that read fills
+            // the panel where no report was kept.
+            if (!identity.namespace) setOp({ check, data: parseOpMix(check.data), scope: asked });
+          } else setOp({ check, data: parseOpMix(check.data), scope: asked });
         })
         .catch((e) => {
           if (!live()) return;
@@ -802,15 +1094,11 @@ export function OpMixPanel() {
     [identity.org, identity.namespace, scope, reads],
   );
 
-  if (op === undefined && !error)
-    return (
-      <LoadingSkeleton label="Loading the operation mix">
-        <Skeleton className="h-40 w-full" />
-      </LoadingSkeleton>
-    );
-  // The scope row stays above every state: a scope whose read failed is left with it. Its
+  // The scope row stays above every state, a read in flight included: a control pressed in
+  // it keeps the focus while its read runs, and a scope whose read failed is left with it. Its
   // badge names the scope of what is shown: the read's scope over a report or a failed
-  // check (a toggle's read has not yet replaced it), the asked one over a failed read.
+  // check (a toggle's read has not yet replaced it), the asked one over a read in flight
+  // or a failed one.
   const scopeRow = (shown: typeof scope, summary?: ReactNode) => (
     <div className="flex flex-wrap items-center gap-3">
       {shown === "namespace" ? (
@@ -818,7 +1106,7 @@ export function OpMixPanel() {
       ) : (
         <Badge size="sm" state="neutral" text={`org · ${identity.org}`} />
       )}
-      {identity.namespace && (
+      {identity.namespace && !perNamespace && (
         <ButtonGroup
           aria-label="Operation mix scope"
           options={[
@@ -830,14 +1118,28 @@ export function OpMixPanel() {
         />
       )}
       {summary}
+      {identity.namespace && perNamespace && (
+        <span ref={perNamespaceNote} tabIndex={-1} className="text-xs text-text-muted">
+          The whole org is counted per namespace for you.
+        </span>
+      )}
     </div>
   );
+  // Busy only over content a read refreshes: a screen reader holds back a busy region's
+  // announcements, the loading skeleton's among them.
   const withScope = (shown: typeof scope, body: ReactNode) => (
-    <div className="space-y-4" aria-busy={refreshing || undefined}>
+    <div className="space-y-4" aria-busy={(refreshing && op !== undefined) || undefined}>
       {scopeRow(shown)}
       {body}
     </div>
   );
+  if (op === undefined && !error)
+    return withScope(
+      scope,
+      <LoadingSkeleton label="Loading the operation mix">
+        <Skeleton className="h-40 w-full" />
+      </LoadingSkeleton>,
+    );
   if (error)
     return withScope(
       scope,
@@ -854,6 +1156,16 @@ export function OpMixPanel() {
     );
   }
   const { check, data } = op;
+  if (data === null && readOf(check) === "not_permitted") {
+    return withScope(
+      op.scope,
+      <EmptyState
+        icon="pie-chart"
+        title="Operation mix counted per namespace"
+        description="Counted per namespace for you: pick a namespace."
+      />,
+    );
+  }
   if (data === null) {
     // The check's detail is the read for op.scope, which the badge names.
     return withScope(
@@ -959,7 +1271,7 @@ const CLASS_BAR: Record<string, string> = {
   other: "bg-text-muted",
 };
 
-function ConsolidationsPanel() {
+export function ConsolidationsPanel() {
   const identity = useIdentity();
   const [rows, setRows] = useState<ConsolidationRunRow[] | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -969,7 +1281,10 @@ function ConsolidationsPanel() {
     (signal, live) => {
       setRows(null);
       setError(null);
-      listConsolidations({ org: identity.org, namespace: identity.namespace }, { limit: 50, signal })
+      listConsolidations(
+        { org: identity.org, namespace: identity.namespace },
+        { limit: CONSOLIDATION_RUNS_LIMIT, signal },
+      )
         .then((r) => {
           if (live()) setRows(r.rows || []);
         })
@@ -999,44 +1314,210 @@ function ConsolidationsPanel() {
   );
 }
 
+/** A summary's link that did not open the drawer, with why. It holds the run as the read
+ *  answered it, so the line shows under that run alone. */
+interface Unopened {
+  run: ConsolidationRunRow;
+  text: string;
+}
+
 function ConsolidationsTable({ rows }: { rows: ConsolidationRunRow[] }) {
+  const identity = useIdentity();
+  const inspect = useStore((s) => s.inspect);
+  // The summary link pressed last, until its read answered. A later press, in the same row
+  // or another, replaces it: the answer of the one before is dropped, so the drawer opens
+  // on the summary pressed last.
+  const [asked, setAsked] = useState<{ run: ConsolidationRunRow } | null>(null);
+  const [unopened, setUnopened] = useState<Unopened | null>(null);
+
+  useAbortableEffect(
+    (_signal, live) => {
+      if (!asked) return;
+      const { run } = asked;
+      const say = (text: string) => live() && setUnopened({ run, text });
+      // The row is only named here, so a high-sensitivity value is not read. The read takes
+      // no signal: the client then bounds it, so a read that stalls ends as a failure the
+      // line says, and `live` drops the answer of a press that a later one replaced.
+      getMemoryById(identity.org, run.output_memory_id, { omit_high_value: true })
+        .then((row) => {
+          if (!live()) return;
+          // The drawer reads by key in the header's namespace: a row the read does not find
+          // there is not opened.
+          if (!row.found || row.namespace !== identity.namespace) say(words.UNOPENED);
+          else inspect(row.memory_key, { agent: row.agent, userId: row.user_id, sessionId: row.session_id });
+        })
+        .catch((e: unknown) => say(words.couldNotOpen(errorLine(e, { read: true }))));
+    },
+    [asked],
+  );
+
   if (rows.length === 0) {
-    return (
-      <ListState
-        kind="empty"
-        icon="cards"
-        title="No consolidation runs yet"
-        description="The background consolidator merges semantically-similar memories. Runs appear here once it fires."
-      />
-    );
+    return <ListState kind="empty" icon="cards" title={words.NO_RUNS_TITLE} description={words.NO_RUNS_DESCRIPTION} />;
   }
+  const openMemory = (run: ConsolidationRunRow) => {
+    setUnopened(null);
+    setAsked({ run });
+  };
   return (
-    <Table
-      size="sm"
-      headers={[
-        { label: "Status", width: "110px" },
-        { label: "Output key" },
-        { label: "Sources", width: "90px" },
-        { label: "Tokens", width: "90px" },
-        { label: "Duration", width: "100px" },
-        { label: "When", width: "120px" },
-      ]}
-      rows={rows.map((r) => ({
-        id: r.run_id,
-        items: [
-          { label: <Badge size="sm" text={r.status} state={RUN_STATE[r.status] ?? "neutral"} /> },
-          { label: <span className="font-mono text-xs">{r.output_memory_key ?? "—"}</span> },
-          { label: <span className="tabular">{r.cluster_size}</span> },
-          { label: <span className="tabular">{(r.tokens_in ?? 0) + (r.tokens_out ?? 0)}</span> },
-          { label: <span className="tabular">{r.duration_ms}ms</span> },
-          { label: <ListTime time={r.ran_at} quiet className="text-text-muted" /> },
-        ],
-      }))}
-    />
+    <>
+      <Table
+        aria-label={words.RUNS_TABLE}
+        size="sm"
+        headers={[
+          { label: "Status", width: "110px" },
+          { label: "Output key" },
+          { label: "Sources", width: "90px" },
+          { label: "Tokens", width: "90px" },
+          { label: "Duration", width: "100px" },
+          { label: "When", width: "120px" },
+        ]}
+        rows={rows.map((r) => ({
+          id: r.run_id,
+          items: [
+            {
+              label: (
+                <Badge size="sm" text={words.runStatusLabel(r.status)} state={RUN_STATE.get(r.status) ?? "neutral"} />
+              ),
+            },
+            {
+              label: (
+                <RunDetails run={r} unopened={unopened?.run === r ? unopened.text : null} onOpenMemory={openMemory} />
+              ),
+              overflowMode: "wrap",
+            },
+            { label: <span className="tabular">{r.cluster_size}</span> },
+            { label: <span className="tabular">{(r.tokens_in ?? 0) + (r.tokens_out ?? 0)}</span> },
+            { label: <span className="tabular">{r.duration_ms}ms</span> },
+            { label: <ListTime time={r.ran_at} quiet className="text-text-muted" /> },
+          ],
+        }))}
+      />
+      {/* The op has no cursor: a full read may leave older runs out, and nothing reaches them. */}
+      {rows.length >= CONSOLIDATION_RUNS_LIMIT && (
+        <p className="mt-2 text-xs text-text-muted">{words.newestRuns(CONSOLIDATION_RUNS_LIMIT)}</p>
+      )}
+    </>
   );
 }
 
-const RUN_STATE: Record<string, BadgeState> = { written: "success", failed: "danger" };
+// A map, so a status that happens to name an object member has no state.
+const RUN_STATE = new Map<string, BadgeState>([
+  ["written", "success"],
+  ["failed", "danger"],
+  ["skipped", "warning"],
+]);
+
+/** What the server answers as the id of a run that wrote no summary. */
+const NO_MEMORY_ID = "00000000-0000-0000-0000-000000000000";
+
+/** How many merged keys a run's details list before they say how many more there are. */
+const KEYS_SHOWN = 10;
+
+/**
+ * A run's output key, why it failed or was skipped on one line and, behind "Details", what
+ * the list answered about it: the whole reason, the memories it merged or left, the memory
+ * it wrote and the model that merged. The reason sits in this cell, the table's one
+ * column without a fixed width: beside the docked assistant the fixed columns leave no
+ * width to give the Status column. The read of a pressed "Open memory" and its line are
+ * the table's, so one read is in flight for all rows; this holds only whether it is open.
+ */
+function RunDetails({
+  run,
+  unopened,
+  onOpenMemory,
+}: {
+  run: ConsolidationRunRow;
+  /** Why this run's summary did not open, when it was the one pressed last. */
+  unopened: string | null;
+  onOpenMemory: (run: ConsolidationRunRow) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  // A field a malformed body lacks reads as empty.
+  const reason = str(run.failure_reason) ?? "";
+  const keys = Array.isArray(run.source_memory_keys) ? run.source_memory_keys : [];
+  const wrote = str(run.output_memory_id) ?? "";
+  const wroteId = wrote === NO_MEMORY_ID ? "" : wrote;
+  const model = str(run.llm_model) ?? "";
+  const hasDetails = !!reason || keys.length > 0 || !!wroteId || !!model;
+  const rest = keys.length - KEYS_SHOWN;
+
+  return (
+    <div className="min-w-0">
+      <div className="break-all font-mono text-xs">{run.output_memory_key || "—"}</div>
+      {/* A cut line is a tab stop whose tooltip holds the whole reason. `w-0 min-w-full`
+          takes the width the cell has and asks for none of its own. */}
+      {reason && (
+        <TextClamp
+          text={reason}
+          lines={1}
+          max={200}
+          reach="tooltip"
+          className={`mt-1 w-0 min-w-full text-xs ${run.status === "failed" ? "text-danger" : "text-text-muted"}`}
+        />
+      )}
+      {hasDetails && (
+        <Button
+          type="empty"
+          htmlType="button"
+          iconLeft={open ? "chevron-down" : "chevron-right"}
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+        >
+          {words.DETAILS}
+        </Button>
+      )}
+      {hasDetails && open && (
+        <div className="mt-2 max-w-full p-2 text-xs text-text-muted bg-surface-2 rounded overflow-x-auto leading-relaxed">
+          <MetaList>
+            {reason && (
+              <MetaRow label={words.WHY} className="whitespace-pre-wrap">
+                {reason}
+              </MetaRow>
+            )}
+            {keys.length > 0 && (
+              // Only a run that wrote its summary merged them.
+              <MetaRow label={run.status === "written" ? words.MERGED_MEMORIES : words.NOT_MERGED}>
+                <ul className="m-0 list-none p-0">
+                  {keys.slice(0, KEYS_SHOWN).map((key, i) => (
+                    // Keyed by position: one key merged from two sessions is listed twice.
+                    <li key={i} className="break-all font-mono">
+                      {key}
+                    </li>
+                  ))}
+                </ul>
+                {rest > 0 && <div>{words.andMore(rest)}</div>}
+              </MetaRow>
+            )}
+            {wroteId && (
+              <MetaRow label={words.WROTE}>
+                <span className="mr-2 break-all font-mono">{wroteId}</span>
+                <Link
+                  component="button"
+                  type="button"
+                  size="sm"
+                  aria-label={words.openMemoryNamed(run.output_memory_key)}
+                  onClick={() => onOpenMemory(run)}
+                >
+                  {words.OPEN_MEMORY}
+                </Link>
+              </MetaRow>
+            )}
+            {model && (
+              <MetaRow label={words.MODEL} mono>
+                {model}
+              </MetaRow>
+            )}
+          </MetaList>
+          {unopened !== null && (
+            <div role="status" className="mt-1">
+              {unopened}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 // Per-namespace approve/reject ratio for the learnings queue.
 function ExtractionQualityPanel() {

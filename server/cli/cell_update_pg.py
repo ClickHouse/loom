@@ -124,3 +124,10 @@ async def write(
         return await read(conn, expected.cell)
 
     return await owner.transaction(change)
+
+
+async def backfilled(conn: Any) -> bool:
+    """Whether the org backfill closed on this cell: every org placed here has its
+    directory and registry rows, so none of its org hosts answers 421 for want of one."""
+    at = await conn.fetchval("SELECT backfilled_at FROM loom.org_registry_state")
+    return at is not None

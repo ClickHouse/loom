@@ -143,7 +143,9 @@ def test_entity_export_closes_its_connection(ch: _CH, monkeypatch: pytest.Monkey
         return "<graphml/>"
 
     monkeypatch.setattr("server.memory.app.entity_export.export_entity_graph", _export)
-    args = argparse.Namespace(org="o", namespace="n", format="graphml", all=False, output="-")
+    args = argparse.Namespace(
+        org="o", namespace="n", format="graphml", all=False, no_identity=False, output="-"
+    )
     assert reports._cmd_entity_export(args) == 0
     assert ch.events == ["connect", "disconnect"]
 

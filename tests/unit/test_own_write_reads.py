@@ -97,7 +97,7 @@ def test_working_memory_head_and_render_read_consistently(monkeypatch: pytest.Mo
     ch = _RecCH(one=head, rows=[head])
     monkeypatch.setattr(wm, "get_client", lambda: ch)
 
-    asyncio.run(wm._get_row(_wm_input(), "b"))
+    asyncio.run(wm._top_row(_wm_input()))
     asyncio.run(wm.handle_working_memory_render(_wm_input()))
     assert ch.seen == [True, True]
 
@@ -145,8 +145,10 @@ def test_knowledge_get_list_outline_read_consistently(monkeypatch: pytest.Monkey
 
     seen: list[bool] = []
 
-    async def _get_one(*_a: Any, **_k: Any) -> None:
-        seen.append(sequential_reads_active())
+    async def _get_one(*_a: Any, **k: Any) -> None:
+        # In a sequential scope, or an own write's read the store scopes itself (a get:
+        # `own_write` of `documents.get_many_by_uris`).
+        seen.append(sequential_reads_active() or k.get("own_write") is True)
         return None
 
     async def _list(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
@@ -204,6 +206,28 @@ def test_profile_render_reads_consistently(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(chmod, "get_client", lambda: ch)
     asyncio.run(ph.handle_profile_render(ProfileRenderInput(org="o", namespace="n", agent="a")))
     assert ch.seen and all(ch.seen)
+
+
+# ---- namespace settings -------------------------------------------------------
+
+
+def test_namespace_get_reads_its_registry_row_consistently(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The dashboard reads a namespace's settings back right after a save, and judges a
+    confirmed opt-out removal by the list it reads."""
+    from server.identity.api.models import NamespaceGetInput
+    from server.identity.app import namespace as ns_handler
+
+    seen: list[bool] = []
+
+    async def _row(org: str, namespace: str) -> dict[str, Any] | None:
+        seen.append(sequential_reads_active())
+        return None
+
+    monkeypatch.setattr(ns_handler, "_registry_row", _row)
+    out = asyncio.run(ns_handler.handle_namespace_get(NamespaceGetInput(org="o", namespace="n")))
+    assert out.found is False and seen == [True]
 
 
 # ---- the profile leg ----------------------------------------------------------

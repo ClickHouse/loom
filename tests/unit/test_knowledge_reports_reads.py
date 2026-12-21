@@ -20,6 +20,7 @@ from server.knowledge.api.models_reports import (
 from server.knowledge.app import record_writes
 from server.knowledge.app import reports as reports_app
 from server.knowledge.app.people import PersonUnresolved
+from server.knowledge.domain.reports import ReportPage
 from server.knowledge.store import reports as reports_store
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -49,11 +50,11 @@ class _Listed:
 
     async def list_reports(
         self, org: str, namespace: str, *, reporter: str, assignee: str, limit: int, **kw: Any
-    ) -> list[dict[str, Any]]:
+    ) -> ReportPage:
         self.calls.append({"reporter": reporter, "assignee": assignee, "limit": limit})
         every = await self.rows.list_reports(org, namespace, limit=len(self.rows.rows), **kw)
-        mine = [r for r in every if not reporter or r["reporter"] == reporter]
-        return [r for r in mine if not assignee or r["assignee"] == assignee][:limit]
+        mine = [r for r in every.rows if not reporter or r["reporter"] == reporter]
+        return ReportPage([r for r in mine if not assignee or r["assignee"] == assignee][:limit])
 
     async def copies_at(self, org: str, namespace: str, target_key: str, **kw: Any) -> list[str]:
         self.copies.append(target_key)
@@ -85,10 +86,13 @@ def _no_token(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_the_list_is_reachable_by_a_viewer_and_never_replayed() -> None:
+    """Fails when the queue is declared a write (a `readonly` MCP connection then refuses
+    it and no SDK sends it again after a failure), and when it may be replayed."""
     op = OPERATIONS_BY_NAME["knowledge.reports.list"]
     assert op.required_role is Role.VIEWER
+    assert op.idempotent and op.read_only
     # A replayed page would serve mirrored addresses without their proofs.
-    assert op.idempotent is False
+    assert op.replays is False
 
 
 def test_a_caller_below_administrator_lists_only_their_own_reports(

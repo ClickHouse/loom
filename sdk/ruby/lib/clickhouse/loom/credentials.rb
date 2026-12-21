@@ -2,6 +2,8 @@
 
 require "uri"
 
+require_relative "logging"
+
 module ClickHouse
   module Loom
     # Where a Client's bearer token comes from, beyond a static API key.
@@ -11,12 +13,17 @@ module ClickHouse
     # request. After a 401 it asks once more, passing the token the server refused in
     # +refused+, and sends the call again with the answer; a provider that has no fresh
     # token returns the refused one, and the 401 is raised. An empty token sends no
-    # Authorization header. A provider that responds to +origin+ ("https://loom.example")
-    # is only ever used with a client for that origin. This is the TypeScript SDK's
-    # TokenProvider: a bot's machine login or a stored `loom login` session plugs in here.
+    # Authorization header. A token is sent stripped; one that then holds a character
+    # outside printable ASCII is not sent: the call raises ArgumentError, which names the
+    # provider by its +label+ and holds no part of the token. A provider that responds to
+    # +origin+ ("https://loom.example") is only ever used with a client for that origin.
+    # This is the TypeScript SDK's TokenProvider: a bot's machine login or a stored
+    # `loom login` session plugs in here.
     #
     # The last credential a client looks for is the first line of ~/.loom/token, which
-    # `loom mint-token --save` writes, as the TypeScript and Python SDKs read it.
+    # `loom mint-token --save` writes, as the TypeScript and Python SDKs read it. A key,
+    # from the file or from anywhere else, that holds a character outside printable ASCII
+    # once it is stripped builds no client.
     module Credentials
       # The file `loom mint-token --save` writes, under the user's home directory.
       TOKEN_FILE = File.join("~", ".loom", "token")
@@ -56,16 +63,21 @@ module ClickHouse
       end
 
       # Raises ArgumentError when +provider+ is bound to another origin than +base_url+:
-      # its token is never sent to a server it was not made for.
+      # its token is never sent to a server it was not made for. The message names the
+      # provider's origin through Logging.server_shown.
       def check_origin!(provider, base_url)
         return unless provider.respond_to?(:origin) && provider.origin
 
         bound = origin_of(provider.origin)
         return if bound && bound == origin_of(base_url)
 
-        label = provider.respond_to?(:label) && provider.label ? provider.label : "the token provider"
-        raise ArgumentError, "refusing to send #{label}'s token to #{URI(base_url).host}: it is bound to " \
-                             "#{provider.origin}"
+        raise ArgumentError, "refusing to send #{provider_label(provider)}'s token to #{URI(base_url).host}: " \
+                             "it is bound to #{Logging.server_shown(provider.origin)}"
+      end
+
+      # What a refusal calls +provider+: its label, or "the token provider" when it has none.
+      def provider_label(provider)
+        provider.respond_to?(:label) && provider.label ? provider.label : "the token provider"
       end
     end
   end

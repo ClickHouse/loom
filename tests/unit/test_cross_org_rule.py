@@ -98,7 +98,7 @@ def clients(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def _no_defaults(auth: Any, client_name: str | None = None) -> None:
         return None
 
-    monkeypatch.setattr("server.transport.gates._admitted", _noop)
+    monkeypatch.setattr("server.transport.gates.admitted", _noop)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)

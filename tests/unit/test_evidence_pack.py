@@ -32,6 +32,16 @@ def test_pack_evidence_enforces_budget() -> None:
     assert len(packed.rendered) <= 90
 
 
+def test_pack_evidence_measures_a_line_as_its_section_stores_it() -> None:
+    # The section escapes `<` and `>` when it stores the list, in a label as in a text.
+    item = EvidenceItem("memory:ns/map<k>", "a<b", score=1.0)
+    line = "- [memory:ns/map<k>] a<b"
+    stored = len(line) + 3 * 3
+    assert pack_evidence([item], char_budget=stored - 1).rendered == ""
+    packed = pack_evidence([item, EvidenceItem("b", "y", score=0.9)], char_budget=stored)
+    assert (packed.rendered, packed.truncated) == (line, True)
+
+
 def test_pack_evidence_limits_each_group_before_overflow() -> None:
     packed = pack_evidence(
         [
@@ -154,6 +164,23 @@ def test_cut_to_fit_gives_every_item_a_line_inside_the_budget() -> None:
     assert pack_evidence(none, char_budget=160).rendered == ""
 
 
+def test_cut_to_fit_shares_the_budget_by_the_stored_line() -> None:
+    """Fails when a label or a text that holds `<` or `>` is shared its room as written:
+    its stored line passes its share, and the line after it is left out whole."""
+    for first in (
+        EvidenceItem("memory:ns/map<k>", "x" * 900, score=0.9, author=" by=a<b>"),
+        EvidenceItem("memory:ns/long", "<" * 900, score=0.9),
+    ):
+        second = EvidenceItem("memory:ns/other", "y" * 900, score=0.8)
+        fitted = cut_to_fit([first, second], ["", ""], char_budget=1200)
+        packed = pack_evidence(fitted, char_budget=1200)
+        assert packed.citations == [first.citation, "memory:ns/other"]
+        assert packed.truncated is False
+        stored = packed.rendered.replace("<", "&lt;").replace(">", "&gt;")
+        assert 1200 - 4 < len(stored) <= 1200
+        assert all(line.endswith(" [cut here]") for line in packed.rendered.splitlines())
+
+
 def test_cut_to_fit_measures_a_text_as_its_line_prints_it() -> None:
     """Fails when the space a text ends with is counted as cut from its line: a final
     line break prints nothing, so the line stays longer than its share and the item
@@ -200,3 +227,138 @@ def test_cut_to_fit_measures_a_text_as_its_line_prints_it() -> None:
         f"- [memory:ns/other] {'b' * 299} [cut here]",
     ]
     assert len(packed.rendered) == 600
+
+
+_SAID = "(undecided, said=assistant)"
+
+
+def _labelled(
+    citation: str, text: str, score: float = 1.0, author: str = "", **kw: str
+) -> EvidenceItem:
+    return EvidenceItem(
+        citation=citation, text=text, served_label=_SAID, score=score, author=author, **kw
+    )
+
+
+def test_label_prints_before_the_text_under_one_legend() -> None:
+    from server.memory.domain import served_label
+
+    items = [
+        _labelled("memory:app/a", "Run pytest", temporal_anchor="2026-12-09"),
+        _labelled("memory:app/b", "Pin versions", score=0.5),
+        EvidenceItem(citation="memory:app/c", text="plain", score=0.1),
+    ]
+    out = pack_evidence(items, char_budget=4000)
+    lines = out.rendered.splitlines()
+    assert lines[0] == served_label.legend([_SAID])
+    assert lines[1] == f"- [memory:app/a date=2026-12-09] {_SAID} Run pytest"
+    assert lines[3] == "- [memory:app/c] plain"
+    assert sum(served_label.SAID_PART in line for line in lines) == 1
+    # a line that names its writer adds the writer clause
+    by = pack_evidence([_labelled("memory:app/a", "x", author=" by=dana")], char_budget=4000)
+    assert served_label.WRITER_CLAUSE in by.rendered.splitlines()[0]
+    assert served_label.WRITER_CLAUSE not in out.rendered
+
+
+def test_legend_counted_in_the_budget() -> None:
+    item = _labelled("memory:app/a", "Run pytest")
+    whole = pack_evidence([item], char_budget=4000).rendered
+    assert pack_evidence([item], char_budget=len(whole)).rendered == whole
+    assert pack_evidence([item], char_budget=len(whole) - 1).rendered == ""
+
+
+def test_label_survives_cut() -> None:
+    long = _labelled("memory:app/a", "word " * 300)
+    fitted = cut_to_fit([long], [""], char_budget=400)
+    out = pack_evidence(fitted, char_budget=400).rendered
+    assert f"] {_SAID} word" in out and len(out) <= 400
+
+
+_TURNS = " speaker=Ben,Ana at=14:12Z offset=12:34 link=https://zoom.us/rec/share/xyz"
+
+
+def _meeting(text: str) -> EvidenceItem:
+    return EvidenceItem(
+        citation="knowledge:team/https://api.zoom.us/v2/meetings/abc/recordings#00:00",
+        text=text,
+        source="knowledge",
+        temporal_anchor="2026-11-03T14:12:05+00:00",
+        discussion_labels=_TURNS,
+    )
+
+
+def test_a_meeting_line_names_its_turns_after_its_day() -> None:
+    """Fails when a line cited from a meeting leaves out who said it and where, or prints
+    those labels outside the bracket or without the legend that explains them."""
+    from server.memory.domain import served_label
+
+    lines = pack_evidence([_meeting("Ben: Drop the Redis session cache")], char_budget=4000)
+    first, line = lines.rendered.splitlines()
+    assert first == served_label.legend([_TURNS])
+    assert line == (
+        "- [knowledge:team/https://api.zoom.us/v2/meetings/abc/recordings#00:00 source=knowledge"
+        f" date=2026-11-03{_TURNS}] Ben: Drop the Redis session cache"
+    )
+    # a line with the time and offset of a turn no one is named for explains those two
+    unnamed = replace(_meeting("x"), discussion_labels=" at=14:12Z offset=12:34")
+    opening = pack_evidence([unnamed], char_budget=4000).rendered.splitlines()[0]
+    assert opening == f"{served_label.AT_PART}; {served_label.OFFSET_PART}."
+
+
+def test_a_cut_meeting_line_keeps_its_turn_labels() -> None:
+    fitted = cut_to_fit([_meeting("Ben: " + "word " * 300)], [""], char_budget=600)
+    out = pack_evidence(fitted, char_budget=600).rendered
+    assert f"{_TURNS}] Ben: word" in out and len(out) <= 600
+
+
+_UNSURE = "Low-confidence words, check the recording: Rusk at 12:40 into the recording"
+
+
+def test_an_after_line_prints_right_after_its_items_line_as_its_continuation() -> None:
+    item = replace(_meeting("Ben: we ship Rusk"), after=(_UNSURE,))
+    other = EvidenceItem("memory:ns/b", "other fact", score=-1.0)
+    lines = pack_evidence([item, other], char_budget=4000).rendered.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.endswith("Ben: we ship Rusk"))
+    # Indented, so it can never pass as an item of its own.
+    assert lines[at + 1] == f"  {_UNSURE}"
+    assert lines[at + 2] == "- [memory:ns/b] other fact"
+
+
+def test_an_after_line_is_budgeted_and_leaves_with_its_item() -> None:
+    item = replace(_meeting("Ben: we ship Rusk"), after=(_UNSURE,))
+    whole = pack_evidence([item], char_budget=4000).rendered
+    assert pack_evidence([item], char_budget=len(whole)).rendered == whole
+    # One character short: the item is left out whole, never printed without its line.
+    short = pack_evidence([item], char_budget=len(whole) - 1)
+    assert _UNSURE not in short.rendered and "Rusk" not in short.rendered
+    # A cut shortens the text and keeps the line.
+    fitted = cut_to_fit([replace(item, text="Ben: " + "word " * 300)], [""], char_budget=800)
+    out = pack_evidence(fitted, char_budget=800).rendered
+    assert "] Ben: word" in out and out.endswith(f"\n  {_UNSURE}") and len(out) <= 800
+
+
+_CHECKS = (
+    "Check the number 18% at 12:34 into the recording",
+    "Check the name Russia at 12:34 into the recording, it may be Rusk",
+)
+
+
+def test_a_flagged_item_whose_check_lines_pass_its_share_is_dropped_whole() -> None:
+    """Fails when a cut keeps a meeting decision's line and loses the `Check …` lines that
+    say which of its words to check against the recording."""
+    flagged = replace(_meeting("Ben: roll out in Russia at 18%"), after=_CHECKS)
+    plain = EvidenceItem("memory:ns/b", "other fact " * 20, score=-1.0)
+    checks = "\n  " + "\n  ".join(_CHECKS)
+    whole = pack_evidence([flagged, plain], char_budget=4000).rendered
+    assert f"Ben: roll out in Russia at 18%{checks}\n- [memory:ns/b]" in whole
+    dropped = 0
+    for budget in range(200, len(whole), 10):
+        fitted = cut_to_fit([flagged, plain], ["", ""], char_budget=budget)
+        out = pack_evidence(fitted, char_budget=budget).rendered
+        assert len(out) <= budget
+        if "] Ben: " in out:
+            assert checks in out, budget
+        else:
+            assert not any(check in out for check in _CHECKS), budget
+            dropped += "other fact" in out
+    assert dropped

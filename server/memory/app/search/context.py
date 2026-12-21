@@ -13,12 +13,14 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from server.memory.api.models_search import MemorySearchInput, TermLegStatus, _MemorySearchHit
+from server.memory.app.identity import EntityIdentity
 
 if TYPE_CHECKING:
     from server.embedding import Embedder
     from server.memory.app.search.budget import SearchBudget
     from server.memory.domain.query_intent import QueryIntent
     from server.memory.domain.query_planner import MemorySearchPlan
+    from server.memory.domain.search_types import Overlay
 
 
 # A hit's version by (namespace, agent, user_id, session_id, memory_key).
@@ -74,9 +76,15 @@ class SearchContext:
     # False for unscoped/wildcard tokens (order is not meaningful; the
     # visibility-based fallback applies instead).
     namespace_order_authoritative: bool = False
+    # Under the Postgres authority, each namespace's search overlay (`overlay.admit`).
+    overlays: dict[str, Overlay] = field(default_factory=dict)
 
     # The set-question instance phrases (plan phase 6); each runs as a supplemental leg.
     set_expansion_phrases: list[str] = field(default_factory=list)
+    # Per namespace: the identity of the asked names there, and the names its legs bind
+    # (`identity.search_names`); empty without asked names.
+    identity_by_ns: dict[str, EntityIdentity] = field(default_factory=dict)
+    entity_filter_by_ns: dict[str, list[str]] = field(default_factory=dict)
     # --- graph-mode expansion maps (built once, then read) ---
     graph_expanded_by_ns: dict[str, list[str]] = field(default_factory=dict)
     # neighbour -> [seed, ..., neighbour] per namespace; filled by fetch_graph_neighbors
@@ -124,3 +132,45 @@ class SearchContext:
     # The recall-credit verdict for this read (`credited` | `not_credited (<reason>)`), None
     # when auto_touch was off or nothing was served; rides the response as `reinforcement`.
     recall_credit: str | None = None
+
+
+def entities_for(ctx: SearchContext, ns: str) -> list[str]:
+    """The entity names a leg reading `ns` binds: its namespace's names, else the asked
+    names."""
+    return ctx.entity_filter_by_ns.get(ns, ctx.effective_entity_filter)
+
+
+def identity_of(ctx: SearchContext, ns: str) -> EntityIdentity:
+    """`ns`'s identity of the asked names, else one that gathered nothing: a far-side
+    read on it reads the namespace's identity key beside its own (`hidden_among`)."""
+    return ctx.identity_by_ns.get(ns) or EntityIdentity(ctx.input.org, ns)
+
+
+def hidden_in(ctx: SearchContext, ns: str, name: str) -> bool:
+    """Whether `ns`'s identity hides the asked or extracted name `name`."""
+    identity = ctx.identity_by_ns.get(ns)
+    return identity is not None and identity.hidden(name)
+
+
+def entity_groups_for(ctx: SearchContext, ns: str) -> list[list[str]]:
+    """`entities_for(ctx, ns)` by asked entity: an asked or extracted name and the names it
+    matches in `ns`'s identity (its cluster and its other spellings, `repos` for `repo`)
+    are one group, and asked names that match a common name share one. A rank term that
+    counts the entities a row shares with the filter then counts each once, however many
+    names it binds."""
+    names = entities_for(ctx, ns)
+    identity = ctx.identity_by_ns.get(ns)
+    if identity is None:
+        return [[n] for n in names]
+    bound = set(names)
+    groups: list[set[str]] = []
+    for asked in (*identity.asked, *identity.extracted):
+        group = {n for n in (asked, *identity.matching(asked)) if n in bound}
+        for other in [g for g in groups if g & group]:
+            group |= other
+            groups.remove(other)
+        if group:
+            groups.append(group)
+    grouped = set().union(*groups)
+    groups += ({n} for n in names if n not in grouped)
+    return [[n for n in names if n in g] for g in groups]

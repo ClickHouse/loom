@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import re
+from types import SimpleNamespace
 
 import pytest
 
-from server.operations.toolsets import _MCP_HIDDEN_OPS
+from server.operations.toolsets import _MCP_HIDDEN_OPS, CREDENTIAL_INPUT_OPS
 from server.transport import mcp_op
 from tests.unit.loom_op_marks import assert_marked_once_outside_parentheses
 
@@ -79,6 +80,7 @@ _REPO_OPS = (
     "code.repo.add",
     "code.repo.add_branch",
     "code.repo.set_access",
+    "code.repo.remove_all",
 )
 
 
@@ -103,7 +105,7 @@ def test_mcp_neither_adds_a_repository_nor_sets_who_reads_it(op: str) -> None:
 
 def test_the_repository_ops_leave_the_all_listing_and_keep_their_http_route(monkeypatch) -> None:
     """Hidden from MCP alone: `tools/list` under `all`, with the code tools listed, names
-    none of the four, and each is still served over HTTP."""
+    none of them, and each is still served over HTTP."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.settings import settings
     from server.transport import mcp, mcp_primer
@@ -157,6 +159,48 @@ def test_mcp_neither_deletes_nor_decides_a_skill_and_names_no_other_route(
     assert direct["result"]["structuredContent"]["code"] == "OP_NOT_ON_MCP"
     listed = mcp_op.catalog(name.replace(".", " "), limit=500)["ops"]
     assert op.name not in {row["op"] for row in listed}
+    assert op.http_path in {r.path for r in build_router().routes}
+
+
+@pytest.mark.parametrize("name", ["knowledge.draft_decide", "collection.document_rules_set"])
+def test_a_persons_review_act_is_refused_over_mcp_and_served_over_http(name: str) -> None:
+    """Deciding a document draft and setting a collection's document rules are a
+    person's acts: refused by `loom_op` and by the tool name, sent to the user, and
+    still served over HTTP."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+    from server.transport.http import build_router
+
+    op = OPERATIONS_BY_NAME[name]
+    res = _call(name, {"org": "acme", "namespace": "col-arch"})
+    body = res["structuredContent"]
+    assert res["isError"] is True and body["code"] == "OP_NOT_ON_MCP"
+    # A draft is decided on the Documents page; the rules are set in the dashboard.
+    where = mcp_op._INSTEAD.get(name, mcp_op._NEEDS_THE_USER)
+    assert body["instead"] == where and where.startswith("this needs the user")
+    assert ("Documents page" in where) == (name == "knowledge.draft_decide")
+    assert "dashboard" in OPERATIONS_BY_NAME[name].reach
+    direct = asyncio.run(mcp_call._resolve_tool(9, op.mcp_tool_name, None, None, "all"))
+    assert direct["result"]["structuredContent"]["code"] == "OP_NOT_ON_MCP"
+    assert op.http_path in {r.path for r in build_router().routes}
+
+
+def test_mcp_sends_a_decisions_confirmation_to_the_person() -> None:
+    """Confirming a decision is a person's act: `loom_op` and the tool name refuse
+    decision.review and name where the person confirms it, and HTTP serves it."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+    from server.transport.http import build_router
+
+    op = OPERATIONS_BY_NAME["decision.review"]
+    res = _call(op.name, {"memory_id": "m_1", "action": "confirm"})
+    body = res["structuredContent"]
+    assert res["isError"] is True and body["code"] == "OP_NOT_ON_MCP"
+    assert body["instead"].startswith("this needs the user")
+    assert "where its panel offers Confirm" in body["instead"]
+    assert "`loom review show <memory_id>`" in body["instead"]
+    direct = asyncio.run(mcp_call._resolve_tool(9, op.mcp_tool_name, None, None, "all"))
+    assert direct["result"]["structuredContent"]["code"] == "OP_NOT_ON_MCP"
     assert op.http_path in {r.path for r in build_router().routes}
 
 
@@ -241,3 +285,269 @@ def test_a_direct_call_to_a_hidden_tool_names_ops_for_its_toolset() -> None:
     assert body["code"] == "OP_NOT_ON_MCP" and body["tool"] == "loom_memory_bulk_get"
     assert body["instead"] == mcp_op.hidden_refusal("memory.bulk_get", "coding")["instead"]
     assert body["instead"].startswith("call loom_memory_get per key")
+
+
+@pytest.mark.parametrize("name", ["code.repo_group.set", "code.repo_group.delete"])
+def test_a_group_edit_names_the_page_the_cli_and_the_list(name: str) -> None:
+    """A group edit changes what every reader of its members searches: a maintainer
+    makes it on the Repositories page or with `loom repo-group`, and the session may
+    still list the groups."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.http import build_router
+
+    body = _call(name, {"org": "acme", "repo_group": "checkout"})["structuredContent"]
+    assert body["code"] == "OP_NOT_ON_MCP"
+    assert body["instead"] == (
+        "a maintainer of every member edits repository groups on the Repositories page or "
+        "with loom repo-group set; list them with code.repo_group.list (via loom_op)"
+    )
+    assert "code.repo_group.list" not in _MCP_HIDDEN_OPS
+    assert OPERATIONS_BY_NAME[name].http_path in {r.path for r in build_router().routes}
+
+
+def _source_call(
+    monkeypatch: pytest.MonkeyPatch, op_name: str, arguments: dict, *, loom_op: bool = False
+) -> tuple[dict, list]:
+    """One MCP call of a real source op, as an admitted writer, its handler replaced by
+    one that records the input it reached; the call's result and what reached it."""
+    import dataclasses
+
+    import server.transport.mcp_call as mcp_call
+    from server.core.errors import NotFoundError
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+    from tests.unit.mcp_probe import serve_probe
+
+    tokens = serve_probe(monkeypatch)["tokens"]
+    reached: list = []
+
+    async def handler(inp: object) -> None:
+        reached.append(inp)
+        raise NotFoundError("the handler ran")
+
+    async def authorize(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(gates, "authorize", authorize)
+    op = OPERATIONS_BY_NAME[op_name]
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, dataclasses.replace(op, handler=handler)
+    )
+    body = {"org": "acme", "namespace": "team", **arguments}
+    params = {"name": op.mcp_tool_name, "arguments": body}
+    if loom_op:
+        req = {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {"name": "loom_op", "arguments": {"op": op_name, "arguments": body}},
+        }
+        rewritten, early = mcp_op.route(req, toolset=None, auth=tokens["alice"])
+        if early is not None:  # `loom_op` refuses a hidden op itself
+            return early["result"], reached
+        params = rewritten["params"]
+    out = asyncio.run(mcp_call._call_tool(1, params, auth=tokens["alice"]))
+    return out["result"], reached
+
+
+_SOURCE_ADD = {
+    "name": "eng",
+    "kind": "slack",
+    "links": ["https://acme.slack.com/archives/C0123ABCD"],
+}
+
+
+@pytest.mark.parametrize("loom_op", [False, True])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"members_notified": True, "dry_run": True},
+        {"members_notified": False},
+        {"members_notified": True},
+    ],
+    ids=["dry-run", "without-attestation", "with-attestation"],
+)
+def test_an_add_is_refused_on_mcp_whatever_it_carries(
+    monkeypatch: pytest.MonkeyPatch, loom_op: bool, extra: dict
+) -> None:
+    """An add takes the source's credential: neither its tool nor `loom_op` runs it, a
+    dry run included, and the refusal says where the user adds the source."""
+    res, reached = _source_call(
+        monkeypatch,
+        "knowledge.source.add",
+        {**_SOURCE_ADD, "credential": "xoxb-x", **extra},
+        loom_op=loom_op,
+    )
+    body = res["structuredContent"]
+    assert res["isError"] is True and body["code"] == "OP_NOT_ON_MCP" and reached == []
+    assert body["instead"] == mcp_op._INSTEAD["knowledge.source.add"]
+
+
+@pytest.mark.parametrize("name", sorted(CREDENTIAL_INPUT_OPS))
+def test_an_op_whose_input_carries_a_credential_is_refused_on_mcp_and_served_over_http(
+    name: str,
+) -> None:
+    """Neither `loom_op` nor the tool name runs an op that takes a credential, the catalog
+    lists none, and the refusal opens with why and names where the user sets it. HTTP
+    still serves the op."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+    from server.transport.http import build_router
+
+    op = OPERATIONS_BY_NAME[name]
+    res = _call(name, {"org": "acme", "namespace": "team", "name": "eng"})
+    body = res["structuredContent"]
+    assert res["isError"] is True and body["code"] == "OP_NOT_ON_MCP"
+    opening = f"{mcp_op._CREDENTIAL_INPUT}; "
+    ending = f". Tell the user. {mcp_op._NO_WORKAROUND}"
+    assert body["instead"].startswith(opening) and body["instead"].endswith(ending)
+    assert body["instead"].removeprefix(opening).removesuffix(ending)  # where the user sets it
+    direct = asyncio.run(mcp_call._resolve_tool(9, op.mcp_tool_name, None, None, "all"))
+    assert direct["result"]["structuredContent"]["instead"] == body["instead"]
+    listed = mcp_op.catalog(name.replace(".", " "), limit=500)["ops"]
+    assert name not in {row["op"] for row in listed}
+    assert op.http_path in {r.path for r in build_router().routes}
+
+
+def test_each_kind_of_credential_names_its_own_place() -> None:
+    """A document source, a tracker and an org's sign-in connection take their credential
+    in different places, so their refusals differ."""
+    texts = {
+        mcp_op._INSTEAD[name]
+        for name in ("knowledge.source.add", "tracker.source.add", "org.sso.set")
+    }
+    assert len(texts) == 3
+
+
+@pytest.mark.parametrize(
+    ("arguments", "refused"),
+    [
+        ({"members_notified": True, "add_links": [_SOURCE_ADD["links"][0]]}, True),
+        ({"members_notified": True}, True),
+        ({"remove_items": [{"type": "channel", "id": "C0123ABCD"}]}, False),
+        ({"mine_decisions": False}, False),
+    ],
+)
+def test_an_update_with_the_attestation_is_refused_on_mcp_and_the_rest_reach_it(
+    monkeypatch: pytest.MonkeyPatch, arguments: dict, refused: bool
+) -> None:
+    res, reached = _source_call(
+        monkeypatch, "knowledge.source.update", {"name": "eng", **arguments}
+    )
+    body = res["structuredContent"]
+    assert (body["code"], len(reached)) == (
+        ("OP_NOT_ON_MCP", 0) if refused else ("RESOURCE_NOT_FOUND", 1)
+    )
+    if refused:
+        assert body["fields"] == ["members_notified"]
+        # The person runs the same update from the CLI with the attestation flag.
+        assert "`loom knowledge source update --namespace" in body["instead"]
+        assert "`--members-notified`" in body["instead"]
+
+
+@pytest.mark.parametrize("loom_op", [False, True])
+@pytest.mark.parametrize(
+    ("reaction", "refused"), [("no_entry_sign", True), (":x:", True), ("", False), (":", False)]
+)
+def test_setting_an_opt_out_reaction_is_refused_on_mcp_and_clearing_it_reaches_it(
+    monkeypatch: pytest.MonkeyPatch, loom_op: bool, reaction: str, refused: bool
+) -> None:
+    res, reached = _source_call(
+        monkeypatch,
+        "knowledge.source.update",
+        {"name": "eng", "optout_reaction": reaction},
+        loom_op=loom_op,
+    )
+    body = res["structuredContent"]
+    if not refused:
+        assert (body["code"], len(reached)) == ("RESOURCE_NOT_FOUND", 1)
+        return
+    assert (body["code"], body["fields"], reached) == ("OP_NOT_ON_MCP", ["optout_reaction"], [])
+    assert "loom sources optout-reaction" in body["instead"]
+
+
+def _listed() -> list:
+    from server.operations.registry import ALL_OPERATIONS
+
+    return [op for op in ALL_OPERATIONS if op.name not in _MCP_HIDDEN_OPS]
+
+
+def test_no_listed_ops_summary_names_an_op_mcp_hides() -> None:
+    """Fails when the one line the op catalog shows for an op sends the agent to an op it
+    cannot call."""
+    named = {
+        op.name: sorted(
+            set(re.findall(rf"\b{mcp_op.OP_MENTION}\b", mcp_op._purpose(op))) & _MCP_HIDDEN_OPS
+        )
+        for op in _listed()
+    }
+    assert {name: ops for name, ops in named.items() if ops} == {}
+
+
+def test_promotes_summary_is_its_whole_first_sentence() -> None:
+    """Fails when the catalog cuts promote's first sentence at its 140 characters."""
+    (op,) = [op for op in _listed() if op.name == "memory.promote"]
+    summary = mcp_op._purpose(op)
+    assert summary.endswith(".") and len(summary) < 140
+
+
+def test_every_listed_op_has_a_summary_cut_at_a_word_or_whole() -> None:
+    """Fails when the catalog's line for a listed op is empty or only `…`, passes 140
+    characters, ends inside a word or a hyphenated compound of its source, or, with no `…`
+    to say it was cut, ends before its first sentence does: with no sentence end, after
+    "e.g." or "i.e.", or inside a parenthesis."""
+    from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
+
+    def wrong(op) -> bool:
+        summary = mcp_op._purpose(op)
+        kept = summary.removesuffix("…")
+        source = TOOL_DESCRIPTIONS.get(op.name) or op.input_model.__doc__ or op.handler.__doc__
+        said = " ".join(str(source or "").split())
+        whole = summary.endswith("…") or (
+            summary.endswith((".", "!", "?"))
+            and not summary.lower().endswith(("e.g.", "i.e."))
+            and summary.count("(") <= summary.count(")")
+        )
+        return not kept or len(summary) > 140 or f"{kept} " not in f"{said} " or not whole
+
+    assert [op.name for op in _listed() if wrong(op)] == []
+
+
+def _made_up(model_doc: str | None, handler_doc: str | None) -> SimpleNamespace:
+    """An op no description names, with these docstrings on its input model and handler."""
+    model = type("MadeUpInput", (), {"__doc__": model_doc})
+
+    async def handler() -> None: ...
+
+    handler.__doc__ = handler_doc
+    return SimpleNamespace(name="made_up.op", input_model=model, handler=handler)
+
+
+@pytest.mark.parametrize(
+    ("model_doc", "handler_doc", "line"),
+    [
+        (
+            "List the rows the caller may read,\n    newest first. Then more.\n\n    Detail.",
+            "Not this one.",
+            "List the rows the caller may read, newest first.",
+        ),
+        (
+            "Drop what one extractor wrote (e.g. a regex pass) and keep the rest. Then more.",
+            None,
+            "Drop what one extractor wrote (e.g. a regex pass) and keep the rest.",
+        ),
+        (
+            None,
+            "Count the open tasks of an inbox.\n\n    Detail.",
+            "Count the open tasks of an inbox.",
+        ),
+    ],
+    ids=["wrapped", "abbreviation", "handler-only"],
+)
+def test_the_catalog_line_is_the_first_sentence_of_the_first_docstring(
+    model_doc: str | None, handler_doc: str | None, line: str
+) -> None:
+    """Fails when an op with no description lists the first source line of a wrapped
+    docstring, ends its sentence after "e.g.", or lists nothing while its handler alone
+    holds a docstring."""
+    assert mcp_op._purpose(_made_up(model_doc, handler_doc)) == line

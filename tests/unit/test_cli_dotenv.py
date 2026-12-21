@@ -4,11 +4,196 @@ the installed module; the shell's exports win."""
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from server.cli import app
+from server.cli._entrypoint import _load_dotenv_like_the_container
+
+_CLI_SETTINGS = """
+import json
+import os
+import runpy
+import sys
+
+entrypoint = sys.argv[1]
+sys.argv = ["loom", "--version"]
+assert "server.settings" not in sys.modules
+try:
+    if entrypoint == "module":
+        runpy.run_module("server.cli", run_name="__main__")
+    else:
+        from server.cli import main
+        raise SystemExit(main())
+except SystemExit as exc:
+    assert exc.code in (None, 0), exc.code
+
+assert "server.settings" in sys.modules
+from server.settings import settings
+print(json.dumps({
+    "provider": settings.llm_provider,
+    "resolver": settings.memory_conflict_resolver_enabled,
+    "openai_key": os.environ.get("OPENAI_API_KEY"),
+    "anthropic_key": os.environ.get("ANTHROPIC_API_KEY"),
+}))
+"""
+
+
+def _cli_settings(
+    tmp_path: Path,
+    entrypoint: str,
+    selection: str,
+    contents: str,
+    exports: dict[str, str],
+) -> dict[str, object]:
+    (tmp_path / ".env").write_text(contents)
+    selected = tmp_path / "keys.env"
+    selected.write_text(contents)
+    root = Path(__file__).resolve().parents[2]
+    env = {
+        "HOME": str(tmp_path),
+        "USERPROFILE": str(tmp_path),
+        "PATH": os.defpath,
+        "PYTHONPATH": os.pathsep.join([str(root), str(root / "sdk/python")]),
+        **exports,
+    }
+    if selection != "default":
+        env["LOOM_ENV_FILE"] = {
+            "selected": str(selected),
+            "tilde": "~/keys.env",
+            "disabled": "",
+        }[selection]
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", _CLI_SETTINGS, entrypoint],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.splitlines()[-1])
+
+
+@pytest.mark.parametrize("entrypoint", ["console", "module"])
+@pytest.mark.parametrize("selection", ["selected", "default", "tilde"])
+@pytest.mark.parametrize(
+    "provider,key", [("openai", "OPENAI_API_KEY"), ("anthropic", "ANTHROPIC_API_KEY")]
+)
+def test_cli_initializes_singleton_from_key_only_env_file(
+    tmp_path: Path, entrypoint: str, selection: str, provider: str, key: str
+) -> None:
+    actual = _cli_settings(tmp_path, entrypoint, selection, f"{key}=file-key\n", {})
+    assert actual == {
+        "provider": provider,
+        "resolver": True,
+        "openai_key": "file-key" if provider == "openai" else None,
+        "anthropic_key": "file-key" if provider == "anthropic" else None,
+    }
+
+
+@pytest.mark.parametrize("entrypoint", ["console", "module"])
+@pytest.mark.parametrize(
+    "settings_lines,exports,selection,provider,resolver,key",
+    [
+        pytest.param(
+            "LOOM_LLM_PROVIDER=openai\n",
+            {},
+            "selected",
+            "openai",
+            True,
+            "file-key",
+            id="explicit-openai",
+        ),
+        pytest.param(
+            "LOOM_LLM_PROVIDER=fake\n",
+            {},
+            "selected",
+            "fake",
+            False,
+            "file-key",
+            id="explicit-fake",
+        ),
+        pytest.param(
+            "LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=false\n",
+            {},
+            "selected",
+            "openai",
+            False,
+            "file-key",
+            id="explicit-resolver-off",
+        ),
+        pytest.param(
+            "LOOM_LLM_PROVIDER=fake\nLOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=true\n",
+            {},
+            "selected",
+            "fake",
+            True,
+            "file-key",
+            id="explicit-resolver-on",
+        ),
+        pytest.param(
+            "",
+            {"OPENAI_API_KEY": "shell-key"},
+            "selected",
+            "openai",
+            True,
+            "shell-key",
+            id="exported-key-wins",
+        ),
+        pytest.param(
+            "",
+            {"OPENAI_API_KEY": ""},
+            "selected",
+            "fake",
+            False,
+            "",
+            id="empty-export-wins",
+        ),
+        pytest.param(
+            "LOOM_LLM_PROVIDER=openai\n",
+            {"LOOM_LLM_PROVIDER": "fake"},
+            "selected",
+            "fake",
+            False,
+            "file-key",
+            id="exported-provider-wins",
+        ),
+        pytest.param("", {}, "disabled", "fake", False, None, id="file-loading-disabled"),
+        pytest.param(
+            "",
+            {"OPENAI_API_KEY": "shell-key"},
+            "disabled",
+            "openai",
+            True,
+            "shell-key",
+            id="export-with-file-loading-disabled",
+        ),
+    ],
+)
+def test_cli_preserves_explicit_settings_and_environment_precedence(
+    tmp_path: Path,
+    entrypoint: str,
+    settings_lines: str,
+    exports: dict[str, str],
+    selection: str,
+    provider: str,
+    resolver: bool,
+    key: str | None,
+) -> None:
+    contents = "OPENAI_API_KEY=file-key\n" + settings_lines
+    actual = _cli_settings(tmp_path, entrypoint, selection, contents, exports)
+    assert actual == {
+        "provider": provider,
+        "resolver": resolver,
+        "openai_key": key,
+        "anthropic_key": None,
+    }
 
 
 @pytest.fixture
@@ -30,7 +215,7 @@ def test_reads_the_working_directory_env_without_overriding_exports(
 
     (cwd / ".env").write_text("ZZ_DOTENV_A=file\nZZ_DOTENV_B=file\n")
     monkeypatch.setenv("ZZ_DOTENV_B", "shell")
-    app._load_dotenv_like_the_container()
+    _load_dotenv_like_the_container()
     assert os.environ["ZZ_DOTENV_A"] == "file" and os.environ["ZZ_DOTENV_B"] == "shell"
 
 
@@ -42,10 +227,10 @@ def test_loom_env_file_names_the_file_and_empty_reads_none(
     (cwd / ".env").write_text("ZZ_DOTENV_A=cwd\n")
     (cwd / "other.env").write_text("ZZ_DOTENV_A=other\n")
     monkeypatch.setenv("LOOM_ENV_FILE", "")
-    app._load_dotenv_like_the_container()
+    _load_dotenv_like_the_container()
     assert "ZZ_DOTENV_A" not in os.environ
     monkeypatch.setenv("LOOM_ENV_FILE", str(cwd / "other.env"))
-    app._load_dotenv_like_the_container()
+    _load_dotenv_like_the_container()
     assert os.environ["ZZ_DOTENV_A"] == "other"
 
 
@@ -57,5 +242,5 @@ def test_no_env_in_the_working_directory_reads_nothing(
     (cwd / "sub").mkdir()
     (cwd / ".env").write_text("ZZ_DOTENV_A=parent\n")
     monkeypatch.chdir(cwd / "sub")
-    app._load_dotenv_like_the_container()
+    _load_dotenv_like_the_container()
     assert "ZZ_DOTENV_A" not in os.environ

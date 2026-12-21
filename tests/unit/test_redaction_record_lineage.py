@@ -31,7 +31,8 @@ def _sha(outcome: str, *, proposed: bool = False) -> str:
 
 
 def _record(record_id: str, first_version: int, outcome: str) -> RecordStamp:
-    return RecordStamp(record_id, first_version, json.dumps(_fields(outcome), sort_keys=True))
+    fields = json.dumps(_fields(outcome), sort_keys=True)
+    return RecordStamp(record_id, first_version, fields, "decision")
 
 
 def test_serial_writes_map_one_record_to_each_version() -> None:
@@ -142,7 +143,10 @@ def test_a_head_without_a_hash_keeps_every_record_from_its_stamp_on() -> None:
 
 def test_a_record_that_is_not_an_object_is_matched_by_its_stamp_alone() -> None:
     history = [Version(10, _sha("a")), Version(20, _sha("b"))]
-    records = [RecordStamp("r1", 11, "not json"), RecordStamp("r2", 21, "[]")]
+    records = [
+        RecordStamp("r1", 11, "not json", "decision"),
+        RecordStamp("r2", 21, "[]", "hypothesis"),
+    ]
     assert records_of_versions(history, [10], records, live=20) == ["r1"]
 
 

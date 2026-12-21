@@ -231,7 +231,11 @@ def _retired(births, nodes):
         identity, state, stale, transition, version = rows[0]
         assert state == "retired" and stale == 0 and str(transition) == str(UUID(int=0))
         assert version > 0 and provider_process.has_certificate(item["proof"])
-        assert provider_participants.running_queries_sync(node["ch"], identity) == 0
+        running = node["ch"].query(
+            provider_participants.RUNNING_LOCAL_SQL,
+            parameters={"tag": provider_process.participant_tag(identity)},
+        )
+        assert running.result_rows == [(0,)]
         participant_ids.append(str(identity))
     assert len(participant_ids) == len(set(participant_ids))
     for label, node in nodes.items():
@@ -247,25 +251,32 @@ def _retired(births, nodes):
     return participant_ids
 
 
+async def _pg_token_rows(dsn):
+    """The bots, OAuth state rows and assertion replay marks the Postgres authority keeps."""
+    import asyncpg
+
+    conn = await asyncpg.connect(dsn)
+    try:
+        bots = await conn.fetchval("SELECT count(*) FROM loom.machine_identities")
+        states = await conn.fetchval("SELECT count(*) FROM loom.oauth_state")
+        marks = await conn.fetch(
+            "SELECT claim_key, value, expires_at FROM loom.oauth_signin_state LIMIT 3"
+        )
+        return bots, states, [tuple(mark) for mark in marks]
+    finally:
+        await conn.close()
+
+
 def _token_writes(node):
     params = {"db": node["database"]}
     ch = node["ch"]
-    assert ch.query(
-        "SELECT count() FROM {db:Identifier}.machine_identities",
-        parameters=params,
-    ).result_rows == [(2,)]
-    assert ch.query(
-        "SELECT count() FROM {db:Identifier}.oauth_state",
-        parameters=params,
-    ).result_rows == [(0,)]
-    marks = ch.query(
-        "SELECT claim_key, value, expires_at FROM {db:Identifier}.oauth_signin_state LIMIT 3",
-        parameters=params,
-    ).result_rows
+    bots, states, marks = asyncio.run(_pg_token_rows(node["env"]["LOOM_PG_DSN"]))
+    assert bots == 2
+    assert states == 0
     assert len(marks) == 2
     for key, value, expires in marks:
         assert re.fullmatch(r"assertion:[0-9a-f]{64}", key)
-        assert re.fullmatch(r"used:[0-9a-f]{16}", value) and type(expires) is int and expires > 0
+        assert re.fullmatch(r"used:[0-9a-f]{16}", value) and expires.timestamp() > 0
     result = ch.query(
         "SELECT ts, event_type, org, namespace, actor, subject, request_id, row_hash, token_id "
         "FROM {db:Identifier}.audit_log ORDER BY ts LIMIT 5",
@@ -453,7 +464,7 @@ def _fresh_node(case, name, public_port):
         "org": unique_org("native-bots-" + name),
     }
     bootstrap_env = {**env, "LOOM_CELL": "", "LOOM_CELL_ROUTER_TOKEN": ""}
-    child(["server.core.schema.migrate"], bootstrap_env)
+    child(["server.cli", "migrate"], bootstrap_env)
     # The ordinary paired authority initializer, before either bot or target web boot.
     authority = child(["tests.integration._prepared_authority"], bootstrap_env)
     node["deployment_id"] = authority.stdout.strip().splitlines()[-1]

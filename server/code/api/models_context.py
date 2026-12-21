@@ -4,26 +4,35 @@ per-PR packs code.context_packs lists.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from server.code.api.models_common import _CodeIdentity, _LessonsOut, _ResultLessons
+from server.code.api.models_search import QUERY_MAX_CHARS
+from server.core.content_tag import CONTENT
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyChars
 
 # ============================================================
 # code.context_pack / code.map
 # ============================================================
 
 
-class CodeContextPackInput(_CodeIdentity, _ResultLessons):
+class CodeContextPackInput(_CodeIdentity, _ResultLessons, ReplyChars, PerItemInput):
     # Indexed merged PR -> precomputed pack; 0 -> orientation map; unknown PR
     # -> explicit abstention. ge=0 because a negative number would reach
     # ClickHouse as a UInt32 bind and surface as a 500.
     pr_number: int = Field(default=0, ge=0)
-    # The change about to be made ("add a new tracker op"). Without a PR, a task gets a
-    # briefing — where it lives, what such a change also touches, the merged PRs that
-    # did one — instead of the map.
-    task: str = Field(default="", max_length=500)
+    # The change about to be made ("add a new tracker op"), or a pasted issue: a
+    # briefing instead of the map. Searched whole, clipped like code.search's query.
+    task: str = ""
+
+    @field_validator("task", mode="before")
+    @classmethod
+    def _clip_task(cls, v: Any) -> Any:
+        return v[:QUERY_MAX_CHARS] if isinstance(v, str) else v
+
     # Estimated-token cap on context; 0 (default) is unlimited.
     token_budget: int = Field(default=0, ge=0)
     # Precomputed packs only. Empty = whole pack. Otherwise keep the header
@@ -33,13 +42,13 @@ class CodeContextPackInput(_CodeIdentity, _ResultLessons):
     # treats the callers/co-change block as leads and chases every one (a
     # large cost increase); a lookup-and-act agent wants it. The caller knows which kind it is.
     sections: list[Literal["symbols", "co_change", "tests", "reviews", "prs", "qa", "files"]] = (
-        Field(default_factory=list)
+        Field(default_factory=list, fail_fast=True)
     )
 
 
 class CodeContextPackOutput(_LessonsOut):
     # The pack as Markdown text; for `unavailable`, a short note saying the PR has no pack yet.
-    context: str
+    context: Annotated[str, CONTENT]
     # Estimated tokens of `context`.
     tokens_used: int
     # precomputed (the PR's stored pack) | task (a briefing for `task`) | orientation (the
@@ -55,7 +64,7 @@ class CodeContextPackOutput(_LessonsOut):
     _paths: list[str] = PrivateAttr(default_factory=list)
 
 
-class CodeMapInput(_CodeIdentity):
+class CodeMapInput(_CodeIdentity, ReplyChars, PerItemInput):
     # Estimated-token cap on map entries; 0 (default) is unlimited.
     token_budget: int = Field(default=0, ge=0)
     # Only modules and hubs under this repo-relative prefix; '' = the whole repository.
@@ -65,7 +74,7 @@ class CodeMapInput(_CodeIdentity):
 class CodeMapOutput(BaseModel):
     # The repository map as Markdown: module cards and call-graph hubs, then the most-called
     # symbols when the fan-in stats exist. Only the header line means nothing matched.
-    map: str
+    map: Annotated[str, CONTENT]
     # Estimated tokens of `map`.
     tokens_used: int
     # The fast-tier watermark (`git_head`) the map reflects; '' before the first pass.
@@ -79,7 +88,7 @@ class CodeMapOutput(BaseModel):
 # ============================================================
 
 
-class CodeContextPacksInput(_CodeIdentity):
+class CodeContextPacksInput(_CodeIdentity, ReplyChars, PerItemInput):
     # At most this many packs per page, newest first (1..200).
     limit: int = Field(default=50, ge=1, le=200)
     # Packs to skip before the page starts.

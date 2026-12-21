@@ -9,21 +9,36 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from server.core import pg, pg_registry
 from server.core.ch_names import SCHEMA, database, logical, telemetry_database
-from server.core.event_source import ALL_EVENTS
+from server.core.ch_params import none_of, one_of
+from server.core.event_source import ALL_EVENTS, not_egress_sql
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.observability.store.event_reads import MASKED_EVENTS
 
-# A read kept to the orgs its caller may read (`orgs`); a read given None reads every org.
-_IN_ORGS = "org IN {orgs:Array(String)}"
+# The pairs a read leaves out: `admin_routes.hidden_namespaces`.
+Hidden = Sequence[tuple[str, str]]
 
 
-def _orgs_filter(orgs: Sequence[str] | None) -> tuple[str, dict[str, Any]]:
-    """The `AND` term and parameters that keep a read to `orgs`; nothing for None."""
+def _orgs_terms(orgs: Sequence[str], hidden: Hidden) -> tuple[list[str], dict[str, Any]]:
+    """The terms and parameters that keep a read to the orgs its caller may read (`orgs`),
+    without the namespaces of them it may not (`hidden`, as `(org, namespace)`: a name is
+    another org's too). Each list is bound in as many parameters as it needs, the pair
+    list when it is empty too, so two reads whose lists each fit one parameter send one
+    statement text."""
+    in_orgs, params = one_of("org", list(orgs), "orgs")
+    not_hidden, pairs = none_of("(org, namespace)", hidden, "ns_hidden", of="Tuple(String, String)")
+    return [in_orgs, not_hidden], {**params, **pairs}
+
+
+def _orgs_filter(orgs: Sequence[str] | None, hidden: Hidden = ()) -> tuple[str, dict[str, Any]]:
+    """`_orgs_terms` as `AND` terms with their parameters; nothing for None, a read of
+    every org, which binds neither list."""
     if orgs is None:
         return "", {}
-    return f" AND {_IN_ORGS}", {"orgs": list(orgs)}
+    terms, params = _orgs_terms(orgs, hidden)
+    return "".join(f" AND {term}" for term in terms), params
 
 
 # ----------------------------------------------------------------------
@@ -112,14 +127,21 @@ async def events_tail(
     limit: int,
     *,
     orgs: Sequence[str] | None = None,
+    hidden: Hidden = (),
     filters: dict[str, str | bool] | None = None,
     operator: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Recent rows from loom.agent_events for live debugging, of `orgs` (None: every org).
+    """Recent rows from loom.agent_events for live debugging, of `orgs` (None: every org)
+    without the `hidden` namespaces.
 
     `filters` keys: namespace, agent, operation (str), success (bool).
     Unknown keys are ignored — caller validates.
+
+    `pack_tokens` and `pack_sections` are the size a `context.pack` row recorded
+    (`event_args._pack_size_columns`): the count when the stored text is digits, and the
+    sections whose value is digits (a pair the map's bound cut is not). NULL and an empty
+    map on any other row.
     """
     if orgs is not None and not orgs:
         return []  # no org to read
@@ -130,8 +152,9 @@ async def events_tail(
     ]
     params: dict[str, Any] = {"since": int(since_seconds), "lim": int(limit)}
     if orgs is not None:
-        where.append(_IN_ORGS)
-        params["orgs"] = list(orgs)
+        terms, bound = _orgs_terms(orgs, hidden)
+        where += terms
+        params |= bound
     filters = filters or {}
     for key in ("namespace", "agent", "operation"):
         val = filters.get(key)
@@ -144,7 +167,13 @@ async def events_tail(
     return await ch.query_all(
         f"""
         SELECT ts, org, namespace, agent, operation, latency_ms,
-               success, error_code, request_id, trace_id
+               success, error_code, request_id, trace_id,
+               if(match(args['out_pack_tokens'], '^[0-9]+$'),
+                  toUInt64OrNull(args['out_pack_tokens']), NULL) AS pack_tokens,
+               mapApply((k, v) -> (k, toUInt64OrZero(v)),
+                        mapFilter((k, v) -> match(v, '^[0-9]+$'),
+                                  extractKeyValuePairs(args['out_pack_sections'], '=', ',')))
+                   AS pack_sections
         FROM {ALL_EVENTS if operator else MASKED_EVENTS}
         WHERE {" AND ".join(where)}
         ORDER BY ts DESC
@@ -164,19 +193,20 @@ async def budget_violations(
     limit: int,
     *,
     orgs: Sequence[str] | None = None,
+    hidden: Hidden = (),
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The violations of `orgs` (None: every org)."""
+    """The violations of `orgs` (None: every org) without the `hidden` namespaces."""
     if orgs is not None and not orgs:
         return []  # no org to read
     ch = ch or _default_client()
-    extra_where, params = _orgs_filter(orgs)
+    extra_where, params = _orgs_filter(orgs, hidden)
     params.update(since=int(since_seconds), lim=int(limit))
     return await ch.query_all(budget_violations_sql(extra_where), params=params)
 
 
 def budget_violations_sql(extra_where: str = "") -> str:
-    """The `memory.budget_violations` read: budget violations are
+    """The `/v1/admin/budget.violations` read: budget violations are
     `budget_violation` events on the loom.events stream, the reading in the
     JSON payload, identity typed. Sorting key
     `(org, namespace, kind, ts)`: an org-scoped read is a key-range scan."""
@@ -210,6 +240,7 @@ async def consumers(
     limit: int,
     *,
     orgs: Sequence[str] | None = None,
+    hidden: Hidden = (),
     operator: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
@@ -220,11 +251,11 @@ async def consumers(
     only — a worker pass is nobody's consumer. `claimed_calls` /
     `claimed_spend_usd` count the rows whose tag a token claim bound
     (`args['consumer_source'] = 'claimed'`); the rest were the request's own
-    word or the subject class."""
+    word or the subject class. The rows of the `hidden` namespaces count in no number."""
     if orgs is not None and not orgs:
         return []  # no org to read
     ch = ch or _default_client()
-    extra_where, params = _orgs_filter(orgs)
+    extra_where, params = _orgs_filter(orgs, hidden)
     params.update(since=int(since_seconds), lim=int(limit))
     consumer_key = _CONSUMER_KEY
     return await ch.query_all(
@@ -268,6 +299,7 @@ async def consumer_tagging(
     limit: int,
     *,
     orgs: Sequence[str] | None = None,
+    hidden: Hidden = (),
     operator: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
@@ -278,7 +310,7 @@ async def consumer_tagging(
     if orgs is not None and not orgs:
         return []  # no org to read
     ch = ch or _default_client()
-    extra_where, params = _orgs_filter(orgs)
+    extra_where, params = _orgs_filter(orgs, hidden)
     params.update(since=int(since_seconds), lim=int(limit))
     consumer_key = _CONSUMER_KEY
     return await ch.query_all(
@@ -313,6 +345,7 @@ async def consumer_outcomes(
     limit: int,
     *,
     orgs: Sequence[str] | None = None,
+    hidden: Hidden = (),
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Outcome feedback per client over a window: the `source` a code.outcome
@@ -321,7 +354,7 @@ async def consumer_outcomes(
     if orgs is not None and not orgs:
         return []  # no org to read
     ch = ch or _default_client()
-    extra_where, params = _orgs_filter(orgs)
+    extra_where, params = _orgs_filter(orgs, hidden)
     params.update(since=int(since_seconds), lim=int(limit))
     return await ch.query_all(
         f"""
@@ -404,6 +437,18 @@ async def consumer_orgs(since_seconds: int, *, ch: _CHClient | None = None) -> l
     )
 
 
+async def directory_orgs(*, ch: _CHClient | None = None) -> list[str]:
+    """The orgs of the namespace directory, for what is served only where every org
+    admits the caller (`admin_routes.every_org_admits`). Every row counts, whatever its
+    state: an org too many is asked its decision, and no directory org is missed. Under
+    Postgres they are read from the registry head, which holds an org before its mirror."""
+    if pg.enabled():
+        return await pg_registry.orgs()
+    ch = ch or _default_client()
+    rows = await ch.query_all("SELECT DISTINCT org FROM loom.namespaces")
+    return [str(r["org"]) for r in rows]
+
+
 # ----------------------------------------------------------------------
 # Fleet observability
 # ----------------------------------------------------------------------
@@ -415,15 +460,16 @@ async def fleet_cost(
     group_by: str,
     *,
     orgs: Sequence[str] | None = None,
+    hidden: Hidden = (),
     operator: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Top-N rollup over agent_events of `orgs` (None: every org). group_by ∈ {namespace,
-    agent, org}."""
+    """Top-N rollup over agent_events of `orgs` (None: every org) without the `hidden`
+    namespaces. group_by ∈ {namespace, agent, org}."""
     if orgs is not None and not orgs:
         return []  # no org to read
     ch = ch or _default_client()
-    extra_where, params = _orgs_filter(orgs)
+    extra_where, params = _orgs_filter(orgs, hidden)
     params.update(since=int(since_seconds), top_n=int(top_n))
     namespaces_select = (
         ", uniqExact(namespace) AS namespaces_distinct" if group_by != "namespace" else ""
@@ -438,6 +484,7 @@ async def fleet_cost(
             {namespaces_select}
         FROM {ALL_EVENTS if operator else MASKED_EVENTS}
         WHERE ts >= now() - INTERVAL {{since:UInt32}} SECOND AND {not_reserved_sql()}
+          AND {not_egress_sql()}
           {"" if operator else "AND mirror_marked = 0"}
           {extra_where}
         GROUP BY {group_by}

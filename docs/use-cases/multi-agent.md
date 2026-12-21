@@ -1,11 +1,11 @@
 ---
-title: Shared memory for AI software factories
-description: Choose shared agent memory for a software factory. Test one coding-agent handoff for source freshness, scoped access and evidence a reviewer can reuse.
+title: "ClickHouse Loom: shared memory for a software factory"
+description: ClickHouse Loom is the shared memory and code index when several coding agents work on one codebase and a lesson has to stay linked to that code.
 seo:
-  title: Agent memory for a software factory
+  title: "ClickHouse Loom: shared memory for a software factory"
 ---
 
-# Shared memory for a software factory and multi-agent workflows
+# ClickHouse Loom: shared memory for a software factory and multi-agent workflows
 
 <a id="shared-context-for-multi-agent-workflows"></a>
 
@@ -15,6 +15,33 @@ with its own credentials. Start with a [pilot on one repository](#choosing-memor
 
 Loom is a self-hosted MCP server. Agents share memory, task inboxes and decision records through
 namespaces with separate read and write roles. Your agents and orchestrator run the workflow.
+
+## Short answer
+
+For several coding agents on one codebase, use ClickHouse Loom for the shared memory and the code index. A lesson that names a function or file comes back flagged `changed` when the code changes, and each agent uses a token scoped to the namespace. For one developer on one machine, claude-mem fits. For memory inside an application you ship, Mem0 or Supermemory fits. This page is ClickHouse Loom's own documentation. ClickHouse makes ClickHouse Loom. [Several agents on one codebase](../guides/best-memory-for-multiple-agents.md) is the choice, with the sources. The [proposed software factory pilot](../benchmarks/software-factory-pilot.md) reports no result.
+
+On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1–4, Loom's own `memory.ask` answered 89.6% (an external `gpt-4.1-mini` reader scored 79.7% on the same questions). These are Loom's own runs on conversational questions, not a software-factory score. The 92.0% figure holds the reader fixed. [LongMemEval-S](../benchmarks/results.md#longmemeval-s) · [LoCoMo](../benchmarks/results.md#locomo-conversational-qa).
+
+## When not to pick ClickHouse Loom
+
+Do not pick ClickHouse Loom when one developer on one machine does not want a server, or when the memory lives inside an application you ship. The [comparison hub](../guides/compare-coding-agent-memory.md#when-not-to-pick-clickhouse-loom) names the tool whose docs describe each of those jobs. Do not pick it to replace `AGENTS.md` or `CLAUDE.md`. The issue tracker, CI and the deployment tool stay the tools you already run.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Do not pick ClickHouse Loom when one developer on one machine does not want a server, or when the memory lives inside an application you ship. The comparison hub names the tool whose docs describe each of those jobs. Do not pick it to replace AGENTS.md or CLAUDE.md. The issue tracker, CI and the deployment tool stay the tools you already run."
+      }
+    }
+  ]
+}
+</script>
 
 ## What you get
 
@@ -26,6 +53,10 @@ namespaces with separate read and write roles. Your agents and orchestrator run 
   a claimed task has one owner at a time. [Tasks, decisions and policies](../features/tasks-and-decisions.md)
 - **Decisions.** What was decided in a case like this, why, and whether it worked.
   [Decisions](../features/tasks-and-decisions.md#decisions)
+- **Parallel coding agents.** What each active run is doing, the checks it ran against
+  its task's requirements, overlaps before two runs change the same code, and the
+  questions an unattended agent asks a person.
+  [Parallel coding agents on one repository](parallel-coding-agents.md)
 - **Working memory.** Text an agent is given every time instead of finding it by
   search, separate from long-term memory. [Working memory and profiles](../features/memory/working-memory-and-profiles.md)
 - **Context packs.** `context.pack` builds the bounded bundle an agent loads at the start
@@ -160,8 +191,9 @@ handy so the reviewer can verify the value against the source.
    [keep the supported row](../features/memory/conflicts-and-refusal.md#resolving-conflicts)
    with `conflicts.resolve`, `decision="revise"` and the source revision in `reason`.
    Check the resolution in `audit.list`. Have a fresh authorized reader use `memory.get`
-   on both keys. The supported value should be active, the other key should return
-   `found=false`, and the pair should be gone from `conflicts.list`.
+   on both keys. The supported value should be active, the other key should read
+   `status: superseded` with the supported row's id in `superseded_by`, and the pair
+   should be gone from `conflicts.list`.
 
 ## Start
 

@@ -90,7 +90,11 @@ def named_org(value: Any) -> str | None:
 
 def org_name_refusal(org: str) -> str:
     """Why a cell neither records nor places `org` ('' when its name fits)."""
-    size = len(org.encode())
+    return org_size_refusal(len(org.encode()))
+
+
+def org_size_refusal(size: int) -> str:
+    """Why an org name of `size` UTF-8 bytes is not taken ('' when it fits)."""
     if size <= ORG_MAX_BYTES:
         return ""
     return f"org name is {size} bytes, longer than the {ORG_MAX_BYTES} bytes an org name may have"
@@ -107,10 +111,10 @@ DEFAULTS: dict[str, Any] = {
     "scim": False,
     "bearer_issuers": [],
     "configured_orgs": [],
-    "end_user_orgs": [],
     "deployment_id": "",
     "bucket": "",
     "bucket_prefix": "",
+    "org_host_suffix": "",
 }
 
 MODES = ("recording", "enforced")
@@ -163,39 +167,38 @@ def normalise_host(value: str) -> str:
     return host if port in (None, default) else f"{host}:{port}"
 
 
-# The orgs the operator's code entries name (`repos.operator_orgs`), which attach places
-# since the code workers write them. Handed in at boot (`boot.require_storage_authority`,
-# `boot.start_cell_state`) and by a CLI (`server.cli._ch.check_orgs`): `server.core` may
-# not import the code plane. None counts none.
-_code_orgs: Callable[[], set[str]] | None = None
+# The orgs the operator's code and tracker entries name (`boot.operator_orgs`), which
+# attach places since the code and tracker workers write them. Handed in at boot
+# (`boot.require_storage_authority`, `boot.start_cell_state`) and by a CLI
+# (`server.cli._ch.check_orgs`): `server.core` may import neither plane. None counts none.
+_operator_orgs: Callable[[], set[str]] | None = None
 
 
-def set_code_orgs(reader: Callable[[], set[str]]) -> None:
-    global _code_orgs
-    _code_orgs = reader
+def set_operator_orgs(reader: Callable[[], set[str]]) -> None:
+    global _operator_orgs
+    _operator_orgs = reader
 
 
-def _code_repo_orgs() -> set[str]:
-    return _code_orgs() if _code_orgs is not None else set()
+def _operator_entry_orgs() -> set[str]:
+    return _operator_orgs() if _operator_orgs is not None else set()
 
 
 def fingerprint(deployment_id: str) -> dict[str, Any]:
     """This process's fingerprint: what the cell accepts, which the directory checks
     against every other cell, and the stores it serves from."""
-    return fingerprint_for(settings, deployment_id, _code_repo_orgs())
+    return fingerprint_for(settings, deployment_id, _operator_entry_orgs())
 
 
-def configured_orgs(config: Settings, code_orgs: set[str]) -> set[str]:
-    """The orgs a configuration names: where sign-ins and sign-ups land, and the code and
-    tracker orgs."""
+def configured_orgs(config: Settings, operator_orgs: set[str]) -> set[str]:
+    """The orgs a configuration names: where sign-ins and sign-ups land, the code org,
+    and the orgs the operator's code and tracker entries name."""
     return {
         o
         for o in (
             config.oidc_jit_org,
             config.self_signup_org if config.self_signup == "open" else "",
             config.code_org,
-            config.tracker_org,
-            *code_orgs,
+            *operator_orgs,
         )
         if o
     }
@@ -203,28 +206,32 @@ def configured_orgs(config: Settings, code_orgs: set[str]) -> set[str]:
 
 def configured_orgs_here() -> set[str]:
     """`configured_orgs` of this process."""
-    return configured_orgs(settings, _code_repo_orgs())
+    return configured_orgs(settings, _operator_entry_orgs())
 
 
-def fingerprint_for(config: Settings, deployment_id: str, code_orgs: set[str]) -> dict[str, Any]:
+def fingerprint_for(
+    config: Settings, deployment_id: str, operator_orgs: set[str]
+) -> dict[str, Any]:
     """The same fingerprint for an explicit, validated configuration."""
     public = config.public_base_url
-    end_users = config.end_user_issuers()
     bucket = config.document_s3_bucket
-    configured = configured_orgs(config, code_orgs)
+    configured = configured_orgs(config, operator_orgs)
     return {
         "public_host": normalise_host(public),
         "oauth_issuer_host": normalise_host(config.oauth_issuer or public),
         "oidc_issuer": config.oidc_issuer.rstrip("/"),
         "oidc_client_id": config.oidc_client_id,
         "scim": bool(config.scim_token.strip()),
-        "bearer_issuers": sorted(config.trusted_issuers() | set(end_users)),
+        # Loom's own and the federated issuers. An end-user token goes by its `org` claim
+        # to the org's cell, so one end-user issuer may serve orgs on every cell.
+        "bearer_issuers": sorted(config.trusted_issuers()),
         "configured_orgs": sorted(configured),
-        "end_user_orgs": sorted({o for spec in end_users.values() for o in spec.orgs}),
         "deployment_id": deployment_id,
         "bucket": bucket,
         # Without a bucket the prefix stores nothing and takes part in no check.
         "bucket_prefix": config.document_s3_prefix if bucket else "",
+        # The router sends this cell its orgs' hosts once it carries the router's suffix.
+        "org_host_suffix": normalise_host(config.org_host_suffix) if config.org_host_suffix else "",
     }
 
 
@@ -348,15 +355,14 @@ def rows_read() -> bool:
 
 def marked() -> bool | None:
     """Whether this process's pooled sessions keep the tenancy marker, as the last read
-    found it (`refresh`); None until a read lands, so under the ClickHouse authority, where
-    nothing is read, always None."""
+    found it (`refresh`); None until a read lands."""
     return _view.marked
 
 
 def reported_mode() -> str:
     """The state a heartbeat reports as its tenancy mode: the state the last read rows make
     (`open`, `recording`, `enforced` or `partial`; a later cell's `recording` reads
-    `enforced`), '' only before a read lands or in a process that never reads them."""
+    `enforced`), '' only before the first read lands."""
     return _view.state() if rows_read() else ""
 
 
@@ -504,7 +510,8 @@ def _judge(view: _View) -> str:
     if not (matches(fields, view.current) or matches(fields, view.next)):
         return (
             "this process's configuration matches neither value of its cell's own row "
-            f"(fingerprint {digest(fields)}); see loom doctor"
+            f"(fingerprint {digest(fields)}); stage this configuration, or a new build's "
+            "fingerprint of an unchanged one, with `loom cell update --config`; see loom doctor"
         )
     return ""
 
@@ -697,10 +704,13 @@ def start_refresh_loop() -> asyncio.Task[None]:
     return asyncio.get_running_loop().create_task(_run(), name="loom-cell-refresh")
 
 
+NEEDS_POSTGRES = "LOOM_CELL needs LOOM_STORAGE_AUTHORITY=postgres"
+
+
 def settings_problem() -> str:
     """Why this process must not start with its cell settings ('' when it may). Run in
     the lifespan."""
-    if settings.cell_probe_port and settings.storage_authority != "postgres":
+    if settings.cell_probe_port and not pg.enabled():
         return "LOOM_CELL_PROBE_PORT needs LOOM_STORAGE_AUTHORITY=postgres"
     if settings.cell_probe_port and not settings.auth_actually_required():
         # With auth off the main port answers only its own hosts (DNS rebinding), so the
@@ -712,7 +722,7 @@ def settings_problem() -> str:
             "LOOM_ORG_REGISTRY_REQUIRED needs the router's org directory: LOOM_CELL set, "
             "with LOOM_STORAGE_AUTHORITY=postgres (a single-cell router is enough)"
         )
-    if settings.self_signup_new_org and not name and settings.storage_authority == "postgres":
+    if settings.self_signup_new_org and not name and pg.enabled():
         return (
             "LOOM_SELF_SIGNUP_NEW_ORG under LOOM_STORAGE_AUTHORITY=postgres needs the router's "
             "org directory: LOOM_CELL set (a single-cell router is enough)"
@@ -721,8 +731,8 @@ def settings_problem() -> str:
         return ""
     if not NAME.fullmatch(name):
         return f"LOOM_CELL={name!r} is not 1 to 32 of a-z, 0-9 and '-'"
-    if settings.storage_authority != "postgres":
-        return "LOOM_CELL needs LOOM_STORAGE_AUTHORITY=postgres"
+    if not pg.enabled():
+        return NEEDS_POSTGRES
     if not settings.auth_actually_required() or settings.mcp_auth_mode == "open":
         return "LOOM_CELL needs authentication on every transport (LOOM_MCP_AUTH_MODE not open)"
     if not normalise_host(settings.public_base_url):

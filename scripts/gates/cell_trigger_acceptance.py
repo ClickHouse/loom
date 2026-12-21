@@ -81,7 +81,7 @@ def source_hashes(root: Path) -> dict:
     paths.update(
         driver=root / "bench/cell_trigger_gate.py",
         entrypoint=Path(__file__).resolve(),
-        workflow=root / ".github/workflows/docker-smoke.yml",
+        workflow=root / ".github/workflows/cell-nightly.yml",
     )
     return {name: sha(path) for name, path in paths.items()}
 

@@ -19,7 +19,7 @@ describe("review requests", () => {
   it("sends the read sizes the tab's copy quotes", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({}));
     vi.stubGlobal("fetch", fetchMock);
-    await consolidateMemories(scope, "claude-code");
+    await consolidateMemories(scope, "claude-code", "");
     await collapseMemoryDuplicates(scope, true);
     await listMemoryDuplicates(scope);
     await listProposals(scope);
@@ -66,7 +66,7 @@ describe("review requests", () => {
       cluster_size: 2,
       members: [member("city"), member("town")],
     };
-    const [applied] = await bodies(() => consolidateApply(scope, "claude-code", [cluster]));
+    const [applied] = await bodies(() => consolidateApply(scope, "claude-code", [cluster], ""));
     expect(applied).toEqual({
       ...scope,
       agent: "claude-code",
@@ -83,6 +83,22 @@ describe("review requests", () => {
         },
       ],
     });
+  });
+
+  // Fails when a preview or a merge for a user reads or writes the memories of no user.
+  it("a preview and an apply for a user send the user", async () => {
+    const [preview, applied] = await bodies(async () => {
+      await consolidateMemories(scope, "claude-code", "u-42");
+      await consolidateApply(scope, "claude-code", [], "u-42");
+    });
+    expect(preview).toMatchObject({ ...scope, agent: "claude-code", user_id: "u-42", dry_run: true });
+    expect(applied).toEqual({ ...scope, agent: "claude-code", user_id: "u-42", clusters: [] });
+  });
+
+  // Fails when the request for no user changes: the server reads an absent user as none.
+  it("no user sends no user_id", async () => {
+    const [preview] = await bodies(() => consolidateMemories(scope, "claude-code", ""));
+    expect(preview).toEqual({ ...scope, agent: "claude-code", limit: 200, min_age_seconds: 3600, dry_run: true });
   });
 
   it("a keyed read sends the keys", async () => {

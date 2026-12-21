@@ -14,7 +14,7 @@ from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.error_summary import error_summary
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetResult
-from server.memory.app import graph_holders
+from server.memory.app import entity_resolution, graph_holders
 from server.memory.app.projection_errors import (
     ProjectionScope,
     bulk_projection_payload,
@@ -35,7 +35,6 @@ from server.memory.app.projections import (
     open_triples_among,
     reopen_triples,
     repair_intervals,
-    resolve_projection_entity_map,
     triple_row_link,
     write_entity_triples,
 )
@@ -57,9 +56,10 @@ async def project_stated_relations(
     """Write the `relations` a point write states, as a `memory.bulk_set` entry's are:
     linked to `row` (the `loom.memory` row holding `value`), and through the interval
     repair, which may close an older single-valued fact and, under `newest_wins`,
-    retire the rows behind it. A row that may not hold graph facts (`holds_graph_facts`)
-    states none: a proposal is one, and accepting it later projects nothing, so its
-    facts are stated again once it is established. Then, for a row `revised`
+    retire the rows behind it. A row that may not state graph facts (`states_graph_facts`:
+    a proposal, expired, deleted, or `'high'` sensitivity) states none, while a live
+    ended row (`valid_to` in the past) still states its historical interval as
+    `memory.bulk_set` does. Then, for a row `revised`
     (it held a value before this write), the facts it held are reconciled with its
     new value (`close_dropped_facts`). It runs after the same-key supersession and
     before the follow of the rows it retired (`auto_resolution.follow_beside_response`),
@@ -68,7 +68,7 @@ async def project_stated_relations(
     another write revised or retired the row, and is reconciled as a revision if that
     happened while it wrote. Fail-open: a failed write is recorded for the projection
     repair to replay."""
-    if relations and graph_holders.holds_graph_facts(row):
+    if relations and graph_holders.states_graph_facts(row):
         # A revision closes what it dropped itself, after these land.
         if revised or await _holds_its_value(row, ch=ch):
             await _write_stated_relations(row, value, relations, op=op, ch=ch)
@@ -101,8 +101,13 @@ async def _write_stated_relations(
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
         log.warning("%s: relations not projected: %s", op, error_summary(e))
         return
+    ends = [str(t[i]) for t in relations for i in (0, 2)]
     try:
-        await write_entity_triples(write, results, ch=ch)
+        # The triples store the names as written; the map only keeps reads current.
+        await asyncio.gather(
+            write_entity_triples(write, results, ch=ch),
+            entity_resolution.resolve_entities_for_write(write.org, write.namespace, ends, ch=ch),
+        )
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
         log.warning(
             "%s: relations projection failed (recorded for repair): %s", op, error_summary(e)
@@ -206,7 +211,7 @@ def _link_row(input: Any, link: tfr.RowLink) -> dict[str, Any]:
         link.memory_id,
         link.content_sha256,
         link.triple,
-        user_id=link.user_id,
+        key=link.key,
         inferred=link.inferred,
     )
 
@@ -218,12 +223,16 @@ async def link_rows(input: Any, links: Sequence[tfr.RowLink], *, ch: Any) -> Non
         await ch.insert("loom.entity_triple_rows", [_link_row(input, link) for link in links])
 
 
-async def link_carried_facts(input: Any, ids: list[str], *, ch: Any) -> int:
+async def link_carried_facts(input: Any, ids: list[str], *, ch: Any, two_step: bool = False) -> int:
     """Link the facts the rows `ids` carry from a value they were revised from to the
     value each holds now, for a write that gives a row a new value and reconciles
-    nothing. It closes nothing. Returns the number of links written."""
+    nothing. It closes nothing. Returns the number of links written. `two_step` reads
+    the rows' heads in two steps by sort key, as the relink pass does
+    (`graph_holders.live_holders`)."""
     linked = await linked_triples(input, ids, ch=ch)
-    found = await graph_holders.live_holders(input.org, input.namespace, linked, ch=ch, rows=ids)
+    found = await graph_holders.live_holders(
+        input.org, input.namespace, linked, ch=ch, rows=ids, two_step=two_step
+    )
     await link_rows(input, found.owed, ch=ch)
     return len(found.owed)
 
@@ -285,7 +294,7 @@ async def after_the_close(
     between = [r for r in rows if r["subject"] in names and r["object"] in names]
     await _close_dropped_edges(input, gone, held, between, ch=ch)
     await _keep_one_current(
-        input, [r for r in rows if (r["subject"], r["relation"]) in single], ch=ch
+        input, [r for r in rows if (r["subject"], r["relation"]) in single], ch=ch, held=held
     )
 
 
@@ -310,29 +319,116 @@ async def _close_dropped_edges(
     await end_edges(ch, org=input.org, namespace=input.namespace, ends=ends)
 
 
-async def _keep_one_current(input: Any, rows: list[Mapping[str, Any]], *, ch: Any) -> None:
-    """One value of a single-valued relation stays current, never neither. For each
-    relation of `rows` (the stored triples of the relations a close touched) with no
-    value valid now, the newest value a live row still holds is stated again from the
-    relation's last close, as an Undo states it, edge included: London undone over
-    Paris, then revised away, gives Paris back from then on. It goes through the Undo's
-    `reopen_held_facts` with the rows holding it, so a row revised meanwhile is left
-    to its revision."""
+def _fact(row: Mapping[str, Any]) -> tfr.Triple:
+    return (str(row["subject"]), str(row["relation"]), str(row["object"]))
+
+
+async def _standing(
+    input: Any,
+    rows: list[Mapping[str, Any]],
+    *,
+    ch: Any,
+    held: frozenset[tfr.Triple] = frozenset(),
+) -> frozenset[tfr.Triple]:
+    """The values of `rows` with no end, or an end still to come, that a live row
+    holds: only such a value can be current, and only while a row holds it. `held`:
+    the facts the caller already found a live row holding, which are not read again."""
+    now = naive_utc_now()
+    ahead = {_fact(r) for r in rows if r["valid_to"] is None or r["valid_to"] > now}
+    known = frozenset(ahead & held)
+    if not (asked := sorted(ahead - known)):
+        return known
+    found = await graph_holders.live_holders(input.org, input.namespace, asked, ch=ch)
+    return known | frozenset(found.holders)
+
+
+async def settle_single_valued(input: Any, ids: list[str], *, repair: bool, ch: Any) -> None:
+    """Keep one value current for each single-valued relation the rows `ids` link, after
+    a write that changed whether they hold their facts: a delete, a rejection, a row
+    made 'high', an expiry pass, a rollback. A relation whose current value no live row
+    holds any longer gets back the newest value a live row still holds
+    (`_keep_one_current`). `repair`: the rows may hold their facts again, so the values
+    they hold first go through the interval repair, as a write of them does: a value
+    stated again while they held none closes when theirs starts. A row with no link
+    costs one read of an empty key range."""
+    from server.identity.app.namespace_ontology import load_relation_cardinality
+    from server.memory.domain.graph_quality import is_single_valued_relation
+    from server.memory.store import graph_settle
+
+    linked = await graph_settle.linked_facts(input.org, input.namespace, ids, ch=ch)
+    if not linked:
+        return
+    declared = await load_relation_cardinality(input.org, input.namespace)
+    single = sorted({(s, r) for s, r, _o in linked if is_single_valued_relation(r, declared)})
+    if not single:
+        return
+    rows = await graph_settle.relation_rows(input.org, input.namespace, single, ch=ch)
+    stands = await _standing(input, rows, ch=ch)
+    if repair and await _repair_held_again(input, frozenset(linked), rows, stands, ch=ch):
+        # Its closes are queued: read them applied.
+        rows = await graph_settle.relation_rows(input.org, input.namespace, single, ch=ch)
+    await _keep_one_current(input, rows, ch=ch, stands=stands)
+
+
+async def _repair_held_again(
+    input: Any,
+    linked: frozenset[tfr.Triple],
+    rows: list[Mapping[str, Any]],
+    stands: frozenset[tfr.Triple],
+    *,
+    ch: Any,
+) -> bool:
+    """The interval repair for the open values among `linked` that a live row holds, as
+    a write of them runs it, so one value of each relation stays open: the newer by the
+    stored order. An open value no live row holds is left out of it. True when the
+    repair closed a value."""
+    opened = [r for r in rows if r["valid_to"] is None]
+    again = [dict(r) for r in opened if _fact(r) in linked and _fact(r) in stands]
+    if not again:
+        return False
+    unheld = frozenset(_fact(r) for r in opened) - stands
+    repairs = await repair_intervals(
+        input, again, ch=ch, at=naive_utc_now(), on_fly=True, unheld=unheld
+    )
+    return bool(repairs)
+
+
+async def _keep_one_current(
+    input: Any,
+    rows: list[Mapping[str, Any]],
+    *,
+    ch: Any,
+    stands: frozenset[tfr.Triple] | None = None,
+    held: frozenset[tfr.Triple] = frozenset(),
+) -> None:
+    """One value of a single-valued relation stays current, never neither. A value is
+    current only while a live row holds it (`stands`, read here when not given, except
+    for the facts the caller found `held`): a deleted row's value stays open and counts
+    for nothing. For each relation of `rows` (the stored triples of the relations a
+    close or a retirement touched) with no such value valid now, the newest value a live
+    row still holds is stated again from the relation's last close, as an Undo states
+    it, edge included: London undone over Paris, then revised away, gives Paris back
+    from then on. It goes through the Undo's `reopen_held_facts` with the rows holding
+    it, so a row revised meanwhile is left to its revision. The interval repair of what
+    it states leaves out the open values no live row holds, which would close it as it
+    starts."""
     from server.memory.app import graph_undo
     from server.memory.domain.graph_quality import observation_key
 
     now = naive_utc_now()
+    if stands is None:
+        stands = await _standing(input, rows, ch=ch, held=held)
 
     # When each relation's open values start ("moving to Berlin on Dec 1").
     open_starts: dict[tuple[str, str], list[Any]] = {}
     for r in rows:
-        if r["valid_to"] is None:
+        if r["valid_to"] is None and _fact(r) in stands:
             open_starts.setdefault((r["subject"], r["relation"]), []).append(r["valid_from"])
 
     def valid_now(r: Mapping[str, Any]) -> bool:
         started = r["valid_from"] is None or r["valid_from"] <= now
         ends = r["valid_to"]
-        if not started or (ends is not None and ends <= now):
+        if not started or (ends is not None and ends <= now) or _fact(r) not in stands:
             return False
         if ends is None or r["invalid_at"] is None:
             return True
@@ -356,13 +452,13 @@ async def _keep_one_current(input: Any, rows: list[Mapping[str, Any]], *, ch: An
         sorted({(r["subject"], r["relation"], r["object"]) for r in closed}),
         ch=ch,
     )
-    held = found.holders
+    holders = found.holders
     # Oldest first, so each relation ends up with its newest held row.
     newest: dict[tuple[str, str], Mapping[str, Any]] = {}
     for r in sorted(
         closed, key=lambda r: observation_key(r["valid_from"], r["seen_at"], r["object"])
     ):
-        if (r["subject"], r["relation"], r["object"]) in held:
+        if (r["subject"], r["relation"], r["object"]) in holders:
             newest[(r["subject"], r["relation"])] = r
     # A value that ended on its own stays ended; a close stamps `invalid_at`.
     back = sorted(
@@ -389,7 +485,7 @@ async def _keep_one_current(input: Any, rows: list[Mapping[str, Any]], *, ch: An
     # rows link would have each of them read again by the Undo's check.
     hashes: dict[str, str] = {}
     for f in facts:
-        latest_first = sorted(held[f], key=lambda h: (h.updated_at, h.id), reverse=True)
+        latest_first = sorted(holders[f], key=lambda h: (h.updated_at, h.id), reverse=True)
         hashes.update({h.id: h.sha for h in latest_first[:_FALLBACK_ROWS]})
     await graph_undo.reopen_held_facts(
         input,
@@ -400,6 +496,7 @@ async def _keep_one_current(input: Any, rows: list[Mapping[str, Any]], *, ch: An
         hashes=hashes,
         facts=facts,
         adapter_name="row-fallback",
+        unheld=frozenset(_fact(r) for r in rows if r["valid_to"] is None) - stands,
     )
 
 
@@ -413,16 +510,14 @@ async def write_derived_facts(
     results: list[_BulkSetResult],
     *,
     ch: Any,
-    entity_map: dict[str, str] | None = None,
 ) -> None:
     """Persist per-occurrence derived operands to loom.derived_facts.
 
     ONE row per occurrence — never deduped/summed at write time — so
     cross-session SUM / COUNT / max-min(occurred_at) stay correct at read
-    time. Mirrors write_entity_triples: shared canonicalizer, fail-open,
-    async insert. Empty `derived` produces zero rows.
+    time. Mirrors write_entity_triples: shared canonicalizer, names as written,
+    fail-open, async insert. Empty `derived` produces zero rows.
     """
-    from server.memory.app.entity_resolution import apply_entity_resolution
     from server.memory.app.extract import MAX_DERIVED_PER_FACT
     from server.memory.domain.graph_quality import canonical_entity_text
     from server.memory.domain.search_text import canonicalize_verb
@@ -432,14 +527,6 @@ async def write_derived_facts(
     # Same cap the extractor applies when emitting `derived`; a lower cap here would silently
     # drop the operands past it.
     _MAX_DERIVED_PER_MEMORY = MAX_DERIVED_PER_FACT
-
-    if entity_map is None:
-        objs: list[str] = []
-        for entry in input.entries:
-            for d in list(getattr(entry, "derived", None) or []):
-                if isinstance(d, dict) and d.get("object"):
-                    objs.append(str(d["object"]))
-        entity_map = await resolve_projection_entity_map(input, objs, ch=ch)
 
     for entry, result in zip(input.entries, results, strict=True):
         derived = list(getattr(entry, "derived", None) or [])
@@ -453,12 +540,12 @@ async def write_derived_facts(
             if not isinstance(d, dict):
                 continue
             predicate = canonicalize_verb(str(d.get("predicate", "")).strip())
-            obj = apply_entity_resolution(str(d.get("object", "")).strip(), entity_map)
+            obj = canonical_entity_text(str(d.get("object", "")).strip())
             if len(predicate) < 2 or len(obj) < 1:
                 continue
             # subject defaults to "user"; the extractor may override for
             # third-party occurrences.
-            subject = apply_entity_resolution(str(d.get("subject") or "user").strip(), entity_map)
+            subject = canonical_entity_text(str(d.get("subject") or "user").strip())
             nv = d.get("numeric_value")
             try:
                 numeric_value = None if nv is None else float(nv)
@@ -687,7 +774,7 @@ async def _insert_successors(
             ins.memory_id,
             ins.content_sha256,
             ins.triple,
-            user_id=ins.user_id,
+            key=ins.row,
             inferred=True,
         )
         for ins in successors

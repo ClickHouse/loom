@@ -20,6 +20,7 @@ import httpx
 
 from server.clients._http import get_model_client as _http_client
 from server.clients._http_errors import raise_for_status_with_detail as _raise_for_status
+from server.clients._retry import unavailable_after_retries
 from server.core.provider_keys import provider_key
 from server.llm import customer, gateway, traits
 from server.llm._retry import retrying
@@ -364,13 +365,12 @@ class OpenAILLMClient:
         from server.observability.genai import generation_span
         from server.observability.provider_health import recording
 
-        # Span covers the WHOLE retry loop: tenacity retries up to 4
-        # attempts and only the last one's usage is returned, so timing a
-        # single attempt would under-report latency by up to 4x.
+        # Span covers the WHOLE retry loop: only the last attempt's usage is
+        # returned, so timing a single attempt would under-report latency.
         with generation_span(provider=self.provider, model=self.model) as gen:
             # A failure after the retries (or a non-retryable one, or an
             # unreadable answer) marks the provider failing for /v1/health.
-            with recording(self._source):
+            with unavailable_after_retries(self.provider, self.model), recording(self._source):
                 reply = await self._send(call, who, gen)
             _report(gen, self._price_model, call, reply)
         return LLMResult(
@@ -396,7 +396,7 @@ class OpenAILLMClient:
             **customer.headers(who),
         }
         payload = wire.payload(model, call)
-        async for attempt in retrying():
+        async for attempt in retrying(self.provider):
             with attempt:
                 gen.note_attempt()
                 r = await _post(client, url, headers, payload)

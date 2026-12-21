@@ -2,7 +2,7 @@
 
 An entry that names no producer (the default, from the page or from
 LOOM_CODE_REPOS_JSON) leaves it to its tree: the workers that keep the compiler tiers
-current (`code_scip_delta` for scip-clang, the TypeScript, Go and Python workers) ask
+current (`code_scip_delta` for scip-clang, the TypeScript, Go, Python and JVM workers) ask
 the tree. The rule is the languages' own build manifests, read from the namespace's
 live paths — one membership read of a handful of basenames — never a guess from file
 counts:
@@ -12,6 +12,7 @@ counts:
                                               reads JavaScript through a tsconfig)
   CMakeLists.txt at the root                → clang
   pyproject.toml / setup.py / requirements.txt → python
+  pom.xml / settings.gradle(.kts) / build.gradle(.kts) / build.sbt at the root → jvm
 
 A tree with several manifests calls for several tiers, and each worker
 answers only for its own; an explicit `scip_producer` on the entry wins
@@ -31,6 +32,14 @@ MARKERS: dict[str, tuple[str, ...]] = {
     "typescript": ("tsconfig.json", "jsconfig.json", "package.json"),
     "clang": ("CMakeLists.txt",),
     "python": ("pyproject.toml", "setup.py", "requirements.txt"),
+    "jvm": (
+        "pom.xml",
+        "settings.gradle",
+        "settings.gradle.kts",
+        "build.gradle",
+        "build.gradle.kts",
+        "build.sbt",
+    ),
 }
 PRODUCERS: tuple[str, ...] = tuple(MARKERS)
 ALL_MARKERS: tuple[str, ...] = tuple(m for ms in MARKERS.values() for m in ms)

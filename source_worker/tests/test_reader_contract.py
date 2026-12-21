@@ -1,14 +1,26 @@
 """What every source reader keeps, whatever its protocol. A case is one reader kind over
-a scripted upstream: the mapped reader and the sitemap reader."""
+a scripted upstream: the mapped reader, the sitemap reader and the table reader."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+from loom_source_worker.conformance.fake_upstream import (
+    FAULT_KINDS,
+    Fault,
+    FaultKind,
+    Faults,
+    FaultyCaller,
+    FaultyTransport,
+    during,
+)
 from loom_source_worker.mapping import Mapping, definition_digest, digest, load
 from loom_source_worker.readers.mcp_mapped import MappedReader
 from loom_source_worker.sync_types import (
@@ -20,6 +32,8 @@ from loom_source_worker.sync_types import (
 )
 from site_fakes import Site, index, profile, urlset
 from site_fakes import page as html_page
+from table_fakes import START_MS, Row, Table, secret
+from table_fakes import profile as table_profile
 
 _LIST = ToolDefinition("list", {"type": "object"}, {"type": "object"}, True)
 _GET = ToolDefinition("get", {"type": "object"}, {"type": "object"}, True)
@@ -131,6 +145,10 @@ class _MappedCase:
     def reader(self) -> SourceReader:
         return MappedReader(_mapping(), self.upstream, items=[], scope="space")
 
+    def faulty_reader(self, faults: Faults) -> SourceReader:
+        caller = FaultyCaller(self.upstream, faults)
+        return MappedReader(_mapping(), caller, items=[], scope="space")
+
     def bounded_reader(self) -> SourceReader:
         """A reader whose call stops after two of the listing's three pages."""
         bounded = _raw()
@@ -148,6 +166,9 @@ class _MappedCase:
             MappedReader(_mapping(selected), self.upstream, items=["page-1", "page-2"], scope=""),
             MappedReader(_mapping(selected), self.upstream, items=[], scope=""),
         ]
+
+    def remove_missing(self) -> None:
+        """The server never had `missing`."""
 
     def lose_scope(self) -> None:
         self.upstream.readable = False
@@ -177,6 +198,9 @@ class _SitemapCase:
     def reader(self) -> SourceReader:
         return self.site.reader()
 
+    def faulty_reader(self, faults: Faults) -> SourceReader:
+        return self.site.reader(transport=FaultyTransport(self.site, faults))
+
     def bounded_reader(self) -> SourceReader:
         """A reader whose call stops after two of the sitemap's three files."""
         return self.site.reader(files_per_call=2)
@@ -197,13 +221,54 @@ class _SitemapCase:
             elsewhere.reader(),
         ]
 
+    def remove_missing(self) -> None:
+        """The origin never had `missing`."""
+
     def lose_scope(self) -> None:
         self.site.lost = True
 
 
-@pytest.fixture(params=[_MappedCase, _SitemapCase])
-def case(request: pytest.FixtureRequest) -> Any:
-    return request.param()
+class _TableCase:
+    """The table reader over a scripted ClickHouse: five rows, listed two a page."""
+
+    missing, present = "page-9", "page-1"
+
+    def __init__(self, directory: Path) -> None:
+        self.texts = [f"The whole text of page {n}." for n in range(1, 6)] + ["Title of page-1"]
+        self.table = Table(
+            [
+                Row(f"page-{n}", START_MS + n * 1000, body=text, title=f"Title of page-{n}")
+                for n, text in enumerate(self.texts[:5], start=1)
+            ]
+        )
+        password = secret(directory / "password", "a-password")
+        self.profile = table_profile(password, "deleted", page_rows=2)
+
+    def reader(self) -> SourceReader:
+        return self.table.reader(self.profile)
+
+    def faulty_reader(self, faults: Faults) -> SourceReader:
+        return self.table.reader(self.profile, transport=FaultyTransport(self.table, faults))
+
+    def bounded_reader(self) -> SourceReader:
+        """A reader whose call stops after two of the listing's three pages."""
+        return self.table.reader(self.profile, pages_per_call=2)
+
+    def partial_readers(self) -> list[SourceReader]:
+        """The one way this reader's listing falls short of naming every row."""
+        return [self.bounded_reader()]
+
+    def remove_missing(self) -> None:
+        """A row is gone only when the table says so: it marks `missing` deleted."""
+        self.table.rows.append(Row(self.missing, START_MS + 9000, deleted=1))
+
+    def lose_scope(self) -> None:
+        self.table.down = True
+
+
+@pytest.fixture(params=[_MappedCase, _SitemapCase, _TableCase])
+def case(request: pytest.FixtureRequest, tmp_path: Path) -> Any:
+    return request.param(tmp_path) if request.param is _TableCase else request.param()
 
 
 async def _pages(
@@ -215,6 +280,7 @@ async def _pages(
 async def test_gone_needs_the_scope_to_stay_readable(case: Any) -> None:
     reader = case.reader()
     await _pages(reader)
+    case.remove_missing()
     assert await reader.removed(case.missing, deadline=_soon()) == "gone"
     assert await reader.removed(case.present, deadline=_soon()) == "present"
     # A reader that has read nothing from its scope has no evidence for a removal.
@@ -259,6 +325,54 @@ async def test_a_checkpoint_holds_no_document_text(case: Any) -> None:
     for page in pages:
         assert len(page.checkpoint.encode()) <= 4096
         assert not any(text in page.checkpoint for text in case.texts)
+
+
+@pytest.mark.parametrize("kind", FAULT_KINDS)
+async def test_a_transient_error_is_never_gone(case: Any, kind: FaultKind) -> None:
+    """Fails when a 5xx, a 429, a timeout or a refusal reads as a removal: a lookup of a
+    present document under the fault answers anything but `gone`, and a listing whose
+    second call fails reports nothing gone and ends on no complete page."""
+    reader = case.faulty_reader(Faults((Fault(kind, "lookup", nth=-1),)))
+    await _pages(reader)
+    with during("lookup"):
+        try:
+            answer = await reader.removed(case.present, deadline=_soon())
+        except ReaderError as e:
+            # The upstream's rate limit may end the turn; it is no removal either.
+            answer = f"raised:{e.code}"
+    assert answer != "gone"
+
+    pages: list[Page] = []
+    listing = case.faulty_reader(Faults((Fault(kind, "listing", nth=1),)))
+    with during("listing"), contextlib.suppress(ReaderError):
+        async for page in listing.list_since(None, full=True, deadline=_soon()):
+            pages.append(page)
+    assert not any(page.complete or page.gone for page in pages)
+
+
+@pytest.mark.parametrize(
+    ("url", "body"),
+    [
+        ("https://api.example.com/files/doc-0002/permissions", b""),
+        ("https://api.example.com/files?id=doc-0002", b""),
+        ("https://api.example.com/graphql", b'{"variables":{"id":"doc-0002"}}'),
+    ],
+)
+async def test_a_targeted_fault_fails_the_calls_naming_its_id_alone(url: str, body: bytes) -> None:
+    """Fails when a fault aimed at one id misses a call that names it in a path segment, a
+    query value or the body, as a lookup by a resource's address does, or fails a call
+    for another id."""
+    inner = httpx.MockTransport(lambda request: httpx.Response(200, json={}))
+    transport = FaultyTransport(
+        inner, Faults((Fault("server_error", "lookup", target="doc-0002"),))
+    )
+    async with httpx.AsyncClient(transport=transport) as client:
+        with during("lookup"):
+            named = await client.post(url, content=body)
+            other = await client.post(
+                url.replace("doc-0002", "doc-0003"), content=body.replace(b"doc-0002", b"doc-0003")
+            )
+    assert (named.status_code, other.status_code) == (503, 200)
 
 
 def _reordered(value: Any) -> Any:

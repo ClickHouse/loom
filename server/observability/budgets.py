@@ -1,10 +1,11 @@
 """Per-operation and per-consumer latency-budget overrides.
 
-Every Operation has a `budget_p99_ms` — the p99 latency target, from the
-`OP_BUDGETS_P99_MS` table in `server/settings/catalog.py`.
-When a handler exceeds it, the transport emits a `budget.violated` event
-on `loom.events` (kind `budget_violation`) so ops can alert
-on SLO breaches through `memory.budget_violations`.
+Every Operation has a `budget_p99_ms` — the p99 latency target, from the `OP_BUDGETS_P99_MS`
+table in `server/settings/catalog.py`, in Loom time: the request's time less its waits on
+model providers and live upstreams (`loom_ms`). When a request's Loom time exceeds it, the
+transport emits a `budget.violated` event on `loom.events` (kind `budget_violation`), a
+sampled per-namespace drill-down that `/v1/admin/budget.violations` reads; the latency
+objective's alerts read `loom.over_budget` on `loom.requests`.
 
 This module lets you tighten or loosen a budget without a redeploy.
 Production use: a new handler's first day in prod gets a loose budget
@@ -230,6 +231,27 @@ def get_overrides() -> BudgetOverrides:
     return _overrides
 
 
+def fallback_ms(op_name: str, *, consumer: str = "") -> int | None:
+    """The budget `op_name` is held to with no runtime override of its own (with
+    `consumer`, that consumer's for the op): the rules after it in the order the module
+    docstring gives. None for an op this build does not declare, or every op ("*")."""
+    from server.settings.catalog import OP_BUDGETS_P99_MS
+
+    declared = OP_BUDGETS_P99_MS.get(op_name)
+    if declared is None:
+        return None
+    if consumer:
+        entry = _overrides.settings_map().get(consumer) or {}
+        value = entry.get(op_name, entry.get(ANY_OP))
+        if value is not None:
+            return _apply(value, declared)
+        own = _overrides.get(op_name)
+        if own is not None:
+            return own
+    value = _overrides.op_settings_map().get(op_name)
+    return _apply(value, declared) if value is not None else declared
+
+
 def declared_budget_ms(op_name: str, declared_ms: int) -> int:
     """The budget the operation declares for THIS request: the shape the
     handler noted (`server.observability.budget_shape`) when
@@ -264,6 +286,35 @@ def effective_budget_ms(op_name: str, declared_ms: int, *, consumer: str | None 
     return held_budget_ms(op_name, declared_budget_ms(op_name, declared_ms), consumer=consumer)
 
 
+def judged_budget_ms(op_name: str, declared_ms: int) -> int:
+    """The budget a request's Loom time (`loom_ms`) is judged by: its effective budget plus
+    the gates' waits its op's budget does not price (`request_work.gate_wait_ms`), which
+    count in its `latency_ms` but not against its op. A budget of 0 is left at 0, so an
+    override that forces violations still does."""
+    from server.core import request_work
+
+    budget = effective_budget_ms(op_name, declared_ms)
+    return budget + request_work.gate_wait_ms() if budget > 0 else budget
+
+
+def loom_ms(elapsed_ms: int) -> int:
+    """A request's Loom time, which its budget judges: `elapsed_ms` less its waits on model
+    providers and live upstreams (`request_work.provider_wait_ms`)."""
+    from server.core import request_work
+
+    return max(0, elapsed_ms - request_work.provider_wait_ms())
+
+
+def ledger_budget_ms(op_name: str, declared_ms: int) -> int:
+    """The `budget_ms` of a request's ledger row, which `sli_minute` compares with its
+    end-to-end `latency_ms`: the judged budget plus its provider waits, so the row is slow
+    exactly when its Loom time is over the budget. A budget of 0 is left at 0."""
+    from server.core import request_work
+
+    budget = judged_budget_ms(op_name, declared_ms)
+    return budget + request_work.provider_wait_ms() if budget > 0 else budget
+
+
 def held_budget_ms(op_name: str, priced_ms: int, *, consumer: str) -> int:
     """The budget a request of `consumer` priced at `priced_ms` (the op's budget, or its
     shape's) is held to: the override registry's resolution scaled by the deployment's
@@ -275,8 +326,10 @@ def held_budget_ms(op_name: str, priced_ms: int, *, consumer: str) -> int:
 
 
 def request_time_left_s(op_name: str) -> float:
-    """Seconds left of the bound request's latency budget for `op_name`: 0 once spent,
-    `inf` with no request bound (a worker pass, a test) or no budget for the op."""
+    """Seconds left of the bound request's judged budget for `op_name` (`judged_budget_ms`):
+    its provider waits, one still in flight included, and the gates' waits the op's budget
+    does not price are left out, as the budget leaves them out. 0 once spent, `inf` with no
+    request bound (a worker pass, a test) or no budget for the op."""
     import time
 
     from server.core import request_work
@@ -286,12 +339,13 @@ def request_time_left_s(op_name: str) -> float:
         from server.operations.registry import OPERATIONS_BY_NAME
 
         op = OPERATIONS_BY_NAME.get(op_name)
-        budget_ms = effective_budget_ms(op_name, op.budget_p99_ms) if op is not None else 0
+        budget_ms = judged_budget_ms(op_name, op.budget_p99_ms) if op is not None else 0
     except Exception:  # noqa: BLE001 — a budget lookup never fails a request
         budget_ms = 0
     if bag is None or budget_ms <= 0:
         return float("inf")
-    return max(0.0, budget_ms / 1000.0 - (time.perf_counter() - bag.began))
+    loom_s = time.perf_counter() - bag.began - request_work.provider_wait_ms() / 1000.0
+    return max(0.0, budget_ms / 1000.0 - loom_s)
 
 
 __all__ = [
@@ -301,5 +355,8 @@ __all__ = [
     "effective_budget_ms",
     "get_overrides",
     "held_budget_ms",
+    "judged_budget_ms",
+    "ledger_budget_ms",
+    "loom_ms",
     "request_time_left_s",
 ]

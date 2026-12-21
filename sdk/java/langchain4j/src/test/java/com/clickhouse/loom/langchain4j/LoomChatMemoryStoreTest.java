@@ -198,7 +198,8 @@ class LoomChatMemoryStoreTest {
   }
 
   @Test
-  void deleteWithoutAdminThrows() {
+  void deleteOfAPartWrittenThreadThrows() {
+    store.updateMessages("m", List.of(UserMessage.from("old")));
     loom.admin = false;
     LoomException e = assertThrows(LoomException.class, () -> store.deleteMessages("m"));
     assertEquals(403, e.status());

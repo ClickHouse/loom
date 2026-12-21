@@ -16,21 +16,26 @@ pass (a request awaiting `run_pass`, a test) the call is a debug line.
 from __future__ import annotations
 
 import contextvars
+import json
 import logging
+import math
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core import org_registry
+from server.core import election_fence, org_registry
 
 log = logging.getLogger(__name__)
 
 # A pass keeps this many noted failures verbatim; the count is unbounded.
 MAX_KEPT = 8
-# A resume cursor is a key or a timestamp, not a payload.
-MAX_CURSOR = 512
+# A resume cursor is keys and timestamps, not a payload. The widest is a retention
+# worker's place in each of its sweeps, about 75 characters a sweep (`pg_sweep.encode`),
+# and the memory worker gains a sweep for each publish kind.
+MAX_CURSOR = 4096
 # A namespace label (LowCardinality(String) on the row).
 MAX_NAMESPACE = 256
 
@@ -62,11 +67,24 @@ class PassContext:
     # The pass left work it could not finish: a worker whose spec names a
     # `behind_interval_seconds` is next run after that instead of its interval.
     behind: bool = False
+    # The worker says the pass moved work although a leg failed, so the behind
+    # interval applies to a partial pass too (`mark_behind(despite_failures=True)`).
+    behind_despite_failures: bool = False
+    # The worker reaches this pass's failed legs again on its own schedule, so a partial
+    # pass waits the interval, not the partial-retry wait (`skip_partial_retry()`).
+    skip_partial_retry: bool = False
     # `code_git_fetch_timeout_s` as the supervisor read it at admission, the value
     # the pass deadline was computed from. A checkout move runs its git steps under
     # it, so an operator raising the setting mid-pass cannot outlast that deadline.
     # None outside a supervised pass.
     git_fetch_timeout_s: float | None = None
+    # When (monotonic) the supervisor cuts this pass at its deadline; None outside a
+    # supervised pass (`time_left`).
+    deadline_at: float | None = None
+    # A pass of a sharded worker on a workers pod (`leader.runs_shards`): each entry's
+    # lease fences its writes, so it stops only when the pod stands aside, never for the
+    # workers lease (`stop_requested`).
+    sharded: bool = False
     # The outcome `status.record_pass(worker)` recorded when this pass's
     # block finished cleanly; None when it recorded none (it raised, it was
     # cancelled, or the worker does not use `record_pass`). The status row
@@ -102,11 +120,22 @@ _current: contextvars.ContextVar[PassContext | None] = contextvars.ContextVar(
 )
 
 
-def begin(worker: str, *, resume_cursor: str = "") -> PassContext:
-    """Bind a fresh context for `worker`'s pass to the current task."""
-    ctx = PassContext(worker=worker, resume_cursor=str(resume_cursor or "")[:MAX_CURSOR])
+def begin(worker: str, *, resume_cursor: str = "", sharded: bool = False) -> PassContext:
+    """Bind a fresh context for `worker`'s pass to the current task, with the workers
+    election's term as it stands now: the pass's leader-only Postgres writes carry it to
+    the end (`server.core.election_fence`), its threads included, never a later term's.
+    With no lease set (a CLI or bench process) it binds nothing: such a process runs no
+    term, and a fenced write there matches nothing."""
+    ctx = PassContext(
+        worker=worker, resume_cursor=str(resume_cursor or "")[:MAX_CURSOR], sharded=sharded
+    )
     _current.set(ctx)
     org_registry.begin_pass(worker)
+    from server.workers import leader
+
+    lease = leader.current()
+    if lease is not None:
+        election_fence.bind(lease.term())
     return ctx
 
 
@@ -119,7 +148,9 @@ class PassStopped(BaseException):
 def stop_requested() -> bool:
     """Inside a supervised pass: the supervisor stopped it, or this process's
     lease has gone stale (a pause, a stalled network) and another may hold it
-    by now. Thread-safe, no ClickHouse call. False outside a pass."""
+    by now; for a sharded pass, this process stands aside instead (draining,
+    drifted, the cell gate shut). Thread-safe, no ClickHouse call. False outside
+    a pass."""
     ctx = _current.get()
     if ctx is None:
         return False
@@ -127,6 +158,8 @@ def stop_requested() -> bool:
         return True
     from server.workers import leader
 
+    if ctx.sharded:
+        return bool(leader.stand_aside_reason())
     lease = leader.current()
     return lease is not None and not lease.fresh()
 
@@ -175,12 +208,51 @@ def record_outcome(worker: str, outcome: dict[str, Any]) -> None:
         pass
 
 
+def time_left() -> float:
+    """Seconds until the supervisor cuts the current pass at its deadline; infinite outside
+    a supervised pass."""
+    ctx = _current.get()
+    if ctx is None or ctx.deadline_at is None:
+        return math.inf
+    return ctx.deadline_at - time.monotonic()
+
+
 def resume_cursor() -> str:
     """The cursor the last pass of this worker left in the store ('' when
     none, or outside a supervised pass). A restarted pass —
     a new colour, a new process — reads where the previous one stopped."""
     ctx = _current.get()
     return ctx.resume_cursor if ctx is not None else ""
+
+
+def resume_pair() -> tuple[str, str] | None:
+    """The [org, namespace] cursor the last pass left; None when it left none or a cursor
+    that is not such a pair."""
+    try:
+        cursor = json.loads(resume_cursor() or "[]")
+    except ValueError:
+        return None
+    if not isinstance(cursor, list) or len(cursor) != 2:
+        return None
+    return str(cursor[0]), str(cursor[1])
+
+
+def resume_key(key: str) -> Any:
+    """The value under `key` of the JSON object the last pass left as its cursor; None when
+    it left no such key, or a cursor that is not such an object."""
+    try:
+        cursor = json.loads(resume_cursor() or "{}")
+    except ValueError:
+        return None
+    return cursor.get(key) if isinstance(cursor, dict) else None
+
+
+def current_cursor() -> str:
+    """The cursor this pass has left so far (`set_cursor`), else the one it resumed from."""
+    ctx = _current.get()
+    if ctx is None:
+        return ""
+    return ctx.cursor or ctx.resume_cursor
 
 
 def set_cursor(value: str) -> None:
@@ -197,6 +269,20 @@ def set_cursor(value: str) -> None:
         pass
 
 
+def set_cursor_key(key: str, value: Any) -> None:
+    """Leave `value` under `key` of this pass's cursor, a JSON object, keeping its other
+    keys: the places of the worker's other steps. A cursor that is not such an object is
+    replaced."""
+    try:
+        cursor = json.loads(current_cursor() or "{}")
+    except ValueError:
+        cursor = {}
+    if not isinstance(cursor, dict):
+        cursor = {}
+    cursor[key] = value
+    set_cursor(json.dumps(cursor, separators=(",", ":")))
+
+
 def mark_idle() -> None:
     """Say this pass found no work: the supervisor sleeps the
     spec's `idle_interval_seconds` (when set) instead of its interval. Never
@@ -211,16 +297,33 @@ def mark_idle() -> None:
         pass
 
 
-def mark_behind() -> None:
+def mark_behind(*, despite_failures: bool = False) -> None:
     """Say this pass left work for the next one: the supervisor sleeps the spec's
-    `behind_interval_seconds` (when set) instead of its interval. Never raises; a call
-    outside a supervised pass is a debug line."""
+    `behind_interval_seconds` (when set) instead of its interval. A pass with a noted
+    failed leg keeps the partial-retry wait unless `despite_failures`, which a worker
+    passes only when it knows its failed legs did not stop the pass's progress. Never
+    raises; a call outside a supervised pass is a debug line."""
     try:
         ctx = _current.get()
         if ctx is None:
             log.debug("pass_context.mark_behind outside a supervised pass")
             return
         ctx.behind = True
+        ctx.behind_despite_failures = despite_failures
+    except Exception:  # noqa: BLE001 — a pass hook never raises into the pass
+        pass
+
+
+def skip_partial_retry() -> None:
+    """Say this pass's failed legs need no sooner pass: the worker reaches them again on
+    its own schedule, so the supervisor waits the interval instead of the partial-retry
+    wait. Never raises; a call outside a supervised pass is a debug line."""
+    try:
+        ctx = _current.get()
+        if ctx is None:
+            log.debug("pass_context.skip_partial_retry outside a supervised pass")
+            return
+        ctx.skip_partial_retry = True
     except Exception:  # noqa: BLE001 — a pass hook never raises into the pass
         pass
 

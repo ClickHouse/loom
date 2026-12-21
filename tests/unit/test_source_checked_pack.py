@@ -105,6 +105,7 @@ def world(monkeypatch):
     monkeypatch.setattr(source_candidates, "chunk_keys", keys)
 
     def passage(name):
+        source_class = "imported" if name.startswith("private") else "asserted"
         return _SearchHit(
             namespace="docs",
             source_uri=name,
@@ -113,9 +114,9 @@ def world(monkeypatch):
             tags=[],
             distance=0.1,
             similarity=0.9,
+            source_class=source_class,
             use_guidance=guidance_for_row(
-                {"source_class": "imported" if name.startswith("private") else "asserted"},
-                code_state="not_applicable",
+                {"source_class": source_class}, code_state="not_applicable"
             ),
         )
 

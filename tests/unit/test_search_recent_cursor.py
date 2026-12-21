@@ -11,7 +11,7 @@ import asyncio
 import base64
 import json
 import re
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from server.core import errors
+from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import parse_iso_dt
 from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
 from server.knowledge.app import knowledge_search as ks
@@ -197,6 +198,7 @@ async def test_a_cursor_from_other_filters_is_refused(monkeypatch: pytest.Monkey
         {"query": "lighthouse keeper"},
         {"tags": ["a"]},
         {"tags_every": True},
+        {"exclude_tags": ["c"]},
         {"since_seconds": 601},
         {"since": "2024-03-01T00:00:00+00:00"},
         {"until": "2024-03-30T00:00:00+00:00"},
@@ -511,6 +513,26 @@ async def test_a_document_served_at_a_page_edge_is_left_out_at_its_other_version
     assert check.params["c_version"] == 2
 
 
+async def test_a_document_whose_newer_version_is_dated_earlier_answers_on_one_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`twice` holds two live versions and the one written last is dated earlier. One
+    read holds both, and the page ends between them: `twice` answers at its version
+    dated latest, on the first page. Fails when the read drops that version for the one
+    written last, whose place is past the page: the next page then reads the dropped
+    version as an answer already given, and `twice` is on no page."""
+    rows = [
+        _page_row("twice", 20, version=1),
+        _page_row("b", 15),
+        _page_row("c", 12),
+        _page_row("twice", 10, version=2),
+        _page_row("e", 5),
+    ]
+    _paged(monkeypatch, rows)
+    pages = await _pages(2)
+    assert pages == [[("n", "twice"), ("n", "b")], [("n", "c"), ("n", "e")]]
+
+
 async def test_more_refused_versions_of_one_date_than_a_page_reads_do_not_stop_the_paging(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -711,6 +733,7 @@ async def test_the_mirrored_pass_continues_after_the_position(
         failed=False,
         unread=False,
         check=check,
+        discoverable=lambda _item: True,
     )
     # The page before ended at version 2 of `docs`/`pier`, dated the 9th.
     after = (datetime(2024, 3, 9, 9), "docs", "pier", 2)
@@ -772,14 +795,21 @@ def _mirrored(
         org="o",
         marked=True,
         discovery_sources={(MIRROR, SID): "n"},
+        stale_sources={},
+        left_out_sources={},
+        searched_sources={(MIRROR, SID): "n"},
         discovery_reader=None,
         failed=False,
         unread=False,
         check=check,
         current=lambda _item: True,
+        discoverable=lambda _item: True,
+        counting=nullcontext,
     )
 
-    async def prepare(org: str, namespaces: list[str]) -> Any:
+    async def prepare(
+        org: str, namespaces: list[str], *, keeps_stale: bool = False, counts_left_out: bool = False
+    ) -> Any:
         return plan
 
     monkeypatch.setattr(source_access, "prepare", prepare)
@@ -843,7 +873,7 @@ def test_the_digest_is_of_the_filters_in_a_canonical_form() -> None:
     assert ks._cursor_digest(base) == ks._cursor_digest(same)
     assert len(ks._cursor_digest(base)) == 64
     assert ks._cursor_digest(base) != ks._cursor_digest(_input(tags=["a", "b"], since_seconds=60))
-    assert search_cursor.filters_digest({"a": [1, 2]}) != search_cursor.filters_digest({"a": [12]})
+    assert filters_digest({"a": [1, 2]}) != filters_digest({"a": [12]})
     # A position round-trips through the text, whatever its address holds.
     position = (datetime(2024, 3, 9, 9), "n", "docs/é|  #1", 3)
     assert search_cursor.decode(search_cursor.encode(position, DIGEST), DIGEST) == position

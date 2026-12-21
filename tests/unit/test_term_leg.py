@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import pytest
@@ -56,8 +56,15 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         }
 
     async def source_reasons(
-        org: str, namespace: str, defs: list[Any], *, strong: bool, max_value_chars: int
+        org: str,
+        namespace: str,
+        defs: list[Any],
+        *,
+        strong: bool,
+        max_value_chars: int,
+        reviewed: dict[str, bool] | None,
     ) -> dict[str, Any]:
+        assert reviewed is None  # a search without `reviewed_only` asks for no review fact
         assert strong is False  # the search path reads without sequential consistency
         state["checked"].append(sorted(d.memory_key for d in defs))
         return {d.memory_key: state["lapsed"].get(d.memory_key) for d in defs}
@@ -84,7 +91,7 @@ async def test_a_governed_hit_carries_and_notes_the_shared_copy_it_serves(
     row = {**_row("definition/arr", "ARR"), "version": 41}
     store["rows"] = [row]
     notes: Notes = {}
-    token = read_receipts._notes.set(notes)
+    token = read_receipts._notes.set(read_receipts._Bag(notes))
     try:
         leg = await term_leg._read("o", "n", "what is ARR", set(), None, "m")
     finally:
@@ -108,7 +115,7 @@ async def test_a_later_page_notes_the_copy_its_check_read(store: dict[str, Any])
     [parked] = (await term_leg._read("o", "n", "what is ARR", set(), None, "m")).hits
     row["version"] = 43  # promoted again with the same text
     notes: Notes = {}
-    token = read_receipts._notes.set(notes)
+    token = read_receipts._notes.set(read_receipts._Bag(notes))
     try:
         [served] = await term_leg.refresh_parked("o", "n", "what is ARR", [parked], whole=False)
     finally:
@@ -158,6 +165,18 @@ async def test_a_name_two_hold_goes_to_the_latest_promotion(store: dict[str, Any
     assert await _keys("annual revenue") == ("complete", ["definition/old"])
 
 
+async def test_named_definitions_list_the_names_each_keeps(store: dict[str, Any]) -> None:
+    """Fails when a definition is listed with a name a later promotion took from it, so
+    knowledge.search's glossary would search it."""
+    store["rows"] = [
+        _row("definition/new", "ARR", age_days=1),
+        _row("definition/old", "Annual revenue", ["ARR", "AR rate"], age_days=5),
+    ]
+    named = await term_leg.named_definitions("o", "n", "annual revenue")
+    assert [d.memory_key for d in named.definitions] == ["definition/old"]
+    assert named.names == {"definition/old": ["Annual revenue", "AR rate"]}
+
+
 async def test_a_copy_not_promoted_from_its_namespace_wide_row_is_not_served(
     store: dict[str, Any],
 ) -> None:
@@ -191,6 +210,9 @@ def _input(**over: Any) -> MemorySearchInput:
         {"legs": ["sessions"]},
         {"page": "p1"},
         {"query": "what is \ud800"},
+        # A governed hit is a shared copy, which no date check can date.
+        {"since": datetime(2026, 11, 2, tzinfo=UTC)},
+        {"until": datetime(2026, 11, 9, tzinfo=UTC)},
     ],
 )
 def test_a_field_asking_for_other_rows_turns_the_leg_off(over: dict[str, Any]) -> None:
@@ -313,20 +335,16 @@ def test_loom_search_keeps_governed_hits_first_through_its_floors() -> None:
 
 
 def test_governed_hits_count_within_the_tracker_verdicts_memory_cap() -> None:
-    from server.memory.app.loom_search.answer_first import _restore_governed
+    from server.memory.app.loom_search.answer_first import HELD_BACK, _restore_governed
     from server.tracker.domain.defect_answer import VERDICT_MEMORY_MAX
 
     governed = [{"memory_key": f"definition/{i}", "governed": True} for i in range(2)]
     rest = [{"memory_key": f"r{i}"} for i in range(VERDICT_MEMORY_MAX)]
-    payload = {
-        "tracker": {"verdict": "duplicate"},
-        "memory": {"results": rest},
-        "withheld": {"reason": "tracker_verdict_leads"},
-    }
+    payload = {"tracker": {"verdict": "duplicate"}, "memory": {"results": rest}}
     _restore_governed(payload, governed)
     keys = [h["memory_key"] for h in payload["memory"]["results"]]
     assert keys[:2] == ["definition/0", "definition/1"] and len(keys) == VERDICT_MEMORY_MAX
-    assert payload["withheld"]["memory"] == 2
+    assert payload[HELD_BACK] == {"memory": {"tracker_verdict_leads": 2}}
 
 
 def test_a_merged_decision_never_goes_above_a_governed_hit() -> None:
@@ -576,7 +594,7 @@ async def test_a_parked_governed_hit_stays_governed_and_reads_no_tags(
     _, tail = term_leg.merge(
         [_hit("a", 0.5)], [_governed("definition/x"), _governed("definition/y")], [], "n", 1
     )
-    page = [search_pages.unparked(search_pages._parked(h)) for h in tail]
+    page = [search_pages.unparked(search_pages.parked_row(h)) for h in tail]
     assert [(h.memory_key, h.governed) for h in page if h] == [
         ("definition/y", True),
         ("a", None),
@@ -587,7 +605,7 @@ async def test_a_parked_governed_hit_stays_governed_and_reads_no_tags(
 
 
 def test_the_verdict_cap_holds_when_the_verdict_cut_nothing() -> None:
-    from server.memory.app.loom_search.answer_first import _restore_governed
+    from server.memory.app.loom_search.answer_first import HELD_BACK, _restore_governed
     from server.tracker.domain.defect_answer import VERDICT_MEMORY_MAX
 
     governed = [{"memory_key": f"definition/{i}", "governed": True} for i in range(2)]
@@ -595,7 +613,7 @@ def test_the_verdict_cap_holds_when_the_verdict_cut_nothing() -> None:
     payload: dict[str, Any] = {"tracker": {"verdict": "new"}, "memory": {"results": rest}}
     _restore_governed(payload, governed)
     assert len(payload["memory"]["results"]) == VERDICT_MEMORY_MAX
-    assert payload["withheld"] == {"memory": 1, "reason": "tracker_verdict_leads"}
+    assert payload[HELD_BACK] == {"memory": {"tracker_verdict_leads": 1}}
 
 
 async def test_whole_bodies_serve_a_long_definition_whole(store: dict[str, Any]) -> None:

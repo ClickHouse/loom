@@ -1,6 +1,7 @@
 """The delete of a drop of undeclared edge links: how many statements it sends, and
 which rows, values and entities each one names. Every statement is a mutation that
-rewrites the parts holding a matching row."""
+rewrites the parts holding a matching row, and none is a lightweight delete: the
+table carries a projection."""
 
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from server.core.ch_params import fits
 from server.memory.store import edge_row_links
 from tests.unit.ch_fake import RecordingCH
 
-_DELETE = "DELETE FROM loom.entity_edge_rows"
+_DELETE = "ALTER TABLE loom.entity_edge_rows DELETE"
 _NAMES = [f"person {n}" for n in range(10)]
 _PAIRS = [(a, b) for i, a in enumerate(_NAMES) for b in _NAMES[i + 1 :]]
 
@@ -163,6 +164,27 @@ async def test_a_rows_entities_are_bound_once_unless_its_two_reads_differ(
     (delete,) = ch.statements(_DELETE, kind="execute")
     assert delete.params["kept"] == [(row, entity) for entity in bound[0]]
     assert delete.params["named"] == [(row, entity) for entity in bound[1]]
+
+
+async def test_a_delete_of_links_is_a_mutation_that_waits_for_every_replica() -> None:
+    # Fails when a delete of links is a lightweight `DELETE FROM`. That masks the links
+    # in their part, and ClickHouse 26.4 builds the projection of a masked part with
+    # the masked links in it, so a read by pair answers a deleted link. Fails too when
+    # the statement returns before the mutation ran: the caller reads the links next.
+    (row,) = _ids(1)
+    ch = RecordingCH()
+    await edge_row_links.delete_links(
+        ch, org="o", namespace="ns", links=[(row, "a" * 64, "alice", "bob")]
+    )
+    await edge_row_links.delete_links_outside(
+        ch, org="o", namespace="ns", values=[(row, "a" * 64)], kept={}, named={}
+    )
+    sent = [" ".join(call.sql.split()) for call in ch.calls]
+    assert len(sent) == 2
+    for sql in sent:
+        assert sql.startswith(f"{_DELETE} WHERE org = {{org:String}} AND namespace = {{ns:String}}")
+        assert sql.endswith("SETTINGS mutations_sync = 2")
+        assert "DELETE FROM" not in sql
 
 
 async def test_no_value_sends_no_delete() -> None:

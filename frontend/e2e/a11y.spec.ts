@@ -1,6 +1,18 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
-import { boxOf, HEALTH_WARNING, installApi, MIN_TARGET_PX, ROUTES } from "./fixtures";
+import {
+  boxOf,
+  codeReposFixture,
+  HEALTH_WARNING,
+  installApi,
+  knowledgeSourcesFixture,
+  MIN_TARGET_PX,
+  NAMESPACE,
+  queuePage,
+  queueRow,
+  repoGroupsFixture,
+  ROUTES,
+} from "./fixtures";
 
 // axe-core on the rendered dashboard (e2e/axe.ts): every route at desktop and phone width,
 // and the shell's dialog and menu open. Any violation fails. Contrast is only measurable
@@ -41,10 +53,10 @@ for (const width of [1400, 375]) {
           value: {
             name: "Triage a failed job",
             situation: "A scheduled job fails",
-            steps: ["Open the runbook in Library", "Check the error"],
+            steps: ["Open the runbook in Documents", "Check the error"],
             graph: {
               nodes: [
-                { id: "runbook", text: "Open the runbook in Library", tool: "knowledge.get" },
+                { id: "runbook", text: "Open the runbook in Documents", tool: "knowledge.get" },
                 { id: "escalate", text: "Escalate to the owner" },
               ],
               edges: [{ src: "runbook", dst: "escalate", condition: "The error is unfamiliar" }],
@@ -57,7 +69,7 @@ for (const width of [1400, 375]) {
     await page.locator("[data-memory-open]").first().click();
     const drawer = page.getByRole("dialog");
     await expect(drawer.getByRole("heading", { name: "Triage a failed job" })).toBeVisible();
-    await expect(drawer.getByText("Start Open the runbook in Library", { exact: true })).toBeVisible();
+    await expect(drawer.getByText("Start Open the runbook in Documents", { exact: true })).toBeVisible();
     await expect(drawer.getByText("The error is unfamiliar", { exact: true })).toBeVisible();
     await expect(drawer.getByText("3 of 5 summarized runs succeeded.")).toBeVisible();
     expect(await violations(page)).toEqual([]);
@@ -66,6 +78,88 @@ for (const width of [1400, 375]) {
     await drawer.getByText("Stored value", { exact: true }).click();
     await expect(stored).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+}
+
+// The dimmed turns around a quote and its flagged words are where contrast can fail.
+for (const width of [1400, 375]) {
+  test(`the review queue's Meetings and chat tab at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    await page.route("**/v1/decision.review_queue", (r) =>
+      r.fulfill({ json: queuePage([queueRow("decision-rollout")]) }),
+    );
+    await page.goto("/admin/review_queue?tab=meetings_chat");
+    const item = page.getByRole("listitem").filter({ hasText: "Roll out payments in Rusk at 18%" });
+    await expect(item.locator("blockquote mark").filter({ hasText: "18%" })).toBeVisible();
+    await expect(item.getByText("Ana Ruiz: Where do we start?")).toBeVisible();
+    await page.waitForTimeout(300); // the rows' entry animation
+    expect(await violations(page)).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+}
+
+// A pair of duplicate memories with its texts open: the key is the row's disclosure, and the
+// row keeps Keep both and its menu in the window. At 375 px the screen is a touch screen, so
+// the key's touch target is measured.
+for (const width of [1400, 375]) {
+  test.describe(`${width} px`, () => {
+    test.use({ viewport: { width, height: 900 }, hasTouch: width === 375, isMobile: width === 375 });
+    test(`the review queue's Duplicates tab with a pair's texts open at ${width} px`, async ({ page }) => {
+      await installApi(page);
+      await page.route("**/v1/memory.dedup_list", (r) =>
+        r.fulfill({
+          json: {
+            clusters: [
+              {
+                canonical_id: "mem-canonical",
+                canonical_key: "profile/home_city",
+                canonical_agent: "claude-code",
+                dup_count: 1,
+                duplicates: [{ memory_id: "mem-duplicate", memory_key: "profile/user_city", agent: "cursor" }],
+              },
+            ],
+          },
+        }),
+      );
+      await page.route("**/v1/knowledge.dedup_list", (r) => r.fulfill({ json: { doc_clusters: [] } }));
+      await page.route("**/v1/memory.get_by_id", (r) => {
+        const { memory_id } = r.request().postDataJSON() as { memory_id: string };
+        const canonical = memory_id === "mem-canonical";
+        return r.fulfill({
+          json: {
+            found: true,
+            memory_id,
+            namespace: NAMESPACE,
+            memory_key: canonical ? "profile/home_city" : "profile/user_city",
+            value: canonical ? "Lives in Berlin" : "The user lives in Berlin, Germany, near the Spree",
+            version: 1,
+            pinned: false,
+            created_at: null,
+          },
+        });
+      });
+      await page.goto("/admin/review_queue?tab=duplicates");
+      const key = page.getByRole("button", { name: "profile/user_city", exact: true });
+      if (width === 375) expect((await boxOf(key)).height).toBeGreaterThanOrEqual(MIN_TARGET_PX);
+      await key.click();
+      await expect(key).toHaveAttribute("aria-expanded", "true");
+      await expect(page.getByText("Lives in Berlin", { exact: true })).toBeVisible();
+      await expect(page.getByText("The user lives in Berlin, Germany, near the Spree")).toBeVisible();
+      for (const name of ["Keep both: profile/user_city", "Actions for profile/user_city"])
+        await expect(page.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
+      await page.waitForTimeout(300); // the rows' entry animation
+      expect(await violations(page)).toEqual([]);
+      expect(
+        await page.evaluate(() => {
+          const main = document.getElementById("main");
+          return Math.max(
+            document.documentElement.scrollWidth - window.innerWidth,
+            main ? main.scrollWidth - main.clientWidth : 0,
+          );
+        }),
+      ).toBeLessThanOrEqual(0);
+    });
   });
 }
 
@@ -217,7 +311,10 @@ test.describe("open overlays", () => {
 
   test("the two header bells", async ({ page }) => {
     await open(page, "/memories");
-    for (const name of [/^Pending approvals/, /^Tasks waiting for a person/]) {
+    // The task bell is named for what waits: "1 task in triage", or "Tasks waiting for a person".
+    const taskBell =
+      /^(Tasks waiting for a person|\d+ (questions? for you|tasks? in triage|tasks? blocked on a person))/;
+    for (const name of [/^Pending approvals/, taskBell]) {
       await page.getByRole("button", { name }).click();
       await expect(page.getByRole("dialog")).toBeVisible();
       expect(await violations(page)).toEqual([]);
@@ -272,6 +369,8 @@ test.describe("open overlays", () => {
         },
       });
     });
+    // A signed-in person picks the credential type before Create token is enabled.
+    await page.getByRole("radio", { name: "Standard token" }).click();
     const create = page.getByRole("button", { name: "Create token" });
     await create.focus();
     await page.keyboard.press("Enter");
@@ -481,11 +580,138 @@ test.describe("open overlays", () => {
     expect(await violations(page)).toEqual([]);
   });
 
+  // A Zoom recording (`turn`) and a Meet export (`marker`), whose muted precision line is
+  // audited for contrast with the rest. The recording's first turn holds a word its vendor
+  // scored low: its mark and the muted line that lists it are audited too.
+  const unsure = { char_start: 16, char_end: 22, asr_confidence: 0.42, offset_ms: 1500 };
+  const unsureLine = "Low confidence: Friday (0.42) at 0:01. Check the recording.";
+  const meetings = {
+    turn: { link: "https://zoom.us/rec/share/abc", files: 1, file: 1, end: 4000, at: "12:34 into the recording" },
+    marker: { link: null, files: 0, file: 0, end: null, at: "12:34 into the meeting" },
+  } as const;
+  for (const width of [1400, 375]) {
+    for (const [precision, m] of Object.entries(meetings)) {
+      test(`the Library preview of a meeting with its turn list at ${precision} precision at ${width} px`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width, height: 900 });
+        await installApi(page, { knowledgeRows: 4 });
+        const content = "Ana: we ship on Friday.\n\nBen: latency is fine.";
+        const turn = (id: number, speaker: string, start: number, end: number, ms: number) => ({
+          turn_id: id,
+          speaker,
+          offset_start_ms: ms,
+          offset_end_ms: m.end === null ? null : ms + m.end,
+          recording_file: m.file,
+          said_at: precision === "turn" ? "2026-09-18T14:00:00Z" : null,
+          permalink: "",
+          char_start: start,
+          char_end: end,
+        });
+        await page.route("**/v1/knowledge.get", (route) => {
+          const body = route.request().postDataJSON() as Record<string, unknown>;
+          return route.fulfill({
+            json: {
+              found: true,
+              source_uri: body.source_uri,
+              title: "Runbook 0: lane 0 recovery",
+              content,
+              revision: 2,
+              tags: [],
+              discussion: {
+                kind: "meeting",
+                title: "Weekly",
+                topic: "",
+                item_time: "2026-09-18T14:00:00Z",
+                recording_link: m.link,
+                recording_files: m.files,
+                time_precision: precision,
+                confidence_available: precision === "turn",
+                low_confidence_spans: precision === "turn" && body.include_turns ? [unsure] : [],
+                participants: [{ name: "Ana Ruiz", email: null }],
+                turns: body.include_turns ? [turn(1, "Ana", 0, 23, 1000), turn(2, "Ben", 25, 46, 754000)] : [],
+                next_turns_cursor: null,
+              },
+            },
+          });
+        });
+        await page.goto("/documents");
+        await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
+        const dialog = page.getByRole("dialog");
+        await expect(dialog.getByText(m.at)).toBeVisible();
+        if (precision === "turn") {
+          await expect(dialog.getByText("Opens at the start.")).toBeVisible();
+          await expect(dialog.getByText(unsureLine)).toBeVisible();
+          await expect(dialog.locator("mark")).toHaveCount(1);
+        } else
+          await expect(
+            dialog.getByText("Times are the transcript's time markers; turns have no end time."),
+          ).toBeVisible();
+        expect(await violations(page)).toEqual([]);
+      });
+    }
+
+    test(`a Library passage row of a transcript with a low-confidence word at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await installApi(page, { knowledgeRows: 4 });
+      const content = "Ana: we ship on Friday.";
+      const hit = {
+        source_uri: "uploads/weekly.vtt",
+        chunk_idx: 0,
+        content,
+        title: "Weekly",
+        section: "",
+        score: 0.8,
+        revision: 2,
+        discussion: {
+          kind: "meeting",
+          title: "Weekly",
+          topic: "",
+          item_time: "2026-09-18T14:00:00Z",
+          recording_link: null,
+          recording_files: 1,
+          time_precision: "turn",
+          confidence_available: true,
+          low_confidence_spans: [unsure],
+          offset_text: "0:01 into the recording",
+          turns: [
+            {
+              turn_id: 1,
+              speaker: "Ana",
+              offset_start_ms: 1000,
+              offset_end_ms: 5000,
+              recording_file: 1,
+              said_at: "2026-09-18T14:00:01Z",
+              permalink: "",
+              char_start: 0,
+              char_end: 23,
+              asr_confidence: 0.81,
+            },
+          ],
+          turn_count: 1,
+          speakers: ["Ana"],
+          turns_truncated: false,
+        },
+      };
+      await page.route("**/v1/knowledge.search", (route) => route.fulfill({ json: { results: [hit] } }));
+      await page.goto("/documents");
+      await expect(page.locator("main [data-doc-row]").first()).toBeVisible();
+      await page.getByRole("button", { name: "Find a passage" }).click();
+      const panel = page.getByRole("region", { name: "Find a passage" });
+      const field = panel.getByRole("textbox", { name: "Passage to find" });
+      await field.fill("ship date");
+      await field.press("Enter");
+      await expect(panel.getByText(unsureLine)).toBeVisible();
+      await expect(panel.locator("mark")).toHaveCount(1);
+      expect(await violations(page)).toEqual([]);
+    });
+  }
+
   test("the Library's collections, a collection's menu, Share and the New collection dialog", async ({ page }) => {
     // Under 1280 px, where the select lists the places (the tree's own scan is in
     // library-tree.spec.ts).
     await page.setViewportSize({ width: 1100, height: 900 });
-    await open(page, "/library");
+    await open(page, "/documents");
     await page.getByRole("button", { name: "Show the documents of" }).click();
     await expect(page.locator("[cui-select-item]").first()).toBeVisible();
     expect(await violations(page)).toEqual([]);
@@ -502,6 +728,38 @@ test.describe("open overlays", () => {
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "New collection" }).click();
     await expect(page.getByRole("dialog", { name: "New collection" })).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+  });
+
+  test("the Repositories page's groups, a group's menu and the New group dialog", async ({ page }) => {
+    // The caller maintains the trunk and 25.8, so it may group them.
+    const repos = codeReposFixture().map((r) =>
+      r.branch === "25.7" ? r : { ...r, my_status: "member" as const, my_role: "admin" as const },
+    );
+    await installApi(page, { codeRepos: repos, repoGroups: repoGroupsFixture() });
+    await page.goto("/repositories");
+    const groups = page.getByRole("region", { name: "Repository groups" });
+    await expect(groups.getByRole("button", { name: "Request access: ClickHouse/ClickHouse @ 25.7" })).toBeVisible();
+    await expect(groups.getByText("and 1 repository you cannot see")).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    await groups.getByRole("button", { name: "Actions for clickhouse-releases" }).click();
+    await expect(page.getByRole("menuitem", { name: /Edit/ })).toHaveAttribute("aria-disabled", "true");
+    expect(await violations(page)).toEqual([]);
+    await page.keyboard.press("Escape");
+    await groups.getByRole("button", { name: "New group" }).click();
+    await expect(page.getByRole("dialog", { name: "New repository group" })).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+  });
+
+  test("a repository's Agent use tab", async ({ page }) => {
+    const repos = codeReposFixture().map((r) =>
+      r.branch === "25.7" ? r : { ...r, my_status: "member" as const, my_role: "viewer" as const },
+    );
+    await installApi(page, { codeRepos: repos });
+    await page.goto("/repositories?repo=code-clickhouse&tab=agent-use");
+    await expect(page.getByRole("tab", { name: "Agent use" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("table", { name: "By client" })).toBeVisible();
+    await expect(page.getByText("Reads and searches checked", { exact: true }).first()).toBeVisible();
     expect(await violations(page)).toEqual([]);
   });
 
@@ -721,5 +979,117 @@ for (const [width, touch] of [
         await expect(rows.nth(0)).toContainText("shared-handbook");
       }
     });
+  });
+}
+
+// The Library's Sources panel on each tab, a source's details, a namespace's settings on
+// each tab and a collection's settings, at desktop and phone width.
+for (const width of [1400, 375]) {
+  test.describe(`the Sources panel and the settings' tabs at ${width} px`, () => {
+    test.use({ viewport: { width, height: 900 } });
+    const sources = knowledgeSourcesFixture();
+
+    for (const query of ["sources=open", "sources=open&sources_tab=catalogue", "sources=open&sources_tab=live"]) {
+      test(`/library?${query} has no WCAG A/AA violations`, async ({ page }) => {
+        await installApi(page, { memoryRows: 8, knowledgeRows: 4, knowledgeSources: sources });
+        await page.goto(`/library?${query}`);
+        await expect(page.getByRole("tablist", { name: "Document sources" })).toBeVisible();
+        await page.waitForLoadState("networkidle");
+        expect(await violations(page)).toEqual([]);
+      });
+    }
+
+    test("a source's details", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources });
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...sources[0], documents: [] } }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "design-docs" });
+      await expect(dialog.getByRole("heading", { name: "Jobs", exact: true })).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a source's Access section with an Explain access answer", async ({ page }) => {
+      await installApi(page, {
+        knowledgeRows: 4,
+        knowledgeSources: sources,
+        accessExplain: { reads: true, codes: ["namespace_grant", "listed_email"] },
+      });
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...sources[0], documents: [] } }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      const explain = page.getByRole("dialog", { name: "design-docs" }).getByRole("form", { name: "Explain access" });
+      await explain.getByLabel("Item").fill("docs/runbook.md");
+      await explain.getByLabel("Person").fill("ana@example.com");
+      await explain.getByRole("button", { name: "Explain", exact: true }).click();
+      await expect(page.getByRole("list", { name: "Reasons" }).getByRole("listitem")).toHaveCount(2);
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a namespace's settings on each tab", async ({ page }) => {
+      await installApi(page);
+      const info = {
+        found: true,
+        namespace: NAMESPACE,
+        owner_email: "e2e@example.com",
+        description: "",
+        tags: [],
+        active: true,
+        visibility: "private",
+        requires_approval: false,
+        join_policy: "inherit",
+        captured_conflict_policy: "manual_review",
+        capture_generation_io: null,
+        classification: "standard",
+        kind: "memory",
+        consolidation_enabled: false,
+        conflict_threshold: null,
+        daily_cost_cap_usd: 5,
+        created_at: "",
+        updated_at: "",
+      };
+      await page.route("**/v1/namespace.get", (route) => route.fulfill({ json: info }));
+      await page.goto("/spaces");
+      await page.getByRole("button", { name: `Actions for ${NAMESPACE}` }).click();
+      await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: `Settings · ${NAMESPACE}` });
+      await expect(dialog.getByLabel("Description")).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+      for (const name of ["Answers", "Governance", "Vector search"]) {
+        await dialog.getByRole("tab", { name }).click();
+        await expect(dialog.getByRole("tab", { name })).toHaveAttribute("aria-selected", "true");
+        await page.waitForLoadState("networkidle");
+        expect(await violations(page)).toEqual([]);
+      }
+    });
+
+    test("a collection's Settings…", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4 });
+      await page.goto("/documents?collection=col-handbook");
+      await page.getByRole("button", { name: "Actions for col-handbook" }).click();
+      await page.getByRole("menuitem", { name: "Settings…" }).click();
+      const dialog = page.getByRole("dialog", { name: "Settings · col-handbook" });
+      await expect(dialog.getByRole("tab", { name: "General" })).toHaveAttribute("aria-selected", "true");
+      expect(await violations(page)).toEqual([]);
+    });
+  });
+}
+
+// Add document with an audio file picked: its transcription options, at desktop and phone width.
+for (const width of [1400, 375]) {
+  test(`Add document's transcription options for an audio file at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "/documents");
+    await page.getByRole("main").getByRole("button", { name: "Add document", exact: true }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Add document", exact: true });
+    await dialog
+      .getByLabel("Choose a file to upload")
+      .setInputFiles({ name: "standup.m4a", mimeType: "audio/mp4", buffer: Buffer.from("audio") });
+    await expect(dialog.getByRole("group", { name: "Transcription" })).toBeVisible();
+    expect(await violations(page)).toEqual([]);
   });
 }

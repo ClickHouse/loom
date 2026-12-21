@@ -24,6 +24,19 @@ export async function repositoryText(tree: string, file: string): Promise<string
   return null;
 }
 
+/** The sorted file names in `dir`, a directory named from the repository's root, or null in a
+ *  checkout without its top-level tree (a frontend-only one). A checkout with that tree must
+ *  have the directory, as `repositoryText` requires of a file. */
+export async function repositoryFiles(dir: string): Promise<string[] | null> {
+  type Fs = { existsSync(p: string): boolean; readdirSync(p: string): string[] };
+  const fs = (await import(/* @vite-ignore */ "node:" + "fs")) as Fs;
+  const path = onDisk(`../../../${dir}`);
+  if (fs.existsSync(path)) return fs.readdirSync(path).sort();
+  const tree = dir.split("/")[0];
+  if (fs.existsSync(onDisk(`../../../${tree}`))) throw new Error(`${tree} is here but ${path} is not`);
+  return null;
+}
+
 /** The generated op table's source, or null in a frontend-only checkout. */
 export const generatedOpsText = () => repositoryText("sdk/typescript", "src/generated/ops.ts");
 

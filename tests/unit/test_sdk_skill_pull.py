@@ -13,6 +13,7 @@ in the shape of the wire models. No network and no clock.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -22,7 +23,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli, skills
+from loom import cli, cli_output, cli_skill_pull, skills
 from loom.skills import LOCK_FILE, NAMESPACE_TOKEN, FolderError, Lock, PullError
 
 from server.identity.api.models_skills import (
@@ -33,6 +34,8 @@ from server.identity.api.models_skills import (
     SkillRow,
 )
 from server.identity.domain import skill_format as sf
+from tests.unit.cli_commands import parsed, session_of
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.tracked_files import ROOT
 
 FIXTURE = json.loads((ROOT / "tests" / "fixtures" / "skill_manifest.json").read_text("utf-8"))
@@ -119,6 +122,8 @@ class _Server:
         self.revisions: dict[tuple[str, str], dict[str, Any]] = {}
         self.listed: dict[str, list[dict[str, Any]]] = {}
         self.refused: set[str] = set()
+        # The keys every `skill.list` answer carries beside its fields.
+        self.noted: dict[str, Any] = {}
         # The bearer is no longer accepted.
         self.expired = False
 
@@ -153,7 +158,7 @@ class _Server:
         if op == "skill.list":
             rows = self.listed.get(body["namespace"], [])
             listing = SkillListOutput(total=len(rows)).model_dump(mode="json")
-            return httpx.Response(200, json={**listing, "skills": rows})
+            return httpx.Response(200, json={**listing, "skills": rows, **self.noted})
         if op == "skill.check":
             return httpx.Response(
                 200, json={"ok": True, "name": "notes", "content_sha256": "0" * 64}
@@ -267,7 +272,8 @@ def test_a_lock_of_another_format_or_shape_is_refused(tmp_path: Path) -> None:
 
 def test_the_lock_holds_no_credential(to: Path) -> None:
     """Fails when the lock records anything of the address but scheme, host, port and
-    path, or a field beyond the documented ones."""
+    path, or a field beyond the documented ones; or when the refusal of an address that
+    is not a URL carries another error."""
     address = "https://user:secret@Example.invalid:8443/loom/?api_key=k123#frag"
     lock = skills.write_skill(_answer(), to, server=address)
     text = (to / "deploy-notes" / LOCK_FILE).read_text("utf-8")
@@ -289,6 +295,10 @@ def test_the_lock_holds_no_credential(to: Path) -> None:
     }
     with pytest.raises(PullError, match="not an http"):
         skills.write_skill(_answer(), to, server="file:///etc", force=True)
+    with pytest.raises(PullError) as unread:
+        skills.write_skill(_answer(), to, server="https://ci:made-up%40git.example", force=True)
+    assert str(unread.value) == "the server's address is not a URL"
+    assert unread.value.__cause__ is None and unread.value.__context__ is None
 
 
 # ---------------------------------------------------------------- pull
@@ -361,6 +371,73 @@ def test_pull_writes_plain_files_and_a_second_pull_replaces_them(
     assert first["content_sha256"] != second["content_sha256"]
     assert sorted(_tree(folder)) == [LOCK_FILE, "LICENSE", "SKILL.md"]
     assert sorted(p.name for p in to.iterdir()) == ["deploy-notes"]
+
+
+def test_pull_prints_the_servers_notes_on_standard_error(
+    server: _Server, to: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a pull says what it wrote without what the read says the server did not
+    apply or could not read, in text or under `--json`, whose object describes the folder
+    and holds neither key; when the notes change what is printed; or when a pull refused
+    from the answer says so without them or before them."""
+    server.serve(_answer())
+    plain = []
+    for flags in ((), ("--json",)):
+        assert _pull(to, *flags) == 0
+        plain.append(capsys.readouterr())
+        assert plain[-1].err == ""
+    server.serve({**_answer(), **NOTED})
+    for flags, before in zip(((), ("--json",)), plain, strict=True):
+        assert _pull(to, *flags) == 0
+        printed = capsys.readouterr()
+        assert (printed.out, printed.err) == (before.out, NOTES)
+    # The answer holds no such skill; a revision that was never published; a write that
+    # fails.
+    server.serve({**_answer(name="none"), **NOTED, "found": False})
+    assert _pull(to, skill="team/none") == 1
+    refused = "loom skill pull: no such skill or revision; nothing was written\n"
+    assert capsys.readouterr().err == NOTES + refused
+    server.serve({**_answer(name="wip", revision=2, state="draft"), **NOTED})
+    assert _pull(to, skill="team/wip") == 1
+    err = capsys.readouterr().err
+    assert err.startswith(NOTES + "loom skill pull: ") and err.endswith("nothing was written\n")
+
+    def fail(path: Path, data: bytes) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(skills, "_create", fail)
+    assert _pull(to) == 2
+    err = capsys.readouterr().err
+    assert err.startswith(NOTES + "loom skill pull: ")
+    assert err.endswith("the folder was not changed\n")
+
+
+def test_status_prints_the_notes_of_each_list_once(
+    server: _Server, to: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the report is printed without what the lists it was made from say the
+    server did not apply or could not read, in text or under `--json`, whose list of
+    copies holds neither key; when a line the lists of two namespaces both carry is
+    printed twice; or when the notes change the report."""
+    first = server.serve(_answer())
+    second = server.serve(_answer(namespace="apps", name="runbook"))
+    assert _pull(to) == 0
+    assert _pull(to, skill="apps/runbook") == 0
+    server.listed = {"team": [_row(first)], "apps": [_row(second)]}
+    capsys.readouterr()
+    status = ["skill", "status", str(to)]
+    plain = []
+    for flags in ((), ("--json",)):
+        assert cli.main([*status, *flags]) == 0
+        plain.append(capsys.readouterr())
+        assert plain[-1].err == ""
+    server.noted = NOTED
+    server.calls.clear()
+    for flags, before in zip(((), ("--json",)), plain, strict=True):
+        assert cli.main([*status, *flags]) == 0
+        printed = capsys.readouterr()
+        assert (printed.out, printed.err) == (before.out, NOTES)
+    assert [sent["namespace"] for _, sent in server.calls] == ["apps", "team"] * 2
 
 
 def test_pull_refusals(
@@ -444,6 +521,100 @@ def test_pull_refusals(
     # An answer for another skill than the one asked for.
     server.revisions[("team", "asked")] = _answer(name="answered")
     refused(says="the server answered another skill", skill="team/asked")
+
+
+def test_the_pull_commands_carry_the_session_options(
+    server: _Server, to: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command a refused pull names, or the `pull` line of a copy that is
+    behind, in the text or in `pull` of its `--json` row, leaves out the `--org` and
+    `--server` the run was given: copied, it pulls from the server and org of the default
+    session."""
+    session = ["--org", "acme", "--server", "https://loom.example"]
+    tail = " --org acme --server https://loom.example"
+    unpublished = SkillGetOutput(
+        found=True, namespace="team", name="new", kind="team", state="unpublished"
+    )
+    server.revisions[("team", "new")] = unpublished.model_dump(mode="json")
+    assert _pull(to, *session, skill="team/new") == 1
+    line = capsys.readouterr().err.splitlines()[-1].strip()
+    assert line == f"loom skill pull team/new --to {to} --revision N{tail}"
+    # `N` stands for the number the reader picks.
+    by_number = parsed(line.replace("--revision N", "--revision 1"))
+    assert (by_number.skill, by_number.to, by_number.revision) == ("team/new", str(to), 1)
+    assert (by_number.org, by_number.server) == ("acme", "https://loom.example")
+
+    server.serve(_answer(name="behind"))
+    assert _pull(to, *session, skill="team/behind") == 0
+    server.listed["team"] = [_row(_answer(FILES[:2], name="behind", revision=2))]
+    capsys.readouterr()
+    assert cli.main(["skill", "status", str(to), *session]) == 1
+    pull = f"loom skill pull team/behind --to {to}{tail}"
+    assert f"\n  {pull}\n" in capsys.readouterr().out
+    assert session_of(pull) == ("acme", "https://loom.example", None)
+    assert cli.main(["skill", "status", str(to), "--json", *session]) == 1
+    (report,) = json.loads(capsys.readouterr().out)
+    assert report["pull"] == pull
+
+
+def test_the_pull_command_of_a_status_row_holds_no_credential_of_the_server_address(
+    server: _Server, to: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `pull` of a `--json` row, or anything else the status prints, holds
+    the fragment of the `--server` the run was given, where a credential can ride."""
+    held = ["--server", "https://loom.example#s3cret"]
+    server.serve(_answer(name="behind"))
+    assert _pull(to, *held, skill="team/behind") == 0
+    server.listed["team"] = [_row(_answer(FILES[:2], name="behind", revision=2))]
+    capsys.readouterr()
+    pull = f"loom skill pull team/behind --to {to} --server https://loom.example"
+    assert cli.main(["skill", "status", str(to), "--json", *held]) == 1
+    printed = capsys.readouterr()
+    (report,) = json.loads(printed.out)
+    assert report["pull"] == pull and "#" not in pull
+    assert "s3cret" not in printed.out + printed.err
+    assert cli.main(["skill", "status", str(to), *held]) == 1
+    printed = capsys.readouterr()
+    assert f"\n  {pull}\n" in printed.out and "s3cret" not in printed.out + printed.err
+    # An address the printer cannot show: the field holds the placeholder as one word.
+    hidden = argparse.Namespace(server="https://ci:8443/s3cret@loom.example")
+    (folder, lock), *_ = cli_skill_pull._locks([str(to)])[0]
+    rows = {"team/behind": {"published_revision": 2, "content_sha256": "0" * 64}}
+    session = cli_output.session_words(hidden)
+    report = cli_skill_pull.copy_report(folder, lock, "https://loom.example", rows, session)
+    assert report["pull"] == f"loom skill pull team/behind --to {to} --server '<server-url>'"
+
+
+def test_the_address_a_lock_holds_is_shown_without_credential_query_or_fragment(
+    server: _Server, to: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the status line, the `server` of a `--json` row or the refusal of a
+    pull into a folder that holds another skill shows the `user:password@`, the query
+    or the fragment of the address a lock holds."""
+    held, shown = "https://ci:made-up@loom.example/base?key=word#frag", "https://loom.example/base"
+    server.serve(_answer())
+    assert _pull(to) == 0
+    folder = to / "deploy-notes"
+    (folder / LOCK_FILE).write_text(json.dumps({**_lock(folder), "server": held}))
+
+    def printed() -> str:
+        # Without the folder's own path, which the test's name is part of.
+        both = capsys.readouterr()
+        text = (both.out + both.err).replace(str(to), "")
+        assert not any(mark in text for mark in ("ci:", "made-up", "@", "key=word", "frag"))
+        return text
+
+    printed()
+    assert cli.main(["skill", "status", str(to)]) == 1
+    assert f"unchanged, pulled from another server ({shown})\n" in printed()
+    (found, lock), *_ = cli_skill_pull._locks([str(to)])[0]
+    report = cli_skill_pull.copy_report(found, lock, "http://example.invalid", {}, [])
+    assert (lock.server, report["server"]) == (held, shown)
+    assert cli.main(["skill", "status", str(to), "--json"]) == 1
+    assert json.loads(printed())[0]["server"] == shown
+    server.serve(_answer(namespace="other"))
+    assert _pull(to, skill="other/deploy-notes") == 1
+    assert f"holds team/deploy-notes pulled from {shown}; `force` replaces it" in printed()
 
 
 BAD_PATHS = [
@@ -752,6 +923,20 @@ def test_status(
     assert _pull(only, "--unreviewed", skill="team/wip") == 0
     assert cli.main(["skill", "status", str(only)]) == 0
     assert "not reviewed" not in capsys.readouterr().out
+
+
+def test_status_without_a_session_names_the_sign_in_for_its_profile(
+    server: _Server, to: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the `loom login` named to a run whose `--profile` holds no session
+    leaves the profile out (copied, it stores the session under the default profile), or
+    carries the run's `--org`, which `loom login` reads as the cell to sign in at."""
+    assert cli.main(["skill", "status", str(to), "--org", "acme", "--profile", "work"]) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and server.requests == 0
+    assert err == "loom skill status: not signed in; run `loom login --profile work`\n"
+    login = err.split("`")[1]
+    assert session_of(login) == (None, None, "work") and parsed(login).cmd == "login"
 
 
 def test_status_exits_2_on_an_error(

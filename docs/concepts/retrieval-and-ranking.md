@@ -61,7 +61,12 @@ adding one costs a statement, not a second system.
 
 **The vector legs scan, with no vector index.** The scan is exact, or, where
 [codes-first reads](../architecture/clickhouse.md#vector-storage) apply, a pass over
-quantized codes keeps a candidate pool and rescores it at full precision.
+quantized codes keeps a candidate pool and rescores it at full precision. The fact read
+of `bm25_hybrid` is exact wherever its predicate tests a distance in the WHERE. Past
+`LOOM_MEMORY_SEARCH_BM25_CODES_MIN_ROWS` a search that reads the namespace whole asks
+that test of the nearest rows, and the read is codes first where codes-first reads apply
+([search cost per
+tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)).
 
 **The key axis** is on per namespace when its keys are reused (`LOOM_MEMORY_SEARCH_KEY_AXIS=auto`,
 threshold `LOOM_MEMORY_SEARCH_KEY_AXIS_AUTO_REUSE_SHARE`): reading two vector columns
@@ -135,10 +140,32 @@ earn those terms at all: leaving out `extracted` keeps an inference from outrank
 statement on its priors.
 
 **Reranker.** `rerank` on the request, or the namespace's `rerank_endpoint`, sends the
-pool to a reranker (`builtin:openai[:model]`, `builtin:cohere[:model]`, or the name of an
-endpoint the operator configured in `LOOM_RERANK_ENDPOINTS_JSON`; a URL is refused). The pool is widened first (`LOOM_MEMORY_SEARCH_POOL_MULTIPLIER_RERANK`),
-because a reranker only reorders what the first stage surfaced. It fails open and never
-drops a candidate.
+pool to a reranker (`builtin:openai[:model]`, `builtin:cohere[:model]`,
+`builtin:local[:alias]`, or the name of an endpoint the operator configured in
+`LOOM_RERANK_ENDPOINTS_JSON`; a URL is refused). The pool is widened first
+(`LOOM_MEMORY_SEARCH_POOL_MULTIPLIER_RERANK`), because a reranker only reorders what the
+first stage surfaced. It fails open and never drops a candidate.
+
+`builtin:local` scores each candidate against the query with a cross-encoder on the
+server's CPU: it needs no key and sends no candidate text anywhere, so it is allowed
+behind a required inference gateway. Its aliases are `jina-v1-tiny`, the default
+(jina-reranker-v1-tiny-en), and `jina-v1-turbo` (jina-reranker-v1-turbo-en), both
+Apache-2.0; each reads at most 512 tokens of the query and a candidate's excerpt
+together. It scores the first 30 candidates of the pool, orders them by score (ties in
+fused order) and keeps the rest after them. A deployment serves the aliases
+`LOOM_LOCAL_RERANKERS` lists (`jina-v1-tiny` by default; empty turns it off), where the
+`local-embedder` extra is installed (the image and Loom Lite have it). A name the server
+cannot run (an alias it does not serve, or any alias without fastembed) is refused
+(422), as is a code or knowledge search default naming one at start. Its files are
+pinned by sha256, and only the image carries `jina-v1-tiny`. Any alias whose files are
+missing, `jina-v1-tiny` on Loom Lite and a source install and `jina-v1-turbo`
+everywhere, is fetched from `huggingface.co` the first time a search names it, where its
+model directory is writable and the host is reachable; under the Helm chart's read-only
+root filesystem that takes a derived image or a writable directory ([local
+reranker](../operations/deployment.md#providers)). Searches keep their fused order until
+it lands. While a model loads, or while one search's inference runs and another waits
+for it, a search keeps its fused order at once and says so in `degraded`. The query an
+inference reads is cut to its first 2,000 characters.
 
 Pass `rerank` when the order of the pool matters more than one more call per search. To
 measure that on your own queries, run each query with `rerank` and with `rerank="none"`

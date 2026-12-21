@@ -1,5 +1,5 @@
 import type { JoinResponse } from "../api";
-import { joinMembership, leaveMembership, withdrawRequest } from "./waitingRequests";
+import { joinMembership, leaveMembership, withdrawRequest } from "./membership";
 import { toast, toastError } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { invalidateShared } from "./sharedReads";
@@ -37,6 +37,16 @@ export type JoinPolicy = "open" | "approval" | "closed";
  *  the account joins. */
 export function joinsThroughCreator(delegated: boolean, classification: string | undefined): boolean {
   return delegated && classification !== "restricted";
+}
+
+/** Where a delegated token is told its creator joins: its own join would admit nothing. A
+ *  closed rule admits no join at all, so its chip keeps the rule's own hint. */
+export function creatorJoins(
+  joinPolicy: string | undefined,
+  classification: string | undefined,
+  delegated: boolean,
+): boolean {
+  return joinPolicy !== "closed" && joinsThroughCreator(delegated, classification);
 }
 
 export function joinState(input: {

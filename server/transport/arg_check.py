@@ -14,32 +14,46 @@ store an empty outcome. This module names such keys so the transports can say so
 An op that changes state (any op that is not ``Operation.read_only``: WRITER
 or above, audited, or marked ``writes``) refuses a key that is a close match
 for one of its fields (`refusal`): the caller meant that field, and the write
-it would have made is not the one it asked for. Every other unknown key is
+it would have made is not the one it asked for. Its message writes the key as a
+quoted name (`quoted_name`), or as `(name not shown)` when the quoted form is past
+the bound on a listed name. Every other unknown key is
 served and reported — a client a release behind the server keeps working.
+
+The names a call may carry (`known_fields`, `TRANSPORT_KEYS`, `IDENTITY_KEYS`) are
+defined in `server.operations.arguments`, which `skill.check` reads too.
+
+MCP's `loom_search` answer names one more: the `namespace` the screen dropped from the
+call (`search_ignored_block`).
+
+An identity field UTF-8 cannot encode, and an org or a namespace name past its bound, is
+refused by its field's name (`unservable_name`).
+
+A call whose unread argument names cannot all be listed is refused
+(`unlisted_names_refusal`), so `ignored_args` always names every key the op did not read.
+
+An argument nested deeper than `MAX_NESTING` is refused by name, written as a quoted name
+or left out when that name is not shown (`nesting_refusal`), and an answer nested deeper
+than the encoder writes is served cut and noted (`served`).
 """
 
 from __future__ import annotations
 
 import difflib
-import json
-from functools import lru_cache
+import re
+from collections.abc import Iterator
+from contextvars import ContextVar
 from typing import Any
 from urllib.parse import quote
 
-from pydantic import AliasChoices, AliasPath, BaseModel
+from pydantic import BaseModel, TypeAdapter
 
-# Keys the transports read off the raw arguments themselves (consumer,
-# traffic class, explain for the MCP lean shape, and the idempotency key MCP
-# pops before validation). Never "ignored".
-TRANSPORT_KEYS: frozenset[str] = frozenset(
-    {"consumer", "traffic_class", "explain", "_idempotency_key", "idempotency_key"}
-)
-# The identity tuple (and the run a call joins). The SDKs and the dashboard client
-# send it on every call whatever the op takes, so naming them on each answer
-# would be noise, not a lost write.
-IDENTITY_KEYS: frozenset[str] = frozenset(
-    {"org", "namespace", "agent", "user_id", "session_id", "run_id"}
-)
+from server.core.errors import ValidationError
+from server.core.hashing import valid_unicode
+from server.core.listed_names import NAME_NOT_SHOWN, names_fit, quoted_name
+from server.core.naming import sent_name_refusal
+from server.core.nesting import ANSWER_CUT, ANSWER_WRAP, MAX_NESTING, cut_copy, nests_past
+from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
+from server.transport._common import NAMESPACE_FIELDS
 
 
 def asks_namespace(op_name: str) -> bool:
@@ -50,95 +64,76 @@ def asks_namespace(op_name: str) -> bool:
     return op_name.startswith("tracker.")
 
 
+# The input fields in which a call names one org.
+ORG_FIELDS: tuple[str, ...] = ("org", "from_org")
+
+
+def unservable_name(args: Any) -> ValidationError | None:
+    """The 422 for a call no gate may read a name of, else None: an identity field that
+    holds a lone surrogate (half of a UTF-16 pair, which JSON can carry and UTF-8 cannot
+    encode), named first in alphabetical order, then an org (`ORG_FIELDS`) or a namespace
+    (`NAMESPACE_FIELDS`) past the bound a call may send (`sent_name_refusal`). It names the
+    field and never the value: no stored row holds a lone surrogate, and no limiter key,
+    cache entry, statement or ledger row is to hold a name past its bound. The bound is the
+    length alone, of a new name and of one in use: which names may start a namespace is
+    judged after it, where the name is registered (`namespace_autoregister.refuse_new_name`).
+    A value that is not a string is the model's to refuse."""
+    if not isinstance(args, dict):
+        return None
+    for name in sorted(IDENTITY_KEYS):
+        value = args.get(name)
+        if isinstance(value, str) and not valid_unicode(value):
+            return ValidationError(
+                f"`{name}` holds a lone surrogate (half of a UTF-16 pair), which UTF-8 "
+                "cannot encode",
+                field=name,
+            )
+    for name in ORG_FIELDS:
+        value = args.get(name)
+        if isinstance(value, str) and (reason := sent_name_refusal("org", value)):
+            return ValidationError(f"`{name}`: {reason}", field=name)
+    for name in NAMESPACE_FIELDS:
+        value = args.get(name)
+        if isinstance(value, str) and (reason := sent_name_refusal("namespace", value)):
+            return ValidationError(f"`{name}`: {reason}", field=name)
+    return None
+
+
 # difflib ratio at or above which an unknown key is read as a misspelling of
 # a field ("namepsace" → "namespace", "tag" → "tags", "memory_keys" →
 # "memory_key"). Below it the key is reported without a suggestion.
 CLOSE_MATCH_CUTOFF = 0.8
 
 
-def _alias_names(alias: Any) -> list[str]:
-    if isinstance(alias, str):
-        return [alias]
-    if isinstance(alias, AliasChoices):
-        out: list[str] = []
-        for choice in alias.choices:
-            out.extend(_alias_names(choice))
-        return out
-    if isinstance(alias, AliasPath):
-        first = alias.path[0] if alias.path else None
-        return [first] if isinstance(first, str) else []
-    return []
-
-
-@lru_cache(maxsize=2048)
-def known_fields(
-    model: type[BaseModel], *, include_forbidden: bool = False
-) -> frozenset[str] | None:
-    """Every key `model` reads at the top level — field names and their
-    aliases — or None when the model keeps extras itself (``extra='allow'``)
-    or refuses them (``extra='forbid'``, unless ``include_forbidden`` is set),
-    where nothing is silently lost."""
-    extra = model.model_config.get("extra")
-    if extra == "allow" or (extra == "forbid" and not include_forbidden):
-        return None
-    names: set[str] = set()
-    for name, info in model.model_fields.items():
-        names.add(name)
-        names.update(_alias_names(info.alias))
-        names.update(_alias_names(info.validation_alias))
-    return frozenset(names)
+def _unknown(model: type[BaseModel], args: Any) -> Iterator[str]:
+    """The top-level keys of `args` that `model` would silently drop, in the call's order."""
+    if not isinstance(args, dict) or not args:
+        return
+    known = known_fields(model)
+    if known is None:
+        return
+    skip = TRANSPORT_KEYS | IDENTITY_KEYS
+    yield from (k for k in args if isinstance(k, str) and k not in known and k not in skip)
 
 
 def unknown_args(model: type[BaseModel], args: Any) -> list[str]:
-    """The top-level keys of `args` that `model` would silently drop."""
-    if not isinstance(args, dict) or not args:
-        return []
-    known = known_fields(model)
-    if known is None:
-        return []
-    skip = TRANSPORT_KEYS | IDENTITY_KEYS
-    return sorted(k for k in args if isinstance(k, str) and k not in known and k not in skip)
+    """The top-level keys of `args` that `model` would silently drop, sorted."""
+    return sorted(_unknown(model, args))
 
 
-# Reserve a fixed share of a private op's response for argument names.
-_PRIVATE_IGNORED_ARGUMENT_BYTES = 1024
-PRIVATE_ARGUMENT_NAME_ERROR = "Ignored argument names are invalid or too large"
+UNLISTED_NAMES_ERROR = (
+    "The call holds argument names the operation does not read that are empty, not valid "
+    "UTF-8 or too long to list; nothing ran"
+)
 
 
-def bounded_json_string_size(value: str, budget: int) -> int | None:
-    """The value's escaped JSON size, or None if it cannot be echoed."""
-    if len(value) > budget:
+def unlisted_names_refusal(op: Any, args: Any) -> dict[str, Any] | None:
+    """The 422 detail for a call whose unread argument names cannot all be listed
+    (`names_fit`), else None. Every op, read or write. It names no key: `ignored_args`
+    and `X-Loom-Ignored-Args` list every unread name of a call that is served."""
+    if names_fit(_unknown(op.input_model, args)):
         return None
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError:
-        return None
-    size = len(json.dumps(value, ensure_ascii=True))
-    return size if size <= budget else None
-
-
-# The ", " between echoed names, counted for each name.
-_NAME_SEPARATOR_BYTES = 2
-
-
-def private_argument_names_fit(model: type[BaseModel], args: dict[str, Any]) -> bool:
-    """Bound the unknown names echoed in a private op's response by their escaped JSON
-    size. A name's `did_you_mean` copy and its percent-encoded header form can each add
-    about as much again, so the budget limits the echo's order of size, not its exact
-    bytes."""
-    return names_fit(unknown_args(model, args))
-
-
-def names_fit(names: list[str]) -> bool:
-    """Whether `names` can be echoed: each encodes as UTF-8, and together they stay within
-    `_PRIVATE_IGNORED_ARGUMENT_BYTES` of escaped JSON."""
-    budget = _PRIVATE_IGNORED_ARGUMENT_BYTES
-    for name in names:
-        size = bounded_json_string_size(name, budget - _NAME_SEPARATOR_BYTES)
-        if size is None:
-            return False
-        budget -= size + _NAME_SEPARATOR_BYTES
-    return True
+    return ValidationError(UNLISTED_NAMES_ERROR).to_detail()
 
 
 # Synonyms models send for a field the op has (seen in session transcripts
@@ -149,6 +144,7 @@ SYNONYMS: dict[str, tuple[str, ...]] = {
     "text": ("addition",),  # working_memory.append
     "limit": ("top_k",),  # tracker.similar
     "key_prefix": ("prefix",),  # memory.list
+    "phrase": ("contains",),  # search.query, whose `contains` replaced it
 }
 # Prefixes a model adds to a field's name that the field itself leaves off
 # ("memory_keys" for ApplyTarget.keys, "key_prefix" for prefix).
@@ -202,6 +198,23 @@ def did_you_mean(model: type[BaseModel], keys: list[str]) -> dict[str, str]:
     return out
 
 
+# A key's words: split at every character that is not a letter or digit and where a
+# lowercase letter or digit meets an uppercase one (`orgId`, `target-org-name`).
+_KEY_WORDS = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])")
+
+
+def names_an_org(model: type[BaseModel], args: dict[str, Any]) -> bool:
+    """Whether a key of `args` that `model` does not read names an org: one of its words
+    starts with "org" in any case (`Org`, `orgId`, `organization`, `tenant_org`). The call
+    meant that org, so no transport fills a missing `org` for it and validation names the
+    field. `forget_after` and `georgia` hold no such word."""
+    fields = model.model_fields
+    return any(
+        k not in fields and any(w.lower().startswith("org") for w in _KEY_WORDS.split(k))
+        for k in args
+    )
+
+
 def ignored_block(op: Any, args: Any) -> dict[str, Any]:
     """``{ignored_args, did_you_mean?}`` for a response, or ``{}``."""
     keys = unknown_args(op.input_model, args)
@@ -214,17 +227,37 @@ def ignored_block(op: Any, args: Any) -> dict[str, Any]:
     return block
 
 
+# Whether the MCP screen dropped this call's `namespace`: `loom_search` reads the
+# caller's home and own memory namespaces, never one it names
+# (`server.transport.mcp_auth._screen_tool_call`, which sets it for every call).
+SEARCH_NAMESPACE_DROPPED: ContextVar[bool] = ContextVar(
+    "loom_search_namespace_dropped", default=False
+)
+
+
+def search_ignored_block(op: Any, args: Any) -> dict[str, Any]:
+    """`ignored_block` for a `loom_search` call over MCP, with the `namespace` the screen
+    dropped named first. `namespace` is an identity key, which `unknown_args` never names,
+    so it cannot be there twice."""
+    block = ignored_block(op, args)
+    if not SEARCH_NAMESPACE_DROPPED.get():
+        return block
+    return {**block, "ignored_args": ["namespace", *block.get("ignored_args", [])]}
+
+
 def refusal(op: Any, block: dict[str, Any]) -> dict[str, Any] | None:
     """The 422 detail for a write whose unknown key is a close match for a
-    field it has, else None (the call is served and the block reported)."""
+    field it has, else None (the call is served and the block reported). The message
+    writes each such key as a quoted name (`quoted_name`); `ignored_args` and
+    `did_you_mean` hold the keys as sent."""
     guesses = block.get("did_you_mean") or {}
     if not guesses or op.read_only:
         return None
-    pairs = ", ".join(f"{k!r} → {v!r}" for k, v in sorted(guesses.items()))
+    pairs = ", ".join(f"{quoted_name(k)} → {v!r}" for k, v in sorted(guesses.items()))
     return {
         "code": "UNKNOWN_ARGUMENT",
         "message": (
-            f"{op.name} has no argument {', '.join(repr(k) for k in sorted(guesses))}; "
+            f"{op.name} has no argument {', '.join(quoted_name(k) for k in sorted(guesses))}; "
             f"did you mean {pairs}? Nothing was written."
         ),
         "ignored_args": block["ignored_args"],
@@ -249,13 +282,23 @@ def _merged(own: list[Any], unknown: list[str]) -> list[str]:
 
 
 class ArgumentRefused:
-    """A write's close-match unknown key, raised by the transports as a 422."""
+    """A refusal made before validation (an argument nested too deep, unread argument
+    names that cannot all be listed, a time field the op cannot honour, a write's
+    close-match unknown key), raised by the transports as a 422."""
 
-    def __init__(self, detail: dict[str, Any]) -> None:
+    def __init__(self, detail: dict[str, Any], *, bodiless: bool = False) -> None:
         self._detail = detail
+        self._bodiless = bodiless
 
     def error_detail(self) -> dict[str, Any]:
         return dict(self._detail)
+
+    def ledger_body(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The body the refusal's row is filed with: `body`, or none when an op that
+        retains no payload refuses names that cannot be listed. That row holds no identity
+        field and no argument of the body: it names the token's org, and keeps the
+        `consumer` tag the transport read, as every row does."""
+        return {} if self._bodiless else body
 
 
 # The fields that ask for an answer at another time. An op without one of them would
@@ -286,10 +329,36 @@ def past_time_refusal(op: Any, args: Any) -> dict[str, Any] | None:
     }
 
 
-def named_argument_error(op: Any, args: Any) -> Any:
-    """The 422 a call must answer before validation, or None: a time field the op
-    cannot honour, or a write's misspelled argument."""
-    refused = past_time_refusal(op, args) or refusal(op, ignored_block(op, args))
+def nesting_refusal(op: Any, args: Any) -> dict[str, Any] | None:
+    """The 422 detail for a call with an argument that nests arrays and objects more than
+    `MAX_NESTING` deep, each dot in an object's key counted as a level (`nests_past`),
+    else None. Every op, read or write, and an argument the op has no field for alike. It
+    names the first such argument in sorted order, as a quoted name (`quoted_name`), and
+    never its value; `field` holds the name as sent. A name that cannot be listed, or
+    whose quoted form is past the bound on a listed name, is not named."""
+    if not isinstance(args, dict):
+        return None
+    for name in sorted(args):
+        if not nests_past(args[name], MAX_NESTING):
+            continue
+        told = f"nests arrays and objects more than {MAX_NESTING} deep"
+        written = quoted_name(name)
+        if written == NAME_NOT_SHOWN:
+            return ValidationError(f"{op.name}: an argument {told}").to_detail()
+        return ValidationError(f"{op.name}: argument {written} {told}", field=name).to_detail()
+    return None
+
+
+def named_argument_error(op: Any, args: Any) -> ArgumentRefused | None:
+    """The 422 a call must answer before validation, or None: an argument nested too
+    deep, unread argument names that cannot all be listed, a time field the op cannot
+    honour, or a write's misspelled argument. Every builder after the second reads names
+    that can be listed. The second is filed with no body by an op that retains no
+    payload (`ArgumentRefused.ledger_body`)."""
+    refused = nesting_refusal(op, args)
+    if refused is None and (refused := unlisted_names_refusal(op, args)) is not None:
+        return ArgumentRefused(refused, bodiless=op.retains_no_payload)
+    refused = refused or past_time_refusal(op, args) or refusal(op, ignored_block(op, args))
     return ArgumentRefused(refused) if refused is not None else None
 
 
@@ -314,31 +383,91 @@ def _note(op: Any, keys: list[str]) -> None:
     )
 
 
+_ANY = TypeAdapter[Any](Any)
+# The note of an answer served cut, as `degraded` lists it.
+_NESTING_CUT = "answer: nesting_cut"
+
+
+def _json_dump(result: Any) -> Any:
+    """`result` in JSON mode, by the encoder the route itself uses, dumped inside
+    `ANSWER_WRAP` arrays: an answer the route's own encode would refuse for its depth
+    is refused here."""
+    wrapped = result
+    for _ in range(ANSWER_WRAP):
+        wrapped = [wrapped]
+    body = _ANY.dump_python(wrapped, mode="json")
+    for _ in range(ANSWER_WRAP):
+        body = body[0]
+    return body
+
+
+def served(result: Any) -> tuple[Any, Any]:
+    """The result an answer is built from and its JSON-mode dump. An answer nested deeper
+    than the encoder writes is served from a copy in which every array and object below
+    level `ANSWER_CUT` is null (the answer object is level 1), noted
+    `answer: nesting_cut`: an argument nests at most `MAX_NESTING`, so only a value stored
+    without that bound is cut, and what is left of it is deeper than a write accepts. The
+    handler's result is not changed. Any other encode error is raised as it is. A result
+    that is no model is returned as it is."""
+    from server.observability import degradations
+
+    if not hasattr(result, "model_dump"):
+        return result, result
+    try:
+        return result, _json_dump(result)
+    except ValueError:
+        kept, cut = cut_copy(result, ANSWER_CUT)
+        if not cut:
+            raise
+        degradations.partial("answer", "nesting_cut")
+        return kept, _json_dump(kept)
+
+
+def served_cut(body: Any) -> bool:
+    """Whether `body` is the dump of an answer `served` cut, by its note: a replay knows
+    the answer by its stored body alone."""
+    return isinstance(body, dict) and _NESTING_CUT in (body.get("degraded") or ())
+
+
+def _ignored_headers(body: Any) -> Any:
+    """`body` with the request headers the call sent and Loom did not honour named first
+    in `ignored_args` (an `X-Loom-Unmapped-Person` from a caller that may not send it)."""
+    from server.auth import unmapped_person
+
+    headers = unmapped_person.ignored()
+    if not headers or not isinstance(body, dict):
+        return body
+    rest = [name for name in body.get("ignored_args") or [] if name not in headers]
+    return {**body, "ignored_args": [*headers, *rest]}
+
+
 def response_body(op: Any, args: Any, result: Any) -> Any:
     """The dumped result a transport returns, with `ignored_args` /
-    `did_you_mean` when the call carried keys the op does not read, and `degraded`
-    when the request served a fallback or a partial read."""
+    `did_you_mean` when the call carried keys the op does not read or a header it did
+    not honour, and `degraded` when the request served a fallback or a partial read."""
     from server.core.request_work import flag_response
     from server.observability.degradations import on_response
     from server.transport.epoch_nulls import scrub
 
-    body = result.model_dump(mode="json") if hasattr(result, "model_dump") else result
+    _, body = served(result)
     body = scrub(op.output_model, body)  # a zero date is "never"
     block = ignored_block(op, args)
     if block:
         _note(op, block["ignored_args"])
-    body = on_response(attach(body, block))
+    body = on_response(_ignored_headers(attach(body, block)))
     return flag_response(body) if isinstance(body, dict) else body
 
 
 def header_value(op: Any, args: Any, result: Any) -> str:
-    """`X-Loom-Ignored-Args` for an HTTP answer ("" when none): the fields the op
-    itself did not apply (its result's `ignored_args`), then the unknown keys."""
+    """`X-Loom-Ignored-Args` for an HTTP answer ("" when none): the headers the call sent
+    and Loom did not honour, the fields the op itself did not apply (its result's
+    `ignored_args`), then the unknown keys."""
+    from server.auth import unmapped_person
+
     own = (
         result.get("ignored_args")
         if isinstance(result, dict)
         else getattr(result, "ignored_args", None)
     )
-    return ",".join(
-        quote(name, safe="") for name in _merged(own or [], unknown_args(op.input_model, args))
-    )
+    names = _merged([*unmapped_person.ignored(), *(own or [])], unknown_args(op.input_model, args))
+    return ",".join(quote(name, safe="") for name in dict.fromkeys(names))

@@ -106,6 +106,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     monkeypatch.setattr(collections.collections_repo, "stored_version", _zero)
     monkeypatch.setattr(collections.grant_cache, "changed", _none)
     monkeypatch.setattr(collections, "insert_admin_grant", _none)
+    # A parent here holds no document rules (test_collection_document_rules copies them).
+    monkeypatch.setattr(collections.document_rules, "copy_rules", _false)
     monkeypatch.setattr(collections, "get_client", _CH)
     monkeypatch.setattr(collections.grants_repo, "list_active", _no_grants)
     monkeypatch.setattr(collections.registration, "refused_as_in_use", _false)
@@ -334,7 +336,7 @@ def test_a_token_scoped_by_ns_write_is_handed_no_name_outside_it(store: _Store) 
             write_namespaces=("col-elsewhere",),
         )
     )
-    with pytest.raises(collections.AuthInsufficientError, match="writes only"):
+    with pytest.raises(collections.AuthInsufficientError, match=r"write set \(ns_write\) must"):
         _create(title="Specs", derive_name=True)
 
 

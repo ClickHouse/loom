@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import sys
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, get_args
@@ -20,7 +21,14 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
-from scripts.codegen.common import GeneratedFile, OpFacts, pascal, past_time_ops  # noqa: E402
+from scripts.codegen.common import (  # noqa: E402
+    GeneratedFile,
+    OpFacts,
+    applied_fields,
+    pascal,
+    past_time_ops,
+    session_content_ops,
+)
 from scripts.codegen.rust_identity import (  # noqa: E402
     CONVERSATION_TARGETS,
     NAMESPACE_FILTERS,
@@ -82,11 +90,53 @@ FIELD_TYPES = {
     ("MemorySearchHit", "code_state"): "String",
 }
 
+# Fields many inputs share one type for: the type is named once, not once per input.
+SHARED_FIELD_TYPES = {"include_per_item": "IncludePerItem"}
+
 FIELD_NAMES = {
     ("MemorySearchInput", "agent"): "agent_id",
     ("ProfileReplaceInput", "new"): "new_value",
     ("WorkingMemoryReplaceInput", "new"): "new_value",
 }
+
+# Enums a newer server adds values to that a client still reads: a value this build
+# does not know reads as `Unknown`, the enum's own where it has one, instead of failing
+# the whole response.
+OPEN_ENUMS = frozenset(
+    {
+        "ChainNodeDirection",
+        "ChainSuggestionWhat",
+        "CheckFlagOutCategory",
+        "CheckFlagOutField",
+        "ConfirmationState",
+        "KindAssessmentOutcome",
+        "KindAssessmentSource",
+        "KindStateKind",
+        "KnowledgeSearchHitAuthority",
+        "KnowledgeSearchHitEvidence",
+        "KnowledgeSearchHitMatchedByItem",
+        "KnowledgeSourceRateState",
+        "LiveSourceOutcomeStatus",
+        "OpsIncidentKind",
+        "SessionBriefCloseOutputState",
+        "SetAsideReason",
+        "SettledNoteChange",
+        "SuggestionDirection",
+        "SuggestionSaidBy",
+        "SuggestionType",
+        "UpstreamCauseKind",
+        "UpstreamCauseReason",
+        "UpstreamChangeChange",
+        "UpstreamFlagChange",
+        "UseGuidanceReasonsItem",
+        "WorklistEntryDependentKind",
+        "WorklistEntryDependentState",
+    }
+)
+
+# A setter takes `self` and one value and returns Self, the shape of these std operator
+# methods; clippy's should_implement_trait refuses a setter of a field named after one.
+OPERATOR_METHODS = frozenset("add bitand bitor bitxor div mul rem shl shr sub".split())
 
 KEYWORDS = set(
     "as async await break const continue crate dyn else enum extern false fn for if impl in "
@@ -142,6 +192,7 @@ def factory_defaults() -> dict[tuple[str, str], object]:
         ("WebhookRegisterInput", "events"): list(EVENT_TYPES),
         ("CostSummaryInput", "group_by"): ["operation"],
         ("InboxRegisterInput", "accept_disclosure"): list(get_args(Disclosure)),
+        ("NamespaceTuneInput", "sources"): ["memories"],
     }
 
 
@@ -395,7 +446,7 @@ class Emitter:
         if schema.get("type") != "string" or not all(isinstance(v, str) for v in values):
             raise ValueError(f"{hint}: only string enums are supported")
         if self.claim(hint, schema):
-            names = [pascal(v) if v else "Empty" for v in values]
+            names = [variant(v) for v in values]
             names = [("V" + n if n[0].isdigit() or n in KEYWORDS else n) for n in names]
             if len(set(names)) != len(names):
                 raise ValueError(f"{hint}: enum variant collision")
@@ -405,6 +456,14 @@ class Emitter:
                 f"#[serde(rename = {rust_string(v)})]\n{n},"
                 for n, v in zip(names, values, strict=True)
             ]
+            if hint in OPEN_ENUMS:
+                # serde takes `other` on the last variant alone: the wire's own `unknown`
+                # moves there, else a variant is added for it.
+                if "Unknown" in names:
+                    variants.append(variants.pop(names.index("Unknown")))
+                    variants[-1] = "#[serde(other)]\n" + variants[-1]
+                else:
+                    variants.append("#[serde(other)]\nUnknown,")
             self.declarations[hint] = (
                 "#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]\n"
                 f"#[non_exhaustive]\npub enum {hint} {{\n" + "\n".join(variants) + "\n}"
@@ -423,7 +482,8 @@ class Emitter:
             if not all(choice.get("type") == expected for choice in choices):
                 raise ValueError(f"{model}.{wire}: public type override disagrees with schema")
         # JSON value uses Value::Null directly, without an extra Option.
-        raw = override or self.wire_type(base, model + pascal(wire))
+        hint = SHARED_FIELD_TYPES.get(wire) or model + pascal(wire)
+        raw = override or self.wire_type(base, hint)
         nullable = nullable and raw != "Value"
         optional = request and not required
         ty = f"Option<{raw}>" if nullable else raw
@@ -491,8 +551,9 @@ class Emitter:
         assignment = f"Some({convert})"
         if field.nullable:
             assignment = f"Some({assignment})"
+        allow = "#[allow(clippy::should_implement_trait)] " if name in OPERATOR_METHODS else ""
         methods.append(
-            f"pub fn {name}(mut self, {name}: {arg_type}) -> Self {{ "
+            f"{allow}pub fn {name}(mut self, {name}: {arg_type}) -> Self {{ "
             f"self.{name} = {assignment}; self }}"
         )
         if field.nullable:
@@ -632,6 +693,16 @@ class Emitter:
         return ty, field
 
 
+def variant(value: str) -> str:
+    """The Rust variant of a string enum value: its words in PascalCase, or, for a value of
+    symbols alone, its characters' Unicode names (`/` is `Solidus`)."""
+    if not value:
+        return "Empty"
+    if not any(c.isalnum() for c in value):
+        value = " ".join(unicodedata.name(c, "") for c in value).lower()
+    return pascal(value)
+
+
 def rustfmt(text: str) -> str:
     return subprocess.run(
         ["rustfmt", "--edition", "2021", "--emit", "stdout"],
@@ -734,6 +805,13 @@ def operation_facts() -> str:
     return "\n".join(facts)
 
 
+def no_replay_ops() -> str:
+    from server.operations.registry import ALL_OPERATIONS
+
+    names = sorted(op.name for op in ALL_OPERATIONS if not op.replays)
+    return "\n".join(f"{rust_string(name)}," for name in names)
+
+
 def namespace_hint_exclusions() -> str:
     from server.operations.registry import ALL_OPERATIONS
 
@@ -827,6 +905,28 @@ def build(selected: tuple[str, ...] | None = None) -> str:
             f"{rust_string(block)}),"
             for name, (fields, block) in past_time_ops().items()
         )
+        + "\n];\n"
+        + "\n/// Each operation whose request fields a client checks were applied: per field, in\n"
+        "/// the order the server lists them, the answer field only a server that applied it\n"
+        "/// sends (empty when `ignored_args` alone tells). A field of each `entries` item is\n"
+        "/// written `entries[].<name>`.\n"
+        "pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[\n"
+        + "\n".join(
+            f"({rust_string(name)}, &["
+            + ", ".join(f"({rust_string(f)}, {rust_string(p)})" for f, p in fields.items())
+            + "]),"
+            for name, fields in applied_fields().items()
+        )
+        + "\n];\n"
+        + "\n/// The operations the registry marks session content: a client marked as sending\n"
+        "/// on its own refuses each of them once its session protection store reads protected.\n"
+        "pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[\n"
+        + "\n".join(f"{rust_string(name)}," for name in session_content_ops())
+        + "\n];\n"
+        + "\n/// The operations that declare `replays` false: the server keeps no answer of a\n"
+        "/// keyed call, so a resend under the same key runs the operation again.\n"
+        "pub(crate) const NO_REPLAY_OPS: &[&str] = &[\n"
+        + no_replay_ops()
         + "\n];\n"
         + "\npub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[\n"
         + namespace_hint_exclusions()

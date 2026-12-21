@@ -158,3 +158,67 @@ For a viewer installed elsewhere, set `reporting.chart_assets_root` to its stati
 assets directory. Set `reporting.chart_install_navigation` to `false` to publish
 charts without adding the navigation link, or `reporting.publish_charts` to
 `false` to generate only local chart files.
+
+## Corrections study
+
+`--study corrections` runs a profile's eight tasks in base-commit order as one series
+per arm and repeat (No Loom, session memory, recording only, both), with up to two
+correction turns per task. Only a profile with a `conventions.json` can run it (flask);
+another `--eval` is refused before Docker with `launch:
+evals/<eval>/conventions.json not found; the corrections study needs a profile with
+conventions (flask has one)`.
+
+```bash
+curl -L -o tasks.parquet https://huggingface.co/datasets/princeton-nlp/SWE-bench/resolve/e48e2bd1e9fecd5bbd641e9414ac59da9f2e69f6/data/test-00000-of-00001.parquet
+PYTHONPATH=$PWD .venv/bin/python -m examples.software_factory.harbor.corrections plan \
+  --eval flask --repeats 1 --max-spend-usd 300 --dataset tasks.parquet
+ANTHROPIC_API_KEY=… python3 -m examples.software_factory run --eval flask \
+  --study corrections --repeats 1 --max-spend-usd 300 --output ./corr-flask-1
+PYTHONPATH=$PWD .venv/bin/python -m examples.software_factory.harbor.corrections report \
+  ./corr-flask-1 ./corr-flask-1-r1
+```
+
+- **Plan.** `corrections plan` prints the attempts and the spend at the high figure,
+  and the conventions file's replacement pairs. `--dataset` names the suite lock's
+  pinned dataset file, which the `curl` line downloads; the plan then reads the
+  reference patches, prints each convention's applicable tasks and the exact
+  qualification attempts, and refuses a replacement pair they cannot test.
+- **Flags.** `--max-spend-usd` (required) is a controller stop between attempts:
+  metered Loom spend, reservations in flight and the solver's receipts, plus one more
+  attempt at $3.60, or a whole repeat (32 attempts) before a repeat's first attempt.
+  `--repeats` (default 5) is the number of repeats. A relaunch adds `--repeats-from`
+  (the earlier summary's `next_repeat`) and `--qualified-from` (the earlier output).
+- **Qualification.** Before the series, No Loom runs 5 times and an oracle that is told
+  the conventions runs 3 times on each convention's first applicable task, with no
+  correction turn. A convention the model already follows, one the oracle cannot
+  follow, or one whose text or form appears in the checkout is dropped, and a
+  replacement pair drops whole. It prints each drop with its reason and
+  `replacement pairs qualified: <n>`. A relaunch takes the earlier launch's
+  `qualified-conventions.json` after hash checks.
+- **The pilot.** A first launch with `--repeats 1` runs qualification and one series per
+  arm, then prints the failure rate per arm and a relaunch command whose `--repeats` is
+  enough for five kept Loom series at that rate.
+- **Ledger.** `ledger.jsonl` holds one row per completed attempt of a kept series:
+  `corrections`, `repeat_corrections`, `residual_violations`, `applicable`,
+  `delivered`, `followed`, the replacement-pair fields, cost (solver summed over every
+  process, plus Loom spend including the deferred extraction), `duration_s` without the
+  capture drain, what the hooks injected, the attention items and relayed questions,
+  and the capture barrier's figures. `corrections-summary.json` holds the kept repeats,
+  the withheld series, attrition and `failures` per arm by kind with the rate and the
+  projected share of series withheld.
+- **Failures.** A verifier-only failure is kept with `resolved: null` and
+  `verifier_failed: true`. Another failed attempt is replayed once in place when
+  nothing of it reached the series namespace (always, for No Loom). When something
+  did, the series is withheld as `tainted_replay` with what the check found, because a
+  replay would read its own earlier work.
+- **Stops.** A corrections launch never resumes (`launch.py resume` prints its relaunch
+  lines and exits 2). A stop (`gateway_blocked`, `spend_cap`, `reach`,
+  `plugin_not_loaded`) keeps whole finished repeats only, prints
+  `stopped: <reason>; kept repeats <a>–<b>, next repeat <n>`, the full relaunch command
+  and the failure rate per arm, and the controller exits 3. A crash or Ctrl-C exports
+  the same way and the controller exits 1. A launch that stopped before qualification
+  finished prints a fresh launch command.
+- **Report.** `corrections plan` and `corrections report` run under the repository's
+  bench venv, without Harbor. With one repository the report is descriptive only: a
+  `single repository` line replaces the decision rows. The numbers are internal and do
+  not go to `docs/benchmarks/results.md`.

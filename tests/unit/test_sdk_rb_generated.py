@@ -3,6 +3,7 @@ the registry and the server's error codes; this fails when a checked-in file is 
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -37,7 +38,69 @@ def test_generated_table_covers_every_operation() -> None:
     for op in ALL_OPERATIONS:
         group, method = sdk_rb_gen.split_op(op.name)
         assert f'"{op.name}" => OpSpec.new("{op.name}", "{group}", "{method}",' in text, op.name
-    assert f"OP_COUNT = {len(ALL_OPERATIONS)}" in text
+    assert text.count(" => OpSpec.new(") == len(ALL_OPERATIONS)
+
+
+def test_the_ruby_count_is_the_table_it_counts() -> None:
+    """The table and its count are generated from one registry in one pass, and the count is
+    the table's own size, so a merge that keeps both sides' entries cannot leave a count that
+    disagrees with the table. The rows are checked against the registry and the count against
+    the table, so neither can be hand-merged apart from the other."""
+    text = (sdk_rb_gen.OUT_DIR / "ops.rb").read_text(encoding="utf-8")
+    rows = text.count("=> OpSpec.new(")
+    assert rows == len(ALL_OPERATIONS)
+    assert "OP_COUNT = OPS.size" in text
+
+
+def test_a_method_comment_says_only_what_the_registry_declares() -> None:
+    # Fails when a comment labels an op with a trait the registry does not declare: an
+    # admin read is not read-only by the registry's flag, and it is not a write either.
+    lines = {line.strip() for line in sdk_rb_gen.build_ops().splitlines()}
+    labels = [line for line in lines if line.startswith("# `")]
+    for op in ALL_OPERATIONS:
+        traits = [op.required_role.name.lower()]
+        if op.read_only:
+            traits.append("read-only")
+        if op.idempotent and not op.read_only:
+            traits.append("Idempotency-Key")
+        if not op.replays and not op.read_only:
+            traits.append("no replay")
+        if op.maturity != "stable":
+            traits.append(op.maturity)
+        assert f"# `{op.name}` ({', '.join(traits)})." in lines, op.name
+        # Only the op's own label: a summary may use the word in a sentence.
+        for label in labels:
+            if label.startswith(f"# `{op.name}` ("):
+                listed = label.split("` (", 1)[1].removesuffix(").").split(", ")
+                assert "writes" not in listed, label
+
+
+def test_session_content_table_matches_every_registered_operation() -> None:
+    # Fails when the table lacks a session-content op: the client would send that op on
+    # its own after the store reads protected.
+    text = (sdk_rb_gen.OUT_DIR / "ops.rb").read_text(encoding="utf-8")
+    rows = text.split("SESSION_CONTENT_OPS = [\n", 1)[1].split("      ].freeze", 1)[0]
+    names = [line.strip().rstrip(",").strip('"') for line in rows.splitlines()]
+    assert names == sorted(op.name for op in ALL_OPERATIONS if op.session_content)
+    assert "memory.set" in names and "memory.get" not in names
+
+
+def test_applied_fields_table_is_the_servers_in_order() -> None:
+    # Fails when the table the client checks answers by drifts from the server's: the
+    # client would then miss a field an older server dropped, or name its fields in
+    # another order than every other SDK.
+    from scripts.codegen.common import applied_fields
+
+    rows = (
+        sdk_rb_gen.build_ops()
+        .split("      APPLIED_FIELDS = {\n", 1)[1]
+        .split("      }.freeze", 1)[0]
+    )
+    emitted = {
+        name: re.findall(r'"([^"]+)" => "([^"]*)"', pairs)
+        for name, pairs in re.findall(r'^ {8}"([^"]+)" => \{ (.*) \}\.freeze,$', rows, re.M)
+    }
+    assert emitted == {name: list(fields.items()) for name, fields in applied_fields().items()}
 
 
 def test_ruby_method_names_follow_the_python_sdk_and_skip_object_methods() -> None:

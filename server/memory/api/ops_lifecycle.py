@@ -30,7 +30,7 @@ from server.memory.app.definitions import handle_memory_definitions_list
 from server.memory.app.evidence_reads import handle_memory_evidence, handle_memory_provenance
 from server.memory.app.ops import handle_memory_reject
 from server.memory.app.promote import handle_memory_demote, handle_memory_promote
-from server.memory.app.read_receipts import memory_rows, records_receipts
+from server.memory.app.read_receipts import records_receipts, stack_items
 from server.memory.app.served_reads import records_served, stack_keys
 from server.memory.app.stack import handle_memory_stack
 from server.operations.base import Operation, Role
@@ -107,6 +107,7 @@ memory_cross_promote = Operation(
     # Operates ACROSS namespaces; the handler enforces ADMIN on both ends. The
     # transport check would fail on whichever namespace the JWT doesn't cover.
     skip_namespace_authz=True,
+    deployment_scoped=True,  # The handler checks both namespaces it names
 )
 
 memory_copy_to = Operation(
@@ -122,6 +123,7 @@ memory_copy_to = Operation(
     # (no ADMIN). The transport's single-namespace check would fail on whichever
     # side the JWT doesn't directly cover, so it is skipped here.
     skip_namespace_authz=True,
+    deployment_scoped=True,  # The handler checks both namespaces it names
 )
 
 memory_evidence = Operation(
@@ -148,9 +150,7 @@ memory_stack = Operation(
     maturity="experimental",
     input_model=MemoryStackInput,
     output_model=MemoryStackOutput,
-    handler=records_served(stack_keys)(
-        records_receipts(memory_rows(stack_keys))(handle_memory_stack)
-    ),
+    handler=records_served(stack_keys)(records_receipts(stack_items)(handle_memory_stack)),
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,

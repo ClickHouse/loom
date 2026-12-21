@@ -13,13 +13,17 @@ and calls no model."""
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.identity.api.models_namespace_tune import TuneApply
 from server.memory.domain.curator import DRAFT_OPEN_MAX, State, StatusSection
+from server.operations.arguments import PerItemInput
 
 
-class CuratorStatusInput(BaseModel):
+class CuratorStatusInput(PerItemInput):
     """Report what in a namespace needs a person and what its sessions start with.
     The proposal queue, the facts that need a second look, the startup budget and the
     facts to pin or unpin, whether the curator's scheduled pass runs there and what it
@@ -36,7 +40,7 @@ class CuratorStatusInput(BaseModel):
     # The sections to compute: `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`,
     # `opinions`, `budget`, `stewardship`, `drafts`; empty (the default) computes all of
     # them.
-    sections: list[StatusSection] = Field(default_factory=list)
+    sections: list[StatusSection] = Field(default_factory=list, fail_fast=True)
     # Findings returned per section, 1 to 50 (default 20); the `opinions` section
     # returns that many opinions and that many withheld entries.
     limit: int = Field(default=20, ge=1, le=50)
@@ -59,7 +63,8 @@ class CuratorProposals(BaseModel):
     oldest_days: int = 0
     # Facts first written as a proposal in the last 7 days, whatever was decided since.
     filed_7d: int = 0
-    # Proposals accepted or rejected in the last 7 days.
+    # Decisions on proposals in the last 7 days that stand: `accepted_7d` plus
+    # `rejected_7d`.
     decided_7d: int = 0
     # True when `pending` is over the most proposals memory.proposals reads for one
     # listing (`memory_proposals_scan_cap`): the listing shows the newest of them, or the
@@ -74,6 +79,26 @@ class CuratorProposals(BaseModel):
     opinion_withheld: int = 0
     # Why the section could not be computed, or "".
     unavailable: str = ""
+    # Proposals accepted, and rejected, in the last 7 days: one for each decision the
+    # audit log holds, whoever made it, except a rejection that was undone (reopened),
+    # whose proposal waits again and counts in `pending`. `decided_7d` is their sum.
+    accepted_7d: int = 0
+    rejected_7d: int = 0
+    # The same over the last 30 days.
+    accepted_30d: int = 0
+    rejected_30d: int = 0
+    # Decisions a person made against the model's stored opinion, in the last 30 days
+    # or since `overridden_since` when that is later: an acceptance of a proposal the
+    # model said does not fit the guide, or a rejection of one it said fits that was not
+    # undone.
+    overridden_30d: int = 0
+    # How far back the stored opinions behind `overridden_30d` reach, UTC to the
+    # millisecond: a decision before it is not counted. Null when no stored opinion
+    # was read.
+    overridden_since: str | None = None
+    # `too_large` when `overridden_30d` was not computed: it is then 0, and
+    # `overridden_since` null.
+    overridden_unavailable: str = ""
 
 
 class CuratorPrimer(BaseModel):
@@ -100,6 +125,24 @@ class CuratorPrimer(BaseModel):
     unavailable: str = ""
 
 
+class CuratorCorrectionLink(BaseModel):
+    """The newest correction that names a reported fact's report: its id and where it
+    stands, in codes. No word of the fact, the report or a plan is served."""
+
+    # The correction's id, the one `knowledge.corrections.get` reads.
+    correction_id: str
+    # `open` while the correction is being prepared, then `closed` or `cancelled`.
+    state: str
+    # How a closed correction ended, such as `awaiting_review`, `no_correction_needed`,
+    # `evidence_unavailable` or `budget_exhausted`; '' for one that is open or cancelled.
+    result: str = ""
+    # Where its plan stands: `awaiting_review`, `partly_applied`, `applied`, `rejected`
+    # or `stale`; '' for a correction with no plan.
+    plan_state: str = ""
+    # Whether the curator's pass opened it; false for one an agent or a person opened.
+    by_curator: bool = False
+
+
 class CuratorFinding(BaseModel):
     """One fact that needs a second look, and the write that applies the finding."""
 
@@ -107,12 +150,14 @@ class CuratorFinding(BaseModel):
     memory_id: str
     # The fact's key.
     memory_key: str
-    # Why the fact is listed: `harm_reported`, `graded_fails`, `stale_link`,
-    # `source_changed`, `source_gone`, `served_often`, `unused_pin` or `over_budget_pin`.
+    # Why the fact is listed: `problem_reported`, `harm_reported`, `graded_fails`,
+    # `stale_link`, `source_changed`, `source_gone`, `served_often`, `unused_pin` or
+    # `over_budget_pin`.
     code: str
     # The code in words, the same on every surface.
     title: str
-    # How many reports or failed runs the fact has, the days of the last 7 the
+    # How many open `incorrect` or `outdated` reports the fact has (`problem_reported`),
+    # how many harm reports or failed runs, the days of the last 7 the
     # served-read log holds for it (`served_often`: below 3 for a fact listed for its
     # readers alone, and 0 when every read of it was one the log leaves out) or its
     # `used` labels of the last 30 days (`over_budget_pin`); 0 for a code that counts
@@ -127,16 +172,24 @@ class CuratorFinding(BaseModel):
     # For `served_often`: the distinct pairs of reader and session among those reads
     # that named a session; 0 when none did. Null whenever `readers` is.
     sessions: int | None = None
-    # What the finding points at: for `stale_link` the linked file and definition; for
-    # a fact whose cited document changed (`source_changed`) or has no live head
-    # (`source_gone`), `document:` and the document's address.
-    ref: str = ""
+    # What the finding points at: for `problem_reported` the id of the fact's newest
+    # open report, the one `knowledge.reports.get` reads; for `stale_link` the linked
+    # file and definition; for a fact whose cited document changed (`source_changed`)
+    # or has no live head (`source_gone`), `document:` and the document's address, or
+    # `knowledge:<namespace>/<address>` for a mined decision's document in another
+    # namespace.
+    ref: Annotated[str, CONTENT] = ""
     # The write that applies the finding. For a flagged or stale fact and for a pin
     # candidate it carries the content hash memory.get serves for the fact, and leaves
     # the value to the person. Null for such a fact whose hash a report does not cite: a
     # high-sensitivity fact, or a value over `namespace_report_hash_max_bytes`. An unpin
     # carries no hash and is complete.
     apply: TuneApply | None = None
+    # For `problem_reported`, the correction that changed last among those that name
+    # the report in `ref`, whoever opened it. Null when no correction names the report,
+    # when the corrections were not read (`flagged.corrections_unavailable`), and for
+    # every other code.
+    correction: CuratorCorrectionLink | None = None
 
 
 class CuratorCode(BaseModel):
@@ -165,6 +218,57 @@ class CuratorFindings(BaseModel):
     # documents could not be read. `items` then holds the other stale facts. "" when
     # those facts were judged.
     citing_unavailable: str = ""
+
+
+class CuratorReportedDocument(BaseModel):
+    """A document of the namespace with an open `incorrect` or `outdated` report."""
+
+    # The document's address, the one `knowledge.get` reads.
+    source_uri: str
+    # The open `incorrect` and `outdated` reports on the document.
+    count: int
+    # The id of the newest of them, the one `knowledge.reports.get` reads.
+    ref: str
+
+
+class CuratorReports(BaseModel):
+    """The namespace's open problem reports in counts, and the documents they are about.
+    A report is open until it is resolved or dismissed. No word of a report is served."""
+
+    # The open reports of each kind. A `missing` report flags no fact and no document, nor
+    # does a `remove` one (a removal request, which the Reports tab resolves).
+    missing: int = 0
+    incorrect: int = 0
+    outdated: int = 0
+    remove: int = 0
+    # When the oldest open report of any kind was filed, in UTC to the millisecond; null
+    # when none is open.
+    oldest_at: str | None = None
+    # The namespace's own documents with an open `incorrect` or `outdated` report, most
+    # reports first, at most `limit`; a deleted document the namespace still holds is
+    # listed.
+    documents: list[CuratorReportedDocument] = Field(default_factory=list)
+    # Reported facts and documents the answer cannot list: a fact that was deleted, is a
+    # proposal or is in a conflict, a document read in a mirrored copy, and an address
+    # the namespace holds no document at. Those `limit` cut are not counted here.
+    not_listed: int = 0
+    # `too_large` when more facts and documents, or more open reports on them, are reported
+    # than the section reads: no `problem_reported` item and no document is listed,
+    # `not_listed` is 0, and the counts by kind and `oldest_at` are served. `unreadable`
+    # when a report read failed: no `problem_reported` item is listed and every figure is 0,
+    # not computed. "" when the reports were read.
+    unavailable: str = ""
+
+
+class CuratorFlagged(CuratorFindings):
+    """The `flagged` section: its findings, and the namespace's open problem reports."""
+
+    # The open reports, served whatever the section's own `unavailable` says; null from
+    # a build that does not state them, which is not a namespace with no report.
+    reports: CuratorReports | None = None
+    # True when the corrections on the listed reports could not be read: every
+    # `correction` is then null, which is not a fact with no correction.
+    corrections_unavailable: bool = False
 
 
 class CuratorOpinion(BaseModel):
@@ -249,19 +353,97 @@ class CuratorOpinions(BaseModel):
     request: CuratorRequest | None = None
 
 
+class CuratorOpinionsRequestInput(BaseModel):
+    """Ask the deployment's model whether each named pending proposal fits the
+    namespace's guide, for a namespace admin. The curator's worker serves the request
+    at its next check: it sends the guide and each proposal's text, cut to 2,000
+    characters, to the deployment's model provider, and `curator.status` then serves
+    the opinions. The default `dry_run=true` answers the plan and the estimated cost,
+    sends nothing and stores nothing. A sent request cannot be withdrawn."""
+
+    org: str
+    namespace: str
+    # The proposals to ask about, 1 to 20, by the id `memory.proposals` lists each under.
+    memory_ids: list[str] = Field(min_length=1, max_length=20)
+    # True (the default) answers the plan and the estimated cost and stores nothing;
+    # false files the request.
+    dry_run: bool = True
+
+
+class CuratorAsked(BaseModel):
+    """A proposal a request asks about."""
+
+    # The proposal's stable id.
+    memory_id: str
+    # The proposal's key.
+    memory_key: str
+
+
+class CuratorPassedOver(BaseModel):
+    """A named id a request does not ask about; it costs nothing."""
+
+    # The id as sent.
+    memory_id: str
+    # The proposal's key; "" for `not_pending`.
+    memory_key: str = ""
+    # The first that holds: `not_pending` (no pending proposal of this namespace has the
+    # id), `sensitive` (marked `high`, or its text reads as sensitive), `scoped` (filed
+    # under a user or a session), `no_text` (its value is empty), `has_opinion` (an
+    # opinion on this text at the guide's revision is stored).
+    code: str
+    # The words for `code`, the same on every surface.
+    title: str
+
+
+class CuratorEstimate(BaseModel):
+    """What the model calls of a request are estimated to cost: four characters a token
+    of each prompt and the whole output limit of each call, so it leans high."""
+
+    # The model calls the request makes: one for each proposal asked about.
+    calls: int = 0
+    # The estimated cost in USD; null when the model has no listed price.
+    usd: float | None = 0.0
+    # Whether the model has a listed price.
+    priced: bool = True
+
+
+class CuratorOpinionsRequestOutput(BaseModel):
+    """The plan of a request for opinions, and for a sent one the row that was filed."""
+
+    # As sent.
+    dry_run: bool
+    # The proposals the request asks about, in the order sent, each id once.
+    asked: list[CuratorAsked] = Field(default_factory=list)
+    # The ids it does not ask about, each with why.
+    passed_over: list[CuratorPassedOver] = Field(default_factory=list)
+    # What the calls for the proposals asked about are estimated to cost: `calls`, `usd`
+    # (null for a model with no listed price) and `priced`.
+    estimate: CuratorEstimate = Field(default_factory=CuratorEstimate)
+    # The longest the request waits before the curator's worker reads it, in seconds.
+    starts_within_s: int
+    # The id of the request filed, which `curator.status` reports under
+    # `opinions.request`; "" for a plan and when nothing was asked.
+    request_id: str = ""
+    # `queued` when the request was filed; `nothing_to_ask` when every id was passed
+    # over, which files nothing; "" for a plan.
+    state: str = ""
+
+
 class CuratorSetup(BaseModel):
     """One thing the curator needs in the namespace, and who can change it.
     Read on every call, in every mode; one that cannot be read is not met."""
 
     # `deployment_on`, `fleet_ready`, `mode` or `restricted_serve`, which a scheduled
     # pass needs; `provider`, `model_on`, `under_cap` or `guide`, which the model's
-    # opinions need as well; `gaps_on`, `capture_on`, `shared_documents` or
-    # `no_mirrored_source`, without which a pass counts no repeated question as
-    # `draftable`; `under_draft_cap`, without which a pass drafts no answer to one.
+    # opinions need as well; `gaps_on` or `capture_on`, without which a pass counts no
+    # repeated question as `draftable`; `shared_documents`, without which it counts no
+    # question as `draftable`, a missing-knowledge report included; `under_draft_cap`,
+    # without which a pass drafts no answer to one.
     code: str
     # What holds when it is met, the same words on every surface.
     title: str
-    # `pass`, `opinions` or `drafts`.
+    # `pass`, `opinions`, `drafts`, or `repeated_questions` for one that a draft from a
+    # repeated question needs and a draft from a missing-knowledge report does not.
     needed_for: str
     # Whether it holds now.
     met: bool
@@ -340,7 +522,7 @@ class CuratorDraftEvidence(BaseModel):
     # With `found`: the document's text around the quotes, in the form quotes are
     # compared in; excerpts that do not touch are set apart by an empty line. Plain
     # text, never markup. Empty with any other verdict.
-    passage: str = ""
+    passage: Annotated[str, CONTENT] = ""
     # With `found`: each quote's [start, end] in code points of `passage`, in order;
     # quotes that overlap are one span.
     quote_spans: list[list[int]] = Field(default_factory=list)
@@ -357,11 +539,17 @@ class CuratorDraft(BaseModel):
     # The server's hash of the draft's text, the one `learnings.list` serves: a
     # reviewer approves the text they read by echoing it as `approved_sha256`.
     content_sha256: str
-    # The question the draft answers; null when `question_state` is `expired`.
-    question: str | None = None
+    # The question the draft answers; null when `question_state` is `expired`, and
+    # for a draft that answers a report.
+    question: Annotated[str | None, CONTENT] = None
     # `current` while `knowledge.gaps.list` shows the question; `expired` once it does
-    # not: the question left the namespace's gaps, or the gaps are not shown.
+    # not: the question left the namespace's gaps, or the gaps are not shown. Always
+    # `current` for a draft that answers a report.
     question_state: str
+    # The missing-knowledge report the draft answers, as `knowledge.reports.get` reads
+    # it; "" for a draft that answers a repeated question. The report's words are not
+    # served here.
+    report_id: str = ""
     # The address and the revision of the shared document the draft cites.
     source_uri: str = ""
     revision: int = 0
@@ -391,25 +579,57 @@ class CuratorDrafts(BaseModel):
     # 0, not computed, and the answer says so in `degraded`. "" when the section was
     # computed.
     unavailable: str = ""
+    # The namespace's drafts decided in the last 30 days: accepted as written,
+    # rejected, and rewritten by the reviewer, which stores the draft as rejected with
+    # the fact that replaced it. Each decided draft is in one of the three.
+    accepted_30d: int = 0
+    rejected_30d: int = 0
+    rewritten_30d: int = 0
 
 
 class CuratorQuestionCount(BaseModel):
-    """How many of the questions people keep asking a pass decided one way."""
+    """How many of its questions a pass decided one way: the questions people keep
+    asking, and the namespace's open missing-knowledge reports."""
 
     # `draftable` for a question a shared document could answer and the pass did not
-    # take up, else why not: `gaps_off`, `capture_off` or `mirrored_source`, which hold
-    # for every question of the pass; `gap_ineligible`, `erasure`,
-    # `definition_draft_exists`, `already_drafted`, `drafted_other_wording`,
-    # `no_evidence` or `sensitive_passage`. For a question the pass took up to draft an
+    # take up, else why not: `gaps_off` or `capture_off`, which hold for every repeated
+    # question of the pass and for no report; `gap_ineligible`; `older_misses`, in a
+    # namespace with a mirrored source, for a question enough people asked but too few
+    # through a search that is counted there; `erasure`, `definition_draft_exists`,
+    # `already_drafted`, `drafted_other_wording`, `no_evidence`, `sensitive_passage`,
+    # or `sensitive_report` for a report whose text reads as sensitive. For a question
+    # the pass took up to draft an
     # answer to: `drafted`; `unchanged`, `answer_none`, `invalid_output`,
     # `sensitive_value`, `unquoted_link`, `quote_not_found`, `duplicate_of_fact`,
     # `blacklisted`, `key_holds_fact`, `pinned_conflict` or `write_refused`, which hold
     # until the passages change; `model_error`, `timeout`, `over_cap`, `time_bound`,
-    # `store_busy` or `draft_cap`, after which the next pass takes it up again.
+    # `store_busy` or `draft_cap`, after which the next pass takes it up again;
+    # `report_closed` for a report that was no longer open when its draft was to be
+    # stored.
     code: str
     # The code in words, the same on every surface.
     title: str
     # The questions the pass decided so.
+    count: int
+
+
+class CuratorCorrectionCount(BaseModel):
+    """How many of the namespace's reported facts the correction step of a pass ended
+    one way."""
+
+    # `prepared` for a fact with a new correction plan that awaits review, else why
+    # none was prepared: `awaiting_review`, `in_progress` or `unchanged` for a fact with
+    # an earlier correction; `no_correction_needed` or `evidence_unavailable` for what
+    # the shared documents say of it; `sensitive`, `private_scope`,
+    # `type_not_supported` or `too_long` for a fact the step does not take up;
+    # `report_closed`, `attempts_exhausted`, `waiting` or `unreadable`; or the reason a
+    # correction was cancelled with or a plan was refused with, such as `timeout`,
+    # `invalid_output`, `quote_not_found` or `target_changed`.
+    code: str
+    # The code in words, the same on every surface; the code itself for one with no
+    # title of its own.
+    title: str
+    # The reported facts the step ended so.
     count: int
 
 
@@ -449,6 +669,10 @@ class CuratorLastPass(BaseModel):
     # one made while the org's model calls were off or the curator's share of the daily
     # cost cap was spent.
     questions: list[CuratorQuestionCount] = Field(default_factory=list)
+    # What the correction step of a pass in `assist` mode did with the namespace's
+    # reported facts: a count for each code that holds a fact. No fact, report or
+    # correction is named. Empty for a pass that took up no reported fact.
+    corrections: list[CuratorCorrectionCount] = Field(default_factory=list)
 
 
 class CuratorStatusOutput(BaseModel):
@@ -473,14 +697,23 @@ class CuratorStatusOutput(BaseModel):
     # What the curator needs before it runs in the namespace, each with whether it is
     # met and who can change it; empty from a build that does not state it.
     setup: list[CuratorSetup] = Field(default_factory=list)
+    # Whether the namespace has an active mirrored document source, or the registration
+    # could not be read. A pass then counts a repeated question's askers only through
+    # searches that do not read the mirror.
+    mirrored_source: bool = False
+    # Which searches count in a namespace with a mirrored source, in words every surface
+    # prints as sent; "" when `mirrored_source` is false.
+    mirrored_source_note: str = ""
 
     # The proposal queue in counts: how many wait, how long the oldest has waited, and how
     # many were filed and decided in the last 7 days.
     proposals: CuratorProposals | None = None
-    # Accepted facts with a harm report, most reports first, then those that runs graded
-    # `fail` relied on, most failed runs first. A conflicted fact is left to the
-    # conflicts list.
-    flagged: CuratorFindings | None = None
+    # Accepted facts with an open `incorrect` or `outdated` report, most open reports
+    # first, then those with a harm report, most reports first, then those that runs
+    # graded `fail` relied on, most failed runs first. A conflicted fact is left to the
+    # conflicts list. `reports` counts the namespace's open reports by kind and lists
+    # the reported documents.
+    flagged: CuratorFlagged | None = None
     # Served facts with a stale code link, newest check first, then those tagged
     # `source-changed`, newest write first, then those whose cited document changed or
     # is gone, newest write first.

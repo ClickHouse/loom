@@ -432,6 +432,38 @@ async def test_a_high_sensitivity_row_lists_no_excerpt_and_no_hash(
 
 
 @pytest.mark.asyncio
+async def test_a_row_whose_preview_was_not_read_is_left_out_and_the_view_is_not_complete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The view's three live rows are located: one whose preview is read, one whose
+    located version the preview read does not return (merged away or erased after the
+    locate) and one high row, whose preview is never read. Fails when the unread row is
+    listed with an empty excerpt, which is how a high row reads, when the high row is
+    left out with it, or when the view claims to list every row."""
+    moved_id, high_id = MID[:-1] + "2", MID[:-1] + "3"
+
+    def located(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        (row,) = _newest(sql, params)
+        return [
+            row,
+            {**row, "memory_key": "deploy/freeze", "id": moved_id, "version": 5},
+            {**row, "memory_key": "deploy/key", "id": high_id, "version": 3, "sensitivity": "high"},
+        ]
+
+    fake = _ch(newest=located)
+    fake.strict = False
+    fake.install(monkeypatch, "server.identity.app.namespace_catalog")
+    out = await mi.handle_memory_inspect(_inp(sample_limit=3))
+    assert [(r.memory_key, r.excerpt) for r in out.own.newest] == [
+        ("deploy/window", "Deploys on Tuesdays."),
+        ("deploy/key", ""),
+    ]
+    assert out.own.live_rows == 3 and out.own.complete is False
+    for preview in fake.statements("value_preview"):
+        assert preview.params["pairs"] == [(MID, 7), (moved_id, 5)]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "head",
     [

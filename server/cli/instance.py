@@ -56,12 +56,15 @@ def register_instance_cli(sub: Any) -> None:
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
-    from server.cli._ch import reads, run_connected
+    from server.cli._ch import check_mode_steps, reads, run_connected
     from server.cli._proc import TERMINATED_EXIT, Terminated, cancel_on_sigterm
     from server.cli.instance_bundle import TransferRefused
     from server.cli.instance_export import export
 
     async def _run(ch: Any) -> dict[str, Any]:
+        # The export reads much of what the first boot's one-time steps copied, so it
+        # refuses before its first read while one has not passed.
+        await check_mode_steps()
         # SIGTERM unwinds the export too, so its writer removes what it wrote.
         return await cancel_on_sigterm(
             export(ch, orgs=args.orgs, namespaces=args.namespaces, out=args.out)
@@ -83,12 +86,14 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
 
 def _cmd_import(args: argparse.Namespace) -> int:
-    from server.cli._ch import check_acceptance, run_connected
+    from server.cli._ch import check_acceptance, check_mode_steps, run_connected
     from server.cli.instance_bundle import Bundle, BundleError, TransferRefused
     from server.cli.instance_import import apply, plan_import
+    from server.core import org_quota
     from server.core.ch import sequential_reads
     from server.identity.domain.instance_map import MapError, load_map
     from server.memory.app.blacklist_guard import whole_checks
+    from server.settings import settings
 
     try:  # the bundle's messages name its files; the operator's path names the bundle
         bundle = Bundle.open(args.bundle)
@@ -100,6 +105,10 @@ def _cmd_import(args: argparse.Namespace) -> int:
         raise SystemExit(str(e)) from None
 
     async def _run(ch: Any) -> int:
+        # The plan decides what to write from much of what the first boot's one-time steps
+        # copied: a revoked grant not yet copied would read as absent and be written live.
+        # So the import refuses before its first read while one has not passed.
+        await check_mode_steps()
         # Every read sees the target's latest writes, on whichever replica it lands: what a
         # rerun must not write again is decided by them. No request waits on the run, so
         # the blacklist checks each value whole rather than within a request's budget.
@@ -107,6 +116,9 @@ def _cmd_import(args: argparse.Namespace) -> int:
             return await _plan_and_apply(ch)
 
     async def _plan_and_apply(ch: Any) -> int:
+        # Under the Postgres authority the check and the writes are held to the target orgs'
+        # limits, which this process has not read.
+        await org_quota.load_once()
         try:  # a record the bundle's reader refuses: named as `Bundle.open` names its refusal
             planned = await plan_import(ch, bundle, rules)
         except TransferRefused as e:
@@ -132,7 +144,10 @@ def _cmd_import(args: argparse.Namespace) -> int:
         # reviewed plan.
         await check_acceptance(orgs=planned.orgs)
         try:
-            receipt = await apply(ch, bundle, p, planned.targets)
+            # On chDB the command is the only process on the store: no server runs.
+            receipt = await apply(
+                ch, bundle, p, planned.targets, owns_store=settings.storage == "chdb"
+            )
         except BundleError as e:  # a file changed since the dry run read it
             raise SystemExit(f"{e}: the import stopped part way; run it again") from None
         except TransferRefused as e:

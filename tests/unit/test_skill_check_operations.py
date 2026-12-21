@@ -155,9 +155,10 @@ def test_an_upload_op_is_served_over_mcp_only_where_the_deployment_serves_it() -
     assert [(e.known, e.mcp) for e in on] == [(True, "loom_op"), (True, "loom_op")]
 
 
-def test_a_plane_search_only_the_assistant_toolset_lists_is_a_tool() -> None:
+def test_a_plane_search_is_a_tool_on_the_toolsets_that_list_it() -> None:
     """The other listings hide `memory.search` in favour of `loom_search`; the assistant
-    toolset lists it, so `mcp` and `toolsets` say the same thing."""
+    toolset lists it, so `mcp` and `toolsets` say the same thing. `knowledge.search` is
+    listed there and on `all`."""
     registry = index_by_name(
         [OPERATIONS_BY_NAME["memory.search"], OPERATIONS_BY_NAME["knowledge.search"]]
     )
@@ -165,8 +166,8 @@ def test_a_plane_search_only_the_assistant_toolset_lists_is_a_tool() -> None:
     mentions = sf.operation_mentions(text, {"memory", "knowledge"})
     report = skills.operations_report(mentions, registry, code_upload_tools=False)
     assert sorted((e.name, e.known, e.mcp, e.toolsets) for e in report) == [
-        ("knowledge.search", True, "tool", ["assistant"]),
-        ("loom_knowledge_search", True, "tool", ["assistant"]),
+        ("knowledge.search", True, "tool", ["all", "assistant"]),
+        ("loom_knowledge_search", True, "tool", ["all", "assistant"]),
         ("loom_memory_search", True, "tool", ["assistant"]),
         ("memory.search", True, "tool", ["assistant"]),
     ]

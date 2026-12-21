@@ -1,4 +1,4 @@
-"""The base URL the server hands to clients, and which hosts count as local.
+"""The base URL the server hands to clients, and which Host headers name this server.
 
 The client setups a new token comes with, the `claude mcp add` line, a bot's
 `claim_url` and the OAuth metadata all carry the server's own address.
@@ -11,10 +11,11 @@ X-Forwarded-Host is ignored.
 
 from __future__ import annotations
 
-import ipaddress
 import re
 from typing import Any
 from urllib.parse import urlsplit
+
+from server.core.hosts import is_loopback_host
 
 # A host header is echoed into URLs clients follow and paste; only a
 # hostname or IP literal with an optional port is.
@@ -43,15 +44,22 @@ def public_base_url(request: Any, *, configured: str | None = None) -> str:
     return f"{scheme if scheme in ('http', 'https') else 'http'}://{host}"
 
 
-def is_loopback_host(host: str) -> bool:
-    """True for localhost, 127.0.0.0/8 and ::1 (a bind address or hostname)."""
-    host = host.strip().strip("[]").lower()
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+def own_origin(request: Any) -> str:
+    """This host's own origin: `https://<org>.<suffix>` on a request to an org host
+    (`server.auth.org_host`), else `public_base_url`. Own-origin checks compare with it, and
+    the URLs a client of this host is handed start with it; a URL registered at an upstream
+    provider, or one that must not depend on the request, keeps `public_base_url`."""
+    from server.auth import org_host
+
+    org = org_host.current()
+    return org_host.origin(org) if org else public_base_url(request)
+
+
+def on_own_host(request: Any) -> str:
+    """The URL of `request`'s path and query on the deployment's own host, for a page an
+    org host sends there: one whose upstream provider calls back on the own host."""
+    query = f"?{request.url.query}" if request.url.query else ""
+    return f"{public_base_url(request)}{request.url.path}{query}"
 
 
 def host_header_allowed(host_header: str, public_base: str) -> bool:

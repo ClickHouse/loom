@@ -25,22 +25,25 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch import sequential_reads
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.past_time import settle_seconds
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.tag_sql import TagFilter, tag_where
 from server.erasure.domain.ledger_sql import (
+    FENCE_SCOPE_VALUE,
     UNFINISHED_REACHING,
     UNFINISHED_SINCE,
     unfinished_reaching_params,
 )
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
+from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.past_time import CHANGE_LIVE_STATUSES
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
+from server.memory.store.reads import SERVED_ROWS
 from server.memory.store.rows import MemoryRow, _hydrate
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, SERVED_VALUE
 
@@ -60,9 +63,12 @@ _KEY_COLS = "agent, user_id, session_id, memory_key"
 # Where a statement takes the caller's read scope.
 _SCOPE = "/*scope*/"
 
+# The projection names the stored text by its table (`memory.value`), so the history's
+# names it by its own.
+_STORED_TEXT = "memory_versions.value"
 _VERSION_PROJECTION = _MEMORY_FINAL_PROJECTION.replace(
     "FROM loom.memory FINAL", "FROM loom.memory_versions FINAL"
-)
+).replace("memory.value AS value_text", f"{_STORED_TEXT} AS value_text")
 
 # The versions at or below the record bound, newest first: a primary-key range per key.
 # Every predicate is on the sort key, so PREWHERE reads the value columns of the
@@ -86,6 +92,20 @@ _TEXT_COLUMNS = _VERSION_PROJECTION[
 ]
 _VERSIONS_NO_TEXT_SQL = _VERSIONS_SQL.replace(
     _TEXT_COLUMNS, "'' AS value, '' AS value_text, '' AS value_json,\n            "
+)
+
+# The same versions in one read for a caller that names the versions it serves: a row
+# of `named` keeps its text and every other row's three value columns are empty.
+_NAMED = (
+    "(agent, user_id, session_id, memory_key, version)"
+    " IN {named:Array(Tuple(String, String, String, String, UInt64))}"
+)
+_VERSIONS_NAMED_TEXT_SQL = _VERSIONS_SQL.replace(
+    _TEXT_COLUMNS,
+    f"""if({_NAMED}, {SERVED_VALUE}, '') AS value,
+            if({_NAMED}, {_STORED_TEXT}, '') AS value_text,
+            if({_NAMED}, toString(value_json), '') AS value_json,
+            """,
 )
 
 # Whole versions by key and version: the text of the versions a page serves.
@@ -156,7 +176,7 @@ _DIRECTORY_LEG_SQL = """
 # The erasures that may reach the namespace, in the four columns of the refusal store's
 # sizes leg (`refusal_store.read_sizes_leg`): an empty `kind` marks a row of this leg.
 _LEDGER_LEG_SQL = f"""
-        SELECT toInt64(-1) AS units, scope_type, scope_value, '' AS kind
+        SELECT toInt64(-1) AS units, scope_type, {FENCE_SCOPE_VALUE} AS scope_value, '' AS kind
         FROM loom.erasure_requests FINAL
         WHERE {UNFINISHED_REACHING}
         """
@@ -240,6 +260,46 @@ async def versions_at(
     return out
 
 
+async def versions_naming(
+    org: str,
+    namespace: str,
+    named: Sequence[tuple[KeyId, int]],
+    record_ns: int,
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[KeyId, list[MemoryRow]]:
+    """The versions at or below `record_ns` of each key `named` names a version of,
+    newest first, at most `VERSIONS_PER_KEY` a key, in one read: a version of `named`
+    is whole, with its text, and every other has an empty value. A key named at
+    version 0 alone has no version read whole. A key with none is absent, and a named
+    version the list does not reach is not in it."""
+    of_key: dict[KeyId, list[int]] = {}
+    for key, version in named:
+        of_key.setdefault(key, []).append(int(version))
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "k": int(record_ns),
+        "per_key": VERSIONS_PER_KEY,
+    }
+    sql = _VERSIONS_NAMED_TEXT_SQL.replace(_SCOPE, scope_and(scope, params))
+    out: dict[KeyId, list[MemoryRow]] = {}
+    # A key travels with the versions named of it, so no slice names a key twice.
+    for keys in chunks_multi(
+        list(of_key),
+        widths=lambda key: (
+            rendered_width(key),
+            sum(rendered_width((*key, v)) for v in of_key[key]),
+        ),
+    ):
+        named_here = [(*key, v) for key in keys for v in of_key[key]]
+        for r in await ch.query_all(sql, params | {"ids": keys, "named": named_here}):
+            out.setdefault(_key_id(r), []).append(_hydrate(r))
+    return out
+
+
 async def version_rows(
     org: str,
     namespace: str,
@@ -263,6 +323,108 @@ async def version_rows(
         (_key_id(r), int(r["version"])): _hydrate(r)
         for r in await query_all_sliced(ch, sql, params, "ids")
     }
+
+
+# not a setting: the most versions of one key under one identity a ladder names; a key
+# with more is reported as cut
+LADDER_VERSIONS = 512
+
+# Every version of each key, under every identity that holds it, with no value column.
+# A receipt names a key and no identity, so the inner read names the identities that
+# hold each key from the table's `by_key` projection, which is sorted by the key: it
+# reads each key's range. It runs without FINAL, which no projection serves, and only
+# names identities: every version comes from the outer read, a primary-key range an
+# identity and key, as every other read of the history reads it.
+_LADDER_SQL = """
+        SELECT agent, user_id, session_id, memory_key, version,
+               toStringCutToZero(content_sha256) AS sha256
+        FROM loom.memory_versions FINAL
+        PREWHERE org = {org:String} AND namespace = {ns:String}
+          AND (agent, user_id, session_id, memory_key) IN (
+              SELECT agent, user_id, session_id, memory_key
+              FROM loom.memory_versions
+              WHERE org = {org:String} AND namespace = {ns:String}
+                AND memory_key IN {keys:Array(String)}/*scope*/
+          )/*scope*/
+        ORDER BY memory_key, version DESC
+        LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
+        """
+
+# Today's row of each key, a live one, whole: a primary-key range a key.
+_TODAY_SQL = (
+    _MEMORY_FINAL_PROJECTION
+    + """
+        PREWHERE org = {org:String} AND namespace = {ns:String}
+          AND (agent, user_id, session_id, memory_key)
+              IN {ids:Array(Tuple(String, String, String, String))}/*scope*/
+        WHERE tombstoned_at IS NULL
+        """
+)
+
+
+async def ladder(
+    org: str,
+    namespace: str,
+    memory_keys: Sequence[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> tuple[dict[str, list[tuple[KeyId, int, str]]], dict[str, int]]:
+    """The versions the history holds of each of `memory_keys`, newest first, each as
+    its identity, its version stamp and its stored content hash, with no text; and, for
+    each key an identity holds more than `LADDER_VERSIONS` versions of, the lowest
+    version its list names (the highest such, when several identities' lists of the key
+    are cut): a version below it may be held and not listed. A key the history holds no
+    version of is absent."""
+    if not memory_keys:
+        return {}, {}
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "keys": list(memory_keys),
+        "per": LADDER_VERSIONS + 1,
+    }
+    sql = _LADDER_SQL.replace(_SCOPE, scope_and(scope, params))
+    out: dict[str, list[tuple[KeyId, int, str]]] = {}
+    listed: dict[KeyId, list[int]] = {}
+    cut: dict[str, int] = {}
+    for r in await query_all_sliced(ch, sql, params, "keys"):
+        key_id = _key_id(r)
+        versions = listed.setdefault(key_id, [])
+        if len(versions) >= LADDER_VERSIONS:
+            cut[key_id[3]] = max(cut.get(key_id[3], 0), versions[-1])
+            continue
+        versions.append(int(r["version"]))
+        out.setdefault(key_id[3], []).append((key_id, versions[-1], str(r["sha256"])))
+    return out, cut
+
+
+async def rows_today(
+    org: str,
+    namespace: str,
+    ids: Sequence[KeyId],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[KeyId, MemoryRow]:
+    """Today's row of each of `ids` inside `scope`, whole and with its text; a key that
+    is deleted or holds no row is absent. Under the Postgres authority the rows are the
+    authority's heads."""
+    if not ids:
+        return {}
+    if pg.enabled():
+        found = await pg_memory.heads_by_keys([(org, namespace, *i) for i in ids])
+        rows = [_hydrate(raw) for raw in found.values()]
+        return {
+            (r.agent, r.user_id, r.session_id, r.memory_key): r
+            for r in rows
+            if row_in_read_scope(scope, r.user_id, r.session_id)
+        }
+    ch = ch or _default_client()
+    params = _base(org, namespace, ids)
+    sql = _TODAY_SQL.replace(_SCOPE, scope_and(scope, params))
+    return {_key_id(r): _hydrate(r) for r in await query_all_sliced(ch, sql, params, "ids")}
 
 
 def _key_bounds(r: Any) -> KeyBounds:
@@ -553,7 +715,8 @@ def scope_reduction(
             having.append("head_type = {mt:String}")
             params["mt"] = head.memory_type
         if head.source_trace is not None:
-            tested["head_trace"] = "source_trace"
+            # A moved row matches its trace as written, without the move marker.
+            tested["head_trace"] = TRACE_BODY_SQL
             having.append("head_trace = {st:String}")
             params["st"] = head.source_trace
         if head.pinned_only:
@@ -622,6 +785,66 @@ async def keys_at(
     ]
 
 
+# The most heads with no history one read names; a scope that holds more counts this
+# many keys in its `pending` gap.
+# not a setting: bounds what one request holds of the heads the history lacks
+HEADS_BEHIND_MAX = 1000
+
+
+async def heads_behind(
+    query: ScopeQuery,
+    record_ns: int,
+    *,
+    scope: ReadFilters,
+    after: KeyId | None,
+    up_to: KeyId | None,
+    since_s: int,
+    margin_s: int,
+    ch: _CHClient | None = None,
+) -> dict[KeyId, Head]:
+    """The heads of `query`'s scope whose key the history holds no row of, in key order
+    after `after` and up to `up_to`, at most `HEADS_BEHIND_MAX` of them: what a write
+    cut off between the head and its history row leaves. `scope_reduction` names keys
+    from the history alone, so it names none of these.
+
+    A deleted head is left out, and so are a head first written later than the settle
+    window after the bound, as the reduction leaves its partition out, and the keys of
+    a user under an unfinished erasure (`_UNFENCED`). One statement, over the scope's
+    range of the heads and of the history. The heads are ClickHouse's under either
+    authority: the question is which key of its head table its history lacks.
+
+    The key columns are the sort key's, so ClickHouse would build the set of the
+    history's keys as a key condition, which `NOT IN` cannot narrow a read by: on a
+    scope of 150,000 keys that costs thirty times the statement's time and seventeen
+    times its memory. The setting leaves the set a plain hash set."""
+    ch = ch or _default_client()
+    params = _reduction_params(query, record_ns, since_s, margin_s)
+    params["page"] = HEADS_BEHIND_MAX
+    where = _key_filters(query, scope, params)
+    if after is not None:
+        where += _AFTER
+        params |= dict(zip(("c_agent", "c_user", "c_session", "c_key"), after, strict=True))
+    if up_to is not None:
+        where += _UP_TO
+        params |= dict(zip(("e_agent", "e_user", "e_session", "e_key"), up_to, strict=True))
+    sql = f"""
+        SELECT {_KEY_COLS}, version AS newest, created_at AS first_write,
+               tombstoned_at AS head_tombstoned_at, expires_at AS head_expires_at
+        FROM loom.memory FINAL
+        PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE tombstoned_at IS NULL{where}{_UNFENCED}
+          AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
+          AND ({_KEY_COLS}) NOT IN (
+              SELECT {_KEY_COLS}
+              FROM loom.memory_versions
+              WHERE org = {{org:String}} AND namespace = {{ns:String}}{where})
+        ORDER BY {_KEY_COLS}
+        LIMIT {{page:UInt32}}
+        SETTINGS use_index_for_in_with_subqueries = 0
+        """
+    return {_key_id(r): _head(r) for r in await ch.query_all(sql, params)}
+
+
 async def ledger_and_sizes(
     org: str,
     namespace: str,
@@ -669,12 +892,18 @@ async def holders_at(
     record_ns: int,
     *,
     user_id: str | None,
+    session_id: str | None = None,
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> dict[str, KeyId]:
-    """For each key, the identity in the namespace that holds its newest version at or
-    below `record_ns`: the lookup a read by key widens to when the exact identity holds
-    none. `user_id` keeps it to one user's rows; None reads every identity in scope."""
+    """For each key, the identity in the namespace whose version at or below `record_ns`
+    a read by key serves: the lookup a read by key widens to when the exact identity holds
+    none. Each identity counts its newest version by the bound: one served then (undeleted,
+    `active` or `conflicted`, and not past its `expires_at`) answers first, then one not
+    deleted, then a deleted one, the newest first within each, as a read with no time
+    field drops deleted and expired rows before it ranks (`reads.WILDCARD_KEY_ORDER`).
+    `user_id` and `session_id` keep it to one user's and one session's rows; None reads
+    every one in scope."""
     if not memory_keys:
         return {}
     ch = ch or _default_client()
@@ -684,18 +913,30 @@ async def holders_at(
         "keys": list(memory_keys),
         "k": int(record_ns),
     }
-    user_clause = ""
+    identity_clause = ""
     if user_id is not None:
-        user_clause = " AND user_id = {uid:String}"
+        identity_clause = " AND user_id = {uid:String}"
         params["uid"] = user_id
+    if session_id is not None:
+        identity_clause += " AND session_id = {sid:String}"
+        params["sid"] = session_id
     rows = await query_all_sliced(
         ch,
         f"""
-        SELECT memory_key, argMax((agent, user_id, session_id), version) AS holder
-        FROM loom.memory_versions
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND memory_key IN {{keys:Array(String)}}{user_clause}{scope_and(scope, params)}
-          AND version <= {{k:UInt64}}
+        SELECT memory_key, argMax(identity, (served, kept, newest)) AS holder
+        FROM (
+            SELECT memory_key, (agent, user_id, session_id) AS identity,
+                   max(version) AS newest,
+                   argMax({SERVED_ROWS} AND (expires_at IS NULL
+                          OR toUInt64(toUnixTimestamp(expires_at)) * 1000000000 > {{k:UInt64}}),
+                          version) AS served,
+                   argMax(tombstoned_at IS NULL, version) AS kept
+            FROM loom.memory_versions
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND memory_key IN {{keys:Array(String)}}{identity_clause}{scope_and(scope, params)}
+              AND version <= {{k:UInt64}}
+            GROUP BY memory_key, agent, user_id, session_id
+        )
         GROUP BY memory_key
         """,
         params,
@@ -1143,6 +1384,21 @@ def _under_prefix(sql: str, prefix: str, params: dict[str, Any]) -> str:
     return sql.replace(_SHARED_PREFIX, " AND startsWith(memory_key, {prefix:String})")
 
 
+# The versions of named keys, newest first, with no text: a primary-key range a key.
+_SHARED_LADDER_SQL = """
+        SELECT memory_key, version, tombstoned_at IS NOT NULL AS retired
+        FROM loom.shared_versions FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND memory_key IN {keys:Array(String)}
+        ORDER BY memory_key, version DESC
+        LIMIT {per:UInt32} BY memory_key
+        """
+
+_SHARED_HEADS_OF_SQL = (
+    _SHARED_HEADS_SQL.replace(_SHARED_PREFIX, "")
+    + "  AND memory_key IN {keys:Array(String)}\n        "
+)
+
 # Every column of a shared row, as `loom.shared` and its history hold them.
 _SHARED_COLUMNS = (
     "org, namespace, memory_key, value, memory_type, confidence, promoted_from, "
@@ -1205,15 +1461,69 @@ async def shared_keys(
 
 
 async def shared_heads(
-    org: str, namespace: str, prefix: str = "", *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    prefix: str = "",
+    *,
+    keys: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
 ) -> dict[str, tuple[int, bool]]:
-    """The current row of each shared key of the namespace under `prefix`: its version,
-    and whether it is retired (a demote's row, or one an erasure stamped in place). No
-    text is read."""
+    """The current row of each shared key of the namespace under `prefix`, or of `keys`
+    alone: its version, and whether it is retired (a demote's row, or one an erasure
+    stamped in place). No text is read."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace}
-    rows = await ch.query_all(_under_prefix(_SHARED_HEADS_SQL, prefix, params), params)
+    if keys is None:
+        rows = await ch.query_all(_under_prefix(_SHARED_HEADS_SQL, prefix, params), params)
+    else:
+        rows = await query_all_sliced(
+            ch, _SHARED_HEADS_OF_SQL, params | {"keys": list(keys)}, "keys"
+        )
     return {str(r["memory_key"]): (int(r["version"]), bool(r["retired"])) for r in rows}
+
+
+async def shared_ladder(
+    org: str, namespace: str, memory_keys: Sequence[str], *, ch: _CHClient | None = None
+) -> tuple[dict[str, list[tuple[int, bool]]], dict[str, int]]:
+    """The versions the history of shared copies holds of each of `memory_keys`, newest
+    first, each with whether it is a demote's row, with no text; and, for each key that
+    holds more than `LADDER_VERSIONS` versions, the lowest version its list names: a
+    version below it may be held and not listed. A key the history holds no version of
+    is absent."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "keys": list(memory_keys),
+        "per": LADDER_VERSIONS + 1,
+    }
+    out: dict[str, list[tuple[int, bool]]] = {}
+    cut: dict[str, int] = {}
+    for r in await query_all_sliced(ch, _SHARED_LADDER_SQL, params, "keys"):
+        held = out.setdefault(str(r["memory_key"]), [])
+        if len(held) >= LADDER_VERSIONS:
+            cut[str(r["memory_key"])] = held[-1][0]
+            continue
+        held.append((int(r["version"]), bool(r["retired"])))
+    return out, cut
+
+
+def shared_key_at(memory_key: str, held: Sequence[tuple[int, bool]], bound: int) -> SharedKey:
+    """`memory_key` against `bound`, from its versions newest first (`shared_ladder`),
+    as `shared_keys` reads it from the whole history."""
+    at_or_below = [(version, retired) for version, retired in held if version <= bound]
+    above = [version for version, _ in held if version > bound]
+    at_k, retired_at_k = at_or_below[0] if at_or_below else (0, False)
+    newest, retired_now = held[0]
+    return SharedKey(
+        memory_key,
+        at_k,
+        retired_at_k,
+        newest,
+        retired_now,
+        min(above, default=0),
+        held[-1][0],
+    )
 
 
 async def shared_rows(

@@ -27,7 +27,8 @@ command line's inspection commands, left out of the counts; a write from the das
 is counted in `sets`),
 `findings[]` (`code`, `severity`, `count`, `share`, `bytes`, `samples[]`, `detail`,
 `remedy`), `skipped` (rules that could not run: checks, summary reads, the evidence
-read; the rest still return), `coverage`, `healthy` ("no critical finding"), and the
+read and, under the Postgres authority, the judgement of the samples; the rest still
+return), `coverage`, `healthy` ("no critical finding"), and the
 `criticals` / `warnings` / `infos` counts. Samples carry keys, row ids, identity columns
 and counts, never a value. Each finding also carries the [evidence
 fields](../features/namespaces-and-sharing.md#reading-a-namespaces-health); a plan reads
@@ -83,7 +84,9 @@ deployment, never the writer; while `telemetry_unavailable` is a warning,
 The dashboard's namespace audit panel shows the same audit. `context.pack` carries a
 `namespace_health` block when the namespace is unhealthy (one critical finding, or two
 warnings among `exact_key_store`, `double_encoded_values`, `unembedded_rows` and
-`coordination_as_memory`), so an agent sees it at session start.
+`coordination_as_memory`), so an agent sees it at session start. A pack narrowed to one
+user or session carries no block, as the audit counts every user's rows and calls (a token
+narrowed to one user or session is refused `namespace.audit`).
 
 ## 2. Plan
 

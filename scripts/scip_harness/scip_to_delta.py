@@ -32,15 +32,18 @@ of T — 1.0 for a single constructor, 0.8 each for several. A `--full`
 conversion with source claims the `ctor_calls` feature when its constructor
 scan read every document of the index and it skipped none of its files. The
 server records it per namespace so the read side stops labelling a constructor's
-empty answer `ctor_edges_absent`. The type argument may sit on the line
-after the factory (`std::make_shared<\n    T>(...)`): the
-test then runs from the factory occurrence's end to the token.
+empty answer `ctor_edges_absent`. Every full C++ conversion carries the `full`
+feature, so one that makes no claim withdraws the recorded one. The type
+argument may sit on the line after the factory (`std::make_shared<\n    T>(...)`):
+the test then runs from the factory occurrence's end to the token.
 """
 
 from __future__ import annotations
 
 import argparse
+import bisect
 import hashlib
+import itertools
 import json
 import mmap
 import os
@@ -97,6 +100,21 @@ _DESC_RE = re.compile(
 # getScoreById`), and reads merge the two tiers by qualified name.
 # --------------------------------------------------------------------------
 TS_SCHEME = "scip-typescript"
+# The JVM producers: scip-java writes `scip-java maven <package> <version> …`
+# (older releases `semanticdb maven …`), the SemanticDB converter
+# `scip maven <name> <version> …`. All are one maven scheme; the branch below
+# recognises each spelling. scip-java's <package> is `maven/<group>/<artifact>`,
+# `jdk` or `.` (unknown): the qualified name never reads it.
+JVM_SCHEMES = ("scip", "semanticdb", "scip-java")
+JVM_MANAGER = "maven"
+# The producer names an upload applies as the JVM tier under, matched as the server's
+# `watermark_key_for` matches them: alone or before a version (`scip-java 0.10`,
+# `scip-java@0.10`), never a name that only starts so (`scip-javascript`).
+_JVM_PRODUCER_RE = re.compile(r"(?:jvm|scip-jvm|scip-java)(?:[ @/]|$)")
+# A server that applies versions 1 and 2 only maps a producer it does not know to the
+# C++ tier: a JVM delta is version 3, so such a server refuses it instead of applying
+# it as C++ rows that move the C++ watermark.
+JVM_DELTA_VERSION = 3
 _TS_CODE_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".d.ts")
 _TS_DESC_RE = re.compile(
     r"(?:`(?P<quoted>[^`]+)`|(?P<plain>[^`/#().:\[\]\s]+))"
@@ -149,8 +167,6 @@ class _GoContext:
     ) -> None:
         self.root = source_root
         self.prefix = path_prefix.strip("/")
-        # the directory as the store names a path; the reads below open it by its own
-        self.key = _path_text(self.prefix)
         self._clauses: dict[str, str] = {}
         # scip-go's own kind per definition symbol
         # (SymbolInformation.kind: Struct, Interface, Field, Method,
@@ -218,19 +234,30 @@ class _GoContext:
             # root): the directory is the real one, the clause the package's
             # clause plus `_test` — the fast tier's `cht.cht_test`
             rel = pkg_path[len(module) :].strip("/")[: -len("_test")].rstrip("/")
-            directory = "/".join(p for p in (self.key, rel) if p)
+            directory = "/".join(p for p in (self.prefix, rel) if p)
             base_path = pkg_path[: -len("_test")]
             return f"{self.dir_scope(directory)}.{self.clause(rel, base_path)}_test"
         if not (pkg_path == module or pkg_path.startswith(module + "/")):
             return None
         rel = pkg_path[len(module) :].strip("/")
-        directory = "/".join(p for p in (self.key, rel) if p)
+        directory = "/".join(p for p in (self.prefix, rel) if p)
         return f"{self.dir_scope(directory)}.{self.clause(rel, pkg_path)}"
 
 
 _GO_PACKAGE_RE = re.compile(r"(?m)^package\s+([A-Za-z_]\w*)")
 GO_SCHEME = "scip-go"
 _GO: _GoContext | None = None
+
+# The JVM definitions found index-wide, filled by `_jvm_prepass` before any
+# document converts. `_JVM_DEFS` keys the full symbol string (a definition's
+# own scope: two modules may define one chain, and each keeps its own); the
+# chain map serves a reference whose spelling differs from its target's (a
+# Scala reference to a Java definition, a call into another sbt project, whose
+# reference carries the caller's package) and holds only a chain that every
+# definition names alike: no reference picks one of two definers. A full
+# symbol two documents name differently is in neither map.
+_JVM: dict[str, tuple[str, str]] | None = None
+_JVM_DEFS: dict[str, tuple[str, str]] | None = None
 
 
 def ts_package_dirs(source_root: Path | None) -> dict[str, str]:
@@ -436,14 +463,14 @@ def _ts_definition_unseen(symbol: str) -> bool:
     return _TS is not None and symbol not in _TS.def_kinds
 
 
-def _held_edges(held: list[tuple[str, int, str]], enclosing) -> list[dict]:
+def _held_edges(held: list[tuple[str, int, int, str]], enclosing) -> list[dict]:
     """The edges a reference to an unseen term would be if the term is a function. They
     go in the file's `held_edges`, apart from `edges`: the apply moves one into `edges`
     when the stored compiler-tier row of the target is a function, and drops it otherwise."""
     out: list[dict] = []
     seen: set[tuple] = set()
-    for edge_kind, line, sym in held:
-        encl = enclosing(line)
+    for edge_kind, line, col, sym in held:
+        encl = enclosing(line, col)
         target = _parse_symbol(sym)
         if encl is None or target is None:
             continue
@@ -497,6 +524,192 @@ _GO_SCIP_KINDS: dict[str, str] = {
     "EnumMember": "const",
 }
 
+# The JVM kinds, spelled the way the fast tier's Java lane spells them
+# (lang_java writes class/interface/enum/record for types, `function` for
+# methods and constructors). A Scala object has no fast-tier analogue; a
+# `class` row is the honest neighbour.
+_JVM_SCIP_KINDS: dict[str, str] = {
+    "Class": "class",
+    "Interface": "interface",
+    "Struct": "struct",
+    "Enum": "enum",
+    "Object": "class",
+    "Method": "function",
+    "Constructor": "function",
+    "Field": "field",
+    "Property": "field",
+    "Variable": "field",
+}
+
+
+def _jvm_module_scope(rel: str, path_prefix: str = "") -> str:
+    """A JVM document's scope: its path dotted with the extension dropped —
+    `src/main/java/example/App.java` → `src.main.java.example.App`, the fast
+    tier's Java lane spelling (`module_scope` on the server side). A module
+    converted with --path-prefix (scip-java runs inside the module dir, so
+    its paths are module-relative) carries the prefix in front: the fast tier
+    spells the file `<module>/src/main/java/…`, and a scope without the prefix
+    would never meet the fast tier's row."""
+    name = rel.rsplit("/", 1)[-1]
+    stem = rel[: rel.rfind(".")] if "." in name else rel
+    scope = stem.replace("/", ".")
+    prefix = path_prefix.strip("/").replace("/", ".")
+    return f"{prefix}.{scope}" if prefix else scope
+
+
+def _jvm_lang(rel: str) -> str:
+    """A JVM document's language by its extension, whose fast-tier lane its names
+    follow."""
+    low = rel.lower()
+    return "kotlin" if low.endswith(".kt") else "scala" if low.endswith(".scala") else "java"
+
+
+def _jvm_scope(rel: str, path_prefix: str = "") -> str:
+    """A JVM document's scope as its language's fast-tier lane spells it. Java: the path
+    dotted (`_jvm_module_scope`), a root-level file undotted. Kotlin and Scala:
+    `dotted_scope`, `root.` in front of an undotted scope."""
+    scope = _jvm_module_scope(rel, path_prefix)
+    if _jvm_lang(rel) != "java" and "." not in scope:
+        return f"root.{scope}"
+    return scope
+
+
+def _kotlin_facade(rel: str) -> str:
+    """The facade class kotlinc names for a Kotlin file's top-level members: the file name
+    without its extension, each character but a letter or an ASCII digit as `_`, the first
+    upper-cased, or `_` put before a digit, then `Kt` (`main.kt` → `MainKt`,
+    `build-utils.kt` → `Build_utilsKt`, `über.kt` → `ÜberKt`). A facade renamed by
+    `@file:JvmName` is not derivable from the path."""
+    stem = rel.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    name = "".join(ch if ch.isalpha() or ch in "0123456789" else "_" for ch in stem)
+    if not name or name[0].isdigit():
+        return f"_{name}Kt"
+    return f"{name[0].upper()}{name[1:]}Kt"
+
+
+def _parse_jvm_chain(
+    descriptor: str, lang: str = "java", facade: str = ""
+) -> tuple[str, str] | None:
+    """The descriptor chain of a maven symbol → (type/member chain, shape-kind) or None
+    for skip-worthy symbols: locals aside (the caller filters them), a parameter or type
+    parameter, or a package-only chain. Namespace descriptors carry no chain entry — the
+    document's path scope already holds the package.
+
+    The chain joins as the document's language lane names it (`lang`): Java with `.`;
+    Kotlin with `::`, without the file's facade class of its top-level members (`facade`,
+    `_kotlin_facade`) and without a `Companion` after a type, whose members are the
+    class's. A companion object's own symbols (its class, its instance field, its
+    constructor) name nothing in the source: None. Scala joins with `.`, without a term
+    entry ending `$package`, the object Scala 3 wraps a file's top-level definitions in:
+    the fast tier names a top-level `def` by the file scope alone."""
+    matches = list(_TS_DESC_RE.finditer(descriptor))
+    if not matches or "".join(match[0] for match in matches) != descriptor:
+        return None
+    if any(
+        match.group("param") is not None or match.group("tparam") is not None for match in matches
+    ):
+        return None
+    kotlin = lang == "kotlin"
+    chain: list[str] = []
+    shape = ""
+    type_name = ""
+    after_type = companion = False
+    for match in matches:
+        name = match.group("quoted") or match.group("plain")
+        term = match.group("term")
+        if kotlin and after_type and name == "Companion" and term in ("#", "."):
+            after_type, companion = False, True
+            continue
+        if match.group("disamb") is not None:
+            # a constructor is named for its class: the fast tier's Java lane
+            # names constructor_declaration by the class, and the tiers fold
+            # by qualified name
+            if name == "<init>" and companion:
+                return None
+            if name == "<init>" and type_name:
+                name = type_name
+            chain.append(name)
+            shape = "function"
+            after_type = companion = False
+        elif term == "/":
+            continue
+        elif term == "#":
+            if kotlin and not chain and name == facade:
+                continue  # the file's facade class
+            chain.append(name)
+            type_name = name
+            shape = "class"
+            after_type, companion = True, False
+        elif lang == "scala" and term == "." and name.endswith("$package"):
+            continue
+        else:
+            chain.append(name)
+            shape = "field"
+            after_type = companion = False
+    if not chain or companion:
+        return None
+    return ("::" if kotlin else ".").join(chain), shape
+
+
+def _kind_names(scip_pb2) -> dict[int, str]:
+    """SymbolInformation.Kind's names by number, as the prepasses read an indexer's
+    kinds."""
+    return {v.number: v.name for v in scip_pb2.SymbolInformation.Kind.DESCRIPTOR.values}
+
+
+def _jvm_prepass(
+    data, scip_pb2, skips: _Skips, path_prefix: str = ""
+) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str]]]:
+    """Every JVM definition's (qualified name, kind), index-wide, before any
+    document converts. The qualified name is scoped by the document that
+    defines the symbol — the fast tier's spelling — so a reference in another
+    file resolves to the same row; the kind prefers the document's own
+    SymbolInformation table (an interface is an interface, not the class its
+    `#` suggests) and falls back to the descriptor's shape.
+
+    A full symbol whose defining documents give it different qualified names is
+    ambiguous and leaves both maps: no one document's scope is the symbol's, so it
+    names no row and binds no edge in any file. scip-java writes one for a Kotlin
+    top-level `private val` that each file of a package declares, which it names under
+    the package, and for one name in two subprojects of a Gradle build without a
+    `group` (the package field `.`). A chain whose definitions give it different
+    qualified names (the `js` and `jvm` twins of a cross-built sbt module, one name in
+    two Maven modules) is dropped from the chain map: each definition keeps its exact
+    entry, and a reference spelled apart from all of them binds no edge."""
+    names = _kind_names(scip_pb2)
+    out: dict[str, tuple[str, str]] = {}
+    exact: dict[str, tuple[str, str]] = {}
+    ambiguous: set[str] = set()
+    split: set[str] = set()
+    for doc in _stream_documents(data, scip_pb2, skips=skips):
+        scope = _jvm_scope(doc.relative_path, path_prefix)
+        lang = _jvm_lang(doc.relative_path)
+        facade = _kotlin_facade(doc.relative_path) if lang == "kotlin" else ""
+        table: dict[str, str] = {}
+        for si in doc.symbols:
+            kind = _JVM_SCIP_KINDS.get(names.get(si.kind, ""), "")
+            if kind and si.symbol not in table:
+                table[si.symbol] = kind
+        for occ in doc.occurrences:
+            if not occ.symbol_roles & 0x1:  # SymbolRole.Definition
+                continue
+            parts = occ.symbol.split(" ", 4)
+            if len(parts) < 5 or parts[0] not in JVM_SCHEMES or parts[1] != JVM_MANAGER:
+                continue
+            chain = _parse_jvm_chain(parts[4], lang, facade)
+            if chain is None:
+                continue
+            entry = (scope + "::" + chain[0], table.get(occ.symbol, chain[1]))
+            if out.setdefault(parts[4], entry)[0] != entry[0]:
+                split.add(parts[4])
+            if exact.setdefault(occ.symbol, entry)[0] != entry[0]:
+                ambiguous.add(occ.symbol)
+    for symbol in ambiguous:
+        del exact[symbol]
+    for descriptor in split:
+        del out[descriptor]
+    return out, exact
+
 
 def _go_prepass(data: bytes, scip_pb2, ctx: _GoContext, skips: _Skips) -> None:
     """Every definition's kind from the indexer's own
@@ -505,19 +718,12 @@ def _go_prepass(data: bytes, scip_pb2, ctx: _GoContext, skips: _Skips) -> None:
     interface method (`Conn#Query.`) with the `class` their type's `#` sets,
     and those rows rank above functions of the same bare name (the
     types-before-fields rule sees them as types)."""
-    names = {}
-    try:
-        names = {
-            v.number: v.name
-            for v in scip_pb2.SymbolInformation.DESCRIPTOR.enum_types_by_name["Kind"].values
-        }
-    except (AttributeError, KeyError):
-        return
+    names = _kind_names(scip_pb2)
     for doc in _stream_documents(data, scip_pb2, skips=skips):
         for si in doc.symbols:
             if not si.symbol.startswith(GO_SCHEME + " ") or si.symbol in ctx.def_kinds:
                 continue
-            mapped = _GO_SCIP_KINDS.get(names.get(int(getattr(si, "kind", 0)), ""), "")
+            mapped = _GO_SCIP_KINDS.get(names.get(si.kind, ""), "")
             if mapped:
                 ctx.def_kinds[si.symbol] = mapped
 
@@ -555,6 +761,31 @@ def _parse_python_symbol(descriptor: str) -> tuple[str, str, str] | None:
     return "::".join(names), kind, signature
 
 
+def _parse_jvm_symbol(symbol: str) -> tuple[str, str, str] | None:
+    """A maven-scheme symbol through the maps the prepass built: (qualified
+    name, kind, signature). The exact map keys the full symbol string — a
+    definition's own scope; the chain map serves a reference whose spelling
+    differs from its target's (a Scala reference to a Java definition), where
+    every definition of the chain names it alike. The signature IS the chain —
+    never the module's coordinate or version: symbol ids hash the qualified
+    name with the normalized signature, and an id embedding the version
+    would tombstone every unchanged file's row on a pom bump and drop its
+    edges from callers. None for a symbol the index defines nowhere (a JDK
+    target): not an edge target here."""
+    if _JVM is None or _JVM_DEFS is None:
+        return None
+    parts = symbol.split(" ", 4)
+    if len(parts) < 5:
+        return None  # a local or a truncated symbol: no chain to resolve
+    exact = _JVM_DEFS.get(symbol)
+    if exact is not None:
+        return exact[0], exact[1], parts[4]
+    entry = _JVM.get(parts[4])
+    if entry is None:
+        return None
+    return entry[0], entry[1], parts[4]
+
+
 def _parse_symbol(symbol: str) -> tuple[str, str, str] | None:
     """(qualified_name, kind, signature_hint) or None for skip-worthy
     symbols (namespaces, file pseudo-symbols, locals)."""
@@ -567,6 +798,8 @@ def _parse_symbol(symbol: str) -> tuple[str, str, str] | None:
         return None
     if parts[0] == "scip-python":
         return _parse_python_symbol(parts[4])
+    if parts[0] in JVM_SCHEMES and parts[1] == JVM_MANAGER:
+        return _parse_jvm_symbol(symbol)
     names: list[str] = []
     kind = ""
     sig = ""
@@ -632,6 +865,10 @@ def _go_kind(symbol: str, descriptor: str, parsed: str) -> str:
 
 def _line_of(rng) -> int:
     return int(rng[0]) + 1 if rng else 0
+
+
+def _col_of(rng) -> int:
+    return int(rng[1]) if rng and len(rng) > 1 else 0
 
 
 _INHERIT_KINDS = frozenset({"class", "struct", "interface", "type", "enum"})  # incl. struct
@@ -787,6 +1024,7 @@ _CTOR_FACTORY_SPAN_RE = re.compile(
 _FACTORY_SPAN_MAX_LINES = 8
 
 CTOR_CALLS_FEATURE = "ctor_calls"
+FULL_FEATURE = "full"  # a C++ index converted whole, with or without the claim
 CXX_SCHEME = "cxx"  # scip-clang's symbol scheme
 
 
@@ -817,14 +1055,35 @@ class _OverloadsIncomplete(Exception):
     document may declare the type's only constructor, so the call's edge is unknown."""
 
 
+# In a document holding one of these characters, the lines read here may not match the
+# JVM producer's lines, in number or in columns. Line ends: `str.splitlines` and every
+# JVM producer agree only on LF and CRLF. After any other character that one of them
+# ends a line at, the split list can number the following lines apart from the
+# producer's: javac, kotlinc and scalameta from 4.9 (semanticdb-scalac's line index) end
+# a line at a lone CR and earlier scalameta does not, Scala 3 also ends one at FF and SU, and
+# `splitlines` at a lone CR, VT, FF, U+001C to U+001E, U+0085, U+2028 and U+2029.
+# Encodings: any other C0 control but tab, which the text read as UTF-8 holds when the
+# compiler decodes its bytes in an encoding that is not ASCII-compatible, UTF-16 or
+# UTF-32 (NUL) or a stateful 7-bit one such as ISO-2022-JP (ESC, SO, SI): there an ASCII
+# line is not one character a byte, and a UTF-16 character can hold a line end's byte. A
+# character other than ASCII misplaces the columns of its own line alone, which
+# `_jvm_in_body` refuses.
+_UNALIGNED_RE = re.compile(r"\r(?!\n)|[\x00-\x08\x0b\x0c\x0e-\x1f\x85\u2028\u2029]")
+
+
 class _SourceLines:
-    """Lines of the checkout's files, read on demand — the factory test needs
-    the text before the type token on its line. `None` for a file the root
-    does not hold (the converter then emits what it emitted before)."""
+    """Lines of the checkout's files, read on demand: the C++ factory test needs the
+    text before the type token on its line, and the source bounds every JVM fallback
+    call edge (`_jvm_in_body`). `None` for a file the root does not hold, and for every
+    file without a readable root: the converter then emits no factory constructor
+    edge, and a JVM document no fallback call edge. `unaligned`: the paths whose text
+    holds an `_UNALIGNED_RE` character, so no line read from them is known to match the
+    producer's (read with `newline=""`, so a lone CR stays visible)."""
 
     def __init__(self, root: Path | None) -> None:
         self.root = root
         self._cache: dict[str, list[str] | None] = {}
+        self.unaligned: set[str] = set()
 
     @property
     def available(self) -> bool:
@@ -838,11 +1097,14 @@ class _SourceLines:
                 self._cache.clear()
             try:
                 assert self.root is not None
-                self._cache[rel] = (
-                    (self.root / rel).read_text("utf-8", errors="replace").splitlines()
-                )
+                with open(self.root / rel, encoding="utf-8", errors="replace", newline="") as fh:
+                    text = fh.read()
             except OSError:
                 self._cache[rel] = None
+            else:
+                if _UNALIGNED_RE.search(text):
+                    self.unaligned.add(rel)
+                self._cache[rel] = text.splitlines()
         return self._cache[rel]
 
 
@@ -861,9 +1123,9 @@ def _factory_type_ref_span(
     lines: list[str] | None,
     rng,
     factory_ends: list[tuple[int, int]],
-) -> int | None:
-    """The 0-based line of the constructing factory whose template argument
-    list the type token at `rng` opens, when the two are on DIFFERENT lines:
+) -> tuple[int, int] | None:
+    """The (0-based line, end col) of the constructing factory whose template
+    argument list the type token at `rng` opens, when the two are on DIFFERENT lines:
     the source between the factory occurrence's end and the
     token is `<`, cv-qualifiers and qualifier segments only. None otherwise,
     and always None without source. `factory_ends` are the (line, end_col)
@@ -883,7 +1145,7 @@ def _factory_type_ref_span(
         return None
     f_ln, f_col = best
     between = "\n".join([lines[f_ln][f_col:], *lines[f_ln + 1 : ln], lines[ln][:col]])
-    return f_ln if _CTOR_FACTORY_SPAN_RE.search(between) is not None else None
+    return best if _CTOR_FACTORY_SPAN_RE.search(between) is not None else None
 
 
 def _top_level_records(data: bytes):
@@ -1007,41 +1269,35 @@ def _document_path_bytes(payload: bytes) -> bytes:
     return _read_document_path(payload)[0]
 
 
-def _path_text(path: str | bytes) -> str:
-    """One logical path as the store holds it: its bytes decoded as UTF-8 with
-    `replace`, the one decode policy of the harness. `bytes` is the raw name a git
-    list carries; a `str` is a name Python already decoded — argv, a directory
-    listing — whose undecodable bytes came back as lone surrogates
-    (`surrogateescape`), which this turns into the same replacement character. So a
-    path is one key on both sides of a comparison; two paths that differ only in
-    which malformed byte they hold share that key."""
-    raw = path if isinstance(path, bytes) else path.encode("utf-8", "surrogateescape")
-    return raw.decode("utf-8", "replace")
-
-
-def _document_path(payload) -> str:
-    """The relative_path as text; a malformed byte reads as U+FFFD.
-
-    This string is the key a document is ordered and paired by and the name a skip is
-    reported under, so it must stay distinct per path: an undecodable path decodes with
-    `replace` (the one decode policy of the harness, and the key the store holds), where
-    "" would collapse every such path onto one shared key."""
-    return _path_text(_document_path_bytes(payload))
-
-
 class _Skips:
     """The documents one run skipped: one python-protobuf refuses (a string field that
     is not UTF-8, say) or one that fails to convert. Each is named once on stderr, the
     delta lists the named ones (`skipped_files`: the server keeps their rows and marks
     them stale) and counts all of them. With `stop` the failure fails the run instead.
     So does one with no path at all in a run over every document (`whole`): the server
-    reads a file such a delta does not name as gone and retires its rows."""
+    reads a file such a delta does not name as gone and retires its rows. A document
+    whose path is not UTF-8 is dropped, not skipped (`name`)."""
 
     def __init__(self, stop: bool = False, whole: bool = False) -> None:
         self.stop, self.whole = stop, whole
         self.labels: set[str] = set()
         self.paths: set[str] = set()
         self.failures = 0  # every skip, repeats included: a pass can tell it missed one
+        self.dropped: set[bytes] = set()
+
+    def name(self, raw: bytes) -> str | None:
+        """A document's path as text, or None for one that is not UTF-8. No tier holds a
+        row under such a name, so the document is dropped as a list drops the name
+        (`_path_list`): one warning a run, no skip, no stale mark. Nor is it counted in
+        `failures`: no pass ever reads it, so a scan that misses it reads the index as
+        one without it, where counting it would skip and mark each file that depends on
+        it (a factory call, a symbol with several bases) on every pass."""
+        if raw in self.dropped:
+            return None
+        name = next(_utf8_names([raw]), None)
+        if name is None:
+            self.dropped.add(raw)
+        return name
 
     def add(self, path: str, err: Exception, index: int) -> None:
         if self.stop:
@@ -1061,6 +1317,9 @@ class _Skips:
 
 # The line the converter writes to stderr for each skipped document; the server logs it.
 SKIPPED_WARNING = "scip_to_delta: warning: skipped document"
+# Printed once a conversion, with the count and the root: a JVM document whose source the
+# root does not hold carries no call edge (`_jvm_fallback`).
+NO_SOURCE_WARNING = "scip_to_delta: warning: JVM documents without call edges"
 
 
 def _stream_documents(
@@ -1080,7 +1339,8 @@ def _indexed_documents(data, scip_pb2, skips: _Skips, paths: set[str] | None, or
     path (index order among equal paths), so the delta does not depend on
     the order a parallel indexer wrote its documents in. A document that does
     not parse is skipped (`skips`), named under the path its own records carry
-    before the damage; an index whose records cannot be read to the end raises."""
+    before the damage, and one whose path is not UTF-8 is dropped
+    (`_Skips.name`); an index whose records cannot be read to the end raises."""
     records = enumerate(payload for field, payload in _top_level_records(data) if field == 2)
     if paths is not None or ordered:
         keyed: list[tuple[str, int, bytes]] = []
@@ -1092,7 +1352,8 @@ def _indexed_documents(data, scip_pb2, skips: _Skips, paths: set[str] | None, or
                 # refresh unmarked, and it cannot be listed as skipped. Fails, as a whole
                 # run fails for any document it cannot name (`_Skips.add`).
                 raise ValueError(f"document {i}'s path cannot be read: {failure}") from failure
-            keyed.append((raw.decode("utf-8", "replace"), i, payload))
+            if (name := skips.name(raw)) is not None:
+                keyed.append((name, i, payload))
         if paths is not None:
             keyed = [k for k in keyed if k[0] in paths]
         if ordered:
@@ -1102,7 +1363,9 @@ def _indexed_documents(data, scip_pb2, skips: _Skips, paths: set[str] | None, or
         try:
             doc = _document(payload, scip_pb2)
         except Exception as e:  # noqa: BLE001 — any failure of one document skips it
-            skips.add(_document_path(payload), e, i)
+            # a path that is not UTF-8 lands here too: python-protobuf refuses it
+            if (name := skips.name(_document_path_bytes(payload))) is not None:
+                skips.add(name, e, i)
             continue
         yield i, doc
 
@@ -1121,15 +1384,40 @@ def _document(payload: bytes, scip_pb2):
         try:
             doc.ParseFromString(_text_as_utf8(payload, doc.DESCRIPTOR))
         except (DecodeError, UnicodeDecodeError) as e:
+            # the caller drops a path that is not UTF-8, but this decode runs first
+            path = _document_path_bytes(payload).decode("utf-8", "backslashreplace")
             raise DecodeError(
-                f"{_document_path(payload)}: refused with its text read as UTF-8: a path, a "
-                f"symbol or the record itself is malformed ({e})"
+                f"{path}: refused with its text read as UTF-8: a path, a symbol or the "
+                f"record itself is malformed ({e})"
             ) from e
         path = doc.relative_path
         if path not in _TEXT_REPAIRED:
             _TEXT_REPAIRED.add(path)
             print(f"scip_to_delta: {path}: read text that is not UTF-8 as '?'", file=sys.stderr)
+    _read_typed_ranges(doc)
     return doc
+
+
+def _read_typed_ranges(doc) -> None:
+    """In a document whose first occurrence has no untyped range, each occurrence's
+    typed range (`single_line_range`, `multi_line_range`) put in the `repeated int32`
+    range every reader here takes. scip-java writes only the typed form. A producer
+    writes one form for a whole document, so one whose first occurrence has an untyped
+    range is read as it is, at no cost per occurrence. A typed enclosing range is not
+    read: spans bind a call by line alone, so between two one-line methods they would
+    bind it to the wrong one, and the JVM fallback, which bounds a body by column,
+    stays the regime of scip-java's documents (`_jvm_fallback`)."""
+    occurrences = doc.occurrences
+    if not occurrences or occurrences[0].range:
+        return
+    for occ in occurrences:
+        which = occ.WhichOneof("typed_range")
+        if which == "single_line_range":
+            r = occ.single_line_range
+            occ.range[:] = (r.line, r.start_character, r.end_character)
+        elif which == "multi_line_range":
+            r = occ.multi_line_range
+            occ.range[:] = (r.start_line, r.start_character, r.end_line, r.end_character)
 
 
 # The documents whose text this run read as `?`, each named once on stderr.
@@ -1167,17 +1455,20 @@ def _text_as_utf8(payload: bytes, descriptor) -> bytes:
 _TS_TYPE_KINDS = frozenset({"class", "interface", "type", "enum"})
 
 
-def _index_scheme(data: bytes, scip_pb2, skips: _Skips) -> str:
-    """The scheme of the first non-local symbol in the index (`cxx` for
-    scip-clang, `scip-python`, `scip-typescript`, `scip-go`)."""
+def _index_head(data: bytes, scip_pb2, skips: _Skips) -> tuple[str, str]:
+    """The scheme and the manager (its first two tokens) of the first non-local symbol
+    in the index: (`cxx`, …) for scip-clang, (`scip-python`, …), (`scip-typescript`, …),
+    (`scip-go`, `gomod`); the JVM producers are one maven scheme under the spellings of
+    `JVM_SCHEMES`, (`scip-java`, `maven`) or (`semanticdb`, `maven`) for scip-java and
+    (`scip`, `maven`) for the SemanticDB converter. Reads up to that symbol only."""
     for doc in _stream_documents(data, scip_pb2, skips=skips):
-        for si in doc.symbols:
-            if not si.symbol.startswith("local "):
-                return si.symbol.split(" ", 1)[0]
-        for occ in doc.occurrences:
-            if not occ.symbol.startswith("local "):
-                return occ.symbol.split(" ", 1)[0]
-    return ""
+        for symbol in itertools.chain(
+            (si.symbol for si in doc.symbols), (occ.symbol for occ in doc.occurrences)
+        ):
+            if not symbol.startswith("local "):
+                scheme, _, rest = symbol.partition(" ")
+                return scheme, rest.partition(" ")[0]
+    return "", ""
 
 
 def _project_root(data: bytes, scip_pb2) -> Path | None:
@@ -1247,11 +1538,13 @@ class _Run:
         is_python: bool = False,
         ctors_complete: bool = True,
         ancestors_complete: bool = True,
+        is_jvm: bool = False,
     ) -> None:
         self.src = src
         self.is_ts = is_ts
         self.is_cxx = is_cxx
         self.is_python = is_python
+        self.is_jvm = is_jvm
         self.ctors = ctors
         self.ctors_complete = ctors_complete
         self.ancestors = ancestors
@@ -1259,6 +1552,7 @@ class _Run:
         self.exclude_generated = exclude_generated
         self.factory_edges = 0
         self.skipped_generated = 0
+        self.jvm_without_source = 0
 
 
 def _prepare(
@@ -1276,10 +1570,15 @@ def _prepare(
         src = _SourceLines(_project_root(data, scip_pb2))
     else:
         src = _SourceLines(Path(source_root) if source_root else None)
-    global _TS, _GO
+    global _TS, _GO, _JVM, _JVM_DEFS
     _TS = None
-    scheme = _index_scheme(data, scip_pb2, skips)
+    scheme, manager = _index_head(data, scip_pb2, skips)
     is_ts = scheme == TS_SCHEME
+    is_jvm = scheme in JVM_SCHEMES and manager == JVM_MANAGER
+    # JVM definitions resolve through a map built index-wide: the qualified
+    # name is scoped by the defining document, so a cross-file reference
+    # lands on the row its target defines
+    _JVM, _JVM_DEFS = _jvm_prepass(data, scip_pb2, skips, path_prefix) if is_jvm else (None, None)
     # Go symbols take the fast tier's package scope
     _GO = (
         _GoContext(src.root if src.available else None, path_prefix)
@@ -1316,6 +1615,7 @@ def _prepare(
         is_python=scheme == "scip-python",
         ctors_complete=ctors_complete,
         ancestors_complete=ancestors_complete,
+        is_jvm=is_jvm,
     )
 
 
@@ -1349,6 +1649,53 @@ def _factory_ends(doc, lines: list[str] | None, wanted: bool) -> list:
     return sorted(out)
 
 
+# What ends a JVM callable's body on its definition's line: a statement or a block.
+_BODY_END_RE = re.compile(r"[;}]")
+# Before a definition on its line, what makes the line's indentation another block's
+_BLOCK_MARK_RE = re.compile(r"[{};]")
+
+
+def _jvm_in_body(
+    lines: list[str] | None, d_line: int, d_col: int, line: int, col: int, ends: dict[int, int]
+) -> bool:
+    """Is the reference at (`line`, `col`) inside the body of the callable defined at
+    (`d_line`, `d_col`), 1-based lines? A JVM document has no span the converter reads,
+    so the source bounds the body: on the definition's line it ends at the first `;` or `}`
+    after the definition. It reaches below that line only when no `{`, `}` or `;`
+    precedes the definition there (`object Main { def helper() = 1` keeps the rest of
+    its line alone), so that the line's indentation is the callable's own, and ends at
+    the first non-blank line whose indentation does not extend it (a closing `}`, the
+    next statement of a class or object body, a `static {` block). In code laid out by
+    its nesting the bound ends a body early, which loses an edge, and never late.
+    Without the source, or on a definition line holding a character other than ASCII,
+    no reference is inside: the producer counts that line's columns in UTF-16 units of
+    the text its compiler decoded in the source's declared encoding, and this read
+    slices it by code point of its UTF-8 reading, which agree on an ASCII line alone.
+    `ends` holds the document's bounds below a definition line, each found once."""
+    if lines is None or not 0 < d_line <= line <= len(lines):
+        return False
+    head = lines[d_line - 1]
+    if not head.isascii():
+        return False
+    if line == d_line:
+        return not _BODY_END_RE.search(head, d_col, col)
+    if _BODY_END_RE.search(head, d_col) or _BLOCK_MARK_RE.search(head, 0, d_col):
+        return False
+    end = ends.get(d_line)
+    if end is None:
+        indent = head[: len(head) - len(head.lstrip())]
+        end = ends[d_line] = next(
+            (
+                n
+                for n in range(d_line + 1, len(lines) + 1)
+                if (text := lines[n - 1]).strip()
+                and not (text.startswith(indent) and text[len(indent)].isspace())
+            ),
+            len(lines) + 1,
+        )
+    return line < end
+
+
 def _convert_document(doc, run: _Run) -> dict | None:
     """One document's file entry: its definitions, and the edges from them;
     None for a document the delta leaves out."""
@@ -1360,6 +1707,8 @@ def _convert_document(doc, run: _Run) -> dict | None:
     if run.exclude_generated and _is_generated(rel, lines):
         run.skipped_generated += 1  # the stub's source is in the index
         return None
+    if lines is None and run.is_jvm:
+        run.jvm_without_source += 1
     docs_by_symbol = {
         si.symbol: "\n".join(si.documentation)[:2000] for si in doc.symbols if si.documentation
     }
@@ -1372,12 +1721,17 @@ def _convert_document(doc, run: _Run) -> dict | None:
     #    nearest-preceding-definition (correct for sequential C++ TUs,
     #    noise only for globals between function bodies). Spans win when
     #    present: the fallback misattributes calls between nested defs.
-    fn_defs: list[tuple[int, str, str]] = []  # (line, qname, sig)
+    fn_defs: list[tuple[int, int, str, str]] = []  # (line, column, qname, sig)
+    # every definition's (line, column), any kind — a barrier for the fallback
+    all_defs: list[tuple[int, int]] = []
     fn_spans: list[tuple[int, int, str, str]] = []  # (start, end, qname, sig)
-    refs: list[tuple[int, str]] = []
-    type_refs: list[tuple[int, str]] = []  # TypeScript only
-    held_refs: list[tuple[str, int, str]] = []  # TypeScript only: (edge kind, line, symbol)
-    factory_refs: list[tuple[int, str]] = []  # (line, class qname) under a factory
+    refs: list[tuple[int, int, str]] = []
+    type_refs: list[tuple[int, int, str]] = []  # TypeScript only
+    # TypeScript only: (edge kind, line, column, symbol)
+    held_refs: list[tuple[str, int, int, str]] = []
+    # (line, column, class qname) under a factory; the column picks the function the
+    # call is in when several start on its line
+    factory_refs: list[tuple[int, int, str]] = []
     seen_defs: set[str] = set()
     factory_ends = _factory_ends(doc, lines, bool(ctors) or not run.ctors_complete)
     for occ in doc.occurrences:
@@ -1395,14 +1749,15 @@ def _convert_document(doc, run: _Run) -> dict | None:
             if _factory_type_ref(lines, occ.range):
                 # `std::make_shared<T>(...)`: the type token is the only trace
                 # of the construction in this TU — a call to T's constructor
-                factory_refs.append((line, qname))
+                factory_refs.append((line, _col_of(occ.range), qname))
             else:
                 # the type on the line after `make_shared<`: the edge sits on
                 # the factory's line, where the call begins
-                f_ln = _factory_type_ref_span(lines, occ.range, factory_ends)
-                if f_ln is not None:
-                    factory_refs.append((f_ln + 1, qname))
+                factory = _factory_type_ref_span(lines, occ.range, factory_ends)
+                if factory is not None:
+                    factory_refs.append((factory[0] + 1, factory[1], qname))
         if occ.symbol_roles & 0x1:  # SymbolRole.Definition
+            all_defs.append((line, _col_of(occ.range)))
             if occ.symbol in seen_defs:
                 continue
             seen_defs.add(occ.symbol)
@@ -1416,7 +1771,15 @@ def _convert_document(doc, run: _Run) -> dict | None:
             symbols.append(
                 {
                     "qualified_name": qname,
-                    "name": qname.split("::")[-1],
+                    # The JVM chain is dotted inside the last `::` segment
+                    # (`…App::App.main`); the fast tier's Java lane names a
+                    # member bare, so the row's name is the chain's last dot
+                    # segment — the same spelling answers name lookups.
+                    "name": (
+                        qname.split("::")[-1].rsplit(".", 1)[-1]
+                        if run.is_jvm
+                        else qname.split("::")[-1]
+                    ),
                     "kind": kind,
                     "signature": sig,
                     "line_start": line,
@@ -1426,37 +1789,65 @@ def _convert_document(doc, run: _Run) -> dict | None:
                 }
             )
             if kind == "function":
-                fn_defs.append((line, qname, sig))
+                fn_defs.append((line, _col_of(occ.range), qname, sig))
                 if span[0]:
                     fn_spans.append((span[0], span[1], qname, sig))
         elif kind == "function" and is_ts and _ts_typeof_ref(lines, occ.range):
             # `ComponentProps<typeof Button>` names the
             # value in a TYPE position — a uses_type, not a call
-            type_refs.append((line, occ.symbol))
+            type_refs.append((line, _col_of(occ.range), occ.symbol))
         elif kind == "function":
             # only function-shaped refs become call edges; type refs
             # (Widget#) and namespace refs are not calls
-            refs.append((line, occ.symbol))
+            refs.append((line, _col_of(occ.range), occ.symbol))
         elif is_ts and kind in _TS_TYPE_KINDS and not occ.symbol_roles & 0x2:
             # A TypeScript type reference from inside a
             # unit is a `uses_type` edge (the compiler resolved it)
-            type_refs.append((line, occ.symbol))
+            type_refs.append((line, _col_of(occ.range), occ.symbol))
         elif is_ts and kind == "const" and _ts_definition_unseen(occ.symbol):
             # A term this index holds no definition of (a member the pass did not
             # index): whether it is a function is the store's to say
             edge_kind = "uses_type" if _ts_typeof_ref(lines, occ.range) else "calls"
-            held_refs.append((edge_kind, line, occ.symbol))
+            held_refs.append((edge_kind, line, _col_of(occ.range), occ.symbol))
 
     if factory_refs and not run.ctors_complete:
         # converted without the type's constructors, the call would have no edge and the
         # apply would retire the one the file had; skipped, the file keeps its rows, marked
         raise _OverloadsIncomplete("a factory call, and the constructor scan skipped a document")
     fn_defs.sort()
+    fn_starts = [(d_line, d_col) for d_line, d_col, _dq, _dsig in fn_defs]
+    all_defs.sort()
     # innermost-first when spans exist: sort widest-first per start so a
     # later (narrower) containing span overwrites a wider one
     fn_spans.sort(key=lambda t: (t[0], -t[1]))
+    # the source the JVM fallback bounds bodies by: none where the split list's lines may
+    # not be the producer's
+    body_lines = None if rel in run.src.unaligned else lines
+    body_ends: dict[int, int] = {}
 
-    def _enclosing(line: int) -> tuple[str, str] | None:
+    def _jvm_fallback(d_line: int, d_col: int, line: int, col: int) -> bool:
+        """The JVM fallback binds a reference only inside the preceding callable's
+        body; a missing edge is the price of every doubt. A document whose callables
+        carry spans bounds every body, and the reference is outside each. A
+        definition of ANY kind between the callable and the reference (a field with
+        an initializer, a nested type), found by bisecting the sorted (line, column)
+        positions whatever order the producer wrote them in, means it is not inside.
+        A callable defined where another definition is (a constructor at its
+        class's name) has no body of its own in the source. Otherwise the source
+        bounds the body (`_jvm_in_body`), which a definition line holding a character
+        other than ASCII does not; a document none of whose lines may be the
+        producer's (`_UNALIGNED_RE`) has no source to bound it by."""
+        if fn_spans:
+            return False
+        lo = bisect.bisect_left(all_defs, (d_line, d_col))
+        hi = bisect.bisect_right(all_defs, (d_line, d_col))  # the next definition
+        return (
+            hi - lo == 1
+            and not (hi < len(all_defs) and all_defs[hi] < (line, col))
+            and _jvm_in_body(body_lines, d_line, d_col, line, col, body_ends)
+        )
+
+    def _enclosing(line: int, col: int) -> tuple[str, str] | None:
         encl = None
         for s_start, s_end, dq, dsig in fn_spans:
             if s_start <= line <= s_end:
@@ -1466,18 +1857,22 @@ def _convert_document(doc, run: _Run) -> dict | None:
         if encl is None and not is_ts and not run.is_python:
             # the nearest-preceding fallback is scip-clang's regime
             # (no enclosing_range); scip-typescript has spans, and an
-            # import line between two functions must bind to neither
-            for d_line, dq, dsig in fn_defs:
-                if d_line <= line:
+            # import line between two functions must bind to neither.
+            # A JVM document has no span the converter reads (the Scala
+            # converter writes none, and scip-java's typed enclosing ranges
+            # are not read, `_read_typed_ranges`): `_jvm_fallback` bounds
+            # the body before the edge binds.
+            i = bisect.bisect_right(fn_starts, (line, col))
+            if i:
+                d_line, d_col, dq, dsig = fn_defs[i - 1]
+                if not run.is_jvm or _jvm_fallback(d_line, d_col, line, col):
                     encl = (dq, dsig)
-                else:
-                    break
         return encl
 
     edges = []
     for edge_kind, pending in (("calls", refs), ("uses_type", type_refs)):
-        for line, sym in pending:
-            encl = _enclosing(line)
+        for ref_line, ref_col, sym in pending:
+            encl = _enclosing(ref_line, ref_col)
             target = _parse_symbol(sym)
             if encl is None or target is None:
                 continue
@@ -1485,7 +1880,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
             # self-reference filter compares the OVERLOAD, not just the name:
             # render(double) calling render(int) is a real edge
             if (tq, tsig) != encl:
-                edges.append(_edge(edge_kind, encl, tq, tsig, line))
+                edges.append(_edge(edge_kind, encl, tq, tsig, ref_line))
     held_edges = _held_edges(held_refs, _enclosing)
     # Factory constructions: one `calls` edge per known constructor overload
     # of the type argument. The compiler resolved the TYPE exactly; which
@@ -1493,8 +1888,8 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # no arity), so a class with several constructors gets one edge per
     # overload at 0.8 — the parser tier's grade for a member resolved through
     # its class — and a single-constructor class keeps 1.0.
-    for line, cls in factory_refs:
-        encl = _enclosing(line)
+    for line, col, cls in factory_refs:
+        encl = _enclosing(line, col)
         if encl is None:
             continue
         sigs = ctors.get(cls, [])
@@ -1561,6 +1956,8 @@ class DeltaStream:
         path_prefix: str = "",
         stop_on_failed_document: bool = False,
         failed: list[str] | None = None,
+        delta_version: int = 1,
+        indexed_at: int = 0,
     ) -> None:
         scip_pb2 = _ensure_scip_pb2()
         data = _read_index(index_path)
@@ -1578,9 +1975,7 @@ class DeltaStream:
             data, scip_pb2, source_root, exclude_generated, path_prefix, self._skips
         )
         self._deleted = sorted(set(deleted))
-        # the emitted paths are the store's keys, so the module's directory is decoded
-        # as a window's names are; `_prepare` keeps the checkout's own name to read by
-        self._prefix = _path_text(path_prefix.strip("/"))
+        self._prefix = path_prefix.strip("/")
         # A FULL index converted with its source claims the feature: the
         # server records that this namespace's compiler tier carries
         # constructor calls through factories, and code.callers stops
@@ -1588,10 +1983,19 @@ class DeltaStream:
         # per-merge delta emits the edges for its files but cannot speak for
         # the namespace. Only scip-clang indexes carry the form; the other
         # tiers never compute factory edges, so they never claim them.
-        self._claims_ctor_calls = (
-            (changed is None or full) and self._run.src.available and self._run.is_cxx
-        )
+        self._full_cxx = (changed is None or full) and self._run.is_cxx
+        self._claims_ctor_calls = self._full_cxx and self._run.src.available
+        # A TypeScript pass sees the whole tier only when the harness says so
+        # with --full: the backfill, or a config rebuild that reindexed every
+        # member. The worker retires gone documents on such a delta; a window,
+        # or a rebuild of fewer than every member, bounds its claim to itself.
+        # The flag, not `changed is None`: a member-only rebuild also converts
+        # with no --changed-files and must not speak for the other members.
+        self._full_ts = full and self._run.is_ts
+        self._delta_version = delta_version
         self.head = {"commit": commit, "base": base}
+        if indexed_at:
+            self.head["indexed_at"] = indexed_at
         self.files = self._files(data, scip_pb2, changed)
 
     def _files(self, data, scip_pb2, changed: set[str] | None):
@@ -1618,6 +2022,15 @@ class DeltaStream:
             yield entry
 
     def tail(self) -> dict:
+        if self._run.jvm_without_source:
+            # a root that exists but is not the one the document paths are relative to
+            # (the repository checkout for a module's index) reads no file either
+            root = self._run.src.root if self._run.src.available else "no readable root"
+            print(
+                f"{NO_SOURCE_WARNING}: {self._run.jvm_without_source} with no source "
+                f"under {root} (--source-root, else the index's project_root)",
+                file=sys.stderr,
+            )
         # the window's files only, the server marks them; repository-relative
         skipped = sorted(
             f"{self._prefix}/{p}" if self._prefix else p
@@ -1635,12 +2048,19 @@ class DeltaStream:
         }
         # a skipped document may hold a factory call, and a constructor scan that missed
         # a document, inside the window or not, may miss an overload: neither claims
-        if self._claims_ctor_calls and self._run.ctors_complete and not skipped:
-            out["features"] = [CTOR_CALLS_FEATURE]
+        claims = self._claims_ctor_calls and self._run.ctors_complete and not skipped
+        features = [CTOR_CALLS_FEATURE] if claims else []
+        if self._full_cxx or self._full_ts:
+            # speaks for the namespace either way: without the claim, the server withdraws
+            # the one an earlier full run recorded
+            features.append(FULL_FEATURE)
+        if features:
+            out["features"] = features
         # 2 lists skipped files: a server that applies version 1 only refuses it instead of
         # applying it without their stale marks. Last, since a document that fails to
-        # convert is known only once `files` is written.
-        out["delta_version"] = 2 if skipped else 1
+        # convert is known only once `files` is written. A producer may ask for a higher
+        # version (`delta_version`), which the same rule keeps from older servers.
+        out["delta_version"] = max(self._delta_version, 2 if skipped else 1)
         return out
 
 
@@ -1657,16 +2077,18 @@ def convert(
     path_prefix: str = "",
     stop_on_failed_document: bool = False,
     failed: list[str] | None = None,
+    delta_version: int = 1,
 ) -> dict:
     """The whole delta as one dict (the command line streams it instead).
     `changed`: the relative paths to emit (None = every document).
-    `source_root`: the checkout to read source lines from for the factory
-    constructor test. None = the index's own project_root;
-    "" = disabled (the delta then carries no factory constructor edges and
-    does not claim the feature). `full`: this delta covers the whole
-    namespace (the harness's --full run lists every tracked file as
-    changed, so `changed is None` alone cannot tell). `path_prefix`: the
-    module's directory, prefixed onto every emitted path."""
+    `source_root`: the directory the index's document paths are relative to, read
+    for the factory constructor test and the bound of every JVM fallback call edge.
+    None = the index's own project_root; "" = none (the delta then carries no factory
+    constructor edges and does not claim the feature). A JVM document whose source
+    the root does not hold carries no call edges, which one warning counts. `full`:
+    this delta covers the whole namespace (the harness's --full run lists every
+    tracked file as changed, so `changed is None` alone cannot tell).
+    `path_prefix`: the module's directory, prefixed onto every emitted path."""
     stream = DeltaStream(
         index_path,
         changed,
@@ -1679,6 +2101,7 @@ def convert(
         path_prefix=path_prefix,
         stop_on_failed_document=stop_on_failed_document,
         failed=failed,
+        delta_version=delta_version,
     )
     files = list(stream.files)
     return {**stream.head, "files": files, **stream.tail()}
@@ -1774,9 +2197,18 @@ def upload(
 
 def _strip_prefix(path: str, prefix: str) -> str:
     """A repository-relative changed path as the module-relative one the index
-    knows; a path outside the module is left as is (it matches nothing). Both are
-    the store's keys (`_path_text`), so an undecodable directory strips too."""
+    knows; a path outside the module is left as is (it matches nothing)."""
     return path[len(prefix) + 1 :] if path.startswith(prefix + "/") else path
+
+
+def _utf8_names(names):
+    """`utf8_paths.utf8_names`: the names that decode as UTF-8, each other one named on
+    stderr."""
+    if str(_HERE) not in sys.path:
+        sys.path.insert(0, str(_HERE))
+    from utf8_paths import utf8_names
+
+    return utf8_names(names)
 
 
 def _path_list(path: str | None) -> list[str]:
@@ -1788,14 +2220,10 @@ def _path_list(path: str | None) -> list[str]:
     name such a file, and is split on its lines."""
     if not path:
         return []
-    if str(_HERE) not in sys.path:
-        sys.path.insert(0, str(_HERE))
-    from utf8_paths import utf8_names
-
     raw = Path(path).read_bytes()
     if b"\0" in raw:
-        return list(utf8_names(name for name in raw.split(b"\0") if name))
-    return [name for name in (n.strip() for n in utf8_names(raw.splitlines())) if name]
+        return list(_utf8_names(name for name in raw.split(b"\0") if name))
+    return [name for name in (n.strip() for n in _utf8_names(raw.splitlines())) if name]
 
 
 def _summary(counts: dict) -> str:
@@ -1808,6 +2236,13 @@ def _summary(counts: dict) -> str:
     )
 
 
+def delta_version_for(producer: str) -> int:
+    """The lowest version a delta uploaded under `producer` carries, whoever runs the
+    converter: `JVM_DELTA_VERSION` for a JVM producer, 1 for every other (a delta that
+    lists skipped files is at least 2)."""
+    return JVM_DELTA_VERSION if _JVM_PRODUCER_RE.match(producer.lower()) else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--index", required=True, help="path to index.scip")
@@ -1817,10 +2252,23 @@ def main() -> int:
     ap.add_argument("--deleted-files", help="newline list of deleted paths")
     ap.add_argument("--loom-url", default="")
     ap.add_argument("--token", default="")
-    ap.add_argument("--producer", default="scip_harness")
+    ap.add_argument(
+        "--producer",
+        default="scip_harness",
+        help="the producer the upload names; a JVM one (`scip-jvm`, `scip-java`, `jvm`) "
+        "makes the delta version 3",
+    )
     ap.add_argument("--org", default="", help="override loom org (multi-repo)")
     ap.add_argument("--namespace", default="", help="override loom namespace (multi-repo)")
     ap.add_argument("--dry-run", help="write delta JSON here instead of uploading")
+    ap.add_argument(
+        "--indexed-at",
+        type=int,
+        default=0,
+        help="unix seconds, on the server's clock, when the fast tier reached --commit "
+        "(the watermark's time); a JVM upload must name it, for any other 0 leaves the "
+        "apply time",
+    )
     ap.add_argument(
         "--full",
         action="store_true",
@@ -1855,8 +2303,12 @@ def main() -> int:
     ap.add_argument(
         "--source-root",
         default=None,
-        help="checkout to read source lines from for factory constructor calls; "
-        "default: the index's project_root; '' disables",
+        help="directory at --commit that the index's document paths are relative to, "
+        "read for C++ factory constructor calls and to bound every JVM call edge: for one "
+        "module's scip-java index converted with --path-prefix, the module directory; for "
+        "an index semanticdb_to_scip.py --prefix merged, the repository checkout. Default: "
+        "the index's project_root; '' reads none. A JVM document whose source it does not "
+        "hold carries no call edges, and one warning counts them",
     )
     args = ap.parse_args()
     if args.source_root and not Path(args.source_root).is_dir():
@@ -1867,19 +2319,29 @@ def main() -> int:
     if not args.dry_run and not (args.loom_url and args.token):
         print("--loom-url and --token required to upload", file=sys.stderr)
         return 2
+    delta_version = delta_version_for(args.producer)
+    if delta_version == JVM_DELTA_VERSION and not args.dry_run and args.indexed_at <= 0:
+        # the server fails such a batch: dated at its apply, the JVM watermark would
+        # read a file the fast tier rewrote while the build ran as current
+        print(
+            "--indexed-at required to upload under a JVM producer: when the fast tier "
+            "reached --commit",
+            file=sys.stderr,
+        )
+        return 2
 
     prefix = args.path_prefix.strip("/")
-    # The directory as the delta keys a path: a window's names are the `replace`
-    # decoding of git's bytes, and argv's may hold a lone surrogate. `prefix` itself
-    # stays the checkout's name, which is what the source reads open.
-    prefix_key = _path_text(prefix)
     changed = None
     if args.changed_files:
         names = _path_list(args.changed_files)
-        changed = {_strip_prefix(name, prefix_key) if prefix_key else name for name in names}
+        changed = {_strip_prefix(name, prefix) if prefix else name for name in names}
     deleted = _path_list(args.deleted_files)
-    if prefix_key:
-        deleted = [f"{prefix_key}/{_strip_prefix(d, prefix_key)}" for d in deleted]
+    if prefix:
+        deleted = [f"{prefix}/{_strip_prefix(d, prefix)}" for d in deleted]
+    if next(_utf8_names([os.fsencode(prefix)]), None) is None:
+        # argv holds a directory that is not UTF-8 surrogate-escaped. No name under it is
+        # UTF-8 either, so the delta converts none of the module's files and lists none.
+        changed, deleted = set(), []
     stream = DeltaStream(
         args.index,
         changed,
@@ -1892,6 +2354,8 @@ def main() -> int:
         path_prefix=prefix,
         stop_on_failed_document=bool(args.stop_on_failed_document),
         failed=_path_list(args.failed_files),
+        delta_version=delta_version,
+        indexed_at=args.indexed_at,
     )
 
     if args.dry_run:

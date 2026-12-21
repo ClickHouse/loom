@@ -11,7 +11,9 @@ from __future__ import annotations
 import pytest
 
 from server.code.domain.index.repos import configured_repos, repo_for_namespace
+from server.core.diagnostics import public_log
 from server.settings import settings
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
 
 
 @pytest.fixture(autouse=True)
@@ -56,6 +58,19 @@ def test_entries_fall_back_to_scalars(monkeypatch: pytest.MonkeyPatch) -> None:
     assert repos[1].path_prefixes == ("server/", "sdk/")
     assert repos[1].github_token == "tok-scalar"
     assert repos[1].git_branch == repos[0].git_branch
+
+
+def test_an_entry_takes_its_prefixes_as_a_json_list_or_a_string(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        settings,
+        "code_repos_json",
+        '[{"namespace": "code-a", "git_dir": "var/code_repos/a.git",'
+        '  "path_prefixes": ["server/", "sdk/"]},'
+        ' {"namespace": "code-b", "git_dir": "var/code_repos/b.git", "path_prefixes": "server/"}]',
+    )
+    assert [r.path_prefixes for r in configured_repos()] == [("server/", "sdk/"), ("server/",)]
 
 
 def test_an_entry_names_its_producer_or_leaves_it_to_the_tree(
@@ -225,6 +240,33 @@ def test_malformed_json_and_a_non_array_keep_their_error(
             assert [r.namespace for r in configured_repos()] == ["code-clickhouse"]
         assert repos.config_error_count() == 1, raw
         assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 1, raw
+
+
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+def test_a_config_error_met_where_diagnostics_are_not_public_is_logged_later(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: NotPublic
+) -> None:
+    """A code search under private work, or later in a marked request, that first reads a
+    malformed configuration writes no line and keeps no key, while the gauge counts the
+    error: the next ordinary read logs it, once."""
+    import logging
+
+    from server.code.domain.index import repos
+
+    monkeypatch.setattr(repos, "_config_errors", {})
+    monkeypatch.setattr(repos, "_config_errors_logged", set())
+    monkeypatch.setattr(repos, "_config_evaluated", False)
+    monkeypatch.setattr(settings, "code_repos_json", "{not json")
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    lines = unfiltered_lines(monkeypatch, repos.logger)  # what caplog's filter would hide
+    with caplog.at_level(logging.ERROR, logger=repos.logger.name):
+        with not_public(kind):
+            configured_repos()
+        assert lines == []
+        assert repos.config_error_count() == 1
+        configured_repos()
+        configured_repos()
+    assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 1
 
 
 def test_duplicate_and_nameless_entries_skipped(monkeypatch: pytest.MonkeyPatch) -> None:

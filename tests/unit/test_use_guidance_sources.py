@@ -77,3 +77,59 @@ async def test_a_source_read_that_fails_is_named_in_degraded(monkeypatch):
 def test_noncanonical_procedure_keeps_unknown_status():
     row = {"memory_type": "procedural", "value": '{"run_stats": "invalid"}'}
     assert source.procedure_status_for_row(row) == "unknown"
+
+
+KEPT = "00000000-0000-0000-0000-0000000000a1"
+OTHER = "00000000-0000-0000-0000-0000000000a2"
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        # a search hit (`_GUIDANCE_COLUMNS`), a for_file row and a stack row
+        {"tags": ["decision"], "status": "active", "version": 3},
+        {"tags": [], "memory_type": "decision", "files": ["a.py"]},
+        {"tags": ["decision"], "agent": "loom-decisions"},
+    ],
+    ids=["search", "for_file", "stack"],
+)
+@pytest.mark.asyncio
+async def test_a_decision_kept_after_its_document_left_reads_source_missing(monkeypatch, shape):
+    from server.memory.store import decision_sources
+
+    kept = AsyncMock(return_value={KEPT})
+    monkeypatch.setattr(decision_sources, "kept_ids", kept)
+    rows = [
+        shape | {"memory_id": KEPT, "source_resource_id": "knowledge:docs/a.md#Intro"},
+        shape | {"memory_id": OTHER, "source_resource_id": "knowledge:docs/b.md#Intro"},
+        shape | {"memory_id": OTHER, "source_resource_id": "repo:x"},
+    ]
+    assert await source.guidance_source_states("org", rows) == ["missing", "unknown", "unknown"]
+    kept.assert_awaited_once_with("org", [KEPT, OTHER])
+    guidance = guidance_for_row(
+        {"status": "active"}, source_state="missing", code_state="not_applicable"
+    )
+    assert guidance.next_step == "recheck_source"
+
+
+@pytest.mark.asyncio
+async def test_an_unread_lineage_leaves_the_states_and_is_named_in_degraded(monkeypatch):
+    from server.memory.store import decision_sources
+    from server.observability import degradations
+
+    monkeypatch.setattr(decision_sources, "kept_ids", AsyncMock(side_effect=OSError("down")))
+    row = {"memory_id": KEPT, "source_resource_id": "knowledge:docs/a.md#Intro"}
+    degradations.begin()
+    assert await source.guidance_source_states("org", [row]) == ["unknown"]
+    assert degradations.current() == ["use_guidance: lineage_unread (OSError)"]
+
+
+@pytest.mark.asyncio
+async def test_rows_citing_no_document_read_no_lineage(monkeypatch):
+    from server.memory.store import decision_sources
+
+    kept = AsyncMock(return_value=set())
+    monkeypatch.setattr(decision_sources, "kept_ids", kept)
+    rows = [{"memory_id": KEPT, "source_resource_id": ""}, {"source_resource_id": "knowledge:a#b"}]
+    assert await source.guidance_source_states("org", rows) == ["unknown", "unknown"]
+    kept.assert_not_awaited()

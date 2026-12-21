@@ -14,17 +14,19 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from server.code.domain.anchor_state import definition_state, fingerprint
 from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.lang_go import go_dir_scope
 from server.code.domain.extract.lang_rust import module_scope_rust
 from server.code.domain.extract.treesitter import lang_for_path
+from server.code.domain.markdown_code import TICKED
 from server.code.domain.python_names import import_forms
 
 _TICKS = re.compile(r"`([^`\n]{3,160})`")
-_IDENT = re.compile(r"~?[A-Za-z_]\w*(?:(?:::|\.)~?[A-Za-z_]\w*)*")
+# One code name as written: `Name`, `A::b`, `a.b`, `~Dtor`.
+IDENT = re.compile(r"~?[A-Za-z_]\w*(?:(?:::|\.)~?[A-Za-z_]\w*)*")
 _PYTEST_NODE_ID = re.compile(
     r"(?<![\w./\\-])(?:[A-Za-z]:)?(?:[\w.-]*[/\\])+[\w.-]+\.py(?:::[^\W\d]\w*)+"
 )
@@ -72,6 +74,18 @@ class Definition:
     # what the judge reads of it: every declaration its fingerprint covers, each under the
     # conditions that select it (`Prints.shown`)
     shown: str = ""
+    # the prints of its heads, of its text but docstrings, and of its own statements with
+    # each member as a placeholder ('' for a leaf): `Prints.signature`, `doc_blind`, `own`
+    sig_hash: str = ""
+    doc_blind_hash: str = ""
+    own_hash: str = ""
+    # a container's (member name, member fingerprint), source order (`Prints.members`)
+    member_prints: tuple[tuple[str, str], ...] = ()
+    # a container's direct members, each its name and head, in source order
+    # (`Prints.member_heads`); '' for a leaf
+    members_sig: str = ""
+    # the line naming each of those members, stripped: what a reviewer reads of them
+    member_lines: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -99,6 +113,13 @@ class Link:
     # the file its qualified name was last read in, when that file has since moved on
     # without it (code not found): where its old text and module are
     checked_path: str = ""
+    # the definition's other prints where the last check found it ('' when it found none
+    # or the link is a file's): what a document anchor compares with its baselines. Never
+    # stored for a memory.
+    checked_sig_hash: str = ""
+    checked_doc_blind_hash: str = ""
+    checked_own_hash: str = ""
+    checked_member_prints: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if not self.anchored_path:
@@ -177,7 +198,7 @@ def mentions(text: str, *, cap: int = 16) -> list[Mention]:
     found: list[tuple[int, int, str, bool]] = []
     for m in _TICKS.finditer(text):
         span = m.group(1).strip().split("(", 1)[0]
-        if _IDENT.fullmatch(span):
+        if IDENT.fullmatch(span):
             found.append((m.start(), m.end(), span, False))
     for rx, in_prose in (
         (_QUALIFIED, False),
@@ -198,11 +219,15 @@ def mentions(text: str, *, cap: int = 16) -> list[Mention]:
     out: dict[str, bool] = {}
     for start, end, spelled, in_prose in found:
         name = _RECEIVER.sub("", spelled)  # `self.read_rows()` names `read_rows`
-        explicit = "::" in name or "." in name  # `Reader.get`: resolution decides
-        long = len(bare_name(name).lstrip("~")) >= _MIN_BARE
-        if (start, end) not in inside and (explicit or long):
+        if (start, end) not in inside and mention_worthy(name):
             out[name] = out.get(name, True) and in_prose  # backticked anywhere: not prose
     return [Mention(name, in_prose) for name, in_prose in list(out.items())[:cap]]
+
+
+def mention_worthy(name: str) -> bool:
+    """A name `mentions` keeps: qualified (`Reader.get`: resolution decides), or a bare
+    name of _MIN_BARE or more characters."""
+    return "::" in name or "." in name or len(bare_name(name).lstrip("~")) >= _MIN_BARE
 
 
 class Span(NamedTuple):
@@ -216,12 +241,14 @@ class Span(NamedTuple):
 
 
 # what quotes code and names none: a fenced block (an unclosed one runs to the end), a
-# URL, a quoted string (an apostrophe inside a word opens none)
+# URL, a quoted string (an apostrophe inside a word opens none). The fence is not
+# `markdown_code`'s, which reads "```a``` b" as a code span and closes a longer fence
+# only on as long a line: a change to what this parse yields raises
+# `anchor_grammar.PARSE_VERSION` and the `code_rename_edits` rule's version.
 _FENCED = re.compile(r"^[ \t]*(```|~~~)[^\n]*\n.*?(?:^[ \t]*\1[^\n]*$|\Z)", re.M | re.S)
 _URL = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s`]+")
 _QUOTED = re.compile(r"\"[^\"\n]*\"|(?<!\w)'[^'\n]+'(?!\w)")
-_TICKED = re.compile(r"`([^`\n]+)`")
-_TICKED_NAME = re.compile(rf"\s*({_IDENT.pattern})(?:\(\))?\s*")
+_TICKED_NAME = re.compile(rf"\s*({IDENT.pattern})(?:\(\))?\s*")
 # what joins a name to something longer when it touches it: a path, a flag, an anchor,
 # an assignment, an address, a quote
 _JOINS_BEFORE = frozenset("/-#=@\"'.:")
@@ -263,7 +290,7 @@ def code_spans(text: str) -> tuple[list[Span], list[tuple[int, int]]]:
     masked = _mask_pytest_nodes(text or "")
     for rx in (_FENCED, _URL, _QUOTED):
         masked = rx.sub(blank, masked)
-    masked = _TICKED.sub(ticked, masked)
+    masked = TICKED.sub(ticked, masked)
     for rx in (_QUALIFIED, _DOTTED_CALL, _EMPTY_CALL):
         found.extend(
             _span(m.start(), m[0]) for m in rx.finditer(masked) if not _joined(masked, *m.span())
@@ -468,13 +495,17 @@ def recheck(
             path=path_now,
             body_hash=link.body_hash or cited,
             checked_hash=cited,
+            **_UNPRINTED,
         )
     d = locate(link, path_now, here, renamed=renamed, elsewhere=elsewhere)
     if d is None:
         lost = _in_state(link, "unresolved" if uncertain else "missing", head)
         path = path_now or link.path
         return replace(
-            lost, path=path, checked_path="" if path == link.read_path else link.read_path
+            lost,
+            path=path,
+            checked_path="" if path == link.read_path else link.read_path,
+            **_UNPRINTED,
         )
     if d is renamed and carried:
         link = replace(link, carried=True)
@@ -496,7 +527,20 @@ def recheck(
         checked_hash=d.body_hash,
         start_line=d.start_line,
         end_line=d.end_line,
+        checked_sig_hash=d.sig_hash,
+        checked_doc_blind_hash=d.doc_blind_hash,
+        checked_own_hash=d.own_hash,
+        checked_member_prints=d.member_prints,
     )
+
+
+# a link whose check found no definition: no prints to compare
+_UNPRINTED: dict[str, Any] = {
+    "checked_sig_hash": "",
+    "checked_doc_blind_hash": "",
+    "checked_own_hash": "",
+    "checked_member_prints": (),
+}
 
 
 def _in_state(link: Link, state: str, head: str) -> Link:

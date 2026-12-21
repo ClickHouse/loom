@@ -5,16 +5,23 @@ refused write leaves the draft pending, and it leaves with its namespace."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 
+import asyncpg
 import httpx
 
+from server.core import pg
 from server.knowledge.domain import citation_pointer
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+from server.memory.store import pg_learnings, pg_memory
+from server.settings import settings
+from tests.integration import _in_process
 from tests.integration._resources import unique_org
 
 VALUE = "Returns are accepted within 30 days of delivery."
@@ -50,6 +57,11 @@ _CANDIDATE = (
     "SELECT status, decided_by, proposed_value, evidence FROM loom.learnings_queue FINAL "
     "WHERE org = {org:String} AND namespace = {ns:String} AND candidate_id = {cid:UUID}"
 )
+# The same read of the Postgres authority's queue.
+_PG_CANDIDATE = (
+    "SELECT status, decided_by, proposed_value, evidence FROM loom.learning_candidates "
+    "WHERE org = $1 AND namespace = $2 AND candidate_id = $3"
+)
 _FACT = (
     "SELECT agent, user_id, session_id, memory_type, tags, actor, source_class, source_trace, "
     "source_resource_id, grounding, evidence FROM loom.memory FINAL "
@@ -71,34 +83,79 @@ def _token(org: str, ns: str, subject: str, role: str, *, person: bool) -> str:
     )
 
 
+def _on_postgres[T](call: Callable[[Any], Awaitable[T]]) -> T:
+    """`call(conn)` on a Postgres connection of its own, on a loop of its own: these tests
+    are not async, and a pool opened on another loop than the tests' shared one could not
+    be closed while that loop holds its own (conftest.py)."""
+
+    async def inside() -> T:
+        conn = await asyncpg.connect(settings.pg_dsn)
+        try:
+            return await call(conn)
+        finally:
+            await conn.close()
+
+    return asyncio.run(inside())
+
+
+def _draft_row(org: str, ns: str, key: str, value: str) -> list[Any]:
+    return [
+        str(uuid.uuid4()),
+        org,
+        ns,
+        key,
+        "semantic",
+        json.dumps(value),
+        3,
+        0.0,
+        [],
+        "A model wrote this answer from the cited document.",
+        "pending",
+        datetime(2026, 1, 1),
+        1,
+        CURATOR_DRAFT_KIND,
+        "gap-returns",
+        json.dumps(POINTER),
+    ]
+
+
 def _seed(ch_client: Any, org: str, ns: str, *, key: str = KEY, value: str = VALUE) -> str:
-    """One pending draft, written as the queue's writer would write it."""
-    cid = str(uuid.uuid4())
-    ch_client.insert(
-        "loom.learnings_queue",
-        [
-            [
-                cid,
-                org,
-                ns,
-                key,
-                "semantic",
-                json.dumps(value),
-                3,
-                0.0,
-                [],
-                "A model wrote this answer from the cited document.",
-                "pending",
-                datetime(2026, 1, 1),
-                1,
-                CURATOR_DRAFT_KIND,
-                "gap-returns",
-                json.dumps(POINTER),
-            ]
-        ],
-        column_names=_COLUMNS,
-    )
-    return cid
+    """One pending draft, written as the queue's writer would write it, in the queue the
+    storage authority keeps."""
+    row = _draft_row(org, ns, key, value)
+    if pg.enabled():
+        _on_postgres(lambda conn: pg_learnings.upsert(conn, dict(zip(_COLUMNS, row, strict=True))))
+    else:
+        ch_client.insert("loom.learnings_queue", [row], column_names=_COLUMNS)
+    return str(row[0])
+
+
+async def _seed_async(
+    ch_client: Any,
+    org: str,
+    ns: str,
+    *,
+    key: str = KEY,
+    value: str = VALUE,
+    ch_connected: bool = False,
+) -> str:
+    """One pending draft planted from a test on the shared event loop."""
+    row = _draft_row(org, ns, key, value)
+    if pg.enabled():
+
+        async def write() -> None:
+            async with pg.connection() as conn:
+                await pg_learnings.upsert(conn, dict(zip(_COLUMNS, row, strict=True)))
+
+        if ch_connected:
+            # The curator fixture owns this client; stores() would disconnect it.
+            await write()
+        else:
+            async with _in_process.stores():
+                await write()
+    else:
+        ch_client.insert("loom.learnings_queue", [row], column_names=_COLUMNS)
+    return str(row[0])
 
 
 class _Namespace:
@@ -130,12 +187,53 @@ class _Namespace:
         return [r for r in rows if r["source_kind"] == CURATOR_DRAFT_KIND]
 
     def candidate(self, ch_client: Any, cid: str) -> tuple[Any, ...]:
+        if pg.enabled():
+            found = _on_postgres(
+                lambda conn: conn.fetchrow(_PG_CANDIDATE, self.org, self.ns, uuid.UUID(cid))
+            )
+            return tuple(found) if found else ()
         rows = ch_client.query(
             _CANDIDATE, parameters={"org": self.org, "ns": self.ns, "cid": cid}
         ).result_rows
         return tuple(rows[0]) if rows else ()
 
     def facts(self, ch_client: Any, key: str = KEY) -> list[tuple[Any, ...]]:
+        if pg.enabled():
+            rows = _on_postgres(
+                lambda conn: conn.fetch(
+                    f"SELECT {pg_memory.HEAD_COLUMNS} "
+                    "FROM loom.memory_current c "
+                    "WHERE c.org = $1 AND c.namespace = $2 "
+                    "AND c.memory_key = $3 "
+                    "AND c.row->>'tombstoned_at' IS NULL",
+                    self.org,
+                    self.ns,
+                    key,
+                )
+            )
+            facts = []
+            for record in rows:
+                head = dict(record)
+                if isinstance(head["row"], str):
+                    head["row"] = json.loads(head["row"])
+                row = pg_memory.decode_head(head)
+                facts.append(
+                    (
+                        row["agent"],
+                        row["user_id"],
+                        row["session_id"],
+                        row["memory_type"],
+                        row["tags"],
+                        row["actor"],
+                        row["source_class"],
+                        row["source_trace"],
+                        row["source_resource_id"],
+                        row["grounding"],
+                        row["evidence"],
+                    )
+                )
+            return facts
+
         return list(
             ch_client.query(
                 _FACT, parameters={"org": self.org, "ns": self.ns, "key": key}

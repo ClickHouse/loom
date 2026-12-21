@@ -606,6 +606,15 @@ def test_a_type_brings_its_mentions_not_the_call_graph():
     assert repo.scope.langs == ("cpp",) and "ci/**" in repo.scope.exclude_globs
 
 
+def test_a_swift_extension_brings_its_types_mentions():
+    # an extension in another file than its type answers alone, and is used where the
+    # type is named; beside the type's own row the rows are still a type
+    ext = [{**TYPE_ROW[0], "kind": "type_extension", "signature": "extension ChunkBuffer"}]
+    repo = _TypeRepo(ext, edges=[], misses=[])
+    assert _run(repo, name="ChunkBuffer").uses["count"] == 3 and "grep_chunks" in _ops(repo)
+    assert uses_mod.is_type([{"kind": "struct"}, {"kind": "type_extension"}])
+
+
 def test_a_types_unread_mentions_are_not_a_read_that_found_none():
     class _Down(_FakeRepo):
         async def grep_chunks(self, org, ns, pattern, **kw):

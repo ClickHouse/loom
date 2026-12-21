@@ -11,6 +11,7 @@ from server.knowledge.domain.reports import (
     MAX_EVIDENCE,
     REFERENCE_REASONS,
     RESOLVE_REASONS,
+    SEARCH_MAX_BYTES,
     ReportRefused,
     after_evidence,
     check_accepted,
@@ -18,9 +19,12 @@ from server.knowledge.domain.reports import (
     check_evidence,
     check_reference,
     check_resolution,
+    check_search,
     check_target,
     next_state,
+    parse_search,
     reference_gone,
+    search_text,
 )
 
 
@@ -293,3 +297,96 @@ def test_reference_refusals_come_in_one_order(args: tuple[Any, ...], reason: str
 )
 def test_a_well_formed_update_passes_the_reference_rules(args: tuple[Any, ...]) -> None:
     check_reference(*args)
+
+
+def _sent(**kw: Any) -> dict[str, Any]:
+    """A search reference as the wire model hands it over: every field, versions numbers."""
+    return {
+        "request_id": "req-1",
+        "op": "memory.search",
+        "abstain_code": "no_match",
+        "term_leg": "empty",
+        "retrieval_risk": "abstain",
+        "degraded": ["rerank: input_order_kept (ReadTimeout)"],
+        "hits": [],
+        **kw,
+    }
+
+
+def test_the_canonical_search_reads_back() -> None:
+    """The stored text is one JSON object with its keys in one order and no white space,
+    the mark set only on the pairs the read record held, and it parses back to what was
+    sent with each version a number."""
+    version = 1765400000123456789  # above 2^53: decimal text keeps it exact
+    hits = [
+        {"kind": "memory", "key": "policy/réfunds", "version": version},
+        {"kind": "document", "key": "kb://refunds", "version": 4},
+    ]
+    reference = check_search("", _sent(hits=hits))
+    text = search_text(reference, {("document", "kb://refunds"), ("memory", "another")})
+    assert text == (
+        '{"request_id":"req-1","op":"memory.search","abstain_code":"no_match",'
+        '"term_leg":"empty","retrieval_risk":"abstain",'
+        '"degraded":["rerank: input_order_kept (ReadTimeout)"],'
+        '"hits":[{"kind":"memory","key":"policy/r\\u00e9funds",'
+        f'"version":"{version}","recorded":false}},'
+        '{"kind":"document","key":"kb://refunds","version":"4","recorded":true}]}'
+    )
+    assert text.isascii() and "query" not in text
+    read = parse_search(text)
+    assert read == {
+        **_sent(),
+        "hits": [
+            {**hits[0], "recorded": False},
+            {**hits[1], "recorded": True},
+        ],
+    }
+    # No reference is no text, and neither '' nor text that is no reference reads as one.
+    assert check_search("", None) is None and check_search("memory", None) is None
+    assert search_text(None) == ""
+    for stored in ("", "not json", "[]", "{}", '{"request_id":"r","op":"memory.search"}', "7"):
+        assert parse_search(stored) is None
+
+
+def test_a_search_goes_with_no_target() -> None:
+    for target_kind in ("memory", "document"):
+        refused = _refused(check_search, target_kind, _sent())
+        assert str(refused) == "a search reference goes with a report that names no target"
+        assert refused.reason == ""
+
+
+def test_a_search_reference_over_16_kb_is_refused() -> None:
+    """The bound is on the stored text, measured with every hit unrecorded, the longer
+    spelling: twenty ASCII keys of 512 characters and eight degraded entries of 200 fit,
+    and keys that are not ASCII, which the text escapes, do not."""
+    degraded = ["d" * 200] * 8
+
+    def hits(char: str) -> list[dict[str, Any]]:
+        return [
+            {"kind": "document", "key": f"{i:02d}" + char * 510, "version": 2**64 - 1}
+            for i in range(20)
+        ]
+
+    widest = check_search("", _sent(degraded=degraded, hits=hits("k")))
+    marked = {(hit["kind"], hit["key"]) for hit in hits("k")}
+    assert len(search_text(widest, marked)) < len(search_text(widest)) <= SEARCH_MAX_BYTES
+    refused = _refused(check_search, "", _sent(degraded=degraded, hits=hits("é")))
+    assert str(refused) == "a search reference is at most 16 KB"
+
+
+def test_a_repeated_hit_is_stored_once() -> None:
+    """A hit that repeats an earlier kind and key is dropped, whatever version it names;
+    the same key under the other kind is another hit."""
+    hits = [
+        {"kind": "memory", "key": "k", "version": 3},
+        {"kind": "document", "key": "k", "version": 1},
+        {"kind": "memory", "key": "k", "version": 9},
+        {"kind": "memory", "key": "k2", "version": 0},
+    ]
+    reference = check_search("", _sent(hits=hits))
+    assert reference is not None
+    assert [(h["kind"], h["key"], h["version"]) for h in reference["hits"]] == [
+        ("memory", "k", "3"),
+        ("document", "k", "1"),
+        ("memory", "k2", "0"),
+    ]

@@ -328,12 +328,12 @@ async def _unlinked(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, list[str
         asked.extend(ids)
         return []
 
-    async def cursor(name: str) -> str:
+    async def cursor(name: str, *, namespace: str) -> str:
         return cursors[name]
 
     monkeypatch.setattr(code_unlinked.store, "linkable_of_namespace", served)
     monkeypatch.setattr(code_unlinked.store, "link_states", link_states)
-    monkeypatch.setattr(code_unlinked.link_pass.code, "link_cursor", cursor)
+    monkeypatch.setattr(code_unlinked.code, "link_cursor", cursor)
     with acting_as(_member()):
         out = await code_unlinked.unlinked("o", "personal")
     return {c: [m["memory_key"] for m in rows] for c, rows in out.items() if rows}, asked
@@ -455,7 +455,9 @@ def _suggestable(monkeypatch: pytest.MonkeyPatch, *named: str) -> list[str]:
     `named`; one tracker namespace is configured, whose classification is asked too."""
     tracker = tracker_namespaces.TrackerNamespace(org="o", namespace="tracker-widgets")
     monkeypatch.setattr(
-        tracker_namespaces, "configured_namespaces", lambda: {"tracker-widgets": tracker}
+        tracker_namespaces,
+        "org_namespaces",
+        lambda org: {tracker.namespace: tracker} if org == "o" else {},
     )
     caller = principal(Role.VIEWER, org="o", namespaces=named, subject=ME, service_account=False)
     return namespace_resolve.suggestable("o", caller.can_access)

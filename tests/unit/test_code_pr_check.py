@@ -8,6 +8,7 @@ MCP text."""
 from __future__ import annotations
 
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ import server.code.app.pr_check as h
 from server.code.api.models_review import CodePrCheckInput
 from server.code.domain import pr_check as pc
 from server.core.errors import ValidationError
+from server.memory.domain import pr_block
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -39,6 +41,30 @@ def test_draft_collects_tokens_paths_and_issue_numbers_from_text_and_input() -> 
     assert "quotastore" in d.title_tokens and "reserve" in d.title_tokens
     assert not d.empty()
     assert pc.Draft.build(title="", body="", paths=[], symbols=[], issues=[]).empty()
+
+
+def test_a_reference_in_the_decisions_block_is_no_issue_of_the_draft() -> None:
+    entry = pr_block.BlockEntry(
+        "decision:" + "1" * 16, "decided", "Retry uploads", "Retries", "", ()
+    )
+    block = pr_block.render([entry], (), more=0, private=0, run_ids=[]).text
+    typed = block.replace("**Loom key:**", "fixes #13, see #14\n**Loom key:**")
+    d = pc.Draft.build(
+        title="Retry", body=f"Fixes #120\n\n{typed}\n", paths=[], symbols=[], issues=[]
+    )
+    assert d.issues == [120] and "13" not in d.body
+
+
+def test_an_issue_url_of_another_repository_is_no_issue_of_the_draft() -> None:
+    body = (
+        "Fixes https://github.com/other/project/issues/77\n"
+        "Fixes https://github.com/acme/widgets/issues/78"
+    )
+    d = pc.Draft.build(
+        title="Retry", body=body, paths=[], symbols=[], issues=[], repo="acme/widgets"
+    )
+    assert d.issues == [78]
+    assert pc.Draft.build(title="Retry", body=body, paths=[], symbols=[], issues=[]).issues == []
 
 
 def _cand(**kw: Any) -> pc.Candidate:
@@ -322,6 +348,21 @@ async def test_handler_finds_the_open_and_merged_duplicates_and_caps_closed_and_
     assert out.legs["open"] == 3 and out.legs["merged_hydrated"] == 2
     assert out.items[0]["score"] >= out.items[-1]["score"]
     assert out.draft["issues"] == [120] and out.thresholds == {"duplicate": 0.55, "related": 0.2}
+
+
+@pytest.mark.asyncio
+async def test_handler_reads_issue_urls_in_the_namespaces_repository(stub, monkeypatch) -> None:
+    entries = {(ORG, NS): SimpleNamespace(repo="acme/widgets")}
+    monkeypatch.setattr(h, "repo_for_namespace", lambda org, ns: entries.get((org, ns)))
+    body = (
+        "Fixes https://github.com/acme/widgets/issues/120\n"
+        "Fixes https://github.com/other/project/issues/77"
+    )
+    out = await h.handle_code_pr_check(_input(body=body))
+    assert out.draft["issues"] == [120] and out.legs["merged_issues"] == 1
+    entries.clear()  # a namespace no entry names: only `#N` links
+    out = await h.handle_code_pr_check(_input(body=body))
+    assert out.draft["issues"] == [] and "merged_issues" not in out.legs
 
 
 @pytest.mark.asyncio

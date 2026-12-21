@@ -93,6 +93,7 @@ _TEST_DIR_RE = re.compile(r"(^|/)(tests?|__tests__|spec|specs)(/|$)")
 _TEST_FILE_RE = re.compile(
     r"(^|/)(test_[^/]+\.(py|sh|sql|rb|go)|[^/]+_test\.(py|go|rs|cc|cpp|c|ts|js|tsx|jsx)"
     r"|[^/]+\.(test|spec)\.(ts|js|tsx|jsx|mjs|cjs)|[^/]*Tests?\.(java|kt|cs|swift|php)"
+    r"|[^/]*(Tests?|Spec|Suite|IT)\.scala"  # ScalaTest's `FolioSpec`, MUnit's `FolioSuite`
     r"|gtest_[^/]+\.(cpp|cc)|[^/]+-test\.(cpp|cc))$"  # `-test.cpp`
 )
 TEST_PATH_PATTERN = f"(?:{_TEST_DIR_RE.pattern}|{_TEST_FILE_RE.pattern})"

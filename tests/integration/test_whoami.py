@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
 import jwt as pyjwt
 import pytest
+
+from tests.integration._resources import unique_org
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
@@ -89,3 +92,60 @@ async def test_whoami_surfaces_kid_during_rotation(control_plane_url: str) -> No
     ) as c:
         body = (await c.get("/v1/whoami")).json()
     assert body["kid"] == pyjwt.get_unverified_header(token)["kid"]
+
+
+@pytest.mark.asyncio
+async def test_whoami_reports_a_pinned_session_scope(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    token = mint_test_token(
+        org=unique_org("whoami"),
+        namespaces=["test"],
+        roles=["viewer"],
+        read_scope="own_session",
+        read_user_id="pinned",
+    )
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=5.0) as c:
+        response = await c.get("/v1/whoami", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["read_scope"] == "own_session"
+    assert body["read_user_pinned"] is True
+    assert "read_user_id" not in body
+
+
+async def _whoami_acting_for(base_url: str, token: str, acting_for: str) -> dict[str, object]:
+    headers = {"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": acting_for}
+    async with httpx.AsyncClient(base_url=base_url, timeout=5.0) as c:
+        response = await c.get("/v1/whoami", headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.asyncio
+async def test_whoami_from_a_bearer_that_is_not_trusted_reports_no_impersonator(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    token = mint_test_token(org=unique_org("whoami"), namespaces=["test"], roles=["viewer"])
+    body = await _whoami_acting_for(control_plane_url, token, "person@example.com")
+    assert body["effective_subject"] == body["subject"] == "test-suite"
+    assert body["impersonated_by"] == ""
+
+
+@pytest.mark.asyncio
+async def test_whoami_from_a_trusted_caller_reports_the_person_it_acts_for(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """`gateway` is the caller the development server and CI's integration jobs trust
+    (LOOM_TRUSTED_CALLERS)."""
+    token = mint_test_token(
+        org=unique_org("whoami"), namespaces=["test"], roles=["viewer"], subject="gateway"
+    )
+    body = await _whoami_acting_for(control_plane_url, token, "person@example.com")
+    if body["effective_subject"] == body["subject"]:
+        pytest.skip("the server under test does not trust `gateway` (LOOM_TRUSTED_CALLERS)")
+    assert (body["subject"], body["effective_subject"], body["impersonated_by"]) == (
+        "gateway",
+        "person@example.com",
+        "gateway",
+    )

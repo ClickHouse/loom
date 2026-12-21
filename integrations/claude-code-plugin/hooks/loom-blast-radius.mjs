@@ -16,9 +16,21 @@
 // gets one line.
 // LOOM_TEST_GATE=block or off leaves the radius alone.
 //
+// The same diff outline goes to run.intent, which records the symbols the
+// edit touches and the files that call them under the session's run, and
+// answers the other active runs that change a symbol this edit changes or one
+// this file calls, or edit a file that calls a symbol this edit changes: each
+// such overlap is told once per run, after the line (lib/run-intent.mjs).
+// The runs on the same file were told before the edit. That part is the run
+// ledger's: it runs with LOOM_BLAST_RADIUS=off too, while the server
+// advertises run intents, and waits at most 800 ms. Once the session went
+// off the record it sends nothing: the file's diff against HEAD can hold a
+// change made while it was off, which run.intent would store. The run's
+// report step records the file's path alone then.
+//
 // Fail-open everywhere: no token, not an indexed repo, untracked file, empty
 // diff, server slow → nothing is printed. Each request is bounded (3 s) and
-// the two go out together. The same touched-symbol set for a file is reported
+// they go out together. The same touched-symbol set for a file is reported
 // once per session.
 //
 //   LOOM_BLAST_RADIUS=off        disable the radius; the test line stays
@@ -45,20 +57,26 @@ import {
 } from "../lib/loom-client.mjs";
 import { relativeForLookup, targetPath } from "../lib/file-context.mjs";
 import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
+import { readRunFlags } from "../lib/run-flags.mjs";
+import { runLedgerEnabled } from "../lib/run-hook.mjs";
+import { radiusWarning } from "../lib/run-intent.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 import { blastPayload, blastSignature, decideEmit, impactBody, renderBlast } from "../lib/blast-radius.mjs";
+import { offView } from "../lib/session-switches.mjs";
 import { adviceFiles, adviceLines } from "../lib/test-gate.mjs";
 
 const CODE = planeEnabled("code");
 const ENABLED = CODE && envSwitch("LOOM_BLAST_RADIUS", true);
 const ADVISE = CODE && gateAdvises();
+// The edit's run.intent is the run ledger's, in an indexed checkout.
+const INTENT = CODE && planeEnabled("ledger") && runLedgerEnabled();
 const MAX_NAMES = Number(process.env.LOOM_BLAST_MAX_NAMES || 5);
 const DEPTH = Math.min(2, Math.max(1, Number(process.env.LOOM_BLAST_DEPTH || 1)));
 const PER_HOP = Math.min(500, Math.max(1, Number(process.env.LOOM_BLAST_PER_HOP || 50)));
 const TOOLS = new Set(["Edit", "Write", "MultiEdit", "apply_patch"]);
 
 async function main() {
-  if (!ENABLED && !ADVISE) {
+  if (!ENABLED && !ADVISE && !INTENT) {
     scheduleExit(0);
     return;
   }
@@ -67,9 +85,21 @@ async function main() {
     scheduleExit(0);
     return;
   }
+  const serverUrl = resolveServerUrl();
+  // The intent part has nothing to do against a server that does not serve
+  // run.intent: one small file read, before any git call.
+  const intent = INTENT && readRunFlags(serverUrl).intent.served;
+  if (!ENABLED && !ADVISE && !intent) {
+    scheduleExit(0);
+    return;
+  }
 
   const payload = await readStdinJson();
-  if (!TOOLS.has(String(payload.tool_name || ""))) {
+  // Off the record: no lookup (Codex starts this hook itself). Once the
+  // session went off, no diff goes to run.intent (see the header).
+  const view = offView(payload);
+  const diffIntent = intent && !view.everOff;
+  if (!TOOLS.has(String(payload.tool_name || "")) || view.off || (!ENABLED && !ADVISE && !diffIntent)) {
     scheduleExit(0);
     return;
   }
@@ -102,19 +132,19 @@ async function main() {
   // on it yet; empty = the edit was a no-op or already committed. The outline is
   // sent in its place; with no `+++` path in it (a mode-only change, a binary file,
   // a header dropped for a line end) the server has nothing to read.
-  const diff = ENABLED
-    ? git(["diff", ...DIFF_ARGS, "--unified=0", "HEAD", "--", rel], root, { timeoutMs: 2000, raw: true })
-    : "";
+  const diff =
+    ENABLED || diffIntent
+      ? git(["diff", ...DIFF_ARGS, "--unified=0", "HEAD", "--", rel], root, { timeoutMs: 2000, raw: true })
+      : "";
   const outline = diffHeaders(diff, 200_000);
+  const changed = /^\+\+\+ /m.test(outline);
   const files = ADVISE ? adviceFiles(payload, { root, cwd }).files : [];
-  const [impact, advice] = await Promise.all([
-    /^\+\+\+ /m.test(outline)
-      ? postBounded("code.impact", impactBody(repo, outline, { depth: DEPTH, perHop: PER_HOP }), {
-          token,
-          serverUrl: resolveServerUrl(),
-        })
+  const [impact, advice, overlaps] = await Promise.all([
+    ENABLED && changed
+      ? postBounded("code.impact", impactBody(repo, outline, { depth: DEPTH, perHop: PER_HOP }), { token, serverUrl })
       : null,
     files.length ? adviceLines(payload, files, { root, repo, token }) : [],
+    diffIntent && changed ? radiusWarning(payload, { file, rel, outline, root, token, serverUrl }) : "",
   ]);
 
   let blast = "";
@@ -129,7 +159,8 @@ async function main() {
     const named = advice.some((a) => a.rel === rel);
     if (decision.emit) blast = renderBlast(rel, impact, { maxNames: MAX_NAMES, touchedPaths, tests: !named });
   }
-  const text = [blast, advice.map((a) => a.text).join("\n")].filter(Boolean).join(" ");
+  const line = [blast, advice.map((a) => a.text).join("\n")].filter(Boolean).join(" ");
+  const text = [line, overlaps].filter(Boolean).join("\n");
   scheduleExit(0);
   return text ? blastPayload(text) : undefined;
 }

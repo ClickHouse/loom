@@ -50,7 +50,7 @@ def test_a_python_probe_builds_the_candidates_up_to_the_cut(monkeypatch: Any) ->
 
     monkeypatch.setattr(lang_python, "import_candidates", counted)
     repo = _ProbingRepo()
-    asyncio.run(ingest_resolve._resolve_py_includes(repo, "o", "probe-cut", pf))  # type: ignore[arg-type]
+    asyncio.run(ingest_resolve._resolve_py_includes(repo, "o", "probe-cut", pf, None))  # type: ignore[arg-type]
     assert repo.probes == [expected]
     assert len(built) < len(specs) // 10
 

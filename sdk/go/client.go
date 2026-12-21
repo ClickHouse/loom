@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,7 +24,7 @@ import (
 )
 
 // Version is the SDK version sent in User-Agent and X-Loom-SDK.
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 const sdkIdent = "loom-go/" + Version
 
@@ -32,11 +33,17 @@ const DefaultBaseURL = "http://localhost:7777"
 
 // Config describes the server and the identity a Client acts as.
 type Config struct {
-	// BaseURL is the server; blank reads LOOM_BASE_URL, then DefaultBaseURL.
+	// BaseURL is the server, an http or https URL with a host and no "@"; blank reads
+	// LOOM_BASE_URL, then DefaultBaseURL. On any other address every call returns an
+	// error before a request is sent, which names this option and holds no part of
+	// the address.
 	BaseURL string
-	// APIKey is the bearer token; blank reads LOOM_API_KEY. With neither, no
-	// Authorization header is sent, which a server with auth off accepts.
+	// APIKey is the bearer token; blank reads LOOM_API_KEY, then a matching
+	// loom login session. Legacy CLI tokens must be supplied explicitly.
 	APIKey string
+	// Profile uses a loom login session and its server. It cannot be combined
+	// with an explicit APIKey or a BaseURL for a different server.
+	Profile string
 
 	Org       string
 	Namespace string
@@ -51,11 +58,20 @@ type Config struct {
 	Retry *RetryPolicy
 	// DisablePacing disables proactive waits and automatic 429 waiting.
 	DisablePacing bool
+	// SessionProtection is the conversation's store. With one, the client checks every
+	// answer for the mirrored mark before returning it and refuses a call marked
+	// WithAutomaticCapture once the store reads anything but clean. Nil observes nothing.
+	SessionProtection SessionProtectionStore
+	// DeclareSessionProtection sends X-Loom-Session-Protection: v1 on every request.
+	// It needs SessionProtection: without a store every call fails before a request is sent.
+	DeclareSessionProtection bool
 }
 
 type clientTransport struct {
 	baseURL       string
 	apiKey        string
+	auth          *storedSession
+	authErr       error
 	identity      identity
 	http          *http.Client
 	retry         RetryPolicy
@@ -67,6 +83,10 @@ type clientTransport struct {
 	now    func() time.Time
 	// runID is sent as X-Loom-Run-Id on every attempt; empty sends no header.
 	runID string
+	// A pointer, so a client bound to a run shares its parent's latch; nil without a store.
+	protection        *sessionProtection
+	declareProtection bool
+	protectionErr     error
 }
 
 type identity struct {
@@ -78,6 +98,17 @@ type identity struct {
 // New returns a Client for cfg.
 func New(cfg Config) *Client {
 	baseURL := firstNonBlank(cfg.BaseURL, os.Getenv("LOOM_BASE_URL"), DefaultBaseURL)
+	home, homeErr := os.UserHomeDir()
+	apiKey := firstNonBlank(cfg.APIKey, os.Getenv("LOOM_API_KEY"))
+	var auth *storedSession
+	var authErr error
+	if homeErr != nil || !filepath.IsAbs(home) {
+		if strings.TrimSpace(cfg.Profile) != "" {
+			authErr = authInvalid("cannot locate credentials directory")
+		}
+	} else {
+		baseURL, apiKey, auth, authErr = resolveCredentials(cfg, baseURL, filepath.Join(home, ".loom", "credentials"))
+	}
 	httpClient := http.DefaultClient
 	if cfg.HTTPClient != nil {
 		httpClient = cfg.HTTPClient
@@ -106,14 +137,33 @@ func New(cfg Config) *Client {
 		transport = http.DefaultTransport
 	}
 	client.Transport = singleAttemptTransport{transport}
+	if auth != nil {
+		oauthClient := *httpClient
+		// Renewal has its own deadlines so an API timeout cannot lose a rotated token.
+		oauthClient.Timeout = 0
+		oauthClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		oauthClient.Transport = singleAttemptTransport{transport}
+		auth.http = &oauthClient
+		_, auth.standardTransport = transport.(*http.Transport)
+		client.Transport = sessionOriginTransport{base: client.Transport, server: auth.server}
+	}
 	retry := DefaultRetryPolicy()
 	if cfg.Retry != nil {
 		retry = cfg.Retry.clone()
 	}
+	var protection *sessionProtection
+	var protectionErr error
+	if cfg.SessionProtection != nil {
+		protection = &sessionProtection{store: cfg.SessionProtection}
+	} else if cfg.DeclareSessionProtection {
+		protectionErr = errDeclareNeedsStore
+	}
 	c := &Client{
 		clientTransport: &clientTransport{
 			baseURL:       strings.TrimRight(baseURL, "/"),
-			apiKey:        firstNonBlank(cfg.APIKey, os.Getenv("LOOM_API_KEY")),
+			apiKey:        apiKey,
+			auth:          auth,
+			authErr:       authErr,
 			identity:      identity{Org: cfg.Org, Namespace: cfg.Namespace, Agent: cfg.Agent},
 			http:          &client,
 			retry:         retry,
@@ -122,6 +172,10 @@ func New(cfg Config) *Client {
 			rateMu:        &sync.Mutex{},
 			rates:         make(map[string]rateObservation),
 			now:           time.Now,
+			protection:    protection,
+			// Declared only with a store: the header promises what the store keeps.
+			declareProtection: cfg.DeclareSessionProtection && protection != nil,
+			protectionErr:     protectionErr,
 		},
 	}
 	c.initServices()
@@ -131,8 +185,8 @@ func New(cfg Config) *Client {
 // WithRun returns a client that labels every call it makes with a run: each request,
 // every attempt of a retried call included, carries X-Loom-Run-Id, and the server
 // lists the call under that run. The label adds nothing to a request body, so a read
-// is not filtered by it. The returned client shares c's HTTP client, settings and
-// pacing state; c stays unlabelled.
+// is not filtered by it. The returned client shares c's HTTP client, settings,
+// pacing state and session protection; c stays unlabelled.
 //
 // runID is trimmed with strings.TrimSpace. An id that is then empty, or that holds a
 // character outside printable ASCII, cannot be a header value: the returned client
@@ -203,12 +257,13 @@ type pastTimeOperation struct {
 }
 
 // CodePastTimeNotAnswered is the Code of the Error a call returns when its request
-// asked for another time and the answer carries no coverage block.
+// asked for another time and the answer carries no coverage block for that time.
 const CodePastTimeNotAnswered = "PAST_TIME_NOT_ANSWERED"
 
 // requireCoverage returns an Error when the request asked op for another time and the
-// answer has no coverage block: a server that did not read the time field served
-// today's state. An operation whose answer never carries the block is not checked.
+// answer has no past-time coverage block, one whose clock is set: a server that did not
+// read the time field served today's state. An operation whose answer never carries the
+// block is not checked.
 func requireCoverage(op string, body []byte, out any, requestID string) error {
 	asked, ok := pastTimeOperations[op]
 	if !ok {
@@ -231,12 +286,14 @@ func requireCoverage(op string, body []byte, out any, requestID string) error {
 	if raw, err := json.Marshal(out); err == nil {
 		_ = json.Unmarshal(raw, &answer)
 	}
-	if present(answer[asked.block]) {
+	// Some ops answer a present-time block on every request, so the block alone proves nothing.
+	var block map[string]json.RawMessage
+	if present(answer[asked.block]) && json.Unmarshal(answer[asked.block], &block) == nil && present(block["clock"]) {
 		return nil
 	}
 	return &Error{
 		Op: op, Status: http.StatusOK, Code: CodePastTimeNotAnswered,
-		Message: fmt.Sprintf("was sent %s and its answer carries no %s: the server that answered did not read "+
+		Message: fmt.Sprintf("was sent %s and its answer carries no %s for that time: the server that answered did not read "+
 			"the time field and served today's state. Send the request again; during a rolling upgrade "+
 			"an older build answers this way.", strings.Join(sent, ", "), asked.block),
 		Category: CategoryDependency, Retryable: true, RequestID: requestID,
@@ -259,11 +316,14 @@ func newRequestID() (string, error) {
 func (c *clientTransport) callWithRetry(
 	ctx context.Context, op string, body []byte, out any, policy operationPolicy, retry RetryPolicy, requestID, key string,
 ) (result error) {
+	ctx = context.WithValue(ctx, authAttemptsKey{}, &authAttempts{})
 	_, callerKey := ctx.Value(idempotencyKeyContextKey{}).(string)
 	mayHaveRun := false
 	defer func() {
-		// A new call generates a new key, so it cannot replay an uncertain write.
-		if e, ok := result.(*Error); ok && policy.replayable() && !callerKey && mayHaveRun {
+		// A new call generates a new key, so it cannot replay an uncertain write. An
+		// operation the server keeps no replay of runs again on any resend: the server's
+		// Retryable stands.
+		if e, ok := result.(*Error); ok && policy.deduplicated() && !callerKey && mayHaveRun {
 			e.Retryable = false
 		}
 	}()
@@ -284,10 +344,13 @@ func (c *clientTransport) callWithRetry(
 		if !ok {
 			return err
 		}
+		if e.authTerminal {
+			return err
+		}
 		mayHaveRun = mayHaveRun || requestMayHaveRun(e)
 		// A receipt's refusal does not prove the original write was refused.
 		if e.redirected && (retry.RetryTimeouts == RetryTimeoutNever ||
-			!policy.replayable() && retry.RetryTimeouts != RetryTimeoutAlways) {
+			!policy.resendable() && retry.RetryTimeouts != RetryTimeoutAlways) {
 			e.Retryable = false
 			return err
 		}
@@ -310,7 +373,7 @@ func (c *clientTransport) callWithRetry(
 		if e.Status == 0 && e.cause != nil {
 			allowed = retry.retryNetwork(e.cause, policy)
 			e.Retryable = failedDial(e.cause) ||
-				(policy.replayable() || retry.RetryTimeouts == RetryTimeoutAlways) && ambiguousNetwork(e.cause)
+				(policy.resendable() || retry.RetryTimeouts == RetryTimeoutAlways) && ambiguousNetwork(e.cause)
 		}
 		delay, withinBudget := retry.delay(attempt, slept, e.retryHint)
 		if !allowed || !withinBudget {
@@ -330,6 +393,7 @@ func (c *clientTransport) callWithRetry(
 func (c *clientTransport) postOnce(
 	ctx context.Context, op string, body []byte, out any, requestID, key string, sent int,
 ) (result error) {
+	ctx, attempts := withAuthAttempts(ctx, sent)
 	redirects := &redirectState{}
 	defer func() {
 		if e, ok := result.(*Error); ok {
@@ -339,7 +403,9 @@ func (c *clientTransport) postOnce(
 	ctx = context.WithValue(ctx, redirectStateKey{}, redirects)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/"+op, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("%s: %w", op, err)
+		// The op is a constant, so the address is what did not parse. The error names
+		// the option and holds no part of the address.
+		return fmt.Errorf("%s: %w", op, errBaseURL)
 	}
 	c.setRequestHeaders(req, requestID, key, sent, "application/json", "application/json")
 
@@ -350,6 +416,9 @@ func (c *clientTransport) postOnce(
 	defer resp.Body.Close()
 	rate := c.recordRate(op, resp.Header)
 	raw, err := io.ReadAll(resp.Body)
+	if refused := c.observe(op, raw, err, resp.StatusCode); refused != nil {
+		return refused
+	}
 	if err != nil {
 		// The HTTP status still decides retries when its error body is cut off.
 		if resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -370,7 +439,11 @@ func (c *clientTransport) postOnce(
 		// Most often a proxy's page. The call may have run, so it is not retryable.
 		return invalidResponse(op, resp.StatusCode, raw, requestID)
 	}
-	responseCapture(ctx).store(responseMetadata(resp, requestID, rate, sent))
+	// A nil *Error is never returned as an error: that error would not be nil.
+	if e := notApplied(op, resp.StatusCode, body, raw, req.Header, requestID); e != nil {
+		return e
+	}
+	responseCapture(ctx).store(responseMetadata(resp, requestID, rate, attempts.sent-1))
 	return nil
 }
 
@@ -396,22 +469,15 @@ func (c *clientTransport) setRequestHeaders(
 	if c.runID != "" {
 		req.Header.Set("X-Loom-Run-Id", c.runID)
 	}
+	if c.declareProtection {
+		req.Header.Set("X-Loom-Session-Protection", "v1")
+	}
 }
 
 func (c *clientTransport) sendRequest(
 	req *http.Request, op string, requestID *string, redirects *redirectState,
 ) (*http.Response, error) {
-	resp, err := c.http.Do(req)
-	if err != nil {
-		if redirects.followed || redirects.rejected {
-			err = &redirectError{cause: err, rejected: redirects.rejected}
-		}
-		return nil, networkError(op, *requestID, err)
-	}
-	if echoed := resp.Header.Get("X-Request-Id"); echoed != "" {
-		*requestID = echoed
-	}
-	return resp, nil
+	return c.sendAuthenticated(req, op, requestID, redirects, false)
 }
 
 func responseMetadata(resp *http.Response, requestID string, rate *RateLimit, sent int) *ResponseMetadata {

@@ -29,7 +29,10 @@ def _wire_namespaces(
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.tracker_namespace", lambda org, n: ns.get(n)
     )
-    monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: dict(ns))
+    monkeypatch.setattr(
+        "server.tracker.domain.namespaces.org_namespaces",
+        lambda org: dict(ns) if org == ORG else {},
+    )
     monkeypatch.setattr(
         "server.tracker.app.binding.bindings",
         lambda: {"code-example-private*": PRIV, "code-clickhouse*": PUB},
@@ -55,6 +58,11 @@ def _wire_namespaces(
 
     monkeypatch.setattr("server.identity.app.namespace_kinds.kind_map", _kinds)
 
+    async def _none_deleted(org):
+        return frozenset()
+
+    monkeypatch.setattr("server.identity.app.namespace_kinds.deleted", _none_deleted)
+
 
 @pytest.mark.asyncio
 async def test_a_reader_of_both_records_gets_both_bound_first(monkeypatch) -> None:
@@ -77,6 +85,21 @@ async def test_a_restricted_record_needs_its_own_grant(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_sweep_passes_over_a_soft_deleted_record(monkeypatch) -> None:
+    _wire_namespaces(monkeypatch, readable={PRIV, PUB})
+
+    async def _deleted(org):
+        return frozenset({PRIV})
+
+    monkeypatch.setattr("server.identity.app.namespace_kinds.deleted", _deleted)
+    # a sign-in that administers it names it, yet only a check that names it reads it
+    assert await fo.readable_tracker_namespaces(ORG, "", [], 4) == [PUB]
+    assert await fo.readable_tracker_namespaces(ORG, "", [], 4, linked=[PRIV]) == [PUB]
+    assert await fo.readable_tracker_namespaces(ORG, "", [PRIV], 4) == [PRIV]
+    assert await fo.readable_tracker_namespaces(ORG, PRIV, [], 4) == [PRIV, PUB]
+
+
+@pytest.mark.asyncio
 async def test_one_namespace_limit_without_a_bound_tracker_still_discovers_a_readable_record(
     monkeypatch,
 ) -> None:
@@ -96,6 +119,25 @@ async def test_requested_namespaces_are_resolved_and_gated_in_order(monkeypatch)
     assert got == [PRIV, PUB], (
         "a code namespace binds, an unknown one is dropped, the bound one stays first"
     )
+
+
+@pytest.mark.asyncio
+async def test_a_record_read_again_is_gated_as_a_tracker_the_sweep_adds(monkeypatch) -> None:
+    """`readable_of` gates each tracker as the sweep gates one it adds: a restricted one
+    only with its own grant, a standard one also through a repository bound to it, and a
+    soft-deleted one not at all."""
+    _wire_namespaces(
+        monkeypatch, readable=set(), code_readable={"code-clickhouse", "code-example-private"}
+    )
+    assert await fo.readable_of(ORG, {PRIV, PUB}) == {PUB}
+    _wire_namespaces(monkeypatch, readable={PRIV, PUB})
+
+    async def _deleted(org):
+        return frozenset({PRIV})
+
+    monkeypatch.setattr("server.identity.app.namespace_kinds.deleted", _deleted)
+    assert await fo.readable_of(ORG, {PRIV, PUB}) == {PUB}
+    assert await fo.readable_of(ORG, set()) == set()
 
 
 def _out(verdict: str, items: list[dict[str, Any]], **kw: Any) -> TrackerDuplicateCheckOutput:
@@ -174,7 +216,6 @@ async def test_handler_fans_out_for_a_code_namespace_and_stays_single_for_a_trac
         return input
 
     monkeypatch.setattr(tcommon, "_bound_input", _bind)
-    monkeypatch.setattr(tcommon, "_with_default_org", lambda i: i)
     seen: list[str] = []
 
     async def _one(input, wall, **_kw):
@@ -216,7 +257,6 @@ async def test_a_failing_secondary_namespace_is_dropped_and_a_failing_bound_one_
         return input.model_copy(update={"namespace": PRIV})
 
     monkeypatch.setattr(tcommon, "_bound_input", _bind)
-    monkeypatch.setattr(tcommon, "_with_default_org", lambda i: i)
 
     async def _one(input, wall, **_kw):
         if input.namespace == PUB:
@@ -256,7 +296,6 @@ async def test_a_held_secondary_namespace_answers_the_refusal(monkeypatch, held)
         return input.model_copy(update={"namespace": PRIV})
 
     monkeypatch.setattr(tcommon, "_bound_input", _bind)
-    monkeypatch.setattr(tcommon, "_with_default_org", lambda i: i)
 
     async def _one(input, wall, **_kw):
         if input.namespace == PUB:
@@ -288,7 +327,6 @@ async def test_a_namespace_with_no_tracker_of_its_own_reads_no_other_repositorys
 
     monkeypatch.setattr(tcommon, "_bound_input", _unbound)
     monkeypatch.setattr(tcommon, "linked_trackers", _no_links)
-    monkeypatch.setattr(tcommon, "_with_default_org", lambda i: i)
     seen: list[str] = []
 
     async def _one(input, wall, **_kw):
@@ -458,9 +496,10 @@ async def test_an_answer_computed_before_the_code_registry_is_read_is_not_rememb
 
     remembered: list[str] = []
     monkeypatch.setattr(tcommon, "_bound_input", _bind)
-    monkeypatch.setattr(tcommon, "_with_default_org", lambda i: i)
     monkeypatch.setattr(hd, "_check_one", _one)
-    monkeypatch.setattr(hd, "remember_answer", lambda org, ns, text, out: remembered.append(ns))
+    monkeypatch.setattr(
+        hd, "remember_answer", lambda org, ns, text, out, **_: remembered.append(ns)
+    )
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
     ask = TrackerDuplicateCheckInput(
         org=ORG, namespace="code-example-private", title="x", related_prs=False
@@ -486,9 +525,10 @@ def _remembering(monkeypatch) -> list[str]:
 
     remembered: list[str] = []
     monkeypatch.setattr(tcommon, "_bound_input", _bind)
-    monkeypatch.setattr(tcommon, "_with_default_org", lambda i: i)
     monkeypatch.setattr(hd, "_check_one", _one)
-    monkeypatch.setattr(hd, "remember_answer", lambda org, ns, text, out: remembered.append(ns))
+    monkeypatch.setattr(
+        hd, "remember_answer", lambda org, ns, text, out, **_: remembered.append(ns)
+    )
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
     monkeypatch.setattr(repos, "_registry_loaded", True)
     return remembered

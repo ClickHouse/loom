@@ -100,7 +100,7 @@ describe("Runs: the projected field list covers what the row reads", () => {
       vi.clearAllMocks();
       resetNamespaceRoleCache();
       // The open run is in the address: a run the test before left open would open here.
-      window.history.replaceState(null, "", "/runs");
+      window.history.replaceState(null, "", "/runs?runs_tab=history");
       useStore.setState({
         authed: true,
         whoami: owner,
@@ -130,7 +130,6 @@ describe("Runs: the projected field list covers what the row reads", () => {
         run: { ...FULL, user_request: "make the tests pass", final_response: "done", confidence: 0.8 },
         recalled: 0,
         recalled_keys: [],
-        memories_written: [],
         observations: 0,
         turns: 0,
         cost_usd: 0,
@@ -153,7 +152,6 @@ describe("Runs: the projected field list covers what the row reads", () => {
         run: FULL,
         recalled: 0,
         recalled_keys: [],
-        memories_written: [],
         observations: 0,
         turns: 0,
         cost_usd: 0,
@@ -180,7 +178,6 @@ describe("Runs: the projected field list covers what the row reads", () => {
         run,
         recalled: 0,
         recalled_keys: [],
-        memories_written: [],
         observations: 0,
         turns: 0,
         cost_usd: 0,

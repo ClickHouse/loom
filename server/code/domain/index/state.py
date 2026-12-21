@@ -7,6 +7,7 @@ import re
 from datetime import datetime
 from typing import TypedDict
 
+from server.core.datetimes import as_aware_utc
 from server.core.errors import stored_caller_text
 
 
@@ -17,13 +18,28 @@ class StateEntry(TypedDict, total=False):
     value: str
     detail: str
     updated_at: datetime
+    version: int  # the row's version (ClickHouse's clock in ns): set by the reads that need it
 
 
 # state_key -> entry: what `CodeRepo.all_state` reads for one namespace.
 IndexState = dict[str, StateEntry]
 
+
+def written_at(entry: StateEntry | None) -> int:
+    """When `entry` was written, as Unix seconds (its `updated_at`, naive UTC) on the
+    clock of the server process that wrote it, the clock that also stamps
+    `code_files.created_at`; 0 for no entry."""
+    at = as_aware_utc((entry or {}).get("updated_at"))
+    return int(at.timestamp()) if at else 0
+
+
 # The state key of an entry's bootstrap stage, whose detail is JSON.
 STAGE_KEY = "bootstrap_stage"
+# The state row a repair writes after it rewrites the name table at a fixed commit.
+NAME_TABLE_KEY = "name_table"
+# Where a namespace's calibration took its probes: `namespace`, or, for the fixed
+# corpus, the chunk-stage stamp (`extractor_stamp_chunk`) its chunks were at then.
+CALIBRATION_SOURCE_KEY = "calibration_source"
 # A file whose compiler-tier document the tier's last delta for it skipped (it failed
 # to parse or convert) keeps the rows of an earlier state: `scip_stale:<tier>:<path>`
 # holds that delta's commit, under the tier that applied it whatever the path's suffix,
@@ -68,6 +84,21 @@ GIT_PROXY_REFUSALS = (
     GIT_PROXY_REMOTE_REFUSAL,
     GIT_PROXY_SANDBOX_REFUSAL,
 )
+# Why a network repository job did not run as a plain process (no sandbox here) while
+# outbound_hosts_mode is enforce: no egress proxy sees its connections, so its remote's
+# host is checked before it starts, with the host of the operator's git proxy when git
+# connects through one, and a job that names no remote (a dependency download, a
+# submodule update) has no host to check. Fixed sentences that name no host:
+# a clone's stage, a fetch's error and a tier's record show them to the entry's viewers,
+# and Health names the host to a platform admin.
+EGRESS_REFUSAL = "repository job refused: outbound_hosts_mode is enforce and "
+EGRESS_REMOTE_REFUSAL = EGRESS_REFUSAL + "the remote's host is not on the outbound host allowlist"
+EGRESS_PROXY_REFUSAL = EGRESS_REFUSAL + "the git proxy's host is not on the outbound host allowlist"
+UNCHECKED_NETWORK_REFUSAL = (
+    EGRESS_REFUSAL + "without the sandbox the hosts of a network job that names no remote "
+    "cannot be checked"
+)
+EGRESS_REFUSALS = (EGRESS_REMOTE_REFUSAL, EGRESS_PROXY_REFUSAL, UNCHECKED_NETWORK_REFUSAL)
 # What a clone and the `ls-remote` before an add say when that proxy itself refused
 # git's connection, followed by the status it answered: they show a fixed reason, never
 # git's own words, and a refusal that read `exit 128` would name no cause.
@@ -106,11 +137,12 @@ def shown_detail(key: str, detail: str) -> str:
 
 def shown_clone_reason(reason: str) -> str:
     """A failed clone's reason kept only in a shape the mirror job writes: the exit,
-    the timeout, the sandbox refusal, a git proxy refusal (Loom's own, or the proxy's
-    with its status) or `clone failed: <kind>`. Anything else (git's stderr, an
-    OSError's path, a sandbox's message) can name this host's paths or another org's
-    remote: it reads as CLONE_FAILED."""
-    if reason in (CLONE_TIMED_OUT, CLONE_FAILED, SANDBOX_REQUIRED_REFUSAL, *GIT_PROXY_REFUSALS):
+    the timeout, the sandbox refusal, the outbound host refusal, a git proxy refusal
+    (Loom's own, or the proxy's with its status) or `clone failed: <kind>`. Anything else
+    (git's stderr, an OSError's path, a sandbox's message) can name this host's paths or
+    another org's remote: it reads as CLONE_FAILED."""
+    fixed = (CLONE_TIMED_OUT, CLONE_FAILED, SANDBOX_REQUIRED_REFUSAL)
+    if reason in (*fixed, *GIT_PROXY_REFUSALS, *EGRESS_REFUSALS):
         return reason
     if _CLONE_EXIT_RE.fullmatch(reason) or _CLONE_PROXY_REFUSED_RE.fullmatch(reason):
         return reason

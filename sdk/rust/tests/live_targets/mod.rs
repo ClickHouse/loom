@@ -69,6 +69,9 @@ async fn promotion_and_verification_use_the_selected_source() {
 async fn conversation_update_and_delete_leave_the_other_agents_thread_intact() {
     let bound = client("thread-targets", "bound", "bound-user", "bound-session");
     let target = client("thread-targets", "target", "target-user", "target-session");
+    // Recorded turns make each thread its writer's: a get and a delete find a session by
+    // its turns, and a namespace that does not record keeps none.
+    call(&bound, "conversation.set_logging", json!({"enabled": true})).await;
     for (writer, thread, title) in [
         (&bound, "bound-thread", "bound title"),
         (&target, "target-thread", "target title"),
@@ -77,6 +80,12 @@ async fn conversation_update_and_delete_leave_the_other_agents_thread_intact() {
             writer,
             "conversation.create",
             json!({"thread_id": thread, "title": title}),
+        )
+        .await;
+        call(
+            writer,
+            "conversation.append",
+            json!({"thread_id": thread, "role": "user", "content": title}),
         )
         .await;
     }
@@ -106,7 +115,8 @@ async fn conversation_update_and_delete_leave_the_other_agents_thread_intact() {
         .await["title"],
         "bound title"
     );
-    ConversationDeleteInput::new("target-thread", "target-thread")
+    ConversationDeleteInput::new("target-thread")
+        .thread_id("target-thread")
         .agent("target")
         .send(&bound, CallOptions::default())
         .await

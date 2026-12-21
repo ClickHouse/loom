@@ -22,6 +22,7 @@ from server.code.store import index as cr
 
 _COV = {
     "files": [{"lang": "python", "files": 3, "errored": 0, "first_at": "t0", "last_at": "t1"}],
+    "text_exts": [],
     "chunks": [],
     "symbols": [],
     "misc": {

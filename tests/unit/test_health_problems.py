@@ -515,6 +515,40 @@ def test_derive_status_ch_down_wins() -> None:
     assert derive_status(True, [Problem("x", "error", "m", "Set X.")]) == "degraded"
 
 
+def test_clickhouse_down_is_the_problem_a_degraded_status_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an outage lists only the warnings it does not cause: `status` is
+    degraded and the list must say why."""
+    s = _settings(monkeypatch, LOOM_EMBEDDING_MODEL="fake-ngram-1024", LOOM_LLM_PROVIDER="fake")
+    down = collect_problems(s, HealthState(ch_ok=False, ch_error="OperationalError", env={}))
+    found = _by_code(down, "clickhouse_unreachable")
+    assert (found.severity, down[0].code) == ("error", "clickhouse_unreachable")
+    assert "OperationalError" in found.message and "LOOM_CH_HOST" in found.fix
+    for state in (HealthState(ch_ok=True, env={}), HealthState(env={})):
+        assert "clickhouse_unreachable" not in _codes(collect_problems(s, state))
+
+
+def test_a_busy_clickhouse_is_not_told_it_is_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a ping refused for a busy pool, a slow statement, a memory shortage or
+    ClickHouse's query limit reads as an outage of every write, or sends the operator only
+    to the host setting. The pool is each process's own."""
+    s = _settings(monkeypatch)
+    busy = _by_code(
+        collect_problems(s, HealthState(ch_ok=False, ch_error="OVERLOADED", env={})),
+        "clickhouse_unreachable",
+    )
+    assert busy.message.startswith("ClickHouse did not answer this server's ping (OVERLOADED):")
+    assert "every read and write" not in busy.message
+    assert "OVERLOADED or BACKEND_TIMEOUT usually means it is up and busy" in busy.fix
+    assert "every pooled connection of this process is taken (LOOM_CH_POOL_MAXSIZE)" in busy.fix
+    assert "code 202" in busy.fix and "ClickHouse's line names which" in busy.fix
+    assert (
+        "'Requests fail with BACKEND_TIMEOUT or OVERLOADED' in docs/operations/troubleshooting.md"
+        in busy.fix
+    )
+
+
 # --- /v1/health -------------------------------------------------------------
 
 
@@ -568,6 +602,22 @@ def test_health_carries_problems_and_stays_ok_on_the_stock_stack(
         assert key in body, key
     assert body["fake_llm"] is True and body["fake_embedding"] is True
     assert body["version"] == __version__
+
+
+def test_a_clickhouse_outage_answers_503_naming_it_first(
+    health_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Down:
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+            raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _Down())
+    r = health_client.get("/v1/health")
+    assert r.status_code == 503
+    body = r.json()
+    assert body["status"] == "degraded"
+    assert body["problems"][0]["code"] == "clickhouse_unreachable"
+    assert body["ch_error"] in body["problems"][0]["message"]
 
 
 def test_health_degraded_under_require_real_providers(
@@ -628,6 +678,52 @@ def test_a_keyed_embedder_without_its_key_is_a_degraded_fake(
     monkeypatch.setattr("server.embedding.embedder.gateway.keyless", lambda: False)
     body = health_client.get("/v1/health").json()
     assert body["fake_embedding"] is True and body["providers_degraded"] is True
+
+
+def test_health_lists_out_of_date_gaps_as_counts_at_info(
+    health_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`/v1/health` answers anyone: the gaps carry counts, never a repository or a forge
+    host, and as `info` they leave `status` alone and raise no dashboard banner."""
+    from server.memory.app import event_coverage_gaps
+
+    rows = (
+        {
+            "cause": "forge_unsupported",
+            "word": "unavailable",
+            "reason": "{host} remotes have no PR history in Loom",
+            "hosts": ("git.example.internal",),
+            "setting": "",
+            "action": "nothing to do",
+            "names": ("git.example.internal/o/u",),
+        },
+        {
+            "cause": "pr_history_off",
+            "word": "unavailable",
+            "reason": "PR history is off",
+            "hosts": (),
+            "setting": "LOOM_CODE_PR_HISTORY_ENABLED=true",
+            "action": "",
+            "names": ("github.com/o/r", "github.com/o/s"),
+        },
+    )
+    monkeypatch.setattr(event_coverage_gaps, "gaps", lambda: rows)
+    body = health_client.get("/v1/health").json()
+    gaps = {p["code"]: p for p in body["problems"] if p["code"].startswith("out_of_date_checks_")}
+    assert set(gaps) == {
+        "out_of_date_checks_forge_unsupported",
+        "out_of_date_checks_pr_history_off",
+    }
+    assert {p["severity"] for p in gaps.values()} == {"info"}
+    assert body["status"] == "ok"
+    assert "example.internal" not in json.dumps(gaps) and "o/r" not in json.dumps(gaps)
+    assert gaps["out_of_date_checks_pr_history_off"]["message"] == (
+        "unavailable: out-of-date checks — 2 repositories whose memories name a PR or issue: "
+        "PR history is off"
+    )
+    assert gaps["out_of_date_checks_pr_history_off"]["fix"] == (
+        "the Loom operator sets LOOM_CODE_PR_HISTORY_ENABLED=true"
+    )
 
 
 # --- loom doctor -----------------------------------------------------------
@@ -883,3 +979,196 @@ def test_health_and_its_gauge_show_the_lease_the_beat_read(
     for problems in (body["problems"], health.health_problems()):
         severities = [p["severity"] for p in problems if p["code"] == "workers_lease_absent"]
         assert severities == ([shown] if shown else [])
+
+
+def test_document_anchors_behind_is_a_warning_naming_where_to_look(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Repositories whose document anchors trail their indexed head are one warning, a
+    count only (health answers anyone), with the fix that names the worker's status and
+    the concurrency setting; none trailing (or not read: None) is no problem."""
+    s = _settings(monkeypatch)
+    for unread in (None, 0):
+        problems = collect_problems(s, HealthState(env={}, document_anchors_behind=unread))
+        assert "document_anchors_behind" not in _codes(problems)
+    p = _by_code(
+        collect_problems(s, HealthState(env={}, document_anchors_behind=2)),
+        "document_anchors_behind",
+    )
+    assert (p.severity, p.source) == ("warn", "workers")
+    assert p.message.startswith("The document anchors of 2 repositories have trailed")
+    assert "workers.status" in p.fix and "LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY" in p.fix
+    one = _by_code(
+        collect_problems(s, HealthState(env={}, document_anchors_behind=1)),
+        "document_anchors_behind",
+    )
+    assert "of 1 repository have" in one.message
+
+
+_AUDIT_TAIL = ": each operation succeeded and its row may be missing from the audit log."
+
+
+def test_audit_rows_a_process_could_not_write_are_a_warn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fail-open audit write that raised leaves only this process's count: without the
+    problem, nothing on the banner or in the doctor says the audit log may lack a row."""
+    s = _settings(monkeypatch)
+    problems = collect_problems(s, HealthState(audit_dropped={"namespace.register": 1}, env={}))
+    assert _codes(problems).count("audit_writes_dropped") == 1
+    p = _by_code(problems, "audit_writes_dropped")
+    assert (p.severity, p.source) == ("warn", "runtime")
+    assert p.message == (
+        "This process could not write 1 audit row since it started (namespace.register 1)"
+        + _AUDIT_TAIL
+    )
+    assert "`audit.emit`" in p.fix and "system.asynchronous_insert_log" in p.fix
+    # The operations succeeded and the deployment serves: a past loss fails no health gate.
+    assert derive_status(True, [p]) == "ok"
+
+
+def test_no_audit_problem_before_boot_or_with_nothing_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The doctor's process is not a server (None), and a server that lost no row reports
+    none: a warning on every healthy process would be read past."""
+    s = _settings(monkeypatch)
+    for state in (
+        HealthState(env={}),
+        HealthState(audit_dropped={}, env={}),
+        HealthState(audit_dropped={"memory.set": 0}, env={}),
+    ):
+        assert "audit_writes_dropped" not in _codes(collect_problems(s, state))
+
+
+def test_the_audit_problem_names_five_event_types_and_counts_them_all(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One problem whatever the number of event types, so its code is one fixed string:
+    most rows first, five named, the total over all of them, a tie by event type."""
+    s = _settings(monkeypatch)
+    dropped = {
+        "skill.save": 2,
+        "blacklist.add": 1,
+        "memory.pin": 12,
+        "namespace.register": 3,
+        "memory.set": 20,
+        "audit.list": 1,
+        "grants.create": 5,
+    }
+    problems = collect_problems(s, HealthState(audit_dropped=dropped, env={}))
+    assert _codes(problems).count("audit_writes_dropped") == 1
+    assert _by_code(problems, "audit_writes_dropped").message == (
+        "This process could not write 44 audit rows since it started (memory.set 20, "
+        "memory.pin 12, grants.create 5, namespace.register 3, skill.save 2, …)" + _AUDIT_TAIL
+    )
+    tied = {"memory.set": 2, "skill.save": 3, "grants.create": 2}
+    message = _by_code(
+        collect_problems(s, HealthState(audit_dropped=tied, env={})), "audit_writes_dropped"
+    ).message
+    assert "7 audit rows" in message
+    assert "(skill.save 3, grants.create 2, memory.set 2)" in message
+
+
+_EMB = "http://emb.internal:8080/v1"
+
+
+def _endpoint_problems(s: Settings, **state: Any) -> list[Problem]:
+    return [
+        p
+        for p in collect_problems(s, HealthState(env={}, **state))
+        if p.code == "model_endpoint_insecure"
+    ]
+
+
+def test_a_plain_http_model_endpoint_is_named_by_its_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Restricted content is held from it, so the banner says which setting to fix; the
+    host is deployment detail, named only where `endpoint_names` allows."""
+    s = _settings(monkeypatch, LOOM_EMBEDDING_BASE_URL=_EMB)
+    (anyone,) = _endpoint_problems(s)
+    assert (anyone.severity, anyone.source) == ("warn", "settings")
+    assert anyone.message == (
+        "`embedding_base_url` is plain HTTP; restricted content is held from it."
+    )
+    assert "emb.internal" not in anyone.message + anyone.fix
+    assert 'model_endpoint_insecure_allowed \'{"<host>": "<reason>"}\'' in anyone.fix
+    (admin,) = _endpoint_problems(s, endpoint_names="hosts")
+    assert admin.message.startswith("`embedding_base_url` (emb.internal) is plain HTTP")
+    assert '\'{"emb.internal": "<reason>"}\'' in admin.fix
+    # A held send serves on: the deployment is not degraded by it.
+    assert derive_status(True, [anyone]) == "ok"
+
+
+def test_an_allowed_model_endpoint_is_info_with_its_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = _settings(
+        monkeypatch,
+        LOOM_EMBEDDING_BASE_URL=_EMB,
+        LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED='{"emb.internal": "lab model server"}',
+    )
+    (admin,) = _endpoint_problems(s, endpoint_names="hosts")
+    assert admin.severity == "info"
+    assert admin.message.endswith("restricted content may go to it, allowed: lab model server.")
+    (anyone,) = _endpoint_problems(s)
+    assert anyone.message.endswith("allowed with a reason.")
+    assert "lab model server" not in anyone.message
+
+
+def test_the_local_model_root_counts_only_while_it_is_a_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Model calls or the assistant, which sends every turn to it."""
+    url = "http://models.internal:11434/v1"
+    assert _endpoint_problems(_settings(monkeypatch, LOOM_LOCAL_LLM_BASE_URL=url)) == []
+    local = _settings(
+        monkeypatch, LOOM_LOCAL_LLM_BASE_URL=url, LOOM_LLM_PROVIDER="local", LOOM_LLM_MODEL="m"
+    )
+    (p,) = _endpoint_problems(local)
+    assert p.message.startswith("`local_llm_base_url` is plain HTTP")
+    assistant = _settings(
+        monkeypatch,
+        LOOM_LOCAL_LLM_BASE_URL=url,
+        LOOM_ASSISTANT_PROVIDER="local",
+        LOOM_ASSISTANT_MODEL="m",
+    )
+    assert assistant.llm_provider != "local"
+    (p,) = _endpoint_problems(assistant)
+    assert p.message.startswith("`local_llm_base_url` is plain HTTP")
+    # The default local root is loopback, which needs no allowance.
+    monkeypatch.delenv("LOOM_LOCAL_LLM_BASE_URL")
+    default = _settings(monkeypatch, LOOM_LLM_PROVIDER="local", LOOM_LLM_MODEL="m")
+    assert default.local_llm_base_url.startswith("http://localhost:")
+    assert _endpoint_problems(default) == []
+
+
+def test_a_host_called_with_no_key_is_a_runtime_problem(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a running server knows a call went out with no key; a loopback host or one
+    called securely raises nothing."""
+    s = _settings(monkeypatch, LOOM_RERANK_ENDPOINTS_JSON='{"gw": "https://rerank.internal/v1"}')
+    seen = {"rerank.internal": "keyless", "localhost": "plain_http", "api.example": "ok"}
+    (p,) = _endpoint_problems(s, model_endpoints_seen=seen)
+    assert (p.severity, p.source) == ("warn", "runtime")
+    assert p.message == (
+        "`rerank_endpoints_json[gw]` was called with no key; restricted content is held from it."
+    )
+    # Hosts no setting names read alike without their names: one line for both.
+    other = {"a.internal": "keyless", "b.internal": "keyless"}
+    (unnamed,) = _endpoint_problems(s, model_endpoints_seen=other)
+    assert unnamed.message.startswith("A model endpoint was called with no key")
+    assert len(_endpoint_problems(s, model_endpoints_seen=other, endpoint_names="hosts")) == 2
+
+
+def test_a_closed_sql_surface_is_a_warning_that_names_its_cause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = _settings(monkeypatch)
+    for closed in (None, ""):
+        problems = collect_problems(s, HealthState(env={}, sql_surface_closed=closed))
+        assert "sql_surface_unprovisioned" not in _codes(problems)
+    state = HealthState(env={}, sql_surface_closed="the role holds CREATEROLE")
+    problem = _by_code(collect_problems(s, state), "sql_surface_unprovisioned")
+    assert problem.severity == "warn" and problem.message.endswith("the role holds CREATEROLE")
+    assert "`loom migrate`" in problem.fix

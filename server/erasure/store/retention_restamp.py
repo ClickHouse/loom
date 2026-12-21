@@ -3,21 +3,42 @@ restamp statements and the patch parts they leave.
 
 A restamp writes a namespace's own retention (or an org's default) onto the rows written
 before the change. On a table whose TTL reads the stamps it is a lightweight UPDATE,
-which writes a patch part of the matched rows; on `memory_embeddings`, `chunks` or a
-server without lightweight updates it is an ALTER UPDATE mutation, submitted and looked
-for by its tag at the next pass. Only the supervisor-lease holder writes the ledger.
+which writes a patch part of the matched rows; on `memory_embeddings`, `chunks`, a
+table without the block-number columns or a server without lightweight updates it is an
+ALTER UPDATE mutation, submitted and looked for by its tag at the next pass. Only the
+supervisor-lease holder writes the ledger.
 """
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
+from server.core import pg_org_retention, pg_registry
 from server.core.ch_names import split_table
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.repo_base import _CHClient, _default_client
 from server.core.retention_stamps import read_time
+from server.core.table_settings import table_setting
 from server.erasure.domain.retention_restamp import Entry, Statement, key
+
+# The registry columns `pending` reads, an org owing a mirror delivery's from Postgres.
+_CHANGED = (
+    "org",
+    "namespace",
+    "retention_changed_at",
+    "retention_lowered_at",
+    "retention_lengthened_at",
+    "retention_days",
+    "warm_days",
+)
+# The org default columns it reads, bound from Postgres under the Postgres authority.
+_ORG_CHANGED = (
+    "org",
+    "retention_changed_at",
+    "retention_lowered_at",
+    "retention_lengthened_at",
+    "retention_days",
+)
 
 
 async def pending(table: str, *, ch: _CHClient | None = None) -> list[Entry]:
@@ -25,44 +46,50 @@ async def pending(table: str, *, ch: _CHClient | None = None) -> list[Entry]:
     restamped, or whose restamp is in flight, oldest change first. A namespace that
     never changed is never read."""
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        """
-        SELECT n.org AS org, n.namespace AS namespace, n.changed_at AS changed_at,
-               n.lowered_at AS lowered_at, n.lengthened_at AS lengthened_at,
-               n.days AS days, n.warm AS warm,
-               r.done_changed_at AS done_changed_at,
-               r.issued_changed_at AS issued_changed_at, r.issued_tag AS issued_tag,
-               r.issued_at AS issued_at, r.recalc_lowered_at AS recalc_lowered_at,
-               r.recalc_issued_lowered_at AS recalc_issued_lowered_at,
-               r.recalc_issued_at AS recalc_issued_at
-        FROM (
-            SELECT org, namespace, retention_changed_at AS changed_at,
-                   retention_lowered_at AS lowered_at,
-                   retention_lengthened_at AS lengthened_at,
-                   retention_days AS days, warm_days AS warm
-            FROM loom.namespaces FINAL
-            WHERE retention_changed_at > 0
-            UNION ALL
-            SELECT org, '' AS namespace, retention_changed_at AS changed_at,
-                   retention_lowered_at AS lowered_at,
-                   retention_lengthened_at AS lengthened_at,
-                   retention_days AS days, toUInt16(0) AS warm
-            FROM loom.org_retention FINAL
-            WHERE retention_changed_at > 0
-        ) AS n
-        LEFT JOIN (
-            SELECT org, namespace, done_changed_at, issued_changed_at, issued_tag,
-                   issued_at, recalc_lowered_at, recalc_issued_lowered_at,
-                   recalc_issued_at
-            FROM loom.retention_restamps FINAL
-            WHERE table_name = {t:String}
-        ) AS r ON r.org = n.org AND r.namespace = n.namespace
-        WHERE n.changed_at > r.done_changed_at OR r.issued_tag != ''
-        ORDER BY changed_at, org, namespace
-        SETTINGS select_sequential_consistency = 1, join_use_nulls = 0
-        """,
-        params={"t": table},
+    params: dict[str, Any] = {"t": table}
+    orgs = await pg_org_retention.source(
+        params, "org_changed", _ORG_CHANGED, "retention_changed_at > 'epoch'"
     )
+    with pg_registry.patching(_CHANGED, "retention_changed_at > 'epoch'") as registry:
+        source = await registry.source(params)
+        rows = await ch.query_all(
+            """
+            SELECT n.org AS org, n.namespace AS namespace, n.changed_at AS changed_at,
+                   n.lowered_at AS lowered_at, n.lengthened_at AS lengthened_at,
+                   n.days AS days, n.warm AS warm,
+                   r.done_changed_at AS done_changed_at,
+                   r.issued_changed_at AS issued_changed_at, r.issued_tag AS issued_tag,
+                   r.issued_at AS issued_at, r.recalc_lowered_at AS recalc_lowered_at,
+                   r.recalc_issued_lowered_at AS recalc_issued_lowered_at,
+                   r.recalc_issued_at AS recalc_issued_at
+            FROM (
+                SELECT org, namespace, retention_changed_at AS changed_at,
+                       retention_lowered_at AS lowered_at,
+                       retention_lengthened_at AS lengthened_at,
+                       retention_days AS days, warm_days AS warm
+                FROM {namespaces}
+                WHERE retention_changed_at > 0
+                UNION ALL
+                SELECT org, '' AS namespace, retention_changed_at AS changed_at,
+                       retention_lowered_at AS lowered_at,
+                       retention_lengthened_at AS lengthened_at,
+                       retention_days AS days, toUInt16(0) AS warm
+                FROM {orgs}
+                WHERE retention_changed_at > 0
+            ) AS n
+            LEFT JOIN (
+                SELECT org, namespace, done_changed_at, issued_changed_at, issued_tag,
+                       issued_at, recalc_lowered_at, recalc_issued_lowered_at,
+                       recalc_issued_at
+                FROM loom.retention_restamps FINAL
+                WHERE table_name = {t:String}
+            ) AS r ON r.org = n.org AND r.namespace = n.namespace
+            WHERE n.changed_at > r.done_changed_at OR r.issued_tag != ''
+            ORDER BY changed_at, org, namespace
+            SETTINGS select_sequential_consistency = 1, join_use_nulls = 0
+            """.replace("{namespaces}", source).replace("{orgs}", orgs),
+            params=params,
+        )
     return [
         Entry(
             org=str(r["org"]),
@@ -210,22 +237,7 @@ async def patch_bytes(table: str, *, ch: _CHClient | None = None) -> tuple[int, 
 async def patch_limit(table: str, *, ch: _CHClient | None = None) -> int:
     """`max_uncompressed_bytes_in_patches` of `table`: its own setting, else the
     server's."""
-    ch = ch or _default_client()
-    db, name = split_table(table)
-    row = await ch.query_one(
-        "SELECT engine_full FROM system.tables WHERE database = {db:String} AND name = {t:String}",
-        params={"db": db, "t": name},
-    )
-    own = re.search(
-        r"max_uncompressed_bytes_in_patches = (\d+)", str((row or {}).get("engine_full"))
-    )
-    if own:
-        return int(own.group(1))
-    row = await ch.query_one(
-        "SELECT value FROM system.merge_tree_settings"
-        " WHERE name = 'max_uncompressed_bytes_in_patches'"
-    )
-    return int((row or {}).get("value") or 0)
+    return await table_setting(ch or _default_client(), table, "max_uncompressed_bytes_in_patches")
 
 
 async def patched_partitions(

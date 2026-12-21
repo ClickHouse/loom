@@ -19,12 +19,15 @@ import re
 import signal
 import struct
 import tempfile
-from collections.abc import Callable, Sequence
+import time
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from itertools import batched
 from pathlib import Path
 from typing import TypedDict
 
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
+from server.core.errors import EgressRefused
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.git")
@@ -64,6 +67,8 @@ class GrepTimedOut(GitTimedOut):
 # paths verbatim; the path listings below also read NUL-separated records, so a
 # tab or newline in a name survives.
 UNQUOTED_PATHS = ("-c", "core.quotePath=false")
+
+LINK_MODE = "120000"  # a symbolic link's mode in a tree (`ls_tree_modes`)
 
 
 def nul_fields(out: str) -> list[str]:
@@ -111,6 +116,15 @@ def is_local_remote(remote: str) -> bool:
     if remote.startswith("file://"):
         return True
     return bool(remote) and "://" not in remote and ":" not in remote.split("/", 1)[0]
+
+
+def job_remote(remote: str) -> str:
+    """`remote` as a repository job names it and `remote_access` mounts it: a local
+    path made absolute, since a macOS job runs in its scratch directory. A `file://`
+    URL already names an absolute path, as git reads it."""
+    if is_local_remote(remote) and not remote.startswith("file://"):
+        return os.path.abspath(remote)
+    return remote
 
 
 def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, str]:
@@ -183,7 +197,7 @@ def remote_access(remote: str, proxy_identity: str = "") -> RemoteAccess:
     LOOM_CODE_GIT_PROXY_URL, through that proxy as `proxy_identity` (the entry's
     `git_proxy_identity`; '' is the deployment's default)."""
     if is_local_remote(remote):
-        return {"readonly": [Path(remote.removeprefix("file://")).absolute()]}
+        return {"readonly": [Path(job_remote(remote).removeprefix("file://"))]}
     return {
         "network": True,
         "allow_remote_port": remote_port(remote),
@@ -247,10 +261,16 @@ async def kill_and_reap(proc: asyncio.subprocess.Process, *, group: bool = False
 
 
 async def _kill(proc: asyncio.subprocess.Process) -> None:
-    """Kill a child that is still running and wait for it, so it leaves no zombie."""
+    """Kill a child that is still running and wait for it, so it leaves no zombie. What
+    its pipes hold is read out first: a read cut mid-output leaves the reader paused, and
+    `wait` waits for the pipe to close, which a paused reader never sees."""
     if proc.returncode is None:
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
+        for stream in (proc.stdout, proc.stderr):
+            with contextlib.suppress(OSError):
+                while stream is not None and await stream.read(65536):
+                    pass
         await proc.wait()
 
 
@@ -278,6 +298,13 @@ async def _git(
     defaults to `code_git_timeout_s`."""
     if timeout_s is None:
         timeout_s = settings.code_git_timeout_s
+    if remote:
+        # A repository job runs in its scratch directory on macOS: a relative path
+        # would name a directory there.
+        git_dir = await asyncio.to_thread(os.path.abspath, git_dir)
+        named = job_remote(remote)
+        args = tuple(named if a == remote else a for a in args)
+        remote = named
     extra = upload_pack_args(remote)
     argv = ["git", *UNQUOTED_PATHS, "--git-dir", git_dir, args[0], *extra, *args[1:]]
     label = " ".join(args[:2])
@@ -305,7 +332,7 @@ async def _git(
     if returncode != 0:
         stderr = _redact(err.decode("utf-8", "replace"), token)[:500]
         raise GitError(f"git {' '.join(args[:3])} rc={returncode}: {stderr}", returncode, stderr)
-    return out.decode("utf-8", "replace")
+    return (out or b"").decode("utf-8", "replace")
 
 
 async def _network_git(
@@ -339,6 +366,8 @@ async def _network_git(
     except GitProxyRefused as e:
         # The fixed reason, as any failed fetch: the tier's health records it.
         raise GitError(e.reason) from None
+    except EgressRefused as e:
+        raise GitError(e.message) from None  # fixed too: Health names the host
     return done.returncode, done.stdout, done.stderr
 
 
@@ -432,10 +461,12 @@ async def grep_paths(
     timeout_s: float = 20.0,
     literal_paths: bool = False,
     word: bool = False,
+    extended: bool = False,
 ) -> list[str]:
     """Paths at `rev` whose content contains `literal`, or one of several (fixed strings,
-    case sensitive; as a whole word with `word`), under `pathspecs` (file paths taken as
-    written with `literal_paths`, else pathspecs with their magic) — `git grep -l -F`.
+    or extended regular expressions with `extended`; case sensitive; as a whole word with
+    `word`), under `pathspecs` (file paths taken as written with `literal_paths`, else
+    pathspecs with their magic) — `git grep -l -F` (`-E`).
     Exit 1 with nothing on stderr is git's "no match", not an error."""
     literals = [literal] if isinstance(literal, str) else list(literal)
     # several are lines of source, which may hold a literal: an error names their count
@@ -450,7 +481,7 @@ async def grep_paths(
             "grep",
             "-l",
             "-z",
-            "-F",
+            "-E" if extended else "-F",
             *(["-w"] if word else []),
             *(arg for one in literals for arg in ("-e", one)),
             _rev(rev),
@@ -845,24 +876,143 @@ async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
     return {ref: tips[ref] for ref in refs if ref in tips}
 
 
-async def merge_base(git_dir: str, a: str, b: str) -> str:
+def _scope_dir(paths: set[str]) -> str:
+    """The narrowest directory that holds every path asked about: a listing scoped to it
+    holds every path of `paths` and nothing the caller did not ask for. One directory is
+    that directory; several narrow to the part of the tree they share, cut back to a whole
+    name so that a partial one (`src/pkg1` beside `src/pkg10`) never excludes a path. ''
+    is the repository root, where nothing is shared."""
+    dirs = {p.rpartition("/")[0] for p in paths}
+    if len(dirs) == 1:
+        return dirs.pop()
+    split = [d.split("/") if d else [] for d in dirs]
+    shared = os.path.commonprefix(split)
+    return "/".join(shared)
+
+
+# Keep pathspecs small enough for a process argument list, including multibyte names.
+# not a setting: bounds for the git command line
+TREE_PATHSPEC_MAX = 256
+TREE_PATHSPEC_BYTES = 64 * 1024
+
+
+async def tree_blobs_at(
+    git_dir: str, rev: str, paths: Sequence[str], *, timeout_s: float | None = None
+) -> dict[str, str]:
+    """Path -> blob id at `rev` for exactly `paths`, in one `git ls-tree -z` bounded by
+    `timeout_s`. A short list of paths fits in literal pathspecs, including root files.
+    Longer lists use `-r` scoped to the directory they share. Records not asked about are
+    dropped as they are read, so what is held is one entry per path asked. A rev the mirror
+    does not hold is a GitError, never an empty map. A path the rev does not hold is absent."""
+    if not _is_rev(rev):
+        raise GitError(f"not a revision: {rev[:12]!r}")
+    wanted = {p for p in paths if p}
+    if not wanted:
+        return {}
+    overhead = len(":(literal)") + 1 + struct.calcsize("P")
+    if (
+        len(wanted) <= TREE_PATHSPEC_MAX
+        and sum(len(os.fsencode(p)) + overhead for p in wanted) <= TREE_PATHSPEC_BYTES
+    ):
+        listing = ["ls-tree", "-z", "--end-of-options", _rev(rev), "--"]
+        # `:(literal)` so a name with a glob character is that file
+        listing += [f":(literal){p}" for p in sorted(wanted)]
+        out = await _git(git_dir, *listing, timeout_s=timeout_s)
+        return _tree_blob_rows(nul_fields(out), wanted)
+    scope = _scope_dir(wanted)
+    listing = ["ls-tree", "-r", "-z", "--end-of-options", _rev(rev)]
+    if scope and len(os.fsencode(scope)) + overhead <= TREE_PATHSPEC_BYTES:
+        listing += ["--", f":(literal){scope}"]
+    return await _stream_tree_blobs(git_dir, tuple(listing), wanted, timeout_s=timeout_s)
+
+
+async def _stream_tree_blobs(
+    git_dir: str, args: tuple[str, ...], wanted: set[str], *, timeout_s: float | None
+) -> dict[str, str]:
+    """Keep requested blobs and at most one partial `ls-tree -z` record."""
+    blobs: dict[str, str] = {}
+    tail = b""
+
+    def take(piece: bytes) -> bool:
+        nonlocal tail
+        *records, tail = (tail + piece).split(b"\0")
+        blobs.update(_tree_blob_rows((r.decode("utf-8", "replace") for r in records), wanted))
+        return False
+
+    budget = settings.code_git_timeout_s if timeout_s is None else timeout_s
+    try:
+        async with asyncio.timeout(budget):
+            _stopped, returncode, err = await _read_until(git_dir, args, take, timeout_s=budget)
+    except TimeoutError:
+        raise GitTimedOut("git ls-tree timed out") from None
+    if returncode != 0:
+        raise _git_error(returncode, err)
+    if tail:
+        raise GitError("git ls-tree ended mid-record")
+    return blobs
+
+
+def _tree_blob_rows(records: Iterable[str], wanted: set[str]) -> dict[str, str]:
+    blobs: dict[str, str] = {}
+    for record in records:
+        meta, _, path = record.partition("\t")
+        if path not in wanted:
+            continue
+        fields = meta.split()
+        if len(fields) == 3 and fields[1] != "tree":
+            blobs[path] = fields[2]
+    return blobs
+
+
+async def merge_base(git_dir: str, a: str, b: str, *, timeout_s: float | None = None) -> str:
     """`git merge-base a b`; '' when the histories are unrelated (a quiet exit 1) or a value
-    is no revision. A failed read raises GitError, an exit that names a commit git could
-    not read included (exit 1 with stderr on older git)."""
+    is no revision. A failed read raises GitError, an exit that names a commit git could not
+    read included (exit 1 with stderr on older git), and so does a read that ran past the
+    `timeout_s` a caller set: a failure is never read as no merge-base, and a caller that
+    set a bound tells a timeout from a failure by type."""
     if not (_is_rev(a) and _is_rev(b)):
         return ""
     try:
-        return (await _git(git_dir, "merge-base", a, b)).strip()
+        return (
+            await _git(git_dir, "merge-base", "--end-of-options", a, b, timeout_s=timeout_s)
+        ).strip()
     except GitError as e:
         if e.returncode == 1 and not e.stderr.strip():
             return ""
         raise
 
 
+async def ahead_behind(
+    git_dir: str, a: str, b: str, *, timeout_s: float | None = None
+) -> tuple[int, int]:
+    """How many commits `a` has that `b` lacks, and the reverse (`rev-list --left-right
+    --count a...b`). GitError when git fails or answers anything else."""
+    out = await _git(
+        git_dir,
+        "rev-list",
+        "--left-right",
+        "--count",
+        "--end-of-options",
+        f"{_rev(a)}...{_rev(b)}",
+        timeout_s=timeout_s,
+    )
+    try:
+        ahead, behind = (int(n) for n in out.split())
+    except ValueError:
+        raise GitError(f"unreadable rev-list count: {out[:80]!r}") from None
+    return ahead, behind
+
+
 async def diff_name_only(
-    git_dir: str, base_sha: str, head_sha: str, *, limit: int = 2000
+    git_dir: str,
+    base_sha: str,
+    head_sha: str,
+    *,
+    limit: int = 2000,
+    timeout_s: float | None = None,
 ) -> list[str]:
-    """Paths the range changes (added, modified, deleted; renames as D+A)."""
+    """Paths the range changes (added, modified, deleted; renames as D+A). `timeout_s`
+    defaults to `code_git_timeout_s`."""
     out = await _git(
         git_dir,
         "diff",
@@ -872,20 +1022,57 @@ async def diff_name_only(
         "--end-of-options",
         _rev(base_sha),
         _rev(head_sha),
+        timeout_s=timeout_s,
     )
     return nul_fields(out)[:limit]
 
 
-async def missing_commits(git_dir: str, shas: list[str]) -> list[str]:
+async def missing_commits(
+    git_dir: str, shas: list[str], *, timeout_s: float | None = None
+) -> list[str]:
     """The shas among `shas` the clone does not hold — one `cat-file
-    --batch-check`, read-only, in input order."""
+    --batch-check`, read-only, in input order, bounded by `timeout_s`, which defaults to
+    `code_git_timeout_s`."""
     wanted = [x for x in dict.fromkeys(s.strip().lower() for s in shas) if _SHA40.fullmatch(x)]
     if not wanted:
         return []
     payload = ("\n".join(wanted) + "\n").encode()
-    out = await _git(git_dir, "cat-file", "--batch-check", stdin=payload)
+    out = await _git(git_dir, "cat-file", "--batch-check", stdin=payload, timeout_s=timeout_s)
     lines = out.splitlines()
     return [x for i, x in enumerate(wanted) if i >= len(lines) or " missing" in lines[i]]
+
+
+async def commits_outside(
+    git_dir: str, head: str, commits: Sequence[str], *, timeout_s: float | None = None
+) -> set[str]:
+    """The `commits` the mirror holds that `head` does not contain: rows of a commit the
+    head does not name yet. One `rev-list` of them against `head` lists what is reachable
+    from them and not from the head, and the commits asked about among that are the answer;
+    a settled namespace lists nothing and costs a few ms. `timeout_s` is one deadline for the
+    whole check. A commit the mirror does not hold is left out: the fence has no evidence
+    either way there, and a clone that pruned history is not a publish. When git cannot say
+    (a head the mirror lacks, a timeout) this raises GitError: ancestry that cannot be read
+    is unknown, never proof that a commit is outside."""
+    wanted = sorted({c for c in commits if _SHA40.fullmatch(c)})
+    if not wanted or not _is_rev(head):
+        return set()
+    started = time.monotonic()
+    missing = set(await missing_commits(git_dir, wanted, timeout_s=timeout_s))
+    present = [c for c in wanted if c not in missing]
+    if not present:
+        return set()
+    left = None if timeout_s is None else max(timeout_s - (time.monotonic() - started), 0.001)
+    payload = ("\n".join(present) + "\n").encode("ascii")
+    listed = await _git(
+        git_dir,
+        "rev-list",
+        "--stdin",
+        "--end-of-options",
+        f"^{_rev(head)}",
+        stdin=payload,
+        timeout_s=left,
+    )
+    return set(present) & set(listed.split())
 
 
 async def branch_tip(git_dir: str, branch: str) -> str:
@@ -1193,6 +1380,117 @@ async def commit_time(git_dir: str, sha: str) -> int:
     return int((await _git(git_dir, "log", "-1", "--format=%ct", _rev(sha))).strip())
 
 
+@dataclass(frozen=True)
+class CommitRef:
+    """A commit that changed a file: its sha, author name and committer time."""
+
+    sha: str
+    author: str  # %an
+    time: int  # %ct, unix seconds
+    rank: int = 0  # its position in a range's first-parent log, 0 = newest
+
+
+_COMMIT_FORMAT = "%H%x1f%an%x1f%ct"
+# not a setting: paths one `git log` names, well under any argument limit
+_LOG_PATHS = 500
+
+
+def _commit_ref(line: str, rank: int = 0) -> CommitRef | None:
+    sha, _, rest = line.partition("\x1f")
+    author, _, when = rest.partition("\x1f")
+    when = when.strip()
+    return CommitRef(sha, author, int(when), rank) if sha and when.isdigit() else None
+
+
+async def last_commit(git_dir: str, sha: str, path: str) -> CommitRef | None:
+    """The newest commit reachable from `sha` that changed `path`, named literally; None
+    when none did."""
+    out = await _git(
+        git_dir,
+        "--literal-pathspecs",
+        "log",
+        "-1",
+        f"--format={_COMMIT_FORMAT}",
+        "--end-of-options",
+        _rev(sha),
+        "--",
+        path,
+    )
+    return _commit_ref(out.strip())
+
+
+async def last_commits(
+    git_dir: str, base: str, head: str, paths: Sequence[str]
+) -> dict[str, CommitRef]:
+    """path -> the newest first-parent commit of `base..head` that changed it, its rank
+    the number of first-parent steps back from `head`. A rename counts as its old and its
+    new path (`--no-renames`), so a moved and a deleted file both find their commit."""
+    wanted = sorted(set(paths))
+    out: dict[str, CommitRef] = {}
+    if not wanted:
+        return out
+    rng = f"{_object_id(base)}..{_object_id(head)}" if base else _object_id(head)
+    ranks = {
+        h: i for i, h in enumerate((await run(git_dir, "rev-list", "--first-parent", rng)).split())
+    }
+    for part in batched(wanted, _LOG_PATHS):
+        text = await _git(git_dir, *_NAMED_LOG, rng, "--", *part)
+        for ref, names in _named_commits(text):
+            ranked = CommitRef(ref.sha, ref.author, ref.time, ranks.get(ref.sha, 0))
+            for name in names:
+                out.setdefault(name, ranked)
+    return out
+
+
+async def first_commits(git_dir: str, head: str, paths: Sequence[str]) -> dict[str, CommitRef]:
+    """path -> the newest first-parent commit reachable from `head` that added it: the
+    start of the path's current life. A deleted and re-added path dates from the re-add,
+    a moved file from the move (`--no-renames`), and a file added on a branch from the
+    merge that brought it to the first-parent line. A path with no add found (a grafted
+    history) is absent, never dated at the epoch. One `git log` per `_LOG_PATHS` paths,
+    each named literally."""
+    wanted = sorted(set(paths))
+    out: dict[str, CommitRef] = {}
+    for part in batched(wanted, _LOG_PATHS):
+        text = await _git(
+            git_dir,
+            *_NAMED_LOG,
+            "--diff-filter=A",
+            "--end-of-options",
+            _object_id(head),
+            "--",
+            *part,
+        )
+        for ref, names in _named_commits(text):
+            for name in names:
+                out.setdefault(name, ref)
+    return out
+
+
+# The first-parent log of the commits that changed some named paths, each with the names
+# it changed: a merge counts on its first parent, a rename as its old and its new path.
+_NAMED_LOG = (
+    "--literal-pathspecs",
+    "log",
+    "--first-parent",
+    "--diff-merges=first-parent",
+    "--no-renames",
+    f"--format=%x1e{_COMMIT_FORMAT}",
+    "--name-only",
+    "-z",
+)
+
+
+def _named_commits(text: str) -> Iterator[tuple[CommitRef, list[str]]]:
+    """Each commit of a `_NAMED_LOG` output, newest first, with the names it changed:
+    each block is the commit line, a NUL, a newline, then each name NUL-terminated."""
+    for block in text.split("\x1e"):
+        head_line, _, names = block.partition("\0")
+        ref = _commit_ref(head_line.strip())
+        if ref is not None:
+            yield ref, [name for name in names.removeprefix("\n").split("\0") if name]
+
+
 async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[str, int]]:
     """(sha, committer unix seconds) of `sha` and its first-parent ancestors, newest
     first, at most `limit`."""
@@ -1250,6 +1548,9 @@ async def commit_meta_many(git_dir: str, shas: list[str]) -> dict[str, tuple[str
 # generated marker), which look no further.
 # not a setting: it must cover denylist._BINARY_PROBE_BYTES and _GENERATED_PROBE_BYTES
 OVERSIZE_HEAD_BYTES = 8192
+# not a setting: the source bytes one code.read request buffers (its ranges, or a scope
+# bundle's files), whether or not an index limits the size of the files it ingests.
+SOURCE_BYTES_PER_REQUEST = 8_000_000
 
 
 class BlobTooLarge(Exception):
@@ -1389,6 +1690,83 @@ async def _capped_blob(
         await proc.wait()
 
 
+async def read_blobs(
+    git_dir: str, oids: Sequence[str], *, max_bytes_each: int, max_total: int
+) -> dict[str, bytes | None]:
+    """Blob bytes by object id through one `git cat-file --batch`: a scope bundle's
+    sources by the ids `code_files` recorded. They are content addresses, so no path or
+    commit is resolved and the bytes need no re-hash. None for an id that is not a full
+    object id (never sent to git) or that git does not hold. The ids are the caller's
+    priority order: the first id whose object is not a blob, is over `max_bytes_each` or
+    would take the total past `max_total` ends the read, and it and every later id are
+    None. A timeout raises GitTimedOut; a broken stream GitError."""
+    out: dict[str, bytes | None] = dict.fromkeys(oids)
+    wanted = [oid for oid in out if len(oid) in (40, 64) and _OBJECT_ID.fullmatch(oid)]
+    if not wanted:
+        return out
+    proc = await asyncio.create_subprocess_exec(
+        "git",
+        "--git-dir",
+        git_dir,
+        "cat-file",
+        "--batch",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env=auth_env() | {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    stdin, stdout = proc.stdin, proc.stdout
+    cut = asyncio.Event()
+
+    async def write() -> None:
+        # Beside the reader, not before it: 2,000 ids fill the pipe to git, and git's
+        # replies the pipe back, before the last id is written.
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            for i, oid in enumerate(wanted, 1):
+                if cut.is_set():
+                    break
+                stdin.write(oid.encode() + b"\n")
+                if i % 256 == 0:
+                    await stdin.drain()
+            await stdin.drain()
+            stdin.close()
+
+    writer = asyncio.create_task(write())
+    whole = False  # every reply was read: git exits on its own
+    spent = 0
+    try:
+        async with asyncio.timeout(settings.code_git_timeout_s):
+            for oid in wanted:
+                header = (await stdout.readline()).split()
+                if not header:
+                    raise GitError("git cat-file --batch: no reply")
+                if header[1:] == [b"missing"]:
+                    continue
+                blob = len(header) == 3 and header[1] == b"blob" and header[2].isdigit()
+                size = int(header[2]) if blob else 0
+                if not blob or size > max_bytes_each or spent + size > max_total:
+                    break
+                out[oid] = (await stdout.readexactly(size + 1))[:-1]  # content, then LF
+                spent += size
+            else:
+                whole = True
+    except TimeoutError:
+        raise GitTimedOut("git cat-file --batch timed out") from None
+    except (asyncio.IncompleteReadError, BrokenPipeError, ConnectionResetError) as e:
+        raise GitError(f"git cat-file --batch failed: {type(e).__name__}") from None
+    finally:
+        cut.set()
+        if not whole and proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+        await asyncio.gather(writer, return_exceptions=True)
+        with contextlib.suppress(OSError, asyncio.IncompleteReadError):
+            await stdout.read()
+        await proc.wait()
+    return out
+
+
 async def file_at(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes | None:
     """`path` at `sha`; None only when that commit has no such file (a directory or a
     submodule there is none). A mirror git cannot read, or a commit it does not have,
@@ -1402,61 +1780,53 @@ async def file_at(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> byte
     return None
 
 
-def blob_sha(data: bytes) -> str:
-    """git's identity for file content: sha1("blob <len>\\0" + bytes). What `git
-    ls-tree` prints per path and what `git hash-object` computes — so a row that records
-    it can be compared with a tree listing without reading a single blob."""
-    import hashlib
-
-    h = hashlib.sha1(b"blob %d\0" % len(data))
-    h.update(data)
-    return h.hexdigest()
-
-
-def _tree_blobs(out: str) -> dict[str, str]:
-    """path -> object id for the blob records of a `-z` `ls-tree -r`: `<mode> <type>
-    <object>\t<path>`, whose path `-z` leaves verbatim. A record of another type is
-    left out: a gitlink is a submodule's pointer, not a file any read here can read,
+def _tree_blobs(out: str) -> dict[str, tuple[str, str]]:
+    """path -> (mode, object id) for the blob records of a `-z` `ls-tree -r`: `<mode>
+    <type> <object>\t<path>`, whose path `-z` leaves verbatim. A record of another type
+    is left out: a gitlink is a submodule's pointer, not a file any read here can read,
     and `blob_ids_at` leaves the same path out of its map."""
-    blobs: dict[str, str] = {}
+    blobs: dict[str, tuple[str, str]] = {}
     for record in nul_fields(out):
         meta, _, path = record.partition("\t")
         fields = meta.split()
         if len(fields) == 3 and fields[1] == "blob" and path:
-            blobs[path] = fields[2]
+            blobs[path] = (fields[0], fields[2])
     return blobs
+
+
+async def _ls_tree_r(git_dir: str, sha: str) -> str:
+    """The `-z` `git ls-tree -r` of a commit: metadata only, no blob read."""
+    return await _git(
+        git_dir,
+        "ls-tree",
+        "-r",
+        "-z",
+        "--end-of-options",
+        _rev(sha),
+        timeout_s=settings.code_git_fetch_timeout_s,
+    )
 
 
 async def ls_tree_blobs(git_dir: str, sha: str) -> dict[str, str]:
     """path -> blob sha for every blob at a commit: one `git ls-tree -r`,
     metadata only (no blob is read). ~30k paths in well under a second on
     the ClickHouse mirror. A path holding a gitlink is not a blob and is absent."""
-    out = await _git(
-        git_dir,
-        "ls-tree",
-        "-r",
-        "-z",
-        "--end-of-options",
-        _rev(sha),
-        timeout_s=settings.code_git_fetch_timeout_s,
-    )
-    return _tree_blobs(out)
+    blobs = _tree_blobs(await _ls_tree_r(git_dir, sha))
+    return {path: oid for path, (_, oid) in blobs.items()}
+
+
+async def ls_tree_modes(git_dir: str, sha: str) -> dict[str, str]:
+    """path -> mode for every blob at a commit, `LINK_MODE` for a symbolic link, whose
+    blob holds the link's target: the paths `ls_tree` gives, from one `git ls-tree -r`."""
+    blobs = _tree_blobs(await _ls_tree_r(git_dir, sha))
+    return {path: mode for path, (mode, _) in blobs.items()}
 
 
 async def ls_tree(git_dir: str, sha: str, prefixes: tuple[str, ...] = ()) -> list[str]:
     """The blob paths at a commit, optionally filtered to path prefixes. A path holding a
     gitlink is not a file at that commit and is left out, the answer `blob_ids_at` gives
     it: a name alone cannot tell a submodule's pointer from a source file."""
-    out = await _git(
-        git_dir,
-        "ls-tree",
-        "-r",
-        "-z",
-        "--end-of-options",
-        _rev(sha),
-        timeout_s=settings.code_git_fetch_timeout_s,
-    )
-    paths = list(_tree_blobs(out))
+    paths = list(_tree_blobs(await _ls_tree_r(git_dir, sha)))
     if prefixes:
         paths = [p for p in paths if p.startswith(prefixes)]
     return paths
@@ -1469,20 +1839,25 @@ async def blob_paths_at(git_dir: str, sha: str, paths: set[str]) -> set[str]:
     return set((await blob_ids_at(git_dir, (sha,), paths))[sha])
 
 
+def _batch_paths(paths: Collection[str]) -> list[str]:
+    """`paths` a `cat-file` batch line can name, sorted: not one with a line break, nor
+    one git reads as relative to its working directory (`./`, `../`), which a bare
+    mirror refuses and which no tree holds."""
+    return sorted(
+        path
+        for path in set(paths)
+        if "\n" not in path and "\r" not in path and path.split("/", 1)[0] not in (".", "..")
+    )
+
+
 async def blob_ids_at(
     git_dir: str, shas: Sequence[str], paths: set[str]
 ) -> dict[str, dict[str, str]]:
     """Revision -> {path: blob id} for the exact paths of `paths` that hold a blob at each
     of `shas`: one `cat-file --batch-check` for every pair, no blob read. A path that
     holds none at a revision (absent, a directory, a submodule) is left out of its map,
-    as is one the batch input cannot name: a path with a line break, or one git reads as
-    relative to its working directory (`./`, `../`), which a bare mirror refuses and
-    which no tree holds."""
-    wanted = sorted(
-        path
-        for path in paths
-        if "\n" not in path and "\r" not in path and path.split("/", 1)[0] not in (".", "..")
-    )
+    as is one the batch input cannot name (`_batch_paths`)."""
+    wanted = _batch_paths(paths)
     revisions = [_rev(sha) for sha in dict.fromkeys(shas)]
     pairs = [(revision, path) for revision in revisions for path in wanted]
     found: dict[str, dict[str, str]] = {revision: {} for revision in revisions}
@@ -1501,6 +1876,34 @@ async def blob_ids_at(
         kind, _, oid = line.partition(" ")
         if kind == "blob" and oid:
             found[revision][path] = oid
+    return found
+
+
+async def blob_meta_at(
+    git_dir: str, rev: str, paths: Collection[str]
+) -> dict[str, tuple[str, int]]:
+    """path -> (blob id, size) at `rev` for each of `paths` that holds a blob there: one
+    `cat-file --batch-check`, no blob read. A path that holds none (absent, a directory,
+    a submodule) or that a batch line cannot name (`_batch_paths`) is left out."""
+    wanted = _batch_paths(paths)
+    if not wanted:
+        return {}
+    revision = _rev(rev)
+    payload = "".join(f"{revision}:{path}\n" for path in wanted).encode()
+    out = await _git(
+        git_dir,
+        "cat-file",
+        "--batch-check=%(objecttype) %(objectname) %(objectsize)",
+        stdin=payload,
+    )
+    lines = out.split("\n")[:-1]  # `<name> missing` holds the path: split on the newline
+    if len(lines) != len(wanted):
+        raise GitError(f"git cat-file --batch-check answered {len(lines)} of {len(wanted)} names")
+    found: dict[str, tuple[str, int]] = {}
+    for path, line in zip(wanted, lines, strict=True):
+        kind, oid, size = (line.split(" ", 2) + ["", ""])[:3]
+        if kind == "blob" and oid and size.isdigit():
+            found[path] = (oid, int(size))
     return found
 
 

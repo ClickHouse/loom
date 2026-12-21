@@ -11,42 +11,51 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Final, Literal, cast
 
 from server.core.ch_errors import error_code, error_line
 from server.core.ch_names import SCHEMA, TELEMETRY, NamedClient, quote, telemetry_database
 from server.core.ch_names import database as database_name
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema.migrate_lease import RUNNER_TABLES
+from server.core.schema.replicated_mergetree import LedgerEngineError, resolve_replicated_mergetree
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
+
+    from server.core.repo_base import _CHClient
 
 
 # Telemetry Loom derives from its own tables (045_request_sli.sql). Only the
 # migrations write it: its refreshable view runs as the user that created it.
 TELEMETRY_GRANTS = "CREATE DATABASE, CREATE TABLE, CREATE VIEW, INSERT, SELECT"
-# The oldest server that applies every migration: 26.3 still gates stem() and
-# 25.12 the text index. CI tests the latest release (dev/clickhouse_release.sh);
-# features of newer servers (the Quantized codec, aiEmbed) are probed where used.
-MIN_VERSION = (26, 4)
-# The grants on loom.* each kind of process needs. A server, whether it
-# migrates or not, sets retention TTLs (ALTER TABLE), compacts (OPTIMIZE) and
-# rebuilds provider tables (CREATE, TRUNCATE, DROP) besides the migrations.
+# The oldest server Loom runs on: the 26.8 line from the patch whose per-shard vector
+# plans were verified. Every admitted server knows the Quantized codec and the
+# codes-first read setting, so neither is probed. CI tests the latest release and, for
+# the integration cases that depend on the release, the newest patch of this line:
+# dev/clickhouse_release.sh reads the line below as it is written
+# (tests/unit/test_ci_clickhouse_pin.py).
+MIN_VERSION = (26, 8)
+# The oldest patch admitted on a line whose early patches lack a fix Loom needs. A
+# later line not named here is admitted from its first patch.
+MIN_PATCH_BY_LINE: Final[dict[tuple[int, ...], tuple[int, ...]]] = {
+    (26, 8): (26, 8, 66, 20),
+}
+# The grants on loom.* each kind of process needs. Besides the migrations, a
+# server, whether it migrates or not, sets retention TTLs (ALTER TABLE),
+# compacts (OPTIMIZE), rebuilds provider tables (CREATE, TRUNCATE, DROP) and
+# refreshes or waits on views (SYSTEM REFRESH VIEW): the code views after a
+# purge, the spend rollup in a user erasure and the spelling roll-up in every
+# erasure.
 # ALTER TABLE and ALTER VIEW, not ALTER: from 26.9 the ALTER group holds ALTER
 # HANDLER, which is global only, so `CHECK GRANT ALTER ON loom.*` fails even
 # after GRANT ALL ON loom.*.
 Need = Literal["server", "read"]
 GRANTS: dict[Need, str] = {
     "server": "CREATE TABLE, CREATE VIEW, ALTER TABLE, ALTER VIEW, DROP TABLE, DROP VIEW, "
-    "INSERT, SELECT, OPTIMIZE, TRUNCATE",
+    "INSERT, SELECT, OPTIMIZE, TRUNCATE, SYSTEM REFRESH VIEW",
     "read": "SELECT",
 }
-# A server refreshes the code views with it after a purge, and tolerates a
-# refusal (the scheduled refresh removes the rows anyway). A user erasure waits
-# on the spend rollup's refresh with it: without it every retry fails the same
-# way and the erasure is abandoned. Missing, it is a warning that says so.
-REFRESH_GRANT = "SYSTEM REFRESH VIEW"
 # The system tables the migration runner reads (and the preflight's own): a
 # refused one would fail a migration halfway, so it stops a migrating boot.
 RUNNER_SYSTEM_TABLES = (
@@ -130,8 +139,6 @@ class Server:
     database: bool = True
     # Telemetry tables this user may not read: their views stay empty.
     unreadable: tuple[str, ...] = ()
-    # May not SYSTEM REFRESH VIEW: purged code lingers until the next refresh.
-    no_refresh: bool = False
     # A server that does not migrate and may not read loom_telemetry.*: the
     # schema status and the refresh gauges cannot see the SLI rollup.
     no_telemetry_read: bool = False
@@ -142,6 +149,33 @@ class Server:
 
 def version_key(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split(".") if part.isdigit())
+
+
+def floor_of(version: str) -> str:
+    """The floor that applies to `version`: its line's patch where `MIN_PATCH_BY_LINE`
+    names the line, else the floor line's patch."""
+    patch = MIN_PATCH_BY_LINE.get(version_key(version)[:2]) or MIN_PATCH_BY_LINE[MIN_VERSION]
+    return ".".join(map(str, patch))
+
+
+def admitted(version: str) -> bool:
+    """Whether Loom runs on ClickHouse `version`. A version with fewer numbers than its
+    line's patch (`26.8.66`) compares below it and is refused."""
+    key = version_key(version)
+    if key[:2] < MIN_VERSION:
+        return False
+    patch = MIN_PATCH_BY_LINE.get(key[:2])
+    return patch is None or key[:4] >= patch
+
+
+def floor_refusal(version: str) -> str:
+    """'' when `version` is admitted; else the sentence every refusal of it uses."""
+    if admitted(version):
+        return ""
+    return (
+        f"ClickHouse {version} is older than {floor_of(version)}, the oldest release Loom "
+        "runs on: upgrade ClickHouse"
+    )
 
 
 def _connect_failure(e: Exception) -> str:
@@ -288,10 +322,23 @@ def oldest_version(
     return min(versions, key=version_key)
 
 
+async def oldest_replica_version(ch: _CHClient) -> str:
+    """`oldest_version` through the server's async client: every replica of the
+    LOOM_CH_CLUSTER cluster must answer, and a server without that cluster is one node.
+    Raises when the replicas cannot be asked."""
+    try:
+        rows = await ch.query_all(replica_versions_sql())
+    except Exception as e:  # a missing cluster is one node; any other error is raised
+        if error_code(e) != CLUSTER_DOESNT_EXIST:
+            raise
+        rows = await ch.query_all("SELECT version()")
+    return min((str(value) for row in rows for value in row.values()), key=version_key)
+
+
 def _require(ch: Client, user: str, grants: str) -> None:
     """Raise, naming only the missing ones, unless `user` holds all of `grants`."""
     if missing := _missing(ch, grants):
-        raise _lacks(user, missing)
+        raise lacks(user, missing)
 
 
 def _missing(ch: Client, grants: str, database: str = "") -> str:
@@ -307,7 +354,7 @@ def _granted(ch: Client, grants: str, database: str = "") -> bool:
     return str(ch.command(f"CHECK GRANT {grants} ON {database}.*")) == "1"
 
 
-def _lacks(user: str, grants: str, database: str = "") -> PreflightError:
+def lacks(user: str, grants: str, database: str = "") -> PreflightError:
     database = database or quote(database_name())
     return PreflightError(
         f"{user!r} is missing {grants} on {database}.*: "
@@ -382,12 +429,67 @@ def _refuse_moved_schema(ch: Client) -> None:
     )
 
 
+def _check_ledger_setting(ch: Client, configured: bool) -> None:
+    """Report a setting conflict before suggesting how to set up a fresh install."""
+    # Preflight connects without selecting the Loom database.
+    rows = ch.query(
+        "SELECT engine FROM system.tables WHERE database = {db:String} AND name = '_migrations'",
+        parameters={"db": database_name()},
+    ).result_rows
+    try:
+        resolve_replicated_mergetree(rows[0][0] if rows else None, configured)
+    except LedgerEngineError as e:
+        raise PreflightError(e.reason) from e
+
+
+def require_replicated_databases(ch: Client) -> None:
+    """Check both databases before any migration can create local telemetry storage."""
+    names = [database_name(), telemetry_database()]
+    rows = ch.query(
+        "SELECT name, engine FROM system.databases WHERE name IN {names:Array(String)}",
+        parameters={"names": names},
+    ).result_rows
+    engines = {name: engine for name, engine in rows}
+    for name in names:
+        engine = engines.get(name)
+        if engine != "Replicated":
+            detail = f"found {engine}" if engine else "missing or not visible"
+            raise PreflightError(
+                f"Replicated MergeTree tables require {quote(name)} to use "
+                f"ENGINE = Replicated ({detail}). Create both databases on every "
+                "replica before running migrations."
+            )
+
+
 def _cannot_create(user: str) -> PreflightError:
     return PreflightError(
         f"{user!r} cannot see a database {quote(database_name())} and may not create it: "
         "an admin has to run Loom's setup SQL",
         needs_admin=True,
     )
+
+
+def _handle_missing_database(
+    ch: Client, user: str, *, migrates: bool, create_database: bool
+) -> None:
+    if not migrates:
+        raise PreflightError(
+            f"{user!r} cannot see a database {quote(database_name())} (missing, or no grant on it)",
+            needs_admin=True,
+        )
+    if create_database:
+        try:
+            ch.command(f"CREATE DATABASE IF NOT EXISTS {quote(database_name())}")
+        except Exception as e:
+            if error_code(e) == ACCESS_DENIED:
+                raise _cannot_create(user) from None
+            # Another process or replica may have created it meanwhile
+            # (Cloud answers UNFINISHED, 341): only a still-missing one fails.
+            if not _database_count(ch):
+                raise
+    # The doctor creates nothing; it only says whether boot could.
+    elif str(ch.command(f"CHECK GRANT CREATE DATABASE ON {quote(database_name())}.*")) != "1":
+        raise _cannot_create(user)
 
 
 def check(
@@ -414,37 +516,21 @@ def check(
     migrating = migrates and (strict or not database or _migrations_pending(ch, journal))
     later: list[PreflightError] = []
     version = oldest_version(ch, strict=migrating, gaps=later if migrates else None)
-    if version_key(version)[:2] < MIN_VERSION:
-        floor = ".".join(map(str, MIN_VERSION))
-        raise PreflightError(f"ClickHouse {version} is older than {floor}: upgrade the server")
+    if refusal := floor_refusal(version):
+        raise PreflightError(refusal)
 
     _refuse_ambiguous_names()
     if need == "server":
         _refuse_moved_schema(ch)
-    if not database:
-        if not migrates:
-            raise PreflightError(
-                f"{user!r} cannot see a database {quote(database_name())} "
-                "(missing, or no grant on it)",
-                needs_admin=True,
-            )
-        if create_database:
-            try:
-                ch.command(f"CREATE DATABASE IF NOT EXISTS {quote(database_name())}")
-            except Exception as e:
-                if error_code(e) == ACCESS_DENIED:
-                    raise _cannot_create(user) from None
-                # Another process or replica may have created it meanwhile
-                # (Cloud answers UNFINISHED, 341): only a still-missing one fails.
-                if not _database_count(ch):
-                    raise
-        # The doctor creates nothing; it only says whether boot could.
-        elif str(ch.command(f"CHECK GRANT CREATE DATABASE ON {quote(database_name())}.*")) != "1":
-            raise _cannot_create(user)
+    if migrates and settings.ch_replicated_mergetree:
+        if database:
+            _check_ledger_setting(ch, settings.ch_replicated_mergetree)
+        require_replicated_databases(ch)
+    elif not database:
+        _handle_missing_database(ch, user, migrates=migrates, create_database=create_database)
 
     # Strict even with nothing pending: the running server uses them too.
     _require(ch, user, GRANTS[need])
-    no_refresh = need == "server" and not _granted(ch, REFRESH_GRANT)
     # A migrating process checks every telemetry grant below.
     no_telemetry_read = (
         need == "server"
@@ -464,7 +550,7 @@ def check(
                 raise error
             later.append(error)
         if missing := _missing(ch, TELEMETRY_GRANTS, quote(telemetry_database())):
-            error = _lacks(user, missing, quote(telemetry_database()))
+            error = lacks(user, missing, quote(telemetry_database()))
             if migrating:
                 raise error
             later.append(error)
@@ -492,7 +578,6 @@ def check(
         lightweight_updates=lightweight,
         database=database or create_database,
         unreadable=unreadable,
-        no_refresh=no_refresh,
         no_telemetry_read=no_telemetry_read,
         next_migration=tuple(later),
     )
@@ -509,13 +594,6 @@ def warnings(server: Server) -> str:
     if server.unreadable:
         tables = ", ".join(f"system.{t}" for t in server.unreadable)
         parts.append(f"may not read {tables}, so the telemetry from these tables stays empty")
-    if server.no_refresh:
-        parts.append(
-            f"may not {REFRESH_GRANT} on {quote(database_name())}.*, so purged code stays in the "
-            "refreshable views until their next scheduled refresh, and user erasures fail at "
-            "agent_events.scrub and are abandoned until an admin grants it; request them again "
-            "after"
-        )
     if server.no_telemetry_read:
         parts.append(
             f"may not SELECT on {quote(telemetry_database())}.*, so /v1/admin/schema.status "
@@ -526,12 +604,20 @@ def warnings(server: Server) -> str:
     line = " | ".join(parts)
     if (
         server.unreadable
-        or server.no_refresh
         or server.no_telemetry_read
         or any(g.needs_admin for g in server.next_migration)
     ):
         line += " (`loom ch-setup --print-sql` prints the SQL)"
     return line
+
+
+def read_oldest_version() -> str:
+    """`oldest_version` (strict) on a fresh connection, closed afterwards."""
+    ch = connect()
+    try:
+        return oldest_version(ch, strict=True)
+    finally:
+        ch.close()
 
 
 def require_ready(

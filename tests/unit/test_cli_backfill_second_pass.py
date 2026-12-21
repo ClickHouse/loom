@@ -14,6 +14,7 @@ import pytest
 
 from server.cli import code_backfill
 from server.cli.code_backfill import edge_pass_owed
+from server.code.store.index.repair_evidence import RetiredRow, capture_written_rows
 from tests.unit.code_fixtures import repo_config
 
 
@@ -21,7 +22,7 @@ def _owed(**kw: Any) -> str:
     base: dict[str, Any] = {
         "explicit": False,
         "declined": False,
-        "paths_file": False,
+        "repair": False,
         "done_upto": "",
         "recorded": "",
         "side_by_side": False,
@@ -35,7 +36,7 @@ def test_first_full_backfill_implies_the_second_pass() -> None:
 
 def test_a_resumed_run_or_a_repair_does_not_imply_it() -> None:
     assert not _owed(done_upto="412")
-    assert not _owed(paths_file=True)
+    assert not _owed(repair=True)
 
 
 def test_a_resumed_run_runs_the_pass_an_earlier_run_owed() -> None:
@@ -43,12 +44,12 @@ def test_a_resumed_run_runs_the_pass_an_earlier_run_owed() -> None:
 
 
 def test_the_flags_decide_when_given() -> None:
-    assert _owed(explicit=True, paths_file=True, done_upto="9") == "requested"
+    assert _owed(explicit=True, repair=True, done_upto="9") == "requested"
     assert not _owed(declined=True, recorded="first-backfill")
 
 
 def test_batches_written_side_by_side_owe_the_pass_whatever_the_flags_say() -> None:
-    assert _owed(side_by_side=True, paths_file=True) == "workers"
+    assert _owed(side_by_side=True, repair=True) == "workers"
     assert _owed(side_by_side=True, declined=True, done_upto="412") == "workers"
     # and a later run, with one process or the pass declined, still owes it
     assert _owed(declined=True, done_upto="412", recorded="workers") == "workers"
@@ -64,6 +65,7 @@ class _Store:
     def __init__(self) -> None:
         self.state: dict[str, str] = {}
         self.live: list[str] = []  # the paths of the namespace's live files
+        self.repair_evidence: set[RetiredRow] = set()
 
     def __call__(self) -> _Store:
         return self  # `CodeRepo()` in `_backfill`
@@ -74,8 +76,43 @@ class _Store:
     async def set_state(self, org: str, ns: str, key: str, value: str, **_k: Any) -> None:
         self.state[key] = value
 
+    async def set_repair_done(
+        self, org: str, ns: str, head: str, evidence: set[RetiredRow]
+    ) -> None:
+        self.repair_evidence.update(evidence)
+
     async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
         return [(path, "", "") for path in self.live]
+
+
+@pytest.mark.parametrize("held", ["", "model calls are held"])
+@pytest.mark.asyncio
+async def test_a_targeted_batch_attests_only_to_completed_tombstones(monkeypatch, held):
+    repo = _Store()
+
+    async def batch(_repo, org, ns, _paths, **_kw):
+        capture_written_rows(
+            "code_files",
+            [{"org": org, "namespace": ns, "path": "a.py", "version": 7, "tombstoned_at": True}],
+        )
+        return held
+
+    monkeypatch.setattr(code_backfill, "_held_batch", batch)
+    run = code_backfill._Run(
+        repo,
+        repo_config(),
+        argparse.Namespace(paths_file="paths"),
+        "o",
+        "n",
+        "f" * 40,
+        "model",
+        None,
+        None,
+        asyncio.Semaphore(1),
+    )
+    assert await run.batch(["a.py", "unread.py"]) == held
+    expected = set() if held else {RetiredRow("a.py", "code_files", "", "", "", 7)}
+    assert repo.repair_evidence == expected
 
 
 def _harness(
@@ -105,9 +142,9 @@ def _harness(
         return "f" * 40
 
     async def _paths(
-        _cfg: object, _args: object, _head: str, paths_file: str
+        _cfg: object, args: argparse.Namespace, _head: str
     ) -> tuple[list[str], list[str] | None]:
-        return list(paths), None if paths_file else list(paths)
+        return list(paths), None if getattr(args, "paths_file", "") else list(paths)
 
     async def _batch(_repo: Any, _org: str, _ns: str, chunk: list[str], **k: Any) -> str:
         if chunk[0] == plan["fail_batch"]:

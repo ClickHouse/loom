@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import heapq
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -17,8 +18,9 @@ from server.knowledge.app.source_list_proofs import ListProofs
 from server.knowledge.domain import list_order
 from server.knowledge.domain.access_list import candidate_keys
 from server.knowledge.domain.date_range import date_range
-from server.knowledge.domain.document_access import public_tags
+from server.knowledge.domain.document_access import public_tags, source_id
 from server.knowledge.domain.list_order import Position
+from server.knowledge.store import document_parses
 from server.knowledge.store import source_documents as store
 from server.observability import degradations
 
@@ -26,6 +28,9 @@ if TYPE_CHECKING:
     from server.knowledge.store.documents import DocumentListRow
 
 type Family = tuple[str, str]
+# Whether a copy served at (namespace, source_uri) is kept: `knowledge.list protected`'s
+# rule for a copy, which only a protected prefix covers.
+type Covered = Callable[[str, str], bool]
 
 
 @dataclass(frozen=True)
@@ -36,6 +41,11 @@ class Listing:
 
 def _family(item: Admitted) -> Family:
     return item.namespace, item.candidate["source_uri"].rsplit("#", 1)[0]
+
+
+def _stored(item: Admitted) -> tuple[str, str]:
+    """The copy's own address, where its parse record is."""
+    return item.candidate["namespace"], item.candidate["source_uri"]
 
 
 def _position(item: Admitted, order: str = "ingested") -> Position:
@@ -65,8 +75,11 @@ def _matches(item: Admitted, input: KnowledgeListInput, cursor: Position | None)
     dated = date_range(input.since, input.until)
     if dated is not None and not dated.holds(item.document["dated_at"]):
         return False
+    served = public_tags(item.document["tags"])
+    if not set(served).isdisjoint(tag for tag in input.tags_none if tag):
+        return False
     asked = {tag.lower() for tag in input.tags if tag}
-    tags = {tag.lower() for tag in public_tags(item.document["tags"])}
+    tags = {tag.lower() for tag in served}
     return not asked or (asked <= tags if input.tags_every else bool(asked & tags))
 
 
@@ -77,6 +90,7 @@ class _Selection:
     cursor: Position | None
     sources: dict[tuple[str, str], str]
     source_id: str | None = None
+    covered: Covered | None = None
     heap: list[tuple[Position, Admitted]] = field(default_factory=list)
     pending: list[Admitted] = field(default_factory=list)
     family: Family | None = None
@@ -85,18 +99,22 @@ class _Selection:
 
     async def stage(self, item: Admitted | None) -> None:
         try:
-            if item is not None and _matches(item, self.input, self.cursor):
+            if item is not None and _matches(item, self.input, self.cursor) and self._covers(item):
                 self.pending.append(item)
         except Exception:  # noqa: BLE001 — invalid admitted metadata is a conditional leg failure
             self.plan.failed = True
         if len(self.pending) == 64:
             await self.flush()
 
+    def _covers(self, item: Admitted) -> bool:
+        return self.covered is None or self.covered(*_family(item))
+
     async def flush(self) -> None:
         batch, self.pending = self.pending, []
         if not batch or self.plan.failed or self.plan.unread:
             return
         try:
+            batch = await self._matching_property_filter(batch)
             shadows = (
                 await store.ordinary_families(
                     self.plan.org,
@@ -111,14 +129,28 @@ class _Selection:
                     heapq.heappush(self.heap, (_position(item, self.input.order), item))
                     if len(self.heap) > self.input.limit + 1:
                         heapq.heappop(self.heap)
-        except Exception:  # noqa: BLE001 — conditional shadow failure invalidates the mirror leg
+        except Exception:  # noqa: BLE001 — a failed property or shadow read invalidates the mirror leg
             self.plan.failed = True
+
+    async def _matching_property_filter(self, batch: list[Admitted]) -> list[Admitted]:
+        """The copies of `batch` whose current parse holds every `property_equals` pair."""
+        wanted = self.input.property_equals
+        if not wanted:
+            return batch
+        heads = {
+            _stored(item): (item.document["content_sha256"], int(item.document["version"]))
+            for item in batch
+        }
+        held = (await document_parses.page_parses(self.plan.org, heads, warnings=False)).properties
+        return [item for item in batch if wanted.items() <= held.get(_stored(item), {}).items()]
 
     async def take(self, batch: list[dict[str, Any]]) -> None:
         admitted = {}
         if not self.plan.failed and not self.plan.unread:
             try:
-                selected = await self.plan.check(batch)
+                # A copy search and listing leave out is never staged; a fetch by address
+                # still serves it.
+                selected = [p for p in await self.plan.check(batch) if self.plan.discoverable(p)]
                 wanted = {(row["namespace"], row["source_uri"]) for row in batch}
                 for proof in selected:
                     key = (proof.candidate["namespace"], proof.candidate["source_uri"])
@@ -167,8 +199,10 @@ async def select(
     *,
     namespaces: list[str],
     source_id: str | None = None,
+    covered: Covered | None = None,
 ) -> list[Admitted]:
-    """Select metadata families; a source inspection selects only its own copies."""
+    """Select metadata families; a source inspection selects only its own copies, and
+    `covered`, when given, keeps a copy by its served address."""
     set_query_tag("knowledge.mirror.select")
     sources = {
         key: original for key, original in plan.discovery_sources.items() if original in namespaces
@@ -177,7 +211,7 @@ async def select(
         sources = {key: value for key, value in sources.items() if key[1] == source_id}
     if not sources:
         return []
-    selected = _Selection(plan, input, cursor, sources, source_id=source_id)
+    selected = _Selection(plan, input, cursor, sources, source_id=source_id, covered=covered)
     reader = plan.discovery_reader
     coarse = (
         None
@@ -227,7 +261,9 @@ async def renew(plan: ReadPlan, items: list[Admitted]) -> list[Admitted] | None:
             if now is None or not _same(item, now):
                 return None
             refreshed.append(now)
-    return refreshed if all(plan.current(item) for item in refreshed) else None
+    # As `take` stages them: current, and shown by search and listing.
+    shown = all(plan.current(item) and plan.discoverable(item) for item in refreshed)
+    return refreshed if shown else None
 
 
 async def finish(
@@ -253,6 +289,7 @@ async def finish(
 
 
 async def _materialize(plan: ReadPlan, items: list[Admitted], input: KnowledgeListInput) -> Listing:
+    # served: hidden_text.served
     out = []
     for item in items:
         fresh = await renew(plan, [item])
@@ -298,18 +335,47 @@ def _public(row: dict[str, Any], item: Admitted) -> DocumentListRow:
         "blob_content_type": row.get("blob_content_type") or "",
         "original_filename": row.get("original_filename") or "",
         "content_preview": row.get("content_preview") or "",
+        "hidden_json": row.get("hidden_json") or "",  # `list_entries` cuts the preview
+        "hidden_checked": int(row.get("hidden_checked") or 0),
+        "hidden_visible": list(row.get("hidden_visible") or []),
+        "hidden_visible_by": row.get("hidden_visible_by") or "",
+        "hidden_reviewed": list(row.get("hidden_reviewed") or []),
+        "ingested_format": "",  # a copy reads as text no extraction checks
+        # Its stored revision and format: a transcript's topic is read from its map there.
+        "stored_format": row.get("ingested_format") or "",
+        "revision": int(item.document["revision"]),
         "source_link": row.get("source_link") or "",
         "source_modified_at": row.get("source_modified_at") or "",
+        "version": int(item.document["version"]),
+        "content_sha256": item.document["content_sha256"] or "",
+        # What decides where the copy's text is changed (`text_owner`): the served address
+        # names no source, so a source's copy is told by the sync's actor and its name.
+        "actor": row.get("actor") or "",
+        "format": row.get("format") or "",
+        "ingestion_id": row.get("ingestion_id") or "",
+        "source_name": row.get("source_name") or "",
+        "repo_path": row.get("repo_path") or "",
+        "code_doc_meta": "",  # a copy's text is fixed at its source, never redrafted
+        "stored_at": (item.candidate["namespace"], item.candidate["source_uri"]),
+        "source_id": source_id(item.candidate["source_uri"], row["tags"]),
+        # A mirrored copy stores no protection of its own.
+        "protected_by": "",
+        "protected_at": None,
     }
 
 
 async def collect(
-    plan: ReadPlan, input: KnowledgeListInput, *, namespaces: list[str], cursor: Position | None
+    plan: ReadPlan,
+    input: KnowledgeListInput,
+    *,
+    namespaces: list[str],
+    cursor: Position | None,
+    covered: Covered | None = None,
 ) -> Listing:
     """Return at most limit+1 complete admitted families, or an empty mirror leg."""
     set_query_tag("knowledge.mirror.list")
     with private_work(), sequential_reads():
-        items = await select(plan, input, cursor, namespaces=namespaces)
+        items = await select(plan, input, cursor, namespaces=namespaces, covered=covered)
         if not items or plan.failed or plan.unread:
             return Listing([], ListProofs(plan, input.include_superseded, ()))
         try:

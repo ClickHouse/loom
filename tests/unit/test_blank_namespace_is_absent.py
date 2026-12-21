@@ -90,7 +90,7 @@ def probe(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def _noop(*_a: Any, **_k: Any) -> None:
         return None
 
-    monkeypatch.setattr("server.transport.gates._admitted", _noop)
+    monkeypatch.setattr("server.transport.gates.admitted", _noop)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)
     monkeypatch.setattr("server.knowledge.app.session_admission.require", _noop)
     monkeypatch.setattr(settings, "auth_required", True)

@@ -4,16 +4,20 @@ kept apart from what it can read there, with the settings that create its memori
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
+from server.memory.api.models_trust import DecisionTrustOptional
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyChars
 
 InspectSubject = Literal["user", "agent", "session"]
 
 
-class MemoryInspectInput(BaseModel):
+class MemoryInspectInput(ReplyChars, PerItemInput):
     """Inspect one user, agent or session of a namespace, read-only.
 
     `subject` names which identity column `id` is matched against (`user_id`, `agent`,
@@ -50,7 +54,7 @@ class InspectCount(BaseModel):
     rows: int
 
 
-class InspectRow(BaseModel):
+class InspectRow(DecisionTrustOptional):
     """One live row, with the identifiers a citation needs and a short excerpt."""
 
     memory_key: str
@@ -103,7 +107,9 @@ class InspectView(BaseModel):
     # write, not its first).
     first_updated_at: datetime | None = None
     last_updated_at: datetime | None = None
-    # The newest rows, at most `sample_limit`.
+    # The newest rows, at most `sample_limit`, without a row whose listed version was gone
+    # before its excerpt was read. Such a row's key was written again, or erased, while
+    # the read ran.
     newest: list[InspectRow] = Field(default_factory=list)
     # True when `newest` lists every row of the view and the view's counts were read, and,
     # under Postgres, ClickHouse held what the namespace committed (else `skipped` names
@@ -147,7 +153,7 @@ class InspectSettings(BaseModel):
 
     # The namespace guide's current revision (0: none written) and summary.
     guide_revision: int = 0
-    guide_summary: str = ""
+    guide_summary: Annotated[str, CONTENT] = ""
     # Categories registered in the namespace.
     categories_registered: int = 0
     # The operator extraction policy extractions in this namespace run under (the org's

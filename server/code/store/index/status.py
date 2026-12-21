@@ -12,15 +12,26 @@ import time
 from typing import Any
 
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
+from server.code.domain.extract.lang_text import LANE_EXTENSIONS, TEXT_LANG, TEXT_SOURCE_LANGUAGES
 from server.code.domain.index.state import IndexState, StateEntry
 from server.code.store.index.base import CodeRepoBase
+from server.core.ttl_cache import TtlCache
 from server.core.vectors.code_tables import code_vector_table
+from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
 
-# (org, ns) -> (state fingerprint, monotonic time, counts). See CodeRepo.table_counts.
-_COUNTS_CACHE: dict[tuple[str, str], tuple[str, float, dict[str, int]]] = {}
+def counts_kept_s() -> float:
+    """How long a namespace's counts are kept: the longer of the two max ages, since a
+    reader checks the one for the namespace's stage."""
+    return max(settings.code_status_building_counts_ttl_s, settings.code_status_steady_counts_ttl_s)
+
+
+# (org, ns) -> (state fingerprint, read at, counts). See CodeRepo.table_counts.
+_COUNTS_CACHE: TtlCache[tuple[str, str], tuple[str, float, dict[str, int]]] = TtlCache(
+    counts_kept_s, name="code.table_counts", maxsize=256
+)
 
 
 # Every compiler tier's watermark moves the symbol and edge
@@ -31,6 +42,7 @@ _FINGERPRINT_KEYS = (
     "scip_commit_py",
     "scip_commit_ts",
     "scip_commit_go",
+    "scip_commit_jvm",
     "pr_cursor",
 )
 
@@ -38,15 +50,23 @@ _FINGERPRINT_KEYS = (
 # The counts row's own fingerprint leaves pr_cursor out — the
 # PR-history cursor moves every few minutes and only code_pr_history's count
 # follows it, which the max-age ceiling covers; busting seven scans on it
-# would make every code.repos poll rescan the tables.
+# would make every code.repos poll rescan the tables. The JVM watermark joins
+# only once set (`counts_fingerprint`).
 _COUNTS_KEYS = ("git_head", "scip_commit", "scip_commit_py", "scip_commit_ts", "scip_commit_go")
+
+# The extensions whose text rows `coverage` counts: the source languages read as text, and
+# the lanes' own, whose rows from before their lane stay text until re-read.
+_TEXT_SOURCE_EXTS = sorted(set(TEXT_SOURCE_LANGUAGES) | set(LANE_EXTENSIONS))
+_MAX_TEXT_EXTS = 100  # not a setting: more distinct text-language extensions than the table names
+_EXT_RE = r"\.[^./]+$"  # a path's extension, as `lang_text._ext` reads it
 
 
 def parse_shared_coverage(
     row: StateEntry | None, fingerprint: str
 ) -> tuple[dict[str, Any], dict[str, int]] | None:
     """The published coverage and gap counts when the row's fingerprint is the
-    caller's; None otherwise (missing, stale, unparsable, or without its gap counts)."""
+    caller's; None otherwise (missing, stale, unparsable, or without its gap counts or its
+    text extensions, which a build before them did not publish)."""
     if not row or str(row.get("detail") or "") != fingerprint:
         return None
     try:
@@ -54,6 +74,8 @@ def parse_shared_coverage(
     except (TypeError, ValueError):
         return None
     if not isinstance(parsed, dict) or not isinstance(parsed.get("cov"), dict):
+        return None
+    if "text_exts" not in parsed["cov"]:
         return None
     gaps = parsed.get("gaps")
     if not isinstance(gaps, dict):
@@ -77,8 +99,13 @@ def _json_time(o: Any) -> str:
 
 def counts_fingerprint(state: IndexState) -> str:
     """The watermarks whose move changes the code_* row counts (not the PR
-    cursor — see _COUNTS_KEYS)."""
-    return "|".join(str((state.get(k) or {}).get("value") or "") for k in _COUNTS_KEYS)
+    cursor — see _COUNTS_KEYS). `scip_commit_jvm` is appended only when set, so a
+    namespace without a JVM tier keeps the fingerprint of a build that has none,
+    and the builds of a rolling upgrade read each other's shared rows (rule 316)."""
+    parts = [str((state.get(k) or {}).get("value") or "") for k in _COUNTS_KEYS]
+    if jvm := (state.get("scip_commit_jvm") or {}).get("value"):
+        parts.append(str(jvm))
+    return "|".join(parts)
 
 
 def state_fingerprint(state: IndexState) -> str:
@@ -218,18 +245,49 @@ class StatusMixin(CodeRepoBase):
             """,
             p,
         )
+        # A text file's extension rides the join (`lang_text._ext` lower-cases), so the
+        # scan that counts each language's symbols also names, on the text row of a tier,
+        # the extensions whose files hold its symbols: Scala's, once a JVM delta applied.
         symbols = await self._ch.query_all(
-            f"""
+            """
             SELECT f.lang AS lang, toString(s.tier) AS tier, count() AS symbols,
-                   max(s.created_at) AS last_at
+                   max(s.created_at) AS last_at, groupUniqArrayIf(f.ext, f.ext != '') AS exts
             FROM (
                 SELECT path, tier, created_at FROM loom.code_symbols FINAL
-                WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+                WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
             ) AS s
-            LEFT JOIN ({live_files}) AS f ON f.path = s.path
+            LEFT JOIN (
+                SELECT path, lang,
+                       if(lang = {text_lang:String}, lower(extract(path, {ext_re:String})), '')
+                           AS ext
+                FROM loom.code_files FINAL
+                WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+            ) AS f ON f.path = s.path
             GROUP BY lang, tier
             """,
-            p,
+            {**p, "ext_re": _EXT_RE, "text_lang": TEXT_LANG},
+        )
+        # The source languages read as text, by extension (`lang_text._ext` lower-cases).
+        # The filter repeats the extension expression: a WHERE that names the `ext` alias
+        # would resolve to it ahead of any column, which `test_sql_alias_shadow` refuses.
+        text_exts = await self._ch.query_all(
+            """
+            SELECT lower(extract(path, {ext_re:String})) AS ext, count() AS files
+            FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              AND lang = {text_lang:String}
+              AND lower(extract(path, {ext_re:String})) IN {exts:Array(String)}
+            GROUP BY ext
+            ORDER BY files DESC, ext
+            LIMIT {max_exts:UInt32}
+            """,
+            {
+                **p,
+                "ext_re": _EXT_RE,
+                "text_lang": TEXT_LANG,
+                "exts": _TEXT_SOURCE_EXTS,
+                "max_exts": _MAX_TEXT_EXTS,
+            },
         )
         edges = await self._ch.query_all(
             """
@@ -261,6 +319,7 @@ class StatusMixin(CodeRepoBase):
         )
         return {
             "files": files,
+            "text_exts": text_exts,
             "chunks": chunks,
             "symbols": symbols,
             "edges": edges,
@@ -379,7 +438,7 @@ class StatusMixin(CodeRepoBase):
             else await self._shared_counts(org, ns)
         )
         if shared is not None:
-            _COUNTS_CACHE[key] = (fingerprint, now, dict(shared))
+            _COUNTS_CACHE.put(key, (fingerprint, now, dict(shared)))
             return dict(shared)
         return await self.refresh_table_counts(org, ns, fingerprint=fingerprint)
 
@@ -408,7 +467,10 @@ class StatusMixin(CodeRepoBase):
             return None
         if not isinstance(parsed, dict) or not parsed:
             return None
-        return {str(k): int(v) for k, v in parsed.items()}
+        counts = {str(k): int(v) for k, v in parsed.items()}
+        # All zeros is a row written before the namespace held anything (a reader of a new
+        # index); nothing republishes it for a namespace no writer moves.
+        return counts if any(counts.values()) else None
 
     async def refresh_table_counts(
         self, org: str, ns: str, *, fingerprint: str | None = None, must_land: bool = False
@@ -451,9 +513,7 @@ class StatusMixin(CodeRepoBase):
             if must_land:
                 raise
             logger.debug("code table_counts: shared row not written for %s/%s", org, ns)
-        if len(_COUNTS_CACHE) > 256:
-            _COUNTS_CACHE.clear()
-        _COUNTS_CACHE[(org, ns)] = (fingerprint, time.monotonic(), dict(out))
+        _COUNTS_CACHE.put((org, ns), (fingerprint, time.monotonic(), dict(out)))
         return out
 
     async def _chunk_embed_row(self, org: str, ns: str) -> dict[str, int]:

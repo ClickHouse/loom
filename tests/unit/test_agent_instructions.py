@@ -244,7 +244,6 @@ def test_the_mentor_skill_names_only_ops_the_server_serves() -> None:
     an op of the row for facts that disagree refused by `loom_op`, leaves the agent
     with a refusal where the skill promised an answer."""
     from server.operations.registry import OPERATIONS_BY_NAME
-    from server.transport import mcp_op
 
     groups = {name.split(".")[0] for name in OPERATIONS_BY_NAME}
     named: dict[str, set[str]] = {}
@@ -263,18 +262,111 @@ def test_the_mentor_skill_names_only_ops_the_server_serves() -> None:
         ("conflicts.resolve", "coding"),
     ):
         assert name in named["reference.md"]
-        call = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": mcp_op.LOOM_OP_TOOL_NAME,
-                "arguments": {"op": name, "arguments": {}},
-            },
+        _assert_loom_op_routes(name, toolset)
+
+
+def _assert_loom_op_routes(name: str, toolset: str) -> None:
+    """`loom_op` on a connection of `toolset` hands the call to the op named `name`."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_op
+
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": mcp_op.LOOM_OP_TOOL_NAME,
+            "arguments": {"op": name, "arguments": {}},
+        },
+    }
+    rewritten, refusal = mcp_op.route(call, toolset=toolset, auth=None)
+    assert refusal is None, refusal
+    assert rewritten["params"]["name"] == OPERATIONS_BY_NAME[name].mcp_tool_name
+
+
+def test_the_mentor_skill_names_the_correction_ops() -> None:
+    """The correction ops are experimental, so no tool listing shows them: this text is
+    how an agent learns of them. Fails when the mentor reference lacks one of the three
+    calls an investigation makes or `loom_op` refuses one on the plugins' connection,
+    and when the reference or the guide `mentor.guide` serves names a correction op MCP
+    hides: a person accepts a plan, and a session told the op's name is sent into a
+    refusal."""
+    from server.core.paths import AGENT_GUIDE_DIR
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_op
+
+    family = "knowledge.corrections."
+    groups = {name.split(".")[0] for name in OPERATIONS_BY_NAME}
+    texts = {
+        "loom-mentor/reference.md": MENTOR_SKILL / "reference.md",
+        "skills/loom/SKILL.md": AGENT_GUIDE_DIR / "SKILL.md",
+        "skills/loom/reference.md": AGENT_GUIDE_DIR / "reference.md",
+    }
+    named = {
+        where: {
+            m.name
+            for m in operation_mentions(path.read_text(), groups)
+            if m.kind == "op" and m.name.startswith(family)
         }
-        rewritten, refusal = mcp_op.route(call, toolset=toolset, auth=None)
-        assert refusal is None, refusal
-        assert rewritten["params"]["name"] == OPERATIONS_BY_NAME[name].mcp_tool_name
+        for where, path in texts.items()
+    }
+    steps = {family + step for step in ("open", "checkpoint", "close")}
+    lacking = steps - named["loom-mentor/reference.md"]
+    assert not lacking, f"loom-mentor/reference.md does not name {sorted(lacking)}"
+    for name in sorted(steps):
+        _assert_loom_op_routes(name, "coding")
+    for where, ops in named.items():
+        assert ops, f"{where} names no correction op"
+        hidden = sorted(op for op in ops if mcp_op.is_hidden(op))
+        assert not hidden, f"{where} names a correction op kept off MCP: {hidden}"
+    # The row says an admin accepts outside MCP: the server keeps that op off it.
+    assert mcp_op.is_hidden(family + "apply")
+
+
+# Ops an agent calls that are experimental, so no tool listing shows them: the two guides
+# are where a session learns each name.
+UNLISTED_AGENT_OPS = (
+    "knowledge.corrections.cancel",
+    "knowledge.corrections.list",
+    "knowledge.reports.evidence",
+    "knowledge.reports.get",
+    "knowledge.reports.list",
+    "knowledge.suites.add_draft",
+    "memory.amend",
+    "memory.changes",
+    "memory.definitions.disputes",
+    "namespace.history_coverage",
+)
+
+
+def test_the_guides_name_the_unlisted_agent_ops_and_loom_op_routes_them() -> None:
+    """Fails when the mentor reference or the guide `mentor.guide` serves does not name
+    one of the ops that follow a report or a correction, file a draft suite case or read
+    and correct what memory held at another time, or does not name `known_as_of`; and
+    when `loom_op` refuses one on the plugins' connection, or a read among them on a
+    read-only one: the text then sends a session into a refusal."""
+    from server.core.paths import AGENT_GUIDE_DIR
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_op
+
+    groups = {name.split(".")[0] for name in OPERATIONS_BY_NAME}
+    texts = {
+        "loom-mentor/reference.md": (MENTOR_SKILL / "reference.md").read_text(),
+        "skills/loom/reference.md": (AGENT_GUIDE_DIR / "reference.md").read_text(),
+    }
+    for where, text in texts.items():
+        named = {m.name for m in operation_mentions(text, groups) if m.kind == "op"}
+        lacking = sorted(set(UNLISTED_AGENT_OPS) - named)
+        assert not lacking, f"{where} does not name {lacking}"
+        assert "known_as_of" in {span for _, span in code_spans(text)}, where
+    reads = set()
+    for name in UNLISTED_AGENT_OPS:
+        assert not mcp_op.is_hidden(name), name
+        _assert_loom_op_routes(name, "coding")
+        if OPERATIONS_BY_NAME[name].read_only:
+            reads.add(name)
+            _assert_loom_op_routes(name, "readonly")
+    assert "knowledge.reports.list" in reads
 
 
 def _matches(rule: str, command: str, strip_env: bool = True) -> bool:
@@ -354,6 +446,7 @@ DENIED = (
     "LOOM_COLOUR=blue docker compose -f dev/docker-compose.colour.yml up -d",
     "docker compose -f ./dev/docker-compose.colour.yml down",
     "docker rm -f loom-blue",
+    "docker rm -f -v loom-blue",
     "docker stop loom-workers",
 )
 # Public or paid commands the settings pre-approve: none prompts. When an agent asks
@@ -394,6 +487,7 @@ NOT_DENIED = (
     "git switch main-docs-fix",
     "LOOM_COLOUR=blue docker compose -f dev/docker-compose.colour.yml config -q",
     "docker rm -f ch-my-branch",
+    "docker rm -f -v ch-my-branch",
     "git show abc:redeploy.sh",
     "git diff origin/main...HEAD -- redeploy.sh",
     "git log -p -- ./redeploy.sh",
@@ -572,6 +666,10 @@ def test_check_prose_flags_filler_and_internal_details() -> None:
         "```bash ssh 10.0.0.5\n"
         "```\n"
         "```leverage``` is inline code, and we leverage it\n"
+        'set "PATH": "/opt/homebrew/bin:/usr/bin:/bin"\n'
+        "the launcher searches /usr/bin, /bin and /opt/local/bin\n"
+        "Node is under /opt/local, or under /opt/homebrew.\n"
+        "see /opt/loom-data/x, /opt/Homebrew, /opt/homebrewed, /opt/local-data and /opt/local.d\n"
     )
     out = _check_prose("-", stdin=text)
     assert out.returncode == 1
@@ -586,6 +684,11 @@ def test_check_prose_flags_filler_and_internal_details() -> None:
         "-:10: /home/alice -> remove a home directory path",
         "-:11: 10.0.0.5 -> remove a private IP address",
         "-:13: leverage -> use",
+        "-:17: /opt/Homebrew -> remove a host path",
+        "-:17: /opt/homebrewed -> remove a host path",
+        "-:17: /opt/local-data -> remove a host path",
+        "-:17: /opt/local.d -> remove a host path",
+        "-:17: /opt/loom-data -> remove a host path",
     ]
     assert _check_prose("-", stdin="Search keeps pinned rows.\n").returncode == 0
     assert _check_prose("/nonexistent").returncode == 2

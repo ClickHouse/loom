@@ -1,16 +1,18 @@
-"""The Postgres retention workers (`pg_retention_sweep`, `knowledge_pg_retention_sweep`)
-and their loop (`server.workers.pg_sweep`): keyset batches round-robin across the sweeps,
-each from the cursor the last pass left in the worker's status row; a rescan from the
-head every LOOM_PG_SWEEP_RESCAN_SECONDS whose failure does not fail the pass; the sweep
-statements, their backlog ages and the vacuum statistics gauges."""
+"""The Postgres retention workers (`pg_retention_sweep`, `knowledge_pg_retention_sweep`,
+`auth_pg_retention_sweep`, `identity_pg_retention_sweep`) and their loop
+(`server.workers.pg_sweep`): keyset batches round-robin across the sweeps, each from the
+cursor the last pass left in the worker's status row; a rescan from the head every
+LOOM_PG_SWEEP_RESCAN_SECONDS whose failure does not fail the pass; the sweep statements,
+their backlog ages and the vacuum statistics gauges."""
 
 from __future__ import annotations
 
 import ast
 import asyncio
+import functools
 import json
 import pathlib
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -19,9 +21,11 @@ import asyncpg
 import pytest
 from pydantic import ValidationError
 
-from server.core import idempotency, pg
-from server.knowledge.store import pg_documents, pg_jobs
-from server.memory.store import pg_memory
+from server.auth import pg_attempts, pg_claims, pg_oauth_store, pg_revocation
+from server.core import content_deliveries, election_fence, idempotency, jobs, pg
+from server.identity.store import pg_invites
+from server.knowledge.store import pg_documents, pg_jobs, pg_uploads
+from server.memory.store import pg_context_offloads, pg_delete_checks, pg_memory
 from server.observability import pg_pipeline
 from server.settings import Settings, settings
 from server.workers import pass_context, pg_sweep, registry
@@ -72,12 +76,6 @@ def wall(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     for store in ("_sweep_backlogs", "_sweep_rescans", "_tables", "_database", "_stats_reads"):
         monkeypatch.setattr(pg_pipeline, store, {})
     return wall
-
-
-@pytest.fixture(autouse=True)
-def _no_pass() -> Iterator[None]:
-    yield
-    pass_context.clear()
 
 
 def _pass(cursor: str = "") -> pass_context.PassContext:
@@ -236,6 +234,9 @@ def _connection(monkeypatch: pytest.MonkeyPatch, error: BaseException) -> list[A
             if args[1] is None:
                 raise error
             return [(0, None)]
+
+        async def execute(self, sql: str, *args: Any) -> str:
+            return "DELETE 0"  # the delete of past days' answer keys
 
     @asynccontextmanager
     async def connection() -> AsyncIterator[_Conn]:
@@ -444,7 +445,12 @@ async def test_at_the_budget_the_loop_starts_no_batch_and_reports_the_sweep_behi
 
 def test_the_budget_is_half_the_registry_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg_sweep, "_clock", ManualClock(t=100.0))
-    for name in (WORKER, "knowledge_pg_retention_sweep"):
+    for name in (
+        WORKER,
+        "knowledge_pg_retention_sweep",
+        "auth_pg_retention_sweep",
+        "identity_pg_retention_sweep",
+    ):
         assert registry.pass_deadline_seconds(name) == 60
         assert pg_sweep.budget_end(name) == 130
 
@@ -481,19 +487,60 @@ async def test_the_rescan_age_is_read_from_the_stored_done_time(wall: ManualCloc
     assert pg_pipeline._sweep_rescans == {}
 
 
+async def test_a_table_two_sweeps_delete_from_reads_the_older_rescan_and_the_larger_backlog(
+    wall: ManualClock,
+) -> None:
+    finished, expired = _Table(1), _Table(0)
+    sweeps = [finished.sweep("finished", "jobs"), expired.sweep("expired", "jobs")]
+    cursor = {
+        "finished": [_us(T0), WALL - 50, WALL - 10],
+        "expired": [_us(T0), WALL - 500, WALL - 10],
+    }
+    _pass(json.dumps(cursor))
+    await _run(sweeps)
+    assert pg_pipeline._sweep_rescans["jobs"][0] == WALL - 500
+    assert pg_pipeline._sweep_backlogs["jobs"][0] == 7.0
+    pg_pipeline._sweep_rescans.clear()
+    pg_pipeline._sweep_backlogs.clear()
+    # One of them has no reading (its position unknown until its next rescan): the table
+    # reads nothing, as a table of that one sweep would.
+    cursor["expired"] = [None, None, WALL - 10]
+    _pass(json.dumps(cursor))
+    await _run(sweeps)
+    assert pg_pipeline._sweep_rescans == {} and pg_pipeline._sweep_backlogs == {}
+
+
 @pytest.mark.parametrize(
     "worker",
-    ["server.memory.workers.pg_retention_sweep", "server.knowledge.workers.pg_retention_sweep"],
+    [
+        "server.memory.workers.pg_retention_sweep",
+        "server.knowledge.workers.pg_retention_sweep",
+        "server.auth.pg_retention_sweep",
+        "server.identity.workers.pg_retention_sweep",
+    ],
 )
 def test_each_workers_cursor_at_its_widest_fits_max_cursor(worker: str) -> None:
     import importlib
 
     mod = importlib.import_module(worker)
-    widest = 253402300799  # 9999-12-31T23:59:59Z
+    # A sweep deletes only rows whose key has passed, so its cursor and its rescan times are
+    # past wall times: at their widest, 16 digits of microseconds and 10 of seconds.
+    widest = 9_999_999_999  # 2286-11-20T17:46:39Z
     states = {
         s.name: pg_sweep._State(widest * 10**6 + 999999, widest, widest) for s in mod.sweeps()
     }
     assert len(pg_sweep.encode(states)) <= pass_context.MAX_CURSOR
+    if worker.startswith("server.knowledge."):
+        # The thread heads' walk keeps its entry in the same cursor, within its room.
+        from server.knowledge.app import thread_retention
+
+        def text(ns: str) -> str:
+            entry = {"ns": [ns, ""], "after": [widest * 10**6, ""], "began": widest}
+            return json.dumps({thread_retention.KEY: entry}, separators=(",", ":"))
+
+        ns = "o" * (thread_retention.ROOM - len(text("")))
+        assert len(text(ns)) == thread_retention.ROOM
+        assert len(pg_sweep.encode(states, json.loads(text(ns)))) <= pass_context.MAX_CURSOR
 
 
 def test_the_loop_module_holds_no_sql() -> None:
@@ -509,25 +556,59 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
     calls: dict[str, list[Any]] = {}
 
     def fake(name: str, n: int) -> tuple[Any, Any]:
-        table = _Table(n)
+        # A table per `day`, so the auth worker's two sweeps of one function each have rows.
+        tables: dict[object, _Table] = {}
 
-        async def delete(limit: int, after: datetime | None) -> tuple[int, datetime | None]:
+        async def delete(
+            limit: int, after: datetime | None, **kw: Any
+        ) -> tuple[int, datetime | None]:
             calls.setdefault(name, []).append(after)
-            return await table.delete(limit, after)
+            return await tables.setdefault(kw.get("day"), _Table(n)).delete(limit, after)
 
-        return delete, table.due_age
+        async def due_age(after: datetime | None, **kw: Any) -> float:
+            return await tables.setdefault(kw.get("day"), _Table(n)).due_age(after)
+
+        return delete, due_age
 
     for module, delete, age in (
         (idempotency, "sweep_expired", "expired_age"),
         (pg_memory, "sweep_erasure_evidence", "erasure_evidence_age"),
         (pg_memory, "sweep_settled", "settled_age"),
+        (pg_memory, "sweep_staged", "staged_age"),
+        (content_deliveries, "sweep_expired", "expired_age"),
         (pg_documents, "sweep_erasure_evidence", "erasure_evidence_age"),
         (pg_documents, "sweep_settled", "settled_age"),
         (pg_jobs, "expire", "expired_age"),
+        (pg_delete_checks, "sweep_finished", "finished_age"),
+        (pg_delete_checks, "sweep_expired", "expired_age"),
+        (pg_context_offloads, "sweep_expired", "expired_age"),
+        (pg_uploads, "expire", "expired_age"),
+        (pg_attempts, "expire", "expired_age"),
+        (pg_claims, "expire", "expired_age"),
+        (pg_revocation, "expire", "expired_age"),
+        (pg_oauth_store, "expire", "expired_age"),
+        (pg_oauth_store, "expire_used_clients", "used_clients_age"),
+        (pg_invites, "expire", "expired_age"),
     ):
         d, a = fake(f"{module.__name__}.{delete}", rows)
         monkeypatch.setattr(module, delete, d)
         monkeypatch.setattr(module, age, a)
+    # The publish kinds' sweeps, which name their kind: each kind's jobs apart.
+    kinds: dict[str, tuple[Any, Any]] = {}
+
+    def of(kind: str) -> tuple[Any, Any]:
+        if kind not in kinds:
+            kinds[kind] = fake(f"server.core.jobs.sweep {kind}", rows)
+        return kinds[kind]
+
+    async def sweep_jobs(kind: str, keep_s: float, *, limit: int, after: Any, states: Any) -> Any:
+        return await of(kind)[0](limit, after)
+
+    async def finished_age(kind: str, keep_s: float, *, after: Any, states: Any) -> float:
+        return await of(kind)[1](after)
+
+    monkeypatch.setattr(jobs, "sweep", sweep_jobs)
+    monkeypatch.setattr(jobs, "finished_age", finished_age)
 
     async def no_stats(*_: Any, **__: Any) -> Any:
         calls.setdefault("stats", []).append(1)
@@ -543,12 +624,44 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
     [
         (
             "server.memory.workers.pg_retention_sweep",
-            ["expired_keys", "expired_evidence", "swept_settled"],
+            [
+                "expired_keys",
+                "expired_evidence",
+                "swept_settled",
+                "swept_staged",
+                "swept_content",
+                "swept_delete_checks",
+                "expired_delete_checks",
+                "expired_offloads",
+                "swept_conversation_threads_jobs",
+                "swept_conversation_states_jobs",
+                "swept_shared_jobs",
+                "swept_record_jobs",
+            ],
         ),
         (
             "server.knowledge.workers.pg_retention_sweep",
-            ["expired_evidence", "swept_settled", "expired_jobs"],
+            [
+                "expired_evidence",
+                "swept_settled",
+                "expired_jobs",
+                "expired_uploads",
+                "expired_threads",
+                "expired_states",
+            ],
         ),
+        (
+            "server.auth.pg_retention_sweep",
+            [
+                "expired_attempts",
+                "expired_day_attempts",
+                "expired_signin_state",
+                "expired_revocations",
+                "expired_oauth_state",
+                "used_clients",
+            ],
+        ),
+        ("server.identity.workers.pg_retention_sweep", ["expired_invites"]),
     ],
 )
 async def test_a_worker_pass_reports_its_outcome_and_idles_once_caught_up(
@@ -556,10 +669,21 @@ async def test_a_worker_pass_reports_its_outcome_and_idles_once_caught_up(
 ) -> None:
     import importlib
 
+    from server.knowledge.app import state_retention, thread_retention
+
     mod = importlib.import_module(module)
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "pg_delivery_batch_rows", 500)
     _fake_worker_stores(monkeypatch, 3)
+    walks: list[int] = []
+
+    async def walk(*_: Any, **__: Any) -> thread_retention.Expired:
+        # Each walk's first pass expires three heads; it then has gone over every namespace.
+        walks.append(1)
+        return thread_retention.Expired(deleted=3 if len(walks) <= 2 else 0)
+
+    monkeypatch.setattr(thread_retention, "walk", walk)
+    monkeypatch.setattr(state_retention, "walk", walk)
     ctx = pass_context.begin(mod.WORKER)
     run = await mod.run_pass()
     assert list(run.outcome()) == [*keys, "rescans_failed", "sweep_seconds"]
@@ -569,25 +693,8 @@ async def test_a_worker_pass_reports_its_outcome_and_idles_once_caught_up(
     assert run.deleted == dict.fromkeys(keys, 0) and ctx.idle
 
 
-@pytest.mark.parametrize(
-    "module",
-    ["server.memory.workers.pg_retention_sweep", "server.knowledge.workers.pg_retention_sweep"],
-)
-async def test_under_the_clickhouse_authority_a_retention_pass_issues_nothing(
-    monkeypatch: pytest.MonkeyPatch, module: str
-) -> None:
-    import importlib
-
-    mod = importlib.import_module(module)
-    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-    monkeypatch.setattr(settings, "pg_dsn", "postgresql://u@localhost/db")
-    calls = _fake_worker_stores(monkeypatch, 3)
-    ctx = pass_context.begin(mod.WORKER)
-    await mod.run_pass()
-    assert calls == {} and ctx.idle
-
-
 async def test_the_delivery_passes_issue_no_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core import org_registry
     from server.knowledge.app import pg_delivery as knowledge_publish
     from server.knowledge.workers import pg_delivery as knowledge_delivery
     from server.memory.app import pg_delivery as memory_publish
@@ -605,6 +712,11 @@ async def test_the_delivery_passes_issue_no_sweep(monkeypatch: pytest.MonkeyPatc
     async def nothing_due(_limit: int) -> tuple[int, int, int]:
         return 0, 0, 0
 
+    async def no_jobs(*_: Any, **__: Any) -> tuple[None, list[jobs.Job]]:
+        return None, []
+
+    monkeypatch.setattr(org_registry, "work_refused", none)
+    monkeypatch.setattr(jobs, "claim_spread", no_jobs)
     monkeypatch.setattr(memory_delivery, "_read_backlog", none)
     monkeypatch.setattr(knowledge_delivery, "_read_backlog", none)
     monkeypatch.setattr(pg_memory, "claim_due", none)
@@ -621,9 +733,15 @@ def test_the_retention_rows_run_with_delivery_switched_off(
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "pg_delivery_enabled", False)
     names = [s.name for s in registry.enabled_workers()]
-    assert {"pg_retention_sweep", "knowledge_pg_retention_sweep"} <= set(names)
+    retention = (
+        "pg_retention_sweep",
+        "knowledge_pg_retention_sweep",
+        "auth_pg_retention_sweep",
+        "identity_pg_retention_sweep",
+    )
+    assert set(retention) <= set(names)
     assert "pg_delivery" not in names and "knowledge_pg_delivery" not in names
-    for name in ("pg_retention_sweep", "knowledge_pg_retention_sweep"):
+    for name in retention:
         row = next(w for w in registry._WORKERS if w.name == name)
         assert row.enabled is None and row.max_pass_setting is None
         assert row.max_pass_attr is None
@@ -647,7 +765,11 @@ def _fetchrow(monkeypatch: pytest.MonkeyPatch, answer: Any) -> list[tuple[str, t
         seen.append((sql, args))
         return answer
 
+    async def execute(sql: str, *args: Any) -> str:
+        return "DELETE 0"  # the expiry sweep's delete of past days' answer keys
+
     monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    monkeypatch.setattr(pg, "execute", execute)
     return seen
 
 
@@ -657,9 +779,14 @@ def _fetchrow(monkeypatch: pytest.MonkeyPatch, answer: Any) -> list[tuple[str, t
         (lambda after: idempotency.sweep_expired(50, after), "expires_at"),
         (lambda after: pg_memory.sweep_erasure_evidence(50, after), "erased_at"),
         (lambda after: pg_memory.sweep_settled(50, after), "lease_until"),
+        (lambda after: content_deliveries.sweep_expired(50, after), "lease_until"),
         (lambda after: pg_documents.sweep_erasure_evidence(50, after), "erased_at"),
         (lambda after: pg_documents.sweep_settled(50, after), "lease_until"),
         (lambda after: pg_jobs.expire(50, after), "updated_at"),
+        (lambda after: pg_uploads.expire(50, after), "expires_at"),
+        (lambda after: pg_attempts.expire(50, after, day=False, day_kinds=["d"]), "bucket"),
+        (lambda after: pg_attempts.expire(50, after, day=True, day_kinds=["d"]), "bucket"),
+        (lambda after: pg_invites.expire(50, after), "expires_at"),
     ],
 )
 async def test_each_sweep_returns_its_count_and_largest_key_and_binds_after(
@@ -679,8 +806,33 @@ async def test_erasure_evidence_is_swept_after_its_hours(monkeypatch: pytest.Mon
     monkeypatch.setattr(settings, "pg_erasure_evidence_hours", 6)
     seen = _fetchrow(monkeypatch, (3, T0))
     assert await pg_memory.sweep_erasure_evidence(50) == (3, T0)
-    assert seen[0][1] == (6, 50, None)
+    # The last two arguments are the fence's: no term outside a pass.
+    assert seen[0][1] == (6, 50, None, False, None)
     assert "counters AS (DELETE FROM loom.memory_usage_counters" in seen[0][0]
+
+
+async def test_the_uploads_sweep_is_fenced_by_the_workers_term(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _fetchrow(monkeypatch, (0, None))
+    assert await pg_uploads.expire(50) == (0, None)
+    # The last two arguments are the fence's: no term outside a pass.
+    assert seen[0][1] == (50, None, False, None)
+    assert election_fence.fence(3, 4) in seen[0][0]
+    assert "server.knowledge.store.pg_uploads.expire" in registry.LEADER_WRITES
+
+
+async def test_content_rows_are_swept_past_their_lease_and_the_insert_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bound the readers keep (`in_scope`, `wait_gone`), so no row whose send may
+    still land is deleted."""
+    seen = _fetchrow(monkeypatch, (3, T0))
+    assert await content_deliveries.sweep_expired(50, T0) == (3, T0)
+    ((sql, args),) = seen
+    # The last two arguments are the fence's: no term outside a pass.
+    assert args == (pg.insert_bound_s(), T0, 50, False, None)
+    assert "lease_until < now() - make_interval(secs => $1::float8)" in sql
 
 
 async def test_job_expiry_is_one_autocommit_statement(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -711,9 +863,14 @@ def _fetchval(monkeypatch: pytest.MonkeyPatch, answer: Any) -> list[tuple[str, t
         idempotency.expired_age,
         pg_memory.erasure_evidence_age,
         pg_memory.settled_age,
+        content_deliveries.expired_age,
         pg_documents.erasure_evidence_age,
         pg_documents.settled_age,
         pg_jobs.expired_age,
+        pg_uploads.expired_age,
+        functools.partial(pg_attempts.expired_age, day=False, day_kinds=["d"]),
+        functools.partial(pg_attempts.expired_age, day=True, day_kinds=["d"]),
+        pg_invites.expired_age,
     ],
 )
 async def test_a_due_age_is_zero_for_none_and_binds_the_cursor(
@@ -746,27 +903,108 @@ def test_a_table_row_maps_to_its_gauges() -> None:
         "reltuples": 1_000_000.0,
         "vacuum_age": None,
         "xid_age": 1234,
+        "bytes": 81920,
     }
     stats = pg_pipeline.table_stats_from(after_failover)
-    assert stats == pg_pipeline.TableStats(5000, 0.005, None, 1234)
+    assert stats == pg_pipeline.TableStats(5000, 0.005, None, 1234, 81920)
     never_analysed = {**after_failover, "reltuples": -1.0, "vacuum_age": 30.0}
     assert pg_pipeline.table_stats_from(never_analysed) == pg_pipeline.TableStats(
-        5000, None, 30.0, 1234
+        5000, None, 30.0, 1234, 81920
     )
+
+
+# A database read where nothing holds a snapshot.
+QUIET = {"backend_s": 0.0, "prepared_xact_s": 0.0, "replication_xmin": None}
+# One where nothing holds the horizon.
+CLEAR = {
+    "xid_age": 1,
+    "mxid_age": 1,
+    "backend": 0,
+    "replication_slot": 0,
+    "prepared_xact": 0,
+    "catalog_xmin_age": 0,
+    **QUIET,
+}
 
 
 def test_a_lagging_logical_slot_holds_no_data_horizon() -> None:
     row = {
+        **CLEAR,
         "xid_age": 300,
         "mxid_age": 20,
-        "backend": 0,
-        "replication_slot": 0,
         "prepared_xact": 7,
         "catalog_xmin_age": 50_000_000,
     }
-    stats = pg_pipeline.database_stats_from(row)
+    stats = pg_pipeline.database_stats_from(row, 0.0)
     assert stats.oldest_xmin_age == {"backend": 0, "replication_slot": 0, "prepared_xact": 7}
     assert stats.catalog_xmin_age == 50_000_000 and stats.xid_age == 300
+    assert stats.snapshot_age_s == {"backend": 0.0, "replication_slot": 0.0, "prepared_xact": 0.0}
+
+
+def test_a_held_xmin_counts_under_the_holder_the_read_names() -> None:
+    """The holders of the seconds are those of the transaction ids: a slot's xmin under
+    `replication_slot`, a standby's, which its walsender holds, under `backend`, with the
+    longer of it and the oldest open transaction."""
+    slot = {**CLEAR, "backend_s": 5.0, "replication_xmin": ["900", "replication_slot"]}
+    assert pg_pipeline.database_stats_from(slot, 40.0).snapshot_age_s == {
+        "backend": 5.0,
+        "replication_slot": 40.0,
+        "prepared_xact": 0.0,
+    }
+    standby = {**slot, "replication_xmin": ["900", "backend"]}
+    assert pg_pipeline.database_stats_from(standby, 40.0).snapshot_age_s["backend"] == 40.0
+    assert pg_pipeline.database_stats_from(standby, 2.0).snapshot_age_s["backend"] == 5.0
+
+
+async def test_a_slot_or_standby_xmin_is_timed_from_the_first_read_that_found_it_behind(
+    wall: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(pg_sweep, "_clock", clock)
+    monkeypatch.setattr(pg_sweep, "_xmin_seen", None)
+    held: list[str] | None = None
+
+    async def tables(names: Any) -> list[Any]:
+        return []
+
+    async def database() -> Any:
+        return {**CLEAR, "backend_s": 75.0, "replication_xmin": held}
+
+    monkeypatch.setattr(pg, "table_stats", tables)
+    monkeypatch.setattr(pg, "database_stats", database)
+
+    async def seconds(xmin: str | None) -> dict[str, float]:
+        nonlocal held
+        held = None if xmin is None else [xmin, "replication_slot"]
+        await pg_sweep.read_stats(WORKER, [], database=True)
+        return pg_pipeline._database[""][0].snapshot_age_s
+
+    assert await seconds("900") == {
+        "backend": 75.0,
+        "replication_slot": 0.0,
+        "prepared_xact": 0.0,
+    }
+    clock.advance(40)
+    assert (await seconds("900"))["replication_slot"] == 40.0
+    clock.advance(30)
+    assert (await seconds("950"))["replication_slot"] == 0.0  # the slot's xmin moved on
+    clock.advance(5)
+    assert (await seconds(None))["replication_slot"] == 0.0  # caught up
+    clock.advance(5)
+    assert (await seconds("950"))["replication_slot"] == 0.0
+
+
+def test_the_snapshot_read_names_each_holder_s_source() -> None:
+    """The statement's shape only: the integration suite times an open transaction against a
+    real Postgres, and no test there holds a slot's or a standby's xmin."""
+    sql = pg._DATABASE_STATS
+    assert "max(extract(epoch FROM now() - a.xact_start))" in sql
+    assert "max(extract(epoch FROM now() - prepared)) FROM pg_prepared_xacts" in sql
+    assert "SELECT xmin AS x, 'replication_slot' AS holder FROM pg_replication_slots" in sql
+    # A standby's xmin is its physical walsender's: no database, unlike a logical one's.
+    assert "SELECT a.backend_xmin, 'backend' FROM pg_stat_activity a" in sql
+    assert "WHERE a.datid IS NULL AND a.pid IN (SELECT r.pid FROM pg_stat_replication r)" in sql
+    assert "WHERE pid = pg_backend_pid()" in sql
 
 
 def test_the_horizon_read_leaves_out_vacuums_and_logical_walsenders() -> None:
@@ -783,7 +1021,13 @@ def test_the_horizon_read_leaves_out_vacuums_and_logical_walsenders() -> None:
 async def test_the_statistics_read_feeds_the_gauges_and_a_failure_records_nothing(
     wall: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    row = {"table": "idempotency", "dead_tuples": 1, "reltuples": 10.0, "vacuum_age": 2.0}
+    row = {
+        "table": "idempotency",
+        "dead_tuples": 1,
+        "reltuples": 10.0,
+        "vacuum_age": 2.0,
+        "bytes": 81920,
+    }
 
     async def tables(names: Any) -> list[Any]:
         assert list(names) == ["idempotency"]
@@ -797,13 +1041,17 @@ async def test_the_statistics_read_feeds_the_gauges_and_a_failure_records_nothin
             "replication_slot": 2,
             "prepared_xact": 3,
             "catalog_xmin_age": 4,
+            **QUIET,
+            "backend_s": 61.5,
         }
 
     monkeypatch.setattr(pg, "table_stats", tables)
     monkeypatch.setattr(pg, "database_stats", database)
     await pg_sweep.read_stats(WORKER, ["idempotency"], database=True)
     assert pg_pipeline._tables["idempotency"][0].dead_tuple_ratio == 0.1
+    assert pg_pipeline._tables["idempotency"][0].bytes == 81920
     assert pg_pipeline._database[""][0].oldest_xmin_age["replication_slot"] == 2
+    assert pg_pipeline._database[""][0].snapshot_age_s["backend"] == 61.5
     assert WORKER in pg_pipeline._stats_reads
 
     async def down(*_: Any) -> Any:
@@ -847,7 +1095,7 @@ def test_stale_readings_are_cut_but_their_ages_still_export(
     assert [gauges[n](None) for n in (*cut, *ages)] == [[]] * 5  # no reading taken
     pg_pipeline.set_sweep_backlog("idempotency", 0.0)
     pg_pipeline.set_sweep_rescan("idempotency", WALL)
-    pg_pipeline.set_table_stats("idempotency", pg_pipeline.TableStats(1, 0.1, 2.0, 3))
+    pg_pipeline.set_table_stats("idempotency", pg_pipeline.TableStats(1, 0.1, 2.0, 3, 4))
     pg_pipeline.stats_read(WORKER)
     assert gauges["loom.pg.sweep_backlog_age_s"](None)[0].value == 0.0
     assert gauges["loom.pg.sweep_rescan_age_s"](None)[0].value == 100.0
@@ -865,7 +1113,11 @@ def test_the_horizon_gauge_has_a_point_per_holder(
     gauges = _gauges(monkeypatch)
     pg_pipeline.set_database_stats(
         pg_pipeline.DatabaseStats(
-            9, 8, {"backend": 1, "replication_slot": 0, "prepared_xact": 0}, 4
+            9,
+            8,
+            {"backend": 1, "replication_slot": 0, "prepared_xact": 0},
+            4,
+            {"backend": 61.0, "replication_slot": 2.0, "prepared_xact": 0.0},
         )
     )
     points = gauges["loom.pg.database.oldest_xmin_age"](None)
@@ -874,4 +1126,32 @@ def test_the_horizon_gauge_has_a_point_per_holder(
         "replication_slot": 0,
         "prepared_xact": 0,
     }
+    snapshots = gauges["loom.pg.database.oldest_snapshot_age_s"](None)
+    assert {p.attributes["holder"]: p.value for p in snapshots} == {
+        "backend": 61.0,
+        "replication_slot": 2.0,
+        "prepared_xact": 0.0,
+    }
     assert [p.value for p in gauges["loom.pg.database.catalog_xmin_age"](None)] == [4]
+
+
+async def test_each_attempt_kind_is_swept_past_its_own_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The hour sweep leaves the day kinds alone and the day sweep takes only them, each a
+    bucket past its window."""
+    from server.auth import pg_retention_sweep
+    from server.auth.attempts import DAY_KINDS
+
+    seen = _fetchrow(monkeypatch, (0, None))
+    hour, day, *_ = pg_retention_sweep.sweeps()
+    await hour.delete(50, None)
+    await day.delete(50, None)
+    (hour_sql, hour_args), (day_sql, day_args) = seen
+    assert "kind <> ALL($1::text[])" in hour_sql and "secs => 3610" in hour_sql
+    assert "kind = ANY($1::text[])" in day_sql and "secs => 86410" in day_sql
+    assert hour_args[0] == day_args[0] == sorted(DAY_KINDS | {f"{k}.ok" for k in DAY_KINDS})
+    # The backlog age reads the same rows, the day kinds at the same place.
+    ages = _fetchval(monkeypatch, None)
+    await hour.due_age(None)
+    assert "kind <> ALL($1::text[])" in ages[0][0] and ages[0][1][0] == hour_args[0]

@@ -104,7 +104,14 @@ async def test_ensure_guards_every_org_table_of_an_enforced_cell(
         ]
         assert "scope_generations" in guarded and "tenancy" not in guarded
         assert "idempotency" not in guarded and "idempotency_fences" not in guarded
-        want = {(t, n, "O") for t in guarded for n in cell_triggers.ORG_TRIGGERS}
+        # Each partition of a guarded partitioned table carries a clone of its triggers.
+        partitions = await conn.fetch(
+            "SELECT p.relname AS parent, c.relname FROM pg_inherits i "
+            "JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent "
+            "JOIN pg_namespace n ON n.oid = p.relnamespace WHERE n.nspname = 'loom'"
+        )
+        tables = guarded + [r["relname"] for r in partitions if r["parent"] in guarded]
+        want = {(t, n, "O") for t in tables for n in cell_triggers.ORG_TRIGGERS}
         want.add(("tenancy", cell_triggers.TENANCY_TRIGGER, "O"))
         assert await _cell_triggers(conn) == want
         assert [d for d in await cell_triggers.missing(conn)] == []
@@ -388,17 +395,40 @@ async def test_a_migrating_boot_creates_the_triggers_and_its_files_pass_them(
 
 
 @pytest.mark.asyncio
-async def test_a_partitioned_org_table_is_named_unsupported_and_its_partitions_untouched() -> None:
-    async with _cell("enforced") as (_dsn, conn):
+async def test_a_partitioned_org_table_is_guarded_on_every_partition() -> None:
+    """The triggers go on the parent, and every partition carries a clone, one attached
+    after them included; a clone disabled by hand is named and enabled again."""
+    import asyncpg
+
+    async with _cell("enforced") as (dsn, conn):
         await conn.execute("CREATE TABLE loom.parted (org text NOT NULL) PARTITION BY LIST (org)")
         await conn.execute(
-            "CREATE TABLE loom.parted_a PARTITION OF loom.parted FOR VALUES IN ('a')"
+            "CREATE TABLE loom.parted_a PARTITION OF loom.parted FOR VALUES IN ('a', 'held-org')"
         )
         await cell_triggers.ensure(conn)
-        assert not {t for t in await _cell_triggers(conn) if t[0] in ("parted", "parted_a")}
+        await conn.execute("CREATE TABLE loom.parted_b (LIKE loom.parted)")
+        await conn.execute(
+            "ALTER TABLE loom.parted ATTACH PARTITION loom.parted_b FOR VALUES IN ('b')"
+        )
+        guarded = {t for t in await _cell_triggers(conn) if t[0].startswith("parted")}
+        assert guarded == {
+            (table, name, "O")
+            for table in ("parted", "parted_a", "parted_b")
+            for name in cell_triggers.ORG_TRIGGERS
+        }
+        assert await cell_triggers.missing(conn) == []
+        unmarked = await _unmarked(dsn)
+        try:
+            with pytest.raises(asyncpg.PostgresError, match="cell holds no tenancy row"):
+                await unmarked.execute("INSERT INTO loom.parted (org) VALUES ('b')")
+            await unmarked.execute("INSERT INTO loom.parted (org) VALUES ('held-org')")
+        finally:
+            await unmarked.close()
+        await conn.execute("ALTER TABLE loom.parted_b DISABLE TRIGGER tenancy_insert")
         defects = {(d.kind, d.text) for d in await cell_triggers.missing(conn)}
-        assert ("partitioned", "loom.parted is partitioned: unsupported") in defects
-        assert not any("parted_a" in text for _kind, text in defects)
+        assert defects == {("enabled", "loom.parted_b: tenancy_insert of loom.parted is not 'O'")}
+        await cell_triggers.ensure(conn)
+        assert await cell_triggers.missing(conn) == []
 
 
 @pytest.mark.asyncio
@@ -457,7 +487,7 @@ async def test_the_guarded_tables_are_erasures_org_tables() -> None:
         }
         assert guarded == (classified & with_org) - cell_triggers.EXCLUDED
         # The memory and knowledge heads above all.
-        assert {"memory_current", "memory_revisions", "knowledge_heads"} <= guarded
+        assert {"memory_current", "memory_journal", "knowledge_heads"} <= guarded
 
 
 def _page_drop_step() -> tuple[str, str, str]:

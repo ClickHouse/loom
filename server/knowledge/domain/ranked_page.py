@@ -4,7 +4,9 @@ A ranking statement returns its first rows by `(score DESC, key)` and reads noth
 that orders two rows of one score. The page is cut at `top_k`; the rows that share
 the score at the cut are a tie group, and only when the cut splits that group does a
 second key (the distance) decide which of its rows are on the page. `plan` reads the
-returned score bits and says which statement to send next."""
+returned score bits and says which statement to send next. The bits are any integer two
+rows share exactly when they tie: the bits of a BM25 score for the lexical leg, the
+number of query keys a chunk holds for the exact-key leg."""
 
 from __future__ import annotations
 

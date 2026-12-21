@@ -26,13 +26,13 @@ otherwise dropped before the row.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Final, Literal, NamedTuple, TypeGuard, get_args
 
 from server.core.errors import ValidationError
-from server.memory.domain.delete_marks import AMEND_TRACE
+from server.memory.domain.delete_marks import AMEND_TRACE, trace_body
 
 SOURCE_CLASSES: Final[frozenset[str]] = frozenset(
     {"asserted", "extracted", "observed", "derived", "imported", "external"}
@@ -80,7 +80,7 @@ _REF_MAX_CHARS = 512
 
 # The kinds whose references a read can look up.
 LOOKUP_KINDS: Final[frozenset[str]] = frozenset(
-    {"conversation", "learning", "run", "contrast", "document"}
+    {"conversation", "learning", "run", "contrast", "document", "memory"}
 )
 # What a read of a stated source answers; "" when the state could not be read.
 SourceState = Literal["readable", "unavailable", "none", "not_recorded", ""]
@@ -117,6 +117,21 @@ def _contrast_refs(text: str) -> tuple[str, ...]:
     return refs if all(r and r != "-" for r in refs) else ()
 
 
+def _states_memory(trace: str) -> bool:
+    """Whether `trace` states a memory of another namespace its writer took the text from,
+    `memory:<namespace>/<key>`: `memory:` then a namespace, so an app's `memory://` address
+    is no memory source."""
+    return trace.startswith("memory:") and trace[7:8] not in ("", "/")
+
+
+def _memory_ref(text: str) -> str:
+    """`<namespace>/<key>` as a reference: '' unless both are named. A namespace name holds
+    no `/`, so the key is everything after the first one."""
+    ref = _ref(text)
+    namespace, _, key = ref.partition("/")
+    return ref if namespace and key else ""
+
+
 def _document_refs(text: str) -> tuple[str, ...]:
     """The address of `<address>#<heading>`: the text up to the first `#`."""
     address = _ref(text.partition("#")[0])
@@ -129,8 +144,8 @@ def classify_trace(source_trace: str) -> TraceSource:
     look up, and for a trace of a kind in `LOOKUP_KINDS` that names nothing: an empty
     or over-long id, a candidate id that is no UUID, a contrast without two sessions, a
     curated import with no address. The trace is what the writer stated; nothing here
-    verifies it."""
-    s = (source_trace or "").strip()
+    verifies it. A move's marker is no part of what the writer stated."""
+    s = trace_body(source_trace).strip()
     if not s:
         return TraceSource("manual", ())
     if s.startswith("conversation:"):
@@ -146,6 +161,9 @@ def classify_trace(source_trace: str) -> TraceSource:
         return TraceSource("contrast", _contrast_refs(s.removeprefix("contrast:")))
     if s.startswith("curated_doc://"):
         return TraceSource("document", _document_refs(s.removeprefix("curated_doc://")))
+    if _states_memory(s):
+        ref = _memory_ref(s.removeprefix("memory:"))
+        return TraceSource("memory", (ref,) if ref else ())
     if s.startswith(("extract:", "pipeline:set_from_messages")):
         return TraceSource("extracted", ())
     if s.startswith("observe"):
@@ -176,21 +194,40 @@ def settled_state(source: TraceSource) -> Literal["not_recorded", "none"] | None
 # the token at enqueue time, never by the body) and is read only when `current_auth()` is
 # None: a live request's own principal always wins.
 pipeline_actor_var: ContextVar[str] = ContextVar("loom_pipeline_actor", default="")
+# The verified capture origin of the token a pipeline acts for (a replayed deferred write).
+pipeline_capture_origin_var: ContextVar[str] = ContextVar(
+    "loom_pipeline_capture_origin", default=""
+)
+# Whom the raw turns a pipeline writes belong to (`session_owner()`): the owner a deferred
+# extraction stored at enqueue, so a replay stamps the person, not the worker.
+pipeline_session_owner_var: ContextVar[str] = ContextVar("loom_pipeline_session_owner", default="")
 
 # The worker's own principal when the queue row names nobody (a payload with
 # no `enqueued_by`, or a row a dev-mode server enqueued).
 EXTRACTION_WORKER_ACTOR: Final = "process:extraction-worker"
+# The opener of every correction the curator's pass prepares.
+CURATOR_ACTOR: Final = "process:curator"
+# The suggestion pass's own principal when a job names no enqueuer.
+LINK_SUGGESTIONS_ACTOR: Final = "process:link-suggestions-worker"
 
 
 @contextmanager
-def pipeline_actor(actor: str) -> Iterator[None]:
+def pipeline_actor(
+    actor: str, *, capture_origin: str = "", session_owner: str = ""
+) -> Iterator[None]:
     """Run a block as `actor` (`kind:subject`) for every write that has no
     auth context of its own. Empty `actor` leaves the fallback chain as it
-    was."""
+    was. `capture_origin` is the verified origin of the token the block acts
+    for, and `session_owner` whom the raw turns it writes belong to; a nested
+    stage acts for no token, so both start again from ''."""
     token = pipeline_actor_var.set(str(actor or ""))
+    origin = pipeline_capture_origin_var.set(str(capture_origin or ""))
+    owner = pipeline_session_owner_var.set(str(session_owner or ""))
     try:
         yield
     finally:
+        pipeline_session_owner_var.reset(owner)
+        pipeline_capture_origin_var.reset(origin)
         pipeline_actor_var.reset(token)
 
 
@@ -210,17 +247,30 @@ PIPELINE_ACTORS: Final = frozenset(
     {
         "process:memory_refusal",
         "process:session_contrast",
+        # The rewrite of the stored meeting maps a namespace's attribution opt-out names.
+        "process:attribution-opt-out",
         EXTRACTION_WORKER_ACTOR,
+        "process:boot-copy",
         "process:budget_warning",
+        "process:capture_review",
         "process:code_coverage_notify",
         "process:code_rename",
         "process:consolidation",
         "process:copy-rule-runs",
+        CURATOR_ACTOR,
         "process:embedding-rebuild",
         "process:erasure",
+        # The rewrite of a document whose held value an admin released or purged.
+        "process:held-values",
+        "process:knowledge-chunk-terms",
         "process:knowledge-vector-index",
         "process:knowledge-write",
+        LINK_SUGGESTIONS_ACTOR,
+        # The live_registration_check worker's notice of a refused live source.
+        "process:live_check",
         "process:loom",
+        # The decision_cascade worker's review leg (`decision_review.RECONCILE_ACTOR`).
+        "process:loom-review-reconcile",
         "process:memory-redact",
         "process:memory-refusals",
         "process:memory-vector-index",
@@ -232,6 +282,7 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:task_lease_sweep",
         "process:tracker-github-feed",
         "process:tracker-linear-feed",
+        "process:user_corrections",
     }
 )
 
@@ -243,12 +294,13 @@ def is_pipeline_actor(actor: str) -> bool:
 
 def class_from_trace(source_trace: str) -> str:
     """Class implied by a source_trace convention, or '' when it says nothing. The
-    trace of a bounded correction is read behind its `amend:` prefix."""
-    s = (source_trace or "").strip().removeprefix(AMEND_TRACE).strip()
+    trace of a bounded correction is read behind its `amend:` prefix, and that of a
+    set-aside version (a moved set-aside decision's) behind memory.set_aside's."""
+    s = trace_body(source_trace).strip().removeprefix(AMEND_TRACE).strip()
     for prefix, cls in _TRACE_PREFIXES:
         if s.startswith(prefix):
             return cls
-    return ""
+    return "imported" if _states_memory(s) else ""
 
 
 def source_class_for(
@@ -279,3 +331,17 @@ def source_class_for(
     if default not in SOURCE_CLASSES:
         raise ValueError(f"bad default source_class {default!r}")
     return default
+
+
+REPO_TAG_PREFIX = "repo:"
+
+
+def repo_from_tags(tags: Iterable[str]) -> str:
+    """The repository id the first `repo:<id>` tag of a capture names (the plugin tags every
+    capture from a checkout with one), '' when none does: what a kept turn's `metadata.repo`
+    holds, so session search can keep to one repository."""
+    for tag in tags:
+        text = str(tag).strip()
+        if text.startswith(REPO_TAG_PREFIX) and len(text) > len(REPO_TAG_PREFIX):
+            return text[len(REPO_TAG_PREFIX) :]
+    return ""

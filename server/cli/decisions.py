@@ -1,5 +1,7 @@
 """`loom decisions extract`: mine a knowledge document into decision records
-(server/memory/app/decision_extract.py). In-process, with no token: operator only."""
+(server/memory/app/decision_extract.py); `loom decisions extract-pr`: read one merged
+pull request's description into decision records, as read-back does
+(server/memory/app/pr_decision_extract.py). In-process, with no token: operator only."""
 
 from __future__ import annotations
 
@@ -10,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import dry_run_orgs, run_connected
+from server.code.domain.index.remote import reference_or_refusal
 
 if TYPE_CHECKING:
     from server.code.app.prose_candidates import CodeDiscovery
@@ -18,6 +21,15 @@ if TYPE_CHECKING:
 # Below this a window holds a sentence or two, too little to state a decision and its reason.
 # not a setting: the floor of the --window-chars flag, which each run sets
 _MIN_WINDOW_CHARS = 500
+
+
+def _repo_reference(text: str) -> str:
+    """`--repo` as an op reads a repository reference. A value the wire type refuses ends
+    the command before it connects, with the type's text, which holds no part of it."""
+    read, refused = reference_or_refusal(text)
+    if refused:
+        raise argparse.ArgumentTypeError(refused)
+    return read
 
 
 def _at_least(text: str, low: int) -> int:
@@ -49,6 +61,13 @@ _ACTIONS: dict[Action, tuple[str, str]] = {
     "not_ours": ("not revised", "would not revise"),
     "outcome_known": ("not revised", "would not revise"),
     "already_recorded": ("skipped", "would skip"),
+    "already_in_block": ("already in the PR's block", "already in the PR's block"),
+    "deleted_by_person": (
+        "not rewritten: deleted by a person",
+        "would not rewrite: deleted by a person",
+    ),
+    "rejected": ("not revised, marked wrong", "would not revise, marked wrong"),
+    "reviewer_corrected": ("unchanged, corrected in review", "unchanged, corrected in review"),
 }
 
 
@@ -75,7 +94,8 @@ def register_decisions_cli(sub: Any) -> None:
         "namespace it may not use, --into without --repo or source on another repository's "
         "namespace, a --repo with no remote to tag rows with, the dashboard's repositories "
         "unread, its own rows unreadable, left in another namespace or linked to another "
-        "repository, no window read), 2 when a write, or a read it needed (a window or its "
+        "repository, or in a dry run without their lineage edge yet, no window read), 2 when "
+        "a write, or a read it needed (a window or its "
         "support check included), was refused or failed (a row changed since the run read "
         "it is reported, not counted).",
     )
@@ -85,6 +105,7 @@ def register_decisions_cli(sub: Any) -> None:
     p_ext.add_argument(
         "--repo",
         default="",
+        type=_repo_reference,
         help="The repository (owner/name or a remote URL) whose trunk code index resolves "
         "the document's code names; --into says where the rows go",
     )
@@ -114,21 +135,127 @@ def register_decisions_cli(sub: Any) -> None:
     )
     add_apply_flags(p_ext, writes="write the decision records")
     p_ext.set_defaults(func=_cmd_extract)
+    p_pr = dsub.add_parser(
+        "extract-pr",
+        help="Read one merged pull request's description into decision records, as "
+        "read-back would: its title and description without the Loom decisions block, HTML "
+        "comments, checkbox lines and CI blocks, at most 5 decisions a PR, counting those an "
+        "earlier read wrote that the description still states, each with an exact quote of "
+        "its outcome and reason, written undecided into the repository's trunk code "
+        "namespace citing pr:<host>/<owner>/<name>#<n>. A description under "
+        "LOOM_CODE_PR_DECISIONS_MIN_CHARS calls no model and leaves the decisions an earlier "
+        "read wrote as they are, unless read-back read an earlier text of the PR: then it is "
+        "read, as read-back reads it. Dry run by default (still calls "
+        "the model); --apply writes. Runs whether read-back is on or off, for any merged "
+        "PR. Exits 1 when it could not run (not a trunk code namespace, a repository whose "
+        "PRs are on neither GitHub nor a Forgejo host, the PR not merged or not readable on "
+        "the forge, no usable model), 2 when a write or a read it needed was refused or "
+        "failed.",
+    )
+    p_pr.add_argument("--org", required=True, help="The repository's org")
+    p_pr.add_argument("--namespace", required=True, help="The repository's trunk code namespace")
+    p_pr.add_argument("--pr", type=int, required=True, help="The merged PR's number")
+    add_apply_flags(p_pr, writes="write the decision records")
+    p_pr.set_defaults(func=_cmd_extract_pr)
 
 
 def _cmd_extract(args: argparse.Namespace) -> int:
-    from server.memory.app.decision_extract import extract_document
+    from server.core.background import TaskSet
+    from server.erasure.app import speaker_saga
+    from server.memory.app.decision_extract import extract_document, finish_writes
 
     async def _run(_ch: Any) -> int:
-        report = await extract_document(
+        writes = TaskSet()
+        try:
+            report = await extract_document(
+                args.org,
+                args.namespace,
+                args.source_uri,
+                dry_run=bool(args.dry_run),
+                repo=args.repo,
+                into=args.into,
+                max_per_section=args.max_per_section,
+                window_chars=args.window_chars,
+                writes=writes,
+            )
+        finally:
+            await finish_writes(writes)
+        if not args.dry_run:
+            # A decision quoting a person a speaker erasure keeps out goes once written.
+            await speaker_saga.after_mined(args.org, args.namespace, args.source_uri)
+        print_report(report)
+        return exit_code(report)
+
+    return run_connected(_run, orgs=dry_run_orgs(args))
+
+
+def _cmd_extract_pr(args: argparse.Namespace) -> int:
+    from server.clients.github import GitHubError
+    from server.code.app.index.repo_registry import refresh_db_repos
+    from server.code.app.repo_scope import trunk_namespace_of
+    from server.code.app.run_links import repo_id_of_entry
+    from server.code.domain.event_coverage import display_repo
+    from server.code.domain.index.repos import repo_for_namespace
+    from server.code.domain.pr_decisions import READ_BACK_FORGES
+    from server.code.domain.pr_lexemes import strip_for_read_back
+    from server.code.store.index import pr_decision_reads
+    from server.code.workers import pr_history
+    from server.memory.app.pr_decision_extract import PrText, extract_pr
+    from server.memory.domain import decision_extract as dx
+    from server.memory.domain.lineage import pr_citation
+    from server.memory.domain.pr_block import unedited_claims
+    from server.settings import settings
+
+    async def _run(ch: Any) -> int:
+        await refresh_db_repos(force=True)
+        cfg = repo_for_namespace(args.org, args.namespace)
+        if cfg is None or trunk_namespace_of(args.org, args.namespace) != args.namespace:
+            print(
+                f"error: {args.namespace} is not a repository's trunk code namespace",
+                file=sys.stderr,
+            )
+            return 1
+        if cfg.pr_source not in READ_BACK_FORGES:
+            print(
+                f"error: {cfg.repo}'s PRs are on neither GitHub nor a Forgejo host",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            pr = await pr_history.merged_pr(cfg, args.pr)
+        except GitHubError as e:
+            print(f"error: #{args.pr} of {cfg.repo} could not be read: {e}", file=sys.stderr)
+            return 1
+        if pr is None:
+            print(f"error: #{args.pr} is not a merged PR of {cfg.repo}", file=sys.stderr)
+            return 1
+        repo = display_repo(cfg)
+        stripped = strip_for_read_back(pr.title, pr.body)
+        if dx.too_short(pr.title, stripped, settings.code_pr_decisions_min_chars):
+            held = await pr_decision_reads.heads(ch, args.org, args.namespace, [pr.number])
+            # As the worker does: read anyway once read-back read an earlier text of the PR.
+            if not pr_decision_reads.tried(held.get(pr.number, ())):
+                print(
+                    f"{pr_citation(repo, pr.number)}: too short ({len(stripped)} characters); "
+                    "read-back calls no model"
+                )
+                return 0
+        report = await extract_pr(
             args.org,
             args.namespace,
-            args.source_uri,
+            PrText(
+                repo=repo,
+                repo_id=repo_id_of_entry(cfg),
+                number=pr.number,
+                title=pr.title,
+                body=stripped,
+                files=tuple(pr.files),
+                merged_at=pr.merged_at,
+                author_association=pr.author_association,
+                forge=cfg.pr_source,
+                block_claims=unedited_claims(pr.body),
+            ),
             dry_run=bool(args.dry_run),
-            repo=args.repo,
-            into=args.into,
-            max_per_section=args.max_per_section,
-            window_chars=args.window_chars,
         )
         print_report(report)
         return exit_code(report)
@@ -142,10 +269,12 @@ def exit_code(report: ExtractReport) -> int:
     unknown --repo or a namespace it may not use, --into without --repo or source on another
     repository's namespace, a --repo with no remote to tag rows with, the dashboard's
     repositories unread, the extractor's rows unreadable, left in another namespace or linked
-    to another repository, no window read), 2 when a write, or a read it needed (a window
-    or its support check the model could not answer readably included), was refused or
-    failed (in a dry run too), else 0. A row deleted or rewritten since the run read it is
-    reported, not counted: the next run settles it."""
+    to another repository, or in a dry run without their lineage edge yet, a PR's missing
+    lineage edge not written, no window read),
+    2 when a write, or a read it needed (a window or its support check the model could not
+    answer readably included), was refused or failed (in a dry run too), else 0. A row
+    deleted or rewritten since the run read it, or one whose lineage edge was not written
+    or changed since the run read it, is reported, not counted."""
     if report.error:
         return 1
     return 2 if report.refused or any(d.refused for d in report.dropped) else 0
@@ -155,6 +284,15 @@ def print_report(report: ExtractReport) -> None:
     """The run as a human reads it before pinning: every record with its code-link
     signals, and its body in a dry run or when a human must act on it; then what was
     dropped and why."""
+    from server.memory.domain.lineage import is_pr_address
+
+    # Only a later run on a PR writes an edge its run left missing: the lineage worker
+    # reads documents' citations alone.
+    backfilled_by = (
+        "a later run with --apply writes a missing one"
+        if is_pr_address(report.source_uri)
+        else "a later run or the lineage worker writes a missing one"
+    )
     if report.error:
         print(f"error: {report.error}", file=sys.stderr)
         if not report.dropped:
@@ -173,6 +311,8 @@ def print_report(report: ExtractReport) -> None:
         if report.dry_run:
             for name in rec.unresolved:
                 print(f"    unresolved: {name}")
+            for quote in rec.quotes:
+                print("    quote: " + json.dumps(quote, ensure_ascii=False))
         if report.dry_run or rec.action in (
             "flagged",
             "already_flagged",
@@ -189,7 +329,7 @@ def print_report(report: ExtractReport) -> None:
         print(f"- image-only, rationale not extracted: {section or '(untitled)'}")
     retire = "would delete" if report.dry_run else "deleted"
     for key in report.retired:
-        print(f"- {retire} {key}: the document no longer states it")
+        print(f"- {retire} {key}: the source no longer states it")
     for pair in report.replaced:
         print(f"- {retire} {pair}: no longer stated, recorded under the new key")
     tag = "would tag" if report.dry_run else "tagged"
@@ -197,12 +337,19 @@ def print_report(report: ExtractReport) -> None:
         print(f"- {tag} {key} with the repository")
     for line in report.refused + report.races:
         print(f"- not changed {line}")
+    for line in report.edges_unwritten:
+        print(f"- lineage edge may not be written {line}; {backfilled_by}")
+    for key in report.edges_moved:
+        print(
+            f"- lineage edge left as stored {key}: it changed since the run read it; "
+            "another run on the source updates it, unless an erasure marked it"
+        )
     in_records = {r.memory_key for r in report.records}
     for key in report.flagged:
         if key not in in_records:
             print(
                 f"- {tag} {key} source-changed: pinned, attested or with a recorded outcome, "
-                "the document no longer states it"
+                "the source no longer states it"
             )
 
 

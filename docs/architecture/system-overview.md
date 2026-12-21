@@ -120,70 +120,186 @@ headers already established by admission. The error response also keeps its own
 headers, including retry and authentication challenges. Body framing and cookies
 from the injected success response do not transfer to an error response.
 
-| Phase                | Code                                           | Refusal                                                                                                                                                                                                                                                     |
-| -------------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Begin                | `_begin_request`                               | None. Sets `X-Request-Id` (the caller's when it is 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID), `X-Schema-Version` and the query tag `"<op> <request_id>"`.                                                                                |
-| Verify token         | `_extract_auth`                                | 401 `AUTH_INVALID` (missing when auth is on, foreign scheme, failing token); 503 `AUTH_UNAVAILABLE` until the revocation list is loaded.                                                                                                                    |
-| Read body            | `_read_body`                                   | 400 `VALIDATION_FAILED` on invalid JSON; 422 `UNKNOWN_ARGUMENT` when a write op's unknown key is close to one of its fields.                                                                                                                                |
-| Fill identity        | `gates.with_single_user_identity`              | None. On a single-user server, for a call with no token: the install's org on every op but `code.*` and `tracker.*`, and its namespace and the op's agent on the everyday memory and search ops ([which ops](../reference/http-api.md#request)). HTTP only. |
-| Validate             | `gates.with_resolved_org`, `_validate_payload` | 422 `VALIDATION_FAILED` naming the fields. A blank or `"-"` org is the org the call acts in, and a blank or `"-"` namespace is left out first, so an op that requires one is refused as missing on both transports.                                         |
-| Authorize            | `_authorize` → `gates.authorize`               | 400 `IDENTITY_INCOMPLETE` (no namespace or org), 403 `AUTH_INSUFFICIENT`.                                                                                                                                                                                   |
-| Bind context, policy | `_bind_context_and_policy`                     | Sets the auth context and the ledger run (`X-Loom-Run-Id`); 403 `POLICY_FORBIDDEN` when a history policy denies in `enforce` mode.                                                                                                                          |
-| Rate limit           | `_rate_limit` → `gates.rate_limit`             | 429 `RATE_LIMITED` with `Retry-After`; `X-RateLimit-*` headers on every limited call.                                                                                                                                                                       |
-| Idempotency          | `_idempotency_gate`                            | Replays a stored answer (`X-Idempotent-Replay: true`), or 409 `IDEMPOTENT_CONFLICT` when the key is reused with a different body.                                                                                                                           |
-| Handler              | `_run_handler`                                 | The handler's `HTTPException`, a `LoomServerError`'s code and status, or 500 `INTERNAL_ERROR`.                                                                                                                                                              |
-| After success        | `_finish_success`, `post_handler_rows`         | None. Ledger row, metrics, the body with `ignored_args`, then budget-violation, audit and idempotency rows.                                                                                                                                                 |
+| Phase                | Code                                                                            | Refusal                                                                                                                                                                                                                                                                                                                                               |
+| -------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Begin                | `_begin_request`                                                                | None. Sets `X-Request-Id` (the caller's when it is 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID), `X-Schema-Version` and the query tag `"<op> <request_id>"`.                                                                                                                                                                          |
+| Verify token         | `_extract_auth`                                                                 | 401 `AUTH_INVALID` (missing when auth is on, foreign scheme, failing token); 503 `AUTH_UNAVAILABLE` until the revocation list is loaded.                                                                                                                                                                                                              |
+| Parse body           | `_parse_body`                                                                   | 400 `VALIDATION_FAILED` on invalid JSON; 429 `SERVER_BUSY` or 413 `PAYLOAD_TOO_LARGE` when the process cannot hold the parsed body.                                                                                                                                                                                                                   |
+| Early charge         | `_charge` → `gates.charge_call`                                                 | 429 `RATE_LIMITED` with `Retry-After` when the token's org bucket or its credential's is empty. Sets the `X-RateLimit-*` headers.                                                                                                                                                                                                                     |
+| Org slot             | `_hold_tenant_slot` → `gates.tenant_slot`                                       | 429 `RATE_LIMITED` with `Retry-After` when the org's in-flight share is all in use. A call whose token names no org takes its slot after Authorize.                                                                                                                                                                                                   |
+| Session protection   | `gates.session_content`                                                         | On an op that carries session content: 409 `SESSION_PROTECTION_REQUIRED` or 503 `BACKEND_UNAVAILABLE` ([the session rule](document-sources.md#the-session-rule)).                                                                                                                                                                                     |
+| Check body           | `_checked_body`                                                                 | 422 `VALIDATION_FAILED` naming an identity field that holds a lone surrogate or a name past its bound, or when the unread argument names cannot all be listed; 422 `UNKNOWN_ARGUMENT` when a write op's unknown key is close to one of its fields.                                                                                                    |
+| Fill identity        | `gates.with_single_user_identity`                                               | None. On a single-user server, for a call with no token: the install's org on every op but `code.*`, unless another key names an org, and its namespace and the op's agent on the everyday memory and search ops ([which ops](../reference/http-api.md#request)). HTTP only.                                                                          |
+| Resolve branch       | `_resolve_branch_name` → `gates.with_branch_name`                               | 404 `UNKNOWN_BRANCH` when a code op names `<repository>@<branch>` and the caller can read no such branch; 403 `AUTH_INSUFFICIENT` when that read check could not run.                                                                                                                                                                                 |
+| Validate             | `gates.with_resolved_org`, `_validate_payload`                                  | 422 `VALIDATION_FAILED` naming the fields of its first 20 errors. A blank or `"-"` org is the org the call acts in, and so is a required one the body leaves out unless another key names an org (`arg_check.names_an_org`). A blank or `"-"` namespace is left out first, so an op that requires one is refused as missing on both transports.       |
+| Authorize            | `_authorize` → `gates.authorize`                                                | 400 `IDENTITY_INCOMPLETE` (no namespace or org), 403 `AUTH_INSUFFICIENT`.                                                                                                                                                                                                                                                                             |
+| Rate limit           | `_rate_limit` → `gates.rate_limit`                                              | 429 `RATE_LIMITED` with `Retry-After` when the namespace's bucket or the actor's is empty. The `X-RateLimit-*` headers show whichever of this tier and the early charge has less room left.                                                                                                                                                           |
+| Admitted             | `gates.admitted`                                                                | None. Writes the `namespace.restricted_access` audit row of a restricted namespace and registers a namespace on its first write.                                                                                                                                                                                                                      |
+| Bind context, policy | `_bind_context_and_policy`                                                      | Sets the auth context and the ledger run (`X-Loom-Run-Id`); 403 `POLICY_FORBIDDEN` when a history policy denies in `enforce` mode.                                                                                                                                                                                                                    |
+| Idempotency          | `_idempotency_gate`                                                             | Replays a stored answer (`X-Idempotent-Replay: true`) once the caller holds each role it records, and for a call by a row's id the op's role on the namespace it records, or 409 `IDEMPOTENT_CONFLICT` when the key is reused with a different body.                                                                                                  |
+| Handler              | `_handled_within_budget` → `_run_handler` → `gates.handled`                     | The handler runs under the call's [reply budget](../reference/read-envelope.md#reply-budget). The handler's `HTTPException`, a `LoomServerError`'s code and status, or 500 `INTERNAL_ERROR`. Then the `namespace.restricted_access` audit row of a restricted namespace the handler's check named, where the gate wrote none (**After the handler**). |
+| After success        | `_handled_within_budget` → `_finish_success`, `post_handler_rows`, `fit_answer` | 422 `VALIDATION_FAILED` with reason `reply_budget_too_small` when the body does not fit the call's `reply_chars`. Before that, the body with `ignored_args` and the budget-violation, audit and idempotency rows; then the body fitted to the reply budget, the read receipts of what it carries, the ledger row and metrics.                         |
 
 Why this order:
 
 - **Token before body.** An anonymous request the deployment refuses gets its 401 before
   its body is read. It leaves no ledger row, learns no field errors and touches no
   tenant's rate-limit bucket.
-- **Authorize before limiting.** The limiter draws from the verified token's org
-  (`gates._rate_limit_org`), never from a body value alone.
-- **Idempotency after admission.** The replay key is scoped to the caller's org, subject
-  and op (`server/core/idempotency.py`, `scoped_key`). A replay never reaches an anonymous
-  caller, another tenant or another op.
+- **The early charge before any store read.** It is drawn from the verified token and
+  the parsed body alone, before any gate reads a store, so a call it refuses costs no
+  read ([rate limits](failure-and-recovery.md#rate-limits)).
+- **The namespace tier after authorization.** It is drawn for a namespace the gate checked
+  the caller's role on, from the verified token's org (`gates._rate_limit_org`), never from
+  a body value alone, and before the audit row and the registration of an admitted call, so
+  a call it refuses leaves neither. A call to an op that skips the gate's namespace check
+  draws no namespace or actor bucket, whatever namespace it names. It is bounded by the
+  early charge and, where that charge could not draw an org's bucket, by the target org's
+  bucket, drawn here: for a token of every org, and for a call with no token that names a
+  namespace ([rate limits](failure-and-recovery.md#rate-limits)).
+- **Idempotency after admission.** The replay key is scoped to the caller's org, its
+  subject, the end user its token is pinned to and the op (`server/core/idempotency.py`,
+  `scoped_key`; `gates.idempotency_check` is the one place the key is built). A replay
+  never reaches an anonymous caller, another tenant, another end user of the same subject
+  or another op. A stored answer records each namespace its handler was admitted on by
+  the gate's check, with the role, and is served while the caller holds each of them. The
+  stored answer of a call addressed by a row's id also records the namespace that held
+  the row and is served once the caller holds the op's role there. Otherwise the call
+  runs as one sent with no key.
 
 **Fail-open gates.** Traffic classification and the rate limiter are availability
 controls. When either raises, the call is admitted and the failure is counted and logged
-at most once a minute (`gates._fail_open`). Authentication and authorization fail closed.
+at most once a minute (`fail_open.note` in `server/core/fail_open.py`). Authentication
+and authorization fail closed.
 
 **Unknown arguments.** Input models ignore unknown top-level keys, so `server/transport/arg_check.py`
 names them: the response carries `ignored_args` (and `did_you_mean` for a close field
 name), and HTTP sets `X-Loom-Ignored-Args`. Both list first any field the op read but
 declined to apply, then the unread keys. HTTP percent-encodes each UTF-8 name before
-joining the header components with commas; the JSON names stay unchanged.
+joining the header components with commas; the JSON names stay unchanged. The names
+an operation takes are defined in `server/operations/arguments.py`, below the
+transports, so `skill.check` reports an example call by the same definition.
 A write op refuses a close match with 422
-`UNKNOWN_ARGUMENT`. Identity keys and keys the transport reads itself (`consumer`,
+`UNKNOWN_ARGUMENT`. Any op refuses, with 422 `VALIDATION_FAILED` and before validation, a
+call whose unread keys cannot all be listed (one is empty or not valid UTF-8, or together
+they pass 2,048 bytes), so both lists always name every unread key. Identity keys and keys
+the transport reads itself (`consumer`,
 `traffic_class`, `explain`, the idempotency key) are never reported. The nested objects
 of `memory.apply` refuse an unknown key at validation instead (422 `VALIDATION_FAILED`
 naming its path), so a misspelt predicate cannot widen a filter.
 
-**After the handler.** The ledger row carries latency and the embedding and LLM spend of
-the call. The budget-violation row (over `budget_p99_ms` × `LOOM_LATENCY_BUDGET_MULTIPLIER`),
-the audit row (when `op.audit`) and the idempotency row go in one round trip
-(`gather_best_effort`). Each is best effort. Every ClickHouse statement of the request
-carries `log_comment = "<op> <request_id>"` ([query attribution](clickhouse.md#query-attribution)).
+**After the handler.** The ledger row carries latency and the embedding and LLM spend of the
+call. Its `org` and `namespace` are the ones the gate admitted the call in, and the body is
+not read for them. A call addressed by a row's id is filed in the namespace that holds the
+row once the handler has admitted the caller on it: `memory.get_by_id`,
+`memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id, `memory.redact`,
+`decision.review`, `blacklist.remove` of a namespace's pattern, and `erasure.status` of the
+erasure of a namespace or of a session, sent with a token or, on a single-user server, with
+none. `memory.copy_to` and
+`memory.cross_promote` are filed in the namespace they write to. `memory.apply_everywhere`
+by key is filed in the namespace it names, which the gate checks, and keeps its key once
+its handler's check has admitted the caller on that namespace. An op that names a
+namespace the gate does not check is admitted under `-`, and its row is filed in that
+namespace once its handler has admitted the caller on it: `memory.verify` by key,
+`audit.list`, `extraction_policy.get` by an admin of the namespace and
+`namespace.register` of a namespace that is registered in the namespace they name,
+`code.why`, `code.catch_up` and `code.draft_targets` in the code
+namespace they read, and `code.draft_doc` in the namespace it writes to. That namespace's
+history rules judge the call there, in the handler, and not at the gate, which asks the
+rules of the namespace the role gate checked alone. A code op
+that skips the gate's namespace check and names no namespace is admitted under `-` too, not
+under the deployment's code namespace. The check names the
+namespace of such a row and never its org, and only in the org the row is filed under. A
+call answered as for an id no namespace holds (a row outside the caller's read scope, past
+its retention or gone) is filed as the gate admitted it. The namespace a handler's check
+named also gets the call's `namespace.restricted_access` audit row when it is restricted and
+the gate wrote none for it (`gates.handled`): once the handler has answered or failed, before
+the ledger row is built, and never for a call answered as for an id no namespace holds. Until
+a handler has named that
+namespace, the ledger row keeps, of the call's arguments, only the measurements, counts, flags,
+modes and fixed words (`limit`, `kind`, `role`, `status` and the like, listed in
+`event_args.UNPLACED_ROW_KEYS`). That is the row of an op addressed by a row's id, of an op
+that skips the gate's namespace check and names a namespace in one of its input fields
+(`namespace`, the `from_namespace` and `to_namespace` of `memory.copy_to` and
+`memory.cross_promote`, or the `target_namespace` of `namespace.restore`), and of a code op
+that skips that check. Such a row holds no
+text-class argument (the `value` of `memory.update_by_id`, the `reason` of `memory.redact`,
+`decision.review` and `blacklist.remove`, the `rationale` of a copy, the `description` of
+`namespace.register`, the `title` and `description` of `collection.create`, the
+`description` of `code.repo_group.set` and the `query` of `code.repo.remote_branches`), no
+key, id, path, source namespace or other name, and an empty `memory_key` column; the digest
+of its arguments covers what it keeps. Of its answer's identifier entries it keeps the same
+keys, so no id, key, path, hash or version the answer states; the counts, flags and
+measurements derived from the answer stay. When the gate admitted the call and it then failed,
+the row keeps the error's code and class and not its message, which can name a namespace, a
+rule or a value the call sent. Which namespace the call acts in, and whether a reader of
+the row may read it, is not known there. The row of a call that fails after its handler's
+check noted another namespace than the one the row is filed in keeps the error's code and
+class and not its message, which can name the noted namespace and its rules. A
+`blacklist.sweep` with a namespace's pattern that names another namespace than the
+pattern's is such a call: its row is filed in the namespace it names, which the gate
+checked, and its handler admits the caller on the pattern's namespace.
+Before admission the row takes an `org` or a
+`namespace` only where the
+op's input has the field, and no `namespace` of an op that names one the gate does not
+check; it takes no org the token may not act in, and a namespace sent with
+an org the row does not take names nothing either. An org that stays absent is the token's
+own, or with no token the install's own on a single-user server. A row whose org is still
+absent is filed under org `-`, where no org's erasure of a user selects it: it holds no
+`agent`, `user_id` or `session_id` the call sent, no `memory_key` and no argument of the
+call. A row's `memory_key` column takes the key only as the string the call sent, and `args`
+keeps a key the column holds in the projection's identifier form, cut at 200 characters. An
+`agent`, `user_id` or `session_id` the op's input has no field for is taken on every row
+only as a string of at most 1,024 characters. On the row of a served call, one that is not
+such a string is a label the call did not send: its column is unset, its key is left out of
+the arguments the row is built from, and the row keeps its `memory_key` and its other
+arguments. The row of a call that did not succeed takes each identity field only as a
+string: a list, an object, a number or a boolean in one of them is filed as unset. That row
+also files as unset a string the call sent past its field's bound: 1,024 characters for
+`agent`, `user_id`, `session_id` and `memory_key` on every such row, and 2,048 bytes for
+`org` and 128 characters for `namespace` on the row of a call refused before admission. A
+row of a call that did not succeed, which the erasure of a user cannot find by the id the
+call sent, holds no `memory_key` and no argument of the call: it is built from no argument
+when it does not take an identity field the call sent.
+The trace row of a `code.*` call refused at validation names the org, namespace, agent and
+user its ledger row names, and is built from the arguments that row is built from.
+Latency runs from the outermost ASGI layer (`HTTPApplication`, whose entry stamps the
+request in `request_work.http_owner`) to the handler's return, and past the
+restricted-access audit row a handler's check left to write, so the middleware and the
+gates above count against the budget; `Server-Timing` carries it as `app` and the handler's
+part, with that row's write, as `handler`. The budget judges Loom time
+(`budgets.loom_ms`): latency less the waits
+on model providers, which the provider clients note on the request
+(`request_work.provider_wait`) and `Server-Timing` carries as `provider`. A gate's wait that
+depends on the caller or the namespace rather than on the op
+([the ledger](../features/observability/telemetry.md#the-ledger) lists them) is added to the
+budget (`budgets.judged_budget_ms`). The budget-violation row (Loom time over
+`budget_p99_ms` × `LOOM_LATENCY_BUDGET_MULTIPLIER`), the audit row (when `op.audit`) and the
+idempotency row go in one round trip (`gather_best_effort`), which does not wait for the
+audit row to land ([batched inserts](clickhouse.md#batched-inserts)). Each is best effort.
+Every ClickHouse statement of the request carries `log_comment = "<op> <request_id>"`
+([query attribution](clickhouse.md#query-attribution)).
 
 ### MCP
 
 `POST /mcp` is JSON-RPC 2.0 (`server/transport/mcp.py`, `_dispatch_request`). It serves the
 protocol revisions in `MCP_SUPPORTED_PROTOCOL_VERSIONS` (`mcp_config.py`); `initialize`
 echoes the client's version when supported and the latest otherwise. There are no
-server-initiated events.
+server-initiated events. A message with no `id` member is a notification whatever its
+method: it runs nothing and gets no answer (`_gate_and_observe`), alone or as a batch
+entry.
 
-| Method                             | What it does                                                                                                                                                                                        |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                       | Negotiates the version and returns `instructions`: the primer, with the caller's profile sections. The same primer is the `loom://primer` resource, the `loom` prompt and the `loom_activate` tool. |
-| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                     |
-| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                         |
-| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                   |
+| Method                             | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `initialize`                       | Negotiates the version and returns `instructions`: the primer, with the caller's profile sections and, on the `core`, `atomic`, `readonly` and `all` toolsets, the default namespace's pinned and newest memories the token may read. The `loom://primer` resource, the `loom` prompt and the `loom_activate` tool return the full primer without those memories; on a toolset without `coding`, other than `assistant`, `initialize` carries a short form of its rules. |
+| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                                                                                                                                                                                                                                                                                          |
+| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer: `required` (default, every method
-but notifications), `discovery_only` (only `tools/call`) or `open`. A refusal carries a
-`WWW-Authenticate` challenge pointing at the protected-resource metadata, so a native
-connector can find the OAuth server (`mcp_auth.py`).
+but the `notifications/…` ones, whether or not the message carries an `id`),
+`discovery_only` (only `tools/call`) or `open`. A refusal carries a `WWW-Authenticate`
+challenge pointing at the protected-resource metadata, so a native connector can find the
+OAuth server (`mcp_auth.py`).
 
 `tools/list` shows the roster chosen by `LOOM_MCP_TOOLSET` (default `core`) or `?toolset=`
 (`server/operations/toolsets.py`). A roster is visibility only: every op stays callable by
@@ -254,23 +370,32 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
    and fill omitted namespace and agent from the token and the caller's saved default.
    Explicit arguments win. `code.*` ops default to the deployment's code namespace. The
    reads in `_MCP_CROSS_AGENT_READS` default `agent` to `*`.
-3. **Session run.** One implicit run per (org, token subject, `Mcp-Session-Id`), filed in the
+3. **Session run.** One implicit run per (org, token subject, pinned end user,
+   `Mcp-Session-Id`), filed in the
    caller's default namespace: a write that names no run gets the session's `run_id`,
    except `run.*`, which names its own run, `code.*`, which acts as the deployment's
-   code identity, and `working_memory.*` and `conversation.update`, where `run_id` scopes
-   or binds the row. A read is labelled with it. A call that takes no run still carries
+   code identity, `working_memory.*` and `conversation.update`, where `run_id` scopes
+   or binds the row, and `session.brief_save`, where it names the run whose summary the
+   save fills. A read is labelled with it. A call that takes no run still carries
    the id the session's reads are labelled with (`session_label` in `mcp_runs.py`), which
-   `run.begin` records on the run it opens.
-4. **Idempotency key.** An idempotent tool takes `_idempotency_key` (or `idempotency_key`)
-   in its arguments, popped before validation.
+   `run.begin` records on the run it opens. The header names a session only when it is 1
+   to 1,024 visible ASCII characters (`session_id_of` in `mcp_identity.py`); any other
+   value is read as no header, so it opens no run.
+4. **Idempotency key.** A tool whose op is not read-only and not declared `replays=False`
+   takes `_idempotency_key` (or `idempotency_key`) in its arguments, popped before
+   validation; the replay gate ignores the key on any other op.
 5. **Arguments** (`_validated_input`). The misspelled-argument refusal, then validation. A
    failure is an `isError` result with the field errors, the likely intended field for
-   each unknown key, the op's arguments and an example call (`arg_feedback.py`).
+   each unknown key, the op's arguments and an example call (`arg_feedback.py`), in which
+   a credential argument's string, array or object reads `…`
+   ([wrong arguments](../reference/mcp.md#errors)).
 6. **Authorize** (`_authorize_call`), the shared gate.
-7. **Admission** (`_admission_refusal`): traffic class, history policy, rate limit. On a 429
-   with a short hint the transport waits once and re-checks (at most
-   `LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S`).
-8. **Idempotency replay**, for an admitted caller only.
+7. **Admission** (`_admission_refusal`): traffic class, the namespace rate tier, what an
+   admitted call leaves, read scope, history policy. On a 429 with a short hint the
+   transport waits once and re-checks (at most `LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S`).
+8. **Idempotency replay**, for an admitted caller only, who holds each role the stored
+   answer records; the stored answer of a call by a row's id, once the caller also holds
+   the op's role on the namespace it records.
 9. **Handler.**
 10. **Response.** `structuredContent` drops ranking and accounting detail
     (`lean_results.py`; `explain=true` keeps it) and carries `ignored_args`.
@@ -303,7 +428,7 @@ One image serves every role. Settings decide what a process does:
 
 | Mode                | Settings                                                                         | What runs                                                                               |
 | ------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| All-in-one          | `LOOM_BACKGROUND_WORKERS=auto` (default)                                         | Web tier, and the workers in the process that holds the deployment's ClickHouse lease.  |
+| All-in-one          | `LOOM_BACKGROUND_WORKERS=auto` (default)                                         | Web tier, and the workers in the process that holds the deployment's workers lease.     |
 | Web replica         | `LOOM_BACKGROUND_WORKERS=off`                                                    | HTTP, MCP and the dashboard. Refreshes its own revocation snapshot and signing keyring. |
 | Workers             | `LOOM_BACKGROUND_WORKERS=auto`, `LOOM_DEPLOYMENT=1`, `LOOM_SERVES_TRAFFIC=false` | The supervisor and its workers; `/v1/health` still answers.                             |
 | Branch / A-B server | `LOOM_BOOT_MIGRATE=false`, `LOOM_INSTANCE_LABEL=<who>:<what>:<port>`             | Serves a shared ClickHouse without applying migrations; `auto` runs no workers there.   |
@@ -315,19 +440,22 @@ takes no lease: each process runs its own copy of the workers, and unless an `au
 holds the lease the others report `workers_lease_absent`. A workers container runs `auto`.
 
 **Leader election.** `server/workers/leader.py` (`decide_supervisor`, `keep_lease`) elects
-one supervisor per deployment through ClickHouse: key `workers_supervisor` in the Keeper
-lock table `loom._migration_lock` (strict KeeperMap, so of two contenders one write
-lands). Expiry is
-judged on the ClickHouse server's clock. The holder renews every
-`LOOM_SUPERVISOR_LEASE_TTL_S / 6` and stops its workers half the TTL after its last
-renewal, or when a renewal finds another holder; when the holder dies, another `auto`
-process takes the lease after `LOOM_SUPERVISOR_LEASE_TTL_S` (default 30 s). The timings
-are in [failure and recovery](failure-and-recovery.md#background-workers). A graceful stop releases it at once, which is
-how the new colour of a blue/green pair takes over.
+one supervisor per deployment through the lease `workers_supervisor`: under ClickHouse-only
+a key of the Keeper lock table `loom._migration_lock` (strict KeeperMap, so of two
+contenders one write lands), its expiry judged on the ClickHouse server's clock; under the
+Postgres authority a row of `loom.leases`, judged on the Postgres clock, which the holder
+renews on a session of its own. The holder renews every `LOOM_SUPERVISOR_LEASE_TTL_S / 6`
+and stops its workers half the TTL after its last renewal, or when a renewal finds another
+holder; when the holder dies, another `auto` process takes the lease after
+`LOOM_SUPERVISOR_LEASE_TTL_S` (default 30 s). The timings are in [failure and
+recovery](failure-and-recovery.md#background-workers). A graceful stop releases it at once,
+which is how the new colour of a blue/green pair takes over.
 
-**Why ClickHouse:** the processes that may run the workers span containers and hosts,
-and ClickHouse is the one thing they all share. Several hosts can run `auto`; one runs the
-workers ([capacity](failure-and-recovery.md#background-workers)).
+**Why the deployment's store:** the processes that may run the workers span containers and
+hosts and share nothing but the deployment's stores; the election lives in the one that
+holds its leases (ClickHouse under ClickHouse-only, Postgres under the Postgres authority).
+Several hosts can run `auto`; one runs the workers
+([capacity](failure-and-recovery.md#background-workers)).
 
 ## Boot
 
@@ -360,12 +488,21 @@ The `lifespan` in `server/main.py` runs in every process, in this order (its ste
    `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`; the workers child process adopts them too. A
    live setting's override is laid over the process's own `settings`, so code reads it as
    `settings.<field>` ([runtime settings](../operations/runtime-settings.md)).
-9. **Start the workers** in the leader, and the lease loop in `auto` (and in `on` under
-   the Postgres authority, where the cell gate starts and stops them).
-10. **Provider report.** Log the resolved LLM provider and probe the embedder's dimension.
-11. **Vector features.** Probe the quantized-codes read setting, patch parts and whether
+9. **Start the workers** in the leader.
+10. **Freeze the startup heap** (`boot.freeze_startup_heap`): `gc.collect()`, then
+    `gc.freeze()`, once the embedder is built (the local one imports its inference runtime
+    then) and the inline workers' modules are imported, and before any worker runs, so no
+    pass's state is frozen with startup's. A later full collection skips what startup built
+    and walks what requests, worker passes and the steps below allocate, so it stops the
+    event loop for tens of milliseconds, not hundreds. The workers child process freezes the
+    same way once its workers are built. A process that takes the lease later imports its
+    inline workers' modules after its freeze.
+11. **Start the lease loop** in `auto` (and in `on` under the Postgres authority, where the
+    cell gate starts and stops the workers).
+12. **Provider report.** Log the resolved LLM provider and probe the embedder's dimension.
+13. **Vector features.** Probe the quantized-codes read setting, patch parts and whether
     inserts can skip the vector-index build.
-12. **Calibrate** similarity thresholds from the embedder (`LOOM_ADAPTIVE_THRESHOLDS`). A
+14. **Calibrate** similarity thresholds from the embedder (`LOOM_ADAPTIVE_THRESHOLDS`). A
     failure never fails boot; the scalar settings apply.
 
 Shutdown reverses this: stop the loops, drain the workers (10 s), release the lease, drain
@@ -464,7 +601,15 @@ not atomic ([failure and recovery](failure-and-recovery.md)).
 ### The identity tuple
 
 Every memory row carries `(org, namespace, agent, user_id, session_id)`: the first three
-required, the rest default `'-'`. Every other tenant table carries at least
+required, the rest default `'-'`. An op that addresses a memory by its whole identity
+reads an empty `user_id` or `session_id` as `'-'`, so a write and the reads of its key
+address one row: the ops built on the shared identity model (`memory.set`, `memory.get`,
+`memory.list`, `memory.history` among them), `memory.promote`, and `memory.copy_to` for
+the source row's `from_user_id` and `from_session_id`. `memory.update` and
+`memory.amend` read an empty value as any user or session, and `memory.search` and
+`memory.changes` take the two as optional filters, so none of those four turns an empty
+value into `'-'`.
+Every other tenant table carries at least
 `(org, namespace)`. On memory writes the server stamps `actor` (`human:<subject>` /
 `process:<subject>`, `server.memory.app.provenance.writer_actor`) and `source_class`
 (`server.memory.domain.provenance.source_class_for`), never taken from the body except a declared downgrade to `derived`,
@@ -504,32 +649,37 @@ combinations of these. See [memory](../concepts/memory.md).
 - No gate runs after a refusal. An anonymous request never reaches the body parser, the
   ledger, the limiter or the replay cache when auth is on.
 - The rate limiter keys on the verified token's org. A replay is served only to the
-  caller, org and op that produced it.
+  caller, org and op that produced it, while that caller holds each role its handler
+  was admitted at on a namespace by the gate's check, and for a call by a row's id only
+  while that caller holds the op's role on the namespace that held the row.
 - Authentication and authorization fail closed; traffic classification and rate limiting
   fail open, counted.
 - Over MCP, a refusal is a result with `isError: true`; only 401 and 5xx are JSON-RPC
   errors.
 - A process is the deployment or carries a `LOOM_INSTANCE_LABEL`. A failed boot migration
   stops it before any worker starts.
-- At most one process of the deployment holds the supervisor lease under `auto`.
+- At most one process of the deployment holds the supervisor lease under `auto`. Under the
+  Postgres authority this needs `LOOM_PG_DURABILITY=synchronous` and an HA manager that
+  keeps the synchronous set ([background
+  workers](failure-and-recovery.md#background-workers)).
 - ClickHouse is the system of record for every memory-plane row.
 - The server, not the caller, stamps `actor` and `source_class` on memory writes.
 
 ## Source entry points
 
-| What                      | Where                                                                                                                |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| App, lifespan, health     | `server/main.py`; the lifespan's boot and shutdown steps in `server/boot.py`; `GET /v1/health` in `server/health.py` |
-| Operation declaration     | `server/operations/base.py` (`Operation`, `Role`); registry in `server/operations/registry.py`                       |
-| HTTP route and phases     | `server/transport/http.py` (`build_router`, `_make_endpoint`); `server/transport/post_rows.py` (`post_handler_rows`) |
-| Shared admission          | `server/transport/gates.py`                                                                                          |
-| Unknown arguments         | `server/transport/arg_check.py`, `server/transport/arg_feedback.py`                                                  |
-| Idempotency cache         | `server/core/idempotency.py`                                                                                         |
-| MCP dispatch and refusals | `server/transport/mcp.py`, `mcp_call.py` (`_call_tool`), `mcp_op.py`, `mcp_refusals.py`                              |
-| ClickHouse client         | `server/core/ch.py` (`get_client`, `set_query_tag`)                                                                  |
-| Workers and leader        | `server/workers/registry.py`, `supervisor.py`, `leader.py`                                                           |
-| Migration lease           | `server/core/schema/migrate.py`, `server/core/schema/migrate_lease.py`                                               |
-| Layering gate             | `tests/unit/test_transport_layering.py`                                                                              |
+| What                      | Where                                                                                                                                                           |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| App, lifespan, health     | `server/main.py`; the lifespan's boot and shutdown steps in `server/boot.py`; `GET /v1/health` in `server/health.py`                                            |
+| Operation declaration     | `server/operations/base.py` (`Operation`, `Role`); registry in `server/operations/registry.py`                                                                  |
+| HTTP route and phases     | `server/transport/http.py` (`build_router`, `_make_endpoint`); `server/transport/post_rows.py` (`post_handler_rows`)                                            |
+| Shared admission          | `server/transport/gates.py`                                                                                                                                     |
+| Unknown arguments         | `server/operations/arguments.py`, `server/transport/arg_check.py`, `server/transport/arg_feedback.py`; the bound on listed names: `server/core/listed_names.py` |
+| Idempotency cache         | `server/core/idempotency.py`                                                                                                                                    |
+| MCP dispatch and refusals | `server/transport/mcp.py`, `mcp_call.py` (`_call_tool`), `mcp_op.py`, `mcp_refusals.py`                                                                         |
+| ClickHouse client         | `server/core/ch.py` (`get_client`, `set_query_tag`)                                                                                                             |
+| Workers and leader        | `server/workers/registry.py`, `supervisor.py`, `leader.py`                                                                                                      |
+| Migration lease           | `server/core/schema/migrate.py`, `server/core/schema/migrate_lease.py`                                                                                          |
+| Layering gate             | `tests/unit/test_transport_layering.py`                                                                                                                         |
 
 ## Related
 

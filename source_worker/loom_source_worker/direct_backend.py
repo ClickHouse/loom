@@ -8,13 +8,11 @@ import json
 import re
 import time
 from dataclasses import asdict, dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
 
-import httpx
-
-from ._syntax import MAX_METADATA_BYTES, https_origin, visible_ascii
+from ._syntax import https_origin, link_origin, visible_ascii
 from .credential_store import MAX_SCOPE_CHARS, CredentialRecord, TokenRecord, _realm
 from .mcp_client import (
     ErrorCode,
@@ -24,8 +22,23 @@ from .mcp_client import (
     MCPSourceError,
     _endpoint_url,
 )
-from .protocol import ConnectionBinding, ReadBinding
-from .read_service import BoundReader, CurrentAccess, Document, FailureCode, ReadFailure
+from .protocol import (
+    AccountBinding,
+    CapabilityReport,
+    ConnectionBinding,
+    ReadBinding,
+    WatchGrant,
+)
+from .read_service import (
+    BoundReader,
+    CurrentAccess,
+    Document,
+    FailureCode,
+    Listing,
+    ReadFailure,
+    Watched,
+)
+from .watch import Notice, WatchRegistry
 
 # The MCP client codes a caller can act on; every other code reads as unsupported.
 _FAILURES: dict[ErrorCode, FailureCode] = {
@@ -135,26 +148,22 @@ class ApprovedProfile:
     @property
     def digest(self) -> str:
         fields = asdict(self)
+        # An absent block is not hashed: a profile without one has the digest its
+        # records and approvals are bound to, whatever build computes it.
         if self.authorization is None:
-            # An absent block is not hashed: a profile without one has the digest its
-            # records and approvals are bound to, whatever build computes it.
             del fields["authorization"]
+        if self.config.search is None:
+            del fields["config"]["search"]
+        read = self.config.read
+        if read is not None:
+            if read.fields is None:
+                del fields["config"]["read"]["fields"]
+            else:
+                fields["config"]["read"]["fields"] = read.fields.model_dump(mode="json")
         payload = json.dumps(
             fields, allow_nan=False, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode()
         return hashlib.sha256(payload).hexdigest()
-
-
-def _link_origin(value: str) -> str | None:
-    if not visible_ascii(value, MAX_METADATA_BYTES):
-        return None
-    try:
-        url = httpx.URL(value)
-    except httpx.InvalidURL:
-        return None
-    if url.scheme != "https" or not url.host or url.userinfo:
-        return None
-    return str(url.copy_with(path="/", query=None, fragment=None)).removesuffix("/")
 
 
 class CredentialStore(Protocol):
@@ -215,18 +224,20 @@ class _MCPReader:
     profile: ApprovedProfile
     # The token record of an `oauth` record, loaded when the read was resolved.
     token: TokenRecord | None = None
+    # The worker's watching sessions; without one the account is not watched.
+    watches: WatchRegistry | None = None
 
     @property
     def binding(self) -> ConnectionBinding:
         return self.record.binding
 
-    async def read_exact(
-        self, resource_id: str, *, authorize: CurrentAccess, deadline: float
-    ) -> Document:
-        bearer = _bearer(self.record, self.profile, self.token)
-        if bearer is not None and bearer.token in resource_id:
-            raise ReadFailure("denied")
-
+    def _client(
+        self,
+        bearer: MCPBearer | None,
+        authorize: CurrentAccess,
+        deadline: float,
+        on_notice: Notice | None = None,
+    ) -> MCPSourceClient:
         async def require_current() -> None:
             try:
                 await authorize()
@@ -234,10 +245,95 @@ class _MCPReader:
                 # Keep the check's own code: a backend outage is not a revocation.
                 raise MCPSourceError(_CHECK_CODES.get(failure.code, "denied")) from None
 
-        try:
-            async with MCPSourceClient(
+        if on_notice is None:
+            return MCPSourceClient(
                 self.profile.config, bearer, validate_access=require_current, deadline=deadline
-            ) as client:
+            )
+        return MCPSourceClient(
+            self.profile.config,
+            bearer,
+            validate_access=require_current,
+            deadline=deadline,
+            watching=True,
+            on_notice=on_notice,
+        )
+
+    async def watch(
+        self, grant: WatchGrant, ids: tuple[str, ...], *, authorize: CurrentAccess, deadline: float
+    ) -> Watched:
+        """Watch `ids` on the connection's session, opened with the credential a read
+        resolves and checked by `authorize` before every upstream request."""
+        bearer = _bearer(self.record, self.profile, self.token)
+        if bearer is not None and any(bearer.token in identity for identity in ids):
+            raise ReadFailure("denied")
+        # A subscription names a resource address, and a mapped read's ids are not
+        # addresses.
+        if self.watches is None or self.profile.config.read is not None:
+            return Watched(watching=False)
+
+        def open_client(on_notice: Notice) -> MCPSourceClient:
+            return self._client(bearer, authorize, deadline, on_notice)
+
+        try:
+            return await self.watches.watch(grant, ids, open_client, deadline=deadline)
+        except MCPSourceError as error:
+            raise ReadFailure(_FAILURES.get(error.code, "unsupported")) from None
+
+    async def list_page(
+        self,
+        operation: Literal["list", "search"],
+        query: str,
+        cursor: str | None,
+        *,
+        authorize: CurrentAccess,
+        deadline: float,
+    ) -> Listing:
+        config = self.profile.config
+        bearer = _bearer(self.record, self.profile, self.token)
+        if bearer is not None and any(bearer.token in sent for sent in (query, cursor or "")):
+            raise ReadFailure("denied")
+        # A search needs the mapping. A listed id is the id a read takes, and a mapped
+        # read takes no resource URI.
+        if operation == "search":
+            supported = config.search is not None
+        else:
+            supported = config.read is None
+        if not supported:
+            raise ReadFailure("unsupported")
+        try:
+            async with self._client(bearer, authorize, deadline) as client:
+                if operation == "search":
+                    page = await client.search(query, cursor)
+                else:
+                    page = await client.list_resources(cursor)
+        except MCPSourceError as error:
+            # `forbidden` is the upstream's verdict on one resource, and a listing names
+            # none: its 403 is a plain refusal.
+            code = "denied" if error.code == "forbidden" else error.code
+            raise ReadFailure(_FAILURES.get(code, "unsupported")) from None
+        returned = (*(value for item in page.items for value in item), page.next_cursor or "")
+        if bearer is not None and any(bearer.token in value for value in returned):
+            raise ReadFailure("unsupported")
+        return Listing(page.items, page.next_cursor, page.complete)
+
+    async def capabilities(self, *, authorize: CurrentAccess, deadline: float) -> CapabilityReport:
+        """What the account's server offers, with the credential a read resolves and
+        under the profile's limits."""
+        bearer = _bearer(self.record, self.profile, self.token)
+        try:
+            async with self._client(bearer, authorize, deadline) as client:
+                return await client.capabilities()
+        except MCPSourceError as error:
+            raise ReadFailure(_FAILURES.get(error.code, "unsupported")) from None
+
+    async def read_exact(
+        self, resource_id: str, *, authorize: CurrentAccess, deadline: float
+    ) -> Document:
+        bearer = _bearer(self.record, self.profile, self.token)
+        if bearer is not None and bearer.token in resource_id:
+            raise ReadFailure("denied")
+        try:
+            async with self._client(bearer, authorize, deadline) as client:
                 item = await client.read(resource_id)
         except MCPSourceError as error:
             if error.code == "forbidden":
@@ -246,7 +342,7 @@ class _MCPReader:
         returned = (item.text, item.title, item.uri, item.mime_type, item.revision or "")
         if bearer is not None and any(bearer.token in value for value in returned):
             raise ReadFailure("unsupported")
-        link = item.uri if _link_origin(item.uri) in self.profile.link_origins else None
+        link = item.uri if link_origin(item.uri) in self.profile.link_origins else None
         return Document(
             resource_id=item.resource_id,
             title=item.title,
@@ -258,9 +354,15 @@ class _MCPReader:
 
 
 class DirectBackend:
-    def __init__(self, store: CredentialStore, profiles: tuple[ApprovedProfile, ...]) -> None:
+    def __init__(
+        self,
+        store: CredentialStore,
+        profiles: tuple[ApprovedProfile, ...],
+        watches: WatchRegistry | None = None,
+    ) -> None:
         # Startup refuses an empty, oversized or duplicated profile list.
         self._store = store
+        self._watches = watches
         self._profiles = {profile.digest: profile for profile in copy.deepcopy(profiles)}
         self._refresh: TokenRefresh | None = None
 
@@ -299,13 +401,13 @@ class DirectBackend:
             return token
         return await self._refresh(connection_id, block, audience, token, version)
 
-    async def resolve(self, binding: ReadBinding) -> BoundReader:
+    async def resolve(self, binding: ReadBinding | AccountBinding) -> BoundReader:
         record, profile = await self._resolve(
             binding.org, binding.profile_digest, binding.connection_id
         )
-        return _MCPReader(record, profile, await self._token(record, profile))
+        return _MCPReader(record, profile, await self._token(record, profile), self._watches)
 
-    async def current(self, binding: ReadBinding) -> ConnectionBinding:
+    async def current(self, binding: ReadBinding | AccountBinding) -> ConnectionBinding:
         """The binding record alone: the recheck before each upstream request reads no
         token record and refreshes none."""
         record, _ = await self._resolve(binding.org, binding.profile_digest, binding.connection_id)

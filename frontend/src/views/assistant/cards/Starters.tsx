@@ -132,8 +132,9 @@ export function Starters({
           More questions
         </Button>
       )}
-      {/* With the chat off nothing asks a model, and nothing costs one; while the assistant
-          cannot answer the box would do nothing, so it is not shown. */}
+      {/* With the chat off nothing asks the chat's model (only an admin's entity type drafts
+          on the tune card call one); while the assistant cannot answer the box would do
+          nothing, so it is not shown. */}
       {!chatOff() && cannotAnswer === null && (
         <div className="space-y-0.5">
           <Checkbox

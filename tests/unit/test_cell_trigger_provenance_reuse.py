@@ -18,22 +18,22 @@ from tests.unit.test_cell_trigger_ci_creator import protocol_reader as protocol_
 # Frozen independently from the specified typed rows and length-prefixed chain format.
 FROZEN_CHAINS = {
     "delivery1": [
-        "51bd6e8908f2494690b42922fa9febb90c54795fbfbb0a6fc54985f2b932c31d",
-        "51bd6e8908f2494690b42922fa9febb90c54795fbfbb0a6fc54985f2b932c31d",
-        "54be88fc192eff14e61baa778cf1df9bc1139e8263262e70d42983e5469d6239",
-        "fcf23a1ee95f236c09e2e3fd10ef8ffa8ead9d86dc9203fe8db39cb399fbbbf2",
+        "93d9bd2ce5a885cce034db052f2085780581580913bafb4aee525488427c772c",
+        "93d9bd2ce5a885cce034db052f2085780581580913bafb4aee525488427c772c",
+        "80d1a4e3d268088bf628ad5953a251ed8476aefd51612780abc87142d66f2b2a",
+        "0659e9bb9bc6233b4be25f2b1924de03f89c68e6061529b8b9039e4df50b4b3d",
     ],
     "delivery2": [
-        "f73f3b3be6c5fd24463ed9502e31df23c58c3064b51dc0aa4299cd27bebc1027",
-        "f73f3b3be6c5fd24463ed9502e31df23c58c3064b51dc0aa4299cd27bebc1027",
-        "da18067ae8443825622dda7ed41c789c9414441cbdd58d8a6f1a38884caf3927",
-        "e0907c09e6ad430fd278bb28a77d3431ca2ffccd043c76f73f63e0993d237313",
+        "b0358861141995952678c54e7d070bfcee3862c3d0eaaa1082403d5f120d3376",
+        "b0358861141995952678c54e7d070bfcee3862c3d0eaaa1082403d5f120d3376",
+        "0e8a885f5d5ded03ee6ba8d0be8ab1c5d27659bccc8240cd982770292841568d",
+        "139ac33723176e92a8c11b1e90745133ad9e974f9a2863175c63f036742e4fae",
     ],
     "api": [
         "78a3c6e80c1664b376cdf33619b47146c51d2b1740b2b69349446d937e45f45c",
         "78a3c6e80c1664b376cdf33619b47146c51d2b1740b2b69349446d937e45f45c",
-        "e8d048f64d6f860160e0f1c92b578dc6ebffcd4d96b8720265650339d8b17d9b",
-        "fcf23a1ee95f236c09e2e3fd10ef8ffa8ead9d86dc9203fe8db39cb399fbbbf2",
+        "328d0d840c7a6e2d296741aa27fd1eadfe52aea61e8193c554c8e4c4dd5527f4",
+        "0659e9bb9bc6233b4be25f2b1924de03f89c68e6061529b8b9039e4df50b4b3d",
     ],
 }
 
@@ -67,6 +67,8 @@ def _row_and_audit(specification, index, api):
         content_sha256=content,
         actor="process:benchmark",
         source_class="asserted",
+        capture_origin="",
+        capture_sha256="",
     )
     subject = json.dumps(
         dict(
@@ -116,7 +118,7 @@ def _case(native, count, api):
     items, stored, memories, audits, expected = [], [], [], [], []
     for index in range(count):
         row, audit = _row_and_audit(specification, index, api)
-        assert set(row) == set(specification["memory_fields"]) and len(row) == 62
+        assert set(row) == set(specification["memory_fields"]) and len(row) == 65
         item = dict(
             kind="api" if api else "delivery",
             key=row["memory_key"],

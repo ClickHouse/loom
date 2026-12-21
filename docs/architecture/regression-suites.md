@@ -1,11 +1,12 @@
 # Regression suites
 
-A regression suite is a record of one namespace: a name, the memory keys and key prefixes
-it covers, and a set of cases that a change to those keys must not break. Each publish
+A regression suite is a record of one namespace: a name, the memory keys, key prefixes
+and document addresses it covers, and a set of cases that a change to those must not
+break. Each publish
 writes one frozen revision. Loom stores suites and serves them to the namespace's
 administrators; the job that runs the cases and grades the answers is outside Loom. The
-job records how each case went for one content of a covered key, and Loom derives the
-state of that content from what was recorded.
+job records how each case went for one content of a covered key or document, and Loom
+derives the state of that content from what was recorded.
 [Regression suites](../features/regression-suites.md) in the features section is the
 maintainer's guide.
 
@@ -39,6 +40,8 @@ the token (`writer_actor`).
 | `cases`                              | The cases, text included, as canonical JSON: sorted by id, sorted keys, compact. |
 | `written_by`, `written_at`           | The publishing actor and the time.                                               |
 | `required`                           | 1 or 0 when the revision states the requirement, -1 when it states none.         |
+| `source_uris`, `source_uri_prefixes` | The document selection a revision states, sorted and without duplicates.         |
+| `documents_stated`                   | 1 when the revision states a document selection, -1 when it states none.         |
 
 A revision is one row and is never rewritten, so a merge has nothing to collapse and a
 read needs no `FINAL`. The current revisions of a namespace are one aggregate: per suite,
@@ -53,10 +56,53 @@ build without the column inserts a revision that states none (the column's defau
 so the revision it publishes keeps the requirement of the one before it. A suite no
 revision stated a requirement for is not required.
 
+The document selection is read the same way, as
+`argMaxIf((source_uris, source_uri_prefixes), revision, documents_stated >= 0)`: the two
+arrays of the newest revision that states a selection, taken as one tuple. No read
+serves a revision's own arrays. A revision that states no selection holds two empty
+arrays and `documents_stated = -1`, which is the row a build without the columns
+inserts, so the selection in force is kept through it. A suite no revision stated a
+selection for selects no document. A read of a named revision reads the revisions at or
+below it, so it answers the selection in force at that revision.
+
+The selection is read from the newest stating revision, and not from the head row,
+because a publish through a build without the columns, and a publish by a client that
+does not send the fields, would otherwise drop the suite's documents with no audit row
+that says so.
+
+`loom.knowledge_suite_results` holds `target_kind`, `'memory'` by default and
+`'document'` for a result about a document, whose address is then stored in
+`memory_key` ([results](#results)).
+
 The table sets `index_granularity = 64`: it is small and every read names one namespace,
 so a small granule keeps a read from loading other namespaces' rows. The value is set
 when the table is created, because a self-hosted server refuses to change it on a table
 that holds parts.
+
+### Under the Postgres authority
+
+Under the Postgres authority the suites live in Postgres alone, in
+`loom.suite_revisions`, `loom.suite_result_sets` and `loom.suite_drafts`
+(`server/knowledge/store/pg_suites.py`): no read or write sends a ClickHouse statement
+([rolling upgrades](rolling-upgrades.md), "The regression suites in Postgres").
+
+- A write (publish, `submit_results`, `add_draft`, `dismiss_drafts`) runs one Postgres
+  transaction on a short dedicated session that holds the namespace's suite lock, waited
+  for 2 s, then 503. A publish holds it exclusive and takes no claim; the other writes
+  hold it shared, so they do not wait for each other. A cancelled request still runs the
+  transaction to its end.
+- A read is one Postgres statement: a suite's head is its highest revision, and the
+  requirement and the document selection each come from the highest revision at or
+  below it that states one. A draft is pending while no dismissal and no revision of its
+  suite names it.
+- A process that boots under the Postgres authority first copies the rows a
+  ClickHouse-only deployment left in the three ClickHouse tables, once
+  (`server/knowledge/app/suites_boot.py`). It walks the namespaces in key order and
+  copies each a page at a time, each page under the namespace's lock held shared, and
+  records the last namespace it copied, so a boot cut short goes on from there and
+  processes booting together share the walk. A copy's id is derived from the row, so a
+  second copy inserts nothing. Once the walk ends, `loom.suites_backfill` records it and
+  no later boot copies.
 
 ## Publishing
 
@@ -64,29 +110,48 @@ that holds parts.
 In order:
 
 1. A personal collection is refused: it has no suite.
-2. The body is checked without a read (`server/knowledge/domain/suites.py`): one case per
-   id, the field each kind needs, a first revision that covers something, a case for a
-   suite that covers something. A refusal names the case id and the field, never text.
-3. The fleet gate: 503 unless every live replica can erase a suite, and for a body with
-   `required: true` unless every live replica checks a required suite before an accept
-   ([rolling upgrades](#rolling-upgrades)).
-4. A claim on the namespace's suites, held for the rest of the call. A publish that
-   cannot take it within 5 seconds answers 503.
-5. Under the claim, two reads: the current revision of every suite of the namespace
-   (coverage only) and this suite's current row with its cases.
-6. The origin rule (below), which needs the stored cases.
-7. The document equal to the current revision answers `written=false`. A document made
+2. The cases are checked without a read (`server/knowledge/domain/suites.py`): one case
+   per id and the field each kind needs. A refusal names the case id and the field,
+   never text. Each case's evidence pins are checked the same way
+   (`server/knowledge/domain/suite_pins.py`): a pin of another namespace, one without
+   the field its kind names it by and a repeated pin are refused before any read, so
+   the refusal of another namespace's item says nothing of what that namespace holds.
+3. The fleet gate: 503 unless every live replica can erase a suite, for a body with
+   `required: true` unless every live replica checks a required suite before an accept,
+   for a body whose `source_uris` or `source_uri_prefixes` holds an entry unless
+   every live replica stores a document selection, and for a body with a pin unless
+   every live replica stores pins ([rolling upgrades](#rolling-upgrades)). The highest
+   of the four is the one checked.
+4. Pin resolution, for a body with a pin (below). It reads before the claim, so the
+   claim's work stays bounded; a head that moved meanwhile answers `conflict` in step 8.
+5. A claim on the namespace's suites, held for the rest of the call. A publish that
+   cannot take it within 5 seconds answers 503. Under the Postgres authority, the
+   namespace's suite lock held exclusive instead, waited for 2 seconds.
+6. Under the claim or the lock, two reads: the current revision of every suite of the
+   namespace (coverage only) and this suite's current row with its cases.
+7. The coverage rules, on the selections in force after the publish: a first revision
+   covers a key, a key prefix, a document address or an address prefix, and a suite
+   that covers something holds a case. Then the origin rule (below), which needs the
+   stored cases.
+8. The document equal to the current revision answers `written=false`. A document made
    from an older revision answers `conflict=true` with the current revision. Neither
    writes.
-8. A selection that overlaps another suite's current revision, or a new suite in a
-   namespace that holds 200, is refused with 409.
-9. When the publish turns the requirement on or lowers it, the audit row
-   `knowledge.suites.requirement` ([a required suite](#a-required-suite)). A row that
-   cannot be written fails the publish with 503.
-10. One insert at `revision + 1`.
+9. A selection that overlaps another suite's, or a new suite in a namespace that holds
+   200, is refused with 409.
+10. When the publish turns the requirement on or lowers it, the audit row
+    `knowledge.suites.requirement` ([a required suite](#a-required-suite)). A row that
+    cannot be written fails the publish with 503.
+11. One insert at `revision + 1`.
 
-The requirement is part of the document that step 7 compares: `required` omitted takes
+The requirement is part of the document that step 8 compares: `required` omitted takes
 the current revision's value, so a body that only changes it writes a revision.
+
+The document selection is part of it too. A body that omits `source_uris` and
+`source_uri_prefixes` keeps the selection in force, and its revision states none. A
+body that sends either states the selection: a list, an empty one included, replaces
+its part, and the part left out is kept. The revision then stores both parts as they
+are in force after it. Step 8 compares the selections in force, so a file published as
+`knowledge.suites.get` served it, with the two lists it carries, writes nothing.
 
 The claim is what makes the revision a compare-and-set. The table keeps every row it is
 given, so two publishes that both read revision 3 would both insert revision 4. The
@@ -95,8 +160,54 @@ the namespace. It is taken with settled writes: an insert sent under the claim e
 before the claim can pass to another publish, so the insert of a cancelled or timed-out
 call cannot land after the next publish has read the head.
 
-Keys and prefixes are stored sorted and without duplicates and cases sorted by id, so a
-reordered file is the same document and writes nothing.
+Keys and prefixes are stored sorted and without duplicates, cases sorted by id and a
+case's pins sorted by what they name, so a reordered file is the same document and
+writes nothing.
+
+### Evidence pins
+
+A case's pins are stored inside the case, in `cases`, each with the item's revision and
+digest at the publish; a case without pins stores no `pins` key, so its text is the one
+a build without pins stores. Pin resolution (`server/knowledge/app/suite_pins.py`) first
+keeps every pin that names, with its revision, a pin the same case holds in the revision
+the publish edits (`expected_revision`): that pin is stored as it is, digest included,
+with no read, so a file made from `get` publishes again unchanged and a drifted pin stays
+drifted. Every other pin is resolved to its item's current revision and digest: one read
+a kind and batch of 200 items, one after another. The head read and these reads are
+sequentially consistent, so an item written just before the publish is pinned at that
+write. A pin of no item answers `pin_not_found`, and one that asks for a revision that
+is not the current one `pin_not_current`.
+
+The reads are the stores' own, in the suite's namespace only, and only of the
+namespace's own items: `document_heads` for a document, keeping only a head with no
+user and leaving out a copy no read serves (`copy_freshness.served`); the memory read
+behind `memory.get` with no agent, user or session filter beyond the namespace's own
+rows (`namespace_rows_by_keys`), which serves no row graded `high` and no pending
+proposal; and the code index's live file rows for a file. A pin's answer therefore
+never depends on who asks. Of a key several agents hold at the namespace level, the pin
+follows the row a read with no agent filter serves, the newest, so a newer write by any
+agent reads as drift. Under the Postgres authority the document and memory reads go to
+Postgres, so a write ClickHouse has not received yet does not read as drift. A memory
+row is read only for its version and the digest of its value: the value is
+never kept, logged or served. A resolution fetches each pinned row's value and hashes it
+as `memory.get` does, rather than taking the stored `content_sha256` with no value: the
+stored hash differs from the served one for some values (an object with a null member),
+and a row stored without a hash has none, so only the served hash gives every pin the
+digest a read of that version answers. A drift read, which a covered write, an
+acceptance, the proposals listing and `get` each make, first reads each pinned key's
+row by its key columns alone (`namespace_head_versions`), one statement a batch of 200
+keys built from the same locate as the value read, so the two pick the same row. A
+version row changes in place only by a redaction, so a row still at a version the pins
+stored, and not redacted, serves the value they hashed, and their digest stands. Only
+the values of the other keys, written, deleted or redacted since the publish, are
+fetched and hashed. A pinned key that did not change therefore costs no value read,
+whatever the size of its value. Under the Postgres authority a head comes whole either
+way, so the drift read makes one read of the rows and hashes every value.
+
+A case drifts when an item it pins now holds another digest, or no longer exists; a new
+revision with the same digest is no drift. `knowledge.suites.get` reads the current
+digest of every pinned item of the revision it serves and answers the drifted ids; a
+revision without pins reads nothing more.
 
 ### One suite per key
 
@@ -106,8 +217,15 @@ distinct prefix lengths. `suite_for(key)` looks the key up, then each `key[:n]` 
 distinct lengths. A publish is refused when one of its keys is covered by another suite,
 or when one of its prefixes is covered by, or covers, another suite's key or prefix.
 
-A suite published with an empty selection covers nothing and frees its keys. It still
-counts toward the 200 suites, since its revisions stay stored.
+A document address is covered by at most one suite of its namespace as well. An address
+is a document's `source_uri` exactly as it is stored, with no normalization, and an
+address prefix covers every address that starts with it. The same structure and the
+same check run over the suites' document selections in force. Keys and addresses are
+two spaces: a memory key equal to an address overlaps nothing. A selection may name an
+address no document has yet, as it may a key.
+
+A suite whose four selections in force are all empty covers nothing and frees its keys
+and addresses. It still counts toward the 200 suites, since its revisions stay stored.
 
 ### The origin rule
 
@@ -217,11 +335,18 @@ sees the publish.
 
 ## Results
 
-A result set records, for one memory key a suite covers and one exact content of it
-(`content_sha256`), how every case of one suite revision went with that content as the
-candidate and, when the runner sent it, on the published state in the same run
-(`baseline`). A result set is evidence about a proposal. It changes no fact and takes
-no part in belief revision, a pass grants nothing, and no decision reads it.
+A result set records, for one memory key or one document a suite covers and one exact
+content of it (`content_sha256`), how every case of one suite revision went with that
+content as the candidate and, when the runner sent it, on the published state in the
+same run (`baseline`). A result set is evidence about a proposal or about a revision of
+a document. It changes no fact and takes no part in belief revision, a pass grants
+nothing, and no decision reads it.
+
+A request names its target as `memory_key` or as `source_uri`, exactly one: a document
+is named by its address, the `source_uri` exactly as it is stored, with no
+normalization. For a document `content_sha256` is the hash `knowledge.get` serves for a
+stored revision. The server reads no document for a result, so the hash need not name a
+stored revision: a runner records results for a candidate text before it is written.
 
 `loom.knowledge_suite_results` is a plain `MergeTree` ordered by
 `(org, namespace, memory_key, suite, recorded_at)`, insert only, with no partition and
@@ -230,7 +355,8 @@ no TTL, at `index_granularity = 256`.
 | Column                              | Holds                                                                                                                                                                  |
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `org`, `namespace`, `suite`         | The suite.                                                                                                                                                             |
-| `memory_key`, `content_sha256`      | What was run: the key, and the hash of the candidate content.                                                                                                          |
+| `memory_key`, `content_sha256`      | What was run: the key or the document's address, and the hash of the candidate content.                                                                                |
+| `target_kind`                       | `memory` when `memory_key` holds a memory key, the value of a row that names none, and `document` when it holds a document's address.                                  |
 | `suite_revision`                    | The revision whose cases were run.                                                                                                                                     |
 | `case_ids`, `candidate`, `baseline` | Parallel arrays in case id order: each case's outcome with the candidate (`pass`, `fail`, `unavailable`) and on the published state (the same, or `''` when not sent). |
 | `config`                            | What the runner said produced the outcomes; `model` is always present.                                                                                                 |
@@ -239,20 +365,42 @@ no TTL, at `index_granularity = 256`.
 The table holds no case text. A set has no agent, user or session axis: like the suite,
 it is a record of the namespace.
 
+Memory keys and document addresses are two spaces in one column, so the sort key serves
+both. Every insert names `target_kind`, and both reads of the table
+(`server/knowledge/store/suite_results.py`) take the kind as a required argument and
+filter on it beside `memory_key`. A memory key whose text equals a document's address
+reads only its own sets, and the address only its own. Coverage is separate in the same
+way: a key is matched against the suites' key selections and an address against their
+document selections, so a suite that covers the key `a` does not cover the address `a`.
+
 ### Recording a set
 
 `knowledge.suites.submit_results`, in order:
 
 1. Checks without a read (`server/knowledge/domain/suite_state.py`): each case named
    once, and a `config` with a non-empty `model` and pairs in shape.
-2. The fleet gate: 503 unless every live replica can erase a result set
-   ([rolling upgrades](#rolling-upgrades)).
-3. One read of the suite's current revision: what it covers and its case ids, no case
+2. The fleet gate: 503 unless every live replica can erase a result set and, for a
+   document, stores a set's kind ([rolling upgrades](#rolling-upgrades)).
+3. The drifted cases of the revision the request names, read as `results` reads them
+   (`suite_pins.drift_by_suite`) inside `own_write_reads()`: one read of the revision's
+   pins, then the current digests of their items, none without a pin. It runs before
+   the write, so a read that fails stores nothing.
+4. One read of the suite's current revision: what it covers and its case ids, no case
    text. It runs inside `own_write_reads()`.
-4. The refusals: 404 when the suite has no revision, 409 when `revision` is not the
-   current one, 422 when the suite does not cover the key or the outcomes do not name
-   every case of the revision exactly once.
-5. One insert. The answer is the state and counts of the set as sent.
+5. The refusals: 404 when the suite has no revision, 409 when `revision` is not the
+   current one, 422 when the suite does not cover the key or the address, or the
+   outcomes do not name every case of the revision exactly once.
+6. One insert of the set as sent, with the address in `memory_key` and
+   `target_kind = 'document'` for a document. The answer is the state and counts of the
+   set as `results` reads them for this content: a drifted case is counted in `drifted`
+   alone (`suite_state.counts_excluding`), so a job that gates on the answer agrees with
+   the accept.
+
+A request that names both targets, or neither, is refused with 422 before any of this.
+A namespace whose suites select no document covers no address, so every submit for one
+is refused there, as is a submit for an address under a suite that covers only keys.
+The audit row of a submit names the address as `source_uri` where a memory key's row
+names `memory_key`, with the same counts and `config` keys and no case id.
 
 The submit reads no memory row, so a set for a hash that no proposal holds is stored. A
 set is complete by construction: a case that could not run is sent as `unavailable`,
@@ -275,6 +423,37 @@ for `(key, S, H, N)`:
 
 No evidence is no verdict: an unavailable case and an absent set read `missing`, never
 `satisfied`.
+
+A case whose [pinned evidence](#evidence-pins) drifted is no evidence either. At the
+current revision, a set's drifted cases leave `passed`, `failed` and `unavailable` and
+are counted in `drifted`, and a set with one reads `missing` unless another case failed
+(`suite_state.counts_excluding`, `set_state`). The drifted ids come from one read of the
+pins the covering suites' current revisions hold, made only when a key or address is
+covered, which extracts each pinned case's id and pins inside the statement and answers
+no case text (`suites.pinned_cases`), then the reads of the items' current digests, one
+a kind and batch of 200, one after another, plus the values of the pinned memory rows
+that moved ([evidence pins](#evidence-pins)). The read of the sets then takes the
+deciding set's case ids with its outcomes, as one tuple of one row, so an id is never
+paired with another set's outcome. A suite without pins reads no item and no case id.
+The listing, a held write, an acceptance and a submit's answer read the state through
+this one function, so they agree. A held write's entry and an acceptance carry the
+revision's drifted count also when no set decides, and the refusal names the drift
+before outdated or missing results (`proposal_triage.checks_reason`): the publish that
+pins the current evidence writes a revision, so a run recorded before it would be
+spent.
+
+The function is the same for a document: the key is its address, S the suite whose
+document selection covers the address, and H the hash of one revision's text. A
+rewritten document has another hash, so it reads `outdated` until a set is recorded for
+the new hash, and each earlier revision keeps the state of its own sets.
+`knowledge.suites.results` answers `covered: false` for an address no suite of the
+namespace covers, as for a key.
+
+`server/knowledge/app/suite_checks.py` reads the state of many documents at once
+(`for_documents`), for `(source_uri, content_sha256)` pairs: one read of what the
+suites select, then one aggregate over the sets recorded for the covered addresses. It
+shares its body with the read behind a proposal listing (`for_keys`), so both call the
+one state function.
 
 `knowledge.suites.results` reads the namespace's suite heads (coverage and case ids),
 then one aggregate over the sets of the key under S, grouped by content hash and
@@ -313,36 +492,39 @@ with results recorded the row lists `outdated`, and under a required suite the b
 `checks_required`, whatever the acceptance answers. Serving one state for both needs the
 listing to read each row's whole value.
 
-The checks are read after `only` and `limit`, for the page alone, in two statements:
+The checks are read after `only` and `limit`, for the page alone, in three statements:
 what each suite's current revision covers (no case kind, id or text), then, only when a
-listed key is covered, one aggregate over the sets of the covered keys, grouped by key,
-suite, content hash and revision, that selects each group's deciding outcomes and no
-case id, baseline or `config`. The keys are bound a slice at a time, so a page of long
-keys takes one statement a slice. A slice that holds more than 20,000 groups is not cut,
-since a cut read could drop the group that decides: it is read again in two halves, and
-the read fails only when one key alone holds more. `count_only` reads neither table. The
-reads are plain: a set recorded on another replica shows on the next listing.
+listed key is covered, the pins of the covering revisions (see [The state](#the-state))
+and one aggregate over the sets of the covered keys, grouped by key, suite, content hash
+and revision, that selects each group's deciding outcomes and no case id, baseline or
+`config`. When a covering revision holds a pin, the items it pins are read too, one
+statement a kind and batch of 200 items. The keys are bound a slice at a time, so a page
+of long keys takes one statement a slice. A slice that holds more than 20,000 groups is
+not cut, since a cut read could drop the group that decides: it is read again in two
+halves, and the read fails only when one key alone holds more. `count_only` reads
+neither table. The reads are plain: a set recorded on another replica shows on the next
+listing.
 
-The listing never fails on the checks. When either read fails it answers with `checks`
-null on every row and `checks_unread` in `degraded`: an unread state is never served as
-`satisfied`, and the listing decides nothing.
+The listing never fails on the checks. When any of these reads fails it answers with
+`checks` null on every row and `checks_unread` in `degraded`: an unread state is never
+served as `satisfied`, and the listing decides nothing.
 
 ## A required suite
 
 A suite published with `required: true` makes its checks a condition of an acceptance.
-`memory.proposal_decide` with `accept` reads, for the rows it picked, the same two
-statements as the listing: what each suite's current revision covers, then the deciding
-sets of the covered keys, each for the hash of the value the row serves, which is the
-hash a full read answers and an acceptance sends. A key a
-required suite covers is accepted only when that state is `satisfied` at the current
-revision. Otherwise it answers the code `checks_required` with a sentence that names the
-suite, the revision and what the results say, and stays pending; the other keys of the
-call are decided.
+`memory.proposal_decide` with `accept` reads, for the rows it picked, the same
+statements as the listing: what each suite's current revision covers, then the pins of
+the covering revisions with the items they pin, and the deciding sets of the covered
+keys, each for the hash of the value the row serves, which is the hash a full read
+answers and an acceptance sends. A key a required suite covers is accepted only when
+that state is `satisfied` at the current revision. Otherwise it answers the code
+`checks_required` with a sentence that names the suite, the revision and what the
+results say, and stays pending; the other keys of the call are decided.
 
 - The check is the last refusal of an acceptance, after the proposer, the independence
   and the hash checks, so it never hides one of them and a key it refuses is otherwise
   acceptable.
-- The two reads run one after the other inside the call's sequential reads, so both see
+- The reads run one after the other inside the call's sequential reads, so each sees
   the writes the call's replica has taken. No broad `except` surrounds them: a read that
   fails ends the call with a 5xx before any write. An unread state must not pass as
   satisfied, and the listing's degraded answer has no place on a decision.
@@ -362,8 +544,8 @@ The same condition holds for every write, at the commit boundary of both storage
 authorities. Each commit function (`checked_write` under ClickHouse, `commit_versions`
 under the Postgres memory authority) admits its rows through one function,
 `server/memory/domain/admission.py::admit`, which runs the checks in a fixed order: the
-pending-content permit first, the required suite last. A row both refuse answers the
-permit's 403.
+pending-content permit first, the namespace's review rule next, the required suite last.
+A row more than one of them refuses answers the earliest one's refusal.
 
 - **What is held.** New served content under a covered key. For each identity key of a
   batch the check looks at the batch's newest row. The row is a candidate when it would
@@ -378,19 +560,21 @@ permit's 403.
 - **The read.** The commit function reads the suites before it takes its fences or
   opens its transaction, once for each namespace of the batch, through the client it
   writes with (the process's own under Postgres, whose commit takes none), and hands the
-  answer to the admission: the selections of the namespace's suites, then the counts of
-  the deciding sets only when a required suite covers an asked key. Both statements are
-  sequentially consistent. Nothing is cached: a process that remembered that a
-  namespace has no required suite would write unchecked after another replica served the
-  publish. A batch with no row that would be served makes no read. A requirement
-  published while a write is between its read and its commit holds the next write.
-  The cost is one statement on a write of an uncovered key and two on a covered one.
-  Against the same writes of an uncovered key with a reader that reads nothing
+  answer to the admission: the selections of the namespace's suites, then, only when a
+  required suite covers an asked key, the pins of its current revision, the items they
+  pin and the counts of the deciding sets. The statements are sequentially consistent.
+  Nothing is cached: a process that remembered that a namespace has no required suite
+  would write unchecked after another replica served the publish. A batch with no row
+  that would be served makes no read. A requirement published while a write is between
+  its read and its commit holds the next write. The cost is one statement on a write of
+  an uncovered key and three on a covered one, plus one a kind and batch of 200 pinned
+  items when the covering revision holds a pin. Against the same writes of an uncovered
+  key with a reader that reads nothing
   (`pytest tests/integration/test_required_suite_write_gate.py -m slow -s`), on a machine
   that ran other work, the median write took 13 ms more under the ClickHouse authority
   and 29 ms more under the Postgres memory authority, which is above the 20 ms the
   stress test allows before it applies the latency budget multiplier. The write of a
-  covered key, with its second statement, is not timed.
+  covered key, with its other statements, is not timed.
 - **Total.** An answer names every pair it was asked about. A candidate the answer does
   not name refuses with 503 `BACKEND_UNAVAILABLE`: a read that failed, a process that
   wired no reader and a commit path that made no read all refuse new served content and
@@ -398,12 +582,15 @@ permit's 403.
 - **The refusal.** 409 `CHECKS_REQUIRED`, raised before any insert under both
   authorities. `detail.held` lists up to 50 held keys with the suite, its revision, the
   state, the counts and the content hash that results are recorded under, and
-  `detail.held_total` counts them all. A token narrowed below the namespace is served no
-  state and no counts, and the hash of a row graded `high` is served only to a request
-  that carried the row's value. Any other request reads it: a copy or a move from the
-  row it named, a restore from the key's newest version in `memory.history`, since the
-  key holds no live row. No audit row is written for a pass or a refusal: the write's
-  own audit row and the result sets reconstruct both.
+  `detail.held_total` counts them all. When the first entry counts drifted cases, the
+  message names the publish that pins the current evidence, as an administrator's step,
+  before the results, which count only at the revision that publish writes: a submit
+  cannot clear drift. A token narrowed below the namespace is served no state and no
+  counts, and the hash of a row graded `high` is served only to a request that carried
+  the row's value. Any other request reads it: a copy or a move from the row it named, a
+  restore from the key's newest version in `memory.history`, since the key holds no live
+  row. No audit row is written for a pass or a refusal: the write's own audit row and
+  the result sets reconstruct both.
 - **An acceptance.** `memory.proposal_decide` keeps its own read, so its answer is the
   per-key `checks_required` above. A requirement published during the call is met at the
   commit: the keys it holds are answered `checks_required`, and the others are written.
@@ -445,7 +632,9 @@ is made there, once for all four:
   so `held_total` is 1; 503 when the suites did not answer and the content is not
   already shared. A source graded `high` is refused before the check, so the hash is
   always served. A review of a definition draft clears its writer fence's uncertain
-  mark on the refusal, writes no decision and leaves the draft pending.
+  mark on the refusal, writes no decision and leaves the draft pending. The fence is the
+  org's under ClickHouse-only and the namespace's under the Postgres authority, held with
+  the draft's review claim, both `loom.leases` rows there.
   `memory.promote` refuses a token narrowed below the namespace before the suites are
   read.
 - **What is not held.** A demotion writes a tombstone through another admission. A
@@ -477,7 +666,7 @@ entries out, writes the rest and reports each entry it left out:
 | `memory.set_from_messages`              | A `refused[]` entry with `verdict: checks_required` and no hash: the text is the model's and is not kept. Deferred extraction reports it the same way.         |
 | `memory.import_curated`                 | The section's row has `verdict: rejected_checks_required` and the refusal's message as `rejection_reason`, counted in `rejected`. The other sections are kept. |
 | `memory.consolidate`                    | `clusters_checks_required` counts the clusters left alone.                                                                                                     |
-| `loom import-okf`                       | A refused concept prints its path, the suite and the hash, and is counted in `failed` and in the summary's "refused by a required suite". Exit code 1.         |
+| `loom import`                           | A refused concept prints its path, the suite and the hash, and is counted in `failed` and in the summary's "refused by a required suite". Exit code 1.         |
 | `loom import-recall`                    | Prints the refusal's message for each refused write. Exit code 1.                                                                                              |
 | `loom import-clickgap`                  | Asks once for every lesson before its first write. With a held lesson it prints the count, writes nothing and exits 1.                                         |
 | `loom instance import` into a namespace | The receipt counts the entries as `memories_checks_required`, apart from `memories_not_admitted`.                                                              |
@@ -500,7 +689,10 @@ entries out, writes the rest and reports each entry it left out:
 - **The commit stays the backstop.** A requirement published between that read and the
   commit refuses the batch whole with 409 `CHECKS_REQUIRED` naming every held key.
   `memory.append_batch` is all or nothing and makes no such read: the commit refuses
-  the whole call when one of its keys is held.
+  the whole call when one of its keys is held. A batch a namespace's
+  [review rule](../features/memory/writing.md#the-review-rule) stores as proposals
+  makes no such read either: a proposal is not served, and its acceptance meets the
+  suite.
 - **What it serves.** An entry follows the refusal's rules: a token narrowed below the
   namespace reads `state` as `''` and no counts. A bulk entry and an import item carry
   their value, so their hash is served.
@@ -556,20 +748,132 @@ writes everything or nothing as far as the suites stand at that read.
   writes every row, those of the earlier batches as new versions of the same text.
 - **The cost.** A namespace with no required suite pays one statement more on each
   operation. With one, a rollback adds the version and head reads of the covered keys
-  and one selections and one counts statement a slice of 500; a restore adds one
-  selections statement, the counts of its covered keys and the heads of the rows it
-  would hold.
+  and one selections, one pins and one counts statement a slice of 500; a restore adds
+  one selections statement, the pins and counts of its covered keys and the heads of the
+  rows it would hold. A covering revision that holds a pin adds the reads of the items
+  it pins.
 
 A rollback is a Revise of each reinstated key and a Contract of each removed one; a
 restore is an Expand or a Revise of each row. Only the Expand and the Revise of new
 served text are held.
 
-A requirement is lowered by turning it off, or by removing a key, a prefix or a case
-from a required suite. Each of those, and turning it on, writes
-`knowledge.suites.requirement` with `audit.emit_strict` under the publish's claim and
-before the insert: the suite, the revision before and after, the requirement before and
-after, the keys and prefixes removed and the number of cases removed. The row is not
-fail-open, since a requirement that can be lowered without a record holds nothing.
+A requirement is lowered by turning it off, or by removing a key, a prefix, a document
+address, an address prefix or a case from a required suite. Each of those, and turning
+it on, writes `knowledge.suites.requirement` with `audit.emit_strict` under the
+publish's claim and before the insert: the suite, the revision before and after, the
+requirement before and after, the keys, prefixes, addresses and address prefixes
+removed and the number of cases removed. The row is not fail-open, since a requirement
+that can be lowered without a record holds nothing.
+
+### Every write of a document
+
+A required suite that selects documents holds new text under an address it covers, on
+every route that stores a document row. A document's hash is the `content_sha256` its
+row stores: the hash of its title and text. A write passes when no required suite
+covers its address, when the suite's state for that hash is `satisfied` at its current
+revision, or when the address's live head already holds that hash. The last case is a
+write that stores no new text: a permission, tag or description change, a re-chunk, a
+re-embedding. A deletion, a retirement and a tombstone store no text and are never
+held.
+
+- **One admission, read before anything is stored.** `document_gate.admit`
+  (`server/knowledge/app/document_gate.py`) reads the suites once for the texts a
+  request would store and answers a `DocumentAdmission`: the `(address, hash)` pairs
+  that may be written and the held ones. Each route calls it where it checks that its
+  row is storable: before the original's bytes are stored, before the embedding call
+  and before any chunk row.
+- **The store demands it.** `documents.insert_one` and `documents.insert_many` take
+  the admission as a required argument and refuse, with 503, a live row whose
+  `(org, namespace, source_uri, content_sha256)` the admission does not name. A row
+  with `superseded_at` set needs none. A route that asked the suites about another
+  text, another namespace or nothing therefore stores no row, and
+  `tests/unit/test_document_suite_gate.py` fails when a call of either function passes
+  no admission.
+- **The read is sequential and never cached.** It runs inside sequential reads, so it
+  sees the publishes its replica has taken. A per-process copy of "this namespace has
+  no required suite" would let a replica that did not serve the publish write
+  unchecked. A read that fails refuses the write with 503.
+- **The cost.** A write adds one statement, the selections read. An address a required
+  suite covers adds the read of the covering revision's pins, the reads of the items
+  they pin when it holds one (one a kind and batch of 200, and for documents the read
+  of which copies are served), the counts of its result sets and, unless they are
+  satisfied, the read of its live head.
+- **The refusal.** 409 `CHECKS_REQUIRED`, whose `detail.held` lists each held document
+  with its address, the suite, the revision, the state, the cases by outcome and
+  `content_sha256`: the hash results are recorded under with
+  `knowledge.suites.submit_results` and `source_uri`. A token narrowed below the
+  namespace is served no state and no counts. The sentence an ingest job stores names
+  no state either: `knowledge.ingest_status` serves it to every reader of the job. A
+  refused revision stores nothing: no original, no artifact, no chunk and no document
+  row.
+
+| Route                                      | Where it reads the suites                                          | A held text                                                                   |
+| ------------------------------------------ | ------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| `knowledge.upsert`, `knowledge.add`        | After the check that the row is storable                           | 409                                                                           |
+| `knowledge.update_metadata`                | When a field changes, on the hash of the new title and stored text | 409; a description or tag edit keeps the hash and passes                      |
+| `knowledge.restore`                        | After the storable check, before the source's claim                | 409; the document stays deleted                                               |
+| `knowledge.bulk_add`                       | Once, for the entries it would write                               | The entry is left out and listed in `skipped_checks_required`; the rest lands |
+| `knowledge.move`                           | Once, against the namespace the documents go to, before any claim  | 409 for the whole request; no document moves                                  |
+| `knowledge.ingest`                         | In the job, once the text is extracted and before it is chunked    | The job fails with `checks_required` and the refusal's sentence               |
+| A source's sync turn                       | In the write of each file                                          | The file is recorded as held ([below](#a-held-file-of-a-synced-source))       |
+| A source's repository retag                | In the rewrite of each document, on the hash of the row it stores  | The document is left as it is; the next turn reads it again                   |
+| `knowledge.source.worker.put`              | In the upload's write                                              | 409; counted `failed` and listed ([below](#a-held-put-of-an-assigned-source)) |
+| `loom instance import`                     | In each document's write                                           | Counted `documents_checks_required`; the import goes on                       |
+| A learning candidate promoted to knowledge | In the write                                                       | 409 from `learnings.review`; the candidate stays pending                      |
+
+Why one admission that the store demands: many writers in several modules reach the two
+insert functions, and a check placed in each writer would be missing from the next
+writer added. A required argument turns a missing check into a refusal instead of an
+unchecked row.
+
+#### A held file of a synced source
+
+A sync turn that gets the refusal for a file records it in the source's sync state: the
+file's revision, the address and hash of the text, the suite and what it said. The file
+is counted unconverted under `write_refused:CHECKS_REQUIRED`. It is neither a failure
+nor given up, so the turn does not fail and the stamp moves.
+
+- A later turn that lists the file at the recorded revision skips it with no download,
+  no conversion and no embedding call.
+- Each turn of a source that holds a record reads the suites once for the recorded
+  texts. A text that reads `satisfied`, or that no required suite covers any more, is
+  released, and a turn with a release lists every file, since an incremental listing
+  names only the files changed since the stamp. A read that fails releases nothing.
+- A turn that reaches a released file drops its record, written or not, unless the
+  file is held again, waits on a failed fetch, or its format's extractor cannot be
+  read: a file the turn cannot write does not make every later turn a full listing.
+- A file that changes upstream drops its record and is fetched as any changed file.
+- The record holds 500 files. One past that is counted, and a listing that names it
+  fetches it again.
+- `knowledge.source.list` and `knowledge.source.inspect` serve the first 20 as
+  `sync.checks_held`, each with its hash, and the number of all of them as
+  `sync.checks_held_total`. A token narrowed below the namespace reads no state and no
+  counts. A mirrored source serves neither field.
+
+Why a record and not the given-up list: a given-up file is tried again only when it
+changes upstream, and a held file must be written once results exist for the text it
+already has.
+
+#### A held put of an assigned source
+
+A source assigned to a worker subject lists its held documents in the same two fields.
+The worker's `knowledge.source.worker.put` is answered the refusal, the worker counts
+the document `failed` and its turn goes on, and the put handler records the refusal in
+the source's sync state: the copy's address, the hash of the text, the suite and what
+it said ([a put a required suite holds](document-sources.md#a-worker-subjects-turn)).
+
+- The record is a report and the refusal is the gate: a record that cannot be written
+  changes no answer, and the next put of the document writes it.
+- An entry's suite, revision, state and counts are those of the document's last held
+  put. Nothing reads the suites again between puts, so recorded results do not change
+  a listed entry.
+- Once results exist the document is written by the next listing that names it: the
+  source's next full listing, or at once after `knowledge.source.sync_now` with
+  `full: true`. The admitted put removes the entry.
+- An entry also leaves when a commit reports the document gone, denied or absent, when
+  a full listing completes without a held put of it, and when access is revoked.
+- The record holds 500 entries; a held put past that is counted by a full listing and
+  not recorded.
 
 ## Who reads a suite
 
@@ -595,13 +899,20 @@ read it, and must not record how they did on it:
   and removed by the namespace's erasure.
 - The audit row of a publish holds the suite's name, the revisions, the outcome, the
   number of keys, prefixes and cases by kind, the length of the canonical cases and a
-  keyed hash prefix of them. It holds no case id and no text. The hash is keyed with
+  keyed hash prefix of them. For each document list the request stated it holds the
+  number of distinct entries (`source_uris`, `source_uri_prefixes`), and nothing for a
+  list the request left out. It holds no case id, no text and no address. The hash is keyed with
   the deployment's signing secret because the audit log is read by every reader of the
   namespace and outlives the suite: a plain hash would let a reader confirm a guessed
   case.
-- The audit row of a submit holds the suite's name, the revision, the memory key, the
-  content hash, the number of cases by outcome and the names of the `config` pairs. It
-  holds no case id and no `config` value.
+- The audit row of a requirement change names what a publish removed from a required
+  suite: the keys and key prefixes, and the document addresses and address prefixes. It
+  is the one suite row that names an address, so that a reader of the audit log sees
+  which documents stopped being held.
+- The audit row of a submit holds the suite's name, the revision, the memory key or the
+  document's address (`source_uri`), the content hash, the number of cases by outcome as
+  the answer counts them, drifted included, and the names of the `config` pairs. It holds
+  no case id and no `config` value.
 - The audit row of a draft holds the memory key, the id the server issued, the case's
   kind, the length and a keyed hash prefix of the stored case and the number of origin
   entries. The audit row of a dismissal holds the suite's name, the ids named and how
@@ -616,6 +927,21 @@ a table. A user's erasure has no step for any of them: a case, a result set and 
 belong to the namespace and name no user, so a draft, or a case written from a user's
 run, outlives that user's erasure. Nothing short of erasing the namespace removes a
 revision, a result set or a draft, a dismissed draft's text included.
+
+A result set about a document holds the document's address and the unkeyed SHA-256 of
+one revision's title and text, and no title or text. It names no user, so a person's
+erasure leaves it, and so does the deletion of the document: the address and the hash
+stay stored until the namespace is erased.
+
+Under the Postgres authority that step deletes the ClickHouse rows a ClickHouse-only
+deployment left, and a later one, `pg_suites.delete`, deletes the Postgres rows, which the
+census counts as `pg:loom.suite_revisions`, `pg:loom.suite_result_sets` and
+`pg:loom.suite_drafts`. `pg_suites.delete` runs on the saga's long session, in one
+transaction that takes the namespaces' suite locks exclusive, so no write and no page of the
+boot's copy commits beside it, and records itself in the erasure's ledger row. A copy page
+that read a ClickHouse row before the first step deleted it has committed by then, and the
+second deletes its copy. As a Postgres step it runs again after a Postgres restore and not
+after a ClickHouse one ([backup and recovery](../operations/backup-and-recovery.md)).
 
 A user's erasure deletes the reports the user filed. A case written from one keeps that
 report's id, a digest of 32 hexadecimal characters with no text, in a table with no
@@ -661,6 +987,47 @@ A stored run id that starts with `report:` is read as a report entry: no report 
 that id, so it is served to nobody
 ([rule 147](rolling-upgrades.md#the-rules)).
 
+A build without the document columns names its own columns when it inserts a revision,
+so its revision states no selection and the reads keep the one in force. It ignores
+`source_uris` and `source_uri_prefixes` in a request and names them in `ignored_args`.
+`knowledge.suites.publish` with an entry in either list therefore answers 503
+`OVERLOADED` until every live replica runs the migration that adds the columns, and
+while the fleet cannot be read. A publish that omits the fields, or sends both empty, is
+not held by this gate: a suite with no document stays publishable during a rollout from
+the file `get` served. After a rollback the older build serves no document selection and
+reads a suite of documents only as covering nothing, and the stored selection applies
+again once the newer build serves ([rule 192](rolling-upgrades.md#the-rules)).
+
+A build without pins parses a case without `pins` and drops the key when it copies a
+case, so `knowledge.suites.publish` with a pin answers 503 `OVERLOADED` until every live
+replica runs the migration that marks the build that stores pins, and while the fleet
+cannot be read. A publish without pins lands on either build with the same stored text,
+because the newer build stores no empty `pins`. The older build answers `get`,
+`results` and `submit_results` without `drifted`, which the newer clients read as no
+drift. After a rollback, a publish made from the older build's `get` drops the pins of
+the cases it sends ([rule 520](rolling-upgrades.md#the-rules)).
+
+A result set about a document follows the same rule and waits on the same migration. A
+build without the `target_kind` column names its own columns when it inserts a set, so
+every set it stores is a memory key's. It requires `memory_key`, so it answers 422 to a
+request that names `source_uri` alone.
+`knowledge.suites.submit_results` with `source_uri` therefore answers 503 `OVERLOADED`
+until every live replica runs the migration that adds the column, and while the fleet
+cannot be read; a set about a memory key is held only by the results gate, and
+`knowledge.suites.results` is not held. After a rollback the older build reads a
+document's sets only when asked for a memory key whose text equals the address
+([rule 192](rolling-upgrades.md#the-rules)).
+
+A build without the document admission answers 422 to a publish of a required suite
+that selects documents, and writes a covered document unchecked while a replica with it
+refuses the same write. The selection's gate above keeps every document selection
+unpublished while a replica without the document columns serves, so the two builds
+differ only where the selection was already served. The requirement over documents is
+whole once every replica runs the admission. A source worker built without it ends its
+turn with `internal` at the first held document, so the workers are upgraded before a
+suite is required over a source's documents
+([rule 202](rolling-upgrades.md#the-rules)).
+
 ## Limits
 
 | Limit                                 | Value |
@@ -669,12 +1036,16 @@ that id, so it is served to nobody
 | Cases in a revision                   | 200   |
 | Exact keys in a revision              | 200   |
 | Key prefixes in a revision            | 50    |
+| Document addresses in a revision      | 200   |
+| Address prefixes in a revision        | 50    |
 | Origin entries in a case              | 8     |
 | Origin namespaces named in a revision | 16    |
+| Characters in a result set's address  | 1,024 |
 | Outcomes in a result set              | 200   |
 | Pairs in a result set's `config`      | 16    |
 | Pending drafts of a suite             | 200   |
 | Draft ids in one dismissal            | 200   |
+| Held writes recorded for one source   | 500   |
 
 The limits are fixed, not settings: they bound the size of one row and of the coverage
 read a publish makes under its claim.

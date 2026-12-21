@@ -6,7 +6,6 @@ import argparse
 import hashlib
 import json
 import sys
-import urllib.request
 import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -14,60 +13,15 @@ from typing import Any
 
 import pytest
 
-from server.cli import shell
-from server.cli._transcript_exports import read_export_zip, redact_head, redact_secrets
-
-
-class _Resp:
-    def __init__(self, body: dict[str, Any]) -> None:
-        self._raw = json.dumps(body).encode("utf-8")
-
-    def __enter__(self) -> _Resp:
-        return self
-
-    def __exit__(self, *a: Any) -> None:
-        return None
-
-    def read(self) -> bytes:
-        return self._raw
-
-
-class _Server:
-    """Fake conversation.import endpoint with idempotency, capability, and recording switch."""
-
-    def __init__(
-        self,
-        *,
-        logging_on: bool = True,
-        advertise_import_op: bool = True,
-        has_import_op: bool = True,
-    ) -> None:
-        self.logging_on = logging_on
-        self.advertise_import_op = advertise_import_op
-        self.has_import_op = has_import_op
-        self.rows: dict[tuple[str, str], dict[str, Any]] = {}
-        self.calls: list[dict[str, Any]] = []
-
-    def urlopen(self, req: Any, timeout: float = 0) -> _Resp:
-        url = getattr(req, "full_url", "")
-        if url.endswith("/v1/ops.capabilities"):
-            ops = [{"name": "conversation.append", "request_fields": ["org", "namespace", "agent"]}]
-            if self.advertise_import_op:
-                ops.append(
-                    {"name": "conversation.import", "request_fields": ["ts", "source_class"]}
-                )
-            return _Resp({"ops": ops})
-        if url.endswith("/v1/conversation.import") and not self.has_import_op:
-            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
-        body = json.loads(req.data)
-        self.calls.append(body)
-        if not self.logging_on:
-            return _Resp({"msg_id": body["msg_id"], "stored": False, "reason": "logging_disabled"})
-        key = (body["thread_id"], body["msg_id"])
-        if key in self.rows:
-            return _Resp({"msg_id": body["msg_id"], "stored": True, "reason": "duplicate"})
-        self.rows[key] = body
-        return _Resp({"msg_id": body["msg_id"], "stored": True, "reason": ""})
+from server.cli import _client, shell
+from server.cli._transcript_exports import (
+    read_export_zip,
+    redact_head,
+    redact_secrets,
+    sanitize_display_title,
+)
+from tests.unit.cli_notes import NOTED, run_notes_of
+from tests.unit.transcript_fakes import Server as _Server
 
 
 def _args(src: Path, **kw: Any) -> argparse.Namespace:
@@ -200,7 +154,7 @@ def test_claude_list_filter_select_and_idempotent_reimport(
 
     # --list writes nothing and prints title, date, message count
     monkeypatch.setattr(
-        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+        _client, "open_request", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
     )
     assert shell._cmd_ingest_transcript(_args(src, list=True)) == 0
     listed = capsys.readouterr().out
@@ -210,7 +164,7 @@ def test_claude_list_filter_select_and_idempotent_reimport(
 
     # Import only the filtered/selected conversation
     server = _Server()
-    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
     assert (
         shell._cmd_ingest_transcript(_args(src, title="auth", since="2025-02-01", select="1")) == 0
     )
@@ -231,6 +185,26 @@ def test_claude_list_filter_select_and_idempotent_reimport(
     assert hashlib.sha256(src.read_bytes()).hexdigest() == before_hash
 
 
+def test_an_export_import_names_the_turns_whose_embed_failed_and_the_rerun(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an export import hides the turns it stored without a search vector, or
+    does not say that the same command embeds them."""
+    src = tmp_path / "claude_export.zip"
+    _make_zip(src, _claude_export())
+    server = _Server()
+    server.not_indexed = {"assistant": "embed_failed"}
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
+    assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
+    out = capsys.readouterr().out.splitlines()
+    done = next(i for i, x in enumerate(out) if x.startswith("✓ ingested 3 turns"))
+    assert out[done + 1] == (
+        "1 turn(s) not searchable by meaning (embed failed), only by words: "
+        "run the same command again, within the namespace's retention, to embed them"
+    )
+    assert out[done + 2].startswith("undo: ")
+
+
 def test_chatgpt_active_branch_and_dry_run(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -238,7 +212,7 @@ def test_chatgpt_active_branch_and_dry_run(
     _make_zip(src, _chatgpt_export(), member="export/conversations.json")
 
     monkeypatch.setattr(
-        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+        _client, "open_request", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
     )
     assert shell._cmd_ingest_transcript(_args(src, dry_run=True)) == 0
     dry_out = capsys.readouterr().out
@@ -246,7 +220,7 @@ def test_chatgpt_active_branch_and_dry_run(
     assert "Explain MergeTree TTL." not in dry_out
 
     server = _Server()
-    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
     assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
     assert set(server.rows) == {("gpt-conv-1", "g-m1"), ("gpt-conv-1", "g-m2")}
     assert all(r["source_class"] == "imported" for r in server.rows.values())
@@ -276,7 +250,7 @@ def test_client_side_redaction_matches_live_capture(
     payload[0]["chat_messages"][0]["text"] = secret_text
     _make_zip(src, payload)
     server = _Server()
-    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
     assert shell._cmd_ingest_transcript(_args(src, token=token, select="1")) == 0
     sent = server.rows[("claude-conv-1", "c1-m1")]["content"]
     assert "sk-ant-" not in sent and "hunter2" not in sent and token not in sent
@@ -288,10 +262,12 @@ def test_recording_disabled_stops_without_storing(
     src = tmp_path / "claude.zip"
     _make_zip(src, _claude_export())
     server = _Server(logging_on=False)
-    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
     assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
     assert len(server.rows) == 0
-    assert "recording is disabled" in capsys.readouterr().out
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("Record conversations is off for n, so nothing is stored.")
+    assert out[1:] == ["stopped after 0 turn(s)"]
 
 
 @pytest.mark.asyncio
@@ -403,7 +379,7 @@ def test_noninteractive_import_requires_select_or_filter(
     _make_zip(src, _claude_export())
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     monkeypatch.setattr(
-        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+        _client, "open_request", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
     )
     assert shell._cmd_ingest_transcript(_args(src)) == 4
     assert "require --select" in capsys.readouterr().err
@@ -500,7 +476,7 @@ def test_chatgpt_missing_current_node_picks_latest_single_branch(
     src = tmp_path / "chatgpt_no_current.zip"
     _make_zip(src, export)
     server = _Server()
-    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
     assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
     assert set(server.rows) == {("gpt-conv-1", "g-m1"), ("gpt-conv-1", "g-m2")}
 
@@ -599,7 +575,7 @@ def test_listing_and_dry_run_sanitize_multiline_and_control_titles(
     src = tmp_path / "multiline_title.zip"
     _make_zip(src, payload)
     monkeypatch.setattr(
-        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+        _client, "open_request", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
     )
 
     assert shell._cmd_ingest_transcript(_args(src, list=True)) == 0
@@ -615,13 +591,22 @@ def test_listing_and_dry_run_sanitize_multiline_and_control_titles(
     assert "\x1b" not in dry_lines[1]
 
 
+def test_titles_show_bidi_controls_escaped() -> None:
+    """A bidi control reorders what follows it on a terminal, so a title could read as
+    another; it is shown escaped, and right-to-left letters stay as they are."""
+    title = "notes\u202egpj.exe \u2066שלום\u2069\u200e\u200f\u061c\u202a\u202d"
+    assert sanitize_display_title(title) == (
+        r"notes\u202egpj.exe \u2066" + "שלום" + r"\u2069\u200e\u200f\u061c\u202a\u202d"
+    )
+
+
 def test_listing_an_archive_needs_no_token_or_namespace(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     src = tmp_path / "export.zip"
     _make_zip(src, _claude_export()[:1])
     monkeypatch.setattr(
-        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+        _client, "open_request", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
     )
     for var in ("LOOM_API_KEY", "LOOM_TOKEN"):
         monkeypatch.delenv(var, raising=False)
@@ -631,7 +616,8 @@ def test_listing_an_archive_needs_no_token_or_namespace(
     assert len(capsys.readouterr().out.strip().splitlines()) == 2
     # Importing still asks for the token first.
     assert shell._cmd_ingest_transcript(_args(src, select="1", token=None, namespace=None)) == 2
-    assert "--token is required" in capsys.readouterr().err
+    hint = "not signed in; run `loom login --server http://x`, or pass --token"
+    assert hint in capsys.readouterr().err
 
 
 def test_chatgpt_one_ms_gap_missing_timestamp_preserves_branch_order(tmp_path: Path) -> None:
@@ -735,7 +721,7 @@ def test_leading_none_ts_without_conv_ts_and_guardrails(
     assert turns[0].ts < turns[1].ts
 
     monkeypatch.setattr(
-        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+        _client, "open_request", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
     )
     assert shell._cmd_ingest_transcript(_args(src, select="1", dry_run=True)) == 0
     assert r"gpt-no-conv-ts\x1b[31m" in capsys.readouterr().out
@@ -823,7 +809,7 @@ def test_old_server_without_conversation_import_refuses_before_writing(
     _make_zip(src, _claude_export())
 
     old_server = _Server(advertise_import_op=False, has_import_op=False)
-    monkeypatch.setattr(urllib.request, "urlopen", old_server.urlopen)
+    monkeypatch.setattr(_client, "open_request", old_server.urlopen)
     assert shell._cmd_ingest_transcript(_args(src, select="all")) == 4
     assert old_server.calls == []
     assert old_server.rows == {}
@@ -831,7 +817,7 @@ def test_old_server_without_conversation_import_refuses_before_writing(
 
     # Rolling deployment: new replica answers ops.capabilities, old replica receives the POST.
     rolling_old_replica = _Server(advertise_import_op=True, has_import_op=False)
-    monkeypatch.setattr(urllib.request, "urlopen", rolling_old_replica.urlopen)
+    monkeypatch.setattr(_client, "open_request", rolling_old_replica.urlopen)
     assert shell._cmd_ingest_transcript(_args(src, select="1")) == 6
     assert rolling_old_replica.calls == []
     assert rolling_old_replica.rows == {}
@@ -1334,7 +1320,7 @@ def test_normalize_turn_timestamps_floors_at_1900_and_zip_bounds(
         msg_id="m1",
         ts=datetime(1900, 1, 1, 0, 0, 0, tzinfo=UTC),
     )
-    norm = _exports._normalize_turn_timestamps([t0, t1], conv_ts=None)
+    norm = _exports.normalize_turn_timestamps([t0, t1], conv_ts=None)
     assert norm[0].ts == datetime(1900, 1, 1, 0, 0, 0, tzinfo=UTC)
     assert norm[1].ts == datetime(1900, 1, 1, 0, 0, 0, 1000, tzinfo=UTC)
 
@@ -1733,3 +1719,24 @@ def test_plain_text_after_many_blank_lines_redacts_in_linear_time(sep: str) -> N
     assert redact_secrets(text) == text
     quoted = "password:" + sep * 5000 + '"far_value_secret"'
     assert "far_value_secret" not in redact_secrets(quoted)
+
+
+def test_an_export_import_ends_with_the_notes_of_its_answers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an export archive's import ends with its counts alone while its turn
+    answers name a field the server did not apply and a part it could not read, or when
+    the notes change standard output or the exit code."""
+    monkeypatch.setattr(shell, "new_batch_id", lambda: "imp_0123456789abcdef")
+    src = tmp_path / "claude_export.zip"
+    _make_zip(src, _claude_export())
+    printed = []
+    for noted in (False, True):
+        server = _Server()
+        if noted:
+            server.ignored_args, server.degraded = NOTED["ignored_args"], NOTED["degraded"]
+        monkeypatch.setattr(_client, "open_request", server.urlopen)
+        assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
+        printed.append(capsys.readouterr())
+    assert printed[0].err == "" and printed[1].out == printed[0].out
+    assert printed[1].err == run_notes_of(answer for _op, answer in server.answered)

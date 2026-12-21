@@ -29,6 +29,8 @@ from tests.unit.schema_ddl import view_select  # noqa: E402
 from tests.unit.test_chunk_two_stage import _stage2_row  # noqa: E402
 from tests.unit.test_memory_search_service import StubCH, _q  # noqa: E402
 
+pytestmark = pytest.mark.oldest_clickhouse
+
 
 def _cands_one_trip(*rows: tuple[str, int, float]) -> list[dict[str, Any]]:
     return [
@@ -441,7 +443,7 @@ class _RecordingCH:
         self.calls.append((sql, params or {}))
         return {"n": 0, "m": []}
 
-    async def query_all(self, sql, params=None):
+    async def query_all(self, sql, params=None, *, external_data=None):
         self.calls.append((sql, params or {}))
         return []
 
@@ -487,41 +489,58 @@ async def test_erasure_census_and_orphan_statements_pass_the_analyzer(ch_client)
 
 
 def test_state_probe_invariants_statement_passes_the_analyzer(ch_client, monkeypatch) -> None:
-    """The slow-clock probe's slice-end read and its census statement over a bounded
-    slice, with the parameters the shared probe client binds."""
-    from server.observability import otel_exporters, otel_probes
-    from server.observability.otel_probe_client import _probe_client_reset
+    """Every statement of the integrity census's walk (its state, next org, slice end,
+    slice, edges, keys passed) and the census levels, with the parameters the shared
+    probe client binds."""
+    from server.observability import integrity_census, otel_probes
+    from server.observability.otel_probe_client import database_parameters
+    from server.observability.state_inputs import state_inputs
+    from server.settings import settings
 
-    captured: list[tuple[str, dict[str, Any]]] = []
+    captured: list[tuple[str, dict[str, Any]]] = [(otel_probes._LEVELS_SQL, {})]
 
     class _Rows:
         def __init__(self, rows: list[Any]) -> None:
             self.result_rows = rows
 
     class _Sync:
-        def query(self, sql: str, **kwargs: Any) -> _Rows:
-            captured.append((sql, dict(kwargs.get("parameters") or {})))
-            if sql is otel_probes._SLICE_END_SQL:
-                return _Rows([("m",)])
-            return _Rows([(0, {}, *[0] * 11)])
+        """Answers each statement as one org's walk would see it, recording them."""
 
-        def close(self) -> None:
-            pass
+        def __init__(self) -> None:
+            self.state = ""
 
-    monkeypatch.setattr(otel_exporters, "_make_ch_client_for_otel", lambda: _Sync())
-    monkeypatch.setattr(otel_probes, "_ROTATION", otel_probes._Rotation())
-    try:
-        assert otel_probes._probe_invariants() == {
-            "mutations_pending": 0,
-            "graph_facts_unlinked": 0,
-        }
-    finally:
-        _probe_client_reset()
-    assert len(captured) == 2 and "AS orphan_graph_namespaces" in captured[1][0]
-    assert captured[1][1]["end"] == "m"
+        def query(self, sql: str, parameters: dict[str, Any]) -> _Rows:
+            captured.append((sql, dict(parameters)))
+            if sql is integrity_census.STATE_SQL:
+                return _Rows([(self.state,)])
+            if sql is integrity_census.NEXT_ORG_SQL:
+                return _Rows([("o",)] if parameters["after"] == "" else [])
+            if "LIMIT 1 OFFSET {skip:UInt64}" in sql:
+                return _Rows([("n", "a", "u", "s", "k")])
+            if "uniqExact" in sql:
+                return _Rows([(1,)])
+            if "AS embed_pending" in sql:  # a namespace emptied: the edges are read
+                return _Rows([(*[0] * len(integrity_census.SLICE_COUNTS), ["n0"], 0)])
+            return _Rows([(0,)])
+
+        def command(self, sql: str, parameters: dict[str, Any]) -> None:
+            self.state = parameters["detail"]
+
+    sync = _Sync()
+    monkeypatch.setattr(settings, "otel_invariants_probe_s", 0)
+    integrity_census.forget()
+    integrity_census.step(sync)  # the first slice of org o, up to a key
+    integrity_census.forget()  # a restart: the agent's key is found again
+    integrity_census.step(sync)  # a slice inside one namespace, carrying its live rows
+    shapes = {sql for sql, _ in captured}
+    assert state_inputs().memory_key_slices.AGENT_KEY_AT_SQL in shapes
+    assert any("{open_live:UInt64}" in sql for sql in shapes)
+    assert any("FROM loom.entity_edges" in sql and "(0 AND" in sql for sql in shapes)
     for sql, params in captured:
         try:
-            ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
+            ch_client.query(
+                f"EXPLAIN QUERY TREE {sql}", parameters={**database_parameters(), **params}
+            )
         except Exception as exc:  # pragma: no cover - the assertion message is the point
             raise AssertionError(
                 f"probe statement rejected by the analyzer: {str(exc)[:300]}"
@@ -532,9 +551,14 @@ async def test_namespace_census_statements_pass_the_analyzer(ch_client) -> None:
     """The registry census, the bench-gc
     candidate read and the first-write existence read, each with its real
     parameter types."""
+    from server.auth.jwt import AuthInfo
     from server.identity.app import namespace_autoregister
     from server.identity.store import namespace_census
+    from server.operations.base import Role
 
+    writer = AuthInfo(
+        subject="s", org="o", namespaces=("*",), roles=(Role.WRITER,), is_service_account=False
+    )
     ch = _StubCHWithOne()
     await namespace_census.unregistered_live(org="o", ch=ch)
     await namespace_census.bench_gc_candidates(
@@ -542,7 +566,7 @@ async def test_namespace_census_statements_pass_the_analyzer(ch_client) -> None:
     )
     namespace_autoregister.forget_all()
     await namespace_autoregister.ensure_registered(
-        "o", "lme-z", subject="s", op_name="memory.set", ch=ch
+        "o", "lme-z", auth=writer, op_name="memory.set", ch=ch
     )
     statements = [
         (sql, params)
@@ -607,9 +631,8 @@ async def test_key_match_statements_pass_the_analyzer(ch_client) -> None:
 
 
 async def test_lexical_union_statement_passes_the_analyzer(ch_client) -> None:
-    """The lexical union leg (`hasAnyTokens` over the three
-    text columns, `ORDER BY lex_score DESC, distance ASC, memory_key`) keeps
-    its vector and its plain WHERE."""
+    """The lexical union leg's ranking (`hasAnyTokens` over the three text columns,
+    `ORDER BY lex_score DESC` then the key) keeps its plain WHERE."""
     from server.memory.app.retrieval.side_legs import _lexical_recall_fallback
 
     ch = StubCH()
@@ -618,7 +641,7 @@ async def test_lexical_union_statement_passes_the_analyzer(ch_client) -> None:
     assert len(ch.query_all_calls) == 1, "one statement: the lexical union read"
     sql, params = ch.query_all_calls[0]
     assert "PREWHERE" not in sql and "hasAnyTokens(" in sql
-    assert "ORDER BY lex_score DESC, distance ASC, e.memory_key ASC" in sql
+    assert "ORDER BY lex_score DESC, e.memory_key ASC" in sql
     try:
         ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
     except Exception as exc:  # pragma: no cover - the assertion message is the point
@@ -716,13 +739,6 @@ async def test_the_acted_join_statement_passes_the_analyzer(ch_client) -> None:
     ch_client.query(ACTED_STATEMENT, parameters=params)
 
 
-def _server_knows(ch_client, setting: str) -> bool:
-    rows = ch_client.query(
-        "SELECT count() FROM system.settings WHERE name = {n:String}", parameters={"n": setting}
-    ).result_rows
-    return bool(rows and rows[0][0])
-
-
 async def test_reinforcement_side_table_statements_pass_the_analyzer_and_round_trip(
     ch_client,
 ) -> None:
@@ -778,11 +794,8 @@ def test_patch_part_probe_and_reemit_reads_pass_the_analyzer(ch_client) -> None:
 
 async def test_main_fact_leg_with_the_codes_flag_passes_the_analyzer(ch_client) -> None:
     """The main leg's SETTINGS with `vector_search_use_quantized_codes = 1`
-    and its SELECT columns. Skipped on a server that does not know the
-    setting (26.6-): the name itself would fail the statement there, which is
-    exactly why the flag rides the replica probe."""
+    and its SELECT columns."""
     from server.core.vectors import patch_parts as P
-    from server.core.vectors.quantized_setting import set_quantized_codes_supported
     from server.memory.app.retrieval import vector_search
 
     class _CH(StubCH):
@@ -792,7 +805,6 @@ async def test_main_fact_leg_with_the_codes_flag_passes_the_analyzer(ch_client) 
             return await super().query_all(sql, params)
 
     P.reset()
-    set_quantized_codes_supported(_server_knows(ch_client, "vector_search_use_quantized_codes"))
     try:
         ch = _CH()
         q = _q(embedding_model="text-embedding-3-small", execution_planes=["fact"])
@@ -801,15 +813,9 @@ async def test_main_fact_leg_with_the_codes_flag_passes_the_analyzer(ch_client) 
             (s, p) for s, p in ch.query_all_calls if "FROM loom.memory_embeddings AS e FINAL" in s
         )
         assert "e.reinforcement_count AS reinforcement_base" in sql
-        if set_quantized_codes_supported.__module__ and _server_knows(
-            ch_client, "vector_search_use_quantized_codes"
-        ):
-            assert "vector_search_use_quantized_codes = 1" in sql
-        else:
-            assert "vector_search_use_quantized_codes" not in sql
+        assert "vector_search_use_quantized_codes = 1" in sql
         ch_client.query("EXPLAIN QUERY TREE " + sql, parameters=params)
     finally:
-        set_quantized_codes_supported(None)
         P.reset()
 
 
@@ -904,8 +910,8 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
 
     ch = _KeysCH()
     await erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
-    await graph_steps.tombstone_source_links_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
-    await graph_steps.tombstone_source_links_by_namespace("o", ["a", "b"], ch=ch)  # type: ignore[arg-type]
+    await graph_steps.delete_source_links_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
+    await graph_steps.delete_source_links_by_namespace("o", ["a", "b"], ch=ch)  # type: ignore[arg-type]
     links = [(sql, p) for sql, p in ch.calls if "loom.memory_chunk_sources" in sql]
     assert len(links) >= 3, [sql[:80] for sql, _ in links]
     statements += links
@@ -945,12 +951,13 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
         from server.core.ch import get_client as _real_get_client
 
         cost_h.get_client = _real_get_client  # type: ignore[assignment]
-    # Both readouts read the rollup's marks, then issue a rollup/live-tail merge
-    # and a cache-totals read, which each read the ordinary/private source union.
+    # Both readouts read the rollup's marks, then issue a rollup/live-tail/unpriced
+    # merge and a cache-totals read, which each read the ordinary/private source union.
     assert len(cost_ch.calls) == 6
-    assert [sql.count("UNION ALL") for sql, _ in cost_ch.calls] == [0, 2, 1, 0, 2, 1]
+    assert [sql.count("UNION ALL") for sql, _ in cost_ch.calls] == [0, 4, 1, 0, 4, 1]
     reads = [sql for sql, _ in cost_ch.calls if "UNION ALL" in sql]
     assert all("FROM loom.agent_events_private)" in sql for sql in reads)
+    assert sum("count() AS unpriced" in sql for sql, _ in cost_ch.calls) == 2
     assert sum(cost_store.CACHE_SELECT in sql for sql, _ in cost_ch.calls) == 2
     statements += cost_ch.calls
     assert len(statements) >= 1 + 3 + 2 + 6
@@ -1009,10 +1016,80 @@ async def test_traffic_class_statements_pass_the_analyzer(ch_client) -> None:
             ) from exc
 
 
+async def test_the_model_scan_passes_the_analyzer(ch_client) -> None:
+    """`cost.summary` grouped by `model`, alone and with `day` and the cache totals,
+    passes `EXPLAIN QUERY TREE` with plain WHERE, and runs."""
+    from datetime import date
+
+    from server.insights.api.models_cost import CostSummaryInput
+    from server.insights.app import cost as cost_h
+
+    ch = _RecordingCH()
+    cost_h.get_client = lambda: ch  # type: ignore[assignment]
+    try:
+        for group_by, include_cache in ((["model"], False), (["day", "model"], True)):
+            await cost_h.handle_cost_summary(
+                CostSummaryInput(
+                    org="analyzer-model",
+                    namespace="n",
+                    from_date=date(2026, 9, 1),
+                    to_date=date(2026, 9, 14),
+                    group_by=group_by,  # type: ignore[arg-type]
+                    include_cache=include_cache,
+                )
+            )
+    finally:
+        from server.core.ch import get_client as _real
+
+        cost_h.get_client = _real  # type: ignore[assignment]
+    assert len(ch.calls) == 2
+    for i, (sql, params) in enumerate(ch.calls):
+        assert "ARRAY JOIN" in sql and "PREWHERE" not in sql.upper()
+        try:
+            ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
+            ch_client.query(sql, parameters=params)
+        except Exception as exc:  # pragma: no cover - the assertion message is the point
+            raise AssertionError(
+                f"model scan #{i} rejected by the analyzer: {str(exc)[:300]}\n{sql}"
+            ) from exc
+
+
+async def test_the_budget_unpriced_counts_pass_the_analyzer(ch_client) -> None:
+    """The budget status's count of unpriced ops for a namespace, for a user and org-wide
+    under a member scope, with and without marked requests, passes `EXPLAIN QUERY TREE`
+    with plain WHERE, and runs."""
+    from server.insights.store import cost as cost_store
+
+    ch = _RecordingCH()
+    await cost_store.namespace_unpriced_ops_24h(
+        "analyzer-unpriced", "n", "", include_marked=False, ch=ch
+    )
+    await cost_store.namespace_unpriced_ops_24h(
+        "analyzer-unpriced", "n", "alice", include_marked=True, ch=ch
+    )
+    await cost_store.org_unpriced_ops_24h(
+        "analyzer-unpriced",
+        " AND namespace IN {ns_list:Array(String)}",  # a member's org scope
+        {"ns_list": ["n", "m"]},
+        include_marked=False,
+        ch=ch,
+    )
+    assert len(ch.calls) == 3
+    for i, (sql, params) in enumerate(ch.calls):
+        assert "unpriced_calls > 0" in sql and "PREWHERE" not in sql.upper()
+        try:
+            ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
+            ch_client.query(sql, parameters=params)
+        except Exception as exc:  # pragma: no cover - the assertion message is the point
+            raise AssertionError(
+                f"unpriced count #{i} rejected by the analyzer: {str(exc)[:300]}\n{sql}"
+            ) from exc
+
+
 async def test_budget_violation_reader_and_graph_reader_statements_pass_the_analyzer(
     ch_client,
 ) -> None:
-    """(b) the `memory.budget_violations` read over loom.events
+    """(b) the `/v1/admin/budget.violations` read over loom.events
     is analyzer-checked with its real parameter types, and a row written the
     way the transport writes it is read back through the same SELECT. (c) the
     graph readers that honour `invalid_at IS NULL` pass the analyzer."""
@@ -1069,12 +1146,18 @@ async def test_budget_violation_reader_and_graph_reader_statements_pass_the_anal
 
     from server.memory.api.models_facts import FactsTraverseInput
     from server.memory.app import facts as facts_handlers
+    from server.memory.app import graph_support
+
+    async def before_the_sweep(org: str, namespace: str) -> bool:
+        # The stub holds no status row of the relink worker: no sweep has gone past.
+        return False
 
     stub = StubCH()
     import pytest as _pytest
 
     mp = _pytest.MonkeyPatch()
     mp.setattr(facts_handlers, "get_client", lambda: stub)
+    mp.setattr(graph_support, "applies", before_the_sweep)
     try:
         await facts_handlers.handle_facts_traverse(
             FactsTraverseInput(org="clickhouse", namespace=ns, seed_entity="user")
@@ -1083,7 +1166,8 @@ async def test_budget_violation_reader_and_graph_reader_statements_pass_the_anal
         mp.undo()
     assert stub.query_all_calls
     for sql, prm in stub.query_all_calls:
-        assert "invalid_at IS NULL" in sql
+        # the identity reads beside the walk read the alias map and decisions, not triples
+        assert "invalid_at IS NULL" in sql or "entity_triples" not in sql
         ch_client.query("EXPLAIN QUERY TREE " + sql, parameters=prm)
 
     from server.memory.api.models_facts import FactsPathInput
@@ -1091,6 +1175,7 @@ async def test_budget_violation_reader_and_graph_reader_statements_pass_the_anal
     stub = StubCH()
     mp = _pytest.MonkeyPatch()
     mp.setattr(facts_handlers, "get_client", lambda: stub)
+    mp.setattr(graph_support, "applies", before_the_sweep)
     try:
         await facts_handlers.handle_facts_path(
             FactsPathInput(org="clickhouse", namespace=ns, entity_a="user", entity_b="clickhouse")
@@ -1099,7 +1184,8 @@ async def test_budget_violation_reader_and_graph_reader_statements_pass_the_anal
         mp.undo()
     assert stub.query_all_calls
     for sql, prm in stub.query_all_calls:
-        assert "invalid_at IS NULL" in sql
+        # the identity reads beside the walk read the alias map and decisions, not triples
+        assert "invalid_at IS NULL" in sql or "entity_triples" not in sql
         ch_client.query("EXPLAIN QUERY TREE " + sql, parameters=prm)
 
 
@@ -1110,6 +1196,12 @@ async def test_facts_source_fanout_statements_pass_the_analyzer(ch_client) -> No
     Plain WHERE; the aggregate is aliased to a new name."""
     from server.memory.api.models_facts import FactsListInput
     from server.memory.app import facts as facts_handlers
+    from server.memory.app import graph_support
+
+    async def before_the_sweep(org: str, namespace: str) -> bool:
+        # The stub holds no status row of the relink worker: no sweep has gone past,
+        # so the list reads every open relation and asks the link table for its keys.
+        return False
 
     class _CH(StubCH):
         async def query_all(self, sql, params=None):
@@ -1132,6 +1224,7 @@ async def test_facts_source_fanout_statements_pass_the_analyzer(ch_client) -> No
     mp = pytest.MonkeyPatch()
     ch = _CH()
     mp.setattr(facts_handlers, "get_client", lambda: ch)
+    mp.setattr(graph_support, "applies", before_the_sweep)
     try:
         await facts_handlers.handle_facts_list(
             FactsListInput(org="o", namespace="n", include_sources=True)
@@ -1153,13 +1246,9 @@ async def test_facts_source_fanout_statements_pass_the_analyzer(ch_client) -> No
 
 
 def test_grep_wrong_abstain_statements_pass_the_analyzer(ch_client) -> None:
-    """The ledger read (scoped, and the behind-schema fallback),
-    the one-scan recount with aligned prefixes the gauge and
-    bench/code_grep_replay.py share, and the bench's per-call ledger read with
-    and without the newer columns, analyzer-checked with the real
-    parameter types."""
+    """bench/code_grep_replay.py's one-scan recount with aligned prefixes and its
+    per-call ledger read, analyzer-checked with the real parameter types."""
     from bench import code_grep_replay as bench
-    from server.observability import grep_replay_probe as gp
 
     captured: list[tuple[str, dict[str, Any]]] = []
 
@@ -1172,12 +1261,11 @@ def test_grep_wrong_abstain_statements_pass_the_analyzer(ch_client) -> None:
             captured.append((sql, dict(parameters or {})))
             return _Rows()
 
-    assert gp.wrong_abstains(_Sync(), hours=24) == []
-    assert gp.recount(_Sync(), "o", "n", [("Alias", ""), ("Alias", "src/")]) == {
+    assert bench.recount(_Sync(), "o", "n", [("Alias", ""), ("Alias", "src/")]) == {
         ("Alias", ""): 0,
         ("Alias", "src/"): 0,
     }
-    assert len(captured) == 2 and "multiSearchAllPositions" in captured[1][0]
+    assert len(captured) == 1 and "multiSearchAllPositions" in captured[0][0]
     captured.append(
         (
             bench.LEDGER_ROWS_SQL,
@@ -1265,9 +1353,11 @@ async def test_threads_and_category_read_statements_pass_the_analyzer(
     ch_client, monkeypatch
 ) -> None:
     """Conversation.threads with an agent filter (the aggregate
-    alias that shadowed the WHERE predicate, code 184) and the two plain reads
-    behind namespace.list_categories (the correlated ORDER BY subquery, code
-    48) — captured through the stub with their real parameter types."""
+    alias that shadowed the WHERE predicate, code 184), the session reach read
+    it makes first (the namespace directory, with the org's retention as a
+    scalar subquery) and the two plain reads behind namespace.list_categories
+    (the correlated ORDER BY subquery, code 48) — captured through the stub
+    with their real parameter types."""
     from server.identity.api.models_namespace_catalog import NamespaceListCategoriesInput
     from server.identity.app import namespace_catalog as ns_handlers
     from server.knowledge.api.models_conversations import ConversationThreadsInput
@@ -1282,7 +1372,7 @@ async def test_threads_and_category_read_statements_pass_the_analyzer(
         NamespaceListCategoriesInput(org="o", namespace="ns")
     )
     await handle_conversation_threads(ConversationThreadsInput(org="o", namespace="ns", agent="a"))
-    assert len(ch.query_all_calls) == 3, [s[:40] for s, _ in ch.query_all_calls]
+    assert len(ch.query_all_calls) == 4, [s[:40] for s, _ in ch.query_all_calls]
     for sql, params in ch.query_all_calls:
         try:
             ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
@@ -1295,26 +1385,17 @@ async def test_threads_and_category_read_statements_pass_the_analyzer(
 @pytest.mark.asyncio
 async def test_reliance_split_statements_pass_the_analyzer(ch_client) -> None:
     """The fold's identity read with the `used_cited`
-    sum joined beside it, the two `include_usage` point-reads, the agent-label
-    and retention gauge probes and the consumer tagging aggregate — each through
-    `EXPLAIN QUERY TREE` with its real parameter types."""
+    sum joined beside it, the two `include_usage` point-reads and the consumer
+    tagging aggregate — each through `EXPLAIN QUERY TREE` with its real parameter
+    types."""
     from server.insights.store import admin as admin_repo
     from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
     from server.memory.app.search import payload as mod
-    from server.memory.store.usage import AGENT_LABEL_EVENT_TYPES
     from server.memory.workers.usage_fold import IDENTITY_STATEMENT, _scope_params
-    from server.observability.otel_probes import (
-        _AGENT_LABELS_SQL,
-        _RETENTION_SQL,
-        RETENTION_STALE_DAYS,
-    )
 
     ids = ["6b47c9b7-0000-0000-0000-000000000001"]
     statements: list[tuple[str, dict[str, Any]]] = [
         (IDENTITY_STATEMENT, _scope_params([("o", "n", ids[0])])),
-        (_AGENT_LABELS_SQL, {"kinds": list(AGENT_LABEL_EVENT_TYPES)}),
-        # One org a statement, as the census sends it.
-        (_RETENTION_SQL, {"org": "o", "stale": RETENTION_STALE_DAYS}),
     ]
     ch = StubCH()
     ch.query_all_returns.append(
@@ -1349,7 +1430,7 @@ async def test_reliance_split_statements_pass_the_analyzer(ch_client) -> None:
     tagging = StubCH()
     await admin_repo.consumer_tagging(3600, 10, orgs=["o"], ch=tagging)  # type: ignore[arg-type]
     statements += tagging.query_all_calls
-    assert len(statements) == 7
+    assert len(statements) == 5
     for sql, params in statements:
         try:
             ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
@@ -1362,9 +1443,11 @@ async def test_reliance_split_statements_pass_the_analyzer(ch_client) -> None:
 def test_storage_housekeeping_statements_pass_the_analyzer(ch_client) -> None:
     """The storage gauge statements (system.parts over the closed table list;
     system.view_refreshes for the loom roll-ups; the SLI rollup's sentinel and
-    the ledger rows it missed) with the parameters the shared probe client binds."""
+    the ledger rows it missed; the active Slack sources' follow times) with the parameters
+    the shared probe client binds."""
     from server.observability.otel_probe_client import database_parameters
     from server.observability.otel_probes import (
+        _SLACK_FOLLOW_SQL,
         _SLI_LAG_SQL,
         _SLI_MISSED_SQL,
         _STORAGE_PARTS_SQL,
@@ -1377,6 +1460,7 @@ def test_storage_housekeeping_statements_pass_the_analyzer(ch_client) -> None:
         (_VIEW_REFRESH_SQL, database_parameters()),
         (_SLI_LAG_SQL, {}),
         (_SLI_MISSED_SQL, {}),
+        (_SLACK_FOLLOW_SQL, {}),
     ):
         try:
             ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
@@ -1387,15 +1471,14 @@ def test_storage_housekeeping_statements_pass_the_analyzer(ch_client) -> None:
 
 
 async def test_lexical_stats_refresh_statements_pass_the_analyzer(ch_client) -> None:
-    """The two refreshable views' SELECTs (data branch UNION ALL
+    """The three refreshable views' SELECTs (data branch UNION ALL
     sentinel branch, each with the self-referencing mark subquery), plus the
     two reader statements of _fetch_bm25_corpus_stats they feed. Plain WHERE everywhere; the CI
-    database holds both roll-ups with their ts_hwm column."""
+    database holds the roll-ups with their ts_hwm column."""
     from server.memory.app import search_bm25
 
-    statements: list[tuple[str, dict[str, Any]]] = [
-        (view_select(view), {}) for view in ("memory_term_freq_refresh", "memory_doc_stats_refresh")
-    ]
+    views = ("memory_term_freq_refresh", "memory_doc_stats_refresh", "memory_spelling_freq_refresh")
+    statements: list[tuple[str, dict[str, Any]]] = [(view_select(view), {}) for view in views]
 
     class _Reader:
         def __init__(self) -> None:
@@ -1469,8 +1552,8 @@ async def test_uncounted_table_erasure_statements_pass_the_analyzer(ch_client, m
     ch = _One()
     ns = ["a", "b"]
     for fn in (
-        ledger_steps.tombstone_conversations_by_namespace,
-        ledger_steps.tombstone_context_blobs_by_namespace,
+        ledger_steps.delete_conversations_by_namespace,
+        ledger_steps.delete_context_blobs_by_namespace,
         ledger_steps.delete_memory_exposures_by_namespace,
         ledger_steps.delete_search_trace_log_by_namespace,
         ledger_steps.delete_code_search_trace_by_namespace,
@@ -1478,27 +1561,28 @@ async def test_uncounted_table_erasure_statements_pass_the_analyzer(ch_client, m
         ledger_steps.delete_memory_drops_by_namespace,
         ledger_steps.delete_learnings_queue_by_namespace,
         ledger_steps.delete_agent_runs_by_namespace,
-        ledger_steps.tombstone_curation_by_namespace,
+        ledger_steps.delete_curation_by_namespace,
         ledger_steps.delete_consolidation_runs_by_namespace,
         ledger_steps.delete_projection_failures_by_namespace,
         graph_steps.delete_entity_graph_by_namespace,
     ):
         await fn("o", ns, ch=ch)  # type: ignore[arg-type]
     for fn in (
-        ledger_steps.tombstone_conversations_by_user,
-        ledger_steps.tombstone_context_blobs_by_user,
+        ledger_steps.delete_conversations_by_user,
+        ledger_steps.delete_context_blobs_by_user,
         ledger_steps.delete_memory_exposures_by_user,
-        ledger_steps.delete_code_search_trace_by_user,
         ledger_steps.delete_events_by_user,
         ledger_steps.delete_agent_runs_by_user,
         ledger_steps.delete_learnings_queue_by_user,
         ledger_steps.delete_consolidation_runs_by_user,
     ):
         await fn("o", "alice", ch=ch)  # type: ignore[arg-type]
+    # The trace and outcome rows filed under the user id or made with the user's token.
+    await ledger_steps.delete_code_search_trace_by_user("o", "alice", ["alice"], ch=ch)  # type: ignore[arg-type]
     await erasure_census.residue_census("o", "namespace", ns, ch=ch)  # type: ignore[arg-type]
     await erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
     assert ch.leases.keys == {}
-    assert len(mutations) >= 29 and len(ch.calls) >= 29 + 50 + 31
+    assert len(mutations) >= 30 and len(ch.calls) >= 30 + 50 + 32
     for i, (sql, params) in enumerate(ch.calls):
         try:
             ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)

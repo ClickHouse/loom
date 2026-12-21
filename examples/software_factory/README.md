@@ -105,8 +105,9 @@ The independent verifier provides the executable issue grade.
 
 The launcher automates dependencies, isolated services, indexes, historical
 memory and native Harbor jobs. Coding, control solutions, indexing, builds and
-grading have no execution deadline. Native coding runs have no dollar cap; capped
-launches are refused. Harbor does not retry failed trials. Explicit resume preserves frozen
+grading have no execution deadline. Native coding runs have no dollar cap; a gateway
+allowance is refused, and the corrections study's `--max-spend-usd` is a controller stop
+between attempts. Harbor does not retry failed trials. Explicit resume preserves frozen
 inputs and refuses interrupted paid requests that need reconciliation:
 
 ```bash

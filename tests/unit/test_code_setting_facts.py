@@ -331,6 +331,20 @@ async def test_a_control_read_that_raised_is_unread_not_failed(wired) -> None:
     assert (out.verdict, out.causes) == ("known", [])
 
 
+def test_a_description_cut_inside_a_code_span_ends_before_the_span() -> None:
+    """Fails when the cut at 240 characters keeps half a code span of a long first
+    sentence. A description whose chunk ends inside a span is kept as cut."""
+    lead = "Limits " + "word " * 44 + "as"
+    whole = (
+        f'    DECLARE(UInt64, max_x, 0, R"(\n{lead} `max_threads_for_the_query` allows\n)", 0) \\\n'
+    )
+    d = sf.parse_declaration(whole, "max_x", path="p", chunk_start=1)
+    assert d is not None and d.description == lead + "…"
+    ends_in_span = f'    DECLARE(UInt64, max_x, 0, R"(\n{lead} `max_threads_for_the_query'
+    e = sf.parse_declaration(ends_in_span, "max_x", path="p", chunk_start=1)
+    assert e is not None and e.description == lead + " `max_threa…"
+
+
 def test_plain_string_descriptions_and_alias_declarations_are_found() -> None:
     """Shapes from the 248 CI-randomized settings: three declared with a
     plain C string instead of R"(...)", one reachable only as the alias of a

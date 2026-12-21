@@ -311,6 +311,35 @@ def test_a_method_two_files_up_binds_through_the_inherits_rows():
     )
 
 
+SUPER_UP = {
+    "m/expressions.py": b"class Func:\n    def get_source_expressions(self):\n        return []\n",
+    "m/other.py": b"class Other:\n    def get_source_expressions(self):\n        return []\n",
+    "m/lookups.py": b"from m.expressions import Func\n\n\nclass Transform(Func):\n    pass\n",
+    "m/functions/math.py": (
+        b"from m.lookups import Transform\n\n\nclass Round(Transform):\n"
+        b"    def as_sqlite(self):\n        return super().get_source_expressions()\n"
+    ),
+}
+
+
+def test_a_super_call_two_files_up_binds_once_its_base_row_is_read():
+    """What the backfill's edge pass resolves a subclass again for: `Round`'s `super()`
+    call reaches `Func` through `Transform`'s `inherits` row, which lookups.py writes."""
+    present, parsed, name_table, _ = _corpus(SUPER_UP)
+    gated = gate_name_table(name_table, "python")
+    pf = parsed["m/functions/math.py"]
+    pf.includes = [p for p in resolve_imports(pf.path, list(pf.includes), present) if p != pf.path]
+
+    def callees(class_bases: dict[str, list[str]]) -> set[str]:
+        ctx = {"present": present, "py_present": present, "py_class_bases": class_bases}
+        edges, _ = extract_edges_and_misses(pf, gated, None, None, ctx)
+        return {e.to_qualified_name for e in edges if e.edge_kind == "calls"}
+
+    target = "m.expressions::Func::get_source_expressions"
+    assert target in callees({"m.lookups::Transform": ["m.expressions::Func"]})
+    assert not callees({}) & {target, "m.other::Other::get_source_expressions"}
+
+
 DOTTED = {
     "web/db/__init__.py": b"from web.db.base import *\n",
     "web/db/base.py": b"class Model:\n    def save(self):\n        return 1\n",

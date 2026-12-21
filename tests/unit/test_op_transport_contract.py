@@ -35,7 +35,7 @@ import datetime
 import enum
 import types
 import typing
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator, Mapping
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -48,6 +48,7 @@ from pydantic import BaseModel
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
 from server.auth.jwt import AuthInfo, TokenError
+from server.core import ratelimit
 from server.operations.base import Operation, Role
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.toolsets import _MCP_HIDDEN_OPS
@@ -77,13 +78,44 @@ _BODIES: dict[str, dict[str, Any]] = {
             }
         ]
     },
+    # An offer's id is `uc_` and 16 lower-case hex characters.
+    "memory.user_corrections.accept": {"offer_id": "uc_" + _HEX},
+    "memory.user_corrections.decline": {"offer_id": "uc_" + _HEX},
+    # A dismiss names an event or a memory key: one of the two.
+    "memory.user_corrections.dismiss": {"event_id": "e"},
     "run.grade": {"run_id": "r", "grade": "pass"},
+    "run.reliance": {"run_id": "r"},
+    # The item is named by its key, or a report by its id: one of the two.
+    "run.revision_runs": {"key": "k"},
+    # A version is decimal text, and the two name different versions.
+    "run.compare_revisions": {"key": "k", "baseline": "1", "compared": "2"},
+    # A search names something to search by: words, a phrase, a time window or a thread.
+    "conversation.search": {"query": "q"},
+    # A get names a thread or a search hit's ref: one of the two.
+    "conversation.get": {"thread_id": "t"},
+    # A delete names a session by its id or a ref, and confirms the id.
+    "conversation.delete": {"thread_id": "t", "confirm_thread_id": "t"},
     "code.outcome": {"action": "opened_file", "trace_run_id": "r"},
+    # A commit is 40 lower-case hex characters.
+    "code.changed_paths": {"base_commit": "a" * 40},
     "code.scip_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
+    # A timeline names a session or a run: one of the two.
+    "code.session_timeline": {"session_id": "s"},
+    "code.paths_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
-    # A content hash is 64 lower-case hex characters.
-    "knowledge.suites.submit_results": {"content_sha256": "a" * 64},
-    "knowledge.suites.results": {"content_sha256": "a" * 64},
+    # A speaker preview names one identifier of the person at least.
+    "erasure.speaker_preview": {"namespaces": ["n"], "identifiers": {"emails": ["a@b.c"]}},
+    # A words-kept-out entry is `sx_` and 12 hex characters.
+    "erasure.suppressions_remove": {"entry_id": "sx_" + _HEX[:12]},
+    # A removal request names exactly one of a transcript or thread address and a decision.
+    "knowledge.reports.request_removal": {"target": {"source_uri": "doc://a"}},
+    # A hold is addressed as `H-<number>`.
+    "knowledge.legal_hold.update": {"hold_id": "H-1"},
+    "knowledge.legal_hold.release": {"hold_id": "H-1"},
+    "knowledge.legal_hold.get": {"hold_id": "H-1"},
+    # A content hash is 64 lower-case hex characters, and a result names one target.
+    "knowledge.suites.submit_results": {"memory_key": "k", "content_sha256": "a" * 64},
+    "knowledge.suites.results": {"memory_key": "k", "content_sha256": "a" * 64},
     # A draft's id is `draft-` and 12 hex characters, as the server issues it.
     "knowledge.suites.dismiss_drafts": {"case_ids": ["draft-0123456789ab"]},
     "stewardship.review": {"if_match_sha256": "a" * 64},
@@ -105,8 +137,20 @@ _BODIES: dict[str, dict[str, Any]] = {
     },
     # A rule's conditions state at least one selecting predicate.
     "memory.copy_rule.set": {"conditions": {"pinned": True}},
+    # An import batch id is the one `loom ingest-transcript` prints.
+    "conversation.undo_import": {"batch_id": "imp_0123456789abcdef"},
     # A snapshot id is a UUID, as the snapshot mints it.
     "namespace.restore": {"payload": {"snapshot_id": "00000000-0000-4000-8000-000000000002"}},
+    "conflicts.bulk_accept": {
+        "items": [
+            {
+                "memory_id": "a",
+                "peer_id": "b",
+                "memory_sha256": "a" * 64,
+                "peer_sha256": "b" * 64,
+            }
+        ]
+    },
     # A worker profile is named by its opaque id and digest; a generation is decimal text.
     "knowledge.source.worker_approve": {
         "worker_id": "00000000-0000-4000-8000-000000000003",
@@ -118,6 +162,17 @@ _BODIES: dict[str, dict[str, Any]] = {
         "profile_digest": "a" * 64,
         "connection_id": "00000000-0000-4000-8000-000000000004",
         "connection_generation": "1",
+    },
+    # A capability read and a listing name the caller's own account on a profile.
+    "knowledge.source.worker_capabilities": {
+        "worker_id": "00000000-0000-4000-8000-000000000003",
+        "profile_digest": "a" * 64,
+        "connection_id": "00000000-0000-4000-8000-000000000004",
+    },
+    "knowledge.source.worker_resources": {
+        "worker_id": "00000000-0000-4000-8000-000000000003",
+        "profile_digest": "a" * 64,
+        "connection_id": "00000000-0000-4000-8000-000000000004",
     },
     # A worker source has a registry name and names its exact resources.
     "knowledge.source.worker_preview": {
@@ -148,6 +203,13 @@ _BODIES: dict[str, dict[str, Any]] = {
     },
     # An upload names the hash of its text and what the text is.
     "knowledge.source.worker.put": {"text_sha256": "a" * 64, "mime_type": "text/plain"},
+    # A document draft's id is a UUID.
+    "knowledge.draft_decide": {"draft_id": "00000000-0000-4000-8000-000000000005"},
+    # A live source's spec is approved by its digest, 64 lower-case hex characters.
+    "live.source.approve": {"digest": "a" * 64},
+    # A live request runs calls or reads a page of a handle, never both; a call names an
+    # operation, or a live source with a statement.
+    "live.query": {"calls": [{"op": "team/events/daily", "params": {}}]},
 }
 
 
@@ -261,7 +323,15 @@ def _app() -> Iterator[_Env]:
         yield from _patched_app(monkeypatch)
 
 
-def _patched_app(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
+def _patched_app(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    real: Collection[str] = (),
+    answers: Mapping[str, Mapping[str, Any]] | None = None,
+) -> Iterator[_Env]:
+    """The router and the MCP dispatch over every op, each with a stub handler but the ops
+    `real` names, which keep their own. A stub answers its op's output model with no field
+    set, or with the fields `answers` holds for the op."""
     import server.auth.authz as authz
     import server.auth.bearer as bearer_mod
     import server.code.app.member_writes as member_writes
@@ -271,13 +341,15 @@ def _patched_app(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
     ran: list[str] = []
 
     def _stub(op: Operation) -> Operation:
+        fields = (answers or {}).get(op.name, {})
+
         async def _handler(_inp: Any) -> BaseModel:
             ran.append(op.name)
-            return op.output_model.model_construct()
+            return op.output_model.model_construct(**fields)
 
         return dataclasses.replace(op, handler=_handler)
 
-    ops = [_stub(op) for op in ALL_OPERATIONS]
+    ops = [op if op.name in real else _stub(op) for op in ALL_OPERATIONS]
 
     def _verify(token: str) -> AuthInfo:
         if token not in _TOKENS:
@@ -294,14 +366,17 @@ def _patched_app(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
     monkeypatch.setattr(authz, "is_org_readable_code_namespace", _no)
     monkeypatch.setattr(authz, "_lookup_grant", _none)
     monkeypatch.setattr(member_writes, "is_member", _no)
-    monkeypatch.setattr("server.transport.gates._admitted", _none)
+    monkeypatch.setattr("server.transport.gates.admitted", _none)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _none)
     monkeypatch.setattr(access_refusal, "is_plane_op", lambda name: False)
     monkeypatch.setattr(gates, "rate_limit", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "server.transport.gates.charge_call",
+        lambda op_name, *a: ratelimit.CallerCharge(None, None, op_name, "", None),
+    )
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "code_org", ORG)
     monkeypatch.setattr(settings, "code_namespace", NAMESPACE)
-    monkeypatch.setattr(settings, "tracker_org", ORG)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(http_mod, "ALL_OPERATIONS", ops)
     monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(side_effect=_verify))
@@ -479,17 +554,19 @@ def test_an_op_kept_off_mcp_is_refused_there_for_every_role(env: _Env) -> None:
 def test_the_upload_ops_keep_their_role_floor_where_mcp_serves_them(
     env: _Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`mcp_code_upload_tools` takes the two upload ops off the hidden roster; the gates
+    """`mcp_code_upload_tools` takes the upload ops off the hidden roster; the gates
     then hold them as they hold every op on MCP."""
     monkeypatch.setattr(settings, "mcp_code_upload_tools", True)
     by_name = {op.name: op for op in ALL_OPERATIONS}
-    ingest, status = by_name["code.scip_ingest"], by_name["code.scip_status"]
-    refused = _mcp(ingest, _body(ingest), Role.VIEWER)["result"]
-    assert refused["isError"] and refused["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
-    assert env.ran == []
-    assert not _mcp(ingest, _body(ingest), Role.WRITER)["result"]["isError"]
-    assert not _mcp(status, _body(status), Role.VIEWER)["result"]["isError"]
-    assert env.ran == ["code.scip_ingest", "code.scip_status"]
+    for upload in ("scip", "paths"):
+        env.ran.clear()
+        ingest, status = by_name[f"code.{upload}_ingest"], by_name[f"code.{upload}_status"]
+        refused = _mcp(ingest, _body(ingest), Role.VIEWER)["result"]
+        assert refused["isError"] and refused["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+        assert env.ran == []
+        assert not _mcp(ingest, _body(ingest), Role.WRITER)["result"]["isError"]
+        assert not _mcp(status, _body(status), Role.VIEWER)["result"]["isError"]
+        assert env.ran == [f"code.{upload}_ingest", f"code.{upload}_status"]
 
 
 def test_another_orgs_admin_reaches_no_handler_the_transport_can_check(env: _Env) -> None:

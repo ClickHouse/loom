@@ -10,9 +10,12 @@ import string
 from collections.abc import Iterable
 from typing import Literal
 
+from server.core.listed_names import quoted_name
+
 _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 # Host labels a deployment serves itself under: an org of one of these names would shadow
-# them. Only a platform admin's org.create takes one.
+# them. Sign-up and a cell's newly configured orgs refuse one, a platform admin's org.create
+# may take one, and an org of one of these names has no org host.
 BUILT_IN_RESERVED = frozenset(
     {"www", "api", "app", "admin", "auth", "login", "oauth", "mail", "status", "docs", "mcp"}
 )
@@ -20,13 +23,30 @@ _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 DISPLAY_NAME_MAX_BYTES = 200  # not a setting: a label shown in lists, not a document
 
 # What made a directory row: org.create, the backfill of an org placed before the
-# directory, the cell's configuration, or a verified self-service sign-up.
-OrgOrigin = Literal["admin", "backfill", "config", "self_service"]
+# directory, the cell's configuration, a verified self-service sign-up, or a first platform
+# sign-in under `oidc_jit_org_mode=personal` (a personal org).
+OrgOrigin = Literal["admin", "backfill", "config", "self_service", "jit"]
+# The prefix of a personal org's generated name (`u-` and 12 base32 characters): no chosen
+# name takes it, so a generated name never collides with one. An org named so before the
+# rule keeps its name.
+PERSONAL_PREFIX = "u-"
+# The states org.update writes: a create, backfill and the configuration write `active`,
+# and only org.update moves an org between the two. With a router, the release before this
+# one already refuses every state but `active` (docs/architecture/rolling-upgrades.md, rule
+# 3); with none, `local_orgs.update` waits for every replica to refuse it.
+OrgState = Literal["active", "suspended"]
+# The states of a deletion, which no write undoes: org.delete moves a suspended org to
+# `deleting`, and the org_delete job to `deleted` once nothing of it is left. Both refuse
+# the org as `suspended` does, in this build and the one before it.
+DELETING = "deleting"
+DELETED = "deleted"
+RETIRED = (DELETING, DELETED)
 
 
 def reserved(extra: Iterable[str] = ()) -> frozenset[str]:
-    """The reserved names: the built-in list, LOOM_ORG_RESERVED_NAMES and `extra` (the
-    cells' own host labels)."""
+    """The reserved names: the built-in list, LOOM_ORG_RESERVED_NAMES and `extra`, which
+    `directory.reserved_for` fills with the first labels of the cells' hosts and of the
+    shared host."""
     from server.settings import settings
 
     configured = (n.strip() for n in settings.org_reserved_names.split(","))
@@ -54,11 +74,11 @@ def label_refusal(name: str) -> str:
     """Why `name` is not a DNS label a new org may take ('' when it is)."""
     if not _LABEL.fullmatch(name):
         return (
-            f"org name {name!r} is not a DNS label: 1 to 63 of a-z, 0-9 and '-', "
+            f"org name {quoted_name(name)} is not a DNS label: 1 to 63 of a-z, 0-9 and '-', "
             "starting and ending with a letter or digit"
         )
     if name.startswith("xn--"):
-        return f"org name {name!r} starts with 'xn--', the prefix of an encoded name"
+        return f"org name {quoted_name(name)} starts with 'xn--', the prefix of an encoded name"
     return ""
 
 
@@ -67,7 +87,20 @@ def refusal(name: str, taken: frozenset[str], *, reserved_ok: bool = False) -> s
     if reason := label_refusal(name):
         return reason
     if name in taken and not reserved_ok:
-        return f"org name {name!r} is reserved"
+        return f"org name {quoted_name(name)} is reserved"
+    return ""
+
+
+def chosen_refusal(name: str, taken: frozenset[str], *, reserved_ok: bool = False) -> str:
+    """`refusal` for a name a person or an operator chose (org.create, a self-service
+    sign-up, a newly configured org), which may not take a personal org's prefix either."""
+    if reason := refusal(name, taken, reserved_ok=reserved_ok):
+        return reason
+    if name.startswith(PERSONAL_PREFIX):
+        return (
+            f"org name {quoted_name(name)} starts with {PERSONAL_PREFIX!r}, "
+            "the prefix of personal orgs"
+        )
     return ""
 
 

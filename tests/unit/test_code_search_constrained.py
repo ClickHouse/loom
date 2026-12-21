@@ -71,6 +71,10 @@ def test_langs_expand_to_extension_sets_and_unknown_is_refused() -> None:
     assert len(exts) == len(set(exts))
     with pytest.raises(ValidationError, match="unknown lang"):
         extensions_for(["cobol"])
+    assert build_scope(langs=["php"]).path_conditions() == (
+        ["arrayExists(e -> endsWith(path, e), {sc_exts:Array(String)})"],
+        {"sc_exts": [".php"]},
+    )
 
 
 # ---- build_scope --------------------------------------------------------------

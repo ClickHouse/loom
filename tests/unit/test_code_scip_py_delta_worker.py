@@ -143,7 +143,7 @@ async def test_first_run_is_full_and_the_delta_is_applied(monkeypatch, tmp_path:
     assert git_kwargs[0]["timeout_s"] == 7777.0
     assert git_kwargs[1]["timeout_s"] == 7777.0
     assert applied == ["b" * 40]
-    repo.set_state.assert_awaited_with("org", "code-py", "scip_commit_py", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-py", "scip_commit_py", "b" * 40)
 
 
 @pytest.mark.asyncio
@@ -169,7 +169,7 @@ async def test_no_python_change_in_window_advances_the_watermark(monkeypatch, tm
     with p1, p2:
         res = await w.run_pass()
     assert res.deltas_applied == 0 and not res.errors
-    repo.set_state.assert_awaited_with("org", "code-py", "scip_commit_py", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-py", "scip_commit_py", "b" * 40)
 
 
 @pytest.mark.asyncio

@@ -40,6 +40,7 @@ async def insert_memory_versions(
     publish_now: bool = True,
     policy: Mapping[tuple[str, str], int] | None = None,
     expected_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
+    guard_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     on_send: Callable[[], None] | None = None,
     on_inserted: Callable[[], None] | None = None,
     refuse_values: bool = False,
@@ -48,10 +49,12 @@ async def insert_memory_versions(
     MEMORY_PERSISTED_COLS before the insert (see `check_memory_rows`), and
     the insert is committed with `mirrored_insert_settings`, so a retried block lands
     once in the tables its views fill. Under the Postgres authority the rows are committed
-    there first and published from the commit (`pg_publish`), which inserts them
-    here with `published`; with `publish_now` False they are only committed, for the
-    delivery worker to publish. On ClickHouse all writers take the same per-key Keeper
-    fences; `expected_heads` checks source rows inside them before inserting.
+    there first and the publication lanes insert them here with `published`; with
+    `publish_now` False they are only committed, and nothing waits for the lanes. A
+    published insert is a publication lane's send (`pg_publish.publish_rows`): it runs
+    under its delivery lease and takes no fence (`refusals.publication`). On ClickHouse all
+    writers take the same per-key Keeper fences; `expected_heads` checks source rows inside
+    them before inserting.
     `on_send` marks a direct ClickHouse insert that passed admission and may land.
     `on_inserted` marks its successful answer before holder cleanup can be cancelled.
     Returns the row count; an empty batch writes nothing."""
@@ -63,16 +66,17 @@ async def insert_memory_versions(
     if pg.enabled() and not published:
         from server.memory.store import pg_memory, pg_publish
 
+        if guard_heads:
+            raise RuntimeError("guard heads require insert_versions_over_heads")
+
         admission = pg_memory.Admission(generations=dict(policy)) if policy else None
         try:
             if publish_now:
                 await pg_publish.commit_and_publish(
-                    rows, ch=ch, admission=admission, refuse_values=refuse_values
+                    rows, admission=admission, refuse_values=refuse_values
                 )
             else:
-                await pg_publish.commit(
-                    rows, publisher_lease=False, admission=admission, refuse_values=refuse_values
-                )
+                await pg_publish.commit(rows, admission=admission, refuse_values=refuse_values)
         except pg_memory.AdmissionMoved:
             raise pg_memory.AdmissionContendedError(
                 "the write policy changed while it was checked"
@@ -82,10 +86,17 @@ async def insert_memory_versions(
     from server.memory.store import refusals
     from server.memory.store.write_fence import checked_write
 
+    checked_heads = dict(expected_heads or {})
+    checked_heads.update(guard_heads or {})
     guard = (
-        refusals.publication(ch, rows, committed=True)
+        refusals.publication(ch, rows, committed=True, delivered=True)
         if pg.enabled()
-        else checked_write(rows, expected_heads=expected_heads, ch=ch, refuse_values=refuse_values)
+        else checked_write(
+            rows,
+            expected_heads=checked_heads if expected_heads is not None or guard_heads else None,
+            ch=ch,
+            refuse_values=refuse_values,
+        )
     )
     async with guard:
         if on_send is not None:
@@ -105,6 +116,7 @@ async def insert_embedding_rows(
     rows: list[dict[str, Any]],
     *,
     ch: _CHClient | None = None,
+    delivered: bool = False,
 ) -> list[dict[str, Any]]:
     """Insert N memory_embedding rows, committed.
 
@@ -113,6 +125,12 @@ async def insert_embedding_rows(
     fire-and-forget insert would let `memory.set` return before its memory
     can be found. The cost is tens of milliseconds per write. The vector index's
     copies of the rows go in before them (`vector_index.write_index_rows`).
+
+    `delivered`: a delivery's send, which runs under its delivery lease and takes no
+    fence under Postgres (`refusals.publication`). Any other send is a content send there:
+    it commits a content delivery row instead of taking the fence (`content_deliveries`),
+    and under ClickHouse alone every send takes it. A shared row's repair holds its fence
+    on ClickHouse and a held job under Postgres (`shared.repair_shared_embeddings`).
 
     Return the input rows whose publication or bounded orphan cleanup was acknowledged.
     """
@@ -134,7 +152,9 @@ async def insert_embedding_rows(
     # Warms each org's cached state before the publication takes its locks, so the
     # read inside them is normally a cache hit with no statement.
     await vector_index.read_targets(rows)
-    async with refusals.publication(ch, rows, embeddings=True, retired=retired) as admitted:
+    async with refusals.publication(
+        ch, rows, embeddings=True, retired=retired, delivered=delivered, content=not delivered
+    ) as admitted:
         if admitted:
             # Taken again right before the index insert: the build's waits allow a
             # writer's state one cache period, and the wait for the locks can be longer.

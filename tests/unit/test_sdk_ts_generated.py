@@ -25,7 +25,7 @@ def test_generated_table_covers_every_operation() -> None:
     text = (ROOT / "sdk" / "typescript" / "src" / "generated" / "ops.ts").read_text()
     for op in ALL_OPERATIONS:
         assert f'"{op.name}": {{ input:' in text, op.name
-    assert f"GENERATED_OP_COUNT = {len(ALL_OPERATIONS)};" in text
+    assert text.count("\n  { name: ") == len(ALL_OPERATIONS)
 
 
 def test_type_names_follow_the_model_not_the_op_order() -> None:

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import OrgFree, connect_code_plane, connect_declared, reads, writes
-from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg
+from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg, code_command
 
 if TYPE_CHECKING:
     from server.observability.cost_accumulator import _Accumulator
@@ -79,8 +79,14 @@ async def _init(args: argparse.Namespace) -> int:
     await repo.set_state(org, ns, "repo_branch", cfg.git_branch)
     print(f"seeded code_index_state for ({org}, {ns})")
     await _register_after_init(cfg)
-    print("next: loom code backfill --embed   (or --phase index, then --phase embed)")
+    print(next_line(args))
     return 0
+
+
+def next_line(args: argparse.Namespace) -> str:
+    """What `loom code init` names to run next, on the code namespace it was given."""
+    backfill = code_command(args, "backfill", "--embed")
+    return f"next: {backfill}   (or --phase index, then --phase embed)"
 
 
 async def _export_pairs(args: argparse.Namespace) -> int:
@@ -589,9 +595,16 @@ async def _describe(args: argparse.Namespace) -> int:
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
-    from server.llm.client import get_llm_client
+    from server.llm.client import get_llm_client, llm_is_fake
     from server.observability import cost_accumulator
 
+    if llm_is_fake():
+        print(
+            "refusing to describe with the fake llm (LOOM_LLM_PROVIDER=fake, or its "
+            "API key is not set): its echo would be stored as chunk descriptions",
+            file=sys.stderr,
+        )
+        return 2
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
     repo = CodeRepo()
@@ -797,7 +810,7 @@ async def _lint_instructions(args: argparse.Namespace) -> int:
         print(json.dumps(report.to_dict(), indent=2))
     else:
         print(render_report(report, stale_only=not args.all))
-    return 1 if (args.fail_on_stale and report.stale_count) else 0
+    return 1 if (args.fail_on_stale and (report.stale_count or report.drift_count)) else 0
 
 
 async def _stats(args: argparse.Namespace) -> int:

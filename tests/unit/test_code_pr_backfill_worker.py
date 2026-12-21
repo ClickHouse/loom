@@ -15,6 +15,7 @@ import pytest
 
 from server.clients.github import GitHubError, MergedPR, RateLimited
 from server.code.workers import pr_history as w
+from server.core import ttl_cache
 from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit.clock_fake import ManualClock
@@ -30,9 +31,9 @@ def clock() -> Iterator[ManualClock]:
     clock = ManualClock(t=10_000.0)
     with (
         patch.object(w, "time", SimpleNamespace(monotonic=clock.monotonic)),
+        patch.object(ttl_cache, "time", SimpleNamespace(monotonic=clock.monotonic)),
         patch.object(w, "asyncio", SimpleNamespace(sleep=clock.async_sleep)),
         patch.object(w, "_walked", []),
-        patch.object(w, "_walk_failed", {}),
         patch.object(w, "_searched", {}),
     ):
         yield clock
@@ -75,7 +76,7 @@ def _indexed(*namespaces: str) -> dict[tuple[str, str], str]:
 def _merged(day: str, n: int) -> MergedPR:
     at = datetime.fromisoformat(f"{day}T10:00:00")
     return MergedPR(
-        number=n, title=f"PR {n}", body_excerpt="", author="a", labels=[],
+        number=n, title=f"PR {n}", author="a", labels=[],
         merge_commit_sha="f" * 40, merged_at=at, updated_at=at, files=["a.py"],
     )  # fmt: skip
 
@@ -140,6 +141,7 @@ async def _pass(
         patch.object(w, "_sync_repo", _sync),
         patch.object(w, "_sync_items", _noop),
         patch.object(w, "_fill_pr_heads", _noop),
+        patch.object(w.run_links, "resolve_pending", _noop),
         patch.object(settings, "code_pr_backfill_prs_per_hour", per_hour),
     ):
         return await w.run_pass()
@@ -170,6 +172,40 @@ async def test_the_walk_reads_its_hourly_share_and_the_next_hour_resumes(
     assert (await _pass(entries, repo, window)).prs_backfilled == 5
     assert [d for _, d in asked[3:]] == ["2026-11-30", "2026-11-29", "2026-11-28"]
     assert len(set(written)) == len(written) == 10
+
+
+@pytest.mark.asyncio
+async def test_each_walk_steps_trailer_counts_reach_the_pass() -> None:
+    """The markers each day's trailers wrote, and the run ids they named that several
+    namespaces hold, are the pass's `trailer_markers` and `trailers_ambiguous`."""
+    repo, _ = _repo(_indexed("code-a"))
+    read: list[int] = []
+
+    async def trailers(cfg: Any, prs: list[Any]) -> Any:
+        read.append(len(prs))
+        return w.run_links.TrailerMarks(written=len(prs), ambiguous=1)
+
+    with patch.object(w.run_links, "record_trailers", trailers):
+        result = await _pass([_entry("code-a")], repo, _two_a_day([]))
+    assert read == [2, 2, 1]
+    assert (result.trailer_markers, result.trailers_ambiguous) == (5, 3)
+
+
+@pytest.mark.asyncio
+async def test_each_walk_steps_queue_counts_reach_the_pass() -> None:
+    """The descriptions each day queued for read-back, and those it held already, are the
+    pass's `pr_reads_queued` and `prs_unchanged`; the queue sees the day's PRs."""
+    repo, _ = _repo(_indexed("code-a"))
+    read: list[list[int]] = []
+
+    async def queue(cfg: Any, prs: list[Any]) -> Any:
+        read.append([pr.number for pr in prs])
+        return w.pr_decision_queue.Queued(queued=1, unchanged=len(prs) - 1)
+
+    with patch.object(w.pr_decision_queue, "enqueue_reads", queue):
+        result = await _pass([_entry("code-a")], repo, _two_a_day([]))
+    assert read == [[1000, 1001], [1002, 1003], [1004]]
+    assert (result.pr_reads_queued, result.prs_unchanged) == (3, 2)
 
 
 @pytest.mark.asyncio
@@ -463,7 +499,9 @@ async def test_the_sync_answers_false_when_github_does_not_answer() -> None:
     repo, _ = _repo({})
     for exc in (RateLimited("rate limited until 1796210000"), GitHubError("GET /pulls -> 502")):
         with patch.object(w, "_merged_prs", AsyncMock(side_effect=exc)):
-            assert await w._sync_repo(_entry("code-a"), repo, w.CodePrHistoryResult()) is False
+            cfg = _entry("code-a")
+            result = w.CodePrHistoryResult()
+            assert await w._sync_repo(cfg, repo, result, w.KeepOut(cfg, w.WORKER_ACTOR)) is False
 
 
 @pytest.mark.asyncio

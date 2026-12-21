@@ -17,6 +17,7 @@ from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import SUPERSESSIONS_TABLE, live_chunk_at_sql
+from server.knowledge.store import lexical
 
 _NS = "org = {org:String} AND namespace = {ns:String}"
 _DOC = f"{_NS} AND source_uri = {{uri:String}}"
@@ -25,7 +26,10 @@ _DOC = f"{_NS} AND source_uri = {{uri:String}}"
 _LIVE_AT_DOC = live_chunk_at_sql(namespace="ns", source_uri="uri")
 _LIVE_AT_DOCS = live_chunk_at_sql(namespace="ns", source_uris="uris")
 _REVISION = "JSONExtractUInt(chunk_metadata, 'revision')"
-_PASSAGE = "chunk_idx, content, chunk_metadata, doc_version, ingested_at, user_id"
+_PASSAGE = (
+    "chunk_idx, content, chunk_metadata, doc_version, ingested_at, user_id, "
+    "toString(hidden_reason) AS hidden_reason, hidden"
+)
 
 # The most restore records one read of the past takes; one more means cut.
 RESTORES_BOUND = 10_000  # not a setting: a bound on one read's rows, flagged when reached
@@ -90,9 +94,9 @@ async def passages_at(
     """The document's chunks that were live at the stamp `k`, in document order. Each
     ingestion live then is read once: under `model` when it has chunks of it, else under
     the model whose name sorts last, so one written under another embedding model is not
-    left out. Two ingestions live then are both returned, as the live read returns two
-    live ingestions; `newest_only` returns the newest alone, as the Postgres authority
-    serves a document's current ingestion alone."""
+    left out. Two ingestions live then are both returned: a read at a past time under
+    the ClickHouse authority serves every ingestion live then. `newest_only` returns the
+    newest alone, as the Postgres authority serves a document's current ingestion alone."""
     newest = " AND doc_version = newest" if newest_only else ""
     return await (ch or _default_client()).query_all(
         f"""
@@ -138,6 +142,53 @@ async def passages_of_revision(
         ORDER BY chunk_idx
         """,
         params={"org": org, "ns": namespace, "uri": source_uri, "rev": revision, "em": model},
+    )
+
+
+async def passages_named(
+    org: str,
+    namespace: str,
+    passages: list[tuple[str, int, int]],
+    wholes: list[tuple[str, int]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The chunks named by `passages`, each a (source_uri, doc_version, chunk_idx), one
+    row a chunk under whichever embedding model holds it, with its text; and for each
+    ingestion of `wholes`, a (source_uri, doc_version), its first chunk without text,
+    which says the ingestion is stored. Retired ingestions are read; a chunk an erasure
+    stamped is not. A hidden chunk's text is '': no agent read serves it. The inner flag
+    has a name of its own: an outer alias of its name would stand for the aggregate
+    inside the other aggregate."""
+    if not passages and not wholes:
+        return []
+    return await (ch or _default_client()).query_all(
+        f"""
+        SELECT source_uri, doc_version, chunk_idx,
+               argMax(if(asked AND hidden = 0, content, ''), embedding_model) AS content,
+               max(asked) AS named, any(user_id) AS user_id, min(ingested_at) AS ingested_at
+        FROM (
+            SELECT source_uri, doc_version, chunk_idx, content, hidden, embedding_model,
+                   user_id, ingested_at,
+                   (source_uri, doc_version, chunk_idx)
+                       IN {{passages:Array(Tuple(String, UInt64, UInt32))}} AS asked
+            FROM loom.chunks
+            WHERE {_NS} AND doc_superseded_at IS NULL
+              AND source_uri IN {{uris:Array(String)}}
+              AND (asked OR (chunk_idx = 0
+                             AND (source_uri, doc_version)
+                                 IN {{wholes:Array(Tuple(String, UInt64))}}))
+        )
+        GROUP BY source_uri, doc_version, chunk_idx
+        ORDER BY source_uri, doc_version, chunk_idx
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "passages": passages,
+            "wholes": wholes,
+            "uris": sorted({uri for uri, *_ in [*passages, *wholes]}),
+        },
     )
 
 
@@ -243,13 +294,14 @@ async def other_model_ingestions(
     live then inside its filters under any embedding model but its own
     (`search._where`). That model is in the table's sort key after the namespace, so a
     namespace written under one model reads no chunk row and no retirement. No text is
-    read. An ingestion stored under the search's model too is returned: `ingestions_at`
-    says of each whether the legs read it."""
+    read unless a filter matches on it. An ingestion stored under the search's model too
+    is returned: `ingestions_at` says of each whether the legs read it."""
     rows = await (ch or _default_client()).query_all(
         "SELECT DISTINCT source_uri, doc_version FROM loom.chunks"
         f" WHERE {' AND '.join(where)} ORDER BY source_uri, doc_version LIMIT {{limit:UInt32}}",
         # The statement names no vector: the query's is not sent with it.
         params={**{k: v for k, v in params.items() if k not in ("q", "top_k")}, "limit": limit},
+        **lexical.text_index_settings(where),
     )
     return [(str(r["source_uri"]), int(r["doc_version"])) for r in rows]
 
@@ -262,6 +314,17 @@ async def retained_from(org: str, namespace: str, *, ch: _CHClient | None = None
         params={"org": org, "ns": namespace},
     )
     return int(row["v"]) if row and int(row["n"]) else 0
+
+
+async def holds_imported(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether the namespace holds a document row of class `imported`, the class whose
+    replaced versions the retired-version purge deletes. No `FINAL`: a row of that class
+    a later write replaced counts until a merge drops it, which only adds a gap."""
+    row = await (ch or _default_client()).query_one(
+        f"SELECT 1 AS held FROM loom.documents WHERE {_NS} AND source_class = 'imported' LIMIT 1",
+        params={"org": org, "ns": namespace},
+    )
+    return row is not None
 
 
 async def document_ingestions(

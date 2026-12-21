@@ -9,12 +9,20 @@ from server.identity.api.models_collections import (
     CollectionCreateOutput,
     CollectionDeleteInput,
     CollectionDeleteOutput,
+    CollectionDocumentRulesSetInput,
+    CollectionDocumentRulesSetOutput,
     CollectionListInput,
     CollectionListOutput,
     CollectionMoveInput,
     CollectionMoveOutput,
+    CollectionSettingsSetInput,
+    CollectionSettingsSetOutput,
 )
+from server.identity.app.attribution_settings import audit_subject as attribution_audit_subject
+from server.identity.app.attribution_settings import person_fields as attribution_person_fields
 from server.identity.app.collection_budgets import handle_collection_budget_set
+from server.identity.app.collection_document_rules import handle_collection_document_rules_set
+from server.identity.app.collection_settings import handle_collection_settings_set
 from server.identity.app.collections import (
     create_audit_namespace,
     create_audit_subject,
@@ -39,8 +47,8 @@ collection_create = Operation(
     audit_subject=create_audit_subject,
     audit_namespace=create_audit_namespace,
     skip_namespace_authz=True,
-    # A scoped token is gated on its best namespace role, not refused for
-    # naming no namespace; the handler checks the parent through its claim.
+    # The handler checks the parent, and a scoped token's map must name the new
+    # collection at writer.
     deployment_scoped=True,
 )
 
@@ -63,6 +71,31 @@ collection_budget_set = Operation(
     output_model=CollectionBudgetSetOutput,
     handler=handle_collection_budget_set,
     idempotent=True,
+    required_role=Role.ADMIN,
+    audit=True,
+)
+
+collection_settings_set = Operation(
+    name="collection.settings_set",
+    maturity="experimental",
+    input_model=CollectionSettingsSetInput,
+    output_model=CollectionSettingsSetOutput,
+    handler=handle_collection_settings_set,
+    idempotent=True,
+    required_role=Role.ADMIN,
+    audit=True,
+    audit_subject=attribution_audit_subject,
+    person_fields=attribution_person_fields,
+)
+
+collection_document_rules_set = Operation(
+    name="collection.document_rules_set",
+    maturity="experimental",
+    input_model=CollectionDocumentRulesSetInput,
+    output_model=CollectionDocumentRulesSetOutput,
+    handler=handle_collection_document_rules_set,
+    idempotent=True,
+    # Admin on the collection; the handler refuses an agent and any call not over HTTP.
     required_role=Role.ADMIN,
     audit=True,
 )
@@ -97,6 +130,8 @@ collection_delete = Operation(
 OPERATIONS: list[Operation] = [
     collection_budget_set,
     collection_create,
+    collection_document_rules_set,
+    collection_settings_set,
     collection_move,
     collection_list,
     collection_delete,

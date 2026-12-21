@@ -15,6 +15,12 @@ anyone else is answered as for an id that does not exist. A correction changes n
 the accept publishes each item as the reviewer's own memory write.
 Rules live in `server.knowledge.domain.corrections`, statements in
 `server.knowledge.store.corrections` (docs/architecture/corrections.md).
+
+Every change runs under the correction's claim, in both modes: the accept holds it across
+memory writes that commit on their own. ClickHouse-only inserts the next version inside the
+corrections' write fence. Under the Postgres authority a correction is a Postgres head: the
+open inserts it and every change replaces it at the version read under the claim, so a
+writer whose claim expired changes nothing (`write_version`).
 """
 
 from __future__ import annotations
@@ -23,13 +29,13 @@ import json
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.auth import machines
 from server.auth.single_user import single_user_subject
-from server.core import ch
+from server.core import ch, pg
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
@@ -70,7 +76,9 @@ from server.knowledge.app import correction_plan as plans
 from server.knowledge.domain import correction_plan as plan_rules
 from server.knowledge.domain import corrections as rules
 from server.knowledge.store import corrections as corrections_store
+from server.knowledge.store import pg_corrections
 from server.memory.app.provenance import acting_actor, deciding_actor
+from server.memory.domain.provenance import is_pipeline_actor
 from server.memory.domain.sensitivity import reads_high
 from server.memory.domain.trust import subject_of
 
@@ -81,7 +89,8 @@ class Caller(NamedTuple):
     """Who opens or reads a correction. `opener` is the token's principal as
     `acting_actor()` names it, the pipeline actor of a server job, or for the single user
     of a single-user server only this machine reaches `human:you` from its own HTTP call
-    and `process:you`, its agent, from any other; '' when none names a caller. `person`
+    and `process:you`, its agent, from any other; '' when none names a caller, and for a
+    token whose principal is spelled as a pipeline's actor (`_token_opener`). `person`
     is the person the token stands for, folded onto one spelling; the token's own subject
     when no person stands behind it (an agent's own account). A call without a token gets
     `you` on a single-user server only this machine reaches, unless it is an HTTP request
@@ -165,6 +174,7 @@ def _served(
         result=row["result"],
         reason=row["reason"],
         decided_by=row["decided_by"],
+        decision_reason=row["decision_reason"],
         cost_usd=float(row["cost_usd"]),
         limits=CorrectionLimits(**limits, max_idle_s=int(row["max_idle_s"])),
         inputs=[CorrectionInput(**i) for i in inputs],
@@ -184,6 +194,57 @@ def _served(
         opened_at=row["opened_at"],
         updated_at=row["updated_at"],
     )
+
+
+class StaleClaim(OverloadedError):
+    """Under the Postgres authority, a correction write found its head changed since the
+    read it was built from, or its first version already written: the claim expired under
+    a slow change and another writer took it. Nothing was written; it answers as a claim
+    another change holds."""
+
+    def __init__(self) -> None:
+        super().__init__("another change of this correction is running; retry", retry_after_s=1)
+
+
+async def write_version(
+    row: dict[str, Any], started_s: int, people: set[str], *, read: dict[str, Any] | None
+) -> None:
+    """Write a correction version under the claim its caller holds. `people`: everyone the
+    write waits for the erasure of; `read`: the head the version was built from, None for
+    a correction's first version.
+
+    ClickHouse-only inserts it inside the write fence both correction erasers take. Under
+    the Postgres authority the version is the correction's head, committed under the org's
+    corrections lock (`record_writes.committed`): a first version as an insert, a later
+    one over the head while it is still at `read`'s version; either raises StaleClaim,
+    writing nothing, when another write got there first."""
+    if not pg.enabled():
+        await record_writes.fenced_insert(
+            row,
+            started_s,
+            people,
+            lease=rules.writer_lease_name(row["org"]),
+            insert=corrections_store.insert_version,
+        )
+        return
+    pg_corrections.refuse_unstorable(row)
+
+    async def write(conn: Any) -> bool:
+        if read is None:
+            return await pg_corrections.insert_new(conn, row) is not None
+        return await pg_corrections.update_at_version(conn, row, int(read["version"]))
+
+    wrote = await record_writes.committed(
+        row["org"],
+        row["namespace"],
+        started_s,
+        people,
+        lock_key=pg.CORRECTIONS_LOCK_KEY,
+        busy=pg_corrections.CorrectionsBusy,
+        write=write,
+    )
+    if not wrote:
+        raise StaleClaim
 
 
 def now_ms() -> datetime:
@@ -307,14 +368,52 @@ async def _open(
         reads = await _read_inputs(input, caller)
         row = _first_version(input, caller, rules.correction_id(base, attempt), attempt, reads)
         row = record_writes.stamped(row, caller.opener)
-        await record_writes.fenced_insert(
-            row,
-            started_s,
-            set(row["people"]),
-            lease=rules.writer_lease_name(org),
-            insert=corrections_store.insert_version,
-        )
+        await write_version(row, started_s, set(row["people"]), read=None)
     return KnowledgeCorrectionsOpenOutput(correction=await served_to(row, caller), resumed=False)
+
+
+async def newest_attempt(
+    org: str, namespace: str, opener: str, inputs: list[str]
+) -> dict[str, Any] | None:
+    """The newest correction `opener` opened on `inputs`, as it is stored; None when
+    they opened none. The read the open makes for its attempt number: it opens nothing
+    and takes no claim, so what it answers may be replaced by the time it is used."""
+    base = rules.base_id(org, namespace, opener, inputs)
+    return await corrections_store.newest_attempt(org, namespace, *rules.attempt_range(base))
+
+
+@dataclass(frozen=True, slots=True)
+class CorrectionLink:
+    """What a row that lists a report says of the newest correction on it: the
+    correction's id, where it stands and who opened it, each as stored. No word of a
+    report, a fact or a plan."""
+
+    correction_id: str
+    state: str
+    result: str
+    plan_state: str
+    opened_by: str
+
+
+async def newest_for_reports(
+    org: str, namespace: str, report_ids: Sequence[str]
+) -> dict[str, CorrectionLink]:
+    """The correction that changed last among those that name each of `report_ids`, by
+    report id, whoever opened it; a report no correction names has no entry. It
+    authorizes nobody: the caller has authorized its own caller as an admin of the
+    `(org, namespace)` it passes, who reads every correction of the namespace. A failed
+    read raises, so a caller never shows an unread report as one with no correction."""
+    rows = await corrections_store.newest_by_reports(org, namespace, report_ids)
+    return {
+        str(r["report_id"]): CorrectionLink(
+            correction_id=str(r["correction_id"]),
+            state=str(r["state"]),
+            result=str(r["result"]),
+            plan_state=str(r["plan_state"]),
+            opened_by=str(r["opened_by"]),
+        )
+        for r in rows
+    }
 
 
 async def read_correction(
@@ -431,13 +530,14 @@ async def list_corrections(
 ) -> KnowledgeCorrectionsListOutput:
     """One page of the namespace's corrections, newest change first: every one for an
     admin, the caller's own for anyone else, none for a caller no token names. The
-    filters, the page and `interrupted` are the statement's; the cursor is the last
-    row's `(updated_at, correction_id)`, bound to the org and the namespace."""
+    filters, the page and `interrupted` are the store's; the cursor is the last row's
+    `(updated_at, correction_id)`, or under the Postgres authority, for a page its scan
+    cap cut short, the last row its walk read, bound to the org and the namespace."""
     scope = [LIST_OP, input.org, input.namespace]
     after = decode_bound_cursor(input.cursor, scope) if input.cursor else None
     if not (caller.admin or caller.opener):
         return KnowledgeCorrectionsListOutput()
-    rows = await corrections_store.list_corrections(
+    read = await corrections_store.list_corrections(
         input.org,
         input.namespace,
         # One more than the page: its presence says another page follows.
@@ -449,14 +549,16 @@ async def list_corrections(
         report_id=input.report_id,
         after=after,
     )
-    page = rows[: input.limit]
-    if len(rows) <= input.limit:
-        next_cursor = ""
-    else:
+    page = read.rows[: input.limit]
+    if len(read.rows) > input.limit:
         last = page[-1]
         next_cursor = encode_bound_cursor(
             scope, to_naive_utc(last["updated_at"]), last["correction_id"]
         )
+    elif read.resume is not None:
+        next_cursor = encode_bound_cursor(scope, *read.resume)
+    else:
+        next_cursor = ""
     return KnowledgeCorrectionsListOutput(
         items=[CorrectionListItem(**row) for row in page], next_cursor=next_cursor
     )
@@ -556,14 +658,10 @@ async def cancel_correction(
                     **plan_state,
                 )
             end = _cancelled if row["state"] == "open" else _rejected
-            row = end(row, reason, caller)
-            await record_writes.fenced_insert(
-                row,
-                started_s,
-                {*row["people"], row["decided_by"]},
-                lease=rules.writer_lease_name(org),
-                insert=corrections_store.insert_version,
-            )
+            ended = end(row, reason, caller)
+            people = {*ended["people"], ended["decided_by"]}
+            await write_version(ended, started_s, people, read=row)
+            row = ended
     return KnowledgeCorrectionsCancelOutput(correction=await served_to(row, caller))
 
 
@@ -685,14 +783,9 @@ async def _checkpoint(
             found = await report_refs.inspect_each(
                 row, asked["inspected"], admin=caller.admin, person=caller.person
             )
-            row = _with_stage(row, asked, found, cost_source, caller)
-            await record_writes.fenced_insert(
-                row,
-                started_s,
-                set(row["people"]),
-                lease=rules.writer_lease_name(org),
-                insert=corrections_store.insert_version,
-            )
+            staged = _with_stage(row, asked, found, cost_source, caller)
+            await write_version(staged, started_s, set(staged["people"]), read=row)
+            row = staged
     return KnowledgeCorrectionsCheckpointOutput(correction=await served_to(row, caller))
 
 
@@ -751,14 +844,9 @@ async def close_correction(
             }
             if submitted is not None:
                 closed |= _with_plan(row, submitted)
-            row = record_writes.stamped(closed, caller.opener)
-            await record_writes.fenced_insert(
-                row,
-                started_s,
-                set(row["people"]),
-                lease=rules.writer_lease_name(org),
-                insert=corrections_store.insert_version,
-            )
+            closed = record_writes.stamped(closed, caller.opener)
+            await write_version(closed, started_s, set(closed["people"]), read=row)
+            row = closed
     # Only the close that stored the plan serves it from its own check: a repeat is
     # answered with the stored plan, which another request checked.
     checks = submitted.checks if fresh and submitted is not None else None
@@ -775,20 +863,26 @@ async def redact_item(
     `plan_sha256` keeps naming what was approved. A correction that is gone and an item
     whose value has another hash write nothing. A `procedure` item is blanked without
     the comparison: the redacted row holds the whole procedure, the item only its graph,
-    and the version's trace named the item."""
+    and the version's trace named the item.
+
+    Under the Postgres authority the frozen ClickHouse versions of a correction the first
+    boot copied are redacted first, before the claim (`_redact_frozen`)."""
     started_s = int(time.time())
-    if await corrections_store.latest(org, namespace, correction_id) is None:
+    row = await corrections_store.latest(org, namespace, correction_id)
+    if row is None:
         return
+    if (
+        pg.enabled()
+        and _redacts(row, item, redacted_sha256)
+        and await pg_corrections.copied(org, namespace, correction_id)
+    ):
+        await _redact_frozen(org, namespace, correction_id, item)
     name = rules.claim_name(org, namespace, rules.base_of(correction_id))
     async with record_writes.claim(name) as held:
         if not held:
             raise OverloadedError("a correction is being changed; retry redaction", retry_after_s=1)
         row = await corrections_store.latest(org, namespace, correction_id)
-        held_item = None if row is None else plan_rules.item_named(row["plan"], item)
-        if row is None or held_item is None or held_item["value"] is None:
-            return
-        graph_only = held_item["action"] == plan_rules.PROCEDURE
-        if not graph_only and served_content_sha256(held_item["value"]) != redacted_sha256:
+        if row is None or not _redacts(row, item, redacted_sha256):
             return
         stages = [{**stage, "reason": ""} for stage in json.loads(row["stages"])]
         changed = {
@@ -802,13 +896,66 @@ async def redact_item(
         }
         # The version keeps the `actor` it read: the redaction names nobody new, so
         # everyone the row names stays in `people` or is its `decided_by`.
-        await record_writes.fenced_insert(
-            changed,
-            started_s,
-            {*row["people"], row["decided_by"]},
-            lease=rules.writer_lease_name(org),
-            insert=corrections_store.insert_version,
-        )
+        await write_version(changed, started_s, {*row["people"], row["decided_by"]}, read=row)
+
+
+def _redacts(row: dict[str, Any], item: str, redacted_sha256: str) -> bool:
+    """Whether the redaction removes a value from the plan's `item` on `row`: one whose
+    served hash is `redacted_sha256`, or any value of a `procedure` item."""
+    held = plan_rules.item_named(row["plan"], item)
+    if held is None or held["value"] is None:
+        return False
+    return (
+        held["action"] == plan_rules.PROCEDURE
+        or served_content_sha256(held["value"]) == redacted_sha256
+    )
+
+
+# How many times a redaction rewrites the frozen versions: another redaction of the
+# correction may replace a text between the read and the rewrite, and the next round
+# reads what it left. A read after the last rewrite tells whether that one landed.
+_FROZEN_ROUNDS = 3  # not a setting: a bound on one redaction's retries
+
+
+async def _redact_frozen(org: str, namespace: str, correction_id: str, item: str) -> None:
+    """Under the Postgres authority, the redaction of `item` in the frozen ClickHouse
+    versions of a correction the first boot copied: each version's plan without the item's
+    value, its stages with no reason and no closing or decision reason, as the head's.
+
+    It runs before the claim, under the class deadline of a mutation rather than a
+    claim's statement bound: the claim orders the writers of the head, and only a
+    redaction writes these versions. A text another redaction replaced since the read is
+    left as that one wrote it (`rewrite_frozen`), and the next round reads again. Nothing
+    is sent once no version holds anything to remove, so a retry after a rewrite that
+    landed goes on to the head, and none when an erasure deleted every version. A failed
+    rewrite, or rounds that run out, raise before the head changes: the head's text is
+    how a retry finds the correction again."""
+    for rewrites in range(_FROZEN_ROUNDS + 1):
+        plans: dict[str, str] = {}
+        stages: dict[str, str] = {}
+        reasons = False
+        for held in await corrections_store.frozen_versions(org, namespace, correction_id):
+            if plan_rules.item_named(held["plan"], item) is not None:
+                plan = plan_rules.without_value(held["plan"], item)
+                if plan != held["plan"]:
+                    plans[held["plan"]] = plan
+            stage = json.dumps([{**s, "reason": ""} for s in json.loads(held["stages"])])
+            if stage != held["stages"]:
+                stages[held["stages"]] = stage
+            reasons = reasons or bool(held["reason"] or held["decision_reason"])
+        if not (plans or stages or reasons):
+            return
+        if rewrites == _FROZEN_ROUNDS:
+            break
+        await corrections_store.rewrite_frozen(org, namespace, correction_id, plans, stages)
+    raise OverloadedError("a correction is being changed; retry redaction", retry_after_s=1)
+
+
+def _token_opener() -> str:
+    """The token's principal as an opener; '' when it is spelled as a pipeline's actor,
+    which only the server's own job opens and reads as."""
+    actor = acting_actor()
+    return "" if is_pipeline_actor(actor) else actor
 
 
 async def token_caller(org: str, namespace: str, *, reads: bool) -> Caller:
@@ -826,7 +973,7 @@ async def token_caller(org: str, namespace: str, *, reads: bool) -> Caller:
         # With no token the single user is the person the row rests on, so its erasure
         # finds it.
         person = single_user_subject()
-    return Caller(acting_actor(), person, admin)
+    return Caller(_token_opener(), person, admin)
 
 
 async def handle_knowledge_corrections_open(
@@ -850,7 +997,7 @@ async def handle_knowledge_corrections_list(
 ) -> KnowledgeCorrectionsListOutput:
     # A listing matches the principal alone: no directory read names the caller's person.
     admin = await record_writes.maintainer(input.org, input.namespace)
-    return await list_corrections(input, Caller(acting_actor(), None, admin))
+    return await list_corrections(input, Caller(_token_opener(), None, admin))
 
 
 async def handle_knowledge_corrections_cancel(

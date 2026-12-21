@@ -1,17 +1,20 @@
 """`taken_up` answers the namespaces of its input that the caller took up: named by the
-token, held by a live grant `namespace.list_mine` does not flag new, or inherited from a
-creator whose own row is not new and not restricted. A grant alone is its sender's act."""
+token, the caller's own personal collection, held by a live grant `namespace.list_mine`
+does not flag new, or inherited from a creator whose own row is not new and not
+restricted. A grant alone is its sender's act."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from typing import Any, cast
 
 import pytest
 
 import server.identity.app.namespace_membership as membership
 from server.auth.directory import ClassificationUnavailable
+from server.core.principals import personal_name
 from server.identity.api.models import NamespaceListMineInput
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -106,6 +109,20 @@ async def test_token_named_is_taken_up() -> None:
         assert await membership.taken_up("acme", ["team-scoped"], ch=_Down()) == ["team-scoped"]
     with acting_as(principal(org="other", namespaces=("team-named",), subject="kim")):
         assert await membership.taken_up("acme", asked, ch=_Rows()) == []
+
+
+async def test_the_callers_own_personal_collection_is_taken_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an end user's own personal collection, which takes no grant, reads as not
+    taken up (My files would never reach the file hook), or when another end user's
+    counts."""
+    mine, theirs = personal_name("acme", "user:dana"), personal_name("acme", "user:lee")
+    _creator(monkeypatch, None)
+    with acting_as(principal(namespaces=("*",), subject="user:dana", service_account=False)):
+        assert await membership.taken_up("acme", [theirs, mine], ch=_Rows()) == [mine]
+        # Owning it settles it, so nothing is read.
+        assert await membership.taken_up("acme", [mine], ch=_Down()) == [mine]
 
 
 @needs_clickhouse
@@ -305,12 +322,17 @@ async def test_in_sessions_equals_what_the_pack_reads(monkeypatch: pytest.Monkey
 
 
 @needs_clickhouse
-async def test_a_collection_row_answers_null(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when a row that holds no memories for a session (a collection, a repository)
-    answers `true` or `false`: each is held by a grant the caller made."""
+async def test_a_collection_row_answers_its_take_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a collection row the knowledge fan-out reads answers null, a grant
+    someone sent and the caller never opened answers true, or a row nothing reads the
+    take-up of (a repository; a collection the fan-out does not read) answers true or
+    false."""
     ch = LocalCH(
         *_tables(),
         _grant("col-research", "kim", by="kim", at=100),
+        _grant("col-sent", "kim", by="op", at=100),
+        _grant("col-opened", "kim", by="op", at=100),
+        _visit("col-opened", "kim", at=200),
         _grant("code-acme-app", "kim", by="kim", at=100),
         "INSERT INTO loom.namespaces (org, namespace, kind) VALUES "
         "('acme', 'code-acme-app', 'code')",
@@ -319,11 +341,84 @@ async def test_a_collection_row_answers_null(monkeypatch: pytest.MonkeyPatch) ->
     with acting_as(_KIM):
         _creator(monkeypatch, None)
         rows = await _listed(ch, monkeypatch)
-    assert {r.namespace: (r.kind, r.in_sessions) for r in rows} == {
-        "col-research": ("collection", None),
-        "code-acme-app": ("code", None),
-        "team-own": ("memory", True),
+        assert {r.namespace: (r.kind, r.in_sessions) for r in rows} == {
+            "col-research": ("collection", True),
+            "col-sent": ("collection", False),
+            "col-opened": ("collection", True),
+            "code-acme-app": ("code", None),
+            "team-own": ("memory", True),
+        }
+        monkeypatch.setattr(settings, "knowledge_search_fanout_kinds", "memory")
+        rows = await _listed(ch, monkeypatch)
+    assert {r.namespace: r.in_sessions for r in rows if r.kind == "collection"} == {
+        "col-research": None,
+        "col-sent": None,
+        "col-opened": None,
     }
+
+
+@needs_clickhouse
+async def test_a_visit_takes_up_a_namespace_reached_without_a_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a visit takes up a namespace the caller holds an unopened grant on (the
+    visit before the grant), a visit under another spelling of the caller is missed, a
+    namespace reached without a grant of the caller counts unvisited, or a visit counts
+    for a namespace outside `visited` (what memory reads pass)."""
+    ch = LocalCH(
+        *_tables(),
+        # reached through an ancestor's, a group's or the org's grant: no row of kim's
+        _visit("col-child", "kim@acme.dev", at=50),
+        # a grant sent after kim's last visit: new, and the visit does not take it up
+        _grant("col-sent", "kim", by="op", at=100),
+        _visit("col-sent", "kim", at=50),
+    )
+    asked = ["col-child", "col-unvisited", "col-sent"]
+    _creator(monkeypatch, None)
+    with acting_as(_KIM):
+        assert await membership.taken_up("acme", asked, ch=ch, visited=asked) == ["col-child"]
+        assert await membership.taken_up("acme", asked, ch=ch) == []
+
+
+async def test_document_take_up_reads_the_knowledge_fan_out_with_visits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the document take-up reads another fan-out than the knowledge search's
+    kinds, asks it for a cut (a cut reads which namespaces are public), keeps the home
+    namespace, or judges the others without their visits."""
+    from server.auth.fanout import Fanout
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def _fan_out(org: str, cap: Any = None, kinds: Any = None) -> Fanout:
+        asked.append((org, cap, kinds))
+        return Fanout(
+            org=org,
+            namespaces=("home", "col-a", "team-b"),
+            cap=cap,
+            ordered=False,
+            public=frozenset(),
+            kinds=kinds,
+        )
+
+    async def _taken(org: str, namespaces: Any, **kw: Any) -> list[str]:
+        own = kw.get("own")
+        if own is not None:
+            await own
+        asked.append((list(namespaces), list(kw.get("visited", ()))))
+        return ["col-a"]
+
+    monkeypatch.setattr("server.auth.fanout.resolve_fanout", _fan_out)
+    monkeypatch.setattr(membership, "taken_up", _taken)
+    monkeypatch.setattr(membership, "get_client", lambda: _Rows())
+    monkeypatch.setattr(settings, "knowledge_search_fanout_kinds", "memory,collection")
+    _creator(monkeypatch, None)
+    with acting_as(_KIM):
+        assert await membership.taken_up_document_namespaces("acme", "home") == ["col-a"]
+    assert asked == [
+        ("acme", sys.maxsize, "memory,collection"),
+        (["col-a", "team-b"], ["col-a", "team-b"]),
+    ]
 
 
 @needs_clickhouse
@@ -388,9 +483,9 @@ async def test_a_list_of_200_rows_makes_one_take_up_call(monkeypatch: pytest.Mon
     asked: list[list[str]] = []
     real = membership.taken_up
 
-    async def _counted(org: str, namespaces: Any, *, ch: Any = None) -> list[str]:
+    async def _counted(org: str, namespaces: Any, *, ch: Any = None, **kw: Any) -> list[str]:
         asked.append(list(namespaces))
-        return await real(org, namespaces, ch=ch)
+        return await real(org, namespaces, ch=ch, **kw)
 
     monkeypatch.setattr(membership, "taken_up", _counted)
     _creator(monkeypatch, None)

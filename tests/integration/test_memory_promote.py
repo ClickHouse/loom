@@ -21,6 +21,7 @@ import sys
 import uuid
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -28,6 +29,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
+from tests.integration.test_pg_authority import pg_authority as pg_authority  # noqa: E402
+from tests.integration.test_pg_authority import pg_conn as pg_conn  # noqa: E402
 
 # ch_client fixture comes from tests/conftest.py (env-aware so Cloud runs work)
 
@@ -138,6 +141,27 @@ async def test_promote_does_not_affect_private(detector) -> None:
 
 
 @pytest.mark.asyncio
+async def test_promote_copies_an_object_whose_rendering_is_not_its_text(
+    detector, ch_client
+) -> None:
+    """Fails when the promotion compares its source's stored text with the rendering a
+    read serves: a whole float, a null member and an empty object member differ between
+    the two, and the promotion answers 503 `ADMISSION_CONTENDED` on every call."""
+    value = {"whole": 1.0, "none": None, "empty": {}, "kept": "x"}
+    await detector.memory.set("odd_object", value, memory_type="semantic")
+    result = await detector.memory.promote("odd_object", rationale="x")
+    assert result["shared_memory_key"] == "odd_object"
+    rows = ch_client.query(
+        """
+        SELECT memory_key FROM loom.shared FINAL
+        WHERE org = 'clickhouse' AND namespace = {ns:String}
+        """,
+        parameters={"ns": detector.namespace},
+    ).result_rows
+    assert rows == [("odd_object",)]
+
+
+@pytest.mark.asyncio
 async def test_promote_nonexistent_source_returns_404(detector) -> None:
     """Promoting a memory that doesn't exist raises NotFound."""
     with pytest.raises(Exception) as ei:
@@ -233,20 +257,24 @@ async def test_demote_then_re_promote_works(detector) -> None:
 @pytest.mark.asyncio
 async def test_promote_and_demote_emit_audit_rows(detector, ch_client) -> None:
     """Both memory.promote and memory.demote are flagged audit=True."""
+    from tests.integration._eventually import eventually
+
     await detector.memory.set("audited", {"v": 1}, memory_type="semantic")
     await detector.memory.promote("audited", rationale="for the audit trail")
     await detector.memory.demote("audited", rationale="rolled back")
 
-    rows = ch_client.query(
-        """
-        SELECT event_type FROM loom.audit_log
-        WHERE namespace = {ns:String} AND event_type IN ('memory.promote', 'memory.demote')
-        """,
-        parameters={"ns": detector.namespace},
-    ).result_rows
-    event_types = {r[0] for r in rows}
-    assert "memory.promote" in event_types
-    assert "memory.demote" in event_types
+    async def both() -> bool:
+        rows = ch_client.query(
+            """
+            SELECT event_type FROM loom.audit_log
+            WHERE namespace = {ns:String} AND event_type IN ('memory.promote', 'memory.demote')
+            """,
+            parameters={"ns": detector.namespace},
+        ).result_rows
+        return {r[0] for r in rows} == {"memory.promote", "memory.demote"}
+
+    # The transport's row lands after the call answers.
+    await eventually(both, description="the promote and demote audit rows")
 
 
 @pytest.mark.asyncio
@@ -647,3 +675,63 @@ async def test_a_definition_is_searched_only_while_its_source_exists_and_is_not_
         # Its source deleted, no label says the copy may be served.
         await a.call("memory.delete", {"namespace": ns, "agent": "-", "memory_key": key})
         assert await found() == (False, False)
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_promotion_commits_a_head_its_projection_follows(
+    detector, ch_client, pg_conn
+) -> None:
+    """Under the Postgres authority the shared key's head is Postgres's: a promotion commits
+    it with its source, its held job completes once loom.shared holds the row at the head's
+    version, a second promotion keeps the head's memory id, and a demote leaves a tombstone
+    head that loom.shared follows."""
+    ns = detector.namespace
+    await detector.memory.set("pg_lesson", {"text": "head first"}, memory_type="semantic")
+    source = await detector.memory.get("pg_lesson")
+    await detector.memory.promote("pg_lesson")
+
+    async def head() -> Any:
+        return await pg_conn.fetchrow(
+            "SELECT memory_id, version, actor, source_class, row->>'tombstoned_at' AS gone "
+            "FROM loom.shared_current WHERE org = 'clickhouse' AND namespace = $1 "
+            "AND memory_key = 'pg_lesson'",
+            ns,
+        )
+
+    def projected() -> list[tuple[Any, ...]]:
+        return [
+            tuple(r)
+            for r in ch_client.query(
+                "SELECT version, tombstoned_at IS NOT NULL FROM loom.shared FINAL "
+                "WHERE org = 'clickhouse' AND namespace = {ns:String} "
+                "AND memory_key = 'pg_lesson'",
+                parameters={"ns": ns},
+            ).result_rows
+        ]
+
+    first = await head()
+    assert first is not None and first["gone"] is None
+    assert first["source_class"] == source["source_class"]
+    assert projected() == [(first["version"], False)]
+    sources = await pg_conn.fetch(
+        "SELECT user_id, source_id FROM loom.shared_sources "
+        "WHERE org = 'clickhouse' AND namespace = $1 AND memory_key = 'pg_lesson'",
+        ns,
+    )
+    assert [str(s["source_id"]) for s in sources] == [source["memory_id"]]
+    pending = await pg_conn.fetchval(
+        "SELECT count(*) FROM loom.jobs WHERE org = 'clickhouse' AND kind = 'shared.publish' "
+        "AND namespace = $1 AND state <> 'done'",
+        ns,
+    )
+    assert pending == 0
+
+    await detector.memory.promote("pg_lesson")
+    second = await head()
+    assert second["memory_id"] == first["memory_id"] and second["version"] > first["version"]
+    assert projected() == [(second["version"], False)]
+
+    assert (await detector.memory.demote("pg_lesson"))["demoted"] is True
+    gone = await head()
+    assert gone["memory_id"] == first["memory_id"] and gone["gone"] is not None
+    assert projected() == [(gone["version"], True)]

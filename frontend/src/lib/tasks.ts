@@ -5,8 +5,12 @@
 // tests share one reading and the tests need no DOM.
 import { ApiError } from "./errors";
 import type { PosterPolicy, TaskEvent, TaskListRow, TaskRow, TaskStatus } from "../api/tasks";
-import { displaySubject, listTime, parseChTime } from "./format";
+import { listTime } from "./format";
+import { displaySubject } from "./grantSubject";
+import { parseChTime } from "./chTime";
 import { isRecord } from "./guards";
+import { QUESTION_KIND, questionState } from "./questions";
+import { QUESTION_STATUS_WORDS, questionFor } from "./runWords";
 import { stateLabel } from "./stewardship";
 
 // ------------------------------------------------------------------ time
@@ -59,7 +63,9 @@ export const GROUP_META: Record<Group, { label: string; color: string; hint: str
   closed: { label: "Closed", color: "var(--color-surface-3)", hint: "done · won't do · failed · cancelled" },
 };
 
-const CLOSED_STATUSES: readonly TaskStatus[] = ["done", "wont_do", "failed", "cancelled"];
+export const CLOSED_STATUSES: readonly TaskStatus[] = ["done", "wont_do", "failed", "cancelled"];
+/** Every status a task can wait or run in: the open read of a question inbox. */
+export const OPEN_STATUSES: readonly TaskStatus[] = ["triage", "todo", "in_progress", "blocked", "deferred"];
 
 export function groupOf(status: TaskStatus | string): Group {
   if (status === "blocked" || status === "deferred") return "waiting";
@@ -108,8 +114,9 @@ export const ATTENTION_META: Record<Attention, { label: string }> = {
   soon: { label: `Lease ending ≤${LEASE_SOON_MINUTES} min` },
 };
 
+/** A question waits on a person too, but the questions tile counts it, never this one. */
 export function matchesAttention(
-  r: Pick<TaskListRow, "status" | "blocked_on" | "lease_until">,
+  r: Pick<TaskListRow, "status" | "blocked_on" | "lease_until" | "kind">,
   key: Attention,
   now = Date.now(),
 ): boolean {
@@ -117,7 +124,7 @@ export function matchesAttention(
     case "triage":
       return r.status === "triage";
     case "human":
-      return r.status === "blocked" && r.blocked_on === "human";
+      return r.status === "blocked" && r.blocked_on === "human" && r.kind !== QUESTION_KIND;
     case "failed":
       return r.status === "failed";
     case "soon":
@@ -126,7 +133,7 @@ export function matchesAttention(
 }
 
 export function attentionCounts(
-  rows: readonly Pick<TaskListRow, "status" | "blocked_on" | "lease_until">[],
+  rows: readonly Pick<TaskListRow, "status" | "blocked_on" | "lease_until" | "kind">[],
   now = Date.now(),
 ): Record<Attention, number> {
   const out: Record<Attention, number> = { triage: 0, human: 0, failed: 0, soon: 0 };
@@ -266,22 +273,33 @@ export function firstUrl(obj: Record<string, unknown> | null | undefined): strin
   return null;
 }
 
-export function sublineOf(
-  r: Pick<
-    TaskListRow,
-    | "status"
-    | "reason"
-    | "blocked_on"
-    | "resume_at"
-    | "not_before"
-    | "from_agent"
-    | "from_subject"
-    | "created_at"
-    | "outcome"
-  >,
-  now = Date.now(),
-  progressNote?: string,
-): Subline | null {
+type SublineFields = Pick<
+  TaskListRow,
+  | "status"
+  | "reason"
+  | "blocked_on"
+  | "resume_at"
+  | "not_before"
+  | "deadline"
+  | "from_agent"
+  | "from_subject"
+  | "created_at"
+  | "outcome"
+  | "kind"
+  | "q_addressed_to"
+>;
+
+/** A question's line: whom it is for (when the server says), and its state once it is not
+ *  simply open ("For you · Expired", "For anyone · Answered"). */
+function questionSubline(r: SublineFields, now: number, subject: string): Subline | null {
+  const state = questionState(r, now);
+  const status = state === "open" ? "" : QUESTION_STATUS_WORDS[state];
+  if (r.q_addressed_to === undefined) return status ? { text: status } : null;
+  return { text: questionFor(r.q_addressed_to, subject), suffix: status ? `· ${status}` : undefined };
+}
+
+export function sublineOf(r: SublineFields, now = Date.now(), progressNote?: string, subject = ""): Subline | null {
+  if (r.kind === QUESTION_KIND) return questionSubline(r, now, subject);
   switch (r.status) {
     case "blocked":
       return { text: `blocked on ${r.blocked_on || "a person"}${r.reason ? `: ${r.reason}` : ""}`, italic: true };
@@ -334,6 +352,15 @@ export const STATUS_META: Record<TaskStatus, { label: string; dot: string }> = {
   cancelled: { label: "cancelled", dot: "var(--color-text-muted)" },
 };
 
+/** A status as its pill reads, in sentence case. A closed question reads as the question's
+ *  status: "Answered", "Settled by precedent", "Dismissed". */
+export function taskStatusWords(status: TaskStatus, kind?: string, outcome?: Record<string, unknown>): string {
+  if (kind === QUESTION_KIND && groupOf(status) === "closed")
+    return QUESTION_STATUS_WORDS[questionState({ status, deadline: null, outcome }, 0)];
+  const { label } = STATUS_META[status] ?? STATUS_META.todo;
+  return label[0].toUpperCase() + label.slice(1);
+}
+
 export const PRIORITY_LABEL: Record<number, string> = { 1: "P1 urgent", 2: "P2 high", 3: "P3 normal", 4: "P4 low" };
 
 // --------------------------------------------------------------- actions
@@ -357,7 +384,9 @@ export type TaskAction =
   | "reassign"
   | "edit"
   | "reopen"
-  | "dismiss";
+  | "dismiss"
+  | "answer"
+  | "dismiss_question";
 
 /** The kind of the weekly reminder Loom posts to a namespace's inbox
  *  (`server/tasks/domain/reminders.py`). */
@@ -369,6 +398,8 @@ export const REMINDER_KIND = "namespace_reminder";
  *  and a reassign of the kind. */
 export function actionsFor(status: TaskStatus, kind?: string): TaskAction[] {
   if (kind === REMINDER_KIND) return status === "blocked" ? ["dismiss", "cancel"] : [];
+  // A question is answered or dismissed while it waits; the server offers no other move.
+  if (kind === QUESTION_KIND) return status === "blocked" ? ["answer", "dismiss_question"] : [];
   switch (status) {
     case "triage":
       return ["accept", "wont_do", "edit", "reassign", "cancel"];
@@ -389,6 +420,9 @@ export function actionsFor(status: TaskStatus, kind?: string): TaskAction[] {
   }
 }
 
+/** The moves on a question: `question.answer`'s role gates them, not the inbox's. */
+export const QUESTION_ACTIONS: ReadonlySet<TaskAction> = new Set(["answer", "dismiss_question"]);
+
 export const ACTION_LABEL: Record<TaskAction, string> = {
   accept: "Accept",
   start: "Start",
@@ -404,6 +438,8 @@ export const ACTION_LABEL: Record<TaskAction, string> = {
   edit: "Edit brief",
   reopen: "Reopen",
   dismiss: "Dismiss",
+  answer: "Answer",
+  dismiss_question: "Dismiss",
 };
 
 /** A move's name in a menu: the ones that open the action dialog end in "…". */
@@ -442,7 +478,10 @@ export function actionDone(action: TaskAction, title: string): string {
     case "reopen":
       return `Reopened ${t}`;
     case "dismiss":
+    case "dismiss_question":
       return `Dismissed ${t}`;
+    case "answer":
+      return `Answered ${t}`;
   }
 }
 
@@ -457,6 +496,7 @@ export const DIALOG_ACTIONS: ReadonlySet<TaskAction> = new Set([
   "cancel",
   "reassign",
   "reopen",
+  "dismiss_question",
 ]);
 
 /** What dropping a task on a group does: the first of the group's entry moves
@@ -541,11 +581,6 @@ export function actorKind(actor: string, agent = ""): ActorKind {
   return "bot";
 }
 
-export function actorName(actor: string, agent = ""): string {
-  const a = actor || agent;
-  return displaySubject(a.replace(/^(human|process):/, ""));
-}
-
 export const EVENT_LABEL: Record<string, string> = {
   created: "posted",
   accepted: "accepted",
@@ -599,13 +634,28 @@ export function briefSections(brief: Record<string, unknown> | null | undefined)
   return { objective, criteria, inputs, constraints };
 }
 
-/** The words for the keys of a reminder brief's `waiting` map, in the order the panel lists
- *  them. A key with no entry is shown by its name, after these. */
+/** The words for the counted keys of a reminder brief's `waiting` map, in the order the
+ *  panel lists them: the keys the server's sentence has words for, a key that has one
+ *  followed by the days its oldest has waited (`server/memory/domain/reminders.py`). A
+ *  key the panel has no words for (`hasWords`) is shown by its name, after these. */
 export const WAITING_LABEL: Record<string, string> = {
   proposals_pending: "Proposals waiting",
   proposals_oldest_days: "Oldest proposal, days",
   reports_open: "Open reports",
   drafts_pending: "Drafts waiting",
+  document_drafts_pending: "Document drafts waiting",
+  document_drafts_oldest_days: "Oldest document draft, days",
+  stale_sections: "Document sections to recheck",
+  stale_sections_oldest_days: "Oldest section to recheck, days",
+  audit_critical: "Critical audit findings",
+  validate_errors: "Validation errors",
+  schema_checks_failing: "Schema checks failed or out of date",
+};
+
+/** The `waiting` keys that are flags, each with the sentence the panel draws when it is
+ *  set: a count row would print the flag as the number 1. */
+export const WAITING_FLAG: Record<string, string> = {
+  findings_not_stored: "Daily findings are no longer stored.",
 };
 
 /** A reminder's brief in the parts the panel draws. */
@@ -616,6 +666,8 @@ export interface ReminderBrief {
   namespace: string;
   /** Each count above zero, in the order the panel lists them. */
   counts: Array<{ label: string; n: number }>;
+  /** The sentence of each flag the brief sets. */
+  flags: string[];
   accounts: Array<{ account: string; items: number }>;
   /** The accounts the brief left out of its list. */
   moreAccounts: number;
@@ -635,6 +687,14 @@ const briefCount = (v: unknown) => (typeof v === "number" && Number.isFinite(v) 
 const SOURCES_WITHHELD = "sources_withheld";
 const SOURCES_DELETE_AT = "sources_delete_at";
 
+/** Whether the panel has its own words for a `waiting` key: a label, a flag's sentence or
+ *  the sources sentence. */
+const hasWords = (key: string) =>
+  Object.hasOwn(WAITING_LABEL, key) ||
+  Object.hasOwn(WAITING_FLAG, key) ||
+  key === SOURCES_WITHHELD ||
+  key === SOURCES_DELETE_AT;
+
 function briefSources(waiting: Record<string, unknown>): ReminderBrief["sources"] {
   const withheld = briefCount(waiting[SOURCES_WITHHELD]);
   if (!withheld) return null;
@@ -645,9 +705,9 @@ function briefSources(waiting: Record<string, unknown>): ReminderBrief["sources"
 
 /** A reminder's brief (`server/memory/domain/reminders.py::brief`) as the panel draws it.
  *  Every number is the server's: the stewardship states that hold an item, the items
- *  nobody can act on, then what else waits. The two keys about sources with withheld
- *  copies leave the counts for `sources`. A part that is missing or of another type
- *  reads as empty. */
+ *  nobody can act on, then what else waits. A flag leaves the counts for `flags`, and the
+ *  two keys about sources with withheld copies for `sources`. A part that is missing or
+ *  of another type reads as empty. */
 export function reminderBrief(brief: Record<string, unknown> | null | undefined): ReminderBrief {
   const b = brief ?? {};
   const states = isRecord(b.stewardship) ? b.stewardship : {};
@@ -660,7 +720,7 @@ export function reminderBrief(brief: Record<string, unknown> | null | undefined)
     // The keys with words first, in their order, as the server's sentence lists them.
     ...Object.keys(WAITING_LABEL).map((key) => ({ label: WAITING_LABEL[key], n: briefCount(waiting[key]) })),
     ...Object.keys(waiting)
-      .filter((key) => !Object.hasOwn(WAITING_LABEL, key) && key !== SOURCES_WITHHELD && key !== SOURCES_DELETE_AT)
+      .filter((key) => !hasWords(key))
       .map((key) => ({ label: key.replace(/_/g, " "), n: briefCount(waiting[key]) })),
   ].filter((c) => c.n > 0);
   const accounts = (Array.isArray(b.responsible) ? b.responsible : []).flatMap((r) =>
@@ -671,6 +731,9 @@ export function reminderBrief(brief: Record<string, unknown> | null | undefined)
     week: briefText(b.week),
     namespace: briefText(b.namespace),
     counts,
+    flags: Object.keys(WAITING_FLAG)
+      .filter((key) => briefCount(waiting[key]) > 0)
+      .map((key) => WAITING_FLAG[key]),
     accounts,
     moreAccounts: briefCount(b.more_accounts),
     url: briefText(b.url),

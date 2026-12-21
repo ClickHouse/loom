@@ -15,38 +15,75 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping
+from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
-from server.auth import authz
+from server.auth import authz, machines, namespace_rows
 from server.auth.context import current_auth, current_caller
-from server.auth.grant_claims import NotClaimed, account_change, admins_change
+from server.auth.grant_claims import (
+    NotClaimed,
+    account_change,
+    admins_change,
+    to_its_end_within_claims,
+)
 from server.auth.jwt import AuthInfo
 from server.code.api.models_repos import (
     CodeRepoAddBranchInput,
     CodeRepoAddInput,
     CodeRepoAddOutput,
     CodeRepoRemoteBranchesOutput,
+    CodeRepoRemoveAllInput,
+    CodeRepoRemoveAllOutput,
     CodeRepoRemoveInput,
     CodeRepoRemoveOutput,
+    CodeRepoRemoveRefused,
     CodeRepoSetAccessOutput,
+    CodeRepoSetDocumentsInput,
+    CodeRepoSetDocumentsOutput,
+    CodeRepoSetPrDecisionsInput,
+    CodeRepoSetPrDecisionsOutput,
     CodeRepoSetSourceOutput,
 )
+from server.code.app import pr_decisions_state
 from server.code.app.common import require_code_intel
 from server.code.app.index import repo_registry as reg
 from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
+from server.code.app.repo_scope import trunk_namespace_of
+from server.code.domain import pr_decisions as pd
+from server.code.domain.anchor_globs import GlobSyntax, compile_glob
+from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos as code_repos
-from server.code.domain.index.remote import repo_key
+from server.code.domain.index.remote import (
+    CredentialInUrl,
+    parse_remote,
+    repo_key,
+    require_local_file_url,
+)
 from server.code.domain.index.repos import registry_repos
+from server.core import governance_journal, leases, org_quota, pg_registry, write_deadline
 from server.core.ch import own_write_reads, sequential_reads
+from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    ErasureRunningError,
+    GovernanceOutboxUnavailable,
     GrantBusyError,
+    LegalHoldError,
     LoomServerError,
+    NotFoundError,
+    OverloadedError,
+    PreconditionFailedError,
+    RepoQuotaError,
+    RequestDeadlineError,
     ValidationError,
     caller_text,
 )
+from server.core.listed_names import quoted_name
+from server.memory.app.provenance import writer_actor
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
@@ -84,7 +121,9 @@ def _require_platform_admin() -> None:
             "only platform admins add repositories or branches on this deployment "
             "(LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY); ask the operator"
         )
-        raise AuthInsufficientError(authz.unwielded_note(message, authz.wielding_admits(auth)))
+        raise AuthInsufficientError(
+            authz.unwielded_note(message, authz.wielding_admits(auth), auth)
+        )
 
 
 async def _require_sandbox() -> None:
@@ -92,10 +131,11 @@ async def _require_sandbox() -> None:
     own build code, and its clone talks to a host they chose: both need the
     repository-job sandbox (code/app/index/sandbox.py), so without it the add
     is refused. LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED admits it instead: the
-    entry's git jobs then run as plain processes and it gets no compiler tier
-    (`compiler_tier.unsandboxed_skip`). The first call probes (runs a job), so
-    off the event loop, with the setting on too: the remote job that follows
-    asks the same probe on the loop."""
+    entry's git jobs then run as plain processes, and `compiler_tier.unsandboxed_skip`
+    says which tiers it gets: none with a network remote, and over a path on the
+    server (a branch of an operator entry) the ones that run no build of the
+    repository. The first call probes (runs a job), so off the event loop, with the
+    setting on too: the remote job that follows asks the same probe on the loop."""
     from server.code.app.index.sandbox import sandbox_available
 
     if not await asyncio.to_thread(sandbox_available):
@@ -122,12 +162,44 @@ def _require_reachable(git_remote: str) -> None:
         raise ValidationError(refusal, code="REMOTE_REFUSED")
 
 
+def _require_remote_a_row_holds(namespace: str, git_remote: str) -> None:
+    """The last check before the remote job: a branch's row and its answer would copy
+    the remote of the entry it is added from as written, so it is one the registry can
+    hold: a path, a `file` URL with no authority (`require_local_file_url`), or a remote
+    `parse_remote` takes, as `code.repo.add` asks of the one it stores. The refusal
+    names the entry, whose admin named no URL, says whom to ask and shows nothing of the
+    URL or of the parse's words; user info that can be a credential has its own
+    sentence."""
+    from server.code.app.index.gitrepo import is_local_remote
+
+    try:
+        if git_remote.startswith("file://"):
+            require_local_file_url(git_remote)
+        elif not is_local_remote(git_remote):
+            parse_remote(git_remote)
+    except CredentialInUrl:
+        raise ValidationError(
+            f"{quoted_name(namespace)} takes no branch: the URL of the operator's entry "
+            "holds user info that can be a credential, which a branch would store and show; "
+            "ask the operator to take it out of the URL (an HTTPS token goes in the entry's "
+            "github_token)",
+            code="REMOTE_REFUSED",
+        ) from None
+    except ValueError:
+        raise ValidationError(
+            f"{quoted_name(namespace)} takes no branch: the remote of the operator's entry "
+            "is one code.repo.add does not take, which a branch would copy; ask the operator "
+            "to rewrite it as a path on the server or as a remote code.repo.add takes",
+            code="REMOTE_REFUSED",
+        ) from None
+
+
 def _require_same_org(org: str) -> None:
     from server.auth.authz import may_act_in_org
 
     auth = current_auth()
     if auth is not None and not may_act_in_org(auth, org):
-        raise AuthInsufficientError(f"principal cannot act in org {org!r}")
+        raise AuthInsufficientError(f"principal cannot act in org {quoted_name(org)}")
 
 
 def _require_git_proxy_admin(identity: str, refusal: str) -> None:
@@ -137,7 +209,9 @@ def _require_git_proxy_admin(identity: str, refusal: str) -> None:
     says. Anyone else is refused with `refusal`, before any remote job."""
     auth = current_auth()
     if identity and not _is_platform_admin(auth):
-        raise AuthInsufficientError(authz.unwielded_note(refusal, authz.wielding_admits(auth)))
+        raise AuthInsufficientError(
+            authz.unwielded_note(refusal, authz.wielding_admits(auth), auth)
+        )
 
 
 _NAMES_GIT_PROXY_IDENTITY = "git_proxy_identity is a platform admin's to set"
@@ -149,7 +223,7 @@ async def _namespace_taken(org: str, namespace: str) -> bool:
 
     if repo_for_namespace(org, namespace) is not None:
         return True
-    return not await namespace_claimable(org, namespace)
+    return not await namespace_claimable(org, namespace, kinds=("code",))
 
 
 def _indexed(org: str, repo: str, git_remote: str, branch: str) -> bool:
@@ -161,6 +235,7 @@ def _indexed(org: str, repo: str, git_remote: str, branch: str) -> bool:
     )
 
 
+@pg_registry.landing()
 async def _register(
     *,
     org: str,
@@ -179,8 +254,10 @@ async def _register(
     scip_producer: str = "",
     git_proxy_identity: str = "",
     base_namespace: str = "",
+    columns: Mapping[str, Any] | None = None,
 ) -> CodeRepoAddOutput:
     from server.auth.default_namespace import auth_off_subject
+    from server.code.app.index import erasing
     from server.code.app.index.bootstrap import set_stage
     from server.code.app.index.registry import ensure_registered, sync_maintainers
     from server.code.store.index import CodeRepo
@@ -194,6 +271,14 @@ async def _register(
                 f"{repo} @ {branch} is {namespace}, already in use here (join it if it is indexed)",
                 code="REPO_EXISTS",
             )
+        await erasing.refuse_erased(org, namespace, "the add")
+        from server.identity.app.registration import namespace_row, put_back
+        from server.identity.domain.take_back import kept_join_rule, soft_deleted
+
+        row = await namespace_row(org, namespace)
+        if kept := kept_join_rule(row):  # widening is code.repo.set_access's, confirmed
+            classification = "restricted"
+            join_policy = "closed" if "closed" in (kept, join_policy) else "approval"
         # Rows a removed namespace of this name left (N-1 clears none; the purge is
         # detached), emptied only once the name is this caller's.
         await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")
@@ -202,23 +287,49 @@ async def _register(
             from server.identity.app.registration import grant_self_admin
 
             await grant_self_admin(org, namespace, subject)
-        await reg.insert_entry(
-            org=org,
-            namespace=namespace,
-            repo=repo,
-            git_remote=git_remote,
-            branch=branch,
-            classification=classification,
-            join_policy=join_policy,
-            github_token=github_token,
-            path_prefixes=path_prefixes,
-            exclude=exclude,
-            created_by=subject,
-            exclude_generated=exclude_generated,
-            scip_producer=scip_producer,
-            git_proxy_identity=git_proxy_identity,
-            base_namespace=base_namespace,
-        )
+        stored = False
+
+        async def _store() -> None:
+            nonlocal stored
+            if soft_deleted(row):  # before the entry: no pass writes a soft-deleted row again
+                from server.code.app.index.registry import describe, register_taken_back
+
+                await register_taken_back(
+                    org,
+                    namespace,
+                    describe(repo, branch),
+                    row,
+                    restricted=classification == "restricted",
+                    join_policy=join_policy,
+                )
+            await reg.insert_entry(
+                org=org,
+                namespace=namespace,
+                repo=repo,
+                git_remote=git_remote,
+                branch=branch,
+                classification=classification,
+                join_policy=join_policy,
+                github_token=github_token,
+                path_prefixes=path_prefixes,
+                exclude=exclude,
+                created_by=subject,
+                exclude_generated=exclude_generated,
+                scip_producer=scip_producer,
+                git_proxy_identity=git_proxy_identity,
+                base_namespace=base_namespace,
+                columns=columns,
+            )
+            stored = True
+
+        # To its end within the claims: a put-back is sent only once the take-back ended,
+        # and an add cut short once its entry landed keeps the name.
+        try:
+            await to_its_end_within_claims(_store(), name=f"code.repo.add {namespace}")
+        except BaseException:
+            if not stored:  # deleted again, so the add can be retried
+                await put_back([row])
+            raise
         await reg.refresh_db_repos(force=True)
         cfg = next(
             (c for c in registry_repos() if c.org == org and c.namespace == namespace),
@@ -315,7 +426,7 @@ async def handle_code_repo_remote_branches(input: Any) -> Any:
             and b["name"] not in taken
         ],
         indexed=indexed,
-        cap=int(settings.code_self_service_max_repos) - await reg.active_count(input.org),
+        cap=org_quota.limit(input.org, org_quota.CODE_REPOS) - await reg.active_count(input.org),
         total=len(ordered),
         matched=len(matching),
         truncated=len(matching) > len(shown),
@@ -368,7 +479,7 @@ async def _add_extra_branches(
         if not reg.valid_branch(branch):
             skipped.append({"branch": branch, "reason": "not a branch name git accepts"})
             continue
-        if await reg.active_count(input.org) >= settings.code_self_service_max_repos:
+        if not await _repo_room(input.org):
             skipped.append({"branch": branch, "reason": "the org's repository quota is reached"})
             continue
         # The remote first: what is indexed here is told only to a caller who reads it.
@@ -412,7 +523,7 @@ async def _add_extra_branches(
         except ValidationError as e:  # taken meanwhile, before any write: its own sentence
             skipped.append({"branch": branch, "reason": e.message})
             continue
-        except (GrantBusyError, NotClaimed) as e:  # busy or unreadable, before any write
+        except (GrantBusyError, NotClaimed, ErasureRunningError) as e:  # nothing stored
             skipped.append({"branch": branch, "reason": caller_text(e)})
             continue
         except LoomServerError as e:  # failed or cut short under its claim
@@ -425,6 +536,24 @@ async def _add_extra_branches(
     return also, skipped
 
 
+async def _repo_room(org: str) -> bool:
+    """Whether the org holds fewer repository indexes than its limit: its own
+    (`/v1/admin/tenant_quota.set`, unit `code_repos`), else `code_self_service_max_repos`."""
+    return await reg.active_count(org) < org_quota.limit(org, org_quota.CODE_REPOS)
+
+
+async def _require_repo_room(org: str) -> None:
+    if not await _repo_room(org):
+        raise RepoQuotaError(org_quota.limit(org, org_quota.CODE_REPOS))
+
+
+def _skipped_branches(out: CodeRepoAddOutput) -> bool:
+    # A replay is refused before any write, so the answer is the only record of the
+    # branches this add did not add, and why.
+    return bool(out.skipped)
+
+
+@pg_registry.landing_keeps(_skipped_branches)
 async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     require_code_intel()
     _require_self_service()
@@ -438,12 +567,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         raise ValidationError(str(e), code="BAD_REPO") from None
     _require_reachable(git_remote)
     # Before any remote job: a full org spends none.
-    if await reg.active_count(input.org) >= settings.code_self_service_max_repos:
-        raise ValidationError(
-            f"this org already holds {settings.code_self_service_max_repos} repository indexes; "
-            "retire one or ask the operator to raise the limit",
-            code="REPO_QUOTA",
-        )
+    await _require_repo_room(input.org)
     token, proxy_identity = input.access_token, input.git_proxy_identity
     branch = input.branch.strip()
     if not branch:
@@ -483,6 +607,9 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             f"the namespace {namespace} that {repo} @ {branch} would get is taken in this org",
             code="REPO_EXISTS",
         )
+    # Again after the remote calls, the last step before the register: another add of
+    # the org may have taken the room meanwhile.
+    await _require_repo_room(input.org)
     out = await _register(
         org=input.org,
         namespace=namespace,
@@ -507,10 +634,22 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             git_remote=git_remote,
             provider=provider,
             primary=branch,
-            classification=classification,
-            join_policy=join_policy,
+            # As registered: a name taken back restricted makes the others restricted too.
+            classification=out.classification,
+            join_policy=out.join_policy,
         )
     return out
+
+
+def repo_remove_all_audit_subject(input: CodeRepoRemoveAllInput, response: Any) -> dict[str, Any]:
+    """What a repository's retirement records: the request and the namespaces it retired,
+    retired and did not erase, and refused, which the anchor alone does not name."""
+    subject = input.model_dump(mode="json")
+    subject["removed"] = [r["namespace"] for r in response["removed"]]
+    refused = response["refused"]
+    subject["retired_not_erased"] = [r["namespace"] for r in refused if r.get("retired")]
+    subject["refused"] = [r["namespace"] for r in refused if not r.get("retired")]
+    return subject
 
 
 def repo_add_audit_subject(input: CodeRepoAddInput, response: Any) -> dict[str, Any]:
@@ -526,20 +665,20 @@ def repo_add_audit_subject(input: CodeRepoAddInput, response: Any) -> dict[str, 
     return subject
 
 
+@pg_registry.landing()
 async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveOutput:
     """A maintainer retires a repository index. The transport's ADMIN gate on the namespace is
-    who may call. Refuses an entry the operator's LOOM_CODE_REPOS_JSON owns — that one is
-    retired by editing the deployment — and needs `confirm` equal to the namespace, so a
-    mis-clicked op cannot purge an index. The rows leave through an erasure saga: a detached
-    `namespace_list` purge over the one namespace, loom-only, checkpointed, resumed by
-    erasure_recovery if the process dies, and proven by the residue census."""
+    who may call. Needs `confirm` equal to the namespace, so a mis-clicked op cannot purge an
+    index. An entry is retired whichever way it was added (`_deactivate_branch`), unless
+    `_require_retirable` refuses it. A document set card left in a collection comes back
+    first, to be erased with the namespace (`_take_back_card`)."""
     # Not behind the code switch: a retirement only deletes, so a maintainer can
     # remove an index on a deployment that has code intelligence off.
-    from server.code.app.index import retire
-    from server.code.domain.index.repos import configured_repos, repo_for_namespace
+    from server.code.app.index import erasing, retire
+    from server.code.domain.index.repos import repo_for_namespace
     from server.core.ch import get_client
     from server.erasure.app.namespace_purge import erase_namespaces_detached
-    from server.identity.api.models import NamespaceDeleteInput
+    from server.erasure.domain.scopes import names_namespace
 
     _require_same_org(input.org)
     if input.confirm.strip() != input.namespace:
@@ -550,57 +689,449 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     await reg.refresh_db_repos(force=True)
     cfg = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
+        # Retired, its erasure not finished: repeating the removal names that erasure.
+        rows = await erasing.reaching(input.org, input.namespace)
+        if row := next(
+            (
+                r
+                for r in rows
+                if names_namespace(str(r["scope_type"]), str(r["scope_value"]), input.namespace)
+            ),
+            None,
+        ):
+            return CodeRepoRemoveOutput(
+                org=input.org,
+                namespace=input.namespace,
+                repo="",
+                branch="",
+                registry_deactivated=False,
+                directory_deactivated=False,
+                purged_tables=0,
+                erasure_id=str(row["erasure_id"]),
+            )
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
-    if cfg.source != "registry":
-        raise ValidationError(
-            f"{input.namespace} comes from the deployment's LOOM_CODE_REPOS_JSON; remove the "
-            "entry there and swap — the page cannot retire an operator-owned index",
-            code="REPO_FROM_CONFIG",
+    await _require_retirable(cfg)
+    await _take_back_card(cfg)
+    requester = current_caller()[0] or "code.repo.remove"
+    tables = await retire.code_tables_keyed_by_namespace(get_client())
+    async with AsyncExitStack() as recorded:
+        registry_off, sources_off = await _deactivate_branch(
+            cfg,
+            requester=requester,
+            removal=_removal("code.repo.remove", cfg),
+            recorded=recorded,
         )
+        try:
+            out = await _finish_retirement(
+                cfg, registry_off, sources_off, purged_tables=len(tables)
+            )
+            out.erasure_id = await erase_namespaces_detached(
+                cfg.org, [cfg.namespace], requester=requester, external=False
+            )
+        except GovernanceOutboxUnavailable as e:
+            # Its "nothing changed" is untrue here: the repository is retired, and a retry
+            # would find none to erase.
+            logger.warning("code.repo.remove: %s retired, not erased: %s", cfg.label, e)
+            raise BackendUnavailableError(
+                f"{quoted_name(cfg.namespace)} was {_RETIRED_NOT_ERASED}"
+            ) from e
+        out.mirror_removed = await _remove_mirror(cfg)
+    return out
+
+
+def _removal(path: str, cfg: Any) -> AbstractAsyncContextManager[list[str]]:
+    """The governance removal of one branch index; the namespace delete and the erasure
+    that purge it record their own."""
+    return governance_journal.removal(
+        path,
+        org=cfg.org,
+        namespace=cfg.namespace,
+        body={"namespace": cfg.namespace, "repo": cfg.repo},
+        actor=writer_actor(),
+    )
+
+
+def _retired_not_erased(out: CodeRepoRemoveAllOutput) -> bool:
+    # No retry lists such a branch again, so the answer is the only record of it.
+    return any(r.retired for r in out.refused)
+
+
+@pg_registry.landing_keeps(_retired_not_erased)
+async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepoRemoveAllOutput:
+    """A maintainer retires the branches of a repository their confirmation named, in one
+    call. The transport's ADMIN gate on `namespace` (any branch) is who may call, and
+    `confirm` must equal the repository's name. Only the listed `namespaces` are retired,
+    so the call erases no more than the confirmation showed. ADMIN is checked again on
+    each listed branch: one the caller lacks it on is answered NOT_A_REPO, as a namespace
+    that is no branch of the repository is, and an unverifiable check refuses the whole
+    call before anything is retired. Every listed namespace ends in `removed` or
+    `refused`. The named branch goes last, so a retry still has its anchor. One erasure
+    saga purges every retired branch, so each table takes one mutation rather than one
+    per branch; if the process dies before it starts, the branches already retired are
+    erased with `erasure.request`."""
+    from server.code.app.index import retire
+    from server.code.domain.index.repos import repo_for_namespace, repo_members
+    from server.core.ch import get_client
+
+    _require_same_org(input.org)
+    await reg.refresh_db_repos(force=True)
+    cfg = repo_for_namespace(input.org, input.namespace)
+    if cfg is None:
+        raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
+    if input.confirm.strip() != cfg.repo:
+        raise ValidationError(
+            f"type the repository ({cfg.repo}) in `confirm` to retire every branch of it",
+            code="CONFIRM_REQUIRED",
+        )
+    requester = current_caller()[0] or "code.repo.remove_all"
+    listed = set(input.namespaces)
+    mine: list[Any] = []
+    for branch in repo_members(input.org, cfg.repo):
+        if branch.namespace not in listed:
+            continue
+        reach = await authz.row_reach(input.org, branch.namespace, Role.ADMIN)
+        if reach is None:
+            raise BackendUnavailableError("admin access to every branch could not be verified")
+        if reach:
+            mine.append(branch)
+    mine.sort(key=lambda b: b.namespace == input.namespace)
+    out = CodeRepoRemoveAllOutput(org=input.org, repo=cfg.repo)
+    # A listed namespace the caller cannot administer reads as one that is no branch.
+    for ns in sorted(listed - {b.namespace for b in mine}):
+        out.refused.append(
+            CodeRepoRemoveRefused(
+                namespace=ns,
+                branch="",
+                code="NOT_A_REPO",
+                message=f"{ns} is not a branch index of {cfg.repo}",
+            )
+        )
+    if not mine:
+        return out
+    tables = await retire.code_tables_keyed_by_namespace(get_client())
+    # Each branch records its own removal once its checks pass: a refused one writes none.
+    async with AsyncExitStack() as recorded:
+        for branch in mine:
+            try:
+                await _require_retirable(branch)
+                await _take_back_card(branch)
+                registry_off, sources_off = await _deactivate_branch(
+                    branch,
+                    requester=requester,
+                    removal=_removal("code.repo.remove_all", branch),
+                    recorded=recorded,
+                )
+            except Exception as e:  # noqa: BLE001 — one branch's failure must not hide the rest
+                logger.warning("code.repo.remove_all: %s not retired: %s", branch.label, e)
+                out.refused.append(_refusal(branch.namespace, branch.git_branch, e))
+                continue
+            try:
+                done = await _finish_retirement(branch, registry_off, sources_off, len(tables))
+            except Exception as e:  # noqa: BLE001 — a retired branch must be reported as one
+                logger.warning("code.repo.remove_all: %s retired, not erased: %s", branch.label, e)
+                out.refused.append(_refusal(branch.namespace, branch.git_branch, e, retired=True))
+                continue
+            out.removed.append(done)
+        if out.removed:
+            await _erase_retired(out, requester=requester)
+        by_namespace = {b.namespace: b for b in mine}
+        for r in out.removed:
+            r.mirror_removed = await _remove_mirror(by_namespace[r.namespace])
+    return out
+
+
+async def _erase_retired(out: CodeRepoRemoveAllOutput, *, requester: str) -> None:
+    """Start one erasure saga over every branch `out` retired and name it on each. When it
+    cannot start, every one of them moves to `refused` as `retired`: retired, and not
+    erased."""
+    from server.erasure.app.namespace_purge import erase_namespaces_detached
+
+    namespaces = [r.namespace for r in out.removed]
+    try:
+        erasure_id = await erase_namespaces_detached(
+            out.org,
+            namespaces,
+            requester=requester,
+            external=False,
+        )
+    except Exception as e:  # noqa: BLE001 — the branches retired so far must be reported
+        logger.warning("code.repo.remove_all: erasure of %s not started: %s", namespaces, e)
+        out.refused.extend(_refusal(r.namespace, r.branch, e, retired=True) for r in out.removed)
+        out.removed = []
+        return
+    for r in out.removed:
+        r.erasure_id = erasure_id
+
+
+# A branch whose registry row is already retired: no longer listed, so a retry cannot
+# reach it, and its rows wait for an erasure.
+_RETIRED_NOT_ERASED = (
+    "retired, and not erased: the server log names the step; erase the namespace with "
+    "erasure.request"
+)
+
+
+def _refusal(
+    namespace: str, branch: str, e: Exception, *, retired: bool = False
+) -> CodeRepoRemoveRefused:
+    """A branch `code.repo.remove_all` did not wholly retire: the error's code, and a
+    refusal's own message, else a generic one, so an internal error's text stays in the
+    log. A `retired` branch is no longer listed: its message names erasure.request, never
+    the error's own retry text. Otherwise the branch is still listed, to retry."""
+    detail = e.to_detail() if isinstance(e, LoomServerError) else {}
+    message = _RETIRED_NOT_ERASED if retired else detail.get("message")
+    return CodeRepoRemoveRefused(
+        namespace=namespace,
+        branch=branch,
+        code=str(detail.get("code") or "INTERNAL_ERROR"),
+        message=str(
+            message or "the retirement did not finish: the server log names the step; retry"
+        ),
+        retired=retired,
+    )
+
+
+async def _require_retirable(cfg: Any) -> None:
+    """Refuse `cfg` when it cannot be retired. A retirement erases its whole namespace. A
+    page entry's namespace is the one its add registered; an operator entry's is the one
+    the configuration names, refused unless its directory row is a code namespace: the
+    code plane writes that row only for a name with none, so a namespace that had another
+    directory row first keeps it and is refused. An operator entry's retirement is a
+    registry row (`reg.retire_operator_entry`): with self-service off no registry is read,
+    so nothing would keep it retired. An entry whose documents are in a collection is
+    refused last (`_require_no_placed_documents`): its steps lead to a removal only once
+    nothing else refuses it."""
+    from server.core.ch import get_client
+
+    if cfg.source != "registry":
+        if not settings.code_self_service_enabled:
+            raise ValidationError(
+                f"{cfg.namespace} comes from the deployment's configuration and self-service "
+                "is off, so no retirement would hold; remove the entry from the configuration",
+                code="REPO_FROM_CONFIG",
+            )
+        row = await _directory_row(get_client(), cfg.org, cfg.namespace)
+        if row is None or row.get("kind") != "code":
+            raise ValidationError(
+                f"{cfg.namespace} is not a namespace of its own for the index: retiring it "
+                "would erase what else it holds; remove the entry from the configuration",
+                code="REPO_NAMESPACE_SHARED",
+            )
+    await _require_no_placed_documents(cfg)
+
+
+async def _require_no_placed_documents(cfg: Any) -> None:
+    """Refuse an entry whose Markdown documents are in a collection, or still leave one:
+    a retirement erases the entry's own namespace alone, and once it is retired no pass
+    is left to retire them there. Turning the documents off moves them out over the next
+    passes; `code.repos` says when none is left (`documents.leaving`). Only the trunk's
+    option places documents, and only on the trunk can it change, so the option counts
+    there alone; the head row counts on every entry."""
+    options, was = await _documents_state(cfg.org, cfg.namespace)
+    trunk = trunk_namespace_of(cfg.org, cfg.namespace)
+    placing = cfg.namespace == trunk and options.enabled and options.collection
+    if placing or was.namespace or was.leaving:
+        raise PreconditionFailedError(
+            "this repository's documents are in a collection: turn them off with "
+            "code.repo.set_documents (enabled false), then remove the repository once "
+            "code.repos no longer shows them leaving (documents.leaving false)",
+            code="DOCUMENTS_PLACED",
+        )
+
+
+async def _card_to_take_back(cfg: Any) -> docs.Options | None:
+    """The entry's option when the collection it names holds the set's card, which a
+    retirement of the entry takes back; None when it names none, or when the trunk's
+    option, another entry's, names the same one: the card there is the trunk's set's."""
+    options, _ = await _documents_state(cfg.org, cfg.namespace)
+    if not options.collection:
+        return None
+    trunk = trunk_namespace_of(cfg.org, cfg.namespace)
+    if trunk and cfg.namespace != trunk:
+        held, _ = await _documents_state(cfg.org, trunk)
+        if held.collection == options.collection:
+            return None
+    return options
+
+
+async def _documents_state(org: str, namespace: str) -> tuple[docs.Options, docs.Brought]:
+    """An entry's documents option, the default for none, and its head row."""
+    from server.code.store.index import CodeRepo
+
+    with own_write_reads():  # an option turned off a moment ago on another replica counts
+        options, was = docs.option_and_head(await CodeRepo().all_state(org, namespace))
+    return options or docs.Options(), was
+
+
+async def _take_back_card(cfg: Any) -> None:
+    """Before a retirement, the set's card leaves the collection the entry's option names
+    for the entry's namespace, which the retirement erases, and the option names that
+    namespace again: a removal refused after this step leaves the card where the option
+    says (`_card_to_take_back`)."""
+    from server.code.store.index import CodeRepo
+    from server.knowledge.app import catalog_admin  # it imports server.code.app modules
+
+    rid = docs.repo_id(cfg.git_remote, cfg.repo)
+    options = await _card_to_take_back(cfg) if rid else None
+    if options is None:
+        return
+    key = catalog_admin.card_key_of_repository(rid)
+    await catalog_admin.move_card(cfg.org, key, options.collection, cfg.namespace)
+    await CodeRepo().set_state(
+        cfg.org,
+        cfg.namespace,
+        docs.STATE_KEY,
+        "on" if options.enabled else "off",
+        detail=replace(options, collection="").detail(),
+    )
+
+
+async def _deactivate_branch(
+    cfg: Any,
+    *,
+    requester: str,
+    removal: AbstractAsyncContextManager[list[str]],
+    recorded: AsyncExitStack,
+) -> tuple[bool, list[str]]:
+    """Stop listing one entry: its governance `removal` is entered on `recorded`, then its
+    tracker links and sources go, then a page entry's registry row goes inactive and an
+    operator entry gets a removed `page` row for its namespace, which every replica reads
+    as an entry not to list. Answers whether a registry row changed and the sources
+    retired. `requester` is the caller's principal, or the op with none. A failure before
+    the registry write lands leaves the entry listed, to retry; one after it (the change's
+    bound, the claims' release) is logged and the retirement goes on, as a retry would
+    find no entry."""
+    from server.code.app.index import retire
+    from server.core.ch import get_client
+    from server.knowledge.app.legal_holds import assert_namespace_not_held
     from server.knowledge.app.sources import deactivate_namespace_sources, sources_lease
 
+    org, namespace = cfg.org, cfg.namespace
     ch = get_client()
-    # set_access's account claim: it cannot write the row back to life; busy refuses.
-    async with (
-        sources_lease(input.org, input.namespace),
-        account_change(input.org, input.namespace),
-    ):
-        # First, so a failed clear stops the removal while it can be retried.
-        await _empty_tracker_links(input.org, input.namespace, detail="repository removed")
-        # Sources before the registry row, so a failure in between leaves the repository
-        # registered to retry.
-        sources_off = await deactivate_namespace_sources(input.org, input.namespace)
-        registry_off = await retire.deactivate_registry_row(ch, input.org, input.namespace)
-    await reg.refresh_db_repos(force=True)
+    landed = registry_off = False  # whether the registry write landed, and changed a row
+
+    async def _unlist() -> None:
+        nonlocal landed, registry_off
+        if cfg.source == "registry":
+            registry_off = await retire.deactivate_registry_row(ch, org, namespace)
+        else:
+            await reg.retire_operator_entry(cfg, retired_by=requester, ch=ch)
+            registry_off = True
+        landed = True
+        # Until the caller's saga is registered this line names the namespace for an
+        # `erasure.request`, should the process die first.
+        logger.info("code repo %s retired; awaiting its erasure", cfg.label)
+
+    sources_off: list[str] = []
+    try:
+        # set_access's account claim: it cannot write the row back to life; busy refuses.
+        async with sources_lease(org, namespace), account_change(org, namespace):
+            # First, under the lock a placement writes under: a namespace under legal hold
+            # keeps its links, sources and registry row, so a retry after the release
+            # still finds the repository.
+            await assert_namespace_not_held(org, namespace, removal="code.repo.remove")
+            # Past the registry row a retry finds no repository to purge, so the namespace
+            # delete and the purge's registration after it start with about a minute in
+            # hand. Checked before the first write, so a refused branch keeps its links
+            # and sources.
+            left = write_deadline.left_s()
+            if left is not None and left <= write_deadline.HANDOFF_BEFORE_DEADLINE_S:
+                raise RequestDeadlineError(
+                    "too close to the request's write deadline to retire the repository; retry it"
+                )
+            # Once neither refuses the branch, before its first write: a refused branch
+            # writes no record, whose replay would erase a namespace the server kept.
+            await recorded.enter_async_context(removal)
+            # First, so a failed clear stops the removal while it can be retried.
+            await _empty_tracker_links(org, namespace, detail="repository removed")
+            # Sources before the registry row, so a failure in between leaves the
+            # repository registered to retry.
+            sources_off = await deactivate_namespace_sources(org, namespace)
+            # To its end within the claims, as code.repo.add's write: whether one the
+            # change's bound cuts landed is known.
+            await to_its_end_within_claims(_unlist(), name=f"code.repo.remove {namespace}")
+    except Exception as e:  # past the registry write, the retirement goes on
+        if not landed:
+            raise
+        logger.warning("code repo %s retired, then: %s", cfg.label, e)
+    if cfg.source != "registry":
+        logger.warning(
+            "code repo %s retired; the deployment configuration still lists it: "
+            "remove the entry there",
+            cfg.label,
+        )
+    return registry_off, sources_off
+
+
+async def _finish_retirement(
+    cfg: Any, registry_off: bool, sources_off: list[str], purged_tables: int
+) -> CodeRepoRemoveOutput:
+    """After `_deactivate_branch`: this replica's snapshot drops the entry and the directory
+    row goes inactive, so readers are refused. The rows then leave through an erasure saga
+    the caller starts over the namespaces it retired (`namespace_list`, loom-only,
+    checkpointed, resumed by erasure_recovery if the process dies, and proven by the
+    residue census), setting `erasure_id`; only then does it remove the mirror
+    (`_remove_mirror`), so nothing slower stands between the directory delete and the
+    saga's ledger row."""
+    from server.identity.api.models import NamespaceDeleteInput
     from server.identity.app.namespace import handle_namespace_delete
 
-    directory = await handle_namespace_delete(
-        NamespaceDeleteInput(org=input.org, namespace=input.namespace)
-    )
-    tables = await retire.code_tables_keyed_by_namespace(ch)
-    erasure_id = await erase_namespaces_detached(
-        input.org,
-        [input.namespace],
-        requester=current_caller()[0] or "code.repo.remove",
-        purge=True,
-        external=False,
-    )
-    mirror_removed = await retire.remove_mirror_if_orphaned(cfg, configured_repos())
+    org, namespace = cfg.org, cfg.namespace
+    await reg.refresh_db_repos(force=True)
+    try:
+        directory = await handle_namespace_delete(
+            NamespaceDeleteInput(org=org, namespace=namespace)
+        )
+    except LegalHoldError:
+        # A hold placed after the lock above was released: the namespace stays with its
+        # held documents, and the erasure the caller starts skips them.
+        logger.info("code repo %s retired; its namespace stays under legal hold", cfg.label)
+        deleted, retired_since, held = False, [], True
+    else:
+        deleted, retired_since, held = bool(directory.deleted), directory.sources_retired, False
     return CodeRepoRemoveOutput(
-        org=input.org,
-        namespace=input.namespace,
+        org=org,
+        namespace=namespace,
         repo=cfg.repo,
         branch=cfg.git_branch,
         registry_deactivated=registry_off,
-        directory_deactivated=bool(directory.deleted),
-        purged_tables=len(tables),
-        erasure_id=erasure_id,
-        mirror_removed=mirror_removed,
+        directory_deactivated=deleted,
+        purged_tables=purged_tables,
+        erasure_id="",
+        mirror_removed=False,
         # The namespace delete retires a source added after the lease above was released.
-        sources_deactivated=sorted({*sources_off, *directory.sources_retired}),
+        sources_deactivated=sorted({*sources_off, *retired_since}),
+        namespace_under_legal_hold=held,
     )
 
 
+async def _remove_mirror(cfg: Any) -> bool:
+    """Remove a retired entry's mirror when no listed entry uses it, after its erasure is
+    registered."""
+    from server.code.app.index import retire
+    from server.code.domain.index.repos import configured_repos
+
+    return await retire.remove_mirror_if_orphaned(cfg, configured_repos())
+
+
+def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
+    """How a branch added from `src` is indexed, the keywords of `_register`: the path
+    prefixes and exclusion rules of the index it is added from (`embed_exclude` among the
+    `columns`), so the two index the same paths and embed the same chunks, its compiler
+    tier (`scip_producer`; in `columns` the further tiers and the TypeScript projects: a
+    tier switched off there is off here) and what it takes in beyond the path rules.
+    `src` is the entry as resolved, an operator's or a row, and an operator entry spells
+    the whole tree `("",)`, which a row holds as no prefix."""
+    return {
+        "path_prefixes": [p for p in src.path_prefixes if p],
+        "exclude": list(src.exclude),
+        "exclude_generated": src.exclude_generated,
+        "scip_producer": src.scip_producer,
+        "columns": reg.indexing_columns(src),
+    }
+
+
+@pg_registry.landing()
 async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepoAddOutput:
     require_code_intel()
     _require_self_service()
@@ -627,7 +1158,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         src.git_proxy_identity,
         f"{input.namespace} carries a git proxy identity: a platform admin adds its branches",
     )
-    _require_reachable(src.git_remote or reg.remote_for(src.repo))
+    _require_reachable(remote := src.git_remote or reg.remote_for(src.repo))
     branch = input.branch.strip()
     if not reg.valid_branch(branch):
         raise ValidationError(f"{branch!r} is not a branch name git accepts", code="BAD_BRANCH")
@@ -670,11 +1201,8 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             f"the namespace {namespace} that {src.repo} @ {branch} would get is taken in this org",
             code="REPO_EXISTS",
         )
-    if await reg.active_count(input.org) >= settings.code_self_service_max_repos:
-        raise ValidationError(
-            f"this org already holds {settings.code_self_service_max_repos} repository indexes",
-            code="REPO_QUOTA",
-        )
+    await _require_repo_room(input.org)
+    _require_remote_a_row_holds(input.namespace, remote)
     try:
         head = await reg.remote_has_branch(
             src.repo,
@@ -685,21 +1213,20 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         )
     except ValueError as e:
         raise ValidationError(str(e), code="REMOTE_REFUSED") from None
+    await _require_repo_room(input.org)  # again, after the remote call
     out = await _register(
         org=input.org,
         namespace=namespace,
         repo=src.repo,
         git_remote=src.git_remote,
-        provider=reg.normalize_remote(src.git_remote)[2],
+        # The one the entry's index status gives: normalize_remote raises for most paths.
+        provider=src.provider,
         branch=branch,
         classification="restricted" if restricted else src.classification,
         join_policy=join_policy,
         github_token=src.github_token,
-        path_prefixes=list(src.path_prefixes),
-        exclude=list(src.exclude),
+        **inherited_rules(src),
         remote_head=head,
-        exclude_generated=bool(getattr(src, "exclude_generated", True)),
-        scip_producer=str(getattr(src, "scip_producer", "") or ""),
         git_proxy_identity=src.git_proxy_identity,
         base_namespace=src.namespace,
     )
@@ -797,12 +1324,27 @@ async def _require_widening(input: Any, subject: str, ch: Any) -> None:
         return  # auth off: no principal to hold a grant
     if not await maintainers.holds_own_admin(ch, input.org, input.namespace, subject):
         raise AuthInsufficientError(
-            f"{input.namespace} is restricted and you hold no admin grant of your own there "
+            f"{quoted_name(input.namespace)} is restricted and you hold no admin grant of "
+            "your own there "
             "(a copy that does not come from one of the repository's operator entries does "
             "not count); ask one of its admins"
         )
 
 
+async def _write_directory_access(
+    ch: Any, cfg: Any, row: dict[str, Any], changes: dict[str, Any]
+) -> None:
+    """Write `changes` onto the repository's directory row `row` (under Postgres, onto
+    the head row as it stands under its lock)."""
+    await namespace_rows.write(
+        cfg.org,
+        [{**row, **changes}],
+        edit=lambda held: held and {**held, **changes},
+        ch=ch,
+    )
+
+
+@pg_registry.landing()
 async def handle_code_repo_set_access(input: Any) -> Any:
     """The repository's maintainer (the transport's ADMIN gate
     on the namespace) sets its classification and join policy. The decision
@@ -874,22 +1416,25 @@ async def handle_code_repo_set_access(input: Any) -> Any:
         if row is None and cfg.source == "registry":
             # Not registered yet: a copy onto it reads the directory row, so the
             # decision is written there now rather than waiting for the ingest pass.
-            from server.code.app.index.registry import insert_first_row
+            from server.code.app.index.registry import describe, insert_first_row
 
-            await insert_first_row(cfg, ch, restricted=cls == "restricted", join_policy=pol)
+            await insert_first_row(
+                ch,
+                org=cfg.org,
+                namespace=cfg.namespace,
+                description=describe(cfg.repo, cfg.git_branch),
+                restricted=cls == "restricted",
+                join_policy=pol,
+            )
             directory_updated = True
         elif row is not None:
-            new_row = dict(row)
-            new_row.update(
-                {
-                    "classification": cls,
-                    "join_policy": pol,
-                    "visibility": "private",
-                    "updated_at": datetime.now(UTC).replace(microsecond=0, tzinfo=None),
-                }
-            )
-            with authz.identity_write(cfg.org):
-                await ch.insert("loom.namespaces", [new_row])
+            changes = {
+                "classification": cls,
+                "join_policy": pol,
+                "visibility": "private",
+                "updated_at": datetime.now(UTC).replace(microsecond=0, tzinfo=None),
+            }
+            await _write_directory_access(ch, cfg, row, changes)
             directory_updated = True
         await reg.upsert_access(
             cfg,
@@ -983,6 +1528,301 @@ async def handle_code_repo_set_source(input: Any) -> Any:
             ]
             + ([f"the readers of {', '.join(following)} read these links too"] if following else [])
         ),
+    )
+
+
+async def handle_code_repo_set_documents(
+    input: CodeRepoSetDocumentsInput,
+) -> CodeRepoSetDocumentsOutput:
+    """The maintainer turns the repository's Markdown files into documents, or off, and
+    sets the automatic anchors of the documents it scopes: the `repo_documents` state row
+    of the repository's trunk code namespace (`repo_documents.Options`). The ingest pass
+    reads it (`index.repo_documents`): it brings the files over at its next pass, and
+    retires the documents it wrote once the option is off. A changed switch or exclusion
+    has the anchor worker bring the documents in the repository's scope to it.
+
+    A collection the call moves the documents to needs the caller's admin on it, and the
+    stored one is kept unchecked; one the caller cannot administer, and one deleted,
+    inactive or a person's own, reads as a namespace that does not exist. The set's card
+    follows the documents to it. A collection, link rules, path facets or `{doc_path}`
+    wait until every live process reads them."""
+    require_code_intel()
+    from server.code.domain.index.repos import repo_for_namespace
+    from server.code.store.index import CodeRepo
+
+    # the knowledge plane imports server.code.app modules
+    from server.knowledge.app import anchor_reconcile, catalog_admin
+
+    _require_same_org(input.org)
+    await reg.refresh_db_repos(force=True)
+    cfg = repo_for_namespace(input.org, input.namespace)
+    if cfg is None:
+        raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
+    trunk = trunk_namespace_of(input.org, input.namespace)
+    if trunk != input.namespace:
+        raise ValidationError(
+            f"{input.namespace} is a branch index of {cfg.repo}: a repository's documents "
+            f"are set on its trunk code namespace, {trunk}"
+        )
+    repo_id = docs.repo_id(cfg.git_remote, cfg.repo)
+    if not repo_id:
+        raise ValidationError(
+            "the entry names no host, owner and name, by its remote or, over a path on the "
+            "machine, by its name, so its files have no document address"
+        )
+    paths = [p.strip() for p in input.paths] or list(docs.DEFAULT_PATHS)
+    if problem := docs.glob_problem(paths):
+        raise ValidationError(problem)
+    template = input.link_template.strip()
+    if template and not template.startswith("https://"):
+        raise ValidationError("link_template is an https URL: a document stores no other link")
+    exclude = _exclusions(input.auto_anchor_exclude)
+    repo = CodeRepo()
+    with own_write_reads():  # the option set a moment ago on another replica is the previous one
+        state = await repo.all_state(input.org, input.namespace)
+    previous = docs.option_and_head(state)[0] or docs.Options()
+    wanted = _anchor_switches(
+        replace(previous, enabled=input.enabled, paths=tuple(paths), link_template=template),
+        auto_anchors=input.auto_anchors,
+        exclude=exclude,
+        body_marks=input.body_marks,
+    )
+    wanted = _placement(wanted, input)
+    if problem := docs.link_rules_problem(wanted.link_rules):
+        raise ValidationError(problem, code="INVALID_LINK_RULES")
+    if wanted.collection and (problem := docs.collection_problem(wanted.collection)):
+        raise ValidationError(problem, code="INVALID_COLLECTION")
+    if wanted.collection and wanted.collection != previous.collection:
+        # A collection the option already names stays without asking again, so a
+        # maintainer who no longer administers it still saves the rest of the option.
+        await _require_collection(input.org, wanted.collection)
+    if wanted.gated():
+        # An older build would drop the fields and leave `{doc_path}` in the links.
+        from server.core.ch import get_client
+
+        await machines.require_fleet(get_client(), docs.REPO_DOCUMENTS_COLLECTION_MIGRATION)
+    await _judge_anchor_switches(input.org, input.namespace, previous, wanted)
+    # After every refusal of the option and before its write: a refused call writes
+    # neither the card nor the option. The card follows the documents in its own write,
+    # before the option's, so a call sent again after one cut between them finds it where
+    # it goes.
+    card = await catalog_admin.repository_card(
+        input.org,
+        wanted.collection or input.namespace,
+        repo_id,
+        catalog_admin.card_fields_sent(input, catalog_admin.REPO_CARD_FIELDS),
+        origins=catalog_admin.origins_for_repository(cfg.git_remote, template),
+        moved_from=previous.collection or input.namespace,
+    )
+    await repo.set_state(
+        input.org,
+        input.namespace,
+        docs.STATE_KEY,
+        "on" if wanted.enabled else "off",
+        detail=wanted.detail(),
+    )
+    if wanted.anchor_switches() != previous.anchor_switches():
+        await anchor_reconcile.focus(input.org, repo_id=repo_id)
+    return CodeRepoSetDocumentsOutput(
+        org=input.org,
+        namespace=input.namespace,
+        enabled=wanted.enabled,
+        paths=list(wanted.paths),
+        link_template=wanted.link_template,
+        previous_enabled=previous.enabled,
+        previous_paths=list(previous.paths),
+        previous_link_template=previous.link_template,
+        auto_anchors=wanted.auto_anchors,
+        previous_auto_anchors=previous.auto_anchors,
+        auto_anchor_exclude=list(wanted.auto_anchor_exclude),
+        previous_auto_anchor_exclude=list(previous.auto_anchor_exclude),
+        body_marks=wanted.body_marks,
+        previous_body_marks=previous.body_marks,
+        collection=wanted.collection,
+        previous_collection=previous.collection,
+        link_strip_prefix=wanted.link_rules.strip_prefix,
+        previous_link_strip_prefix=previous.link_rules.strip_prefix,
+        link_extension=wanted.link_rules.extension,
+        previous_link_extension=previous.link_rules.extension,
+        link_index_names=list(wanted.link_rules.index_names),
+        previous_link_index_names=list(previous.link_rules.index_names),
+        path_tag_segments=wanted.path_tag_segments,
+        previous_path_tag_segments=previous.path_tag_segments,
+        card=card,
+    )
+
+
+def _placement(options: docs.Options, input: CodeRepoSetDocumentsInput) -> docs.Options:
+    """`options` with the collection, link rules and path facet levels the call names,
+    keeping each one it sends as None."""
+    rules = options.link_rules
+    return replace(
+        options,
+        collection=options.collection if input.collection is None else input.collection,
+        link_rules=docs.LinkRules(
+            strip_prefix=(
+                rules.strip_prefix if input.link_strip_prefix is None else input.link_strip_prefix
+            ),
+            extension=rules.extension if input.link_extension is None else input.link_extension,
+            index_names=(
+                rules.index_names
+                if input.link_index_names is None
+                else tuple(input.link_index_names)
+            ),
+        ),
+        path_tag_segments=(
+            options.path_tag_segments
+            if input.path_tag_segments is None
+            else input.path_tag_segments
+        ),
+    )
+
+
+async def _require_collection(org: str, collection: str) -> None:
+    """Refuse a collection the caller does not administer, or that takes no documents
+    (deleted, inactive, a person's own), with the answer for a namespace that does not
+    exist: a caller learns nothing of a collection it cannot administer."""
+    from server.knowledge.app.sources import place_refusal  # it imports server.code.app
+
+    if await authz.row_in_scope(org, collection, Role.ADMIN):
+        if await place_refusal(org, collection) is None:
+            return
+    raise NotFoundError(
+        f"namespace {quoted_name(collection)} does not exist in org {quoted_name(org)}"
+    )
+
+
+async def handle_code_repo_set_pr_decisions(
+    input: CodeRepoSetPrDecisionsInput,
+) -> CodeRepoSetPrDecisionsOutput:
+    """The maintainer turns the repository's decision offers or read-back on or off: the
+    `pr_decisions` state row of its trunk code namespace. Offers off makes
+    `decision.pr_block` answer no block; read-back on queues each PR merged from now on for
+    the read-back worker. The same switches sent again write nothing. A save reads the row
+    and writes it whole, so saves of one trunk take turns under a claim: two that overlap
+    would otherwise keep only the later's switch. OverloadedError when another save holds
+    the claim past the wait."""
+    require_code_intel()
+    _require_same_org(input.org)
+    if input.offers is None and input.read_back is None:
+        raise ValidationError(
+            "Name a switch to set: an omitted switch keeps its stored value",
+            code="NOTHING_TO_SET",
+        )
+    await reg.refresh_db_repos(force=True)
+    cfg = code_repos.repo_for_namespace(input.org, input.namespace)
+    if cfg is None:
+        raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
+    trunk = trunk_namespace_of(input.org, input.namespace)
+    if trunk != input.namespace:
+        raise ValidationError(
+            f"{input.namespace} is a branch index of {cfg.repo}: a repository's PR decisions "
+            f"are set on its trunk code namespace, {trunk}"
+        )
+    # The claim keeps the key until an insert the server has not answered can no longer
+    # land, so the next save never reads a row that insert is about to change.
+    async with leases.holding(
+        f"pr_decisions:{input.org}:{trunk}", ttl_s=60, wait_s=5.0, settle_writes=True
+    ) as held:
+        if not held:
+            raise OverloadedError(
+                f"another save of {cfg.repo}'s PR decisions is running; retry shortly"
+            )
+        with own_write_reads():  # the save before this one, on any replica
+            prev = await pr_decisions_state.read_state(input.org, trunk)
+        wanted = pd.switched(prev, input.offers, input.read_back, now=naive_utc_now())
+        if pd.same_switches(prev, wanted):
+            wanted = prev  # nothing written: the stored times stay
+        else:
+            await pr_decisions_state.write_state(input.org, trunk, wanted)
+    shown = await pr_decisions_state.view(
+        cfg,
+        trunk,
+        wanted,
+        has_head=await pr_decisions_state.head_indexed(input.org, trunk),
+        undecided=None,
+    )
+    return CodeRepoSetPrDecisionsOutput(
+        org=input.org,
+        namespace=trunk,
+        offers=wanted.offers,
+        previous_offers=prev.offers,
+        read_back=wanted.read_back,
+        previous_read_back=prev.read_back,
+        read_back_since=shown.read_back_since,
+        effects=shown.effects,
+        inactive_because=shown.inactive_because if wanted.read_back else [],
+        inactive_lines=shown.inactive_lines if wanted.read_back else [],
+        set_at=shown.set_at,
+    )
+
+
+async def _judge_anchor_switches(
+    org: str, code_namespace: str, previous: docs.Options, wanted: docs.Options
+) -> None:
+    """Refuse, before it is stored, an agent's switch that would close marks on protected
+    documents anchored in the repository (`document_rules.judge_scope_change`): automatic
+    anchors turned off, or an exclusion glob added."""
+    # the knowledge plane imports server.code.app modules
+    from server.knowledge.app import document_rules
+
+    actor = document_rules.review_actor()
+    if previous.auto_anchors and not wanted.auto_anchors:
+        await document_rules.judge_scope_change(
+            org, act="auto_anchors_off", actor=actor, code_namespace=code_namespace
+        )
+    if set(wanted.auto_anchor_exclude) - set(previous.auto_anchor_exclude):
+        await document_rules.judge_scope_change(
+            org, act="auto_anchor_exclude", actor=actor, code_namespace=code_namespace
+        )
+
+
+def _exclusions(globs: list[str] | None) -> tuple[str, ...] | None:
+    """The exclusion globs in their stored form, each once; None keeps the stored ones."""
+    if globs is None:
+        return None
+    stored: dict[str, None] = {}
+    for glob in globs:
+        try:
+            stored[compile_glob(glob).text] = None
+        except GlobSyntax as e:
+            raise ValidationError(
+                f"auto_anchor_exclude: {glob!r} is not a glob Loom reads",
+                reason=e.reason,
+                field="auto_anchor_exclude",
+            ) from None
+    return tuple(stored)
+
+
+def _anchor_switches(
+    options: docs.Options,
+    *,
+    auto_anchors: bool | None,
+    exclude: tuple[str, ...] | None,
+    body_marks: docs.BodyMarks | None,
+) -> docs.Options:
+    """`options` with the switches the call names, keeping each one it passes as None; a
+    changed switch or exclusion list records who changed it, when and through which
+    client, as the closes it causes are theirs."""
+    from server.knowledge.app import client_channel
+    from server.knowledge.domain.marks import iso
+    from server.memory.app.provenance import setter_actor
+
+    wanted = replace(
+        options,
+        auto_anchors=options.auto_anchors if auto_anchors is None else auto_anchors,
+        auto_anchor_exclude=options.auto_anchor_exclude if exclude is None else exclude,
+        body_marks=body_marks or options.body_marks,
+    )
+    if wanted.anchor_switches() == options.anchor_switches():
+        # the same exclusions in another order change nothing: the stored order stays
+        return replace(wanted, auto_anchor_exclude=options.auto_anchor_exclude)
+    actor = setter_actor()
+    return replace(
+        wanted,
+        auto_anchors_set_by=actor,
+        auto_anchors_set_at=iso(datetime.now(UTC)),
+        auto_anchors_channel=client_channel.resolve(None, actor=actor),
     )
 
 

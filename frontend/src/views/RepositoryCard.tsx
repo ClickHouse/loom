@@ -15,21 +15,23 @@
  * symbols, your access, and a menu per branch: Open, Refresh, Leave, Join, Withdraw, a
  * maintainer's Remove branch) with Add branch at its foot, the tracker line (the tracker
  * scopes whose `repos` name the repository, and a maintainer's links), a folded Settings
- * for maintainers (access, join policy, the details), then the docs and the document
- * sources they are pulled from.
+ * for maintainers (access, join policy, the PR decision switches, the details), then the
+ * docs (the attached documents, and whether the repository's Markdown files are documents
+ * too) and the document sources they are pulled from.
  *
  * Five words on both facets: Open · Join · Request access · Withdraw request · Leave. A
  * branch name is never in a button's label; it is in a menu item or the table.
  */
-import { lazy, memo, Suspense, useId, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useId, useState, type ReactNode } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { Select } from "@clickhouse/click-ui/Select";
 import { SplitButton } from "../components/ui/SplitButton";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
-import type { CodeRepoSummary, WhoAmI } from "../api";
-import { absoluteTime, fmtInt, listTime, parseChTime } from "../lib/format";
+import type { CodeRepoPrDecisions, CodeRepoSummary, WhoAmI } from "../api";
+import { absoluteTime, fmtInt, listTime } from "../lib/format";
+import { parseChTime } from "../lib/chTime";
 import { BUILDING_STAGES, stageLabel } from "../lib/codeStage";
 import { commits, freshness, type FreshTone } from "../lib/codeFreshness";
 import { failingTiers, failureSummary, kindWord, tierName, unavailableTiers } from "../lib/tierHealth";
@@ -37,6 +39,8 @@ import {
   bindableRecords,
   canAdminister,
   freshnessOf,
+  UNFILLED_BADGE,
+  UNFILLED_NOTE,
   type BindableRecord,
   type TrackerNamespaceState,
   type TrackerSource,
@@ -45,12 +49,16 @@ import { Chip, ListRow, MetaList, MetaRow, TipTarget } from "../components/ui";
 import { ListTime } from "../components/ui/ListTime";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import {
+  branchCreatorJoins,
   branchState,
+  closedHint,
+  CREATOR_HINT,
   leavable,
   maintainsOutOfScope,
   OUT_OF_SCOPE_MAINTAINER,
   primaryAction,
   RECORD_NOUN,
+  retireAllTargets,
   verbForState,
   waiting,
   type CodeFacet,
@@ -60,12 +68,14 @@ import {
 } from "../lib/repositoryCard";
 import { RecordSourceDetails } from "./TrackerSources";
 import { RepoDocsList } from "./RepoDocs";
+import { RepoDocumentChecks } from "./RepoDocumentChecks";
+import { RepoMarkdownDocuments, sameOption, type StoredOption } from "./RepoMarkdownDocuments";
+import { RepoPrDecisions, type StoredSwitches } from "./RepoPrDecisions";
 import { oneOf } from "../lib/oneOf";
 import { canCallOwnConnections } from "../lib/ownConnections";
-import { canCallOn } from "../lib/canCall";
+import { canCallOn } from "../lib/namespaceUpdate";
 import { hasAdminClaim } from "../lib/role";
 import { useStore } from "../lib/state";
-import { joinsThroughCreator } from "../lib/joinActions";
 
 // Loaded with an opened card: the Library loads it too, so it is a chunk of its own.
 const SourcesList = lazy(() => import("./SourcesList").then((m) => ({ default: m.SourcesList })));
@@ -278,20 +288,8 @@ function StandingChip({
   );
 }
 
-const TOKEN_SCOPE_HINT = "Restricted, and this token does not name it";
-const CREATOR_HINT = "Not joinable with this token — the account that created it joins";
-
-/** A delegated token is told its creator joins where its own join would admit nothing. A
- *  closed rule admits no join at all, so its chip keeps the rule's own hint. */
-function creatorJoins(joinPolicy: string | undefined, classification: string | undefined, delegated: boolean): boolean {
-  return joinPolicy !== "closed" && joinsThroughCreator(delegated, classification);
-}
-
-/** Why a closed branch takes no join, where its row says more than its rule. */
-function closedHint(b: CodeRepoSummary, delegated: boolean): string | undefined {
-  if (b.unreadable_reason === "token_scope") return TOKEN_SCOPE_HINT;
-  return creatorJoins(b.join_policy, b.classification, delegated) ? CREATOR_HINT : undefined;
-}
+/** The summary's standing where nothing is joinable and a scope waits on the creator. */
+const CREATOR_JOINS = "not joined — the account that created this token joins";
 
 /** A branch chip (the repository detail's branch switcher): member → Open, open/approval
  *  → the request dialog, pending → withdraw. A chip never joins directly. */
@@ -341,12 +339,10 @@ function RecordChip({
   onRequest: () => void;
   onCancel: () => void;
 }) {
-  const delegated = useStore((s) => !!s.whoami?.delegated);
   const st = r.state;
   const onClick =
     st === "member" ? onOpen : st === "open" || st === "approval" ? onRequest : st === "pending" ? onCancel : undefined;
   const name = r.scope === "private" ? `${r.label} (restricted)` : r.label;
-  const creator = st === "closed" && creatorJoins(r.ns.join_policy, r.ns.classification, delegated);
   return (
     <StandingChip
       name={name}
@@ -354,7 +350,7 @@ function RecordChip({
       disabled={busy}
       onClick={onClick}
       extraTip={r.ns.repos.join(", ")}
-      hint={creator ? CREATOR_HINT : undefined}
+      hint={r.creator ? CREATOR_HINT : undefined}
     />
   );
 }
@@ -397,8 +393,13 @@ export interface CodeActions {
   onRefresh?: (b: CodeRepoSummary) => void;
   /** A maintainer moves a branch's watermark back to a commit (`code.reindex`). */
   onReindex?: (b: CodeRepoSummary) => void;
-  /** A maintainer retires a branch added from the dashboard (`code.repo.remove`). */
+  /** A maintainer retires a branch, however it was added (`code.repo.remove`). */
   onRemove?: (b: CodeRepoSummary) => void;
+  /** A maintainer retires every branch of the repository they maintain (`code.repo.remove_all`). */
+  onRemoveAll?: (facet: CodeFacet) => void;
+  /** `code.repos`' `self_service`: false where the page manages no repository, and the
+   *  server refuses to retire a configured branch (REPO_FROM_CONFIG). */
+  selfService?: boolean;
   /** A maintainer sets the repository's access (every branch it maintains). */
   onSetAccess?: (
     facet: CodeFacet,
@@ -408,6 +409,9 @@ export interface CodeActions {
   ) => void;
   /** The repository's trackers in order, primary first ([] unlinks all). */
   onSetSource?: (facet: CodeFacet, tracker_namespaces: string[]) => void;
+  /** The card stored a repository option (its Markdown files as documents, its PR decision
+   *  switches): read the repositories again. */
+  onDocumentsChanged?: () => void;
   /** The registered records the binding picks from, and the register dialog (absent when
    *  the deployment turned self-service off). */
   trackerSources?: TrackerSource[];
@@ -468,7 +472,7 @@ function branchMenu(b: CodeRepoSummary, actions: CodeActions, busy: boolean, del
   if (reindex && st === "member" && b.my_role === "admin")
     items.push({ label: "Re-index after a commit…", icon: "history", onSelect: () => reindex(b) });
   const remove = actions.onRemove;
-  if (remove && b.my_role === "admin" && b.source === "registry")
+  if (remove && b.my_role === "admin" && !maintainsOutOfScope(b) && actions.selfService !== false)
     items.push({ label: "Remove branch", icon: "trash", danger: true, onSelect: () => remove(b) });
   return items.map((item) => ({ ...item, disabled: busy }));
 }
@@ -498,8 +502,9 @@ function branchRow(b: CodeRepoSummary, actions: CodeActions, busy: boolean, dele
 }
 
 /** Each failing tier of a branch the person reads (which tier, since when, how far behind,
- *  the error kind and the fix), then each tier that left out what it cannot fetch here,
- *  with its fix: what an operator needs without opening the API. */
+ *  the error kind, the line of the error that says why and the fix), then each tier that
+ *  left out what it could not build, with the note's text (the modules or build roots it
+ *  names) and its fix: what an operator needs without opening the API. */
 function TierFailures({ facet }: { facet: CodeFacet }) {
   const rows = facet.branches.flatMap((b) => failingTiers(b.tier_health).map((t) => ({ b, t })));
   const notes = facet.branches.flatMap((b) => unavailableTiers(b.tier_health).map((t) => ({ b, t })));
@@ -509,16 +514,26 @@ function TierFailures({ facet }: { facet: CodeFacet }) {
       {rows.map(({ b, t }) => (
         <li key={`${b.namespace}:${t.tier}`} className="text-xs">
           <Badge text={tierName(t.tier)} state="warning" size="sm" className="mr-1.5" />
-          <span className="font-mono">{b.branch}</span>: {failureSummary(t)}, first failed{" "}
-          <ListTime time={t.failing_since} quiet />. <span className="text-text-muted">Fix: </span>
+          <span className="font-mono">{b.branch}</span>: {failureSummary(t)}
+          {t.error_line && (
+            <>
+              : <span className="font-mono text-text-muted break-words">{t.error_line}</span>
+            </>
+          )}
+          , first failed <ListTime time={t.failing_since} quiet />. <span className="text-text-muted">Fix: </span>
           <span className="break-words">{t.fix}</span>
         </li>
       ))}
       {notes.map(({ b, t }) => (
         <li key={`${b.namespace}:${t.tier}`} className="text-xs">
           <Badge text={tierName(t.tier)} state="neutral" size="sm" className="mr-1.5" />
-          <span className="font-mono">{b.branch}</span>: {kindWord(t.kind)}, since{" "}
-          <ListTime time={t.failing_since} quiet />. <span className="text-text-muted">Fix: </span>
+          <span className="font-mono">{b.branch}</span>: {kindWord(t.kind)}
+          {t.error && (
+            <>
+              : <span className="font-mono text-text-muted break-words">{t.error}</span>
+            </>
+          )}
+          , since <ListTime time={t.failing_since} quiet />. <span className="text-text-muted">Fix: </span>
           <span className="break-words">{t.fix}</span>
         </li>
       ))}
@@ -584,6 +599,7 @@ function RecordFacetLine({
             <span>
               {fmtInt(f.issues)} issues · {fmtInt(f.prs)} PRs
             </span>
+            {r.unfilled && <Badge text={UNFILLED_BADGE} state="warning" size="sm" />}
             {f.last_refresh_at && (
               <TipTarget tip={`Last refresh ${absoluteTime(f.last_refresh_at)}`} underline>
                 · refreshed {listTime(f.last_refresh_at)}
@@ -600,6 +616,7 @@ function RecordFacetLine({
           <span>read live · counts not available right now</span>
         )}
       </div>
+      {r.unfilled && <p className="mt-1 text-xs text-text-muted">{UNFILLED_NOTE}</p>}
       <ul className="mt-2 flex flex-wrap items-center gap-2 list-none p-0 m-0" aria-label="Tracker scopes">
         {r.namespaces.map((n) => (
           <li key={n.ns.namespace} className="inline-flex max-w-full">
@@ -681,11 +698,16 @@ function Settings({
   busy,
   code,
   adminOpsPresent,
+  prDecisions,
+  onPrDecisionsSaved,
 }: {
   card: CardModel;
   busy: boolean;
   code: CodeActions;
   adminOpsPresent: boolean;
+  /** The PR decision switches as the card shows them; null for a caller the op refuses. */
+  prDecisions: CodeRepoPrDecisions | null;
+  onPrDecisionsSaved: (stored: StoredSwitches) => void;
 }) {
   const access = card.code && code.onSetAccess && card.code.branches.some((b) => b.my_role === "admin");
   const [open, setOpen] = useState(false);
@@ -704,6 +726,15 @@ function Settings({
       </Button>
       <div id={bodyId} hidden={!open} className="mt-2 space-y-3">
         {access && card.code && <RepoAccessPanel card={card} facet={card.code} busy={busy} actions={code} />}
+        {card.code && prDecisions && (
+          <RepoPrDecisions
+            org={card.code.head.org}
+            repo={card.repo}
+            entry={prDecisions}
+            busy={busy}
+            onSaved={onPrDecisionsSaved}
+          />
+        )}
         {card.code && (
           // biome-ignore lint/a11y/useSemanticElements: a named group of read-only details of the card, not form controls
           <div role="group" aria-label="Code details">
@@ -738,10 +769,14 @@ function requestable(card: CardModel): boolean {
 }
 
 /** Line 2: "3 branches · 31,539 files · indexed 2h ago · you read 2 of 3"; a record-only
- *  row: "22,579 issues · 65,328 PRs · not joined". */
+ *  row: "22,579 issues · 65,328 PRs · not joined". A delegated token that can join nothing
+ *  where its creator's join is what admits it is told so (`CREATOR_JOINS`). */
 export function rowSummary(card: Pick<CardModel, "code" | "record">): string {
   const parts: string[] = [];
   const c = card.code;
+  const joinable =
+    (c?.joinable.length ?? 0) > 0 ||
+    !!card.record?.namespaces.some((n) => n.state === "open" || n.state === "approval");
   if (c) {
     const n = c.branches.length;
     parts.push(`${n} branch${n === 1 ? "" : "es"}`);
@@ -750,18 +785,22 @@ export function rowSummary(card: Pick<CardModel, "code" | "record">): string {
     if (c.head.indexed_at && c.head.git_head) parts.push(`indexed ${listTime(c.head.indexed_at)}`);
     if (c.joinedCount > 0) parts.push(`you read ${c.joinedCount} of ${n}`);
     else if (c.pendingCount > 0) parts.push(`${c.pendingCount} branch${c.pendingCount === 1 ? "" : "es"} requested`);
-    // Held only when nothing is left to join, so the line never contradicts a Join.
-    else parts.push(c.joinable.length === 0 && c.branches.some(leavable) ? STATE_META.held.word : "not joined");
+    // Held is the token's own standing on the branches, so only a branch to join outranks it.
+    // The creator's words say the token has nothing to do: nothing on the card may be
+    // joinable, a tracker scope included.
+    else if (c.joinable.length === 0 && c.branches.some(leavable)) parts.push(STATE_META.held.word);
+    else if (!joinable && c.branches.some((b) => branchCreatorJoins(b, c.delegated))) parts.push(CREATOR_JOINS);
+    else parts.push("not joined");
   } else if (card.record) {
     const r = card.record;
     if (r.freshness) parts.push(`${fmtInt(r.freshness.issues)} issues`, `${fmtInt(r.freshness.prs)} PRs`);
     else if (r.unconfigured) parts.push(`${RECORD_NOUN}: no credential`);
-    const held =
-      r.namespaces.some((n) => n.state === "held") &&
-      !r.namespaces.some((n) => n.state === "open" || n.state === "approval");
-    parts.push(
-      r.joined.length > 0 ? "reading" : r.pending.length > 0 ? "requested" : held ? STATE_META.held.word : "not joined",
-    );
+    if (r.joined.length > 0) parts.push("reading");
+    else if (r.pending.length > 0) parts.push("requested");
+    else if (joinable) parts.push("not joined");
+    else if (r.namespaces.some((n) => n.state === "held")) parts.push(STATE_META.held.word);
+    else if (r.namespaces.some((n) => n.creator)) parts.push(CREATOR_JOINS);
+    else parts.push("not joined");
   }
   return parts.join(" · ");
 }
@@ -805,6 +844,10 @@ function actionMenu(
     if (leaving.length > 1)
       all.push({ label: `Leave all ${leaving.length} branches`, onSelect: () => code.onLeaveAll(c.branches) });
     if (c.branches.length > 1) all.push({ label: "Choose branches…", onSelect: () => code.onManage(c) });
+    const removeAll = code.onRemoveAll;
+    if (removeAll && retireAllTargets(c.branches, code.selfService !== false).length > 0)
+      // No icon: the split button's menu reads an icon's label into the item's name.
+      all.push({ label: "Remove repository…", onSelect: () => removeAll(c) });
     // A delegated token's own admin grant counts only on a restricted repository and within
     // an admin claim; elsewhere its gate reads its creator's alone. A held trunk already has
     // its own grant, and what refuses it a raise does not change.
@@ -913,6 +956,7 @@ export const RepositoryCard = memo(function RepositoryCard({
   adminOpsPresent = false,
   defaultOpen = false,
   trackerNote,
+  openDocuments = 0,
 }: {
   card: CardModel;
   busy: string | null;
@@ -923,8 +967,13 @@ export const RepositoryCard = memo(function RepositoryCard({
   defaultOpen?: boolean;
   /** Why no tracker can be shown here (the deployment serves none, or the read failed). */
   trackerNote?: string;
+  /** Changes each time the page asks to open the row at its Documents panel. */
+  openDocuments?: number;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  useEffect(() => {
+    if (openDocuments) setOpen(true);
+  }, [openDocuments]);
   const bodyId = useId();
   const anyBusy = busy !== null;
   const health = card.code ? worstHealth(card.code.branches) : null;
@@ -934,7 +983,33 @@ export const RepositoryCard = memo(function RepositoryCard({
   const docsNs = card.code?.branches.find((b) => b.docs_namespace)?.docs_namespace ?? "";
   const docs = docsNs ? (card.code?.branches.find((b) => b.namespace === docsNs) ?? null) : null;
   const whoami = useStore((s) => s.whoami);
-  const settings = card.maintained || (!!code.onSetAccess && !!card.code?.branches.some((b) => b.my_role === "admin"));
+  // The Markdown files option a save here stored, and the options the saves here replaced.
+  // Each server process serves the option from its own cached status, so a row that says a
+  // replaced option is an old answer; a row that says anything else is another writer's. The
+  // section's own state goes when the card folds.
+  const [stored, setStored] = useState<{ answer: StoredOption; replaced: StoredOption[] } | null>(null);
+  const row = docs?.documents ?? null;
+  const old = !!row && !!stored && stored.replaced.some((o) => sameOption(row, o));
+  useEffect(() => {
+    if (stored && row && !old && !sameOption(row, stored.answer)) setStored(null);
+  }, [stored, row, old]);
+  const documents = row && stored && old ? { ...row, ...stored.answer } : row;
+  // The PR decision switches, sent only to a caller `code.repo.set_pr_decisions` admits on
+  // the trunk, which also admits an admin role the token claims: that answer opens Settings
+  // too. The card, not the group that goes when it folds, keeps what a save here stored.
+  // Each server process serves the switches from its own cached status, so a row set before
+  // that save is an old answer, and a row set after it another writer's. `set_at` is ISO-8601
+  // UTC of one width ("" before the first set), so its text orders as the time.
+  const [storedSwitches, setStoredSwitches] = useState<StoredSwitches | null>(null);
+  const switchRow = card.code?.branches.find((b) => b.pr_decisions)?.pr_decisions ?? null;
+  const prDecisions =
+    switchRow && storedSwitches && switchRow.set_at < storedSwitches.set_at
+      ? { ...switchRow, ...storedSwitches }
+      : switchRow;
+  const settings =
+    card.maintained ||
+    (!!code.onSetAccess && !!card.code?.branches.some((b) => b.my_role === "admin")) ||
+    !!prDecisions;
 
   return (
     <section aria-label={card.repo}>
@@ -985,7 +1060,19 @@ export const RepositoryCard = memo(function RepositoryCard({
             {card.code && <BranchTable facet={card.code} busy={anyBusy} actions={code} />}
             {card.code && <TierFailures facet={card.code} />}
             <TrackerLine card={card} busy={anyBusy} code={code} record={record} trackerNote={trackerNote} />
-            {settings && <Settings card={card} busy={anyBusy} code={code} adminOpsPresent={adminOpsPresent} />}
+            {settings && (
+              <Settings
+                card={card}
+                busy={anyBusy}
+                code={code}
+                adminOpsPresent={adminOpsPresent}
+                prDecisions={prDecisions}
+                onPrDecisionsSaved={(answer) => {
+                  setStoredSwitches(answer);
+                  code.onDocumentsChanged?.();
+                }}
+              />
+            )}
             {docs && (
               // The documents agents read before changing this code
               <FacetRow icon="document" label="Docs">
@@ -995,7 +1082,27 @@ export const RepositoryCard = memo(function RepositoryCard({
                   repo={card.repo}
                   writable={canCallOn("knowledge.add", docs, whoami)}
                   busy={anyBusy}
+                  filesAreDocuments={documents?.enabled === true}
                 />
+                {documents && (
+                  <RepoMarkdownDocuments
+                    org={docs.org}
+                    namespace={docs.namespace}
+                    repo={card.repo}
+                    entry={documents}
+                    editable={canCallOn("code.repo.set_documents", docs, whoami)}
+                    busy={anyBusy}
+                    focus={openDocuments}
+                    onSaved={(answer) => {
+                      // What the save replaced: the row, and the answer the card showed over it.
+                      if (row) setStored({ answer, replaced: [...(stored?.replaced ?? []), row, documents] });
+                      code.onDocumentsChanged?.();
+                    }}
+                  />
+                )}
+                {canCallOn("knowledge.inspect", docs, whoami) && (
+                  <RepoDocumentChecks org={docs.org} namespace={docs.namespace} />
+                )}
               </FacetRow>
             )}
             {docs && (

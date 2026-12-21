@@ -7,20 +7,23 @@ still return. Severity totals drive `healthy`; `strict` folds warnings in.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
+from server.core import errors
 from server.identity.api.models_namespace_catalog import NamespaceValidateInput
 from server.identity.app import namespace_validate as nv
-from server.memory.app import code_link_reads
+from server.memory.app import code_link_reads, event_ref_reads
 from server.operations import toolsets
 from server.transport import mcp_descriptions
+from tests.unit.event_ref_fakes import marked, repo_entry
 
 _STALE_LINKS = code_link_reads.stale_links  # the real read, before `_no_code_links`
-# the checks read from the code links rather than with SQL of their own
-_CODE_LINK_CHECKS = ("code_links_stale", "code_rename_edits")
+_SKIP_CAUSE = event_ref_reads.event_stale_skip_cause  # the real one, before `_no_event_refs`
+# the checks read from the code links or the event refs rather than with SQL of their own
+_CODE_LINK_CHECKS = ("code_links_stale", "code_rename_edits", "event_stale")
 
 
 class _CH:
@@ -53,6 +56,20 @@ def _no_code_links(monkeypatch: pytest.MonkeyPatch) -> None:
         return []
 
     monkeypatch.setattr("server.memory.app.code_link_reads.stale_links", stale_links)
+
+
+@pytest.fixture(autouse=True)
+def _no_event_refs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`event_stale` runs and finds nothing, whatever repositories are configured."""
+
+    async def skip_cause(org: str, ns: str) -> str:
+        return ""
+
+    async def marked_memories(org: str, ns: str, **kw: Any) -> tuple[list[Any], bool]:
+        return [], False
+
+    monkeypatch.setattr(event_ref_reads, "event_stale_skip_cause", skip_cause)
+    monkeypatch.setattr(event_ref_reads, "marked_memories", marked_memories)
 
 
 def _inp(**kw: Any) -> NamespaceValidateInput:
@@ -276,6 +293,99 @@ def test_keys_are_bounded_to_two_hundred() -> None:
         _inp(keys=[f"k{i}" for i in range(201)])
 
 
+def _two_hundred_keys(tail: str) -> list[str]:
+    """200 distinct keys: three digits, then `tail`."""
+    return [f"{i:03d}{tail}" for i in range(200)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("keys", "refusal"),
+    [
+        # 324 bytes a key: the list renders 65,600 bytes, 64 past the bound.
+        pytest.param(_two_hundred_keys("k" * 321), "keys is too long for one read", id="ascii"),
+        # The same bytes in 110 characters: the measure is bytes, not characters.
+        pytest.param(
+            _two_hundred_keys("€" * 107),
+            "keys is too long for one read",
+            id="three-byte characters",
+        ),
+        # Half of a UTF-16 pair, which JSON can carry and no parameter can.
+        pytest.param(
+            ["deploy_window", "db\ud800engine"],
+            "`keys` holds a lone surrogate",
+            id="a key UTF-8 cannot encode",
+        ),
+    ],
+)
+async def test_a_keys_list_one_parameter_cannot_carry_is_refused_before_any_read(
+    monkeypatch: pytest.MonkeyPatch, keys: list[str], refusal: str
+) -> None:
+    """Every check but `event_stale` binds the keys whole, as one parameter. A list longer
+    than one parameter carries, or one UTF-8 cannot encode, is refused with 422, before
+    the wait on the projection and before any statement: a report whose checks refused the
+    parameter would list them as skipped and still read `healthy`. The message names the
+    field and holds no key."""
+    waits: list[Any] = []
+
+    async def admit(*args: Any) -> bool:
+        waits.append(args)
+        return False
+
+    monkeypatch.setattr(nv.pg_validation, "admit", admit)
+    ch = _CH({})
+    monkeypatch.setattr(nv, "get_client", lambda: ch)
+    with pytest.raises(errors.ValidationError, match=refusal) as refused:
+        await nv.handle_namespace_validate(_inp(keys=keys))
+    assert (waits, ch.sqls) == ([], [])
+    assert not any(key in refused.value.message for key in keys)
+    assert refused.value.extra == {"field": "keys"}
+
+
+@pytest.mark.asyncio
+async def test_a_keys_list_whose_characters_pass_the_bound_is_refused_unrendered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A list renders to no fewer bytes than it has characters, so one whose characters
+    alone pass the bound is refused before it is rendered: rendering is what a list as
+    long as a request may be spends its time in."""
+    rendered: list[int] = []
+    fits = nv.ch_params.fits
+
+    def recorded(values: list[str], **kw: Any) -> bool:
+        rendered.append(len(values))
+        return fits(values, **kw)
+
+    monkeypatch.setattr(nv.ch_params, "fits", recorded)
+    with pytest.raises(errors.ValidationError, match="keys is too long for one read") as refused:
+        await nv.handle_namespace_validate(_inp(keys=["a" * 40_000, "b" * 40_000]))
+    assert rendered == [] and refused.value.extra == {"field": "keys"}
+    # A list whose characters fit is measured as it renders.
+    with pytest.raises(errors.ValidationError, match="keys is too long for one read"):
+        await nv.handle_namespace_validate(_inp(keys=_two_hundred_keys("k" * 321)))
+    assert rendered == [200]
+
+
+@pytest.mark.asyncio
+async def test_two_hundred_keys_that_fit_one_read_reach_every_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """200 keys of 323 bytes render 65,400 bytes, inside the bound: the report is the
+    scoped one, with the list bound whole in every check."""
+    keys = _two_hundred_keys("k" * 320)
+    ch = _CH({})
+    monkeypatch.setattr(nv, "get_client", lambda: ch)
+    out = await nv.handle_namespace_validate(_inp(keys=keys))
+    assert out.keys_scoped == 200 and out.skipped == []
+    assert {f.check for f in out.findings} == {
+        *nv._CHECKS,
+        *_CODE_LINK_CHECKS,
+        *nv._CODE_UNLINKED,
+    }
+    assert len(ch.params) >= len(nv._CHECKS)
+    assert all(p.get("keys") == keys for p in ch.params)
+
+
 @pytest.mark.asyncio
 async def test_stale_code_links_count_memories_and_sample_the_links_read(
     monkeypatch: pytest.MonkeyPatch,
@@ -391,6 +501,14 @@ def test_the_time_cue_pattern_is_pinned_to_its_rule_version() -> None:
     )
 
 
+def test_the_event_cue_classes_are_pinned_to_their_rule_version() -> None:
+    # Adding or dropping a cue class without raising the check's version fails here.
+    from server.memory.domain.event_refs import CUE_CLASSES
+
+    assert nv._CONTRACT["event_stale"].version == 2
+    assert CUE_CLASSES == {"until", "in_progress", "not_merged", "draft"}
+
+
 @pytest.mark.asyncio
 async def test_an_unpublished_projection_reads_on_and_marks_the_report_incomplete(
     monkeypatch: pytest.MonkeyPatch,
@@ -424,9 +542,12 @@ async def test_stale_code_links_are_named_skipped_while_the_code_registry_is_unr
     monkeypatch.setattr(code_link_reads, "stale_links", _STALE_LINKS)
     monkeypatch.setattr(nv, "get_client", lambda: _CH({}))
     out = await nv.handle_namespace_validate(_inp())
-    # every check that reads which repositories are configured
+    # every check that reads which repositories are configured, `event_stale` apart
+    # (`test_event_stale_skipped_while_registry_unread`)
     assert out.skipped == [
-        f"{check}: RegistryUnread" for check in (*_CODE_LINK_CHECKS, *nv._CODE_UNLINKED)
+        f"{check}: RegistryUnread"
+        for check in (*_CODE_LINK_CHECKS, *nv._CODE_UNLINKED)
+        if check != "event_stale"
     ]
     assert out.coverage.complete is False
 
@@ -582,3 +703,118 @@ async def test_rename_edits_list_nothing_of_a_repository_the_caller_may_not_read
     out = await nv.handle_namespace_validate(_inp())
     renames = next(f for f in out.findings if f.check == "code_rename_edits")
     assert (renames.count, renames.samples, renames.totals) == (0, [], {})
+
+
+# --- event_stale --------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_event_stale_counts_out_of_date_memories_and_samples_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[dict[str, Any]] = []
+
+    async def marked_memories(org: str, ns: str, **kw: Any) -> tuple[list[Any], bool]:
+        asked.append(kw)
+        return [marked(1), marked(2), marked(3)], False
+
+    monkeypatch.setattr(event_ref_reads, "marked_memories", marked_memories)
+    monkeypatch.setattr(nv, "get_client", lambda: _CH({}))
+    out = await nv.handle_namespace_validate(_inp(keys=["project/status/1"], sample_limit=2))
+
+    stale = next(f for f in out.findings if f.check == "event_stale")
+    assert (stale.count, stale.severity, stale.detail) == (3, "warning", nv.meaning("event_stale"))
+    assert stale.samples[0] == {
+        "memory_key": "project/status/1",
+        "memory_id": "00000000-0000-0000-0000-000000000001",
+        "ref": "#1",
+        "kind": "pr",
+        "state": "merged",
+        "state_reason": "",
+        "event_at": datetime(2026, 12, 5, 9, 0, tzinfo=UTC),
+        "cue": "in_progress",
+        "by": "human:ana",
+    }
+    assert len(stale.samples) == 2
+    assert asked == [{"keys": ["project/status/1"], "limit": nv._EVENT_STALE_COUNTED}]
+    assert out.warnings == 3 and "event_stale" in out.coverage.rules_run
+
+
+@pytest.fixture
+def _skip_cause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real skip cause, over a namespace whose memories name no repository."""
+    from server.memory.store import event_refs
+
+    async def code_namespaces_of(org: str, ns: str, *, limit: int) -> list[str]:
+        return []
+
+    monkeypatch.setattr(event_ref_reads, "event_stale_skip_cause", _SKIP_CAUSE)
+    monkeypatch.setattr(event_refs, "code_namespaces_of", code_namespaces_of)
+    monkeypatch.setattr(nv, "get_client", lambda: _CH({}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_skip_cause")
+async def test_event_stale_skipped_while_registry_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.domain.index import repos
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(repos, "_registry_loaded", False)
+    out = await nv.handle_namespace_validate(_inp())
+    assert "event_stale: RegistryUnread" in out.skipped
+    assert "event_stale" not in {f.check for f in out.findings}
+    assert out.coverage.complete is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_skip_cause")
+@pytest.mark.parametrize("pr_history", [False, True])
+async def test_event_stale_skipped_repo_not_indexed_without_any_repository(
+    monkeypatch: pytest.MonkeyPatch, pr_history: bool
+) -> None:
+    """No repository is configured: turning PR history on would cure nothing."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_pr_history_enabled", pr_history)
+    out = await nv.handle_namespace_validate(_inp())
+    assert out.skipped == ["event_stale: repo_not_indexed"]
+    # the rule does not apply here: named, and the report is still complete
+    assert out.coverage.rules_skipped == [] and out.coverage.complete
+    assert "event_stale" not in out.coverage.rules_run
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_skip_cause")
+async def test_event_stale_skipped_link_worker_off_without_refs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With PR history or the link worker off no ref can mark or none is written, so a
+    run would report zero findings for a check that read nothing. The rule does not
+    apply there, which leaves the report complete."""
+    from server.code.domain.index.repos import set_registry_repos
+    from server.settings import settings
+
+    def event_stale_skips(out: Any) -> list[str]:
+        return [s for s in out.skipped if s.startswith("event_stale")]
+
+    set_registry_repos(
+        [repo_entry("https://github.com/acme/widgets.git", "code-widgets", "acme/widgets")],
+        frozenset(),
+    )
+    try:
+        monkeypatch.setattr(settings, "code_pr_history_enabled", False)  # the default
+        out = await nv.handle_namespace_validate(_inp())
+        assert event_stale_skips(out) == ["event_stale: pr_history_off"]
+        assert "event_stale" not in out.coverage.rules_skipped
+
+        monkeypatch.setattr(settings, "code_pr_history_enabled", True)
+        monkeypatch.setattr(settings, "memory_code_links_enabled", False)
+        out = await nv.handle_namespace_validate(_inp())
+        assert event_stale_skips(out) == ["event_stale: link_worker_off"]
+
+        monkeypatch.setattr(settings, "memory_code_links_enabled", True)
+        out = await nv.handle_namespace_validate(_inp())
+        assert event_stale_skips(out) == [] and "event_stale" in out.coverage.rules_run
+    finally:
+        set_registry_repos([], frozenset())

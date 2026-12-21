@@ -84,7 +84,9 @@ pub enum ErrorKind {
 impl ErrorKind {
     fn of(status: u16, code: &str) -> Self {
         let class = match code {
-            "VALIDATION_FAILED" => Self::Validation,
+            // A document write whose text holds a credential-shaped value under a secret
+            // policy of refuse: `ApiError::code` reads SECRET_REFUSED.
+            "VALIDATION_FAILED" | "SECRET_REFUSED" => Self::Validation,
             "AUTH_INVALID" | "AUTH_INSUFFICIENT" => Self::Auth,
             "RESOURCE_NOT_FOUND" => Self::NotFound,
             "RATE_LIMITED" => Self::RateLimited,
@@ -92,7 +94,7 @@ impl ErrorKind {
             "WRONG_CELL" => Self::WrongCell,
             "IDEMPOTENT_IN_PROGRESS" => Self::IdempotentInProgress,
             "PRECONDITION_FAILED" => Self::PreconditionFailed,
-            // ClickHouse refused to store an override: no precondition.
+            // The store refused an override: no precondition.
             "OVERRIDE_NOT_STORED" => Self::Other,
             "BACKEND_UNAVAILABLE"
             | "OVERLOADED"
@@ -120,13 +122,16 @@ impl ErrorKind {
 }
 
 /// 5xx codes the SDK never resends, with their class.
-const NEVER_RETRIED: [(&str, ErrorCategory); 7] = [
+const NEVER_RETRIED: [(&str, ErrorCategory); 10] = [
     ("ANALYSIS_UNAVAILABLE", ErrorCategory::Configuration),
     ("ASSISTANT_UNAVAILABLE", ErrorCategory::Configuration),
     ("CODED_WIDTH_MISMATCH", ErrorCategory::Configuration),
+    ("EGRESS_REFUSED", ErrorCategory::Configuration),
     ("GATEWAY_REQUIRED", ErrorCategory::Configuration),
     ("MODEL_CALL_UNATTRIBUTED", ErrorCategory::Internal),
+    ("MODEL_ENDPOINT_INSECURE", ErrorCategory::Configuration),
     ("PUBLICATION_PENDING", ErrorCategory::Dependency),
+    ("RETRY_BUDGET_EXHAUSTED", ErrorCategory::Dependency),
     ("TENANCY_REFUSED", ErrorCategory::Configuration),
 ];
 
@@ -167,8 +172,33 @@ impl fmt::Debug for ApiError {
     }
 }
 
+/// The message of an [`ApiError`] for a response with a redirect status. It holds
+/// no part of the response's body or of its `Location` header.
+const REDIRECT_MESSAGE: &str = "the server answered a redirect, which the client does not follow: \
+                                set base_url to the address it redirects to";
+
 impl ApiError {
     pub(crate) fn from_response(status: u16, headers: &HeaderMap, body: &[u8]) -> Self {
+        let request_id = headers
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            // The body of a redirect is not the server's error: no code, category,
+            // retry hint or detail is read from it.
+            return Self {
+                status,
+                code: "HTTP_ERROR".into(),
+                message: REDIRECT_MESSAGE.into(),
+                category: None,
+                retryable: Some(false),
+                retry_after_s: None,
+                retry_after: None,
+                request_id,
+                detail: Value::Null,
+                sdk_class: None,
+            };
+        }
         let payload: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         let detail = payload.get("detail").cloned().unwrap_or(Value::Null);
         let text = |key: &str| detail.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -198,10 +228,7 @@ impl ApiError {
             retryable: detail.get("retryable").and_then(Value::as_bool),
             retry_after_s: seconds,
             retry_after,
-            request_id: headers
-                .get("x-request-id")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned),
+            request_id,
             detail,
             sdk_class: None,
         }
@@ -249,9 +276,10 @@ impl ApiError {
         }
     }
 
-    /// The live row's hash in a [`ErrorKind::PreconditionFailed`] response.
-    /// `None` for every other class and when the server named none. For a definition's
-    /// approval, show the current text again; never resend this hash unseen.
+    /// The live row's hash in a [`ErrorKind::PreconditionFailed`] response, empty for a
+    /// row graded `high`: read that row by key for its hash. `None` for every other class
+    /// and when the server named none. For a definition's approval, show the current text
+    /// again; never resend this hash unseen.
     pub fn current_sha256(&self) -> Option<&str> {
         self.detail_of(ErrorKind::PreconditionFailed, "current_sha256")
     }
@@ -356,15 +384,40 @@ pub enum Error {
     #[display("{_0}")]
     Api(Box<ApiError>),
     /// The request asked the operation for another time (`known_as_of`, `as_of` or
-    /// `version`) and the answer carries no coverage block: the server that answered
-    /// did not read the time field, as an older build during a rolling upgrade does
-    /// not, and served today's state. The answer is not one for the time asked; send
+    /// `version`) and the answer carries no coverage block for that time: the server that
+    /// answered did not read the time field, as an older build during a rolling upgrade
+    /// does not, and served today's state. The answer is not one for the time asked; send
     /// the request again. `fields` names the time fields the request sent.
     #[display(
-        "{op} was sent {fields} and its answer carries no coverage block: the server that answered did not read the time field and served today's state"
+        "{op} was sent {fields} and its answer carries no coverage block for that time: the server that answered did not read the time field and served today's state"
     )]
     #[non_exhaustive]
     PastTimeNotAnswered { op: String, fields: String },
+    /// A 2xx answer shows the server did not apply request fields the operation checks:
+    /// it does not know them, as an older build during a rolling upgrade does not.
+    /// `fields` names them in the operation's order; `stored` is true when a write was
+    /// stored without them, and then a resend writes it again. The failure's metadata
+    /// carries the answer's `ignored_args`.
+    #[display("{}", crate::not_applied::message(op, fields, *stored))]
+    #[non_exhaustive]
+    NotApplied {
+        op: String,
+        fields: Vec<String>,
+        stored: bool,
+    },
+    /// A client with a session protection store withheld an answer: the answer could
+    /// not be checked for the server's `mirrored` mark, or the store did not confirm
+    /// the protected state. Also returned for a call of
+    /// [`Client::with_automatic_capture`](crate::Client::with_automatic_capture) on a
+    /// client without a store. It carries nothing of the response.
+    #[display("session protection state could not be confirmed")]
+    SessionProtectionUnavailable,
+    /// A call of [`Client::with_automatic_capture`](crate::Client::with_automatic_capture)
+    /// was refused because the session protection store reads anything but clean.
+    /// The refused attempt was not sent; when the refusal stops a resend, an earlier
+    /// attempt of the same call was, and the failure carries that attempt's metadata.
+    #[display("automatic session capture is suppressed")]
+    AutomaticCaptureSuppressed,
 }
 
 impl Error {
@@ -380,7 +433,10 @@ impl Error {
     /// [`ApiError::category`]. A transport failure or timeout is
     /// `Dependency`, an invalid response `Internal`, and an invalid request or
     /// client configuration `Input`. Credential failures are `Auth` when a
-    /// new login is needed and `Dependency` when renewal can be retried.
+    /// new login is needed and `Dependency` when renewal can be retried. A
+    /// withheld answer (`SessionProtectionUnavailable`) and an answer that did
+    /// not apply a sent field (`NotApplied`) are `Dependency`, and a suppressed
+    /// automatic call `Input`.
     pub fn category(&self) -> ErrorCategory {
         match self {
             Self::Credentials { retryable, .. } => {
@@ -395,7 +451,9 @@ impl Error {
             Self::Transport(_)
             | Self::Timeout
             | Self::FileIo(_)
-            | Self::PastTimeNotAnswered { .. } => ErrorCategory::Dependency,
+            | Self::PastTimeNotAnswered { .. }
+            | Self::NotApplied { .. }
+            | Self::SessionProtectionUnavailable => ErrorCategory::Dependency,
             Self::Protocol { .. } | Self::FileTask(_) | Self::Stream(_) => ErrorCategory::Internal,
             _ => ErrorCategory::Input,
         }
@@ -408,6 +466,9 @@ impl Error {
     /// policy. A temporary credential failure is retryable before sending.
     /// For file ingestion this describes the failed request, not permission
     /// to restart the workflow. Resume a known job before considering resubmission.
+    /// Neither session protection error is retryable: a withheld answer of a
+    /// write may follow a write. An answer that did not apply a sent field is
+    /// retryable only when nothing was stored.
     pub fn retryable(&self) -> bool {
         match self {
             Self::Credentials { retryable, .. } => *retryable,
@@ -415,6 +476,7 @@ impl Error {
             Self::Ingest { source, .. } => source.retryable(),
             Self::Transport(source) => source.is_connect(),
             Self::PastTimeNotAnswered { .. } => true,
+            Self::NotApplied { stored, .. } => !*stored,
             _ => false,
         }
     }
@@ -657,6 +719,11 @@ mod tests {
                 ErrorKind::Validation,
             ),
             (422, json!({}), ErrorKind::Validation),
+            (
+                422,
+                json!({"code": "SECRET_REFUSED"}),
+                ErrorKind::Validation,
+            ),
             (401, json!({}), ErrorKind::Auth),
             (403, json!({"code": "MODEL_CALL_REFUSED"}), ErrorKind::Auth),
             (404, json!({"code": "AUTH_INSUFFICIENT"}), ErrorKind::Auth),
@@ -727,9 +794,12 @@ mod tests {
             ("ANALYSIS_UNAVAILABLE", ErrorCategory::Configuration),
             ("ASSISTANT_UNAVAILABLE", ErrorCategory::Configuration),
             ("CODED_WIDTH_MISMATCH", ErrorCategory::Configuration),
+            ("EGRESS_REFUSED", ErrorCategory::Configuration),
             ("GATEWAY_REQUIRED", ErrorCategory::Configuration),
             ("MODEL_CALL_UNATTRIBUTED", ErrorCategory::Internal),
+            ("MODEL_ENDPOINT_INSECURE", ErrorCategory::Configuration),
             ("PUBLICATION_PENDING", ErrorCategory::Dependency),
+            ("RETRY_BUDGET_EXHAUSTED", ErrorCategory::Dependency),
             ("TENANCY_REFUSED", ErrorCategory::Configuration),
         ] {
             let error = api(503, json!({"code": code}));
@@ -905,5 +975,21 @@ mod tests {
             (error.category(), error.retryable()),
             (ErrorCategory::Input, false)
         );
+        for (error, category, text) in [
+            (
+                Error::SessionProtectionUnavailable,
+                ErrorCategory::Dependency,
+                "session protection state could not be confirmed",
+            ),
+            (
+                Error::AutomaticCaptureSuppressed,
+                ErrorCategory::Input,
+                "automatic session capture is suppressed",
+            ),
+        ] {
+            assert_eq!((error.category(), error.retryable()), (category, false));
+            assert_eq!(error.to_string(), text);
+            assert!(std::error::Error::source(&error).is_none());
+        }
     }
 }

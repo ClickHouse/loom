@@ -72,6 +72,7 @@ TIERS: tuple[str, ...] = (
 
 _LANG_WORKFLOWS: tuple[str, ...] = (
     "cmake",
+    "csharp",
     "fbs",
     "go",
     "graphql",
@@ -79,15 +80,19 @@ _LANG_WORKFLOWS: tuple[str, ...] = (
     "hosts",
     "java",
     "js",
+    "kotlin",
     "lua",
     "md",
+    "php",
     "prisma",
     "proto",
     "python",
     "ruby",
     "rust",
+    "scala",
     "shell",
     "sql",
+    "swift",
     "thrift",
     "tla",
     "ts",
@@ -112,7 +117,25 @@ _WORKFLOW_PREFIXES: tuple[tuple[str, str], ...] = (
     ("tests/code_lanes/", "code-lanes"),
     ("tests/fixtures/code_lanes/NOTICE.md", "code-lane-corpus"),
     ("tests/fixtures/code_lanes/expected.json", "code-lane-corpus"),
+    # the scip_jvm reactor fixture feeds the hermetic harness tests (stub
+    # producers; the real-tool e2e is manual), so the unit workflow runs it
+    ("tests/fixtures/scip_jvm/", "unit"),
+    # the transcriber's media: its unit tests decode them, and the docker smoke's
+    # transcriber job posts them to the image
+    ("tests/fixtures/media/", "unit"),
+    # the window corpus: the content class and window unit tests read it
+    ("tests/fixtures/windows/", "unit"),
+    # the scripted live engine and registrations the live broker's unit tests import
+    ("tests/fixtures/live/", "unit"),
     *((f"tests/fixtures/code_lanes/{lang}/", f"fixtures-{lang}") for lang in _LANG_WORKFLOWS),
+    ("tests/fixtures/checkout_compare/", "fixtures"),
+    ("tests/fixtures/rename/", "fixtures"),
+    ("tests/fixtures/code_diagram/", "fixtures"),
+    ("tests/fixtures/curator/", "fixtures"),
+    ("tests/fixtures/doc_sections/", "fixtures"),
+    ("tests/fixtures/links/", "fixtures"),
+    # the native kinds' recorded client exchanges, which the integration adapters replay
+    ("tests/fixtures/native_conformance/", "integration"),
     ("tests/integration/", "integration"),
     ("tests/snapshots/", "snapshots"),
     ("tests/unit/fixtures/", "unit-fixtures"),

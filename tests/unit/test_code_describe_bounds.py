@@ -129,6 +129,7 @@ class DescribeBoundsTest(unittest.IsolatedAsyncioTestCase):
             patch("server.embedding.embedder.get_embedder", return_value=_Embedder(embedder)),
             patch("server.embedding.embedder.provider_for", return_value=embed_provider),
             patch("server.llm.client.get_llm_client", return_value=provider),
+            patch("server.llm.client.llm_is_fake", return_value=False),
             patch.object(describe, "_card_for", new_callable=AsyncMock, return_value=""),
             redirect_stdout(out),
             redirect_stderr(err),

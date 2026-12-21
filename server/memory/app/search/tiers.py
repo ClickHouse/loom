@@ -9,13 +9,13 @@ from typing import Any
 
 from server.core.error_summary import error_summary
 from server.core.hashing import hash_text
-from server.core.tag_sql import TagFilter
 from server.identity.app.request_scope import request_scope
+from server.memory.app.instruction_hide import count_stated, drop_stated
 from server.memory.app.read_receipts import note_row
 from server.memory.app.search import pg_validation
 from server.memory.app.search.context import StaleVersions
-from server.memory.app.search_tag_filter import request_hard_tags as _request_hard_tags
 from server.memory.app.search_tag_filter import stamp_row_tags
+from server.memory.domain.search_sql import hard_tag_filter
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -56,14 +56,20 @@ _TIER_ORDER = {"anchor_first": "created_at_asc", "recent_first": "created_at_des
 
 
 async def _prepend_tier(
-    hits: list[Any], input: Any, tier: str, counted: StaleVersions
+    hits: list[Any],
+    input: Any,
+    tier: str,
+    counted: StaleVersions,
+    *,
+    work: dict[str, Any],
 ) -> tuple[list[Any], int]:
     """Run-scoped tier: place the request's `anchor_first` oldest / `recent_first` newest
     memories of this identity (and of `run_id` when the request names one) ahead of the
     similarity hits, de-duplicated, within top_k. Rows carry score_components[tier] = 1.0 and
     rank_score 0, so a consumer can tell the tier from a match. Returns the hits and how
     many tier rows it read the Postgres authority no longer serves; `counted`, the versions
-    already counted as dropped, gains this tier's."""
+    already counted as dropped, gains this tier's. A row an instruction file of the
+    request's repository already carries is left out, counted in `work`."""
     n = int(getattr(input, tier, 0) or 0)
     if n <= 0:
         return hits, 0
@@ -79,13 +85,12 @@ async def _prepend_tier(
             session_id=str(getattr(input, "session_id", None) or "-"),
         )
         run_id = str(getattr(input, "run_id", "") or "")
-        hard_tags = _request_hard_tags(input)
         rows = await list_by_namespace(
             ident,
             order_by=_TIER_ORDER[tier],
             limit=n * 4 if run_id else n,
             # The request's hard filter, matched exactly as every memory.search leg does.
-            tag_filter=TagFilter(tuple(hard_tags), "exact_any") if hard_tags else None,
+            tag_filter=hard_tag_filter(input),
             scope=request_scope(),
             # A 'high' row is never in a search leg; it is readable by key only.
             exclude_high_sensitivity=True,
@@ -135,6 +140,11 @@ async def _prepend_tier(
         log.warning("%s tier check failed: %s", tier, error_summary(e))
         degradations.partial("memory.search", f"{tier}_unchecked", error_summary(e))
         return hits, 0
+    # what the pool's trims left out (`drop_stated`) stays out of the tiers too
+    stated = await drop_stated(
+        input.org, input.namespace, tier_rows, op="memory.search", surface="search"
+    )
+    count_stated(work, stated)
     # the tiers join after the pool's code annotation: theirs is read here
     from server.memory.app.code_link_reads import annotate_hits
 
@@ -166,12 +176,12 @@ async def _served(
 
 
 async def _prepend_anchor(
-    hits: list[Any], input: Any, counted: StaleVersions
+    hits: list[Any], input: Any, counted: StaleVersions, *, work: dict[str, Any]
 ) -> tuple[list[Any], int]:
-    return await _prepend_tier(hits, input, "anchor_first", counted)
+    return await _prepend_tier(hits, input, "anchor_first", counted, work=work)
 
 
 async def _prepend_recent(
-    hits: list[Any], input: Any, counted: StaleVersions
+    hits: list[Any], input: Any, counted: StaleVersions, *, work: dict[str, Any]
 ) -> tuple[list[Any], int]:
-    return await _prepend_tier(hits, input, "recent_first", counted)
+    return await _prepend_tier(hits, input, "recent_first", counted, work=work)

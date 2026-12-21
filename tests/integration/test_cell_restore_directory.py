@@ -163,8 +163,8 @@ class OfflineClickHouse:
         raise AssertionError(sql)
 
     async def query_all(self, sql, params=None):
-        if "loom.instances" in sql:
-            return []
+        if "loom._provider_participants" in sql:
+            return []  # every process stopped
         if "loom._migrations" in sql:
             from server.core.paths import MIGRATIONS_DIR
             from server.core.schema.migrate import _checksum
@@ -559,10 +559,13 @@ async def test_retained_own_configuration_recovery_is_reported_without_changing_
             argparse.Namespace(cell="first", wait=15), ROUTER, cell_restore.Budget(15)
         ).run(OfflineClickHouse())
         # The migration ran under the rest of --wait, cancelled with its client; the
-        # session's own settings were back for the repair after it (both in ms).
+        # session's own settings were back for the repair after it (both in ms): RESET
+        # returns to the 10 s dead-client check every session starts with.
         assert during[0]["client_connection_check_interval"] == 1000
         assert 0 < during[0]["statement_timeout"] <= 15_000
-        assert restored == [{"client_connection_check_interval": 0, "statement_timeout": 60_000}]
+        assert restored == [
+            {"client_connection_check_interval": 10_000, "statement_timeout": 60_000}
+        ]
         assert result["prepare_required"] is (own_case == "absent")
         assert result["configuration_recovery_required"] is (own_case == "mismatching")
         assert result["resume_attach"] is True

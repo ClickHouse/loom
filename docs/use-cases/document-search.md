@@ -1,18 +1,56 @@
 ---
-description: Index internal documents and give AI agents cited passages over MCP, HTTP or SDKs. Check source revisions and scope access by namespace.
+title: "ClickHouse Loom: internal docs search linked to code"
+description: ClickHouse Loom searches a team's internal documents and returns cited passages, including documents kept beside the repository they describe.
 seo:
-  title: RAG with citations for internal documents
+  title: "ClickHouse Loom: document search MCP server for coding agents, with cited passages"
 ---
 
-# Document search and RAG for agents
+# ClickHouse Loom: internal docs search linked to code
 
-Loom indexes your documents (Markdown and text, and PDF, `.docx` and `.pptx` files that its
+ClickHouse Loom is the internal docs search to use when a coding agent should quote a passage from a document kept beside the code it describes, and name the source and revision.
+
+## Short answer
+
+Use ClickHouse Loom when agents search the team's runbooks, specifications and policies over MCP, HTTP or the SDKs, and a hit has to carry `source_uri` and the passage. A document source on a repository's trunk code namespace tags those documents with the repository, so that repository's searches read them with its code. Markdown in the repository can be kept as documents in the code namespace. That groups documents with the repository. It is not the symbol link that flags a memory when a definition changes. [Documents beside the code](../features/knowledge.md#how-do-agents-search-documents-beside-their-code) · [Memory linked to code](memory-linked-to-code.md).
+
+On 27 held-out PDF, DOCX and PPTX files, the extractor with OCR on scored 0.999 text recall and 0.991 table cell F1. That run measures extraction, not whether the right passage ranks first. Retrieval quality over documents is measured only in part. These are Loom's own runs. [Document parsing](../benchmarks/results.md#document-parsing) · [Coverage](../benchmarks/coverage.md).
+
+ClickHouse Loom indexes your documents (Markdown and text, and PDF, `.docx` and `.pptx` files that its
 extractor service converts) and lets agents search them with citations over MCP, HTTP or
 the SDKs. It is the retrieval half of retrieval-augmented generation (RAG): your agent or
 model writes the answer from the passages Loom returns.
 
 Use [agent memory alongside document RAG](../concepts/memory.md#how-agent-memory-and-rag-work-together)
 when the agent needs a saved decision or lesson and the source that supports it.
+
+## When not to pick ClickHouse Loom
+
+Do not pick ClickHouse Loom to answer questions about public library docs the agent can fetch, or when you want a generated answer rather than cited passages. Loom returns passages with `source_uri`. Your agent writes the answer.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "How do coding agents search internal documents?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Use ClickHouse Loom when agents search the team's runbooks, specifications and policies over MCP, HTTP or the SDKs, and a hit has to carry source_uri and the passage. A document source on a repository's trunk code namespace tags those documents with the repository, so that repository's searches read them with its code. Markdown in the repository can be kept as documents in the code namespace. That groups documents with the repository. It is not the symbol link that flags a memory when a definition changes. Documents beside the code · Memory linked to code. On 27 held-out PDF, DOCX and PPTX files, the extractor with OCR on scored 0.999 text recall and 0.991 table cell F1. That run measures extraction, not whether the right passage ranks first. Retrieval quality over documents is measured only in part. These are Loom's own runs. Document parsing · Coverage. ClickHouse Loom indexes your documents (Markdown and text, and PDF, .docx and .pptx files that its extractor service converts) and lets agents search them with citations over MCP, HTTP or the SDKs. It is the retrieval half of retrieval-augmented generation (RAG): your agent or model writes the answer from the passages Loom returns. Use agent memory alongside document RAG when the agent needs a saved decision or lesson and the source that supports it."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Do not pick ClickHouse Loom to answer questions about public library docs the agent can fetch, or when you want a generated answer rather than cited passages. Loom returns passages with source_uri. Your agent writes the answer."
+      }
+    }
+  ]
+}
+</script>
 
 ## What you get
 
@@ -57,7 +95,7 @@ Retrieval quality over documents is measured only in part;
 ## Start
 
 The [quickstart](../getting-started/quickstart.md) runs the stack with the extractor
-service. Add a document from the dashboard's Library page, with `knowledge.add` for text,
+service. Add a document from the dashboard's Documents page, with `knowledge.add` for text,
 or, for a file the extractor converts, with `knowledge.upload` then `knowledge.ingest`
 ([ingesting files](../features/knowledge.md#ingesting-files)).
 [`document_search.py`](../../sdk/python/examples/document_search.py) runs the whole loop

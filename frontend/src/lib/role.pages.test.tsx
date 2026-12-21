@@ -7,9 +7,11 @@ import { Setup } from "../views/Setup";
 import { DeploymentSettings } from "../views/admin/DeploymentSettings";
 import { ErasuresPanel } from "../views/admin/Erasures";
 import { Health } from "../views/admin/Health";
+import { Orgs } from "../views/admin/Orgs";
 import { Transfers } from "../views/admin/Transfers";
 import { resetNamespaceRoleCache } from "./namespaceRole";
 import { useStore } from "./state";
+import { EMPTY_NAMESPACE_HEALTH } from "../test/namespaceHealth";
 
 // A token can hold platform_admin without wielding it: a scoped or delegated token, or one a
 // third-party client's sign-in issued. The server counts the role as writer there
@@ -37,8 +39,8 @@ const HOLDS_ONLY: WhoAmI = { ...base, roles: ["PLATFORM_ADMIN"], wielded_roles: 
 // A platform admin's whoami from an older replica, which answers without the field.
 const OLDER_REPLICA: WhoAmI = { ...base, roles: ["PLATFORM_ADMIN"] };
 
-const PLATFORM_ONLY = /\/v1\/(admin\/|instance\.)/;
-const ORG_WIDE = "One user, across the org";
+const PLATFORM_ONLY = /\/v1\/(admin\/|instance\.|org\.(list|get|create|update|delete)\b)/;
+const ORG_WIDE = "One user id, across the org";
 
 function sent(): string[] {
   return vi.mocked(fetch).mock.calls.map(([u]) => (u instanceof Request ? u.url : String(u)));
@@ -59,7 +61,7 @@ const settle = () => new Promise((r) => setTimeout(r, 20));
 /** What each platform page offers the caller once it settles. */
 async function offered() {
   render(<Health />);
-  const workers = screen.queryByRole("tab", { name: /Workers/ }) !== null;
+  const workers = screen.queryByRole("heading", { name: "Background workers" }) !== null;
   await settle();
   cleanup();
   render(<DeploymentSettings />);
@@ -70,6 +72,10 @@ async function offered() {
   const transfers = screen.queryByText("Platform admins only") === null;
   await settle();
   cleanup();
+  render(<Orgs />);
+  const orgs = screen.queryByText("Platform admins only") === null;
+  await settle();
+  cleanup();
   render(<Setup />);
   const models = (await screen.findAllByRole("tab")).some((t) => t.textContent === "Models & keys");
   cleanup();
@@ -78,7 +84,7 @@ async function offered() {
   const dialog = await screen.findByRole("dialog", { name: "Erase data" });
   const orgWide = within(dialog).queryByText(ORG_WIDE) !== null;
   cleanup();
-  return { workers, settings, transfers, models, orgWide };
+  return { workers, settings, transfers, orgs, models, orgWide };
 }
 
 beforeEach(() => {
@@ -88,9 +94,21 @@ beforeEach(() => {
     "fetch",
     vi.fn(
       async () =>
-        new Response(JSON.stringify({ rows: [], workers: {}, transfers: [], settings: [], changes: [] }), {
-          status: 200,
-        }),
+        new Response(
+          JSON.stringify({
+            rows: [],
+            workers: {},
+            transfers: [],
+            orgs: [],
+            settings: [],
+            changes: [],
+            entries: [],
+            ...EMPTY_NAMESPACE_HEALTH,
+          }),
+          {
+            status: 200,
+          },
+        ),
     ),
   );
 });
@@ -108,6 +126,7 @@ describe("platform pages follow the roles the server counts", () => {
       workers: false,
       settings: false,
       transfers: false,
+      orgs: false,
       models: false,
       orgWide: false,
     });
@@ -119,10 +138,27 @@ describe("platform pages follow the roles the server counts", () => {
     ["answered by an older replica, without wielded_roles", OLDER_REPLICA],
   ])("offer a platform admin %s every one, and read them", async (_, whoami) => {
     signIn(whoami);
-    expect(operatorItems(whoami).map((i) => i.id)).toEqual(["admin:users", "admin:settings", "admin:transfers"]);
-    expect(await offered()).toEqual({ workers: true, settings: true, transfers: true, models: true, orgWide: true });
+    expect(operatorItems(whoami).map((i) => i.id)).toEqual([
+      "admin:users",
+      "admin:orgs",
+      "admin:settings",
+      "admin:transfers",
+    ]);
+    expect(await offered()).toEqual({
+      workers: true,
+      settings: true,
+      transfers: true,
+      orgs: true,
+      models: true,
+      orgWide: true,
+    });
     const platform = sent().filter((u) => PLATFORM_ONLY.test(u));
-    for (const path of ["/v1/admin/workers.status", "/v1/admin/settings.list", "/v1/instance.transfer.list"]) {
+    for (const path of [
+      "/v1/admin/workers.status",
+      "/v1/admin/settings.list",
+      "/v1/instance.transfer.list",
+      "/v1/org.list",
+    ]) {
       expect(platform.some((u) => u.endsWith(path))).toBe(true);
     }
   });

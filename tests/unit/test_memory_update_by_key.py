@@ -15,6 +15,7 @@ import pytest
 from fastapi import HTTPException
 
 from server.core import pg_lease
+from server.core.hashing import served_content_sha256
 from server.memory.api.models_crud import MemoryUpdateInput
 from server.memory.app import handlers as mem_handlers
 from server.memory.app import restore as _restore_mod
@@ -201,7 +202,9 @@ async def test_an_update_left_pending_still_follows_what_it_retired(
     async def _pending(*_: Any, **__: Any) -> Any:
         return pg_lease.PublicationPending()
 
-    async def _retires(org: str, existing: Any, value: str, ch: Any, policy: Any, follows: Any):
+    async def _retires(
+        org: str, existing: Any, value: str, tags: Any, ch: Any, policy: Any, follows: Any, **_: Any
+    ):
         follows.append(Follow("loser-id", _ID_A))
 
     monkeypatch.setattr(update_mod, "_land_revision", _pending)
@@ -263,7 +266,8 @@ async def test_identity_fields_narrow_the_resolution(wired) -> None:
 
 @pytest.mark.asyncio
 async def test_hash_precondition_passes_through_to_the_write_path(wired) -> None:
-    ch = wired([_cand(_ID_A)], _row())
+    row = _row()
+    ch = wired([_cand(_ID_A)], row)
     with pytest.raises(HTTPException) as e:
         await update_mod.handle_memory_update(
             MemoryUpdateInput(
@@ -275,6 +279,38 @@ async def test_hash_precondition_passes_through_to_the_write_path(wired) -> None
             )
         )
     assert e.value.status_code == 409 and e.value.detail["code"] == "PRECONDITION_FAILED"
+    assert e.value.detail["current_sha256"] == served_content_sha256(row.value)
+    assert ch.inserts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["memory.update", "memory.update_by_id"])
+async def test_a_stale_hash_over_a_high_row_is_refused_without_its_hash(wired, op: str) -> None:
+    # A refusal leaves no audit row: the hash of a `high` row comes from a read by key.
+    from server.memory.api.models_crud import MemoryUpdateByIdInput
+
+    row = _row(sensitivity="high")
+    ch = wired([_cand(_ID_A)], row)
+    with pytest.raises(HTTPException) as e:
+        if op == "memory.update":
+            await update_mod.handle_memory_update(
+                MemoryUpdateInput(
+                    org="test",
+                    namespace="personal",
+                    memory_key="deploy_day",
+                    value="x",
+                    if_match_sha256="0" * 64,
+                )
+            )
+        else:
+            await update_mod.handle_memory_update_by_id(
+                MemoryUpdateByIdInput(
+                    org="test", memory_id=_ID_A, value="x", if_match_sha256="0" * 64
+                )
+            )
+    assert e.value.status_code == 409 and e.value.detail["code"] == "PRECONDITION_FAILED"
+    assert e.value.detail["current_sha256"] == ""
+    assert served_content_sha256(row.value) not in e.value.detail["message"]
     assert ch.inserts == []
 
 
@@ -570,7 +606,6 @@ async def test_a_conditional_revision_audits_the_head_it_wrote_from(
     describes that head's version, not the row read before the lock."""
     import json
 
-    from server.core.hashing import served_content_sha256
     from server.memory.api.models_crud import MemoryUpdateByIdInput
 
     stale, head = _row(source_class="observed"), _row(source_class="derived")
@@ -699,3 +734,105 @@ async def test_a_revisions_audit_row_names_the_caller_not_the_earlier_writer(
     assert out.updated
     [row] = _audit_rows(ch)
     assert row["actor"] == (trust.actor_for("bob", is_service_account=False) if token else "-")
+
+
+# ---- a keyed update applies once ---------------------------------------------------
+
+_BOUND = ("scoped-key", "body-hash")
+
+
+@pytest.fixture
+def keyed(monkeypatch: pytest.MonkeyPatch):
+    """A request whose idempotency key missed the stored answers (`bind_row_key`), and
+    the keyed revisions the history holds."""
+    from contextvars import ContextVar
+
+    from server.core import idempotency
+
+    monkeypatch.setattr(idempotency, "_row_key", ContextVar("keyed_test_row", default=_BOUND))
+    found: dict[str, Any] = {"revision": None, "asked": []}
+
+    async def _revision(head: MemoryRow, key: str, *, since: int) -> Any:
+        found["asked"].append((head.memory_id, key, since))
+        if isinstance(found["revision"], Exception):
+            raise found["revision"]
+        return found["revision"]
+
+    monkeypatch.setattr("server.memory.store.revision_by_client_op", _revision)
+    return found
+
+
+def _update(**overrides: Any) -> MemoryUpdateInput:
+    return MemoryUpdateInput(
+        org="test",
+        namespace="personal",
+        memory_key="deploy_day",
+        value="Deploys happen on Thursday",
+        **overrides,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_keyed_update_names_its_key_on_its_revision(wired, keyed) -> None:
+    ch = wired([_cand(_ID_A)], _row())
+    out = await update_mod.handle_memory_update(_update())
+    assert out.updated and out.idempotent_replay == ""
+    [(memory_id, key, since)] = keyed["asked"]
+    assert (memory_id, key) == (_ID_A, "scoped-key") and since > 0
+    [written] = [r for table, rows in ch.inserts if table == "loom.memory" for r in rows]
+    assert written["client_op_id"] == "scoped-key.body-hash"
+
+
+@pytest.mark.asyncio
+async def test_a_resend_answers_the_keyed_revision_and_writes_nothing(wired, keyed) -> None:
+    from server.core import request_work
+
+    ch = wired([_cand(_ID_A)], _row())
+    keyed["revision"] = (120, "a" * 64, "body-hash")
+    bag = request_work.begin()
+    # Its precondition held for the first send; the revision since moved the head past it.
+    out = await update_mod.handle_memory_update(_update(if_match_sha256="b" * 64))
+    assert (out.updated, out.memory_id, out.memory_key) == (True, _ID_A, "deploy_day")
+    assert (out.new_version, out.content_sha256) == (120, "a" * 64)
+    assert out.idempotent_replay == "committed"
+    assert ch.inserts == []
+    # Answered as a replay: the transports mark it, and the usage meter bills it once.
+    assert bag.replayed and bag.idempotent_replay == "committed"
+
+
+@pytest.mark.asyncio
+async def test_a_resend_with_another_body_is_refused(wired, keyed) -> None:
+    from server.core.errors import IdempotentConflictError
+
+    ch = wired([_cand(_ID_A)], _row())
+    keyed["revision"] = (120, "a" * 64, "other-body-hash")
+    with pytest.raises(IdempotentConflictError) as refused:
+        await update_mod.handle_memory_update(_update())
+    assert refused.value.status_code == 409 and ch.inserts == []
+
+
+@pytest.mark.asyncio
+async def test_a_history_that_cannot_answer_refuses_the_keyed_update(wired, keyed) -> None:
+    from server.core.errors import BackendUnavailableError
+
+    ch = wired([_cand(_ID_A)], _row())
+    keyed["revision"] = ConnectionError("replica down")
+    with pytest.raises(BackendUnavailableError) as refused:
+        await update_mod.handle_memory_update(_update())
+    assert refused.value.extra["retryable"] is True and ch.inserts == []
+
+
+@pytest.mark.asyncio
+async def test_a_pipeline_revision_under_a_keyed_request_names_no_key(wired, keyed) -> None:
+    ch = wired([], _row())
+    out = await update_mod.revise_as_pipeline(
+        "test",
+        "personal",
+        _ID_A,
+        "Deploys happen on Thursday",
+        if_match_sha256=served_content_sha256("Deploys happen on Tuesday"),
+        if_match_files=[],
+    )
+    assert out.updated and keyed["asked"] == []
+    [written] = [r for table, rows in ch.inserts if table == "loom.memory" for r in rows]
+    assert written["client_op_id"] == ""

@@ -34,12 +34,20 @@ const api = vi.hoisted(() => ({
   listKnowledge: vi.fn(),
   getKnowledge: vi.fn(),
   fetchKnowledgePreview: vi.fn(),
-  knowledgeFormats: vi.fn(),
+  knowledgeFormats: vi.fn(async (): Promise<unknown> => null),
   uploadKnowledgeFile: vi.fn(),
   ingestKnowledge: vi.fn(),
   knowledgeIngestStatus: vi.fn(),
   deleteKnowledge: vi.fn(),
   listGrants: vi.fn(async (): Promise<{ rows: unknown[] }> => ({ rows: [] })),
+  getNamespace: vi.fn(
+    async (id: { namespace: string }): Promise<unknown> => ({
+      namespace: id.namespace,
+      archived_on: null,
+      preferred_namespaces: [],
+      attribution_opt_out: [],
+    }),
+  ),
 }));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
 const confirm = vi.hoisted(() => ({ next: false }));
@@ -148,8 +156,159 @@ describe("LibraryCollections", () => {
     render(<Picker org="acme" namespace="team" collections={read(ROWS)} current={ROWS[0]} onPick={() => undefined} />);
     await userEvent.click(screen.getByRole("button", { name: "Actions for col-plans" }));
     expect(await screen.findByRole("menuitem", { name: "Budget…" })).toHaveAttribute("aria-disabled", "true");
+    // The collection's suites are its administrator's: the item stays listed with its reason.
+    const suites = screen.getByRole("menuitem", { name: "Regression suites" });
+    expect(suites).toHaveAttribute("aria-disabled", "true");
+    expect(suites).toHaveAccessibleDescription("Needs admin on col-plans. An admin of it can grant that.");
     expect(screen.queryByRole("menuitem", { name: "Move…" })).not.toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Delete collection" })).not.toBeInTheDocument();
+  });
+
+  it("tells a scoped token the role it acts as on the collection, its role there", async () => {
+    const before = useStore.getState().whoami;
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ada", org: "acme", roles: [], ns_roles: { "col-plans": "viewer" } },
+    });
+    render(<Picker org="acme" namespace="team" collections={read(ROWS)} current={ROWS[0]} onPick={() => undefined} />);
+    await userEvent.click(screen.getByRole("button", { name: "Actions for col-plans" }));
+    const line =
+      "Needs admin on col-plans. This token acts as viewer there: its own role, and any grant it acts within there, limit it.";
+    for (const name of ["Settings…", "Budget…", "Regression suites"])
+      expect(await screen.findByRole("menuitem", { name })).toHaveAccessibleDescription(line);
+    useStore.setState({ whoami: before });
+  });
+
+  // Fails when a collection's settings are offered to a member who cannot change them,
+  // withheld from its admin or a platform admin, or open on anything but the four tabs.
+  describe("the Settings… item", () => {
+    afterEach(() => useStore.setState({ whoami: null }));
+    const settings = async (current: CollectionEntry) => {
+      render(
+        <Picker org="acme" namespace="team" collections={read(ROWS)} current={current} onPick={() => undefined} />,
+      );
+      await userEvent.click(screen.getByRole("button", { name: `Actions for ${current.namespace}` }));
+      return screen.findByRole("menuitem", { name: "Settings…" });
+    };
+
+    it("is listed before Budget… and disabled with the reason for a viewer", async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "v@example.com", org: "acme", roles: ["viewer"] } });
+      const item = await settings(ROWS[0]!);
+      expect(item).toHaveAttribute("aria-disabled", "true");
+      expect(item).toHaveAccessibleDescription("Needs admin on col-plans. An admin of it can grant that.");
+      const names = screen.getAllByRole("menuitem").map((m) => m.textContent);
+      expect(names.indexOf("Budget…")).toBe(names.indexOf("Settings…") + 1);
+    });
+
+    it("is enabled for a platform admin who only reads the collection", async () => {
+      useStore.setState({
+        whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["platform_admin"] },
+      });
+      expect(await settings(ROWS[0]!)).not.toHaveAttribute("aria-disabled");
+    });
+
+    it("opens the collection's settings on four tabs for its admin, reading only its settings", async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "a@example.com", org: "acme", roles: ["writer"] } });
+      const reads = api.listCollections.mock.calls.length;
+      await userEvent.click(await settings(ROWS[1]!));
+      const dialog = await screen.findByRole("dialog", { name: "Settings · col-q3" });
+      expect(
+        within(dialog)
+          .getAllByRole("tab")
+          .map((t) => t.textContent),
+      ).toEqual(["General", "Answers", "Governance", "Vector search"]);
+      expect(await within(dialog).findByLabelText("Archived since")).toBeEnabled();
+      expect(api.getNamespace).toHaveBeenCalledWith({ org: "acme", namespace: "col-q3" }, expect.anything());
+      fireEvent.mouseDown(within(dialog).getByRole("tab", { name: "Vector search" }));
+      expect(within(dialog).getByRole("tabpanel", { name: "Vector search" })).toHaveTextContent(
+        "Nothing to set here yet.",
+      );
+      expect(api.listCollections.mock.calls.length).toBe(reads);
+      expect(await axeViolations(dialog)).toEqual([]);
+      // The footer's Close, after the title bar's.
+      await userEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).at(-1)!);
+      expect(screen.queryByRole("dialog", { name: "Settings · col-q3" })).toBeNull();
+    });
+  });
+
+  describe("the Regression suites item", () => {
+    const before = useStore.getState();
+    const pick = (namespace: string) => {
+      window.history.replaceState(null, "", "/documents?collection=col-q3");
+      useStore.setState({ identity: { org: "acme", namespace, agent: "loom-ui" }, view: "knowledge" });
+      render(
+        <Picker org="acme" namespace={null} collections={read(ROWS)} current={ROWS[1]} onPick={() => undefined} />,
+      );
+    };
+    afterEach(() => {
+      useStore.setState({ identity: before.identity, view: before.view });
+      window.history.replaceState(null, "", "/");
+    });
+
+    // Fails if a shared collection's suites cannot be reached from the Library, the page
+    // opens on the picked namespace's suites, or its address carries the Library's own key.
+    // The picked namespace is a code index here: the Library shows none of its documents
+    // (`namespace` is null), and the page still opens.
+    it("a shared collection's menu opens its regression suites", async () => {
+      pick("code-main");
+      await userEvent.click(screen.getByRole("button", { name: "Actions for col-q3" }));
+      const item = await screen.findByRole("menuitem", { name: "Regression suites" });
+      expect(item).not.toHaveAttribute("aria-disabled");
+      const names = screen.getAllByRole("menuitem").map((i) => i.textContent);
+      expect(names.indexOf("Regression suites")).toBe(names.indexOf("Budget…") + 1);
+      await userEvent.click(item);
+      expect(useStore.getState().view).toBe("admin:suites");
+      expect(window.location.pathname).toBe("/admin/suites");
+      const address = new URLSearchParams(window.location.search);
+      expect(address.get("suites_of")).toBe("col-q3");
+      expect(address.get("collection")).toBeNull();
+    });
+
+    // Fails if the item opens a page that needs a namespace when none is picked, or hides
+    // from the administrator who could open it after picking one.
+    it("with no namespace picked the item says so", async () => {
+      pick("");
+      await userEvent.click(screen.getByRole("button", { name: "Actions for col-q3" }));
+      const item = await screen.findByRole("menuitem", { name: "Regression suites" });
+      expect(item).toHaveAttribute("aria-disabled", "true");
+      expect(item).toHaveAccessibleDescription(
+        "No namespace selected. Pick one from the namespace picker in the header.",
+      );
+      await userEvent.click(item);
+      expect(useStore.getState().view).toBe("knowledge");
+      expect(window.location.pathname).toBe("/documents");
+    });
+  });
+
+  it("offers Take it up for a collection not taken up, and not once it is", async () => {
+    const onTakeUp = vi.fn();
+    const sent = { ...ROWS[0], in_sessions: false };
+    const { rerender } = render(
+      <Picker
+        org="acme"
+        namespace="team"
+        collections={read([sent])}
+        current={sent}
+        onPick={() => undefined}
+        onTakeUp={onTakeUp}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Actions for col-plans" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Take it up" }));
+    expect(onTakeUp).toHaveBeenCalledWith(sent);
+    rerender(
+      <Picker
+        org="acme"
+        namespace="team"
+        collections={read([sent])}
+        current={sent}
+        onPick={() => undefined}
+        onTakeUp={onTakeUp}
+        takenUp={new Set([sent.namespace])}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Actions for col-plans" }));
+    expect(await screen.findByRole("menuitem", { name: "Budget…" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Take it up" })).not.toBeInTheDocument();
   });
 
   it("on a phone shows the path as one back button and leaves the collections inside to the select", () => {
@@ -162,6 +321,22 @@ describe("LibraryCollections", () => {
     render(<Picker org="acme" namespace="team" collections={read(rows)} current={rows[2]} onPick={() => undefined} />);
     expect(screen.getByRole("button", { name: "Back to Kid" })).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Collection path" })).toBeNull();
+  });
+
+  // A protected prefix covers its own collection only. Fails when the confirmation names
+  // the collections directly inside and leaves out those deeper down.
+  it("names every collection below in Protect every document's confirmation", async () => {
+    const rows = [
+      ROWS[1],
+      entry("col-q3-k", { parent: "col-q3", title: "Kid" }),
+      entry("col-q3-k-1", { parent: "col-q3-k" }),
+    ];
+    render(<Picker org="acme" namespace="team" collections={read(rows)} current={rows[0]} onPick={() => undefined} />);
+    await userEvent.click(screen.getByRole("button", { name: "Actions for col-q3" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Protect every document…" }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "Not covered: the collections inside it (Kid, col-q3-k-1).",
+    );
   });
 
   it("gives the user's own collection no menu", () => {
@@ -179,30 +354,17 @@ describe("LibraryCollections", () => {
   });
 });
 
-describe("the path's place above the top", () => {
-  it("is the header's namespace, else My files, else none", () => {
-    const onPick = vi.fn();
-    const at = (namespace: string | null, rows: CollectionEntry[], current: CollectionEntry) =>
-      render(<Picker org="acme" namespace={namespace} collections={read(rows)} current={current} onPick={onPick} />);
-    at("team", ROWS, ROWS[1]);
-    const namespaceLink = within(screen.getByRole("navigation", { name: "Collection path" })).getByRole("link", {
-      name: "Namespace team",
-    });
-    // Its address names no collection, so a new tab opens the namespace, not the one left.
-    expect(namespaceLink.getAttribute("href")).not.toMatch(/collection=/);
-    fireEvent.click(namespaceLink, { ctrlKey: true });
-    expect(onPick).not.toHaveBeenCalled();
-    fireEvent.click(namespaceLink);
-    expect(onPick).toHaveBeenLastCalledWith(null);
+describe("a top-level collection's path", () => {
+  // A collection is a place of its own, granted apart: the namespace picked at the top, or
+  // the person's own files, never reads as the place it sits in.
+  it("names neither the header's namespace nor My files above it", () => {
+    const at = (namespace: string | null, current: CollectionEntry) =>
+      render(<Picker org="acme" namespace={namespace} collections={read(ROWS)} current={current} onPick={vi.fn()} />);
+    at("team", ROWS[1]);
+    expect(screen.queryByRole("navigation", { name: "Collection path" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Namespace team" })).toBeNull();
     cleanup();
-    // No namespace in the header: the user's own files are the place above.
-    at(null, ROWS, ROWS[0]);
-    fireEvent.click(
-      within(screen.getByRole("navigation", { name: "Collection path" })).getByRole("link", { name: "My files" }),
-    );
-    expect(onPick).toHaveBeenLastCalledWith("col-me-1a2b");
-    cleanup();
-    at(null, [ROWS[1]], ROWS[1]);
+    at(null, ROWS[1]);
     expect(screen.queryByRole("navigation", { name: "Collection path" })).toBeNull();
   });
 });
@@ -377,10 +539,10 @@ async function createInTree() {
   let answer: (v: unknown) => void = () => {};
   api.createCollection.mockReturnValue(new Promise((resolve) => (answer = resolve)));
   api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-  history.replaceState(null, "", "/library?collection=col-q3");
+  history.replaceState(null, "", "/documents?collection=col-q3");
   // In <main>, as App draws it: an arrival focuses the page's h1 there.
   render(<Documents />, { container: inMain() });
-  const tree = await screen.findByRole("navigation", { name: "Library places" });
+  const tree = await screen.findByRole("navigation", { name: "Document places" });
   await within(tree).findByRole("link", { name: "col-q3" });
   fireEvent.click(within(tree).getByRole("button", { name: "New collection" }));
   fireEvent.change(screen.getByRole("textbox", { name: /^New collection in/ }), { target: { value: "Q4" } });
@@ -418,7 +580,7 @@ describe("the Library on a collection", () => {
       next_cursor: null,
     });
     api.listKnowledge.mockResolvedValue({ rows: [{ source_uri: "a.md", title: "A", tags: [] }], next_cursor: null });
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
     const { container } = render(<Documents />);
     const section = await screen.findByRole("region", { name: /Collections/ });
     // After the documents: they start where the list rules want them.
@@ -453,7 +615,7 @@ describe("the Library on a collection", () => {
         { subject: "bob", role: "writer", status: "active", granted_at: "2026-09-17T14:50:28Z", granted_by: "ada" },
       ],
     });
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />, { container: inMain() });
     await settle();
     const line = screen.getByRole("group", { name: "Who can see it" });
@@ -475,7 +637,7 @@ describe("the Library on a collection", () => {
 
   it("closes the members dialog when another collection is shown, so a grant never lands on it", async () => {
     api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />, { container: inMain() });
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Share" }));
@@ -501,7 +663,7 @@ describe("the Library on a collection", () => {
 
   it("opens a parent from the members dialog's link, closing the dialog", async () => {
     api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-    history.replaceState(null, "", "/library?collection=col-plans");
+    history.replaceState(null, "", "/documents?collection=col-plans");
     render(<Documents />, { container: inMain() });
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "See who" }));
@@ -515,7 +677,7 @@ describe("the Library on a collection", () => {
 
   it("says My files are the person's alone, with no Share", async () => {
     api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-    history.replaceState(null, "", "/library?collection=col-me-1a2b");
+    history.replaceState(null, "", "/documents?collection=col-me-1a2b");
     render(<Documents />, { container: inMain() });
     await settle();
     expect(screen.getByRole("group", { name: "Who can see it" })).toHaveTextContent(/^Only you/);
@@ -529,7 +691,7 @@ describe("the Library on a collection", () => {
       collections: [ROWS[1], entry("col-q3-k", { parent: "col-q3" })],
       next_cursor: null,
     });
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     await settle();
     expect(screen.getByRole("button", { name: "Show the documents of" })).toHaveTextContent("col-q3");
@@ -538,10 +700,10 @@ describe("the Library on a collection", () => {
 
   it("names no place in the browser tab while a linked collection is read", async () => {
     api.listCollections.mockReturnValue(new Promise(() => {}));
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     await settle();
-    expect(document.title).toBe("Library · Loom");
+    expect(document.title).toBe("Documents · Loom");
   });
 
   it("reads a linked collection only once collection.list names it", async () => {
@@ -551,7 +713,7 @@ describe("the Library on a collection", () => {
         answer = r;
       }),
     );
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     await settle();
     expect(api.listKnowledge).not.toHaveBeenCalled();
@@ -563,7 +725,7 @@ describe("the Library on a collection", () => {
 
   it("shows the namespace for a linked collection the caller cannot read, or when the list fails", async () => {
     api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-    history.replaceState(null, "", "/library?collection=col-secret");
+    history.replaceState(null, "", "/documents?collection=col-secret");
     render(<Documents />);
     await settle();
     expect(api.listKnowledge).toHaveBeenCalled();
@@ -573,7 +735,7 @@ describe("the Library on a collection", () => {
     vi.clearAllMocks();
     api.listKnowledge.mockResolvedValue({ rows: [], next_cursor: null });
     api.listCollections.mockRejectedValue(new Error("offline"));
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     await settle();
     expect(api.listKnowledge).toHaveBeenCalled();
@@ -637,7 +799,7 @@ describe("the Library on a collection", () => {
       state: "ready",
       revision: 1,
     }));
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     await settle();
     const user = userEvent.setup();
@@ -666,7 +828,7 @@ describe("the Library on a collection", () => {
       return { namespace: "col-q4", parent: "col-q3", created: true, title: "Q4" };
     });
     api.uploadKnowledgeFile.mockReturnValue(new Promise(() => {}));
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     const { container } = render(<Documents />);
     await settle();
     const docReads = api.listKnowledge.mock.calls.length;
@@ -705,7 +867,7 @@ describe("the Library on a collection", () => {
       state: "ready",
       revision: 1,
     }));
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     const { container } = render(<Documents />);
     await settle();
     const user = userEvent.setup();
@@ -741,7 +903,7 @@ describe("the Library on a collection", () => {
       state: "ready",
       revision: 1,
     }));
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     const { container } = render(<Documents />);
     await settle();
     const user = userEvent.setup();
@@ -774,10 +936,10 @@ describe("the Library on a collection", () => {
   it("says on an empty collection that a folder can be uploaded there", async () => {
     api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
     api.listKnowledge.mockResolvedValue({ rows: [], next_cursor: null });
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     expect(await screen.findByText("This collection is empty")).toBeInTheDocument();
-    expect(screen.getByText(/text file, or a folder of them: the server extracts each/)).toBeInTheDocument();
+    expect(screen.getByText(/file, or a folder of them: the server extracts each/)).toBeInTheDocument();
   });
 
   it("says folders wait for the list when the Library's collections failed to load", async () => {
@@ -791,7 +953,7 @@ describe("the Library on a collection", () => {
     await user.click(screen.getByRole("button", { name: "Add document" }));
     fireEvent.drop(screen.getByTestId("add-doc-drop"), folderDrop("Q4", ["a.md"]));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "1 folder was not read (folders are taken once the Library has listed its collections",
+      "1 folder was not read (folders are taken once the Documents page has listed its collections",
     );
   });
 
@@ -806,7 +968,7 @@ describe("the Library on a collection", () => {
     await user.click(screen.getByRole("button", { name: "Add document" }));
     fireEvent.drop(screen.getByTestId("add-doc-drop"), folderDrop("Q4", ["a.md"]));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "1 folder was not read (folders are taken once the Library has listed its collections",
+      "1 folder was not read (folders are taken once the Documents page has listed its collections",
     );
   });
 
@@ -836,7 +998,7 @@ describe("the Library on a collection", () => {
       identity: { org: "acme", namespace: "code-repo", agent: "loom-ui" },
       myNamespaces: [{ namespace: "code-repo", kind: "code" } as never],
     });
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     await settle();
     const user = userEvent.setup({ applyAccept: false });
@@ -850,7 +1012,7 @@ describe("the Library on a collection", () => {
     await user.click(upload);
     await waitFor(() => expect(api.ingestKnowledge).toHaveBeenCalledTimes(3));
     await act(async () => {
-      history.replaceState(null, "", "/library");
+      history.replaceState(null, "", "/documents");
       window.dispatchEvent(new PopStateEvent("popstate"));
     });
     await settle();
@@ -876,7 +1038,7 @@ describe("the Library on a collection", () => {
       ingestion_id: o.source_uri,
     }));
     api.knowledgeIngestStatus.mockReturnValue(new Promise(() => {})); // still processing
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     await settle();
     const user = userEvent.setup({ applyAccept: false });
@@ -890,7 +1052,7 @@ describe("the Library on a collection", () => {
     await user.click(upload);
     await waitFor(() => expect(api.ingestKnowledge).toHaveBeenCalledTimes(2));
     await act(async () => {
-      history.replaceState(null, "", "/library");
+      history.replaceState(null, "", "/documents");
       window.dispatchEvent(new PopStateEvent("popstate"));
     });
     await settle();
@@ -912,7 +1074,7 @@ describe("the Library on a collection", () => {
       refused_extensions: [],
       default_format: "text",
     });
-    history.replaceState(null, "", "/library?collection=col-notes");
+    history.replaceState(null, "", "/documents?collection=col-notes");
     render(<Documents />);
     await settle();
     const user = userEvent.setup({ applyAccept: false });
@@ -931,11 +1093,11 @@ describe("the Library on a collection", () => {
       if (id.namespace === "team") throw new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "no" });
       return { rows: [], next_cursor: null };
     });
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
     render(<Documents />);
     await settle();
     await act(async () => {
-      history.replaceState(null, "", "/library?collection=col-q3");
+      history.replaceState(null, "", "/documents?collection=col-q3");
       window.dispatchEvent(new PopStateEvent("popstate"));
     });
     await settle();
@@ -950,7 +1112,7 @@ describe("the Library on a collection", () => {
       next_cursor: null,
     }));
     api.getKnowledge.mockResolvedValue({ found: true, content: "text", source_uri: "a.md" });
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     await settle();
     expect(api.listKnowledge.mock.calls.at(-1)?.[0]).toMatchObject({ namespace: "col-q3" });
@@ -963,7 +1125,7 @@ describe("the Library on a collection", () => {
 
   it("ignores a ?collection= that is no collection's name", async () => {
     api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-    history.replaceState(null, "", "/library?collection=Your%20session%20expired%20-%20sign%20in%20at%20evil");
+    history.replaceState(null, "", "/documents?collection=Your%20session%20expired%20-%20sign%20in%20at%20evil");
     render(<Documents />);
     await settle();
     expect(screen.queryByText(/Your session expired/)).not.toBeInTheDocument();
@@ -978,7 +1140,7 @@ describe("the Library on a collection", () => {
       if (id.namespace === "col-q3") throw new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "no" });
       return { rows: [], next_cursor: null };
     });
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     await settle();
     await settle();
@@ -997,7 +1159,7 @@ describe("the Library on a collection", () => {
       next_cursor: null,
     }));
     api.getKnowledge.mockResolvedValue({ found: true, content: "text", source_uri: "a.md" });
-    history.replaceState(null, "", "/library?collection=col-q3&doc=a.md");
+    history.replaceState(null, "", "/documents?collection=col-q3&doc=a.md");
     useStore.getState().bootView("knowledge");
     render(<Documents />);
     await settle();
@@ -1013,7 +1175,7 @@ describe("the Library on a collection", () => {
   it("shows a viewer Add document, the row menu's writes and the preview's unavailable", async () => {
     api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
     api.listKnowledge.mockResolvedValue({ rows: [{ source_uri: "a.md", title: "A", tags: [] }], next_cursor: null });
-    history.replaceState(null, "", "/library?collection=col-plans");
+    history.replaceState(null, "", "/documents?collection=col-plans");
     render(<Documents />);
     await settle();
     expect(screen.getByRole("button", { name: "Show the documents of" })).toHaveTextContent("col-plans");
@@ -1041,24 +1203,22 @@ describe("the Library on a collection", () => {
     fireEvent.click(screen.getByRole("button", { name: "Preview A" }));
     await settle();
     expect(screen.getByRole("dialog", { name: "A" })).toBeInTheDocument();
-    for (const name of ["Edit content", "Re-upload"]) {
-      expect(screen.getByRole("button", { name })).toHaveAttribute("aria-disabled", "true");
-      expect(screen.getByRole("button", { name })).toHaveAccessibleDescription(needs);
-    }
+    expect(screen.getByRole("button", { name: "Edit content" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "Edit content" })).toHaveAccessibleDescription(needs);
   });
 
   it("closes a preview when Back shows another place, so nothing opened for one is written to the other", async () => {
     api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
     api.listKnowledge.mockResolvedValue({ rows: [{ source_uri: "a.md", title: "A", tags: [] }], next_cursor: null });
     api.getKnowledge.mockResolvedValue({ found: true, content: "text", source_uri: "a.md" });
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
     render(<Documents />);
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Preview A" }));
     await settle();
     expect(screen.getByRole("dialog", { name: "A" })).toBeInTheDocument();
     await act(async () => {
-      history.replaceState(null, "", "/library?collection=col-q3");
+      history.replaceState(null, "", "/documents?collection=col-q3");
       window.dispatchEvent(new PopStateEvent("popstate"));
     });
     await settle();
@@ -1076,7 +1236,7 @@ describe("the Library on a collection", () => {
       if (id.namespace === "col-q3") throw new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "no" });
       return { rows: [], next_cursor: null };
     });
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     await settle();
     expect(api.listCollections).toHaveBeenCalledTimes(2);
@@ -1096,7 +1256,7 @@ describe("the Library on a collection", () => {
       if (id.namespace === "col-q3") throw new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "no" });
       return { rows: [], next_cursor: null };
     });
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     await settle();
     await settle();
@@ -1124,7 +1284,7 @@ describe("the Library on a collection", () => {
     });
     render(<Documents />);
     await settle();
-    const tree = screen.getByRole("navigation", { name: "Library places" });
+    const tree = screen.getByRole("navigation", { name: "Document places" });
     expect(within(tree).getByRole("link", { name: "My files" })).not.toHaveAttribute("aria-current");
     // My files is in the tree only: nothing beside the page says it is shown.
     expect(screen.getAllByText("My files").every((el) => tree.contains(el))).toBe(true);
@@ -1144,18 +1304,18 @@ describe("the Library on a collection", () => {
       await settle();
       act(() => focus().focus());
       act(() => resize(TREE_PAGE_MIN));
-      return screen.getByRole("navigation", { name: "Library places" });
+      return screen.getByRole("navigation", { name: "Document places" });
     };
 
     it("hands focus on the picker to the tree's row for the place shown", async () => {
-      const tree = await widen("/library?collection=col-q3", () =>
+      const tree = await widen("/documents?collection=col-q3", () =>
         screen.getByRole("button", { name: PLACE_PICKER_LABEL }),
       );
       await waitFor(() => expect(within(tree).getByRole("link", { name: "col-q3" })).toHaveFocus());
     });
 
     it("hands focus on the picker's New collection to the tree's row for the place shown", async () => {
-      const tree = await widen("/library?collection=col-q3", () =>
+      const tree = await widen("/documents?collection=col-q3", () =>
         screen.getByRole("button", { name: "New collection" }),
       );
       await waitFor(() => expect(within(tree).getByRole("link", { name: "col-q3" })).toHaveFocus());
@@ -1163,7 +1323,7 @@ describe("the Library on a collection", () => {
 
     it("hands focus on a place listed below the documents to the tree's row for the place shown", async () => {
       const tree = await widen(
-        "/library",
+        "/documents",
         () => within(screen.getByRole("region", { name: /Collections/ })).getAllByRole("link")[0],
       );
       await waitFor(() => expect(within(tree).getByRole("link", { current: "page" })).toHaveFocus());
@@ -1174,7 +1334,7 @@ describe("the Library on a collection", () => {
         identity: { org: "acme", namespace: "code-repo", agent: "loom-ui" },
         myNamespaces: [{ namespace: "code-repo", kind: "code" } as never],
       });
-      const tree = await widen("/library", () => screen.getByRole("button", { name: PLACE_PICKER_LABEL }));
+      const tree = await widen("/documents", () => screen.getByRole("button", { name: PLACE_PICKER_LABEL }));
       await waitFor(() => expect(within(tree).getAllByRole("link")[0]).toHaveFocus());
     });
 
@@ -1183,17 +1343,17 @@ describe("the Library on a collection", () => {
       api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
       render(<Documents />, { container: inMain() });
       await settle();
-      const tree = screen.getByRole("navigation", { name: "Library places" });
+      const tree = screen.getByRole("navigation", { name: "Document places" });
       act(() => within(tree).getAllByRole("link")[0].focus());
       act(() => resize());
-      expect(screen.queryByRole("navigation", { name: "Library places" })).toBeNull();
+      expect(screen.queryByRole("navigation", { name: "Document places" })).toBeNull();
       await waitFor(() => expect(screen.getByLabelText(PLACE_PICKER_LABEL)).toHaveFocus());
     });
 
     it("moves nothing once the focus left <main> before the resize", async () => {
       // A dialog outside <main> took the focus, then closed with nowhere to give it back.
       const outside = document.body.appendChild(document.createElement("button"));
-      const tree = await widen("/library?collection=col-q3", () => {
+      const tree = await widen("/documents?collection=col-q3", () => {
         act(() => screen.getByRole("button", { name: PLACE_PICKER_LABEL }).focus());
         return outside;
       });
@@ -1206,7 +1366,7 @@ describe("the Library on a collection", () => {
     it("hands focus in the picker's list, portalled outside <main>, to the tree's row", async () => {
       const resize = resizable(TREE_PAGE_MIN - 1);
       api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-      history.replaceState(null, "", "/library?collection=col-q3");
+      history.replaceState(null, "", "/documents?collection=col-q3");
       render(<Documents />, { container: inMain() });
       await settle();
       // The open select's search field, as Radix portals it into <body>.
@@ -1219,16 +1379,16 @@ describe("the Library on a collection", () => {
         popper.remove();
         resize(TREE_PAGE_MIN);
       });
-      const tree = screen.getByRole("navigation", { name: "Library places" });
+      const tree = screen.getByRole("navigation", { name: "Document places" });
       await waitFor(() => expect(within(tree).getByRole("link", { name: "col-q3" })).toHaveFocus());
     });
 
     it("moves nothing when the focus is still on the page", async () => {
-      const tree = await widen("/library?collection=col-q3", () =>
-        screen.getByRole("textbox", { name: "Search library" }),
+      const tree = await widen("/documents?collection=col-q3", () =>
+        screen.getByRole("textbox", { name: "Search documents" }),
       );
       await settle();
-      expect(screen.getByRole("textbox", { name: "Search library" })).toHaveFocus();
+      expect(screen.getByRole("textbox", { name: "Search documents" })).toHaveFocus();
       expect(tree.contains(document.activeElement)).toBe(false);
     });
   });
@@ -1248,7 +1408,7 @@ describe("the Library on a collection", () => {
       const narrow = resizable();
       const answer = await createInTree();
       act(() => narrow());
-      expect(screen.queryByRole("navigation", { name: "Library places" })).toBeNull();
+      expect(screen.queryByRole("navigation", { name: "Document places" })).toBeNull();
       // The form went with the tree: its focus goes to the picker.
       await waitFor(() => expect(screen.getByLabelText(PLACE_PICKER_LABEL)).toHaveFocus());
       api.listCollections.mockResolvedValue({
@@ -1264,7 +1424,7 @@ describe("the Library on a collection", () => {
       // then focuses the page's h1, as for any other move.
       expect(useStore.getState().arriveFocus).toBe(NEW_COLLECTION_FOCUS);
       act(() => arriveAt(null, useStore.getState().arriveFocus));
-      await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Library" })).toHaveFocus());
+      await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Documents" })).toHaveFocus());
     });
 
     it("keeps the place drawn when a create answers with the collection already shown", async () => {
@@ -1272,7 +1432,7 @@ describe("the Library on a collection", () => {
       const rows = ROWS.map((c) => (c.namespace === "col-q3" ? { ...c, title: "Q3" } : c));
       api.listCollections.mockResolvedValue({ collections: rows, next_cursor: null });
       api.listKnowledge.mockResolvedValue({ rows: [{ source_uri: "a.md", title: "A", tags: [] }], next_cursor: null });
-      history.replaceState(null, "", "/library?collection=col-q3");
+      history.replaceState(null, "", "/documents?collection=col-q3");
       render(<Documents />);
       await settle();
       fireEvent.click(screen.getByRole("button", { name: "New collection" }));
@@ -1295,7 +1455,7 @@ describe("the Library on a collection", () => {
       const docs = api.listKnowledge.mock.calls.length;
       await act(async () => answer({ namespace: "col-q3", parent: "", created: false, title: "Q3" }));
       expect(document.querySelector("[data-doc-row]")).not.toBeNull();
-      expect(screen.getByRole("navigation", { name: "Collection path" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Show the documents of" })).toHaveTextContent("Q3");
       await settle();
       expect(location.search).toBe(at);
       expect(document.querySelector("[data-doc-row]")).not.toBeNull();
@@ -1328,7 +1488,7 @@ describe("the Library on a collection", () => {
       act(() => resize(TREE_PAGE_MIN));
       let answerB: (v: unknown) => void = () => {};
       api.createCollection.mockReturnValue(new Promise((resolve) => (answerB = resolve)));
-      const tree = screen.getByRole("navigation", { name: "Library places" });
+      const tree = screen.getByRole("navigation", { name: "Document places" });
       fireEvent.click(within(tree).getByRole("button", { name: "New collection" }));
       fireEvent.change(screen.getByRole("textbox", { name: /^New collection/ }), { target: { value: "Q5" } });
       fireEvent.click(screen.getByRole("button", { name: "Create" }));
@@ -1418,7 +1578,7 @@ describe("the Library on a collection", () => {
       expect(location.search).toBe(at);
       // The page shown reads the list again once, and lists the new collection.
       expect(api.listCollections.mock.calls.length).toBe(reads + 1);
-      const tree = screen.getByRole("navigation", { name: "Library places" });
+      const tree = screen.getByRole("navigation", { name: "Document places" });
       expect(within(tree).getByRole("link", { name: "Q4" })).toBeInTheDocument();
       expect(toast).not.toHaveBeenCalledWith(expect.stringMatching(/col-q4/), "info");
     });
@@ -1444,7 +1604,7 @@ describe("the Library on a collection", () => {
       }
       await settle();
       expect(api.listCollections.mock.calls.length).toBe(reads + 2);
-      const tree = screen.getByRole("navigation", { name: "Library places" });
+      const tree = screen.getByRole("navigation", { name: "Document places" });
       expect(within(tree).getByRole("link", { name: "Q4" })).toBeInTheDocument();
     });
 
@@ -1465,7 +1625,7 @@ describe("the Library on a collection", () => {
 
     it("reads the list once for a dialog create that opens what it made", async () => {
       api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-      history.replaceState(null, "", "/library?collection=col-q3");
+      history.replaceState(null, "", "/documents?collection=col-q3");
       render(<Documents />);
       await settle();
       let answer: (v: unknown) => void = () => {};
@@ -1492,7 +1652,7 @@ describe("the Library on a collection", () => {
       await answer({ namespace: "col-plans", parent: "col-q3", created: false, title: "col-plans" });
       await settle();
       expect(new URLSearchParams(location.search).get("collection")).toBe("col-plans");
-      const tree = screen.getByRole("navigation", { name: "Library places" });
+      const tree = screen.getByRole("navigation", { name: "Document places" });
       expect(within(tree).getByRole("link", { name: "col-plans" })).not.toHaveAttribute("aria-current");
       api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
       const reads = api.listCollections.mock.calls.length;
@@ -1510,7 +1670,7 @@ describe("the Library on a collection", () => {
       await settle();
       api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
       const reads = api.listCollections.mock.calls.length;
-      const tree = screen.getByRole("navigation", { name: "Library places" });
+      const tree = screen.getByRole("navigation", { name: "Document places" });
       fireEvent.click(within(tree).getByRole("link", { name: "col-q3" }));
       await settle();
       expect(api.listCollections.mock.calls.length - reads).toBe(1);
@@ -1531,7 +1691,7 @@ describe("the Library on a collection", () => {
         collections: [...ROWS, entry("col-q4", { parent: "col-q3", title: "Q4" }), entry("col-q5", { title: "Q5" })],
         next_cursor: null,
       });
-      const tree = screen.getByRole("navigation", { name: "Library places" });
+      const tree = screen.getByRole("navigation", { name: "Document places" });
       fireEvent.click(within(tree).getByRole("button", { name: "New collection" }));
       fireEvent.change(screen.getByRole("textbox", { name: /^New collection/ }), { target: { value: "Q5" } });
       const reads = api.listCollections.mock.calls.length;
@@ -1561,7 +1721,7 @@ describe("the Library on a collection", () => {
       let answer: (v: unknown) => void = () => {};
       api.createCollection.mockReturnValue(new Promise((resolve) => (answer = resolve)));
       api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-      history.replaceState(null, "", "/library?collection=col-q3");
+      history.replaceState(null, "", "/documents?collection=col-q3");
       render(<Documents />);
       await settle();
       fireEvent.click(screen.getByRole("button", { name: "New collection" }));
@@ -1591,7 +1751,7 @@ describe("the Library on a collection", () => {
       let answer: (v: unknown) => void = () => {};
       api.createCollection.mockReturnValue(new Promise((resolve) => (answer = resolve)));
       api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-      history.replaceState(null, "", "/library?collection=col-q3");
+      history.replaceState(null, "", "/documents?collection=col-q3");
       render(<Documents />);
       await settle();
       fireEvent.click(screen.getByRole("button", { name: "New collection" }));
@@ -1621,7 +1781,7 @@ describe("the Library on a collection", () => {
       let answer: (v: unknown) => void = () => {};
       api.createCollection.mockReturnValue(new Promise((resolve) => (answer = resolve)));
       api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-      history.replaceState(null, "", "/library?collection=col-q3");
+      history.replaceState(null, "", "/documents?collection=col-q3");
       render(<Documents />);
       await settle();
       fireEvent.click(screen.getByRole("button", { name: "New collection" }));
@@ -1647,9 +1807,9 @@ describe("the Library on a collection", () => {
       let answer: (v: unknown) => void = () => {};
       api.createCollection.mockReturnValue(new Promise((resolve) => (answer = resolve)));
       api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-      history.replaceState(null, "", "/library");
+      history.replaceState(null, "", "/documents");
       render(<Documents />, { container: inMain() });
-      const tree = await screen.findByRole("navigation", { name: "Library places" });
+      const tree = await screen.findByRole("navigation", { name: "Document places" });
       fireEvent.click(within(tree).getByRole("button", { name: "New collection" }));
       fireEvent.change(screen.getByRole("textbox", { name: /^New collection/ }), { target: { value: "Q4" } });
       fireEvent.click(screen.getByRole("button", { name: "Create" }));
@@ -1664,7 +1824,7 @@ describe("the Library on a collection", () => {
     it("lists, and does not open, what was made once the person picked another place", async () => {
       resizable();
       const answer = await createInTree();
-      const tree = screen.getByRole("navigation", { name: "Library places" });
+      const tree = screen.getByRole("navigation", { name: "Document places" });
       const mine = within(tree).getByRole("link", { name: "My files" });
       fireEvent.click(mine);
       await settle();
@@ -1688,7 +1848,7 @@ describe("the Library on a collection", () => {
     it("lists, and does not open, what the tree made once the person went to the search field", async () => {
       resizable();
       const answer = await createInTree();
-      const search = screen.getByRole("textbox", { name: "Search library" });
+      const search = screen.getByRole("textbox", { name: "Search documents" });
       act(() => search.focus());
       const at = location.search;
       api.listCollections.mockResolvedValue({
@@ -1699,7 +1859,7 @@ describe("the Library on a collection", () => {
       await settle();
       expect(location.search).toBe(at);
       expect(search).toHaveFocus();
-      const tree = screen.getByRole("navigation", { name: "Library places" });
+      const tree = screen.getByRole("navigation", { name: "Document places" });
       expect(within(tree).getByRole("button", { name: "New collection" })).not.toHaveFocus();
       expect(within(tree).getByRole("link", { name: "Q4" })).toBeInTheDocument();
       expect(toast).toHaveBeenCalledWith("Created Q4", "ok");
@@ -1710,9 +1870,9 @@ describe("the Library on a collection", () => {
       let fail: (e: Error) => void = () => {};
       api.createCollection.mockReturnValue(new Promise((_, reject) => (fail = reject)));
       api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-      history.replaceState(null, "", "/library?collection=col-q3");
+      history.replaceState(null, "", "/documents?collection=col-q3");
       render(<Documents />, { container: inMain() });
-      const tree = await screen.findByRole("navigation", { name: "Library places" });
+      const tree = await screen.findByRole("navigation", { name: "Document places" });
       await within(tree).findByRole("link", { name: "col-q3" });
       fireEvent.click(within(tree).getByRole("button", { name: "New collection" }));
       fireEvent.change(screen.getByRole("textbox", { name: /^New collection in/ }), { target: { value: "Q4" } });
@@ -1733,9 +1893,9 @@ describe("the Library on a collection", () => {
   it("beside the tree keeps the person in it: a picked row takes the focus, and My files is named", async () => {
     resizable();
     api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
     render(<Documents />, { container: inMain() });
-    const tree = await screen.findByRole("navigation", { name: "Library places" });
+    const tree = await screen.findByRole("navigation", { name: "Document places" });
     await settle();
     // Nor has the namespace: the path line names it too, before its About button. The tree's
     // row alone is marked as the place shown.
@@ -1768,10 +1928,10 @@ describe("the Library on a collection", () => {
     ] as const)("at %i px of <main> draws the tree: %s", async (width, tree) => {
       resizable(width);
       api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-      history.replaceState(null, "", "/library");
+      history.replaceState(null, "", "/documents");
       render(<Documents />);
       await settle();
-      expect(screen.queryAllByRole("navigation", { name: "Library places" })).toHaveLength(tree ? 1 : 0);
+      expect(screen.queryAllByRole("navigation", { name: "Document places" })).toHaveLength(tree ? 1 : 0);
       expect(screen.queryAllByRole("button", { name: "Show the documents of" })).toHaveLength(tree ? 0 : 1);
     });
   });
@@ -1780,7 +1940,7 @@ describe("the Library on a collection", () => {
     it("stays on the collection shown when a refresh's answer leaves it out", async () => {
       api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
       api.listKnowledge.mockResolvedValue({ rows: [{ source_uri: "a.md", title: "A", tags: [] }], next_cursor: null });
-      history.replaceState(null, "", "/library?collection=col-q3");
+      history.replaceState(null, "", "/documents?collection=col-q3");
       const { container } = render(<Documents />);
       await settle();
       // A replica that lags answers once without it, then with it.
@@ -1804,7 +1964,7 @@ describe("the Library on a collection", () => {
 
     it("leaves the collection shown once three refresh answers in a row leave it out", async () => {
       api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-      history.replaceState(null, "", "/library?collection=col-q3");
+      history.replaceState(null, "", "/documents?collection=col-q3");
       render(<Documents />);
       await settle();
       const reads = api.listCollections.mock.calls.length;
@@ -1833,7 +1993,7 @@ describe("the Library on a collection", () => {
       resizable();
       api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
       api.deleteCollection.mockResolvedValue({ deleted: true, erasure_status: "completed" });
-      history.replaceState(null, "", "/library?collection=col-q3");
+      history.replaceState(null, "", "/documents?collection=col-q3");
       render(<Documents />, { container: inMain() });
       await settle();
       api.listCollections.mockResolvedValue({
@@ -1854,7 +2014,7 @@ describe("the Library on a collection", () => {
         confirm.next = false;
       }
       expect(api.listCollections.mock.calls.length).toBe(reads + 1);
-      const tree = screen.getByRole("navigation", { name: "Library places" });
+      const tree = screen.getByRole("navigation", { name: "Document places" });
       expect(tree).not.toHaveAttribute("aria-busy");
       expect(within(tree).queryByRole("link", { name: "col-q3" })).toBeNull();
       expect(new URLSearchParams(location.search).get("collection")).toBeNull();
@@ -1873,7 +2033,7 @@ describe("the Library on a collection", () => {
       api.listCollections.mockResolvedValue({ collections: [entry("col-b", { title: "B" })], next_cursor: null });
       act(() => useStore.setState({ identity: { org: "other", namespace: "team", agent: "loom-ui" } }));
       // The other org's first answer is the answer: nothing there is waited for.
-      const tree = screen.getByRole("navigation", { name: "Library places" });
+      const tree = screen.getByRole("navigation", { name: "Document places" });
       expect(await within(tree).findByRole("link", { name: "B" }, { timeout: 500 })).toBeInTheDocument();
       expect(api.listCollections.mock.calls.filter(([o]) => o === "other")).toHaveLength(1);
       expect(tree).not.toHaveAttribute("aria-busy");
@@ -1898,7 +2058,7 @@ describe("the Library on a collection", () => {
       await settle();
       confirm.next = false;
       expect(api.listCollections.mock.calls.length).toBe(reads + 1);
-      const tree = screen.getByRole("navigation", { name: "Library places" });
+      const tree = screen.getByRole("navigation", { name: "Document places" });
       expect(tree).not.toHaveAttribute("aria-busy");
       expect(within(tree).queryByRole("link", { name: "Q4" })).toBeNull();
     });
@@ -1910,7 +2070,7 @@ describe("the Library on a collection", () => {
         api.listCollections.mockRejectedValue(new Error("offline"));
         return { namespace: "col-q4", parent: "col-q3", created: true, title: "Q4" };
       });
-      history.replaceState(null, "", "/library?collection=col-q3");
+      history.replaceState(null, "", "/documents?collection=col-q3");
       render(<Documents />);
       await settle();
       fireEvent.click(screen.getByRole("button", { name: "New collection" }));
@@ -1952,7 +2112,7 @@ describe("the Library on a collection", () => {
       let fail: (e: Error) => void = () => {};
       api.listCollections.mockReturnValue(new Promise((_, reject) => (fail = reject)));
       await answer(q4);
-      const tree = screen.getByRole("navigation", { name: "Library places" });
+      const tree = screen.getByRole("navigation", { name: "Document places" });
       expect(tree).toHaveAttribute("aria-busy", "true");
       await act(async () => fail(new Error("offline")));
       await settle();
@@ -1962,9 +2122,9 @@ describe("the Library on a collection", () => {
     it("keeps the tree's rows, marked busy, while a write elsewhere reads the list again", async () => {
       resizable();
       api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-      history.replaceState(null, "", "/library?collection=col-q3");
+      history.replaceState(null, "", "/documents?collection=col-q3");
       render(<Documents />);
-      const tree = await screen.findByRole("navigation", { name: "Library places" });
+      const tree = await screen.findByRole("navigation", { name: "Document places" });
       await within(tree).findByRole("link", { name: "col-q3" });
       expect(tree).not.toHaveAttribute("aria-busy");
       let answer: (v: unknown) => void = () => {};
@@ -1981,9 +2141,9 @@ describe("the Library on a collection", () => {
     it("says it could not refresh the collections when a write's read again fails, keeping the list", async () => {
       resizable();
       api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-      history.replaceState(null, "", "/library?collection=col-q3");
+      history.replaceState(null, "", "/documents?collection=col-q3");
       render(<Documents />);
-      const tree = await screen.findByRole("navigation", { name: "Library places" });
+      const tree = await screen.findByRole("navigation", { name: "Document places" });
       await within(tree).findByRole("link", { name: "col-q3" });
       api.listCollections.mockRejectedValue(new Error("offline"));
       act(() => invalidateSharedCollections());
@@ -1997,9 +2157,9 @@ describe("the Library on a collection", () => {
     it("beside the tree, a retry after a failed refresh keeps the rows drawn while it reads", async () => {
       resizable();
       api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-      history.replaceState(null, "", "/library?collection=col-q3");
+      history.replaceState(null, "", "/documents?collection=col-q3");
       render(<Documents />, { container: inMain() });
-      const tree = await screen.findByRole("navigation", { name: "Library places" });
+      const tree = await screen.findByRole("navigation", { name: "Document places" });
       await within(tree).findByRole("link", { name: "col-q3" });
       api.listCollections.mockRejectedValue(new Error("offline"));
       act(() => invalidateSharedCollections());
@@ -2039,7 +2199,7 @@ describe("the Library on a collection", () => {
       }
       await settle();
       expect(new URLSearchParams(location.search).get("collection")).toBe("col-q4");
-      const tree = screen.getByRole("navigation", { name: "Library places" });
+      const tree = screen.getByRole("navigation", { name: "Document places" });
       expect(within(tree).getByRole("link", { name: "Q4" })).toHaveAttribute("aria-current", "page");
       expect(toast).not.toHaveBeenCalledWith(expect.stringMatching(/not among the collections/), "info");
     });
@@ -2047,7 +2207,7 @@ describe("the Library on a collection", () => {
     it("a retry after a failed refresh keeps the documents", async () => {
       api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
       api.listKnowledge.mockResolvedValue({ rows: [{ source_uri: "a.md", title: "A", tags: [] }], next_cursor: null });
-      history.replaceState(null, "", "/library?collection=col-q3");
+      history.replaceState(null, "", "/documents?collection=col-q3");
       const { container } = render(<Documents />);
       await settle();
       expect(container.querySelector("[data-doc-row]")).not.toBeNull();
@@ -2073,16 +2233,16 @@ describe("the Library on a collection", () => {
     resizable();
     useStore.setState({ whoami: { authenticated: true, subject: "ann" } as never });
     api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
     render(<Documents />);
-    const tree = await screen.findByRole("navigation", { name: "Library places" });
+    const tree = await screen.findByRole("navigation", { name: "Document places" });
     expect(await within(tree).findByRole("link", { name: "col-q3" })).toBeInTheDocument();
     fireEvent.click(within(tree).getByRole("button", { name: "Collections in col-q3" }));
     expect(localStorage.getItem("loom_library_expanded_v1:ann:acme")).toBe('["col-q3"]');
     api.listCollections.mockReturnValue(new Promise(() => {}));
     act(() => useStore.setState({ identity: { org: "other", namespace: "team", agent: "loom-ui" } }));
     await settle();
-    const after = screen.getByRole("navigation", { name: "Library places" });
+    const after = screen.getByRole("navigation", { name: "Document places" });
     expect(within(after).queryByRole("link", { name: "col-q3" })).toBeNull();
     expect(within(after).queryByRole("link", { name: "My files" })).toBeNull();
     // Acme's folds stay acme's; the other org's tree opens nothing.
@@ -2095,13 +2255,13 @@ describe("the Library on a collection", () => {
     resizable();
     useStore.setState({ whoami: { authenticated: true, subject: "ann" } as never });
     api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
     render(<Documents />);
-    const tree = await screen.findByRole("navigation", { name: "Library places" });
+    const tree = await screen.findByRole("navigation", { name: "Document places" });
     fireEvent.click(await within(tree).findByRole("button", { name: "Collections in col-q3" }));
     act(() => useStore.setState({ whoami: { authenticated: true, subject: "bob" } as never }));
     await settle();
-    const bobs = screen.getByRole("navigation", { name: "Library places" });
+    const bobs = screen.getByRole("navigation", { name: "Document places" });
     expect(within(bobs).getByRole("button", { name: "Collections in col-q3" })).toHaveAttribute(
       "aria-expanded",
       "false",
@@ -2145,7 +2305,7 @@ describe("the Library on a collection", () => {
     expect(api.listKnowledge.mock.calls.at(-1)?.[0]).toMatchObject({ namespace: "col-me-1a2b" });
     expect(screen.queryByText(/reaches no namespace/)).not.toBeInTheDocument();
     cleanup();
-    window.history.replaceState(null, "", "/library");
+    window.history.replaceState(null, "", "/documents");
     api.listCollections.mockResolvedValue({
       collections: [entry("col-z", { title: "Zeta" }), entry("col-a", { title: "Alpha", role: "viewer" })],
       next_cursor: null,
@@ -2154,7 +2314,9 @@ describe("the Library on a collection", () => {
     await settle();
     // No files of its own (a token that is not a person's): the top level, where both lists show.
     expect(new URLSearchParams(window.location.search).get("collection")).toBeNull();
-    expect(screen.getByText("Collections are shared document libraries. Pick a collection.")).toBeInTheDocument();
+    expect(
+      screen.getByText("A collection groups documents and is what you share. Pick a collection."),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Find public namespaces to join" })).toBeNull();
     expect(
       within(screen.getByRole("region", { name: /^Collections/ })).getByRole("link", { name: "Zeta" }),
@@ -2170,7 +2332,7 @@ describe("the Library on a collection", () => {
       next_cursor: null,
     });
     useStore.setState({ identity: { org: "acme", namespace: "", agent: "loom-ui" } });
-    history.replaceState(null, "", "/library?collection=col-secret");
+    history.replaceState(null, "", "/documents?collection=col-secret");
     render(<Documents />);
     await settle();
     expect(toast).toHaveBeenCalledWith(
@@ -2184,7 +2346,7 @@ describe("the Library on a collection", () => {
       collections: [entry("col-me-1a2b", { personal: true })],
       next_cursor: "more",
     });
-    history.replaceState(null, "", "/library?collection=col-later");
+    history.replaceState(null, "", "/documents?collection=col-later");
     render(<Documents />);
     await settle();
     expect(toast).toHaveBeenCalledWith(
@@ -2255,7 +2417,7 @@ describe("the Library on a collection", () => {
       rows: [{ source_uri: "a", title: "A", chunk_count: 1, updated_at: null, tags: [] }],
       next_cursor: null,
     });
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     await settle();
     fireEvent.pointerDown(screen.getByRole("button", { name: "Actions for col-q3" }), { button: 0, ctrlKey: false });
@@ -2277,7 +2439,7 @@ describe("the Library on a collection", () => {
   ] as const)("toasts a delete whose erasure answered %s", async (status, erasing) => {
     api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
     api.deleteCollection.mockResolvedValue({ deleted: true, erasure_id: "e1", erasure_status: status });
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     await settle();
     fireEvent.pointerDown(screen.getByRole("button", { name: "Actions for col-q3" }), { button: 0, ctrlKey: false });
@@ -2298,7 +2460,7 @@ describe("the Library on a collection", () => {
         answer = r;
       }),
     );
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "New collection" }));
@@ -2311,7 +2473,7 @@ describe("the Library on a collection", () => {
 
   it("tells the header while a collection is linked, so its New › Document steps aside", async () => {
     api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     const { unmount } = render(<Documents />);
     await settle();
     expect(useStore.getState().libraryElsewhere).toBe(true);
@@ -2321,13 +2483,13 @@ describe("the Library on a collection", () => {
 
   it("gives the header's New back when the page falls back to the namespace, and not on a code one", async () => {
     api.listCollections.mockRejectedValue(new Error("offline"));
-    history.replaceState(null, "", "/library?collection=col-q3");
+    history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     await settle();
     // The list failed: the page shows the namespace, where the header's New adds.
     expect(useStore.getState().libraryElsewhere).toBe(false);
     cleanup();
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
     api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
     useStore.setState({
       identity: { org: "acme", namespace: "code-repo", agent: "loom-ui" },
@@ -2350,7 +2512,7 @@ describe("the Library on a collection", () => {
 
   it("makes a pick a history entry, so Back returns to the place before it", async () => {
     api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-    history.replaceState(null, "", "/library?namespace=team");
+    history.replaceState(null, "", "/documents?namespace=team");
     render(<Documents />);
     await settle();
     const before = history.length;
@@ -2364,7 +2526,7 @@ describe("the Library on a collection", () => {
 
   it("picking the place already shown moves nothing", async () => {
     api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
-    history.replaceState(null, "", "/library?namespace=team&collection=col-q3&doc=d1");
+    history.replaceState(null, "", "/documents?namespace=team&collection=col-q3&doc=d1");
     render(<Documents />);
     await settle();
     const before = history.length;

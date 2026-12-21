@@ -222,7 +222,14 @@ def grant(argv: tuple[str, ...]) -> str:
     sql_access.register_sql_access_cli(parser.add_subparsers())
     args = parser.parse_args(list(argv))
     assert args.rotate, "a grader's user that exists gets a password only with --rotate"
-    done = SimpleNamespace(user=args.user, created=False, rows={("dev", "local")}, password="pw")
+    assert args.views is None, "the grader names no view: its user reads the memories view"
+    done = SimpleNamespace(
+        user=args.user,
+        created=False,
+        rows={("dev", "local")},
+        password="pw",
+        views=("sql_v1_memories",),
+    )
     with (
         mock.patch.object(sql_access, "_connected", lambda *_, **__: done),
         redirect_stdout(io.StringIO()) as out,

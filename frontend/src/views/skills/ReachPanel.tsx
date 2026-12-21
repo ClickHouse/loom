@@ -4,7 +4,7 @@
 import { useId, useState } from "react";
 import { Alert, Loading, SectionHeading } from "../../components/ui";
 import { humanizeError } from "../../lib/errorWords";
-import { displaySubject } from "../../lib/format";
+import { displaySubject } from "../../lib/grantSubject";
 import { allGrants, type GrantsAt } from "../../lib/grantPages";
 import { useAbortableEffect } from "../../lib/hooks";
 import { useIdentity } from "../../lib/state";

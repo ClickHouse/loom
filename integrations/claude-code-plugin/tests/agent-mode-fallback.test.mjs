@@ -77,7 +77,11 @@ for (const [name, rel, stdin] of [
       );
       assert.ok(!stdout.includes(PERSONAL));
       if (rel.startsWith("bin/")) {
-        assert.deepEqual(JSON.parse(stdout), { "X-Loom-Call-Origin": "tool", "X-Loom-Caller-Type": "agent" });
+        assert.deepEqual(JSON.parse(stdout), {
+          "X-Loom-Client": "claude-code",
+          "X-Loom-Call-Origin": "tool",
+          "X-Loom-Caller-Type": "agent",
+        });
       } else assert.match(stdout, /could not be exchanged/);
     } finally {
       srv.close();

@@ -2,7 +2,8 @@
 """loom-ingest — drop a file into the knowledge plane.
 
 The file's bytes go to `POST /v1/knowledge.upload` as they are, and
-`knowledge.ingest` has the server's extractor service parse them and
+`knowledge.ingest` has the server's extractor service parse them (the
+server converts a `.vtt` or `.transcript.json` transcript itself) and
 publish the document's next revision. This CLI parses nothing: what a
 format becomes (sections, tables, page locators) is the extractor's,
 and a format no configured extractor serves fails the job with
@@ -76,8 +77,12 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="JWT (default: $LOOM_API_KEY or ~/.loom/token)",
     )
     p.add_argument("--org", help="Org. Default: derived from JWT claim 'org'")
-    p.add_argument("--namespace", help="Namespace. Default: first claim 'namespaces' entry")
-    p.add_argument("--title", help="Document title (default: the file name less its extension)")
+    p.add_argument("--namespace", help="Namespace. Default: the token's default namespace")
+    p.add_argument(
+        "--title",
+        help="Document title (default: the file name less its extension; a .transcript.json "
+        "file's own title, else its name)",
+    )
     p.add_argument("--tags", default="", help="Comma-separated tag list (default: none)")
     p.add_argument("--source-uri", help="Source identifier (default: file://<absolute-path>)")
     p.add_argument(
@@ -118,7 +123,8 @@ def _resolve_token(args: argparse.Namespace) -> str:
 
 
 def _resolve_identity(args: argparse.Namespace, token: str) -> tuple[str, str]:
-    """Org + namespace from the CLI, falling back to the token's claims."""
+    """Org + namespace from the CLI, the org falling back to the token's claims. Either is
+    "" when neither names it: the server names the token's (`take_identity`)."""
     if args.org and args.namespace:
         return args.org, args.namespace
     from loom.token import decode_token_claims
@@ -127,12 +133,7 @@ def _resolve_identity(args: argparse.Namespace, token: str) -> tuple[str, str]:
     if claims is None:
         print("Could not decode the token as a JWT. Pass --org and --namespace.", file=sys.stderr)
         sys.exit(2)
-    org = args.org or claims.org
-    namespace = args.namespace or (claims.namespaces[0] if claims.namespaces else None)
-    if not org or not namespace:
-        print("JWT did not carry org / namespaces. Pass --org and --namespace.", file=sys.stderr)
-        sys.exit(2)
-    return org, namespace
+    return args.org or claims.org or "", args.namespace or ""
 
 
 def _parse_s3_uri(uri: str) -> tuple[str, str]:
@@ -274,11 +275,18 @@ def _plan(args: argparse.Namespace) -> list[str]:
     return [str(path)]
 
 
+def _default_title(name: str) -> str:
+    """The title a file is given when --title gives none: its name less the extension;
+    '' for a `.transcript.json` file, which the server titles by the file's own `title`,
+    else by its name."""
+    return "" if name.casefold().endswith(".transcript.json") else Path(name).stem
+
+
 def _ingest_args(args: argparse.Namespace, file: _File) -> dict[str, Any]:
     """`knowledge.ingest`'s fields for one file, past its upload_id."""
     return {
         "source_uri": args.source_uri or file.source_uri,
-        "title": args.title or Path(file.filename).stem,
+        "title": args.title or _default_title(file.filename),
         "tags": [t.strip() for t in args.tags.split(",") if t.strip()],
         "metadata": {"ingested_from": file.source_uri},
         "allow_partial": args.allow_partial,
@@ -330,10 +338,26 @@ async def _ingest_all(
     args: argparse.Namespace, uris: list[str], token: str, org: str, namespace: str
 ) -> int:
     from loom import Agent
+    from loom.cli_default_namespace import take_identity
     from loom.errors import LoomError
 
     failures = 0
     async with Agent(org, namespace, "loom-ingest", base_url=args.base_url, api_key=token) as agent:
+        if not args.dry_run:
+            try:
+                await take_identity(
+                    agent, "loom-ingest", org=args.org or "", namespace=namespace, fallback_org=""
+                )
+            except LoomError as e:
+                print(f"✗ the token's default namespace: {e}", file=sys.stderr)
+                return 2
+            if not agent.org:
+                print(
+                    "The token names no org and the server named none. Pass --org.", file=sys.stderr
+                )
+                return 2
+            if not agent.namespace:
+                return 2
         for uri in uris:
             try:
                 file = _materialize(uri)

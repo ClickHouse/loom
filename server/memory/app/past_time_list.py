@@ -37,11 +37,13 @@ from server.core.past_time import Instants, bound_time, record_bound_ns
 from server.core.secrets_at_rest import open_sealed, seal
 from server.core.tag_sql import TagFilter, list_tag_filter, tags_match
 from server.memory.api.models_crud import MemoryListInput, MemoryListOutput, _MemoryListEntry
+from server.memory.api.models_kinds import kind_state
 from server.memory.app import past_time
 from server.memory.app.get_output import item_fields
 from server.memory.app.past_time import KeyAnswer, ReadRule
 from server.memory.app.served_superseded import served_flags
-from server.memory.domain import trust
+from server.memory.domain import memory_stage, trust
+from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.past_time import list_served_statuses
 from server.memory.store.past_time import HeadFilters, KeyId, ScopeQuery
@@ -59,8 +61,10 @@ def _sent(at: Any) -> str:
 
 def _cursor_scope(input: MemoryListInput) -> list[str]:
     """What a cursor of this request is bound to: the op, the scope listed, the time
-    fields as sent and a digest of the filters. A cursor reads back only under them."""
-    filters = {
+    fields as sent and a digest of the filters. A cursor reads back only under them. A
+    filter added later is in the digest only when set, so a request without it digests
+    as on a build without it, and its cursor reads back on either build."""
+    filters: dict[str, Any] = {
         "prefix": input.prefix or "",
         "memory_type": input.memory_type or "",
         "tags": list(input.tags),
@@ -73,6 +77,8 @@ def _cursor_scope(input: MemoryListInput) -> list[str]:
         "include_proposed": bool(input.include_proposed),
         "stated_dates_only": bool(input.stated_dates_only),
     }
+    if input.undecided_only:
+        filters["undecided_only"] = True
     digest = hashlib.sha256(
         json.dumps(filters, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
@@ -129,6 +135,12 @@ def asked(input: MemoryListInput) -> tuple[Instants, KeyId | None] | None:
             "known_version": input.known_version is not None,
             "include_tombstoned": input.include_tombstoned,
             "contains": input.contains,
+            # Today's instruction-file refs, and a marker search, which the dashboard runs on
+            # today's list only.
+            "instruction_state": input.instruction_state,
+            "marker": input.marker,
+            # The scope filter, which the dashboard's Status select sends on today's list.
+            "applies": input.applies,
         },
     )
     if instants is None:
@@ -147,11 +159,13 @@ def _matches(input: MemoryListInput, tag_filter: TagFilter | None, row: MemoryRo
     """The list's content filters on the version an entry serves."""
     if input.memory_type and row.memory_type != input.memory_type:
         return False
-    if input.source_trace and row.source_trace != input.source_trace:
+    if input.source_trace and trace_body(row.source_trace) != input.source_trace:
         return False
     if input.pinned_only and not row.pinned:
         return False
     if input.conflicted_only and row.status != "conflicted":
+        return False
+    if input.undecided_only and memory_stage.row_stage(row) != "undecided":
         return False
     return tag_filter is None or tags_match(tag_filter, row.tags or [])
 
@@ -159,8 +173,8 @@ def _matches(input: MemoryListInput, tag_filter: TagFilter | None, row: MemoryRo
 def _entry(answer: KeyAnswer, row: MemoryRow, preview_chars: int) -> _MemoryListEntry:
     """One entry. A version whose text is redacted or refused is a marker with the
     fields a read of the key gives its marker, which hold no confidence (the entry's
-    is 0.0); a key that is `high` in any version is listed as today's list lists a
-    `high` row, with no value, hash or entities."""
+    is 0.0) and no tags, so no kind state; a key that is `high` in any version is listed
+    as today's list lists a `high` row, with no value, hash or entities."""
     from server.memory.app.query import _preview_for_list
 
     marker: dict[str, Any] = {
@@ -188,6 +202,7 @@ def _entry(answer: KeyAnswer, row: MemoryRow, preview_chars: int) -> _MemoryList
     return _MemoryListEntry(
         **marker
         | {
+            "memory_id": str(row.memory_id),
             "confidence": row.confidence,
             "updated_at": row.updated_at or row.created_at,
             "expires_at": row.expires_at,
@@ -199,8 +214,9 @@ def _entry(answer: KeyAnswer, row: MemoryRow, preview_chars: int) -> _MemoryList
             "recall_count": row.recall_count,
             "last_recalled_at": row.last_recalled_at,
             "tags": list(row.tags or []),
+            "kind_state": kind_state(row.memory_type, row.tags),
             "entities": [] if high else public_entities(row.entities),
-            "source_trace": row.source_trace,
+            "source_trace": trace_body(row.source_trace),
             "value": value,
             "value_truncated": cut,
             "content_sha256": "" if high else sha,

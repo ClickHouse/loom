@@ -119,11 +119,11 @@ const GUIDE = draft({
 const ENV = draft({
   id: "env",
   target: "settings.knowledge_chunking",
-  title: "Chunk smaller",
+  title: "Smaller prose windows",
   apply: {
-    op: "LOOM_KNOWLEDGE_CHUNK_SIZE",
+    op: "LOOM_KNOWLEDGE_WINDOW_TOKENS_PROSE",
     via: "environment",
-    args: { LOOM_KNOWLEDGE_CHUNK_SIZE: "800" },
+    args: { LOOM_KNOWLEDGE_WINDOW_TOKENS_PROSE: "800" },
     args_complete: true,
     required_role: "platform_admin",
     guard: "",
@@ -198,7 +198,16 @@ const row = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
   joined_at: null,
   is_new: false,
 });
-const writer: WhoAmI = { authenticated: true, subject: "ada", org: "dev", roles: ["USER"], namespaces: ["team"] };
+// A person, as the server's whoami names one: the guide editor asks a caller who is not a
+// person for the namespace's row first.
+const writer: WhoAmI = {
+  authenticated: true,
+  subject: "ada",
+  org: "dev",
+  roles: ["USER"],
+  namespaces: ["team"],
+  is_service_account: false,
+};
 
 beforeEach(() => {
   resetInsights();
@@ -831,7 +840,7 @@ describe("the tune card's actions", () => {
 
   it("copies a deployment draft, and says who applies it", async () => {
     const review = await openTune();
-    const env = within(review).getByRole("listitem", { name: "Chunk smaller" });
+    const env = within(review).getByRole("listitem", { name: "Smaller prose windows" });
     expect(within(env).getByRole("button", { name: "Copy the change" })).toBeInTheDocument();
     expect(within(env).getByTestId("how-to-apply")).toHaveTextContent("A platform admin sets the variable below");
   });

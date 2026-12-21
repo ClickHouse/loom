@@ -15,7 +15,6 @@ const getRun = vi.fn(async () => ({
   run: null,
   recalled: -1,
   recalled_keys: [],
-  memories_written: [],
   over_budget: [],
   unpriced_turns: 0,
   elapsed_seconds: 0,
@@ -74,7 +73,7 @@ describe("Runs rows", () => {
     vi.clearAllMocks();
     localStorage.clear();
     // The open run is in the address: a run the test before left open would open here.
-    window.history.replaceState(null, "", "/runs");
+    window.history.replaceState(null, "", "/runs?runs_tab=history");
     useStore.setState({
       authed: true,
       identity: { org: "dev", namespace: "ns", agent: "loom-ui" },
@@ -155,6 +154,77 @@ describe("Runs rows", () => {
     await userEvent.click(screen.getByRole("button", { name: "View" }));
     await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Group by session" }));
     expect(await screen.findByRole("heading", { level: 2, name: "s-1" })).toBeInTheDocument();
+  });
+
+  // A coding plugin withholds the goal of a session while it is off the record and marks the
+  // run; it relied on and wrote nothing, and is drawn as neither hollow nor folded.
+  it("off-the-record run shows the badge and withheld goal", async () => {
+    const off = run("r-off", "(off the record)", "s-1", {
+      memories_used: [],
+      metadata: { off_record: true, off_record_spans: 1 },
+    });
+    listRunsPage.mockResolvedValue({ runs: [off], total: 1, paged: true });
+    render(<Runs />);
+    const goal = await screen.findByRole("button", { name: "Goal withheld: off the record" });
+    expect(goal).not.toHaveClass("text-text-muted");
+    const row = goal.closest("tr") as HTMLElement;
+    expect(within(row).getByText("Off the record")).toBeInTheDocument();
+    expect(within(row).getByText("r-off")).toBeInTheDocument();
+    expect(within(row).queryByText("no memory activity")).toBeNull();
+    cleanup();
+
+    phoneWidth();
+    render(<Runs />);
+    const open = await screen.findByRole("button", { name: "Goal withheld: off the record" });
+    expect(open).toHaveClass("text-text");
+    expect(within(open.closest(".list-row") as HTMLElement).getByText("Off the record")).toBeInTheDocument();
+  });
+
+  it("Wrote shows auto memory count", async () => {
+    // What the run wrote under its id, and what its agent saved to the client's own memory
+    // beside it; none saved there, or not known, shows the first figure alone.
+    const counts = (client: string, native: number | null) => ({
+      store_writes: { client, loom: 3, native, harness: 0, owner: "person:0" },
+    });
+    const written = ["a", "b", "c"];
+    listRunsPage.mockResolvedValue({
+      runs: [
+        run("r-1", "claude", "s-1", { memories_written: written, metadata: counts("claude-code", 1) }),
+        run("r-2", "codex", "s-2", { memories_written: written, metadata: counts("codex", 1) }),
+        run("r-3", "none", "s-3", { memories_written: written, metadata: counts("claude-code", 0) }),
+        run("r-4", "unknown", "s-4", { memories_written: written, metadata: counts("codex", null) }),
+      ],
+      total: 4,
+      paged: true,
+    });
+    render(<Runs />);
+    const wrote = async (goal: string) => {
+      const row = (await screen.findByRole("button", { name: goal })).closest("tr") as HTMLElement;
+      // The figure, after the column name Click UI's cell also holds for a stacked table.
+      return [...within(row).getAllByRole("cell")[5].querySelectorAll(".tabular-nums")].at(-1);
+    };
+    expect(await wrote("claude")).toHaveTextContent(/^3 · auto memory 1$/);
+    expect(await wrote("codex")).toHaveTextContent(/^3 · Codex memories 1$/);
+    expect(await wrote("none")).toHaveTextContent(/^3$/);
+    expect(await wrote("unknown")).toHaveTextContent(/^3$/);
+  });
+
+  // Fails when an open run reads as having relied on nothing, or its lists count in its
+  // session's sums: its close names what it relied on and counts what it wrote.
+  it("draws no figure for an open run and leaves it out of its session's sums", async () => {
+    listRunsPage.mockResolvedValue({
+      runs: [
+        run("r-1", "open", "s-1", { status: "active", memories_used: ["x"], memories_written: ["y"] }),
+        run("r-2", "closed", "s-1", { memories_used: ["a", "b"], memories_written: ["w"] }),
+      ],
+      total: 2,
+      paged: true,
+    });
+    render(<Runs />);
+    const row = (await screen.findByRole("button", { name: "open" })).closest("tr") as HTMLElement;
+    expect(within(row).getAllByRole("cell")[4]).toHaveTextContent(/—$/);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Group by session" }));
+    expect(await screen.findByText(/^2 runs · 2 relied on · 1 written/)).toBeInTheDocument();
   });
 
   it("put each session under its own heading when grouped", async () => {

@@ -2,13 +2,15 @@
 quantized codes keep.
 
 Each read in CODED_READS is run twice over the cell's largest namespaces: once exact
-(`vector_search_use_quantized_codes = 0`) and once codes-first at its served fetch
-multiplier, with the LIMIT the read binds by default. By default the query vectors are
-cached query embeddings of the namespace's own org (`loom.embedding_cache`): a stored
-row as the query would find itself through the codes. The two reads that serve with a
-stored row's own vector as the query, its row left out, are probed with sampled stored
-rows and the same exclusion. A read passes when each of at least PROBES counting
-probes keeps MIN_RECALL of the exact top hits and their mean is at least MEAN_RECALL.
+(`vector_search_use_quantized_codes = 0`) and once codes-first with the shortlist the
+server sends (its fetch multiplier, raised to rescore at least
+`vector_search_quantized_min_shortlist` rows), with the LIMIT the read binds by default.
+By default the query vectors are cached query embeddings of the namespace's own org
+(`loom.embedding_cache`): a stored row as the query would find itself through the codes.
+The two reads that serve with a stored row's own vector as the query, its row left out,
+are probed with sampled stored rows and the same exclusion. A read passes when each of
+at least PROBES counting probes keeps MIN_RECALL of the exact top hits and their mean is
+at least MEAN_RECALL.
 
     uv run python -P -m scripts.ops.vector_codes_recall --cache-model <label>
     …  --cache-model <label> --org <org> --namespace <ns>     # one namespace
@@ -22,9 +24,8 @@ environment, then the stored setting overrides, as every server process does.
 Without `--cache-model` it lists the cache's labels: the cache keys a local,
 compatible or Bedrock embedder by its own label, not the rows' `embedding_model`.
 
-Every statement goes through a raw client with its codes setting stated: `CHClient`
-retries a statement without the codes flag when a replica rejects it, which would
-measure an exact read twice. A replica that rejects the flag stops the run.
+Every statement goes through a raw client with its codes setting stated, so each read
+is measured exactly as it is named, whatever the deployment's codes switch says.
 
 Exit codes: 0 every read with a read set passed, 1 a read failed, 2 the run could not
 measure: not enough probes, a refused precondition, an error, or no read with a read
@@ -52,6 +53,7 @@ from server.core.ch_names import database
 from server.core.schema.vector_codec_ddl import codec_width
 from server.core.vectors import code_tables
 from server.core.vectors.codes_state import CODED_COLUMNS_SQL
+from server.core.vectors.search_settings import shortlist_multiplier
 from server.settings import settings
 
 # not a setting: the gate's bar. A read set at or under a shortlist reads the same rows
@@ -204,15 +206,30 @@ CODED_READS: tuple[Read, ...] = (
         filter_from=("server/memory/store/past_time_search.py:vector_leg", _FACT_WHERE),
     ),
     Read(
+        name="anchor_pool",
+        file="server/memory/app/search/sql.py",
+        function="anchor_pool_sql",
+        table="loom.memory_embeddings",
+        final=True,
+        # a default search's pool; the request's entities and dates only narrow the rows
+        # it ranks, so the namespace is the most it reads
+        limit=30,
+        multiplier=_MULTIPLIER,
+        alias="e",
+        read_filter=_FACT_FILTER,
+        filter_from=("server/memory/app/search/sql.py:_anchor_pool_where", _FACT_WHERE),
+    ),
+    Read(
         name="memory_set_peer_scan",
         file="server/memory/store/conflict_candidates.py",
         function="_peer_candidates_sql",
         table="loom.memory_embeddings",
         final=True,
-        limit=32,
+        limit=50,
         multiplier=_MULTIPLIER,
         read_filter=(
-            "org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL"
+            "org = {org:String} AND namespace = {ns:String} AND scope = 'private'"
+            " AND tombstoned_at IS NULL"
             " AND embedding_dim = {dim:UInt16} AND embedding.size0 = {dim:UInt16}"
         ),
         self_excluded="memory_key != {self_key:String}",
@@ -284,7 +301,7 @@ CODED_READS: tuple[Read, ...] = (
     Read(
         name="knowledge_scan",
         file="server/knowledge/app/search.py",
-        function="_scan",
+        function="nearest_rows",
         table="loom.chunks",
         final=False,
         # a hybrid page of 5 with sections collapsed; a default reranker widens it
@@ -300,7 +317,8 @@ CODED_READS: tuple[Read, ...] = (
         function="vector_search",
         table="loom.conversation_embeddings",
         final=True,
-        limit=22,
+        # the meaning leg of a default page of 20 (`session_search.leg_window`)
+        limit=82,
         multiplier=_MULTIPLIER,
         read_filter=_MODEL_ROWS,
     ),
@@ -408,6 +426,29 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         function="tie_group",
         table="loom.chunks",
         reason="ranks only the chunks whose lexical score is the page cut's (`{bits:UInt64}`)",
+    ),
+    Unprobed(
+        name="knowledge_keys_tie_group",
+        file="server/knowledge/store/lexical.py",
+        function="keys_tie_group",
+        table="loom.chunks",
+        reason="ranks only the chunks that hold the page cut's count of the query's keys "
+        "(`{matched_n:UInt32}`)",
+    ),
+    Unprobed(
+        name="memory_lexical_cut",
+        file="server/memory/store/lexical_pool.py",
+        function="level_nearest",
+        table="loom.memory_embeddings",
+        reason="ranks only the rows whose lexical score is the page cut's (`{level:Float64}`)",
+    ),
+    Unprobed(
+        name="knowledge_postings_tie_group",
+        file="server/knowledge/store/chunk_terms.py",
+        function="group_nearest",
+        table="loom.chunks",
+        reason="ranks only the chunks whose score from the postings is the page cut's "
+        "(`{bits:UInt64}`)",
     ),
 )
 
@@ -554,8 +595,8 @@ class Probe:
 
     # -- the settings in force -------------------------------------------------------
     def adopt_served_settings(self) -> None:
-        """Set the served model configuration on this process's settings, then the
-        stored setting overrides, and print each served field with its source."""
+        """Adopt live settings and the served model configuration, then print each
+        served field with its source."""
         from server.insights.app import provider_runtime
         from server.insights.store.provider_configuration import configurations
 
@@ -563,7 +604,8 @@ class Probe:
 
         async def load() -> dict[str, Any]:
             rows = await configurations(ch=reader)  # type: ignore[arg-type]
-            # before any field is set: the environment's values are captured here
+            # The saved model's host may be allowed by a live override.
+            await settings_overrides.refresh(ch=reader)  # type: ignore[arg-type]
             try:
                 served = provider_runtime.served_settings(rows)
             # each is why the server holds model work or refuses to start
@@ -572,18 +614,12 @@ class Probe:
             for name, value in served.items():
                 setattr(settings, name, value)
             code_tables.reset()
-            await settings_overrides.refresh(ch=reader)  # type: ignore[arg-type]
             return served
 
         for name in asyncio.run(load()):
             # the listing's value: a URL's credentials are masked
             row = settings_overrides.row(name)
             self.say(f"served {name} = {row['value']!r} ({row['source']})")
-
-    def every_replica_knows_codes(self) -> bool:
-        from server.core.vectors import quantized_setting
-
-        return asyncio.run(quantized_setting.probe_vector_search_settings(_Reader(self.ch)))
 
     # -- preconditions ---------------------------------------------------------------
     def check_labels(self) -> None:
@@ -652,6 +688,12 @@ class Probe:
         force. A renamed entry raises a KeyError here instead of losing its step."""
         reads = {r.name: [r] for r in CODED_READS}
         reads["knowledge_scan"] = [self.knowledge_limit(reads["knowledge_scan"][0])]
+        reads["memory_set_peer_scan"] = [
+            dataclasses.replace(
+                reads["memory_set_peer_scan"][0],
+                limit=int(settings.memory_conflict_candidates_max),
+            )
+        ]
         reads["code_chunks"] += self.alias_reads(reads["code_chunks"][0])
         return [r for name, rs in reads.items() if self.args.read in ("", name) for r in rs]
 
@@ -812,6 +854,7 @@ class Probe:
     def measure(self, read: Read) -> tuple[dict[str, Any], list[ReadSet] | None]:
         table = read.table_for(self.rows_label)
         multiplier = float(getattr(settings, read.multiplier))
+        sent = shortlist_multiplier(read.limit, multiplier)
         line: dict[str, Any] = {
             "read": read.name,
             "table": table,
@@ -820,6 +863,7 @@ class Probe:
             "multiplier": multiplier,
             "multiplier_name": read.multiplier,
             "multiplier_source": settings_overrides.row(read.multiplier)["source"],
+            "sent_multiplier": sent,
         }
         codec = self.codec_of(table, read.column)
         if not codec:
@@ -835,7 +879,7 @@ class Probe:
             self.check_label_mismatch(read, table)
         sets = self.read_sets(read, table)
         for read_set in sets:
-            self.probe(read, table, read_set, multiplier)
+            self.probe(read, table, read_set, sent)
         recalls = [r for read_set in sets for r in read_set.recalls]
         return {
             **line,
@@ -846,8 +890,6 @@ class Probe:
 
     def run(self) -> int:
         self.adopt_served_settings()
-        if not self.every_replica_knows_codes():
-            raise Refused("a replica does not know vector_search_use_quantized_codes")
         self.check_labels()
         self.read_codecs()
         self.check_second_labels()

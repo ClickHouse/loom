@@ -12,6 +12,7 @@ import type {
   NamespaceTune,
   NamespaceWorklist,
 } from "../../../api";
+import { FINDINGS_HISTORY_DEFAULT_DAYS, FINDINGS_HISTORY_WINDOWS } from "../../../api";
 import { Loading, SectionHeading, Unavailable } from "../../../components/ui";
 import { ListTime } from "../../../components/ui/ListTime";
 import { openGraphAt } from "../../../lib/graphLink";
@@ -27,8 +28,10 @@ import { CardSection } from "./section";
 import { InventoryPopulations, InventoryScopeNote, InventorySections } from "../Inventory";
 import { INSPECTED_AS } from "../subjects";
 import { AuditBody } from "./AuditBody";
-import { ROLE_LOADING } from "../../../lib/callReason";
-import { isFresh, readCard, startStarter, useCardGate } from "./cardStore";
+import { roleReason, ROLE_LOADING } from "../../../lib/callReason";
+import { useNamespaceRoleRead } from "../../../lib/namespaceRole";
+import { daysLabel, OVER_TIME, OVER_TIME_WINDOW } from "../../../lib/worklistWords";
+import { isFresh, overTimeDaysOf, readCard, startStarter, useCardGate } from "./cardStore";
 import { MentorBody } from "./MentorBody";
 import type { OverTimeRead } from "./overTime";
 import { askNow, asks, useStarterPrefs } from "./prefs";
@@ -83,7 +86,7 @@ function footer(card: TurnCard): ReactNode {
         <OpenIn page="Memories" onOpen={() => go("memories")} />
       );
     case "knowledge.inspect":
-      return <OpenIn page="Library" onOpen={() => go("knowledge")} />;
+      return <OpenIn page="Documents" onOpen={() => go("knowledge")} />;
     case "namespace.tune":
       return <OpenIn page="Settings" onOpen={() => go("setup", { tab: "structure" })} />;
     default:
@@ -91,22 +94,54 @@ function footer(card: TurnCard): ReactNode {
   }
 }
 
-/** The selects a card re-reads with, with no model call: the audit's window, the mentor's
- *  agent and window. */
-function Controls({ card, reread }: { card: TurnCard; reread: (args: CardArgs) => void }) {
-  if (card.op === "namespace.audit")
+/** The controls a card re-reads with: the audit's window and its Over time window, and the
+ *  mentor's agent and window, selects with no model call; and the tune card's toggles, the
+ *  entity type drafts that take a model call and the drafts from code. They sit outside the
+ *  body, which every read replaces, so a select keeps the focus through its own read.
+ *  `blocked` is the card's own gate, which its Read again shows. */
+function Controls({
+  card,
+  reread,
+  blocked,
+}: {
+  card: TurnCard;
+  reread: (args: CardArgs) => void;
+  blocked: string | null;
+}) {
+  if (card.op === "namespace.tune") return <TuneControls card={card} reread={reread} blocked={blocked} />;
+  if (card.op === "namespace.audit") {
+    const read = card.data as OverTimeRead | undefined;
+    // The Over time window is offered where the section shows a read that ran: not before
+    // the first answer, to a narrowed token, where the server does not serve the stored
+    // counts, or on a card stored without them.
+    const counted = read?.over_time !== undefined || read?.over_time_unread === "failed";
     return (
-      <div className="w-40">
-        <Select
-          label="Window"
-          triggerProps={{ "aria-label": "Audit window" }}
-          value={String(card.args.windowSeconds ?? DEFAULT_WINDOW)}
-          onSelect={(v) => reread({ windowSeconds: Number(v) })}
-          disabled={card.busy}
-          options={AUDIT_WINDOWS.map((w) => ({ value: String(w.seconds), label: w.label }))}
-        />
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="w-40">
+          <Select
+            label="Window"
+            triggerProps={{ "aria-label": "Audit window" }}
+            value={String(card.args.windowSeconds ?? DEFAULT_WINDOW)}
+            onSelect={(v) => reread({ windowSeconds: Number(v) })}
+            disabled={card.busy}
+            options={AUDIT_WINDOWS.map((w) => ({ value: String(w.seconds), label: w.label }))}
+          />
+        </div>
+        {counted && (
+          <div className="w-40">
+            <Select
+              label={OVER_TIME}
+              triggerProps={{ "aria-label": OVER_TIME_WINDOW }}
+              value={String(overTimeDaysOf(card.args) ?? FINDINGS_HISTORY_DEFAULT_DAYS)}
+              onSelect={(v) => reread({ overTimeDays: Number(v) })}
+              disabled={card.busy}
+              options={FINDINGS_HISTORY_WINDOWS.map((days) => ({ value: String(days), label: daysLabel(days) }))}
+            />
+          </div>
+        )}
       </div>
     );
+  }
   if (card.op === "mentor.brief") {
     const r = card.data as MentorBriefResult | undefined;
     return (
@@ -136,6 +171,77 @@ function Controls({ card, reread }: { card: TurnCard; reread: (args: CardArgs) =
     );
   }
   return null;
+}
+
+/** The tune card's toggles, each re-reading the card. "Draft entity types" is off by
+ *  default: the drafts take a model call over the entities the namespace's facts are most
+ *  about, and the server drafts them only for an admin of the namespace. "Draft from code"
+ *  adds entity types drafted from the domain types in the namespace's indexed repositories
+ *  (`sources`), with no model call; a card started from code alone (Structure's Draft from
+ *  code) says so and offers the memories' drafts too. Turning either on is an admin's;
+ *  turning it off is anyone's. Either way it reads, so the card's own gate comes first.
+ *  Never disabled while it reads: a read again replaces the one in flight. */
+function TuneControls({
+  card,
+  reread,
+  blocked,
+}: {
+  card: TurnCard;
+  reread: (args: CardArgs) => void;
+  blocked: string | null;
+}) {
+  const namespace = useChat((s) => s.namespace) ?? "";
+  const whoami = useStore((s) => s.whoami);
+  const roleRead = useNamespaceRoleRead(namespace);
+  const types = card.args.draftEntityTypes === true;
+  const sources = card.args.sources ?? [];
+  const code = sources.includes("code");
+  const codeOnly = code && !sources.includes("memories");
+  const reason = (on: boolean) => blocked ?? (on ? null : roleReason("admin", roleRead, whoami, namespace));
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      {!codeOnly && (
+        <Unavailable
+          reason={reason(types)}
+          tip="One model call drafts the types of the entities the facts are most about."
+        >
+          <Button
+            type="secondary"
+            htmlType="button"
+            className="tune-toggle"
+            aria-pressed={types}
+            onClick={() => reread({ draftEntityTypes: !types })}
+          >
+            Draft entity types
+          </Button>
+        </Unavailable>
+      )}
+      <Unavailable
+        reason={reason(code)}
+        tip="Drafts entity types from the domain types in this namespace's indexed repositories; no model call."
+      >
+        <Button
+          type="secondary"
+          htmlType="button"
+          className="tune-toggle"
+          aria-pressed={code}
+          onClick={() => reread({ sources: code ? undefined : ["memories", "code"] })}
+        >
+          Draft from code
+        </Button>
+      </Unavailable>
+      {codeOnly && (
+        <>
+          <span className="text-xs text-text-muted">Drafts from code only.</span>
+          <Unavailable reason={blocked}>
+            <Button type="secondary" htmlType="button" onClick={() => reread({ sources: ["memories", "code"] })}>
+              Also draft from memories
+            </Button>
+          </Unavailable>
+        </>
+      )}
+    </div>
+  );
 }
 
 /** The frame's "Read again". A read that finds the op not served removes it: leaving with
@@ -241,13 +347,20 @@ function Body({
       return (
         <TuneBody
           tune={card.data as NamespaceTune}
+          turnId={turn.id}
           fresh={isFresh(turn.id)}
           readAt={card.readAt}
           onReadAgain={onReadAgain}
         />
       );
     case "namespace.worklist":
-      return <WorklistBody result={card.data as NamespaceWorklist} namespace={namespace} />;
+      return (
+        <WorklistBody
+          result={card.data as NamespaceWorklist}
+          namespace={namespace}
+          blocked={gate("namespace.worklist")}
+        />
+      );
     case "graph":
       return null;
   }
@@ -290,7 +403,7 @@ export function Card({ turn }: { turn: Turn }) {
       data-card={card.op}
     >
       <SectionHeading id={head} level={3} label={starter.title} focusable />
-      <Controls card={card} reread={reread} />
+      <Controls card={card} reread={reread} blocked={blockedNow} />
       {card.unanswered && (
         <p className="text-xs text-text-muted">{`Ask AI can't answer: ${card.unanswered}. This is Loom's own read.`}</p>
       )}

@@ -13,7 +13,9 @@ from server.memory.app.ask.question_shapes import (
     _is_first_person_question,
 )
 from server.memory.app.ask.result import _keys_of
+from server.memory.domain import served_label
 from server.memory.domain.ask_definitions import WindowClaims, window_claims
+from server.memory.domain.excerpt import readable_excerpt
 from server.memory.domain.search_types import is_computed_row
 
 logger = logging.getLogger(__name__)
@@ -23,10 +25,14 @@ _EXCERPT_CHAR_LIMIT = 2000
 
 
 def _recorded_date(m: Any) -> str:
-    """The date a memory reflects, for the recency-aware synthesis prompt:
-    valid_at (when the fact became true) falling back to created_at. Empty
-    string when neither is set (the synth prompt tolerates a bare date)."""
-    for attr in ("valid_at", "created_at"):
+    """The date a memory reflects, for the recency-aware synthesis prompt: valid_at
+    (when the fact became true), else the start a past-time read gave it (valid_from),
+    else created_at. A past-time hit that held from an unknown time until its end has
+    no date the read can stand on, since its end and its write both fall after the time
+    asked: "undated", as for a memory with none set."""
+    has_end = getattr(m, "valid_to", None) is not None
+    attrs = ("valid_at", "valid_from") + (() if has_end else ("created_at",))
+    for attr in attrs:
         v = getattr(m, attr, None)
         if v:
             txt = str(v).replace("T", " ")
@@ -105,13 +111,24 @@ _TIMELINE_HEAD = (
 )
 
 
+_UNDECIDED_MARK = "undecided, not a rule"
+_UPSTREAM_MARK = "rests on a memory that changed after this one was written or last confirmed"
+
+
 def _memory_text(m: Any) -> str:
-    return (getattr(m, "content_excerpt", "") or "")[:_EXCERPT_CHAR_LIMIT]
+    """The row's served text (`served_label.text`), capped."""
+    excerpt = getattr(m, "content_excerpt", "") or ""
+    stage = getattr(m, "stage", "") or ""
+    served = served_label.text(excerpt, stage, getattr(m, "memory_type", "") or "", json_text=True)
+    key = getattr(m, "memory_key", "") or ""
+    return readable_excerpt(served, memory_key=key)[:_EXCERPT_CHAR_LIMIT]
 
 
 def _memory_line(m: Any, *, nonce: str, mark: str = "") -> str:
     """One window line: date, key, type, the fenced body. `mark` says how a definition
-    stands to another definition of its name in the window."""
+    stands to another definition of its name in the window. An undecided row, and one a
+    memory it rests on changed under (`upstream_changed`), says so in its type
+    parenthesis; the synthesis model reads the words, so the window has no legend."""
     from server.memory.domain.prompt_fence import fence
 
     body = fence(m.memory_key, _memory_text(m), nonce)
@@ -133,11 +150,11 @@ def _memory_line(m: Any, *, nonce: str, mark: str = "") -> str:
     from server.memory.app.served_superseded import superseded_label
 
     old = f" {superseded_label(m)}" if superseded_label(m) else ""
-    return (
-        f"[{_recorded_date(m)}] [{m.memory_key}] "
-        f"({getattr(m, 'memory_type', '') or 'memory'}{f'; {mark}' if mark else ''}){whose}"
-        f"{old} {body}"
-    )
+    undecided = _UNDECIDED_MARK if getattr(m, "stage", "") == "undecided" else ""
+    upstream = _UPSTREAM_MARK if getattr(m, "upstream_changed", None) else ""
+    marks = [x for x in (mark, undecided, upstream) if x]
+    kind = "; ".join([getattr(m, "memory_type", "") or "memory", *marks])
+    return f"[{_recorded_date(m)}] [{m.memory_key}] ({kind}){whose}{old} {body}"
 
 
 def _window_lines(memories: list[Any], nonce: str, claims: WindowClaims) -> list[str]:

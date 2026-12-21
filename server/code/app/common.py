@@ -8,16 +8,19 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypedDict
 
+from server.code.app.call_identity import code_call_identity
 from server.code.app.spans import (
     current_otel_ids,
     set_code_span_attributes,
 )
 from server.core.background import create_deferred_task
+from server.core.diagnostics import public_diagnostics
+from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError, ValidationError, caller_text
 from server.core.relative_paths import without_dot_slashes
 from server.core.ttl_cache import TtlCache
@@ -73,8 +76,8 @@ if TYPE_CHECKING:
 
 
 def require_code_intel() -> None:
-    """Kill switch (rollback level 1): every code.* handler but `code.repo.remove`
-    calls this first."""
+    """Kill switch (rollback level 1): every code.* handler but `code.repo.remove` and
+    `code.repo.remove_all` calls this first."""
     if not settings.code_intel_enabled:
         raise PreconditionFailedError(
             "code intelligence is disabled on this deployment (LOOM_CODE_INTEL_ENABLED=false)"
@@ -84,15 +87,10 @@ def require_code_intel() -> None:
 def plane_org_for(op_name: str) -> str:
     """The org an op is authorized against — and its handler reads — when the
     body names none. code.* defaults to the code plane (its handler's
-    `resolve_code_identity`), tracker.* to the tracker org (which falls back to
-    the code org: the two planes mirror one repository). Every
-    other op returns "", and an absent org is the verified token's own single
-    org (`server.transport.gates.resolve_org`)."""
-    if op_name.startswith("code."):
-        return str(settings.code_org)
-    if op_name.startswith("tracker."):
-        return str(settings.tracker_org or settings.code_org or "")
-    return ""
+    `resolve_code_identity`). Every other op, tracker.* among them (a tracker
+    namespace belongs to one org), returns "", and an absent org is the verified
+    token's own single org (`server.transport.gates.resolve_org`)."""
+    return str(settings.code_org) if op_name.startswith("code.") else ""
 
 
 # The gate's refusal of the default code namespace for this request, if any: the
@@ -235,6 +233,14 @@ def invalidate_index_as_of(org: str, ns: str) -> None:
     _AS_OF_CACHE.pop((org, ns))
 
 
+# (org, ns) whose failed freshness read was logged in the last 30 s. A failed read is not
+# cached, and a fan-out, a handler and its trace write each read the block, so one failing
+# store would otherwise log a line per read.
+_AS_OF_UNREAD_LOGGED: TtlCache[tuple[str, str], bool] = TtlCache(
+    30.0, name="code.as_of_unread_logged", maxsize=2000
+)
+
+
 # (org, ns) -> (note, failed read's text or ""). Sixty seconds per namespace; the count
 # behind it is `table_counts`' fingerprint-cached scan, held a minute while the entry is
 # building and ten otherwise (code_context).
@@ -347,6 +353,12 @@ async def index_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
         _AS_OF_CACHE.put((org, ns), (block, lag_failure))
         return dict(block)
     except Exception as err:  # noqa: BLE001 — unknown freshness, not an error
+        # The note names only a non-Loom error's type; this line keeps its ClickHouse code
+        # or SQLSTATE.
+        # Where diagnostics are not public the line is dropped: it keeps no key.
+        if public_diagnostics() and (org, ns) not in _AS_OF_UNREAD_LOGGED:
+            _AS_OF_UNREAD_LOGGED.put((org, ns), True)
+            logger.warning("code index freshness of %s/%s unread: %s", org, ns, error_summary(err))
         degradations.partial("code_index", "as_of_unread", err)
         return {}
 
@@ -357,14 +369,17 @@ def failing_tiers(
     """The entry's failing tiers from their health records: tier, kind, failing_since, the
     failed passes in a row, the fix, and for a tier with a watermark how many commits
     that watermark trails the fetched tip by: `ingest_lag` (the block's own count) for the
-    parser tier, the published count for a compiler tier; -1 unknown."""
+    parser tier, the published count for a compiler tier; -1 unknown. A tier switched off
+    on Lite is left out (`switched_off_tiers`)."""
+    from server.code.app.index.tier_health import switched_off_tiers
     from server.code.app.index_status import published_clone_head, published_lags
     from server.code.domain.index import tier_health
 
     tip = published_clone_head(state, cfg.git_branch) if cfg else ""
+    off = switched_off_tiers()
     out: list[dict[str, Any]] = []
     for tier, health in tier_health.from_state(state).items():
-        if not health.failing:
+        if not health.failing or tier in off:
             continue
         row: dict[str, Any] = {
             "tier": tier,
@@ -535,11 +550,15 @@ def schedule_code_trace(
 
     The row carries the OTel trace/span ids of the request it describes and the span
     carries `loom.code.trace_run_id`, so a HyperDX waterfall and a code_search_trace row
-    resolve to each other from either side."""
+    resolve to each other from either side.
+
+    The session, client, actor and origin are the request's (`code_call_identity`), read
+    here, on the request path, before the deferred write."""
     otel_trace_id, otel_span_id = current_otel_ids()
     set_code_span_attributes(trace_run_id=trace_run_id)
     if not settings.code_trace_log_enabled:
         return
+    ident = code_call_identity()
 
     # A read of a restricted namespace stores the query's digest and no returned paths /
     # scope; ids, scores and counts stay so the ledger still measures the plane.
@@ -590,6 +609,7 @@ def schedule_code_trace(
         "args_json": bounded_args_json(args, redacted=bool(redacted)),
         "error_code": str(error_code or "")[:32],
         "error_text": bounded_error_text(error_text),
+        **{c: getattr(ident, c) for c in _TRACE_IDENTITY_COLS},
     }
     if as_of is not None:
         row.update(as_of_columns(as_of))
@@ -600,9 +620,12 @@ def schedule_code_trace(
                 # The row is telemetry, not the answer: its read must not add to `degraded`.
                 with degradations.scoped():
                     row.update(as_of_columns(await _trace_as_of(org, ns)))
+            from server.core import write_deadline
             from server.core.ch import get_client
 
             cols = TRACE_COLUMNS
+            # The driver's insert skips CHClient's deadline check, so it is made here.
+            write_deadline.check("a code search trace insert")
             await get_client().client.insert(
                 "loom.code_search_trace",
                 [[row[c] for c in cols]],
@@ -669,6 +692,8 @@ _TRACE_DECIDABLE_COLS = [
     "error_code",
     "error_text",
 ]
+# Who made the call: the `CallIdentity` fields, stamped from the request.
+_TRACE_IDENTITY_COLS = ["session_id", "client", "actor", "origin"]
 # Every column the insert sends, in order.
 TRACE_COLUMNS: list[str] = (
     _TRACE_COLS
@@ -678,6 +703,7 @@ TRACE_COLUMNS: list[str] = (
     + _TRACE_RESTRICTED_COLS
     + _TRACE_STAGE_COLS
     + _TRACE_DECIDABLE_COLS
+    + _TRACE_IDENTITY_COLS
 )
 
 
@@ -815,36 +841,41 @@ _VALIDATION_ARG_KEYS = (
 
 
 def schedule_code_trace_validation_failure(
-    op_name: str, raw_body: dict[str, Any], errors: list[dict[str, Any]]
+    op_name: str, row_args: dict[str, Any], errors: list[dict[str, Any]], filed: dict[str, str]
 ) -> None:
     """The 422 path's trace row: a code.* request pydantic refused leaves a row with
     `error_code = VALIDATION_FAILED`, the failing field in `error_text`, and the knobs it
     sent in `args_json`, so a request retried unchanged is diagnosable from the ledger.
-    The query is stored as its digest (the request was never authorized). Never raises."""
-    if not str(op_name).startswith("code.") or not isinstance(raw_body, dict):
+    The query is stored as its digest (the request was never authorized). `filed` is the
+    identity the refusal's ledger row is filed under and `row_args` the arguments that
+    row is built from (the transport's `ledger_arguments`), never the call's own body:
+    the trace names the org, namespace, agent and user the ledger row names, whole, and
+    holds no argument of a call that row holds none of. Never raises."""
+    if not str(op_name).startswith("code.") or not isinstance(row_args, dict):
         return
     from server.auth import tenancy
 
     # Refused before the org was checked: on a cell, no row for an org it does not hold.
-    if not tenancy.attributable(str(raw_body.get("org") or "-")):
+    if not tenancy.attributable(filed["org"]):
         return
     try:
         from server.identity.app.restricted_access import digest_text
+        from server.observability.consumer import explicit_consumer
         from server.observability.event_args import validation_error_text
 
         query = str(
-            raw_body.get("query")
-            or raw_body.get("pattern")
-            or raw_body.get("name")
-            or raw_body.get("symbol_id")
-            or raw_body.get("subject")
+            row_args.get("query")
+            or row_args.get("pattern")
+            or row_args.get("name")
+            or row_args.get("symbol_id")
+            or row_args.get("subject")
             or ""
         )
-        diff = raw_body.get("diff")
+        diff = row_args.get("diff")
         extra = {"diff_bytes": len(diff)} if isinstance(diff, str) and diff else {}
         schedule_code_trace(
-            org=str(raw_body.get("org") or "-")[:200],
-            ns=str(raw_body.get("namespace") or "-")[:200],
+            org=filed["org"],
+            ns=filed["namespace"],
             op=str(op_name),
             query=digest_text(query) if query else "",
             route="validation_failed",
@@ -858,10 +889,10 @@ def schedule_code_trace_validation_failure(
             embedding_model="",
             started_monotonic=time.monotonic(),
             trace_run_id=new_trace_run_id(),
-            consumer=str(raw_body.get("consumer") or ""),
-            agent=str(raw_body.get("agent") or "-"),
-            user_id=str(raw_body.get("user_id") or "-"),
-            args=answer_args(raw_body, *_VALIDATION_ARG_KEYS, **extra),
+            consumer=explicit_consumer(row_args),
+            agent=filed["agent"],
+            user_id=filed["user_id"],
+            args=answer_args(row_args, *_VALIDATION_ARG_KEYS, **extra),
             error_code="VALIDATION_FAILED",
             error_text=validation_error_text(errors),
             as_of={},
@@ -905,7 +936,6 @@ def record_code_shunt(
     decision: str,
     count: int,
     tokens_saved: int,
-    namespace: str,
     reason: str = "",
 ) -> None:
     """Add to `loom.code.shunt` (attrs decision=hit|pass, reason = the pass reason from
@@ -930,7 +960,6 @@ def record_code_shunt(
         attrs = {
             "decision": decision if decision in ("hit", "pass") else "other",
             "reason": (reason or "")[:32],  # closed set: SHUNT_PASS_REASONS | unattributed | ''
-            "loom.namespace": (namespace or "-")[:64],
         }
         _SHUNT_COUNTER.add(max(1, int(count)), attributes=attrs)
         if tokens_saved > 0:
@@ -947,7 +976,7 @@ def reset_shunt_counters_for_tests() -> None:
 _OUTCOME_COUNTER: Any = None
 
 
-def record_code_outcome(*, action: str, reason: str, namespace: str) -> None:
+def record_code_outcome(*, action: str, reason: str) -> None:
     """Add to `loom.code.outcome` (attrs action = the retrieval outcome, reason = the
     fell_back_grep / ignored reason from OUTCOME_REASONS or ''). The table row stays the
     durable counter. Never raises."""
@@ -966,9 +995,38 @@ def record_code_outcome(*, action: str, reason: str, namespace: str) -> None:
             attributes={
                 "action": (action or "")[:32],
                 "reason": (reason or "")[:32],  # closed set: OUTCOME_REASONS | ''
-                "loom.namespace": (namespace or "-")[:64],
             },
         )
+    except Exception:  # noqa: BLE001 — metrics never fail an op
+        pass
+
+
+_HOOK_EVENTS_COUNTER: Any = None
+
+
+def record_hook_events(
+    client: str, *, decisions: Mapping[str, int], dropped: Mapping[str, int]
+) -> None:
+    """Add to `loom.code.hook_events` the events one `code.hook_events` call stored, by
+    decision, and those it dropped, as decision `dropped` with the dropped reason. Every
+    attribute comes from a closed set: `client` a hook client id or `unknown`, `decision`
+    one of DECISIONS or `dropped`, `reason` one of DROPPED_REASONS or ''. The table row
+    stays the durable counter. Never raises."""
+    global _HOOK_EVENTS_COUNTER
+    try:
+        from opentelemetry import metrics as _metrics
+
+        if _HOOK_EVENTS_COUNTER is None:
+            _HOOK_EVENTS_COUNTER = _metrics.get_meter("loom.code").create_counter(
+                name="loom.code.hook_events",
+                description="Code hook events posted, by client, decision and dropped reason",
+                unit="1",
+            )
+        counts = [((d, ""), n) for d, n in decisions.items()]
+        counts += [(("dropped", r), n) for r, n in dropped.items()]
+        for (decision, reason), n in counts:
+            attrs = {"client": client, "decision": decision, "reason": reason}
+            _HOOK_EVENTS_COUNTER.add(n, attributes=attrs)
     except Exception:  # noqa: BLE001 — metrics never fail an op
         pass
 
@@ -978,13 +1036,11 @@ _ASK_CACHE_COUNTERS: dict[str, Any] = {}
 
 def cache_outcome_label(cache: str) -> str:
     """The bounded label of a code.ask cache outcome: `reused_from:<ns>`
-    counts as `reused` (the namespace rides its own attribute)."""
+    counts as `reused`."""
     return "reused" if (cache or "").startswith("reused_from:") else (cache or "miss")[:16]
 
 
-def record_code_ask_cache(
-    *, cache: str, namespace: str, saved_ms: int = 0, saved_usd: float = 0.0
-) -> None:
+def record_code_ask_cache(*, cache: str, saved_ms: int = 0, saved_usd: float = 0.0) -> None:
     """Add to `loom.code.ask_cache` (attr outcome = hit | miss | stale | guarded |
     key_mismatch | negative | reused | bypassed) and, on a served entry, to
     `loom.code.ask_cache_saved_ms` / `loom.code.ask_cache_saved_usd`: the stored synthesis
@@ -1009,10 +1065,7 @@ def record_code_ask_cache(
                 description="synthesis cost a served code.ask cache entry saved",
                 unit="USD",
             )
-        attrs = {
-            "outcome": cache_outcome_label(cache),
-            "loom.namespace": (namespace or "-")[:64],
-        }
+        attrs = {"outcome": cache_outcome_label(cache)}
         _ASK_CACHE_COUNTERS["outcome"].add(1, attributes=attrs)
         if saved_ms > 0:
             _ASK_CACHE_COUNTERS["ms"].add(int(saved_ms), attributes=attrs)

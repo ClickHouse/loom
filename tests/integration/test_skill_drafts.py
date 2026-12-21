@@ -26,8 +26,9 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
-from tests.integration._skills import draft_no_publisher
+from tests.integration._skills import draft_hint
 
 SKILL_MD = "---\nname: {name}\ndescription: How this team deploys.\n---\n\n{body}\n"
 REFERENCE = "# Reference\n\nCall `memory.search` first, then `loom_search`.\n"
@@ -114,7 +115,7 @@ def test_a_save_is_read_back(space: _Space, ch_client: Any) -> None:
         "operations": saved["operations"],
         "current": None,
         # The namespace holds no admin grant.
-        "no_publisher": draft_no_publisher(),
+        **draft_hint(space.ns),
     }
     assert [(o["name"], o["kind"], o["known"]) for o in saved["operations"]] == [
         ("memory.search", "op", True),
@@ -190,11 +191,17 @@ def test_a_save_is_read_back(space: _Space, ch_client: Any) -> None:
                 "note": "first cut",
             }
         ],
-        # A draft, read by a writer, in a namespace that holds no admin grant.
-        "no_publisher": draft_no_publisher(),
+        # A draft, read with a token by a writer, in a namespace that holds no admin
+        # grant: it waits for another administrator.
+        "no_publisher": "no_other_admin",
+        "self_publish": False,
         # A save is no fork.
         "forked": False,
         "forked_from": None,
+        # Filled by a read that asks for evidence alone.
+        "evidence_count": 0,
+        "evidence": [],
+        "evidence_withheld": False,
         # Filled by a read at a record time alone.
         "recorded_at": None,
         "since": "",
@@ -228,11 +235,12 @@ def test_a_save_is_read_back(space: _Space, ch_client: Any) -> None:
         {"state": "all", "open_draft_only": True, "query": space.name.upper()},
     ):
         listed = space.ok("skill.list", kind="team", **fields)
+        coverage = listed.pop("coverage")
+        assert [(leg["leg"], leg["state"]) for leg in coverage["legs"]] == [("skills", "searched")]
         assert listed == {
             "skills": [expected_row],
             "total": 1,
             "next_cursor": "",
-            "namespaces_skipped": [],
             "namespaces_not_listed": [],
         }, fields
     # The default lists published skills: a draft is not one.
@@ -272,7 +280,13 @@ def test_a_stale_save_conflicts_and_a_retry_writes_nothing(space: _Space, ch_cli
 
     # The audit rows hold names, numbers and hashes: no file text and no note.
     admin = space.token("admin", "sa:skill-admin")
-    audit = space.ok("audit.list", admin, limit=100)
+
+    def saved() -> dict[str, Any] | None:
+        audit = space.ok("audit.list", admin, limit=100)
+        return audit if sum(r["event_type"] == "skill.save" for r in audit["rows"]) >= 5 else None
+
+    # The transport's row lands after the call answers.
+    audit = wait_until(saved, description="the five saves' audit rows")
     saves = [r for r in audit["rows"] if r["event_type"] == "skill.save"]
     assert len(saves) == 5
     assert "Roll back with the last tag" not in str(audit) and "zq7" not in str(audit)
@@ -434,7 +448,9 @@ async def test_the_save_command_plans_then_saves(
     assert await run() == 0
     out = capsys.readouterr().out
     assert "next revision: 2" in out and "replaces: revision 1 (draft)" in out
-    assert out.rstrip().endswith("--apply --expected-revision 1")
+    assert out.rstrip().endswith(
+        f"--apply --expected-revision 1 --org {space.org} --server {space.base}"
+    )
     # Without the number, the save was made from nothing: the server refuses it.
     assert await run("--apply") == 1
     assert "conflict:" in capsys.readouterr().out
@@ -668,7 +684,9 @@ async def test_the_delete_command_plans_then_deletes(
     assert await run("--revision", "2") == 0
     out = capsys.readouterr().out
     assert out.startswith(f"would delete: revision 2 of {skill}\n")
-    assert out.rstrip().endswith(f"loom skill delete {skill} --apply --revision 2")
+    assert out.rstrip().endswith(
+        f"loom skill delete {skill} --apply --revision 2 --org {space.org} --server {space.base}"
+    )
     assert [r["act"] for r in _rows(ch_client, space)] == ["save", "save"]
 
     assert await run("--revision", "2", "--apply") == 0

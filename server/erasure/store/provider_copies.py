@@ -6,16 +6,13 @@ any copy remains; they never claim deletion while a snapshot could resurrect it.
 No copy is modified here: doing so would invalidate the frozen rebuild recipe.
 """
 
-import re
 from collections.abc import Sequence
 from typing import Any
 
-from server.core.ch_names import PROVIDER_COPY_PREFIX
+from server.core.ch_names import PROVIDER_COPY_NAME, PROVIDER_COPY_PREFIX
 from server.core.repo_base import _CHClient
+from server.erasure.domain.scopes import SESSION_TABLES, parse_session_scope
 
-_COPY = re.compile(
-    rf"^{PROVIDER_COPY_PREFIX}[0-9a-f]{{32}}_[a-z_]+_(source|target|publish|backup)$"
-)
 # The census key of every copy: copies are named per rebuild, so a receipt sums them under
 # one key that does not change from one rebuild to the next.
 REBUILD_COPIES = "provider_rebuild_copies"
@@ -42,7 +39,8 @@ async def copy_residue(
     residue = {}
     for copy in copies:
         name = str(copy["table"])
-        if not _COPY.fullmatch(name):
+        copied = PROVIDER_COPY_NAME.fullmatch(name)
+        if not copied:
             raise ValueError("Unknown rebuild copy prevents verified erasure")
         columns = set(copy["columns"])
         params: dict[str, Any] = {}
@@ -50,7 +48,18 @@ async def copy_residue(
         if "org" in columns:
             params["org"] = org
             predicates.append("org = {org:String}")
-        if scope_type == "namespace" and "namespace" in columns:
+        if scope_type == "session":
+            # A copy holds rows of the one table its name carries, and a session's turns
+            # are only in the session tables: a copy of any other holds none of them.
+            column = SESSION_TABLES.get(f"loom.{copied.group('table')}")
+            if column is None:
+                continue
+            if {"org", "namespace", column} <= columns:
+                session = parse_session_scope(str(scope_value))
+                params.update(ns=session.namespace, sid=session.session_id)
+                predicates += ["namespace = {ns:String}", f"{column} = {{sid:String}}"]
+            # else counted by org, or globally, as below: fails closed
+        elif scope_type == "namespace" and "namespace" in columns:
             params["namespaces"] = (
                 [scope_value] if isinstance(scope_value, str) else list(scope_value)
             )

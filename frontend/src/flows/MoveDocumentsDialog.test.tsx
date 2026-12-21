@@ -5,9 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axeViolations } from "../test/axe";
 import { cleanup, render, screen, waitFor } from "../test/rtl";
 import type { KnowledgeMoveResult } from "../api";
+import { ApiError } from "../lib/errors";
 import { MoveDocumentsDialog, moveSummary, type MovePlace } from "./MoveDocumentsDialog";
 
-const api = vi.hoisted(() => ({ moveKnowledge: vi.fn() }));
+const api = vi.hoisted(() => ({ moveKnowledge: vi.fn(), inspectRemovalEffects: vi.fn() }));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("../components/Toast", async (importOriginal) => ({
@@ -36,6 +37,8 @@ function answers(value: { found: boolean; results: KnowledgeMoveResult[]; error?
 
 beforeEach(() => {
   api.moveKnowledge.mockReset();
+  api.inspectRemovalEffects.mockReset();
+  api.inspectRemovalEffects.mockResolvedValue(null);
   toast.mockReset();
 });
 afterEach(cleanup);
@@ -44,7 +47,6 @@ function dialog(
   uris = ["doc://a.md", "doc://b.md"],
   places = PLACES,
   placesReading: "loading" | "failed" | "truncated" | null = null,
-  action: "move" | "add-to-collection" = "move",
 ) {
   const onMoved = vi.fn();
   const onClose = vi.fn();
@@ -56,7 +58,6 @@ function dialog(
       sourceUris={uris}
       places={places}
       placesReading={placesReading}
-      action={action}
       onMoved={onMoved}
       onClose={onClose}
     />,
@@ -91,19 +92,37 @@ describe("moveSummary", () => {
     expect(moveSummary([{ source_uri: "a", moved: false, reason: "busy" }], "Storage").text).toBe(
       "Nothing moved: 1 document stayed (busy, or cut off partway; try moving it again shortly)",
     );
+    expect(
+      moveSummary([{ source_uri: "a", moved: false, reason: "suppressed", suppression_entry: "sx_1" }], "Storage").text,
+    ).toBe("Nothing moved: 1 document stayed (the target namespace keeps out a person's words this document holds)");
   });
 });
 
 describe("MoveDocumentsDialog", () => {
-  it("adds to a collection by moving, explains relocation and sharing, and excludes namespace destinations", async () => {
-    answers({ found: true, results: [{ source_uri: "doc://a.md", moved: true, reason: "" }] });
-    const { onMoved, onClose } = dialog(["doc://a.md"], PLACES, null, "add-to-collection");
-    expect(screen.getByRole("dialog", { name: "Add 1 document to a collection" })).toBeInTheDocument();
+  it("says what the move does to the decisions mined from the document here", async () => {
+    api.inspectRemovalEffects.mockResolvedValue({ unfrozen: 2, frozen: 1 });
+    dialog(["doc://a.md"]);
+    await pick("Storage");
     expect(
-      screen.getByText("Adding moves 1 document out of Ingest. Each document lives in one place."),
+      await screen.findByText(
+        "It is written there whole and deleted here. 2 decisions mined from it here will be retired, and can be restored from Memories → Recently deleted for 14 days. Storage mines it again if its mining is on. 1 decision a person kept stays here, marked 'Source gone'.",
+      ),
     ).toBeInTheDocument();
+    expect(api.inspectRemovalEffects).toHaveBeenCalledWith(
+      { org: "acme", namespace: "col-ingest" },
+      ["doc://a.md"],
+      expect.anything(),
+    );
+  });
+
+  it("offers collections and namespaces in one list, and says whose sharing they take", async () => {
+    answers({ found: true, results: [{ source_uri: "doc://a.md", moved: true, reason: "" }] });
+    const { onMoved, onClose } = dialog(["doc://a.md"]);
+    expect(screen.getByRole("dialog", { name: "Move 1 document" })).toBeInTheDocument();
+    // Nothing is picked yet: the field says what to do.
+    expect(screen.getByRole("button", { name: /To/ })).toHaveTextContent("Pick a place");
     await userEvent.click(screen.getByRole("button", { name: /To/ }));
-    expect(screen.queryByText("Namespace bench")).not.toBeInTheDocument();
+    expect(screen.getByText("Namespace bench")).toBeInTheDocument();
     expect(screen.getByText("My files")).toBeInTheDocument();
     await userEvent.click(screen.getByText("Engineering"));
     expect(screen.getByText("They take Engineering's sharing: whoever reads it reads them.")).toBeInTheDocument();
@@ -121,36 +140,6 @@ describe("MoveDocumentsDialog", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it("offers no namespace when there is no collection destination", () => {
-    dialog(["doc://a.md"], [PLACES[0]], null, "add-to-collection");
-    expect(screen.getByText("There is no other collection you can add documents to.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Move" })).toBeDisabled();
-  });
-
-  it("keeps Add to collection open after a partial failure and retries only the remaining documents", async () => {
-    answers({
-      found: true,
-      results: [{ source_uri: "doc://a.md", moved: true, reason: "" }],
-      error: new Error("boom"),
-    });
-    const { onClose } = dialog(undefined, PLACES, null, "add-to-collection");
-    await pick("Engineering");
-    await userEvent.click(screen.getByRole("button", { name: "Move" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("1 document moved before the call that failed.");
-    expect(
-      screen.getByText("Adding moves 1 document out of Ingest. Each document lives in one place."),
-    ).toBeInTheDocument();
-    expect(onClose).not.toHaveBeenCalled();
-    answers({ found: true, results: [] });
-    await userEvent.click(screen.getByRole("button", { name: "Move" }));
-    expect(api.moveKnowledge).toHaveBeenLastCalledWith(
-      { org: "acme", namespace: "col-ingest" },
-      "col-eng",
-      ["doc://b.md"],
-      expect.any(AbortSignal),
-      expect.any(Function),
-    );
-  });
   it("moves to the place picked and says whose sharing they take", async () => {
     answers({
       found: true,
@@ -190,7 +179,7 @@ describe("MoveDocumentsDialog", () => {
     const { onMoved, onClose } = dialog();
     await pick("Engineering");
     await userEvent.click(screen.getByRole("button", { name: "Move" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("You can no longer add documents to Engineering.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("You can no longer move documents to Engineering.");
     // The list is read again whatever the answer.
     expect(onMoved).toHaveBeenCalledWith([]);
     expect(onClose).not.toHaveBeenCalled();
@@ -235,6 +224,27 @@ describe("MoveDocumentsDialog", () => {
       expect.any(AbortSignal),
       expect.any(Function),
     );
+  });
+
+  it("keeps the words of a call refused under one document's claims, and drops what it moved", async () => {
+    const words =
+      "'B' was not moved; the call moved 1 of its 2 documents. A namespace admin has preserved this document.";
+    answers({
+      found: true,
+      results: [],
+      error: new ApiError({
+        status: 423,
+        code: "LEGAL_HOLD",
+        message: words,
+        detail: { namespace: "col-ingest", held: ["doc://b.md"], held_count: 1, moved: ["doc://a.md"] },
+      }),
+    });
+    dialog();
+    await pick("Engineering");
+    await userEvent.click(screen.getByRole("button", { name: "Move" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(words);
+    // Move again sends only the refused one.
+    expect(screen.getByRole("dialog", { name: "Move 1 document" })).toBeInTheDocument();
   });
 
   it("hands on what each call moved as it lands", async () => {
@@ -296,11 +306,11 @@ describe("MoveDocumentsDialog", () => {
     cleanup();
     dialog(["doc://a.md"], PLACES, "truncated");
     expect(
-      screen.getByText("Not every collection is listed: there are more than the Library reads."),
+      screen.getByText("Not every collection is listed: there are more than the Documents page reads."),
     ).toBeInTheDocument();
     cleanup();
     dialog(["doc://a.md"], []);
-    expect(screen.getByText("There is no other place you can add documents to.")).toBeInTheDocument();
+    expect(screen.getByText("There is no other place you can move documents to.")).toBeInTheDocument();
   });
 
   it("says what moved before the place closed partway through", async () => {
@@ -312,7 +322,7 @@ describe("MoveDocumentsDialog", () => {
     await pick("Engineering");
     await userEvent.click(screen.getByRole("button", { name: "Move" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "You can no longer add documents to Engineering. 1 document moved before that.",
+      "You can no longer move documents to Engineering. 1 document moved before that.",
     );
     expect(onMoved).toHaveBeenCalledWith(["doc://a.md"]);
     expect(onClose).not.toHaveBeenCalled();

@@ -54,7 +54,9 @@ REASONS = {
     "offline": "an operator's command with no caller",
     "count": "it answers a number or a flag over stored rows and names no document",
     "mirror": "it reads a mirror namespace, which holds no assigned source",
-    "inner": "it is called only by listed functions that applied the bound",
+    "inner": "it is reached only through listed functions that applied the bound",
+    "hold": "a legal hold's coverage, its refusals and its admin's list of what it "
+    "preserves: a hold preserves a withheld copy as any other",
 }
 
 # The functions of a store module that return documents, chunks, their addresses,
@@ -63,21 +65,41 @@ READS: dict[str, frozenset[str]] = {
     "knowledge.store.documents": frozenset(
         {
             "committed_lists",
+            "copies_owed",
+            "copies_owed_at",
+            "copies_under",
             "current_document_counts",
             "current_document_tally",
+            "directory_entries",
             "document_heads",
             "get_many_by_uris",
             "get_one",
+            "head_facts",
+            "head_labels",
+            "heads_owed_in",
+            "holds_protected",
             "known_uris",
+            "list_deleted",
+            "list_rows_at",
             "list_with_chunk_counts",
+            "live_addresses",
             "live_versions",
             "ordinary_live_source_uris",
+            "owner_rows_at",
             "page_documents",
+            "prefixes_owed",
+            "protected_in",
+            "protections",
             "publication_may_land",
             "publications_owed",
+            "reconcile_page",
+            "reconcile_rows",
             "revision_by_ingestion",
             "revision_heads",
+            "section_slice",
             "shared_document_exists",
+            "written_outside",
+            "written_since",
         }
     ),
     "knowledge.store.pg_documents": frozenset(
@@ -92,9 +114,14 @@ READS: dict[str, frozenset[str]] = {
             "heads",
             "held_sources",
             "owed_ending",
+            "owed_heads",
+            "owed_heads_at",
+            "owed_heads_in",
             "owed_originals",
+            "owed_prefixes",
             "parked_count",
             "publication_may_land",
+            "purge_residue",
             "serving",
             "settled_age",
             "unpublished",
@@ -113,7 +140,9 @@ READS: dict[str, frozenset[str]] = {
             "find_doc_duplicate_clusters",
             "first_written_s",
             "list_for_doc",
+            "live_inputs",
             "live_versions_by_uri",
+            "revision_chunks",
             "vectors_by_input",
         }
     ),
@@ -127,6 +156,9 @@ READS: dict[str, frozenset[str]] = {
             "extraction_by_format",
             "extraction_health",
             "format_unavailable_sources",
+            "head_notes",
+            "hidden_text_by_reason",
+            "hidden_text_health",
             "ingestion_health",
             "longer_document_uris",
             "newest_documents",
@@ -148,13 +180,27 @@ READS: dict[str, frozenset[str]] = {
 NOT_READS: dict[str, frozenset[str]] = {
     "knowledge.store.documents": frozenset(
         {
+            "addresses_term",  # a term over the key columns, no statement
             "agent_opens",  # the `knowledge.get` calls of the event log, at any address
+            "document_orgs",  # the orgs that hold a document row, no address
             "build_document_row",
+            "carry_sticky",
             "check_storable",
+            "documents_term",  # a term over the key columns, no statement
             "drop_committed",
+            "excluded_sql",
+            "hidden_sql",  # a term over the hidden-text columns, no statement
             "insert_many",
             "insert_one",
+            "list_filters_sql",
+            "new_source",
+            "not_replaced_sql",
+            "path_after_sql",
+            "prefixes_sql",
+            "property_equals_sql",
+            "protected_term",  # a term over the protection columns, no statement
             "publish",
+            "row_of",
             "serves_original",
             "version_of",
             "version_past",
@@ -167,17 +213,17 @@ NOT_READS: dict[str, frozenset[str]] = {
             "complete",
             "complete_own",
             "decode_row",
+            "delete_pg_knowledge_by_uris",
             "drop_unbacked",
             "drop_version",
             "encode_row",
             "failed",
             "hold_for_republish",
             "hold_heads",
-            "keep_text",
+            "locked_floors",
             "refuse_unstorable_keys",
             "release",
             "release_held",
-            "restore_text",
             "sweep_erasure_evidence",
             "sweep_settled",
         }
@@ -186,10 +232,13 @@ NOT_READS: dict[str, frozenset[str]] = {
         {
             "build_chunk_rows",
             "copy_revision",
+            "copy_revisions",
             "delete_versions",
             "insert_chunks",
             "mark_doc_superseded",
             "mark_docs_superseded",
+            "moves_params",  # the bindings of a statement, no statement
+            "moves_parts",  # the bindings of a statement, no statement
             "retire_versions",
         }
     ),
@@ -204,21 +253,38 @@ NOT_READS: dict[str, frozenset[str]] = {
 # Readers that apply the bound, and the helpers they apply it through.
 APPLIES = frozenset(
     {
+        "knowledge.app.access_explain._withheld",
         "knowledge.app.citations._compared",
         "knowledge.app.citations._identified",
+        "knowledge.app.copy_freshness.withheld_at",
+        "knowledge.app.covering._read_page",
+        "knowledge.app.covering._rows",
+        "knowledge.app.covering.covering_rows",
+        "knowledge.app.covering.hook_documents",
         "knowledge.app.datasets.handle_knowledge_dataset_approve",
         "knowledge.app.datasets.handle_knowledge_dataset_get",
         "knowledge.app.dedup.handle_knowledge_dedup_list",
+        "knowledge.app.deleted_documents.list_deleted",
+        "knowledge.app.discussion_reads.item_facts",
+        "knowledge.app.discussion_reads.turn_texts",
         "knowledge.app.document_reads._ordinary_get_row",
-        "knowledge.app.document_reads.document_chunks",
         "knowledge.app.document_reads.document_heads",
         "knowledge.app.document_reads.handle_knowledge_outline",
         "knowledge.app.document_reads.known_documents",
         "knowledge.app.document_reads.ordinary_source_uris",
         "knowledge.app.document_reads.run_checked_list",
+        "knowledge.app.document_reads.served_chunks",
         "knowledge.app.document_state.head_states",
         "knowledge.app.download_routes._download",
+        "knowledge.app.drafts._replaced",
+        "knowledge.app.grep.run_grep",
+        "knowledge.app.held_items._admitted_item",
+        "knowledge.app.held_items._listable",
+        "knowledge.app.held_items.handle_knowledge_source_held",
         "knowledge.app.hit_documents.fill",
+        "knowledge.app.hit_documents.page_rows",
+        "knowledge.app.hit_documents.source_states",
+        "knowledge.app.inspect._Inspect.document_living",
         "knowledge.app.inspect._Inspect.extraction",
         "knowledge.app.inspect._Inspect.findings",
         "knowledge.app.inspect._Inspect.hides",
@@ -227,11 +293,23 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.named",
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
+        "knowledge.app.link_targets._not_withheld",
+        "knowledge.app.link_targets._usable_targets",
+        "knowledge.app.link_targets.newly_replaced",
+        "knowledge.app.link_targets.readable",
+        "knowledge.app.links_read._dependants",
+        "knowledge.app.links_read.named_sources",
+        "knowledge.app.links_read.serve",
+        "knowledge.app.list_directory.list_directory",
         "knowledge.app.past_time._get_at",
         "knowledge.app.past_time._get_revision",
         "knowledge.app.past_time._kept",
+        "knowledge.app.past_time.passages_as_served",
         "knowledge.app.query._live_versions",
+        "knowledge.app.report_counts._held",
         "knowledge.app.report_refs.revisions_now",
+        "knowledge.app.resting_documents.resting_documents",
+        "knowledge.app.search._held_where",
         "knowledge.app.search._where",
         "knowledge.app.source_corpus.load",
         "knowledge.app.tune._chunking",
@@ -241,33 +319,116 @@ APPLIES = frozenset(
     }
 )
 
-# Readers that do not: name -> reason, and for `inner` the listed callers.
+# Readers that do not: name -> reason, and for `inner` the listed functions every chain
+# of calls that reaches it ends at (`chain_ends`).
 EXEMPT: dict[str, str | tuple[str, ...]] = {
+    # the revisions of documents `listed` and `one` served, which applied the bound
+    "knowledge.app.inspect._Inspect.revisions": (
+        "inner",
+        "knowledge.app.inspect._Inspect.listed",
+        "knowledge.app.inspect._Inspect.one",
+    ),
     "cli.instance_export.refuse_unpublished_documents": "offline",
     "cli.instance_import._held_uri": "offline",
-    "cli.ops.rechunk_namespace": "offline",
+    "cli.ops._Rechunk._page": "offline",
+    "cli.ops._Rechunk.pages": "offline",
     "health._backlog": "count",
     "health._postgres_block": "count",
+    "knowledge.app.address_copies.held": "retirement and sync",
+    "knowledge.app.address_copies.held_at": "retirement and sync",
+    "knowledge.app.address_copies.outside": "retirement and sync",
+    "knowledge.app.address_copies.owed": "retirement and sync",
+    "knowledge.app.address_copies.page": "retirement and sync",
+    # the pending sweep reads a stored document's text for the names a section cites
+    "knowledge.app.anchor_pass._cited_names": "writer",
+    # the anchor reconcile re-parses stored documents to keep their derived rows current
+    "knowledge.app.anchor_reconcile._focused": "writer",
+    "knowledge.app.anchor_reconcile._org": "writer",
+    "knowledge.app.anchor_reconcile._probe_if_due": "writer",
+    "knowledge.app.anchor_reconcile._scope_page": "writer",
+    "knowledge.app.anchor_reconcile._wave": "writer",
+    # a tag rewrite reads the heads it writes over, under their claims
+    "knowledge.app.catalog_tags._rewrite_held": "writer",
+    # a code draft's index page is written from the purpose lines of its modules' own
+    # documents, and its protection refusal reads its own document's head
+    "knowledge.app.code_drafts.purpose_lines": "writer",
+    "knowledge.app.code_drafts.refuse_protected": "writer",
+    # the heads of a covering page only drop the rows `page_rows` read
+    "knowledge.app.covering._deleted_at_head": ("inner", "knowledge.app.covering._read_page"),
+    # the hook slices one section of a row its `covering_rows` built from a page `page_rows` read
+    "knowledge.app.covering._section_text": ("inner", "knowledge.app.covering.hook_documents"),
     "knowledge.app.datasets._switch": "writer",
+    # a docs check plans a mirror's writes over the heads they would replace, in the
+    # repository's code namespace, and answers only the texts sent
+    "knowledge.app.document_checks._parsed": "mirror",
+    "knowledge.app.document_rules.judge_scope_change": "writer",
+    # a write's review of the documents its `replaces` names, which `link_targets` served
+    "knowledge.app.document_rules._protections": "writer",
+    # a draft's decision reads its own document's head under the document's claim, and
+    # the drafts listed read the revision of each one's document
+    "knowledge.app.drafts._claimed_reads": "writer",
+    "knowledge.app.drafts._lives": "count",
+    # a code draft's write reads the live head of its own document to decide what it writes
+    "knowledge.app.drafts.live_heads": "writer",
+    "knowledge.app.drafts._publish": "writer",
+    "knowledge.app.document_rules.rules_note": "count",
+    "knowledge.app.document_gate.admit": "writer",
+    "knowledge.app.document_reads._ordinary_rows": (
+        "inner",
+        "knowledge.app.document_reads.run_checked_list",
+    ),
     "knowledge.app.document_reads.document_counts": "count",
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
-    "knowledge.app.ingest_run._check_unchanged": "writer",
+    # the lineage of a mined decision records its document's head as stored
+    "knowledge.app.document_state.head_facts": "writer",
+    "knowledge.app.grep.served": ("inner", "knowledge.app.grep.run_grep"),
+    # the title of the one item `_admitted_item` admitted, which applied the bound
+    "knowledge.app.held_items._confirm_required": (
+        "inner",
+        "knowledge.app.held_items.handle_knowledge_source_held",
+    ),
+    "knowledge.app.held_items._head": "writer",
+    "knowledge.app.hold_release._retire": "retirement and sync",
+    "knowledge.app.ingest._recheck": "writer",
+    "knowledge.app.ingest.handle_knowledge_ingest": "writer",
     "knowledge.app.ingest_run._finish_published": "writer",
+    # the head a published transcript's turn map is written at, its own revision
+    "knowledge.app.ingest_run._map_published": "writer",
     "knowledge.app.ingest_run._overtaken": "writer",
     "knowledge.app.ingest_run._own_publish": "writer",
     "knowledge.app.ingest_run._publish": "writer",
-    "knowledge.app.ingest_run._vectors": "writer",
+    "knowledge.app.ingest_run._rechecked": "writer",
+    "knowledge.app.ingest_run._rechunk_or_reflag": "writer",
+    "knowledge.app.ingest_run._refuse_early": "writer",
     "knowledge.app.inspect._Inspect.chunks": "count",
     "knowledge.app.inspect._Inspect.decisions": "count",
     "knowledge.app.inspect._Inspect.documents": "count",
+    "knowledge.app.inspect._Inspect.history": ("inner", "knowledge.app.inspect._Inspect.one"),
+    "knowledge.app.inspect._Inspect.hidden_text": "count",
     "knowledge.app.inspect._Inspect.served": ("inner", "knowledge.app.inspect._Inspect.listed"),
     "knowledge.app.inspect._Inspect.unpublished": "count",
+    "knowledge.app.inspect_living.document_living": (
+        "inner",
+        "knowledge.app.inspect._Inspect.document_living",
+    ),
+    # the heads a write or the links leg observes a page's sources against, and the live
+    # documents an erasure's focus names
+    "knowledge.app.link_targets.document_heads": "writer",
+    "knowledge.app.links_read.titles": (
+        "inner",
+        "knowledge.app.drafts._replaced",
+        "knowledge.app.links_read._dependants",
+        "knowledge.app.links_read.named_sources",
+        "knowledge.app.links_read.serve",
+        "knowledge.app.resting_documents.resting_documents",
+    ),
     "knowledge.app.move._arrived_s": "writer",
     "knowledge.app.move._claimed": "writer",
     "knowledge.app.move._copy": "writer",
     "knowledge.app.move._head_is": "writer",
     "knowledge.app.move._move": "writer",
+    "knowledge.app.move._rows_there": "writer",
     "knowledge.app.move._serves": "writer",
     "knowledge.app.move.handle_knowledge_move": "writer",
     "knowledge.app.pg_serving.stale": "retirement and sync",
@@ -277,54 +438,108 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.restore._write_back": "writer",
     "knowledge.app.restore_reconcile.held_sources": "offline",
     "knowledge.app.restore_reconcile.hold_documents_behind": "offline",
+    "knowledge.app.source_claims.heads_under_claim": "writer",
+    "knowledge.app.source_governance._purge_owed": "retirement and sync",
+    "knowledge.app.source_retirements._owed": "retirement and sync",
+    "knowledge.app.source_retirements.copies_at": "retirement and sync",
+    "knowledge.app.source_retirements.holding_at": "count",
     "knowledge.app.source_retirements._settled": "retirement and sync",
-    "knowledge.app.source_sync._may_write": "retirement and sync",
+    "knowledge.app.source_sync._free": "retirement and sync",
+    "knowledge.app.source_sync._retire_kept_out": "retirement and sync",
     "knowledge.app.source_sync_connected.turn": "retirement and sync",
     "knowledge.app.source_sync_crawl._publish": "retirement and sync",
     "knowledge.app.source_sync_linear._refresh_permissions": "retirement and sync",
     "knowledge.app.source_sync_mirror._in_mirror": "retirement and sync",
     "knowledge.app.source_sync_mirror._refresh_lists": "retirement and sync",
-    "knowledge.app.source_sync_mirror._write_lists": "retirement and sync",
+    "knowledge.app.source_sync_mirror.write_listing": "retirement and sync",
+    "knowledge.app.source_sync_mirror.write_lists": "retirement and sync",
+    "knowledge.app.source_sync_slack._mirrored_turn": "retirement and sync",
+    "knowledge.app.source_sync_slack._rewrite_lists": "retirement and sync",
+    # the sync's own unpublished copies of a stopped Slack channel, handed to removal
+    "knowledge.app.source_sync_slack._owed_stopped": "retirement and sync",
     "knowledge.app.source_sync_worker._vouch": "retirement and sync",
+    # A speaker preview lists the person's words in every copy the erasure that follows it
+    # rewrites, a withheld one too.
+    "knowledge.app.speaker_documents.head_titles": "erasure",
+    "knowledge.app.speaker_documents.heads_of": "erasure",
+    "knowledge.app.speaker_documents.load_current": "erasure",
+    "knowledge.app.speaker_documents.load_deleted": "erasure",
+    "knowledge.app.speaker_documents.owed_heads": "erasure",
+    # The turn backfill reads a source's stored transcripts to map them, and to apply the
+    # namespace's speaker suppression to the maps: a recording or Drive source's copies are
+    # never withheld.
+    "knowledge.app.turn_backfill._drive_maps": "retirement and sync",
+    "knowledge.app.turn_backfill._suppressed_maps": "retirement and sync",
+    "knowledge.app.turn_backfill._zoom_one": "retirement and sync",
+    "knowledge.app.source_worker_turns._keeps_chunks": "worker",
     "knowledge.app.tune.document_drafts": "count",
+    # A write's stored vectors of the inputs it embeds: a vector, never a document's text.
+    "knowledge.app.vector_reuse._lookup": "writer",
     "knowledge.app.writes._bulk_delete": "writer",
+    "knowledge.app.writes._bulk_delete_judged": "writer",
     "knowledge.app.writes._delete": "writer",
+    "knowledge.app.writes._delete_found": "writer",
     "knowledge.app.writes._duplicate_of": "writer",
-    "knowledge.app.writes._edit_ingested": "writer",
+    "knowledge.app.writes._rebuild": "writer",
+    "knowledge.app.writes._replaced_now": "writer",
     "knowledge.app.writes._retire_late_chunks": "writer",
     "knowledge.app.writes._retire_leftovers": "writer",
     "knowledge.app.writes._retire_orphans": "writer",
     "knowledge.app.writes._retire_overtaken": "writer",
+    "knowledge.app.writes._settled_after_head_moved": "writer",
+    "knowledge.app.writes._shown_plan": "writer",
     "knowledge.app.writes._unchanged": "writer",
-    "knowledge.app.writes.handle_knowledge_add": "writer",
     "knowledge.app.writes.handle_knowledge_bulk_add": "writer",
     "knowledge.app.writes.handle_knowledge_update_metadata": "writer",
     "knowledge.app.writes.handle_knowledge_upsert": "writer",
+    "knowledge.app.writes.prepare_text": "writer",
     "knowledge.workers.pg_delivery._read_backlog": "count",
     "knowledge.workers.pg_retention_sweep.sweeps": "count",
 }
 
-# Modules that name `loom.documents` or `loom.chunks`: `store` (walked above),
-# `listed` (functions of it are in APPLIES or EXEMPT), `text` (it names the table in
-# prose, a setting or DDL and holds no statement that reads its rows), or, separated
+# Modules that name `loom.documents` or `loom.chunks`: `store` (walked above), `listed`
+# (functions of it are in APPLIES or EXEMPT), `text` (it names the table in prose, a
+# constant, a setting or DDL and holds no statement that reads its rows), or, separated
 # by commas, one part for each kind of statement it holds: `through: <function>` (the
-# statements take their WHERE from that APPLIES function, or their keys from a
-# statement that did) and reasons of REASONS.
+# statements take their WHERE from that APPLIES function, or their keys from a statement
+# that did) and reasons of REASONS.
 TABLE_MODULES: dict[str, str] = {
+    "server/cli/authority_mover.py": "offline",
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
+    # The governance journal names the tables a removal path deletes from, and its
+    # inventory the table whose stamped row is a removal; neither reads one.
+    "server/core/governance_fields.py": "text",
+    "server/core/governance_journal.py": "text",
     "server/core/hashing.py": "text",
     "server/core/retention_stamps.py": "text",
+    "server/core/schema/migrate.py": "text",
+    # A migration's precheck counts the live heads that would break its constraint.
+    "server/core/schema/prechecks.py": "offline",
+    "server/core/schema/chunks_text_index_merges.py": "text",
     "server/core/vectors/codes_state.py": "text",
+    "server/core/vectors/index/classes.py": "text",
     "server/core/vectors/placeholders.py": "text",
     "server/erasure/app/saga_steps.py": "erasure",
+    # A speaker erasure's residue names the tables as its census keys; it reads documents
+    # through `speaker_documents`.
+    "server/erasure/app/speaker_saga.py": "text",
+    # A table TTL is refused while a hold is active where the namespace's retention
+    # reaches the document tables; the text names them for that check.
+    "server/identity/app/namespace.py": "text",
     "server/erasure/store/census.py": "erasure",
     "server/erasure/store/exports.py": "erasure",
     "server/erasure/store/health.py": "erasure",
     "server/erasure/store/mutations.py": "erasure",
+    "server/erasure/store/predicates.py": "erasure",
+    "server/erasure/store/org_deletions.py": "erasure",
+    "server/erasure/store/stamped.py": "erasure",
+    "server/erasure/store/steps_held.py": "erasure",
     "server/erasure/store/steps_index_vectors.py": "erasure",
+    "server/erasure/store/steps_living_documents.py": "erasure",
     "server/erasure/store/steps_memory.py": "erasure",
     "server/erasure/store/steps_pg.py": "erasure",
+    "server/insights/app/ops.py": "text",
     "server/insights/store/mentor.py": "count",
     "server/insights/store/provider_index.py": "text",
     "server/knowledge/api/models_knowledge.py": "text",
@@ -332,46 +547,107 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/app/bm25.py": "count",
     "server/knowledge/app/chunk_writes.py": "writer",
     "server/knowledge/app/download_routes.py": "listed",
+    "server/knowledge/app/drafts.py": "listed",
     "server/knowledge/app/hit_documents.py": "listed",
     "server/knowledge/app/ingest_run.py": "listed",
+    "server/knowledge/app/legal_holds.py": "text",
+    "server/knowledge/app/lexical_leg.py": "text",
     "server/knowledge/app/past_time.py": "listed",
     "server/knowledge/app/pg_delivery.py": "writer",
     "server/knowledge/app/restore_reconcile.py": "listed",
+    "server/knowledge/app/source_claims.py": "listed",
+    "server/knowledge/app/source_controls.py": "text",
     "server/knowledge/app/search.py": "listed",
+    "server/knowledge/app/speaker_documents.py": "text",
     "server/knowledge/app/vector_index_read.py": "listed",
     "server/knowledge/app/writes.py": "listed",
     "server/knowledge/domain/access_list.py": "text",
     "server/knowledge/domain/assigned_source.py": "text",
     "server/knowledge/domain/chunk_metadata.py": "text",
+    "server/knowledge/domain/chunk_terms.py": "text",
+    "server/knowledge/domain/docset.py": "text",
+    "server/knowledge/domain/legal_holds.py": "hold",
     "server/knowledge/domain/list_order.py": "text",
     "server/knowledge/domain/live_chunks.py": "text",
+    # Pure: `serves_document` says whether a head serves a `loom.documents` row of a
+    # given revision, and its text names the table for that row.
+    "server/knowledge/domain/serving.py": "text",
     "server/knowledge/domain/vector_index.py": "text",
+    # `import_copies` pages the live copies one import job wrote, under the source's key
+    # range of the documents table.
+    "server/knowledge/store/archive_imports.py": "retirement and sync",
     "server/knowledge/store/blobs.py": "writer",
+    # A worker source's card check asks which of the hosts it names its copies' links
+    # name: a flag per asked host, never a document. The card tags' leg reads an owner's
+    # own copies, a withheld one too, to retag them.
+    "server/knowledge/store/catalog.py": "retirement and sync, count",
+    # The lexical leg's key set and its tie group are read under a search's scope.
+    "server/knowledge/store/chunk_terms.py": "retirement and sync, count, "
+    "through: knowledge.app.search._where",
     "server/knowledge/store/chunks.py": "store",
+    # A recording source's link legs and the turn backfill read its documents' addresses,
+    # a confirm and inspect count its transcripts, and inspect reads the precision of the
+    # documents it lists; a recording or Drive source's copies are never withheld.
+    "server/knowledge/store/discussion_turns.py": "retirement and sync, count",
+    # A page's keys and sizes are read under its withhold term, and its text for the
+    # keys the sizes' statement returned.
+    "server/knowledge/store/document_grep.py": "through: knowledge.app.grep.run_grep",
+    # A draft's state reads the live revision of the draft's own document.
+    "server/knowledge/store/document_drafts.py": "writer",
+    # A removed document's purge deletes every version and copy, a withheld one too, and
+    # its residue check counts what is left.
+    "server/knowledge/store/document_purge.py": "retirement and sync, count",
+    # The document check's statements, the near-duplicate rule's too: a report names no
+    # address the inspection hides, and its counts count every live document.
+    "server/knowledge/store/document_links.py": "through: knowledge.app.inspect._Inspect.hides",
+    "server/knowledge/store/document_parses.py": "count, "
+    "through: knowledge.app.inspect._Inspect.hides",
     "server/knowledge/store/documents.py": "store",
     "server/knowledge/store/inspect.py": "store",
+    "server/knowledge/store/near_duplicates.py": "count, "
+    "through: knowledge.app.inspect._Inspect.hides",
+    "server/knowledge/store/legal_holds.py": "hold",
+    # After a Postgres restore, whether any document under a mirror's name is left.
+    "server/knowledge/store/mirrors.py": "count",
     "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
     # A document's passages and its ingestions are read for the addresses these gave,
     # and the ingestions under another embedding model under a search's scope;
-    # `retained_from` is a figure over the namespace.
+    # `retained_from` is a figure over the namespace and `holds_imported` a flag over it.
     "server/knowledge/store/past_time.py": "through: knowledge.app.past_time._get_at, "
     "through: knowledge.app.past_time._get_revision, through: knowledge.app.past_time._kept, "
+    "through: knowledge.app.past_time.passages_as_served, "
     "through: knowledge.app.search._where, "
     "through: knowledge.app.inspect._Inspect.listed, through: knowledge.app.inspect._Inspect.one, "
     "count",
     "server/knowledge/store/pg_documents.py": "store",
     "server/knowledge/store/restore.py": "writer",
-    "server/knowledge/store/source_access.py": "mirror",
+    "server/knowledge/store/retired_purge.py": "retirement and sync",
+    # Explain reads the namespace's own document at the item's address beside its mirrored
+    # copies, and drops the rows a read withholds.
+    "server/knowledge/store/source_access.py": "mirror, "
+    "through: knowledge.app.access_explain._withheld",
     "server/knowledge/store/source_candidates.py": "through: knowledge.app.search._where, mirror",
     "server/knowledge/store/source_documents.py": "mirror",
+    # A source's retention plan reads its own copies, a withheld one too, to delete those
+    # past it.
+    "server/knowledge/store/source_governance.py": "retirement and sync",
     "server/knowledge/store/sources.py": "worker, retirement and sync, count",
+    # A speaker preview's statements find one person's words wherever the erasure that
+    # follows it reaches, a withheld copy too.
+    "server/knowledge/store/speaker_matches.py": "erasure",
     "server/knowledge/store/tune.py": "store",
     "server/knowledge/store/vector_index.py": "writer",
     "server/knowledge/workers/blob_gc.py": "text",
+    "server/knowledge/workers/chunk_terms.py": "text",
+    "server/knowledge/workers/retired_purge.py": "text",
     "server/memory/store/curator.py": "count",
+    # The decision cascade reads whether each edge's document is stored live, a withheld
+    # copy included: a copy withheld is not removed, so the decisions mined from it stay.
+    # The fingerprints and the orphan check are figures over the namespace.
+    "server/memory/store/decision_sources.py": "retirement and sync, count",
     "server/memory/store/learnings.py": "count",
     "server/memory/store/term_freq.py": "count",
-    "server/observability/otel_probes.py": "count",
+    "server/observability/integrity_census.py": "count",
     "server/observability/state_inputs.py": "text",
     "server/settings/catalog.py": "text",
     "server/storage/retention_overrides.py": "text",
@@ -415,11 +691,13 @@ def public_functions() -> dict[str, frozenset[str]]:
 
 @dataclass
 class Found:
-    """What one function references: reads of the store, the bound, and other functions."""
+    """What one function references: reads of the store, the bound, and other functions;
+    and the module it is in, as a dotted name under `server`."""
 
     reads: set[str] = field(default_factory=set)
     bound: bool = False
     calls: set[str] = field(default_factory=set)
+    module: str = ""
 
 
 def walk_module(module: str, source: str, reads: dict[str, frozenset[str]]) -> dict[str, Found]:
@@ -466,7 +744,7 @@ def walk_module(module: str, source: str, reads: dict[str, frozenset[str]]) -> d
     out: dict[str, Found] = {}
 
     def visit(owner: str, body: list[ast.AST], cls: str) -> None:
-        found = out.setdefault(owner, Found())
+        found = out.setdefault(owner, Found(module=module.removeprefix("server.")))
         for stmt in body:
             for node in ast.walk(stmt):
                 if not isinstance(node, (ast.Attribute, ast.Name)):
@@ -522,6 +800,27 @@ def readers() -> dict[str, set[str]]:
 def applies_bound(found: Found) -> bool:
     """Whether the function references the bound or a function listed in APPLIES."""
     return found.bound or bool(found.calls & APPLIES)
+
+
+def chain_ends(name: str, found: dict[str, Found], applies: frozenset[str] = APPLIES) -> set[str]:
+    """Where the chains of calls that reach `name` end. A caller in `applies` ends its
+    chain. A caller in the module of `name` that is not in `applies` is followed to its
+    own callers. Any other function ends its chain unlisted: one of another module, or
+    one that nothing calls."""
+    ends: set[str] = set()
+    seen, todo = {name}, [name]
+    while todo:
+        callee = todo.pop()
+        callers = {caller for caller, refs in found.items() if callee in refs.calls}
+        if not callers and callee != name:
+            ends.add(callee)
+        for caller in callers - seen:
+            if caller in applies or found[caller].module != found[name].module:
+                ends.add(caller)
+            else:
+                seen.add(caller)
+                todo.append(caller)
+    return ends
 
 
 def table_modules() -> set[str]:
@@ -580,14 +879,14 @@ def test_every_exemption_has_a_reason() -> None:
         if reason != "inner":
             assert callers == (), f"{name}: only an `inner` entry names callers"
             continue
-        assert callers, f"{name}: an `inner` entry names the listed functions that call it"
-        calling = {caller for caller, refs in found.items() if name in refs.calls}
-        assert calling == set(callers), (
-            f"{name}: `inner` holds only while every function that calls it is named in "
-            f"the entry; called by {sorted(calling)}"
+        assert callers, f"{name}: an `inner` entry names the listed functions that reach it"
+        ends = chain_ends(name, found)
+        assert ends == set(callers), (
+            f"{name}: `inner` holds only while every chain of calls that reaches it ends "
+            f"at a function named in the entry; the chains end at {sorted(ends)}"
         )
         for caller in callers:
-            assert caller in APPLIES, f"{name}: its caller {caller} must be in APPLIES"
+            assert caller in APPLIES, f"{name}: {caller}, which reaches it, must be in APPLIES"
 
 
 def test_every_module_that_names_the_document_tables_is_known() -> None:
@@ -688,3 +987,58 @@ def test_the_walk_sees_each_kind_of_call() -> None:
     assert not found["fixture.app.sample.Reader.method"].bound
     assert "fixture.app.sample.Reader.checked" in found["fixture.app.sample.Reader.method"].calls
     assert not found["fixture.app.sample.direct"].bound
+
+
+_CHAIN = """
+from server.knowledge.app import copy_freshness
+from server.knowledge.store import pg_documents
+
+
+async def page(org, namespaces, keys):
+    held = await copy_freshness.withheld(org, namespaces)
+    return await _batch(org, [key for key in keys if not held.hides(*key)])
+
+
+async def _batch(org, keys):
+    return await _heads(org, keys)
+
+
+async def _heads(org, keys):
+    return await pg_documents.serving(org, keys)
+"""
+
+_UNBOUND = """
+
+async def unbound(org, keys):
+    return await _batch(org, keys)
+"""
+
+_ELSEWHERE = """
+from server.fixture.app import sample
+from server.knowledge.app import copy_freshness
+
+
+async def bound(org, namespaces, keys):
+    await copy_freshness.withheld(org, namespaces)
+    return await relay(org, keys)
+
+
+async def relay(org, keys):
+    return await sample._batch(org, keys)
+"""
+
+
+def test_an_inner_chain_ends_at_a_listed_function_or_names_what_breaks_it() -> None:
+    """A reader two calls below the function that applied the bound is reached through
+    that function alone. A function of its module that reaches it without the bound ends
+    a chain unlisted, and so does a caller in another module, whose own callers are not
+    followed: an `inner` entry that names only listed functions then fails."""
+    heads, page = "fixture.app.sample._heads", "fixture.app.sample.page"
+    listed = frozenset({page, "fixture.app.other.bound"})
+    found = walk_module("server.fixture.app.sample", _CHAIN, READS)
+    assert chain_ends(heads, found, listed) == {page}
+    found = walk_module("server.fixture.app.sample", _CHAIN + _UNBOUND, READS)
+    assert chain_ends(heads, found, listed) == {page, "fixture.app.sample.unbound"}
+    found = walk_module("server.fixture.app.sample", _CHAIN, READS)
+    found |= walk_module("server.fixture.app.other", _ELSEWHERE, READS)
+    assert chain_ends(heads, found, listed) == {page, "fixture.app.other.relay"}

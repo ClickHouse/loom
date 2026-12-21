@@ -8,10 +8,13 @@ Always registered. Each pass reads the deployment's switch (`copy_rule_runs_enab
 and then whether every live replica stores run rows; with either false it reads no
 rule. One statement names the due rules, the longest due first. Each is read again
 under its run claim, so a pause, an edit or a run made since stops it there. A pass
-makes at most 50 runs and starts none after 60 seconds: what is left is due at the
-next pass, in the same order. A run that failed is tried once more in the pass and is
-then due again in an hour. An error raised by one rule's run is counted and the pass
-goes on. Nothing is kept in the process between passes.
+makes at most `copy_rule_runs_max_runs_per_pass` runs and starts none after
+`copy_rule_runs_pass_seconds`: what is left is due at the next pass, in the same order.
+A pass that left work and moved it (a run reached the evaluation, or every recorded run
+was refused) is followed by the next one after `copy_rule_runs_behind_interval_seconds`.
+A run that failed is tried once more in the pass and is then due again in an hour. An
+error raised by one rule's run is counted and the pass goes on. Nothing is kept in the
+process between passes.
 """
 
 from __future__ import annotations
@@ -36,12 +39,6 @@ log = logging.getLogger(__name__)
 WORKER = "copy_rule_runs"
 # What a scheduled run's audit rows are written under: the worker, never a principal.
 ACTOR = "process:copy-rule-runs"
-# Runs one pass makes, at most: 200 an hour for a deployment at four passes an hour.
-# not a setting: a rule's interval and the deployment's switch are the knobs
-MAX_RUNS = 50
-# A pass starts no run later than this; a run in flight ends inside its claim.
-# not a setting: it keeps a pass and its last run inside the pass deadline
-MAX_SECONDS = 60
 
 
 async def run_pass() -> dict[str, Any]:
@@ -51,6 +48,10 @@ async def run_pass() -> dict[str, Any]:
         done = rec.outcome = await _pass()
         if not done.get("runs"):
             pass_context.mark_idle()
+        # A down store records failed runs and the refusals decided before live memory
+        # is read, so refusals count as progress only when no run failed.
+        elif done["stopped_at"] and (done["ran"] + done["waiting"] or not done["failed"]):
+            pass_context.mark_behind(despite_failures=True)
     return done
 
 
@@ -66,20 +67,23 @@ async def _pass() -> dict[str, Any]:
         return {"idle": "turned_off"}
     if not await fleet_at(get_client(), COPY_RULE_RUNS_MIGRATION):
         return {"idle": "rollout"}
+    # Read once: a change made during a pass applies from the next one.
+    max_runs = settings.copy_rule_runs_max_runs_per_pass
+    max_seconds = settings.copy_rule_runs_pass_seconds
     counts = dict.fromkeys(("runs", "ran", "waiting", "refused", "failed", "skipped", "errors"), 0)
     started = time.monotonic()
     refused = await org_registry.work_refused()
     if refused is None:
         return {"idle": "cell_gate"}
     # One row past the bound says only that more are due.
-    due = await repo.due(naive_utc_now(), MAX_RUNS + 1, refused=refused)
+    due = await repo.due(naive_utc_now(), max_runs + 1, refused=refused)
     reached, stopped_at = 0, ""
     for org, namespace, rule_id in due:
         pass_context.check_stop()
-        if reached >= MAX_RUNS:
+        if reached >= max_runs:
             stopped_at = "runs"
             break
-        if time.monotonic() - started >= MAX_SECONDS:
+        if time.monotonic() - started >= max_seconds:
             stopped_at = "seconds"
             break
         reached += 1
@@ -105,7 +109,7 @@ async def _pass() -> dict[str, Any]:
         else:
             counts["skipped"] += 1
     return {
-        "rules": min(len(due), MAX_RUNS),
+        "rules": min(len(due), max_runs),
         **counts,
         "stopped_at": stopped_at,
         "still_due": len(due) - reached,

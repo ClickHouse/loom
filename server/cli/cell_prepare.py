@@ -41,7 +41,7 @@ import httpx
 from server.cli import cell as cell_cli
 from server.cli import cell_control
 from server.cli._ch import writes
-from server.core import cell, cell_identity, deployment_config
+from server.core import cell, cell_identity, deployment_config, pg
 from server.router import fingerprints, routing
 from server.router.limits import MAX_BODY_BYTES, json_exceeds
 from server.settings import settings
@@ -76,8 +76,8 @@ class _CellRows:
 @dataclass
 class _Beat:
     """One live process: the `LOOM_CELL` it runs with, its fingerprint's stored form (None
-    with no heartbeat row, as a build before cells writes none, or an unreadable one) and
-    the root-secret fingerprint its instance row reports."""
+    with no readable heartbeat row) and the root-secret fingerprint its instance row
+    reports."""
 
     instance_id: str
     cell: str
@@ -93,7 +93,7 @@ def _args_problem(args: argparse.Namespace) -> str:
             f"LOOM_CELL is {settings.cell!r}: prepare runs with the cell's own configuration, "
             f"LOOM_CELL={args.cell}"
         )
-    if settings.storage_authority != "postgres" or not settings.pg_dsn:
+    if not pg.enabled() or not settings.pg_dsn:
         return (
             "a cell keeps its state in Postgres: set LOOM_STORAGE_AUTHORITY=postgres and "
             "LOOM_PG_DSN"
@@ -132,17 +132,22 @@ async def _read_rows(conn: Any, *, count_tenancy: bool = True) -> _CellRows:
     )
 
 
-async def _read_beats(ch: Any) -> list[_Beat]:
-    """Every live process sharing this ClickHouse, with its heartbeat row if it wrote one."""
+async def _read_beats(ch: Any, conn: Any) -> list[_Beat]:
+    """Every live process beating into this cell's Postgres, with its heartbeat row if it
+    wrote one (read on `conn`); Refused while a process writes this ClickHouse with no cell
+    row in this Postgres (`cell_participants`)."""
+    from server.cli import cell_participants
     from server.core import instances
 
+    window_s = instances.live_window_s()
+    if found := await cell_participants.unaccounted(ch, conn, window_s=window_s):
+        raise Refused(
+            f"{cell_participants.names(found)} write(s) this ClickHouse with no cell row in "
+            f"this cell's Postgres ({cell_participants.CAUSES}): rerun once it is gone or "
+            "reports here"
+        )
     live = await instances.read_live(ch, all_deployments=True)
-    rows = await ch.query_all(
-        f"SELECT instance_id, cell, fingerprint FROM {instances.CELL_TABLE} "
-        "WHERE has({ids:Array(String)}, instance_id)",
-        {"ids": [str(r["instance_id"]) for r in live]},
-    )
-    reported = {str(r["instance_id"]): r for r in rows}
+    reported = await instances.read_cell_rows([str(r["instance_id"]) for r in live], conn)
     beats = []
     for r in live:
         row = reported.get(str(r["instance_id"]))
@@ -177,7 +182,9 @@ def _beat_fields(beats: list[_Beat], rows: _CellRows) -> list[dict[str, Any]]:
     if missing:
         raise Refused(
             f"live process(es) {', '.join(missing[:5])} report no readable heartbeat row: a build "
-            "before cells (upgrade it), or one that just started (rerun shortly)"
+            "before cells (upgrade it), one that just started (rerun shortly), one under "
+            "the ClickHouse authority (a cell needs LOOM_STORAGE_AUTHORITY=postgres on every "
+            "process), or one whose LOOM_PG_DSN is not this cell's Postgres"
         )
     elsewhere = [b.instance_id for b in beats if b.cell and b.cell != settings.cell]
     if elsewhere:
@@ -223,17 +230,18 @@ def _state_rows(rows: _CellRows) -> int:
 
 
 async def _prefix_objects() -> int:
-    """Objects under the cell's bucket prefix other than the probe's (0 with no bucket),
-    counted up to two."""
+    """Objects under every root the cell writes under (`object_store.roots`), other than the
+    probe's (0 with no bucket), counted up to two each."""
     from server.core import cell_probe, object_store
 
     if not settings.document_s3_bucket:
         return 0
-    page = await object_store.list_page(
-        settings.document_s3_bucket, object_store.root_prefix(), max_keys=2
-    )
     probe = object_store.root_prefix() + cell_probe.OBJECT_NAME
-    return sum(1 for o in page.objects if o.key != probe)
+    found = 0
+    for prefix in object_store.roots():
+        page = await object_store.list_page(settings.document_s3_bucket, prefix, max_keys=2)
+        found += sum(1 for o in page.objects if o.key != probe)
+    return found
 
 
 def new_nonces() -> dict[str, str | None]:
@@ -572,7 +580,7 @@ async def _prepare_locked(
     if rows.first is not None and rows.first[1] != settings.cell:
         raise Refused(f"this cell's Postgres is cell {rows.first[1]!r}'s")
     # Refused before anything is written: a process this cell cannot take on its own.
-    beats = await _read_beats(ch)
+    beats = await _read_beats(ch, conn)
     every = _beat_fields(beats, rows)
     body: dict[str, Any] = {
         "host": cell.normalise_host(args.host),
@@ -610,7 +618,7 @@ async def _prepare_locked(
     else:
         await delete_nonces(ch, body["nonces"])
     # The processes may have changed while the probe was retried: judge the ones live now.
-    beats = await _read_beats(ch)
+    beats = await _read_beats(ch, conn)
     every = _beat_fields(beats, rows)
     if later:
         _refuse_other_keys_fp(

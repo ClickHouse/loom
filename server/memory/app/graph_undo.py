@@ -61,12 +61,14 @@ async def reopen_held_facts(
     hashes: Mapping[str, str] | None = None,
     facts: frozenset[Any] | None = None,
     adapter_name: str = "row-restore",
+    unheld: frozenset[Any] = frozenset(),
 ) -> None:
     """Open again the facts the rows `ids` hold now, as an assertion made at the restore:
     `restore_id` and `restored_at` name its markers, so a replay restates the same ones.
     `hashes`: only rows still holding that value; `facts`: only those (a fallback).
     A fact restated for a row that carries it from a value it was revised from is
-    linked to the value the row holds, before its marker."""
+    linked to the value the row holds, before its marker. `unheld`: stored values the
+    markers' interval repair leaves out (`repair_intervals`)."""
     if hashes:
         ids = sorted(i for i in ids if i in hashes)
     asked = ids
@@ -96,6 +98,7 @@ async def reopen_held_facts(
             restore_id=restore_id,
             restored_at=restored_at,
             adapter_name=adapter_name,
+            unheld=unheld,
         )
     if hashes and asked:
         # A row revised or retired after the check above ran its own close before these
@@ -109,6 +112,17 @@ async def reopen_held_facts(
             await close_dropped_facts(input, changed, ch=ch)
 
 
+async def _still_unheld(input: Any, unheld: frozenset[Any], *, ch: Any) -> frozenset[Any]:
+    """The values of `unheld` no live row holds now, read after the markers are written.
+    A row retired when the caller read them may hold its value again since (a restore
+    that ran meanwhile, and looked before the markers landed): its value then takes
+    part in the repair, and ends what is restated here."""
+    if not unheld:
+        return unheld
+    found = await graph_holders.live_holders(input.org, input.namespace, sorted(unheld), ch=ch)
+    return unheld - frozenset(found.holders)
+
+
 async def restate_facts(
     input: Any,
     held: frozenset[Any],
@@ -117,6 +131,7 @@ async def restate_facts(
     restore_id: str,
     restored_at: datetime,
     adapter_name: str = "row-restore",
+    unheld: frozenset[Any] = frozenset(),
 ) -> None:
     """Write the markers for the facts `held`, stated again at `restored_at`, and repair
     them, for `reopen_held_facts`."""
@@ -227,7 +242,15 @@ async def restate_facts(
     ]
     try:
         # The closes this restates against may still be pending mutations.
-        await repair_intervals(input, restated, ch=ch, at=restored_at, on_fly=True)
+        # An Undo names no value to leave out; a fallback names the open ones no row holds.
+        await repair_intervals(
+            input,
+            restated,
+            ch=ch,
+            at=restored_at,
+            on_fly=True,
+            unheld=await _still_unheld(input, unheld, ch=ch),
+        )
     except TriplesRepairFailed as e:
         # Recorded by the caller with this id, for `finish_restated_repair` to finish.
         e.restore_id = restore_id

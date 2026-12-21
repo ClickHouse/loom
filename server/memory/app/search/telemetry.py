@@ -186,8 +186,9 @@ def _build_query_node_row(
 
 def _schedule_exposure(input: MemorySearchInput, hits: list[Any]) -> None:
     """Append the returned keys to the exposure ledger, labelled with the op the caller invoked
-    (memory.ask and context.pack route through this handler). Fire-and-forget; never on the
-    read path's critical section."""
+    (memory.ask and context.pack route through this handler) and filed under the agent of
+    that call where a transport's gate judged one, under the search's own otherwise
+    (`record_exposure`). Fire-and-forget; never on the read path's critical section."""
     try:
         from server.memory.app.exposure_ledger import keys_of, record_exposure
         from server.observability.genai import current_operation
@@ -419,7 +420,7 @@ async def _start_actual_work(input: MemorySearchInput) -> tuple[dict[str, Any], 
             actual_work["enumeration_shaped"] = True
             from server.observability.metrics import record_enumeration_shaped
 
-            record_enumeration_shaped(namespace=input.namespace)
+            record_enumeration_shaped()
     except Exception as e:  # noqa: BLE001 — a signal never fails a read
         log.debug("enumeration-shape check failed: %s", e)
 

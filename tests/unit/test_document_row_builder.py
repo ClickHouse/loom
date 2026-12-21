@@ -6,7 +6,6 @@ check on the write paths."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import time
 from datetime import datetime
 from typing import Any
@@ -14,7 +13,6 @@ from typing import Any
 import pytest
 
 from server.core.retention_stamps import STAMP_COLUMNS
-from server.knowledge.app import ingest_run
 from server.knowledge.app import writes as kh
 from server.knowledge.app.writes import _content_sha256
 from server.knowledge.domain import access_list
@@ -22,12 +20,16 @@ from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
+from tests.unit.embedder_tokens import CountsTokens
 from tests.unit.schema_ddl import column_names
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 ERASED = datetime(2026, 5, 1, 12, 0, 0)
 INGESTED = datetime(2026, 4, 1, 9, 0, 0)
 LISTED_ACCESS = access_list.AccessList(emails=("a@example.com",))
 LISTED = access_list.to_json(LISTED_ACCESS)
+# A mirror: the one namespace a document's permission list is stored in.
+MIRROR = "acl-0123456789abcdef01234567"
 
 
 def _doc(**over: Any) -> DocumentRow:
@@ -56,7 +58,7 @@ def _doc(**over: Any) -> DocumentRow:
 
 def test_builder_keys_are_the_schema_columns_a_writer_carries() -> None:
     row = documents_repo.build_document_row(
-        org="o", namespace="n", source_uri="u", content="c", version=1
+        prior=None, org="o", namespace="n", source_uri="u", content="c", version=1
     )
     # `ch.insert` sets the retention stamps on every row (`server/core/retention_stamps.py`).
     carried = [c for c in column_names("documents", materialized=False) if c not in STAMP_COLUMNS]
@@ -76,6 +78,24 @@ def test_builder_carries_an_existing_row_and_recomputes_the_hash() -> None:
             assert row[col] == getattr(doc, col), col
     renamed = documents_repo.build_document_row(doc, title="New", version=3)
     assert renamed["content_sha256"] == _content_sha256("New\nbody text")
+
+
+def test_new_text_resets_the_revision_columns_and_a_rewrite_of_the_same_text_keeps_them() -> None:
+    """A revision's change note and publisher describe its text: a version of other text
+    stores none unless it names its own, and a metadata-only rewrite keeps them."""
+    doc = _doc(change_note="adds the wait", published_by="human:dana")
+    kept = documents_repo.build_document_row(doc, version=2, tags=["moved"])
+    assert (kept["change_note"], kept["published_by"]) == ("adds the wait", "human:dana")
+    rewritten = documents_repo.build_document_row(doc, version=3, content="new text")
+    assert (rewritten["change_note"], rewritten["published_by"]) == ("", "")
+    named = documents_repo.build_document_row(
+        doc, version=4, content="new text", change_note="why", published_by="human:ed"
+    )
+    assert (named["change_note"], named["published_by"]) == ("why", "human:ed")
+    over = documents_repo.build_document_row(
+        prior=doc, org="o", namespace="n", source_uri="doc-a", content="body text", version=5
+    )
+    assert (over["change_note"], over["published_by"]) == ("", "")
 
 
 def test_builder_refuses_unknown_and_hash_fields() -> None:
@@ -137,11 +157,27 @@ def test_the_repo_reads_select_the_hash_the_erasure_stamp_and_the_permission_lis
 def _capture_inserts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
 
-    async def _one(row, *, over=0, retire_older=False, built_from="", chunked=False, ch=None):
+    async def _one(
+        row,
+        *,
+        admission,
+        over=0,
+        retire_older=False,
+        built_from="",
+        chunked=False,
+        ch=None,
+    ):
         rows.append(row)
 
     async def _many(
-        batch, *, over=None, retire_older=frozenset(), built_from=(), chunked=False, ch=None
+        batch,
+        *,
+        admission,
+        over=None,
+        retire_older=frozenset(),
+        built_from=(),
+        chunked=False,
+        ch=None,
     ):
         rows.extend(batch)
         return len(batch)
@@ -189,9 +225,10 @@ def test_a_metadata_edit_awaiting_publication_still_reindexes(monkeypatch) -> No
 
     reindexed: list[Any] = []
 
-    async def _upsert(inp, *, read_version=None):
+    async def _upsert(inp, *, read_version=None, review_route="", rewrite=False):
+        assert review_route == "internal:reindex" and rewrite  # screened as stored text
         reindexed.append((inp.title, read_version))
-        return type("Out", (), {"chunks_superseded": 2})()
+        return type("Out", (), {"chunks_superseded": 2, "revision": 1})()
 
     monkeypatch.setattr(documents_repo, "get_one", _get_one)
     monkeypatch.setattr(documents_repo, "insert_one", _pending)
@@ -226,7 +263,7 @@ def test_a_reindex_refused_after_the_edit_says_the_metadata_was_committed(
     async def _pending(row, **kw):
         raise PublicationPending()
 
-    async def _moved(inp, *, read_version=None):
+    async def _moved(inp, *, read_version=None, review_route="", rewrite=False):
         raise HeadMoved(inp.source_uri)
 
     monkeypatch.setattr(documents_repo, "get_one", _get_one)
@@ -259,9 +296,10 @@ def test_a_metadata_edit_with_nothing_changed_still_reindexes(monkeypatch) -> No
 
     reindexed: list[Any] = []
 
-    async def _upsert(inp, *, read_version=None):
+    async def _upsert(inp, *, read_version=None, review_route="", rewrite=False):
+        assert review_route == "internal:reindex" and rewrite  # screened as stored text
         reindexed.append(read_version)
-        return type("Out", (), {"chunks_superseded": 2})()
+        return type("Out", (), {"chunks_superseded": 2, "revision": 1})()
 
     monkeypatch.setattr(documents_repo, "get_one", _get_one)
     monkeypatch.setattr(kh, "handle_knowledge_upsert", _upsert)
@@ -394,7 +432,7 @@ def test_a_delete_retires_older_chunks_even_when_its_count_saw_none(monkeypatch)
 
     seen: list[bool] = []
 
-    async def _one(row, *, over=0, retire_older=False, built_from="", ch=None):
+    async def _one(row, *, admission, over=0, retire_older=False, built_from="", ch=None):
         seen.append(retire_older)
 
     async def _zero(*a, **kw):
@@ -416,7 +454,7 @@ def test_a_delete_retires_older_chunks_even_when_its_count_saw_none(monkeypatch)
     assert seen == [True]
 
 
-class _FakeEmbedder:
+class _FakeEmbedder(CountsTokens):
     model_name = "fake"
     dim = 4
 
@@ -508,26 +546,25 @@ def test_the_bulk_ops_commit_over_what_they_read_and_name_it(monkeypatch) -> Non
         )
     )
     add, delete = calls
-    assert add["over"] == {"doc-a": _doc().version}
+    assert add["over"] == {"doc-a": _doc().version, "doc-b": 0}  # 0: no row read
     assert list(add["built_from"]) == [_doc().doc_id]
     assert delete["over"] == {"doc-a": _doc().version}
     assert delete["retire_older"] == {"doc-a"}
 
 
-def test_a_delete_of_a_deleted_source_retires_only_its_leftovers(monkeypatch) -> None:
+def test_a_delete_of_a_deleted_source_retires_only_its_leftovers(monkeypatch, claims) -> None:
     """The latest row is a tombstone and live chunks remain: only versions up to the
     tombstone's go, so an upsert that inserted newer chunks and has not committed yet
     keeps them, stamped at the delete (under the Postgres authority its own retirement
     may still be owed, and restore finds the delete by that stamp), under the source's
-    claim. A source with no document row needs no claim: only its chunks older than the
-    orphan age go, since younger ones may be a first write's still to commit."""
+    claim. A source with no document row has only its chunks older than the orphan age
+    go, since younger ones may be a first write's still to commit."""
     from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput, KnowledgeDeleteInput
     from server.settings import settings
 
     rows = _capture_inserts(monkeypatch)
     gone = _doc().model_copy(update={"superseded_at": datetime(2026, 1, 2)})
     retired: list[tuple[str, Any, Any]] = []
-    claimed: list[str] = []
     many: list[dict[str, int]] = []
 
     async def _count(*a, **kw):
@@ -553,11 +590,6 @@ def test_a_delete_of_a_deleted_source_retires_only_its_leftovers(monkeypatch) ->
     async def _noop(*a, **kw):
         return None
 
-    @contextlib.asynccontextmanager
-    async def _claim(org, ns, uri):
-        claimed.append(uri)
-        yield True
-
     monkeypatch.setattr(knowledge_repo, "count_active_for_doc", _count)
     monkeypatch.setattr(knowledge_repo, "count_active_by_uri", _counts)
     monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", _one)
@@ -565,7 +597,6 @@ def test_a_delete_of_a_deleted_source_retires_only_its_leftovers(monkeypatch) ->
     monkeypatch.setattr(documents_repo, "get_one", _get_one)
     monkeypatch.setattr(documents_repo, "get_many_by_uris", _get_many)
     monkeypatch.setattr(datasets_repo, "forget_published", _noop)
-    monkeypatch.setattr(ingest_run, "claim_source", _claim)
 
     out = asyncio.run(
         kh.handle_knowledge_delete(KnowledgeDeleteInput(org="o", namespace="n", source_uri="doc-a"))
@@ -579,7 +610,10 @@ def test_a_delete_of_a_deleted_source_retires_only_its_leftovers(monkeypatch) ->
         )
     )
     assert rows == []  # nothing live to tombstone
-    assert claimed == ["doc-a", "doc-a"]  # the source with no row needs no claim
+    assert claims.taken() == [  # once per call, every source it names
+        ["knowledge-source:o:n:doc-a"],
+        ["knowledge-source:o:n:doc-a", "knowledge-source:o:n:doc-new"],
+    ]
     (single, bulk_a) = retired
     assert single == bulk_a == ("doc-a", gone.version + 1, gone.superseded_at)
     [orphans] = many  # its old enough chunks: versions below now less the orphan age
@@ -620,16 +654,11 @@ def test_a_delete_of_a_deleted_source_whose_chunks_are_all_newer_deletes_nothing
     async def _forget(org, ns, through, **kw):
         forgotten.append(dict(through))
 
-    @contextlib.asynccontextmanager
-    async def _claim(org, ns, uri):
-        yield True
-
     monkeypatch.setattr(knowledge_repo, "count_active_for_doc", _count)
     monkeypatch.setattr(knowledge_repo, "count_active_by_uri", _counts)
     monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", _noop)
     monkeypatch.setattr(documents_repo, "get_one", _get_one)
     monkeypatch.setattr(datasets_repo, "forget_published", _forget)
-    monkeypatch.setattr(ingest_run, "claim_source", _claim)
     out = asyncio.run(
         kh.handle_knowledge_delete(KnowledgeDeleteInput(org="o", namespace="n", source_uri="doc-a"))
     )
@@ -637,24 +666,25 @@ def test_a_delete_of_a_deleted_source_whose_chunks_are_all_newer_deletes_nothing
     assert forgotten == [{"doc-a": gone.version}]  # its datasets still go
 
 
-def test_a_source_restored_while_its_leftovers_wait_keeps_its_chunks(monkeypatch) -> None:
-    """Restore holds the source's claim from its read to its write-back: the delete reads
-    the document again under the claim, with sequential consistency, finds it live, and
-    retires nothing; it answers that nothing was deleted."""
+def test_a_source_written_while_its_leftovers_wait_keeps_its_chunks(monkeypatch, claims) -> None:
+    """A write that takes no claim (an older build's) lands between the delete's reads:
+    the delete reads the document again under the claim, with sequential consistency,
+    finds it live, and retires nothing; it answers that nothing was deleted, with the
+    live revision."""
     from server.core.ch import sequential_reads_active
     from server.knowledge.api.models_knowledge import KnowledgeDeleteInput
 
     gone = _doc().model_copy(update={"superseded_at": datetime(2026, 1, 2)})
-    reads = [gone, _doc()]  # deleted when the delete first reads it, restored by its claim
+    again = _doc(version=2, revision=2)
+    reads = [gone, again, again]  # deleted when the delete first reads it, then written again
     retired: list[Any] = []
-    held = {"now": False}
 
     async def _count(*a, **kw):
         return 2
 
     async def _get_one(*a, **kw):
-        if len(reads) == 1:  # the read again: under the claim, sequentially consistent
-            assert held["now"] and sequential_reads_active()
+        # every read under the claim, sequentially consistent
+        assert claims.held == {"knowledge-source:o:n:doc-a"} and sequential_reads_active()
         return reads.pop(0)
 
     async def _one(*a, **kw):
@@ -663,27 +693,22 @@ def test_a_source_restored_while_its_leftovers_wait_keeps_its_chunks(monkeypatch
     async def _noop(*a, **kw):
         return None
 
-    @contextlib.asynccontextmanager
-    async def _claim(org, ns, uri):
-        held["now"] = True
-        yield True
-        held["now"] = False
-
     monkeypatch.setattr(knowledge_repo, "count_active_for_doc", _count)
     monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", _one)
     monkeypatch.setattr(documents_repo, "get_one", _get_one)
     monkeypatch.setattr(datasets_repo, "forget_published", _noop)
-    monkeypatch.setattr(ingest_run, "claim_source", _claim)
     out = asyncio.run(
         kh.handle_knowledge_delete(KnowledgeDeleteInput(org="o", namespace="n", source_uri="doc-a"))
     )
     assert retired == [] and reads == []
     assert (out.deleted, out.chunks_tombstoned) == (False, 0)
+    assert (out.outcome, out.revision, out.written) == ("unchanged", 2, False)
 
 
-def test_a_bulk_delete_counts_a_source_restored_meanwhile_as_not_deleted(monkeypatch) -> None:
-    """Read again under its claim, a source a restore brought back is live: nothing of it
-    is retired, it counts 0, and its datasets stay; the other source's leftovers go."""
+def test_a_bulk_delete_counts_a_source_written_meanwhile_as_not_deleted(monkeypatch) -> None:
+    """Read again under its claim, a source a write that takes no claim wrote meanwhile
+    is live: nothing of it is retired, it counts 0, and its datasets stay; the other
+    source's leftovers go."""
     from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
 
     gone_a = _doc(source_uri="doc-a").model_copy(update={"superseded_at": datetime(2026, 1, 2)})
@@ -698,7 +723,7 @@ def test_a_bulk_delete_counts_a_source_restored_meanwhile_as_not_deleted(monkeyp
         return [gone_a, gone_b]
 
     async def _get_one(org, ns, uri, **kw):
-        return _doc(source_uri="doc-a") if uri == "doc-a" else gone_b  # doc-a restored
+        return _doc(source_uri="doc-a") if uri == "doc-a" else gone_b  # doc-a written again
 
     async def _one(org, ns, uri, **kw):
         retired.append(uri)
@@ -706,16 +731,11 @@ def test_a_bulk_delete_counts_a_source_restored_meanwhile_as_not_deleted(monkeyp
     async def _forget(org, ns, through, **kw):
         forgotten.append(dict(through))
 
-    @contextlib.asynccontextmanager
-    async def _claim(org, ns, uri):
-        yield True
-
     monkeypatch.setattr(knowledge_repo, "count_active_by_uri", _counts)
     monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", _one)
     monkeypatch.setattr(documents_repo, "get_many_by_uris", _get_many)
     monkeypatch.setattr(documents_repo, "get_one", _get_one)
     monkeypatch.setattr(datasets_repo, "forget_published", _forget)
-    monkeypatch.setattr(ingest_run, "claim_source", _claim)
     out = asyncio.run(
         kh.handle_knowledge_bulk_delete(
             KnowledgeBulkDeleteInput(org="o", namespace="n", source_uris=["doc-a", "doc-b"])
@@ -772,50 +792,34 @@ def test_a_deletes_first_reads_are_sequentially_consistent(monkeypatch, op: str)
 
 
 @pytest.mark.parametrize("op", ["delete", "bulk_delete"])
-def test_a_leftovers_claim_another_write_holds_answers_retryable(monkeypatch, op: str) -> None:
-    """The claim not held within its wait: a retryable 503 naming the op, nothing retired."""
-    from server.core.errors import BackendUnavailableError
+def test_a_claim_another_write_holds_answers_source_busy(monkeypatch, claims, op: str) -> None:
+    """The source's claim not held within its wait: a retryable 503 that says why, with
+    nothing read or retired."""
+    from server.core.errors import OverloadedError
     from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput, KnowledgeDeleteInput
 
-    gone = _doc().model_copy(update={"superseded_at": datetime(2026, 1, 2)})
-    retired: list[Any] = []
+    touched: list[str] = []
 
-    async def _count(*a, **kw):
-        return 2
+    async def _touch(*a, **kw):
+        touched.append("store")
 
-    async def _counts(*a, before_version=None, **kw):
-        return {"doc-a": 2}
-
-    async def _get_one(*a, **kw):
-        return gone
-
-    async def _get_many(*a, **kw):
-        return [gone]
-
-    async def _one(*a, **kw):
-        retired.append(kw)
-
-    @contextlib.asynccontextmanager
-    async def _busy(org, ns, uri):
-        yield False
-
-    monkeypatch.setattr(knowledge_repo, "count_active_for_doc", _count)
-    monkeypatch.setattr(knowledge_repo, "count_active_by_uri", _counts)
-    monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", _one)
-    monkeypatch.setattr(documents_repo, "get_one", _get_one)
-    monkeypatch.setattr(documents_repo, "get_many_by_uris", _get_many)
-    monkeypatch.setattr(ingest_run, "claim_source", _busy)
+    claims.busy.add("knowledge-source:o:n:doc-a")
+    monkeypatch.setattr(knowledge_repo, "count_active_for_doc", _touch)
+    monkeypatch.setattr(knowledge_repo, "count_active_by_uri", _touch)
+    monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", _touch)
+    monkeypatch.setattr(documents_repo, "get_one", _touch)
+    monkeypatch.setattr(documents_repo, "get_many_by_uris", _touch)
     call = (
         kh.handle_knowledge_delete(KnowledgeDeleteInput(org="o", namespace="n", source_uri="doc-a"))
         if op == "delete"
         else kh.handle_knowledge_bulk_delete(
-            KnowledgeBulkDeleteInput(org="o", namespace="n", source_uris=["doc-a"])
+            KnowledgeBulkDeleteInput(org="o", namespace="n", source_uris=["doc-a", "doc-b"])
         )
     )
-    with pytest.raises(BackendUnavailableError) as raised:
+    with pytest.raises(OverloadedError) as raised:
         asyncio.run(call)
-    assert raised.value.extra["operation"] == f"knowledge.{op}"
-    assert retired == []
+    assert raised.value.extra == {"retry_after_s": 2, "reason": "source_busy"}
+    assert touched == []
 
 
 def test_the_orphan_age_is_never_less_than_an_ingest_pass_and_the_skew_margin(
@@ -974,7 +978,7 @@ def test_a_delete_left_to_the_delivery_worker_forgets_its_datasets(monkeypatch) 
 
 
 def test_a_permission_list_is_written_only_by_the_writer_that_passes_it() -> None:
-    doc = _doc(access_json=LISTED)
+    doc = _doc(namespace=MIRROR, access_json=LISTED)
     assert documents_repo.build_document_row(doc, version=2)["access_json"] == ""
     kept = documents_repo.build_document_row(doc, version=2, access_json=LISTED)
     assert kept["access_json"] == LISTED
@@ -995,7 +999,7 @@ def test_a_metadata_edit_and_a_delete_write_no_permission_list(
     rows = _capture_inserts(monkeypatch)
 
     async def _get_one(*a: Any, **kw: Any) -> DocumentRow:
-        return _doc(access_json=LISTED)
+        return _doc(namespace=MIRROR, access_json=LISTED)
 
     async def _one_chunk(*a: Any, **kw: Any) -> int:
         return 1
@@ -1008,18 +1012,20 @@ def test_a_metadata_edit_and_a_delete_write_no_permission_list(
     monkeypatch.setattr(datasets_repo, "forget_published", _noop)
     asyncio.run(
         kh.handle_knowledge_update_metadata(
-            KnowledgeUpdateMetadataInput(org="o", namespace="n", source_uri="doc-a", title="New")
+            KnowledgeUpdateMetadataInput(org="o", namespace=MIRROR, source_uri="doc-a", title="New")
         )
     )
     asyncio.run(
-        kh.handle_knowledge_delete(KnowledgeDeleteInput(org="o", namespace="n", source_uri="doc-a"))
+        kh.handle_knowledge_delete(
+            KnowledgeDeleteInput(org="o", namespace=MIRROR, source_uri="doc-a")
+        )
     )
     assert [r["access_json"] for r in rows] == ["", ""]
 
 
 def _stub_upsert_over_a_listed_row(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _prior(*a: Any, **kw: Any) -> DocumentRow:
-        return _doc(access_json=LISTED)
+        return _doc(namespace=MIRROR, access_json=LISTED)
 
     async def _none(*a: Any, **kw: Any) -> None:
         return None
@@ -1046,7 +1052,7 @@ def test_an_upsert_writes_the_list_its_caller_passes_and_none_otherwise(
 
     rows = _capture_inserts(monkeypatch)
     _stub_upsert_over_a_listed_row(monkeypatch)
-    body = KnowledgeUpsertInput(org="o", namespace="n", source_uri="doc-a", content="new body")
+    body = KnowledgeUpsertInput(org="o", namespace=MIRROR, source_uri="doc-a", content="new body")
     asyncio.run(kh.handle_knowledge_upsert(body, **passed))
     # Over a listed prior row too: a list is never carried, only passed.
     assert [r["access_json"] for r in rows] == [written]
@@ -1059,8 +1065,13 @@ def test_a_metadata_edit_that_reindexes_writes_no_permission_list(
 
     rows = _capture_inserts(monkeypatch)
     _stub_upsert_over_a_listed_row(monkeypatch)
+
+    async def _newest(*a: Any, **kw: Any) -> DocumentRow:  # the reindex reads the edit's row
+        return DocumentRow(**rows[-1]) if rows else _doc(namespace=MIRROR, access_json=LISTED)
+
+    monkeypatch.setattr(documents_repo, "get_one", _newest)
     body = KnowledgeUpdateMetadataInput(
-        org="o", namespace="n", source_uri="doc-a", title="New", reindex=True
+        org="o", namespace=MIRROR, source_uri="doc-a", title="New", reindex=True
     )
     asyncio.run(kh.handle_knowledge_update_metadata(body))
     assert rows

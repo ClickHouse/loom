@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterable
+from datetime import datetime
 from typing import Any
 
 from server.code.domain.pr_lexemes import linked_issues, pr_lexemes
@@ -60,6 +61,7 @@ CODE_CHUNK_COLS: dict[str, Any] = {
     "context_source": "structural",
     "lexemes": "",
     "symbol_ids": [],
+    "doc_lines": [],
     "embedding": [],
     "embedding_dim": 0,
     "embed_attempts": 0,
@@ -167,7 +169,9 @@ CODE_PR_COLS: dict[str, Any] = {
     "deletions": 0,
     "merge_commit_sha": "",
     "merged_at": None,
-    "opened_at": None,
+    # The column's own DEFAULT toDateTime(0): open time unknown (git history records none).
+    # The column is not Nullable, so None fails the insert; the transport reads 0 as null.
+    "opened_at": datetime(1970, 1, 1),
     # App-tokenized title + description + linked-issue
     # titles, and the issues the description closes.
     "lexemes": "",
@@ -175,6 +179,9 @@ CODE_PR_COLS: dict[str, Any] = {
     # The branch the PR merged into (GitHub's base.ref);
     # '' = written before the column or not resolved.
     "target_branch": "",
+    # The branch the PR was opened from (GitHub's head.ref);
+    # '' = written before the column or not resolved.
+    "head_ref": "",
     "tombstoned_at": None,
     "created_at": None,
     "version": 0,
@@ -371,9 +378,14 @@ CODE_TEST_FACETS_COLS: dict[str, Any] = {
     "version": 0,
 }
 
+# loom.code_contract_facets has the columns and defaults of the test facets, so a row's
+# key, the per-file key-diff and the tombstones are the same.
+CODE_CONTRACT_FACETS_COLS: dict[str, Any] = dict(CODE_TEST_FACETS_COLS)
+
 
 _TABLE_COLS: dict[str, dict[str, Any]] = {
     "code_test_facets": CODE_TEST_FACETS_COLS,
+    "code_contract_facets": CODE_CONTRACT_FACETS_COLS,
     "code_files": CODE_FILE_COLS,
     "code_chunks": CODE_CHUNK_COLS,
     "code_symbols": CODE_SYMBOL_COLS,
@@ -405,6 +417,27 @@ _TABLE_COLS: dict[str, dict[str, Any]] = {
 # mind; moved_of() refuses to touch these columns.
 VERSION_INVARIANT_COLS: dict[str, frozenset[str]] = {
     "code_chunks": frozenset({"content", "content_hash", "lexemes", "path", "chunk_id"}),
+    # Every copy of a key is one event a hook posted again under one token identity
+    # (`code.hook_events`): a re-post repeats the event, so its copies differ only in
+    # `ingested_at`.
+    "code_hook_events": frozenset(
+        {
+            "ts",
+            "session_id",
+            "event_id",
+            "decision",
+            "reason",
+            "follow",
+            "follows_event",
+            "follows_trace",
+            "tool",
+            "client",
+            "actor",
+            "tokens",
+            "answer_tokens",
+            "answer_tool",
+        }
+    ),
 }
 
 
@@ -473,6 +506,7 @@ def pr_history_row(
     linked: list[int] | None = None,
     issue_titles: Iterable[str] = (),
     target_branch: str = "",
+    head_ref: str = "",
 ) -> dict[str, Any]:
     """One full `code_pr_history` row (every persisted column) with lexemes
     and linked_issues derived here. `linked` overrides the numbers parsed
@@ -497,4 +531,5 @@ def pr_history_row(
         lexemes=pr_lexemes(title, body_excerpt, issue_titles),
         linked_issues=[int(n) for n in numbers],
         target_branch=str(target_branch or ""),
+        head_ref=str(head_ref or ""),
     )

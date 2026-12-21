@@ -1,7 +1,8 @@
 """`memory.proposals` lists, on each row it returns, the state of the regression suite
 that covers the row's key for the row's stored content: read after `only` and `limit`,
-in one statement when no listed key is covered and one more otherwise, from the function
-and the deciding set `knowledge.suites.results` answers with."""
+in one statement when no listed key is covered, and otherwise one more for the pins of the
+covering revisions and one for the counts, from the function and the deciding set
+`knowledge.suites.results` answers with."""
 
 from __future__ import annotations
 
@@ -21,10 +22,13 @@ from server.memory.app import proposals, proposals_ops
 from server.memory.domain.proposal_policy import ProposalPolicy
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.proposal_history import no_text_history
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 _SUITES = "FROM loom.knowledge_suites "
+# The read of the pins a covering suite's revision holds: no case of these suites holds one.
+_PINS = "AS pinned FROM loom.knowledge_suites"
 _RESULTS = "FROM loom.knowledge_suite_results"
 _PAIRS = "{pairs:Array(Tuple(UUID, UInt64))}"
 _HASH, _OTHER_HASH = "a" * 64, "b" * 64
@@ -104,6 +108,7 @@ def _ch(
         RecordingCH()
         # First: the results statement counts its sets, and the count route follows.
         .on(_RESULTS, groups if callable(groups) else _of_keys)
+        .on(_PINS, [])
         .on(_SUITES, suites if callable(suites) else list(suites))
         # No two keys hold one text.
         .on("groupArraySorted", [])
@@ -144,6 +149,8 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
                 noted.append((op, effect))
 
         monkeypatch.setattr(proposals, "graded_counts", _graded)
+
+        no_text_history(monkeypatch)
         monkeypatch.setattr(proposals_ops.degradations, "partial", _note)
         monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
         monkeypatch.setattr(proposals_ops, "request_scope", lambda: scope)
@@ -157,6 +164,11 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
 _FIVE = [_located(i, f"billing/plans/{name}") for i, name in enumerate("abcde")]
 
 
+def _heads(ch: RecordingCH) -> list[Any]:
+    """The statements that read the suites' heads, the pins read left out."""
+    return [s for s in ch.statements(_SUITES) if _PINS not in s.sql]
+
+
 def _states(out: MemoryProposalsOutput) -> dict[str, str | None]:
     return {p.memory_key: p.checks.state if p.checks else None for p in out.proposals}
 
@@ -166,7 +178,7 @@ async def test_the_listing_reads_checks_for_the_returned_rows_only(listing: Any)
     results read."""
     ch = _ch(_FIVE, groups=[_group("billing/plans/b", (3, 0, 0))])
     out = await listing(ch, limit=2)
-    [heads] = ch.statements(_SUITES)
+    [heads] = _heads(ch)
     [counts] = ch.statements(_RESULTS)
     assert counts.params["keys"] == ["billing/plans/a", "billing/plans/b"]
     for statement in (heads, counts):
@@ -183,6 +195,7 @@ async def test_the_listing_reads_checks_for_the_returned_rows_only(listing: Any)
         "failed": 0,
         "unavailable": 0,
         "required": False,
+        "drifted": 0,
     }
 
     # `only` drops rows before the page is cut: the read names what the answer keeps.
@@ -214,7 +227,7 @@ async def test_no_covering_suite_reads_one_statement(listing: Any) -> None:
     for suites in ([_BILLING], []):
         ch = _ch(rows, suites=suites)
         out = await listing(ch)
-        assert len(ch.statements(_SUITES)) == 1 and ch.statements(_RESULTS) == []
+        assert len(_heads(ch)) == 1 and ch.statements(_RESULTS) == []
         assert _states(out) == {"lesson_deploy": None, "billing/refunds-old": None}
 
     # One covered key beside an uncovered one: the results read names the covered key.
@@ -233,12 +246,19 @@ async def test_the_listing_selects_no_case_ids_or_text(listing: Any) -> None:
     """Fails when a read of the listing selects `case_ids`, `baseline` or `cases`."""
     ch = _ch(_FIVE[:1], groups=[_group("billing/plans/a", (2, 1, 0))])
     await listing(ch)
-    [heads] = ch.statements(_SUITES)
+    [heads] = _heads(ch)
     [counts] = ch.statements(_RESULTS)
     for statement in (heads, counts):
         assert _NOT_READ.search(statement.sql) is None, statement.sql
     assert "memory_keys, memory_key_prefixes" in heads.sql
     assert "argMax(candidate, " in counts.sql and "LIMIT {lim:UInt32}" in counts.sql
+    # The pins read reads the case text inside the statement and answers a pinned case's
+    # id and pins alone.
+    [pins] = ch.statements(_PINS)
+    assert pins.params["revisions"] == [("billing", 5)]
+    selected = pins.sql.split(" FROM ")[0]
+    assert "JSONExtractRaw(c, 'case_id')" in selected and "JSONExtractRaw(c, 'pins')" in selected
+    assert not re.search(r"\b(prompt|expectation|withdrawn|origin)\b", pins.sql)
 
 
 async def test_an_unreadable_checks_read_degrades_the_listing(listing: Any) -> None:
@@ -331,11 +351,11 @@ def test_the_state_is_the_one_the_results_read_derives(
     """Fails when `for_keys` derives a state `suite_state.state` would not from the
     deciding group and the presence of another."""
     suites = [{**_BILLING, "memory_keys": ["k"]}]
-    ch = RecordingCH().on(_SUITES, suites).on(_RESULTS, groups)
+    ch = RecordingCH().on(_PINS, []).on(_SUITES, suites).on(_RESULTS, groups)
     out = asyncio.run(suite_checks.for_keys("o", "n", [("k", _HASH), ("free", _HASH)], ch=ch))
     # The key no suite covers has no entry.
     assert {content: astuple(c) for content, c in out.items()} == {
-        ("k", _HASH): ("billing", 5, state, *counts, False)
+        ("k", _HASH): ("billing", 5, state, *counts, False, 0)
     }
 
 
@@ -344,7 +364,7 @@ async def test_long_keys_are_read_in_slices() -> None:
     limit, or a slice's groups are lost."""
     keys = [f"billing/plans/{i:04d}" + "k" * 1000 for i in range(120)]
     assert not ch_params.fits(keys)
-    ch = RecordingCH().on(_SUITES, [_BILLING])
+    ch = RecordingCH().on(_PINS, []).on(_SUITES, [_BILLING])
     ch.on(_RESULTS, lambda _sql, params: [_group(key, (3, 0, 0)) for key in params["keys"]])
     out = await suite_checks.for_keys("o", "n", [(key, _HASH) for key in keys], ch=ch)
     reads = ch.statements(_RESULTS)
@@ -362,12 +382,12 @@ async def test_a_read_past_the_group_bound_is_refused_not_cut(
     groups = [_group("k", (3, 0, 0), revision=revision) for revision in (1, 2, 3)]
     ch = RecordingCH().on(_RESULTS, lambda _sql, params: groups[: params["lim"]])
     with pytest.raises(RuntimeError, match="more than 2 groups"):
-        await store.newest_counts("o", "n", ["k"], ch=ch)
+        await store.newest_counts("o", "n", ["k"], target_kind="memory", ch=ch)
     [read] = ch.statements(_RESULTS)
     assert read.params["lim"] == 3
     # At the bound the groups are answered whole.
     ch = RecordingCH().on(_RESULTS, groups[:2])
-    assert await store.newest_counts("o", "n", ["k"], ch=ch) == groups[:2]
+    assert await store.newest_counts("o", "n", ["k"], target_kind="memory", ch=ch) == groups[:2]
 
 
 async def test_a_slice_past_the_group_bound_is_read_again_in_halves(
@@ -383,7 +403,7 @@ async def test_a_slice_past_the_group_bound_is_read_again_in_halves(
         return [_group(key, (3, 0, 0)) for key in params["keys"]][: params["lim"]]
 
     ch = RecordingCH().on(_RESULTS, _answer)
-    rows = await store.newest_counts("o", "n", keys, ch=ch)
+    rows = await store.newest_counts("o", "n", keys, target_kind="memory", ch=ch)
     assert [row["memory_key"] for row in rows] == keys
     assert [read.params["keys"] for read in ch.statements(_RESULTS)] == [
         keys,
@@ -403,7 +423,7 @@ async def test_a_slice_past_the_group_bound_is_read_again_in_halves(
 
     ch = RecordingCH().on(_RESULTS, _crowded)
     with pytest.raises(store.GroupBoundError, match="more than 2 groups"):
-        await store.newest_counts("o", "n", ["k1", "k2"], ch=ch)
+        await store.newest_counts("o", "n", ["k1", "k2"], target_kind="memory", ch=ch)
     assert ch.statements(_RESULTS)[-1].params["keys"] == ["k2"]
 
 
@@ -421,8 +441,11 @@ def _set(
     namespace: str = "n",
 ) -> str:
     ids = ["card-number", "old-window", "refund-window"]
+    # The columns a result set names; `target_kind` takes its default.
     return (
-        "INSERT INTO loom.knowledge_suite_results VALUES "
+        "INSERT INTO loom.knowledge_suite_results (org, namespace, suite, memory_key, "
+        "content_sha256, suite_revision, case_ids, candidate, baseline, config, runner, "
+        "recorded_at) VALUES "
         f"('o', '{namespace}', '{suite}', '{key}', '{sha}', {revision}, {ids}, {candidate}, "
         f"['pass', '', 'fail'], {{'model': 'm-1'}}, 'runner', '{at}')"
     )
@@ -451,7 +474,7 @@ def test_the_counts_are_those_of_the_set_the_results_read_takes() -> None:
     ]
     local = LocalCH(ddl("knowledge_suite_results"), *sets)
     keys = ["billing/refunds", "billing/plans/pro", "billing/none"]
-    rows = asyncio.run(store.newest_counts("o", "n", keys, ch=local))
+    rows = asyncio.run(store.newest_counts("o", "n", keys, target_kind="memory", ch=local))
     read = {
         (r["memory_key"], r["content_sha256"], int(r["suite_revision"])): tuple(
             int(r[column]) for column in ("sets", "passed", "failed", "unavailable")
@@ -466,7 +489,9 @@ def test_the_counts_are_those_of_the_set_the_results_read_takes() -> None:
         ("billing/plans/pro", _HASH, 5): (1, 3, 0, 0),
     }
     for (key, sha, revision), counts in read.items():
-        deciding, _ = asyncio.run(store.sets_for("o", "n", key, "billing", sha, revision, ch=local))
+        deciding, _ = asyncio.run(
+            store.sets_for("o", "n", key, "billing", sha, revision, target_kind="memory", ch=local)
+        )
         assert deciding is not None
         assert counts == tuple(
             int(deciding[column]) for column in ("sets", "passed", "failed", "unavailable")

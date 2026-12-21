@@ -130,7 +130,10 @@ def test_no_plugin_and_no_entry_names_both_fixes(tmp_path: Path) -> None:
     checks = dc.claude_code_checks(tmp_path, "https://loom.test")
     assert _grades(checks)["client:claude-code:mcp"] == "WARN"
     d = _detail(checks, "client:claude-code:mcp")
-    assert "claude plugin install loom@loom" in d and "loom install --client claude-code" in d
+    assert (
+        "claude plugin install clickhouse-loom@loom" in d
+        and "loom install --client claude-code" in d
+    )
 
 
 def _cfg(home: Path, token: str) -> None:
@@ -148,6 +151,19 @@ def test_stale_loom_token_shadowing_the_config_file_is_named(tmp_path: Path) -> 
     assert "grep -l LOOM_API_KEY" in d
 
 
+def test_the_shadow_check_names_the_config_file_the_run_read(tmp_path: Path) -> None:
+    """Fails when the check names `~/.loom/config.json` for a token held by the file
+    `LOOM_CONFIG_FILE` names. The name is all this case holds: a token whose source is
+    that file is the file's own, so the check reports no second token for it whichever
+    name its source is compared with."""
+    work = tmp_path / "work.json"
+    work.write_text(json.dumps({"token": "fresh"}))
+    env = {"LOOM_CONFIG_FILE": str(work), "LOOM_API_KEY": "stale"}
+    out = dc.token_shadow_check("stale", "LOOM_API_KEY", tmp_path, env)
+    detail = _detail(out, "client:token-shadow")
+    assert detail.startswith(f"{work} `token` hold(s) a different token")
+
+
 def test_claude_code_settings_env_token_is_seen_even_when_this_shell_lacks_it(
     tmp_path: Path,
 ) -> None:
@@ -161,6 +177,16 @@ def test_claude_code_settings_env_token_is_seen_even_when_this_shell_lacks_it(
     out = dc.token_shadow_check("fresh", "~/.loom/config.json", tmp_path, {})
     assert _grades(out)["client:token-shadow"] == "WARN"
     assert "~/.claude/settings.json env.LOOM_API_KEY" in _detail(out, "client:token-shadow")
+    # CLAUDE_CONFIG_DIR moves the file, and the grep names it quoted.
+    config = tmp_path / "claude config"
+    config.mkdir()
+    (config / "settings.json").write_text(json.dumps({"env": {"LOOM_API_KEY": "old"}}))
+    env = {"CLAUDE_CONFIG_DIR": str(config)}
+    detail = _detail(
+        dc.token_shadow_check("fresh", "~/.loom/config.json", tmp_path, env), "client:token-shadow"
+    )
+    assert f"{config / 'settings.json'} env.LOOM_API_KEY" in detail
+    assert f"~/.bashrc '{config / 'settings.json'}'`" in detail
 
 
 def test_matching_copies_and_a_single_source_are_silent(tmp_path: Path) -> None:

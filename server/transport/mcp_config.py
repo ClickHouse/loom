@@ -1,6 +1,6 @@
 """MCP transport — constants and JSON-RPC envelope helpers.
 
-Leaf module: pure constants + tiny envelope helpers, no imports back into
+Pure constants + tiny envelope helpers, no imports back into
 ``server.transport.mcp``. The dispatch loop and helper modules import from
 here.
 """
@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from server import __version__
+from server.core.listed_names import shown_name
 
 MCP_PROTOCOL_VERSION = "2025-11-25"
 SERVER_INFO = {"name": "loom", "version": __version__}
@@ -72,13 +73,12 @@ def requested_meta_version(payload: Any) -> str | None:
 
 def unsupported_version_error(req_id: Any, requested: Any) -> dict[str, Any]:
     """`UnsupportedProtocolVersionError` (-32022): the recognised modern error
-    that tells a 2026-07-28 client which versions to retry with."""
-    return _err(
-        req_id,
-        UNSUPPORTED_PROTOCOL_VERSION,
-        "Unsupported protocol version",
-        {"supported": list(MCP_SUPPORTED_PROTOCOL_VERSIONS), "requested": requested},
-    )
+    that tells a 2026-07-28 client which versions to retry with. It repeats the version
+    asked for only when that can be listed (`shown_name`)."""
+    data: dict[str, Any] = {"supported": list(MCP_SUPPORTED_PROTOCOL_VERSIONS)}
+    if shown_name(requested) is not None:
+        data["requested"] = requested
+    return _err(req_id, UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version", data)
 
 
 def cache_hints(ttl_ms: int, scope: str) -> dict[str, Any]:
@@ -92,9 +92,10 @@ def cache_hints(ttl_ms: int, scope: str) -> dict[str, Any]:
 # Writes are attributed to the actual client (Cursor, Claude Code, and others), not a
 # blanket default. The `initialize` handshake's `params.clientInfo.name` is
 # the only self-identification the protocol gives us; we slugify it into an
-# agent id. The transport is stateless, so we cache the name against the
-# `Mcp-Session-Id` header to correlate `initialize` with later `tools/call`
-# POSTs. A cache miss falls back to the default agent — never a regression.
+# agent id. The transport is stateless, so we keep the name for the caller's
+# session (the token's org, subject and pinned end user and the `Mcp-Session-Id`
+# header together) to correlate `initialize` with later `tools/call` POSTs. A miss
+# reads the agent a server-assigned id names, else the default agent.
 
 _DEFAULT_MCP_AGENT = "claude-desktop"
 
@@ -130,9 +131,11 @@ UNSUPPORTED_PROTOCOL_VERSION = -32022
 # loom_activate or loom_op's catalog, so the batch length bounds one request's work.
 MAX_BATCH_ENTRIES = 64  # not a setting: a protocol bound, not a deployment's capacity
 
-# Id of a transport-level error frame when the request carried none. MCP
-# narrows `JSONRPCError.id` to string | number, so `null` is
-# never an option.
+# Id of a transport-level error frame when the request carried none, or one no answer
+# can return (`mcp_op.invalid_request_id`). MCP narrows `JSONRPCError.id` to
+# string | number, so `null` is never an option. The id is the transport's own: the id
+# rule refuses a request that uses it, so an answer under it is paired with its request
+# by position (a batch's answers keep request order), never with another request's id.
 _TRANSPORT_ERROR_ID = "loom-transport"
 
 

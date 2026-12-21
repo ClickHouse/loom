@@ -11,6 +11,14 @@ boot is not acceptable, so a migration only declares the target:
 That `CREATE TABLE` is the one place the target DDL lives. The runner and the
 operator tool (`scripts/ops/table_rebuild.py`) both read it from the file.
 
+A statement before the target is a step on the table's old layout, for rows the
+new key would read differently (`steps_before`). It runs where the rows are
+copied: the tool runs it on the live table before its copy and before its swap,
+then reading the old table into the new one after it; the runner runs it only
+where it copies the rows itself (chDB). A step must change no read under the old
+key, and a rerun must write nothing there, or after the swap only rows the new
+key collapses.
+
 What the runner does with each declared table:
 
 - its live sorting and partition key already match the target (the operator
@@ -37,7 +45,8 @@ import json
 import re
 import signal
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -59,8 +68,11 @@ TOOL = "scripts/ops/table_rebuild.py"
 _DIRECTIVE_RE = re.compile(
     r"^--[ \t]*loom:[ \t]*rebuild-if-empty[ \t]+(\w+)[ \t]*(?:--.*)?$", re.MULTILINE
 )
-_TARGET_RE = re.compile(r"^\s*CREATE\s+TABLE\s+loom\.(\w+)\s*\(", re.IGNORECASE)
+_CREATE_RE = re.compile(
+    r"^\s*CREATE\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?loom\.(\w+)\s*\(", re.IGNORECASE
+)
 _ORDER_RE = re.compile(r"^\s*ORDER BY\s+(.+?)\s*$", re.MULTILINE)
+_VERSION_RE = re.compile(r"\bENGINE\s*=\s*ReplacingMergeTree\(\s*`?(\w*)", re.IGNORECASE)
 _PARTITION_RE = re.compile(r"^\s*PARTITION BY\s+(.+?)\s*$", re.MULTILINE)
 CONSISTENT = {"select_sequential_consistency": 1}
 
@@ -84,8 +96,14 @@ def declared_tables(sql: str) -> list[str]:
 
 def target_table(stmt: str) -> str | None:
     """`x` for a bare `CREATE TABLE loom.x (` statement (no IF NOT EXISTS), else None."""
-    m = _TARGET_RE.match(stmt)
-    return m.group(1) if m else None
+    m = _CREATE_RE.match(stmt)
+    return m.group(2) if m and not m.group(1) else None
+
+
+def created_table(stmt: str) -> str | None:
+    """`x` for a `CREATE TABLE [IF NOT EXISTS] loom.x (` statement, else None."""
+    m = _CREATE_RE.match(stmt)
+    return m.group(2) if m else None
 
 
 def _split_top(expr: str) -> list[str]:
@@ -131,6 +149,21 @@ def layout_of(stmt: str) -> Layout:
         sorting_key=_key(order.group(1)) if order else "",
         partition_key=_key(part.group(1)) if part else "",
     )
+
+
+def version_column(stmt: str) -> str:
+    """The column a target statement's ReplacingMergeTree keeps the newest row by: its
+    first engine argument, or '' when it has none (the last insert wins)."""
+    m = _VERSION_RE.search(stmt)
+    return m.group(1) if m else ""
+
+
+def without_partition_key(stmt: str) -> str:
+    """`stmt` without the `PARTITION BY` line `layout_of` reads; unchanged if it has none."""
+    part = _PARTITION_RE.search(stmt)
+    if part is None:
+        return stmt
+    return stmt[: part.start()] + stmt[part.end() :].removeprefix("\n")
 
 
 def twin_statement(stmt: str, table: str, twin: str) -> str:
@@ -198,30 +231,41 @@ def row_count(ch: Any, table: str) -> int:
     return int(ch.query(f"SELECT count() FROM loom.{table}", settings=CONSISTENT).result_rows[0][0])
 
 
+# A table's columns as `columns` returns them, by name in position order.
+COLUMNS_SQL = (
+    "SELECT name, type, default_kind, default_expression, compression_codec "
+    "FROM system.columns WHERE database = currentDatabase() AND table = {t:String} "
+    "ORDER BY position"
+)
+
+
 def columns(ch: Any, table: str) -> dict[str, tuple[Any, ...]]:
     """name -> (type, default kind, default expression, codec). Order is left
     out: a column added by ALTER sits last on an old deployment and in place on
     a fresh one, and every reader and writer names its columns."""
-    rows = ch.query(
-        "SELECT name, type, default_kind, default_expression, compression_codec "
-        "FROM system.columns WHERE database = currentDatabase() AND table = {t:String} "
-        "ORDER BY position",
-        parameters={"t": table},
-    ).result_rows
+    rows = ch.query(COLUMNS_SQL, parameters={"t": table}).result_rows
     return {str(r[0]): tuple(r[1:]) for r in rows}
 
 
+def insertable(cols: Mapping[str, tuple[Any, ...]]) -> list[str]:
+    """The columns of `cols` (as `columns` returns them) an INSERT may name: every one
+    but MATERIALIZED and ALIAS, which the server computes and refuses to be given."""
+    return [n for n, c in cols.items() if c[1:2] not in (("MATERIALIZED",), ("ALIAS",))]
+
+
 def insertable_columns(ch: Any, table: str) -> list[str]:
-    """The columns an INSERT may name: every one but MATERIALIZED and ALIAS,
-    which the server computes and refuses to be given."""
-    return [
-        n for n, c in columns(ch, table).items() if c[1:2] not in (("MATERIALIZED",), ("ALIAS",))
-    ]
+    return insertable(columns(ch, table))
 
 
 def same_columns(ch: Any, table: str, twin: str) -> None:
     """Raise unless `twin` has exactly the columns of `table`."""
-    have, want = columns(ch, table), columns(ch, twin)
+    require_same(table, columns(ch, table), columns(ch, twin))
+
+
+def require_same(
+    table: str, have: Mapping[str, tuple[Any, ...]], want: Mapping[str, tuple[Any, ...]]
+) -> None:
+    """Raise unless the twin's columns `want` are exactly `table`'s, `have`."""
     if have != want:
         diff = sorted(n for n in set(have) | set(want) if have.get(n) != want.get(n))
         raise RuntimeError(
@@ -314,19 +358,30 @@ def apply(ch: Any, table: str, stmt: str) -> None:
         raise RebuildBlocked(
             f"loom.{table} holds rows; run {TOOL} --table {table} --dry-run, then --yes, first"
         )
+    create, settings = twin_ddl(ch, table, stmt)
+    exchange_twin(ch, table, create, settings, copy_rows=kind == "blocked")
+
+
+def exchange_twin(
+    ch: Any, table: str, create: str, settings: dict[str, int], *, copy_rows: bool = False
+) -> None:
+    """Create `loom.<table>_rebuild` with `create`, exchange it in and drop the old
+    table. `copy_rows` copies the table's rows into the twin first (chDB only,
+    `copies_at_boot`); without it the table is empty."""
+    twin = table + TWIN_SUFFIX
+    copies = copies_at_boot()
     if live_layout(ch, twin) is not None:
         # On chDB that twin is the copy of a boot that stopped before its exchange.
         if row_count(ch, twin) and not copies:
             raise RebuildBlocked(f"loom.{twin} holds rows: a {TOOL} run is in progress")
         ch.command(f"DROP TABLE loom.{twin} SYNC")
-    create, settings = twin_ddl(ch, table, stmt)
     ch.command(create, settings=settings or None)
     same_columns(ch, table, twin)
-    if kind == "blocked":
+    if copy_rows:
         ch.command(copy_sql(table, twin, insertable_columns(ch, table)))
     ch.command(f"EXCHANGE TABLES loom.{table} AND loom.{twin}")
     # A write that raced the exchange of an empty table sits in the old one; move it over.
-    if kind == "empty" and row_count(ch, twin):
+    if not copy_rows and row_count(ch, twin):
         ch.command(copy_sql(twin, table, insertable_columns(ch, table)))
     ch.command(f"DROP TABLE loom.{twin} SYNC")
 
@@ -335,6 +390,43 @@ def targets_in(sql: str, stmts: Iterable[str]) -> dict[str, str]:
     """{statement: table} for the statements of `stmts` that are declared targets."""
     tables = set(declared_tables(sql))
     return {s: t for s in stmts if (t := target_table(s)) in tables}
+
+
+def steps_before(stmts: Iterable[str], targets: Mapping[str, str]) -> dict[str, str]:
+    """{statement: table} for the statements of `stmts` before each target of `targets`
+    (`targets_in`) and after the one before it: the steps on that table's old layout."""
+    steps: dict[str, str] = {}
+    pending: list[str] = []
+    for s in stmts:
+        if s in targets:
+            steps |= dict.fromkeys(pending, targets[s])
+            pending = []
+        else:
+            pending.append(s)
+    return steps
+
+
+def statements_to_run(
+    stmts: list[str], targets: Mapping[str, str], states: Mapping[str, tuple[str, int]]
+) -> list[str]:
+    """The statements of a declaring file the runner runs: `stmts` without the steps of a
+    table whose rows it does not copy itself (`states` from `preflight`), since a step runs
+    with the copy. On a server the tool ran them, and N-1 writes on the new key since its
+    swap; an empty or missing table holds no row to step on."""
+    left_out = {s: t for s, t in steps_before(stmts, targets).items() if states[t][0] != "blocked"}
+    for t, n in Counter(t for t in left_out.values() if states[t][0] == "matches").items():
+        print(
+            f"    · loom.{t}: {n} step(s) on the old layout left out; they ran with the copy "
+            "into the target layout"
+        )
+    return [s for s in stmts if s not in left_out]
+
+
+def find_steps(table: str, file: str, mig_dir: Path = MIGRATIONS_DIR) -> list[str]:
+    """The steps on `table`'s old layout in its declaring `file` (`find_target`), in order."""
+    sql = (mig_dir / file).read_text("utf-8")
+    stmts = split_statements(sql)
+    return [s for s, t in steps_before(stmts, targets_in(sql, stmts)).items() if t == table]
 
 
 # -- What the operator rebuild tools share ------------------------------------
@@ -420,10 +512,19 @@ def swap_in(ch: Any, table: str) -> None:
         log("could not stop merges on the rollback copy:", str(e)[:120])
 
 
-def guidance(table: str, run: str, live: bool | None, twin: bool | None, pre: bool | None) -> str:
+def guidance(
+    table: str,
+    run: str,
+    live: bool | None,
+    twin: bool | None,
+    pre: bool | None,
+    *,
+    steps: bool = False,
+) -> str:
     """The next step from what the three names hold. `live` / `twin` / `pre`: None
     when the name is absent, else whether it holds the target layout; `run` is the
-    tool's command line up to its flags. Pure."""
+    tool's command line up to its flags; `steps`: the declaring file has steps on the
+    old layout, whose run after a swap reads the rollback copy. Pure."""
     tw, pr = f"loom.{table}{TWIN_SUFFIX}", f"loom.{table}{PRE_SUFFIX}"
     if live is None:
         return f"loom.{table} is absent: inspect {tw} and {pr} by hand before anything else"
@@ -440,7 +541,13 @@ def guidance(table: str, run: str, live: bool | None, twin: bool | None, pre: bo
             f"either by hand"
         )
     if live and pre is not None:
-        return f"swapped: `{run} --rollback --yes` undoes it, `--drop-pre-rebuild --yes` keeps it"
+        kept = f"swapped: `{run} --rollback --yes` undoes it, `--drop-pre-rebuild --yes` keeps it"
+        if steps and pre is False:
+            kept += (
+                f"; a run stopped after its exchange is finished first by `{run} --yes`, "
+                f"which runs the steps on the old layout again, reading {pr}"
+            )
+        return kept
     if live:
         return "on the target layout; nothing to do"
     if pre:

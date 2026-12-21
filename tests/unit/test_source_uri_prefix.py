@@ -31,7 +31,7 @@ from server.knowledge.domain.assigned_source import (
     AssignedSourceConfig,
     encode_assigned_source,
 )
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store.sources import DirectoryRow
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.principals import acting_as, principal
@@ -53,6 +53,7 @@ def _assigned(name: str = "notes", source_id: str = SOURCE_ID) -> KnowledgeSourc
         source_id=source_id,
         worker_subject="sa:fleet:scout",
         registrant="sa:host-control",
+        access=NAMESPACE_ACCESS,
         config=AssignedSourceConfig(
             version=1,
             reader="pages",
@@ -277,7 +278,7 @@ def test_the_sources_listing_prints_each_sources_prefix(
     """Fails when `loom knowledge source list` drops the field from what it prints, or
     prints a prefix for a source that has none."""
     answer = {"sources": [entry.model_dump(mode="json") for entry in _listed().values()]}
-    monkeypatch.setattr(cli, "resolve_token", lambda token: ("t", "flag"))
+    monkeypatch.setattr(cli, "connect", lambda args: ("t", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", lambda url, op, body, token: (200, answer))
     args = SimpleNamespace(token="t", org=ORG, namespace=HOME, server_url="http://loom.invalid")

@@ -19,6 +19,7 @@ from server.cli import cell_control
 from server.cli import cell_restore_pg as local
 from server.cli._ch import OrgNotHeld, check_org_free, connect_verified, disconnect, writes
 from server.core import cell, cell_identity, pg, retirement
+from server.core.background import retrieve_task
 from server.router import directory
 from server.router import restore as protocol
 from server.settings import settings
@@ -52,7 +53,7 @@ class Budget:
 
     async def call[T](self, work: Awaitable[T], *, cleanup: bool = False) -> T:
         task = asyncio.create_task(cell_control.captured(lambda: _admitted(work, cleanup)))
-        task.add_done_callback(pg.retrieve_task)
+        task.add_done_callback(retrieve_task)
         try:
             done, _ = await asyncio.wait({task}, timeout=self.left(cleanup=cleanup))
             if not done:
@@ -117,7 +118,7 @@ def _refusal(status: int, answer: Any) -> ValueError:
 def _args_problem(args: argparse.Namespace) -> str:
     if not cell_identity.is_cell_name(args.cell) or args.cell != settings.cell:
         return "--cell must name this configuration's LOOM_CELL"
-    if settings.storage_authority != "postgres" or not settings.pg_dsn:
+    if not pg.enabled() or not settings.pg_dsn:
         return "restore needs Postgres authority and this cell's LOOM_PG_DSN"
     if not math.isfinite(args.wait) or args.wait <= 0:
         return "--wait must be finite and positive"
@@ -420,6 +421,27 @@ def _failed(error: BaseException, outcome: str) -> int:
     return 1
 
 
+# Feed reads of the sync worker's load; each reads up to FEED_PAGES pages.
+_LOAD_ROUNDS = 100  # not a setting: a bound on one restore's reads, not on serving
+
+
+async def _load_orgs(cell_name: str) -> bool:
+    """Read the router's org feed to its end into the restored `loom.orgs`, as the sync
+    worker does (docs/architecture/cells.md, "Restoring a cell"); False when it did not."""
+    from server.identity.workers import org_directory_sync
+
+    if not settings.cell_router_token:
+        return False
+    try:
+        for _ in range(_LOAD_ROUNDS):
+            _, ended = await org_directory_sync.read_feed(cell_name)
+            if ended:
+                return True
+    except Exception as e:  # noqa: BLE001 — the restore is done; only the early load failed
+        print(f"loom cell restore: the org feed was not read: {e}", file=sys.stderr)
+    return False
+
+
 def cmd_restore(args: argparse.Namespace) -> int:
     if reason := _args_problem(args):
         print(f"loom cell restore: {reason}", file=sys.stderr)
@@ -439,7 +461,12 @@ def cmd_restore(args: argparse.Namespace) -> int:
                 await budget.call(connect_verified(ch))
             except Exception as error:  # no cell metadata changes before the claim
                 raise NotRestored(str(error)) from error
-            return await Restore(args, router, budget).run(ch)
+            result = await Restore(args, router, budget).run(ch)
+            try:
+                result["org_rows_loaded"] = await budget.call(_load_orgs(args.cell))
+            except TimeoutError:  # --wait ran out after the restore finished
+                result["org_rows_loaded"] = False
+            return result
         finally:
             failed = sys.exc_info()[0] is not None
             try:
@@ -471,6 +498,14 @@ def cmd_restore(args: argparse.Namespace) -> int:
             "loom cell restore: retained own does not accept this configuration; "
             "restore a matching configuration or follow the cell configuration update "
             "procedure before starting processes",
+            file=sys.stderr,
+        )
+    if not result["org_rows_loaded"]:
+        hint = "" if settings.cell_router_token else " (it needs LOOM_CELL_ROUTER_TOKEN)"
+        print(
+            f"loom cell restore: the org registry was not loaded{hint}; until its sync "
+            "worker reads the router's feed, the cell may serve an org suspended or deleted "
+            "since the backup",
             file=sys.stderr,
         )
     print(json.dumps(result, indent=2, sort_keys=True))

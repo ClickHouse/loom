@@ -1,11 +1,23 @@
 import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CorrectionDetail as Correction, CorrectionPlanCitation, CorrectionPlanItem } from "../../api/corrections";
+import type {
+  CorrectionDetail as Correction,
+  CorrectionOutcome,
+  CorrectionPlanCitation,
+  CorrectionPlanItem,
+} from "../../api/corrections";
 import { FOUND_NOTE } from "../../lib/citationReasons";
+import { confirmAction } from "../../components/ConfirmDialog";
 import { axeViolations } from "../../test/axe";
 import { CorrectionDetail } from "./CorrectionDetail";
 import { PLAN_CHANGED, PLAN_STALE_WARNING } from "./CorrectionPlan";
+
+// An accept asks first: the person answers Accept and publish unless a test says otherwise.
+vi.mock("../../components/ConfirmDialog", async (original) => ({
+  ...(await original<typeof import("../../components/ConfirmDialog")>()),
+  confirmAction: vi.fn(async () => true),
+}));
 
 // The change plan of a correction, as the detail of the Review queue's Corrections tab
 // mounts it: what an item shows, when Accept and Reject are offered, what each sends and
@@ -91,7 +103,25 @@ async function open(held: object, ...then: (Response | Promise<Response>)[]) {
 }
 
 const planItem = (name = NAME) => screen.getByText(name).closest("li") as HTMLElement;
-const accept = () => screen.getByRole("button", { name: "Accept and publish" });
+/** The cell under the head's "Rejection reason", or null when the head has no such row. */
+const rejectionReason = () => screen.queryByText("Rejection reason", { selector: "dt" })?.nextElementSibling ?? null;
+/** The accept's button: "Accept" where the accept would publish nothing new. */
+const accept = () => screen.getByRole("button", { name: /^Accept( and publish)?$/ });
+/** The lines of what the accept did, as each reads. */
+const acceptLines = () =>
+  [...(screen.getByText("What the accept did").nextElementSibling?.querySelectorAll("li") ?? [])].map(
+    (line) => line.textContent,
+  );
+/** Each link under `scope`: its text, its path and its query. */
+const linksIn = (scope: HTMLElement) =>
+  within(scope)
+    .getAllByRole("link")
+    .map((link) => {
+      const to = new URL(link.getAttribute("href") ?? "", window.location.origin);
+      return [link.textContent, to.pathname, Object.fromEntries(to.searchParams)];
+    });
+/** The Reports tab's address of one report. */
+const reportPage = (id: string) => ["/admin/review_queue", { tab: "reports", report: id, namespace: "team" }];
 
 describe("A correction's plan", () => {
   afterEach(() => {
@@ -290,8 +320,81 @@ describe("A correction's plan", () => {
     expect(sent(1)).toMatchObject({ org: "acme", namespace: "team", correction_id: ID, approved_sha256: SHA });
   });
 
+  // Fails if a stray click on Accept and publish publishes: the person is asked first, and
+  // Cancel sends nothing.
+  it("asks before an accept, and Cancel sends nothing", async () => {
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    const { ops } = await open(planned(), json({ correction: planned(), outcomes: [], reports: [] }), read(planned()));
+    await userEvent.click(accept());
+    await waitFor(() =>
+      expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining({ title: "Accept and publish this plan?" })),
+    );
+    expect(ops()).toEqual(["get"]);
+    expect(accept()).not.toHaveAttribute("aria-disabled");
+  });
+
+  // Fails if the confirm of a plan an accept marks stale promises a publish or names its
+  // button so, counts an item an earlier accept published, says a procedure revision is not
+  // served, or, with every item published, promises a publish instead of the open reports
+  // or counts none of them. The page's button reads as its confirm's.
+  it("words the accept's confirm by what it would do", async () => {
+    const asked = async (held: Correction) => {
+      cleanup();
+      vi.mocked(confirmAction).mockClear();
+      vi.mocked(confirmAction).mockResolvedValueOnce(false);
+      await open(held);
+      const button = accept().textContent;
+      await userEvent.click(accept());
+      await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+      const { title, message, confirmLabel } = vi.mocked(confirmAction).mock.calls[0][0];
+      expect(button).toBe(confirmLabel);
+      return [title, message, confirmLabel];
+    };
+    expect(await asked(planned({ plan: [item({ target_changed: true })] }))).toEqual([
+      "Accept this plan?",
+      `${PLAN_STALE_WARNING} An accept is not undone.`,
+      "Accept",
+    ]);
+    const four = [
+      item({ item: "a" }),
+      item({ item: "b" }),
+      item({ item: "c", action: "procedure" }),
+      item({ item: "d", action: "procedure" }),
+    ];
+    const open2 = (["rep-1", "rep-2"] as const).map((id) => ({
+      report_id: id,
+      state: "open",
+      reason: "resolve_failed",
+    }));
+    const partly = planned({
+      plan_state: "partly_applied",
+      plan_items: 4,
+      applied_items: 1,
+      plan: four,
+      outcomes: [{ item: "b", state: "applied" }],
+      reports: open2,
+    });
+    expect(await asked(partly)).toEqual([
+      "Accept and publish this plan?",
+      "1 item is published as shown, and readers are served it from now on. 2 procedure revisions are published and served at once, and each stays under test until its procedure's evaluation keeps it or restores the graph before it. An accept is not undone: a later correction replaces what it published.",
+      "Accept and publish",
+    ]);
+    const settled = four.map((one) => ({ item: one.item, state: "applied" }));
+    expect(await asked({ ...partly, applied_items: 4, outcomes: settled })).toEqual([
+      "Accept this plan?",
+      "Every item is published. The accept resolves what it can of the 2 reports still open.",
+      "Accept",
+    ]);
+    expect(await asked({ ...partly, applied_items: 4, outcomes: settled, reports: [] })).toEqual([
+      "Accept this plan?",
+      "Every item is published. The accept resolves what it can of the reports still open.",
+      "Accept",
+    ]);
+  });
+
   // Fails if a rejection is sent with no reason, the page keeps the decision buttons on
-  // the plan it rejected, or the focus drops to the page when they leave.
+  // the plan it rejected, the head does not show the reason the read after it serves, or
+  // the focus drops to the page when they leave.
   it("needs a reason to reject", async () => {
     const half = planned({
       plan_state: "partly_applied",
@@ -299,7 +402,14 @@ describe("A correction's plan", () => {
       applied_items: 1,
       plan: [item(), item({ item: "second" })],
     });
-    const rejected = { ...half, plan_state: "rejected", decided_by: "bo", actions: [], action_reasons: {} };
+    const rejected = {
+      ...half,
+      plan_state: "rejected",
+      decided_by: "bo",
+      decision_reason: "The source is out of date.",
+      actions: [],
+      action_reasons: {},
+    };
     const { ops, sent } = await open(half, json({ correction: rejected }), read(rejected));
     await userEvent.click(screen.getByRole("button", { name: "Reject plan…" }));
     const dialog = await screen.findByRole("dialog", { name: "Reject this plan" });
@@ -321,8 +431,34 @@ describe("A correction's plan", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("button", { name: /Accept|Reject/ })).toBeNull();
     expect(screen.getByText("bo")).toBeInTheDocument();
+    expect(rejectionReason()).toHaveTextContent("The source is out of date.");
     // The dialog's opener is gone: the focus is on the plan's heading.
     expect(screen.getByRole("heading", { name: "Plan" })).toHaveFocus();
+  });
+
+  // Fails if the head drops the reason a plan was rejected with, draws it as markup or
+  // on one line, or draws the row for a reason that is empty, absent or not a rejection's.
+  it("shows the rejecter's reason as text and no row without one", async () => {
+    const reason = "<b>Old</b> source.\nSee the review.";
+    const rejected = (over: Partial<Correction> = {}) =>
+      planned({ plan_state: "rejected", decided_by: "bo", actions: [], ...over });
+    const { container } = await open(rejected({ decision_reason: reason }));
+    expect(rejectionReason()?.textContent).toBe(reason);
+    expect(rejectionReason()).toHaveClass("whitespace-pre-wrap");
+    expect(container.querySelector("b")).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+
+    // A reason a redaction or the rejecter's erasure removed, and an answer without the field.
+    for (const held of [rejected({ decision_reason: "" }), rejected()]) {
+      cleanup();
+      await open(held);
+      expect(screen.getByText("Decided by")).toBeInTheDocument();
+      expect(rejectionReason()).toBeNull();
+    }
+    cleanup();
+    await open(planned());
+    expect(screen.queryByText("Decided by")).toBeNull();
+    expect(rejectionReason()).toBeNull();
   });
 
   // Fails if a rejected plan still shows the refusal of an accept sent before it or the
@@ -386,7 +522,8 @@ describe("A correction's plan", () => {
     await userEvent.click(accept());
     expect(await screen.findByText("Published 9f8e7d6c5b4a")).toBeInTheDocument();
     expect(screen.getByText("Refused: PRECONDITION_FAILED")).toBeInTheDocument();
-    expect(screen.getByText("Report rep-1 resolved on revision 1765432100000000123")).toBeInTheDocument();
+    // The report is the link; the line reads as one sentence.
+    expect(acceptLines()).toContain("Report rep-1 resolved on revision 1765432100000000123");
     expect(await screen.findByText("Partly published, 1 of 2 published")).toBeInTheDocument();
     // Still decidable: a repeat of the accept tries the refused item again, and the item
     // it published holds no accept back.
@@ -396,8 +533,79 @@ describe("A correction's plan", () => {
 
     // A procedure's revision that waits for its evaluation says so.
     cleanup();
-    await open({ ...after, outcomes: [{ item: "second", state: "applied", under_test: true }], reports: [] });
-    expect(screen.getByText("Published, under test")).toBeInTheDocument();
+    await open({
+      ...after,
+      outcomes: [{ item: "second", state: "applied", under_test: true, revision: 3 }],
+      reports: [],
+    });
+    expect(screen.getByText("Published as revision 3, under test")).toBeInTheDocument();
+  });
+
+  // Fails if a promoted definition or a procedure's revision reads as a bare "Published",
+  // a revision under test reads as serving, or a published row loses its hash.
+  it.each<[string, Partial<CorrectionOutcome>, string]>([
+    ["a promoted definition", { promoted: true, content_sha256: PUBLISHED }, "Published and promoted to every reader"],
+    ["a procedure revision under test", { revision: 3, under_test: true }, "Published as revision 3, under test"],
+    ["a procedure revision that serves", { revision: 3, under_test: false }, "Published as revision 3"],
+    ["a row", { content_sha256: PUBLISHED, promoted: false, revision: 0 }, "Published 9f8e7d6c5b4a"],
+    ["nothing more", {}, "Published"],
+  ])("words each published item by what it published: %s", async (_case, outcome, words) => {
+    await open(
+      planned({
+        plan_state: "applied",
+        applied_items: 1,
+        outcomes: [{ item: NAME, state: "applied", ...outcome }],
+        actions: [],
+        action_reasons: { apply: "state", cancel: "state" },
+      }),
+    );
+    expect(acceptLines()).toEqual([`${NAME}${words}`]);
+  });
+
+  // Fails if a report a plan resolves, rests on or settled is text, opens elsewhere than
+  // that report in this namespace, is linked by its whole id, or a reference no page opens,
+  // or one the server withheld, becomes a link. Opened outside the Corrections tab, no
+  // report has a name to hand: each is the head of its id.
+  it("links the reports a plan resolves, rests on and settled", async () => {
+    await open(
+      planned({
+        plan_state: "partly_applied",
+        plan: [
+          item({
+            resolves: ["rep-1", "rep-2"],
+            supports: [
+              { ref: "report:rep-3", kind: "report" },
+              { ref: "run:run-7", kind: "run" },
+              { ref: "memory:mem-1", kind: "memory" },
+              { ref: null, kind: "report" },
+            ],
+            conflicting: [{ ref: "report:rep-4", kind: "report" }],
+          }),
+        ],
+        reports: [
+          { report_id: "rep-1", state: "resolved", resolution_revision: "1765432100000000123" },
+          { report_id: "rep-2", state: "open", reason: "under_test" },
+        ],
+      }),
+    );
+    const did = screen.getByText("What the accept did").nextElementSibling as HTMLElement;
+    expect(linksIn(did)).toEqual([
+      ["Report rep-1", ...reportPage("rep-1")],
+      ["Report rep-2", ...reportPage("rep-2")],
+    ]);
+    expect(acceptLines()).toEqual([
+      "Report rep-1 resolved on revision 1765432100000000123",
+      "Report rep-2 stays open: the procedure revision is still under test",
+    ]);
+    expect(linksIn(planItem())).toEqual([
+      ["Report rep-4", ...reportPage("rep-4")],
+      ["Report rep-3", ...reportPage("rep-3")],
+      ["run:run-7", "/runs", { run: "run-7", namespace: "team" }],
+      ["Report rep-1", ...reportPage("rep-1")],
+      ["Report rep-2", ...reportPage("rep-2")],
+    ]);
+    for (const text of ["memory:mem-1", "A report that is not shown to you"])
+      expect(within(planItem()).getByText(text).closest("a")).toBeNull();
   });
 
   // Fails if a report that stays open drops why, two reasons share one wording, or a
@@ -424,7 +632,7 @@ describe("A correction's plan", () => {
         ],
       }),
     );
-    for (const line of [
+    expect(acceptLines()).toEqual([
       "Report r1 stays open: item second was not published",
       "Report r2 stays open: the procedure revision is still under test",
       "Report r3 stays open: the corrected fact is not promoted yet",
@@ -433,8 +641,7 @@ describe("A correction's plan", () => {
       "Report r6 stays open: resolving failed; accept again to retry",
       "Report r7 stays open: target_gone",
       "Report r8 was dismissed",
-    ])
-      expect(screen.getByText(line)).toBeInTheDocument();
+    ]);
   });
 
   // Fails if a plan that takes no decision still offers one: the server would refuse it.
@@ -525,7 +732,7 @@ describe("A correction's plan", () => {
     expect(within(row).getByText(markup)).toBeInTheDocument();
     expect(within(row).getByText(`document:${markup}`)).toBeInTheDocument();
     expect(within(row).getByText("A report that is not shown to you")).toBeInTheDocument();
-    expect(within(row).getByText("rep-1")).toBeInTheDocument();
+    expect(within(row).getByText("Report rep-1")).toBeInTheDocument();
   });
 
   // Fails if a second press while the first accept runs sends a second call.

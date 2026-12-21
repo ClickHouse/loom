@@ -14,6 +14,8 @@
   observation time for the named cell's own credential, with Cache-Control: no-store;
 - `/cells/v1/cells/<cell>/orgs/...`: the org directory, for the named cell's own credential
   (`server/router/org_routes.py`);
+- `POST /cells/v1/cells/<cell>/identity/...`: the email-to-org index, for the named cell's
+  own credential (`server/router/identity_routes.py`);
 - `GET /cells/lookup?org=`: which cell, and at which host, an org lives in (unauthenticated,
   rate-limited per client address); a placed org's answer is cached and given while the
   directory cannot be read, and before any cell is registered the lookup answers 503 with
@@ -85,10 +87,12 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
+from server.clients._http import new_client
 from server.core import cell as cell_state
 from server.core.cell_identity import IDENTITY_BYTES, is_cell_name, is_text
 from server.core.cell_probe import PATH as PROBE_PATH
 from server.router import cell_admin, directory, fingerprints, org_hosts, routing
+from server.router.identity_routes import IdentityRoutes
 from server.router.limits import (
     ATTACH_BATCH,
     ATTACH_BEGIN_MAX_BYTES,
@@ -258,10 +262,9 @@ class Router:
         self._table_gen = 0
         self._table_lock = asyncio.Lock()
         self._refreshing: asyncio.Task[None] | None = None
-        # Every routable org's cell, refreshed with the table when org hosts are on, and
-        # empty when they are off.
+        # Every placed org's cell, refreshed with the table: org hosts and end-user tokens
+        # go by it.
         self._org_hosts = org_hosts.Placements()
-        self._org_hosts_on = bool(settings.org_host_suffix)
         self._http: httpx.AsyncClient | None = None
         # The first cell's row as its state route last read it, per cell name: read again
         # once LOOM_ROUTER_DIRECTORY_CACHE_S old, a failed read answering 503 for its window
@@ -572,16 +575,15 @@ class Router:
                         passthrough=settings.router_upstream_url,
                         org_host_suffix=settings.org_host_suffix,
                     )
-                if self._org_hosts_on:
-                    try:
-                        await self._org_hosts.refresh(self._clock())
-                    except directory.DirectoryUnavailable as e:
-                        log.warning(
-                            "routing: org feed unreadable, keeping the placement set of %s "
-                            "seconds ago: %s",
-                            self._org_hosts_age(),
-                            e,
-                        )
+                try:
+                    await self._org_hosts.refresh(self._clock())
+                except directory.DirectoryUnavailable as e:
+                    log.warning(
+                        "routing: org feed unreadable, keeping the placement set of %s "
+                        "seconds ago: %s",
+                        self._org_hosts_age(),
+                        e,
+                    )
                 # A registration during the read leaves the table stale: read again.
                 # A failed read stands for the window like a fresh one.
                 if generation == self._table_gen:
@@ -619,6 +621,7 @@ class Router:
             authorization=request.headers.get("authorization", ""),
             revoked=revoked,
             org_cells=self._org_hosts.cells,
+            hostless=self._org_hosts.hostless,
         )
         if not decision.upstream:
             # A 401 says how to recover, as a cell's own does (RFC 6750 3).
@@ -1298,9 +1301,10 @@ class Router:
                     self._ready = ""
                 except directory.DirectoryUnavailable as e:
                     self._ready = e.reason
-                if not self._ready and self._org_hosts_on and self._org_hosts.loaded_at is None:
+                if not self._ready and self._org_hosts.loaded_at is None:
                     # Not ready until the placement set has loaded: until then every org
-                    # host would answer 421. A refresh already running is waited for.
+                    # host would answer 421, and every end-user token would go to the
+                    # first cell. A refresh already running is waited for.
                     await self._routing_table()
                     if self._refreshing is not None:
                         await asyncio.shield(self._refreshing)
@@ -1310,8 +1314,6 @@ class Router:
             reason = self._ready
         if reason:
             return _refused(503, reason)
-        if not self._org_hosts_on:
-            return JSONResponse({"status": "ok"})
         # The age only: /readyz answers on every host, an org host included.
         return JSONResponse({"status": "ok", "placement_set": {"age_s": self._org_hosts_age()}})
 
@@ -1361,7 +1363,7 @@ PROXY_LIMITS = httpx.Limits(  # not a setting: 100 idle connections kept, not a 
 
 def proxy_client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
     """The client the forward uses (PROXY_TIMEOUT, PROXY_LIMITS)."""
-    return httpx.AsyncClient(transport=transport, timeout=PROXY_TIMEOUT, limits=PROXY_LIMITS)
+    return new_client(transport=transport, timeout=PROXY_TIMEOUT, limits=PROXY_LIMITS)
 
 
 def _malformed_cell_refusal(request: Request) -> JSONResponse | None:
@@ -1684,7 +1686,7 @@ async def _fetch(
     try:
         async with asyncio.timeout(PROBE_DEADLINE_S):
             async with (
-                httpx.AsyncClient(
+                new_client(
                     timeout=PROBE_TIMEOUT,
                     trust_env=False,
                     verify=_trusted_cas(),
@@ -1923,6 +1925,7 @@ async def _not_found(_request: Request) -> JSONResponse:
 def build_app(router: Router | None = None) -> Starlette:
     router = router or Router()
     org_routes = OrgRoutes(router, placement_refusal)
+    identity_routes = IdentityRoutes(org_routes)
     orgs_at = "/cells/v1/cells/{cell}/orgs"
 
     @asynccontextmanager
@@ -1954,6 +1957,11 @@ def build_app(router: Router | None = None) -> Starlette:
             Route(f"{orgs_at}/reconciled", org_routes.reconciled, methods=["POST"]),
             Route(f"{orgs_at}/carry", org_routes.carry, methods=["POST"]),
             Route(f"{orgs_at}/claimed", org_routes.claimed, methods=["POST"]),
+            Route(f"{orgs_at}/delete", org_routes.delete, methods=["POST"]),
+            Route(f"{orgs_at}/deleted", org_routes.deleted, methods=["POST"]),
+            Route(
+                "/cells/v1/cells/{cell}/identity/{path}", identity_routes.route, methods=["POST"]
+            ),
             Route(
                 "/cells/v1/cells/{cell}/administration",
                 router.administration_identity,

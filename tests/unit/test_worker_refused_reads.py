@@ -83,7 +83,7 @@ async def _scip(refused: list[str], ch: _CH) -> None:
 async def _gaps(refused: list[str], ch: _CH) -> None:
     from server.knowledge.store import gaps
 
-    await gaps.namespaces_to_build(7, 10, refused=refused, ch=ch)
+    await gaps.namespaces_to_build(7, 10, refused=refused, min_askers=3, ch=ch)
 
 
 async def _query_history(refused: list[str], ch: _CH) -> None:

@@ -19,6 +19,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -26,12 +27,14 @@ from typing import Any
 import pytest
 
 from server.core.ch import sequential_reads_var
+from server.core.past_time import record_bound_ns
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import search, vector_index_read
 from server.knowledge.app.search import HybridSearchQuery, hybrid_search
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.docset import DocSetFilter
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.observability import degradations, provider_health
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
@@ -166,14 +169,14 @@ def _clean() -> Any:
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(vector_index_read.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
     return clock
 
 
 def _hold(*states: vi.IndexState, below_age_ms: int = 10**12, read_ago_s: float = 0.0) -> None:
     """Put the org's state in the process's caches, as a read `read_ago_s` ago found it."""
     indexed = frozenset(s.namespace for s in states if s.method == vi.HNSW)
-    now = vector_index_read.time.monotonic()
+    now = time.monotonic()
     index_state._cache[(DOCUMENT_INDEX, ORG)] = (math.inf, index_state._State([], indexed, WIDTH))
     index_state._fleet[DOCUMENT_INDEX] = (now, below_age_ms)
     index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
@@ -361,9 +364,14 @@ _NOT_A_FILTER = {
     "recent",
     "after",
     "brute_force",
+    "rows_after_fusion",  # when the lexical leg's rows are read; the vector leg reads its own
+    "include_hidden",  # widens the scope past what an index holds: scanned, as a filter is
+    "literals",  # the literal leg's terms: that leg is a scan of its own, the others read none
+    "literal_leg",  # marks the literal leg's scan, which reads no vector index
 }
 _FILTERS: dict[str, Any] = {
     "tags": ["policy"],
+    "exclude_tags": ["draft"],
     "since_seconds": 3600,
     "dated": DateRange(datetime(2020, 1, 1, tzinfo=UTC), None),
     "uri_prefixes": ["doc://a"],
@@ -372,6 +380,9 @@ _FILTERS: dict[str, Any] = {
     "formats": ["sql"],
     "block_types": ["paragraph"],
     "shared_only": True,
+    "every_token": ["policy"],
+    "docset": DocSetFilter(contains="policy excerpt"),
+    "record_ns": record_bound_ns(datetime(2020, 1, 1, tzinfo=UTC)),
 }
 
 
@@ -383,6 +394,8 @@ def test_every_field_of_the_query_is_a_filter_or_named_as_none() -> None:
     assert not search.filtered(_q())
     for name, value in _FILTERS.items():
         assert search.filtered(_q(**{name: value})), name
+    # The literal leg's own scan filters on its terms; it never reads an index.
+    assert search.filtered(_q(literals=("X",), literal_leg=True))
 
 
 @pytest.mark.parametrize(
@@ -390,14 +403,16 @@ def test_every_field_of_the_query_is_a_filter_or_named_as_none() -> None:
     [
         *(({name: value}, "filtered") for name, value in _FILTERS.items()),
         ({"brute_force": True}, "requested"),
+        ({"include_hidden": True}, "filtered"),
         ({"top_k": 126}, "page_size"),
     ],
 )
 async def test_a_request_the_index_cannot_answer_is_scanned(
     clock: ManualClock, over: dict[str, Any], reason: str
 ) -> None:
-    """A filter, a request for brute force and a page over 125 rows are answered by the
-    scan, with the reason and no note: that is how the method works."""
+    """A filter, a request for brute force, a read of hidden passages (which no index
+    holds) and a page over 125 rows are answered by the scan, with the reason and no
+    note: that is how the method works."""
     _hold(_state())
     ch = _CH(scan=[_scanned("doc://a", 0.4)])
 
@@ -703,10 +718,14 @@ def test_the_answer_carries_the_methods_and_the_skipped_namespaces(
     ch = _CH(candidates=[_candidate("doc://a", 0.1)], scan=[_scanned("doc://a", 0.1)])
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
 
-    async def no_documents(*_: Any, **__: Any) -> None:
-        return None
+    async def no_documents(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {}
+
+    async def no_marks(*_: Any, **__: Any) -> Any:
+        return handler.hit_marks.ServedPage({}, {})
 
     monkeypatch.setattr(handler.hit_documents, "fill", no_documents)
+    monkeypatch.setattr(handler.hit_marks, "read", no_marks)
     _hold(_state())
     asked = KnowledgeSearchInput(
         org=ORG, namespace="docs", query="deploys", namespace_scope="this", search_mode="semantic"
@@ -892,4 +911,4 @@ async def test_a_namespace_with_a_withheld_source_is_scanned_as_a_filtered_reque
     sql, params, _settings = ch.of("scan")
     assert "NOT (startsWith(source_uri, {wh_prefix:String}) AND (" in sql
     assert params["nss"] == ["docs"]
-    assert degradations.current() == [] and not vector_index_read._skip_until
+    assert degradations.current() == [] and len(vector_index_read._skips) == 0

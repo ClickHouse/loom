@@ -5,17 +5,19 @@ and the serializer helpers that keep a disclosure off the wire until it fired.
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     model_serializer,
     model_validator,
 )
 
 from server.code.domain.lesson import CodeLesson
+from server.core.content_tag import CONTENT
 from server.core.naming import present
 from server.operations.base import MCP_HIDDEN
 
@@ -36,6 +38,30 @@ class _CodeIdentity(BaseModel):
     user_id: str = "-"
     # trace attribution: which integration is calling (clickgap|claude-code|…)
     consumer: str = ""
+
+
+class _KeepsNamedNamespace(BaseModel):
+    """Keeps the model's `namespace` as the request named it. The transport fills an
+    absent `namespace` with the code plane's default only after validation
+    (`gates.with_target`), so a read given `repo_group` leads with the member the caller
+    named (`groups.scope_of`), never with that default, and a report over every readable
+    repository is not narrowed to it (`code.agent_use`)."""
+
+    _named_namespace: str = PrivateAttr(default="")
+
+    @model_validator(mode="after")
+    def _keep_named_namespace(self) -> Self:
+        self._named_namespace = present(getattr(self, "namespace", "")) or ""
+        return self
+
+    @property
+    def named_namespace(self) -> str:
+        """The namespace the request named, '' when it named none."""
+        return self._named_namespace
+
+
+class _NamedNamespace(_CodeIdentity, _KeepsNamedNamespace):
+    """The identity block, with `namespace` kept as the request named it."""
 
 
 class _ResultLessons(BaseModel):
@@ -96,6 +122,22 @@ class _LessonsOut(BaseModel):
     lessons_left_out: int = 0
 
 
+class CodeDecisionRef(BaseModel):
+    """One decision or constraint a code answer cites: a row `memory.for_file` lists for a
+    path (`via: path`), or a decision a linked run recorded (`via: run`)."""
+
+    memory_key: str
+    # The namespace that holds the row: the repository's trunk code namespace for a
+    # path-linked row.
+    namespace: str
+    kind: Literal["decision", "constraint"] = "decision"
+    # The row as `memory.for_file` prints it (at most 300 characters).
+    line: Annotated[str, CONTENT] = Field(default="", max_length=300)
+    via: Literal["path", "run"] = "path"
+    # The run that recorded it; '' for a path-linked row.
+    run_id: str = ""
+
+
 class _PrPostImage(BaseModel):
     """An open PR's post-image sent by the caller, for the ops whose `pr_number`
     overlays the PR on the index. A caller holding the PR's checkout (a CI review
@@ -108,7 +150,7 @@ class _PrPostImage(BaseModel):
     # or modifies (at most 50, within the request body cap; one over
     # `code_ingest_max_file_bytes` is not parsed). Needs `pr_number`.
     pr_files: dict[str, str] = Field(
-        default_factory=dict, max_length=PR_FILES_MAX, json_schema_extra=MCP_HIDDEN
+        default_factory=dict, max_length=PR_FILES_MAX, json_schema_extra=MCP_HIDDEN, fail_fast=True
     )
     # The PR's unified diff against its merge-base (at most 1,500,000 characters):
     # its hunks say which functions the PR modifies, its paths name the files it

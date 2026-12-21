@@ -25,7 +25,13 @@ import re
 import sys
 from typing import Any, Literal, NamedTuple
 
-from server.cli._ch import OrgNotHeld, check_setup_stores, run_connected, writes
+from server.cli._ch import (
+    ClickHouseUnreachable,
+    OrgNotHeld,
+    check_setup_stores,
+    run_connected,
+    writes,
+)
 from server.core.ch_errors import error_code, error_line
 from server.core.ch_names import DEFAULT_READER, database, quote, telemetry_database
 from server.core.retirement import unfinished
@@ -133,7 +139,25 @@ def admin_sql(user: str, reader: str | None) -> list[str]:
         # on Cloud plain REMOTE also grants writes to any host through remote();
         # a self-managed server shows it as REMOTE but still refuses those writes.
         f"GRANT READ ON REMOTE TO `{user}`",
+        *_sql_surface_grants(user),
         *reader_part,
+    ]
+
+
+def _sql_surface_grants(user: str) -> list[str]:
+    """Under the Postgres authority the SQL surface reads its grants from Postgres through
+    a named collection and PostgreSQL-engine tables the server makes, after reading each
+    replica's collection storage (server/insights/app/sql_surface_pg.py)."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.insights.domain.sql_surface_pg import collection
+
+    return [
+        f"GRANT NAMED COLLECTION ADMIN ON `{collection(database())}` TO `{user}`",
+        f"GRANT TABLE ENGINE ON PostgreSQL TO `{user}`",
+        f"GRANT SELECT ON system.server_settings TO `{user}`",
     ]
 
 
@@ -397,14 +421,6 @@ def _set_up(ch: Any, user: str, reader: str | None) -> int:
             f"· may not read system.{table}, so its telemetry stays empty; "
             f"an admin can run GRANT SELECT ON system.{table} TO `{user}`"
         )
-    if server.no_refresh:
-        print(
-            f"· may not {preflight.REFRESH_GRANT} on {quote(database())}.*, so purged code "
-            "stays in the refreshable views until their next refresh and user erasures "
-            "are abandoned at agent_events.scrub (request them again after the grant); "
-            "an admin can run "
-            f"GRANT {preflight.REFRESH_GRANT} ON {quote(database())}.* TO `{user}`"
-        )
 
     if reader is None:
         print(f"· LOOM_CH_READER_USER is empty: caller-shaped reads run as {user!r}")
@@ -441,10 +457,11 @@ def _write_analyst() -> None:
         run_connected(
             lambda _ch: rewrite(), org_free=writes("ClickHouse users and grants, no tenant rows")
         )
-    except OrgNotHeld as e:
+    except (OrgNotHeld, ClickHouseUnreachable) as e:
         # `check_setup_stores` checked these stores before the reader was written; a state
-        # read that fails now leaves this optional step unwritten, never the setup.
-        print(f"· loom_analyst (insights.query): not written ({e})")
+        # read or a connect that fails now leaves this optional step unwritten, never the
+        # setup. The connect refusal is an exit, which `except Exception` would not catch.
+        print(f"· loom_analyst (insights.query): not written ({str(e).strip().removeprefix('✗ ')})")
         return
     except Exception as e:  # insights.query is optional; the rest of setup stands
         if unfinished(e):

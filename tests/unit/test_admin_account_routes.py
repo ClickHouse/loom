@@ -13,13 +13,16 @@ from fastapi.testclient import TestClient
 from server.auth import machines
 from server.auth.jwt import mint_token
 from server.identity.app import account_admin, admin_account_routes
+from server.operations.base import Role
 
 
 @pytest.fixture
 def calls(monkeypatch) -> list[tuple[str, Any]]:
     seen: list[tuple[str, Any]] = []
 
-    async def adopt_plan(domain: str, org: str = "", skip: Any = ()) -> list[dict[str, Any]]:
+    async def adopt_plan(
+        domain: str, org: str = "", skip: Any = (), *, admit: Any = None
+    ) -> list[dict[str, Any]]:
         seen.append(("plan", (domain, list(skip))))
         if "typo@acme.io" in skip:
             raise ValueError("no unlinked account at acme.io has email typo@acme.io")
@@ -43,7 +46,13 @@ def calls(monkeypatch) -> list[tuple[str, Any]]:
         return "the-code", ["u-lee-1"]
 
     async def create_bot(
-        bot: machines.Machine, *, by: str, replace: bool, admitted: Any = None
+        bot: machines.Machine,
+        *,
+        by: str,
+        replace: bool,
+        admitted: Any = None,
+        may_name: Any = None,
+        clear_flags: bool = False,
     ) -> None:
         seen.append(("create", bot["name"]))
 
@@ -73,7 +82,7 @@ def calls(monkeypatch) -> list[tuple[str, Any]]:
         ]
 
     async def link_account(
-        email: str, org: str, namespace: str, *, by: str
+        email: str, org: str, namespace: str, *, by: str, admit: Any = None
     ) -> tuple[str, list[str], bool]:
         seen.append(("link", (email, org, namespace)))
         if email == "taken@acme.io":
@@ -136,6 +145,43 @@ def test_every_route_runs_the_shared_action(calls) -> None:
     assert [name for name, _ in calls] == ["plan", "adopt", "unlink", "create", "disable"]
 
 
+def test_a_bots_flags_are_registered_and_answered_as_the_listing_shows_them(
+    calls, monkeypatch
+) -> None:
+    """Fails when `bots.create` drops a flag, answers it in another shape or wording than
+    `bots.list` and `loom bot list`, or loses `clear_flags` on the way to the save."""
+    from server.auth import bot_flags
+
+    saved: list[tuple[machines.Machine, bool]] = []
+
+    async def create_bot(bot: machines.Machine, *, clear_flags: bool, **_: Any) -> None:
+        saved.append((bot, clear_flags))
+
+    monkeypatch.setattr(account_admin, "create_bot", create_bot)
+    c = _client()
+    body = {"name": "granter", "org": "acme", "namespace_roles": ["a=admin"], "generate_key": True}
+    made = c.post(
+        "/v1/admin/bots.create",
+        json={**body, "grants_only": True, "grants_only_max_role": "writer", "clear_flags": True},
+    ).json()
+    [(bot, cleared)] = saved
+    flags = bot_flags.from_row(bot)
+    assert flags == bot_flags.BotFlags(grants_only=True, grants_only_max_role=Role.WRITER)
+    assert cleared is True
+    assert made["label"] == "grants only (max writer)" == bot_flags.label(flags)
+    assert made["flags"] == bot_flags.flags_out(flags, row=True)
+    strict = c.post("/v1/admin/bots.create", json={**body, "acting_for": "strict"}).json()
+    assert strict["label"] == "strict acting-for" and saved[-1][1] is False
+    for wrong in (
+        {"read_only": True, "grants_only": True},
+        {"grants_only_max_role": "writer"},
+        {"grants_only": True, "grants_only_max_role": "admin"},
+        {"acting_for": "always"},
+    ):
+        assert c.post("/v1/admin/bots.create", json={**body, **wrong}).status_code == 422
+    assert len(saved) == 2
+
+
 def test_a_dry_run_adopt_writes_nothing(calls) -> None:
     body = {"domain": "acme.io", "skip": ["ci-bot@acme.io"]}
     out = _client().post("/v1/admin/sso.adopt", json=body).json()
@@ -172,7 +218,13 @@ def test_a_bots_longest_token_reaches_it_and_its_listing(calls, monkeypatch) -> 
     saved: list[machines.Machine] = []
 
     async def create_bot(
-        bot: machines.Machine, *, by: str, replace: bool, admitted: Any = None
+        bot: machines.Machine,
+        *,
+        by: str,
+        replace: bool,
+        admitted: Any = None,
+        may_name: Any = None,
+        clear_flags: bool = False,
     ) -> None:
         saved.append(bot)
 
@@ -208,7 +260,9 @@ def test_generating_a_key_and_giving_one_is_refused(calls) -> None:
 
 
 def test_a_late_failure_still_hands_back_the_generated_key(calls, monkeypatch) -> None:
-    async def half_done(bot: Any, *, by: str, replace: bool, admitted: Any = None) -> None:
+    async def half_done(
+        bot: Any, *, by: str, replace: bool, admitted: Any = None, **_: Any
+    ) -> None:
         raise account_admin.SaveUnfinished(
             "t", RuntimeError("Keeper away after the save"), tokens_left=False
         )
@@ -297,7 +351,7 @@ def test_a_failure_with_no_key_to_hand_back_says_to_send_it_with_replace(
     in the log."""
     from server.core.errors import register_exception_handler
 
-    async def down(bot: Any, *, by: str, replace: bool, admitted: Any = None) -> None:
+    async def down(bot: Any, *, by: str, replace: bool, admitted: Any = None, **_: Any) -> None:
         raise account_admin.SaveUnfinished(
             "t", RuntimeError("ClickHouse at ch-7.internal away"), tokens_left=tokens_left
         )
@@ -379,7 +433,14 @@ def test_a_create_that_failed_before_its_save_hands_out_no_key(calls, monkeypatc
     ):
 
         async def not_had(
-            bot: Any, *, by: str, replace: bool, admitted: Any = None, refusal: Exception = refusal
+            bot: Any,
+            *,
+            by: str,
+            replace: bool,
+            admitted: Any = None,
+            may_name: Any = None,
+            clear_flags: bool = False,
+            refusal: Exception = refusal,
         ) -> None:
             raise refusal
 
@@ -430,6 +491,82 @@ def test_a_link_points_one_account_at_the_providers_address(calls) -> None:
     assert refused.status_code == 422 and "release that one first" in refused.text
 
 
+def test_a_link_stores_no_address_that_spells_a_subject_key(monkeypatch) -> None:
+    """`sso.link` answers 422 for an address that spells an end user's revocation key
+    and stores, links, indexes and audits nothing, over the real `link_account`."""
+    from contextlib import asynccontextmanager
+    from datetime import datetime
+
+    from server.auth import identity_index
+    from server.core import leases
+    from server.identity.store import namespaces
+    from server.insights.app import admin_routes
+
+    wrote: list[tuple[str, str]] = []
+    row = {"org": "acme", "namespace": "lee", "owner_email": "lee", "contact_email": ""}
+    row |= {"active": True, "password_hash": "h", "updated_at": datetime(2026, 1, 1)}
+
+    class _CH:
+        async def query_one(self, *_a: Any, **_k: Any) -> None:
+            return None  # no other account names the address
+
+        async def query_all(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+            return []  # no grant under the account's old address
+
+        async def insert(self, table: str, rows: list[dict[str, Any]], *_a: Any) -> None:
+            wrote.extend((table, r["contact_email"]) for r in rows)
+
+    @asynccontextmanager
+    async def held(*_a: Any, **_k: Any):
+        yield True
+
+    async def fetch_row(org: str, namespace: str) -> dict[str, Any]:
+        return row
+
+    async def linked(email: str) -> list[tuple[str, str]]:
+        return []
+
+    async def link(email: str, accounts: Any, by: str) -> None:
+        wrote.append(("link", email))
+
+    async def account_added(email: str, org: str, **_k: Any) -> None:
+        wrote.append(("index", email))
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        wrote.append((event_type, kw["subject"]["email"]))
+        return ""
+
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: False)
+    monkeypatch.setattr(account_admin.settings, "oauth_login_provider", "oidc")
+    monkeypatch.setattr(account_admin, "account_change", held)
+    monkeypatch.setattr(leases, "holding", held)
+    monkeypatch.setattr(namespaces, "fetch_row", fetch_row)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
+    monkeypatch.setattr(account_admin.sso_links, "linked", linked)
+    monkeypatch.setattr(account_admin.sso_links, "link", link)
+    monkeypatch.setattr(identity_index, "account_added", account_added)
+    monkeypatch.setattr(account_admin.audit, "emit", emit)
+    c = _client()
+    body = {"email": "lee@acme.io", "org": "acme", "namespace": "lee"}
+    # A plain address lands first: each recorder below sees a write when one is made.
+    assert c.post("/v1/admin/sso.link", json=body).status_code == 200
+    landed = [
+        ("index", "lee@acme.io"),
+        ("loom.namespaces", "lee@acme.io"),
+        ("link", "lee@acme.io"),
+        ("auth.sso_linked", "lee@acme.io"),
+    ]
+    assert sorted(wrote) == sorted(landed)
+    for address in ("acme/user:u-1@acme.example", " Acme/User:u-1@acme.example "):
+        refused = c.post("/v1/admin/sso.link", json={**body, "email": address})
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"] == {
+            "code": "VALIDATION_FAILED",
+            "message": "'acme/user:u-1@acme.example' is not an email address",
+        }
+    assert sorted(wrote) == sorted(landed)
+
+
 # The calls that change how an account signs in: the link points the admin
 # account `ops` at an address someone else holds at the provider.
 _REBINDS = [
@@ -457,7 +594,13 @@ def test_only_a_person_rebinds_how_an_account_signs_in(
     `admin`: whether the admin gate passes the token at all."""
     from server.insights.app import admin_routes
 
+    async def directory_orgs(**_: Any) -> list[str]:
+        # Each is asked before an adoption that cuts tokens off is applied, and before a
+        # platform-admin bot is registered.
+        return ["acme"]
+
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(admin_routes.admin_repo, "directory_orgs", directory_orgs)
     token = mint_token(
         subject, "acme", ["*"], ["platform_admin"], is_service_account=service_account, **session
     )

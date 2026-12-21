@@ -14,6 +14,7 @@ import pytest
 
 from server.memory.app import conflicts as cf
 from server.memory.domain import conflicts as conflict_rules
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from tests.unit.test_conflict_check import _P1, _row, _RowsCH
 
 
@@ -31,6 +32,7 @@ async def _check(**kw: Any) -> conflict_rules.ConflictResult:
         new_value="DC change impact: cluster-a IMPROVED",
         new_embedding=[0.1, 0.2, 0.3],
         new_user_id="-",
+        write_scope=EVERYWHERE_KEY,
         **kw,
     )
 

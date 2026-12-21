@@ -1,5 +1,6 @@
 import { startTransition, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
+import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import {
@@ -9,15 +10,18 @@ import {
   setConversationLogging,
   THREADS_MAX_OFFSET,
   type ConversationHit,
+  type ConversationSearchAnswer,
   type ConversationThreadSummary,
 } from "../api";
-import { useStore, useIdentity } from "../lib/state";
+import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { closeEntryThread, openEntryThread } from "./conversationsEntry";
-import { callReason } from "../lib/callReason";
+import { callReason, roleReason } from "../lib/callReason";
+import { confirmAction } from "../components/ConfirmDialog";
 import { canWrite, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { RowSkeleton, Skeleton } from "../components/Skeleton";
 import { ListRow, LoadingSkeleton, PageHeader, SectionHeading } from "../components/ui";
 import { ListPager } from "../components/ui/ListPager";
+import { RowMenu } from "../components/ui/RowMenu";
 import { ListState } from "../components/ui/ListState";
 import { ListTime } from "../components/ui/ListTime";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
@@ -33,15 +37,84 @@ import { SessionHandoff } from "../components/SessionHandoff";
 import { SessionBriefsSection } from "../components/SessionBriefsSection";
 import { PageContainer } from "../layout/PageContainer";
 import { ScopeBadge } from "../components/ScopeBadge";
-import { ThreadReplayDialog, threadTitle, UNTITLED_THREAD, type ReplayThread } from "../components/ThreadReplayDialog";
-import { ThreadActions } from "../flows/ThreadActions";
+import {
+  speakerLabel,
+  ThreadReplayDialog,
+  threadTitle,
+  UNTITLED_THREAD,
+  type ReplayThread,
+} from "../components/ThreadReplayDialog";
+import { deleteSession, ThreadActions } from "../flows/ThreadActions";
+import { TurnWindowDialog, type OpenTurns } from "./TurnWindowDialog";
 
 const THREADS_PAGE = 30;
+
+/** What turning recording on means in a shared namespace (the plugin's notice to its members
+ *  says the same). */
+const RECORDS_EVERYONE =
+  "records everyone's coding sessions (prompts and text replies, secrets removed), and its members can search them.";
+/** What recording keeps, off and on: with it off, Loom still keeps and searches the turns it
+ *  learns memories from. */
+const RECORDING_OFF_ON =
+  "Off: Loom keeps only the prompts and replies it learns memories from, searchable by words. On: every turn, with titles, searchable by meaning.";
 
 // The fields the Sessions list reads of a thread.
 const THREADS_FIELDS = ["thread_id", "agent", "msg_count", "title", "last_role", "last_seen", "last_content_excerpt"];
 // The hit lines a thread's search row shows; its match count says how many it has.
 const HIT_LINES = 3;
+/** Under a search hit's session that was not recorded: its turns were kept for memories only,
+ *  so there is no thread to replay, only the turns around each hit. */
+const KEPT_ONLY = "Kept for memories; this session was not recorded.";
+
+/** How the box reads: its words rank the turns by words and meaning, and a part in quotes is a
+ *  phrase every hit holds. */
+const QUOTES_HINT = 'Put a phrase in "quotes" to match it exactly.';
+/** Only mine narrows a search; the recent threads stay every writer's. */
+const MINE_SEARCH_ONLY = "Applies to the search.";
+/** More turns matched than one search scores: the newest were scored. */
+const OLDER_NOT_SEARCHED = "Older matches were not searched.";
+/** A previous build, during a rolling upgrade, ignores `phrase` and `mine` (it names them in
+ *  `ignored_args`) and answers turns that do not hold the phrase or are not the caller's. */
+const SEARCH_NOT_SERVED = "This server does not support this search yet; try again shortly.";
+/** The longest phrase the server takes. */
+const PHRASE_MAX_CHARS = 200;
+
+/** The box's text as a phrase the server takes. A longer one, such as a pasted error line,
+ *  is cut at its last space within the limit: every turn that holds the whole text holds
+ *  that start of it too, and the rest is ranked by as words. A start with no space in it is
+ *  no phrase. */
+function phraseOf(text: string): string {
+  const phrase = text.trim();
+  if (phrase.length <= PHRASE_MAX_CHARS) return phrase;
+  // One character past the limit tells a cut between words from a cut through a word. ASCII
+  // whitespace ends a token for both of the server's phrase checks (its word index and its
+  // pattern); cutting at the punctuation they also share would copy both separator sets here.
+  const cut = phrase.slice(0, PHRASE_MAX_CHARS + 1).search(/[ \t\n\v\f\r]+[^ \t\n\v\f\r]*$/);
+  return cut > 0 ? phrase.slice(0, cut) : "";
+}
+
+// Straight, curly and low quote marks; any of them opens or closes a part, as quoting
+// conventions differ in which comes first.
+const MARKS = '"\u201c\u201d\u201e';
+const QUOTE_MARKS = new RegExp(`[${MARKS}]`, "g");
+// The box's quoted parts, paired left to right.
+const QUOTED = new RegExp(`[${MARKS}]([^${MARKS}]*)[${MARKS}]`, "g");
+
+/** What the search sends for the box's text: its first part in quotes as the phrase every hit
+ *  holds, the rest as the words to rank by, under the server's default mode, which fuses the
+ *  words and meaning rankings. Only quotes: the box is searched by phrase alone, newest first.
+ *  A stray quote mark is no word to rank by; a box of marks alone is sent as typed. */
+// ponytail: the server takes one phrase; a second quoted part is searched as words.
+function searchArgs(text: string): { query: string; phrase?: string } {
+  const quoted = [...text.matchAll(QUOTED)].find((m) => m[1].trim());
+  const phrase = quoted ? phraseOf(quoted[1]) : "";
+  // A long quoted part's text past the cut is ranked by as words.
+  const tail = quoted && phrase ? quoted[1].trim().slice(phrase.length) : "";
+  const words =
+    quoted && phrase ? `${text.slice(0, quoted.index)} ${tail} ${text.slice(quoted.index + quoted[0].length)}` : text;
+  const rest = words.replace(QUOTE_MARKS, " ").replace(/\s+/g, " ").trim();
+  return phrase ? { query: rest, phrase } : { query: rest || text };
+}
 
 /** A listed thread's name: its title, else the user's message the list carries (its last
  *  turn, when that is the user's), else "" ("Untitled thread"). The list has no first
@@ -82,14 +155,20 @@ export function Conversations() {
   // render the threads. Clearing a search bumps `searchBox` to empty it.
   const [q, setQ] = useState("");
   const [searchBox, setSearchBox] = useState(0);
-  const [hits, setHits] = useState<ConversationHit[] | null>(null);
+  // The last search's answer: its hits and the notes about them; null with no search.
+  const [answer, setAnswer] = useState<ConversationSearchAnswer | null>(null);
+  const hits = answer?.hits ?? null;
   const [busy, setBusy] = useState(false);
+  // Whether only the caller's own sessions are searched.
+  const [mine, setMine] = useState(false);
   // Filter the namespace-wide thread list down to one agent (claude-code,
   // claude-desktop, …). Threads are scoped to the namespace; an agent filter
   // keeps you from staring at every tool's sessions at once.
   const [agentFilter, setAgentFilter] = useState("*");
   // The namespace's Record conversations switch (null = not yet loaded).
   const [loggingEnabled, setLoggingEnabled] = useState<boolean | null>(null);
+  // The namespace is the caller's own: a writer sets its switch, with no confirmation.
+  const [ownNamespace, setOwnNamespace] = useState(false);
   // That read failed: the switch stays unknown, and the empty state offers no connect.
   const [loggingUnread, setLoggingUnread] = useState(false);
   // Recent threads landing — populated on mount so a user with no
@@ -103,6 +182,9 @@ export function Conversations() {
   const [searchError, setSearchError] = useState<unknown>(null);
   // The query the hits on screen answer, for the matched words' weight.
   const [hitsFor, setHitsFor] = useState("");
+  // The words a hit line bolds: the phrase's and the rest of the box, without the quotes.
+  const searched = searchArgs(hitsFor);
+  const emphasized = `${searched.phrase ?? ""} ${searched.query}`;
   const [threadsRetry, setThreadsRetry] = useState(0);
   // Threads come a page at a time, most recently active first, over the past year.
   const [threadPage, setThreadPage] = useState(0);
@@ -123,6 +205,13 @@ export function Conversations() {
   // Selected thread for the message-replay dialog. Click a thread
   // card OR a search-hit thread header → the dialog reads the full messages and shows them.
   const [openThread, setOpenThread] = useState<ReplayThread | null>(null);
+  // The search hit whose turns are open, which is the page's URL (`?ref=`): a reload or a
+  // copied link reopens it. A hit opens in its own namespace; a link reads the ref in the
+  // page's, and the server then looks in the caller's other namespaces.
+  const [openTurns, setOpenTurns] = useState<OpenTurns | null>(() => {
+    const ref = urlParam("ref");
+    return ref ? { ref, namespace: identity.namespace } : null;
+  });
   // Bumped per search and per namespace change: only the latest search writes hits.
   const searchSeq = useRef(0);
   // Bumped per namespace change: a logging write that fails after the change must not
@@ -137,7 +226,8 @@ export function Conversations() {
   const [stateFor, setStateFor] = useState(namespaceKey);
   if (stateFor !== namespaceKey) {
     setStateFor(namespaceKey);
-    setHits(null);
+    setAnswer(null);
+    setOpenTurns(null);
     setSearchError(null);
     setBusy(false);
     setThreads(null);
@@ -148,6 +238,7 @@ export function Conversations() {
     setThreadsTotal(undefined);
     setAgentFilter("*");
     setLoggingEnabled(null);
+    setOwnNamespace(false);
     setLoggingUnread(false);
   }
   // Answers already in flight for the namespace left are dropped by their sequence numbers.
@@ -219,6 +310,7 @@ export function Conversations() {
         .then((n) => {
           if (!live()) return;
           setLoggingEnabled(n?.conversation_logging_enabled ?? true);
+          setOwnNamespace(n?.own === true);
           setLoggingUnread(false);
         })
         .catch(() => {
@@ -237,25 +329,32 @@ export function Conversations() {
     setBusy(false);
     startTransition(() => {
       setQ("");
-      setHits(null);
+      setAnswer(null);
       setSearchError(null);
     });
   };
 
-  const run = async (text: string) => {
+  const run = async (text: string, onlyMine = mine) => {
     if (!text.trim()) return;
     const seq = ++searchSeq.current;
     setBusy(true);
     setSearchError(null);
     try {
-      const r = await searchConversations(identity, text, { top_k: 50, agent: agentFilter });
+      const { query, phrase } = searchArgs(text);
+      const r = await searchConversations(identity, query, { phrase, mine: onlyMine, top_k: 50, agent: agentFilter });
       if (seq !== searchSeq.current) return;
-      setHits(r.hits || []);
+      const ignored = r.ignored_args ?? [];
+      if (ignored.includes("phrase") || ignored.includes("mine")) {
+        setSearchError(SEARCH_NOT_SERVED);
+        setAnswer(null);
+        return;
+      }
+      setAnswer({ ...r, hits: r.hits || [] });
       setHitsFor(text);
     } catch (e) {
       if (seq !== searchSeq.current) return;
       setSearchError(e);
-      setHits(null);
+      setAnswer(null);
     } finally {
       if (seq === searchSeq.current) setBusy(false);
     }
@@ -281,11 +380,17 @@ export function Conversations() {
       const { thread_id } = items[0];
       const namespace = items[0].namespace || identity.namespace;
       const known = namespace === identity.namespace ? listed.get(thread_id) : undefined;
-      // Named as the list names it, else by the earliest thing the user said among the hits.
-      const firstUser = [...items].sort((a, b) => a.ts.localeCompare(b.ts)).find((h) => h.role === "user");
-      const title = (known && listedTitle(known)) || threadTitle("", firstUser?.content_excerpt);
+      // Named as the list names it, else by its hits' title, else by the earliest thing the
+      // user said among the hits.
+      const firstUser = [...items].sort((a, b) => a.ts.localeCompare(b.ts)).find((h) => h.said === "user");
+      const title =
+        (known && listedTitle(known)) || threadTitle(items.find((h) => h.title)?.title, firstUser?.content_excerpt);
       const newest = items.reduce((a, b) => (b.ts > a.ts ? b : a)).ts;
-      return { key, thread_id, namespace, agent: known?.agent, title, newest, hits: items };
+      // Evidence hits only: kept for memories, never recorded, so there is no thread to replay.
+      const recorded = items.some((h) => h.source !== "evidence");
+      // The server says it per hit, the same for every hit of a session.
+      const deletable = items.some((h) => h.deletable === true);
+      return { key, thread_id, namespace, agent: known?.agent, title, newest, recorded, deletable, hits: items };
     });
   }, [hits, threads, identity.namespace]);
 
@@ -299,13 +404,14 @@ export function Conversations() {
   // The open thread is the page's URL (`?thread=`, with the namespace a hit of another was
   // read in): a reload or Back reopens it there.
   const openThreadDialog = useCallback(
-    (thread_id: string, opts: { namespace?: string; hit?: ConversationHit; knownTitle?: string } = {}) => {
+    (thread_id: string, opts: Partial<Omit<ReplayThread, "thread_id" | "focusMsgId">> = {}) => {
       openEntryThread(thread_id, opts.namespace);
       setOpenThread({
         thread_id,
         namespace: opts.namespace || identity.namespace,
         hit: opts.hit,
         knownTitle: opts.knownTitle,
+        by: opts.by,
       });
     },
     [identity.namespace],
@@ -316,6 +422,42 @@ export function Conversations() {
     closeEntryThread();
   };
 
+  const openTurnsDialog = (turns: OpenTurns) => {
+    setViewParam("ref", turns.ref);
+    setOpenTurns(turns);
+  };
+
+  const closeTurnsDialog = () => {
+    setOpenTurns(null);
+    setViewParam("ref", null);
+  };
+
+  // A hit opens the turns around it; their dialog names an untitled session by its first
+  // user turn once read. A hit from a previous build has no ref: it opens its thread, at the
+  // hit's turn when a hit line was pressed.
+  const openHit = (g: { thread_id: string; namespace: string; title: string }, h: ConversationHit, atTurn: boolean) => {
+    if (h.ref) openTurnsDialog({ ref: h.ref, namespace: g.namespace, knownTitle: g.title || undefined, hit: h });
+    else
+      openThreadDialog(g.thread_id, {
+        namespace: g.namespace,
+        hit: atTurn ? h : undefined,
+        knownTitle: g.title || UNTITLED_THREAD,
+        by: h.by,
+      });
+  };
+
+  // Only mine searches the text on screen again.
+  const pickMine = (next: boolean) => {
+    setMine(next);
+    if (q) void run(q, next);
+  };
+
+  // After a session delete: the lists read again, so the session leaves them.
+  const afterDelete = () => {
+    setThreadsRetry((n) => n + 1);
+    if (hits !== null) void run(hitsFor);
+  };
+
   // Deep-link from a memory's "View source conversation" → open that thread.
   useEffect(() => {
     if (!pendingConversationThread) return;
@@ -323,20 +465,35 @@ export function Conversations() {
     clearPendingConversationThread();
   }, [pendingConversationThread, openThreadDialog, clearPendingConversationThread]);
 
-  // Each stays in view for a role that cannot call it, with the role it needs.
-  const loggingReason = callReason("conversation.set_logging", roleRead, whoami, identity.namespace);
+  // Each stays in view for a role that cannot call it, with the role it needs. A writer sets
+  // the switch of their own namespace; elsewhere it is an admin's.
+  const loggingReason = ownNamespace
+    ? callReason("conversation.set_logging", roleRead, whoami, identity.namespace)
+    : roleReason("admin", roleRead, whoami, identity.namespace);
   const canSetLogging = loggingReason === null;
   const renameReason = callReason("conversation.update", roleRead, whoami, identity.namespace);
-  const deleteReason = callReason("conversation.delete", roleRead, whoami, identity.namespace);
+  // The recent-threads list does not say which sessions the caller wrote, so its Delete is
+  // an admin's; a writer deletes a session of their own from a search hit or its replay.
+  const threadDeleteReason = roleReason("admin", roleRead, whoami, identity.namespace);
 
   const toggleLogging = async () => {
     if (loggingEnabled === null) return;
     const next = !loggingEnabled;
     const gen = scopeGen.current;
+    // Turning a shared namespace's recording on lets every member read every session.
+    if (next && !ownNamespace) {
+      const ok = await confirmAction({
+        title: `Record everyone's sessions in ${identity.namespace}?`,
+        message: `${identity.namespace} ${RECORDS_EVERYONE}`,
+        confirmLabel: "Record everyone's sessions",
+        cancelLabel: "Cancel",
+      });
+      if (!ok || gen !== scopeGen.current) return;
+    }
     setLoggingEnabled(next); // optimistic
     try {
       await setConversationLogging(identity, next);
-      toast(next ? "Conversation recording on" : "Recording off — new turns won't be stored", "ok");
+      toast(next ? "Conversation recording on" : "Recording off: new turns are kept only for memories", "ok");
     } catch (e) {
       if (gen === scopeGen.current) setLoggingEnabled(!next); // revert
       toastError("Couldn't update", e);
@@ -365,8 +522,9 @@ export function Conversations() {
   const countShown = busy || (loadingThreads && hits === null) ? lastCount.current : countText;
 
   // One tab stop over each list's rows: the arrows move, Enter opens.
-  const threadsNav = useRowNav({ enabled: openThread === null && !!threads?.length });
-  const hitsNav = useRowNav({ enabled: openThread === null && !!groupedHits?.length });
+  const dialogOpen = openThread !== null || openTurns !== null;
+  const threadsNav = useRowNav({ enabled: !dialogOpen && !!threads?.length });
+  const hitsNav = useRowNav({ enabled: !dialogOpen && !!groupedHits?.length });
 
   const agentSelect = (className: string) =>
     seenAgents.length > 1 && (
@@ -410,7 +568,7 @@ export function Conversations() {
                     identity={identity}
                     thread={{ thread_id: t.thread_id, agent: t.agent, title: t.title ?? "", label: title }}
                     renameReason={renameReason}
-                    deleteReason={deleteReason}
+                    deleteReason={threadDeleteReason}
                     onChanged={() => setThreadsRetry((n) => n + 1)}
                   />
                 }
@@ -474,6 +632,11 @@ export function Conversations() {
 
   const phone = useMedia(PHONE_QUERY);
   const loggingWhyId = useId();
+  const quotesHintId = useId();
+  const mineNoteId = useId();
+  // Only mine filters a search only (conversation.threads has no writer filter, so the recent
+  // threads list every writer's): ticked with no search on screen, a note says so.
+  const mineNoteShown = mine && hits === null;
   // A role that cannot set it sees the switch, off-limits: a native switch cannot hold focus
   // while disabled, so the reason sits in the info button's tooltip beside it and in the
   // switch's own description.
@@ -495,11 +658,9 @@ export function Conversations() {
         icon="info-in-circle"
         size="xs"
         label="About recording"
-        tooltip={
-          loggingReason
-            ? `${loggingReason} When off, new conversation turns are not stored for this namespace.`
-            : "When off, new conversation turns are not stored for this namespace."
-        }
+        tooltip={[loggingReason, RECORDING_OFF_ON, ownNamespace ? "" : `When on, it ${RECORDS_EVERYONE}`]
+          .filter(Boolean)
+          .join(" ")}
       />
       {loggingReason && (
         <span id={loggingWhyId} className="sr-only">
@@ -544,12 +705,30 @@ export function Conversations() {
             }}
             placeholder="Search transcripts"
             aria-label="Search conversation transcripts"
+            aria-describedby={quotesHintId}
           />
         </ListToolbarSearch>
         {agentSelect("hidden w-48 shrink-0 sm:block")}
       </ListToolbar>
-      {/* A phone's bar has room for the search and the count only; the agent filter sits under it. */}
-      {seenAgents.length > 1 && <div className="-mt-1 mb-3 sm:hidden">{agentSelect("w-48")}</div>}
+      {/* Under the bar, which keeps its one row for the search and the count: Only mine, how
+          the box reads, and a phone's agent filter. */}
+      <div className="-mt-1 mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+        <Checkbox
+          label="Only mine"
+          checked={mine}
+          onCheckedChange={(checked) => pickMine(checked === true)}
+          aria-describedby={mineNoteShown ? mineNoteId : undefined}
+        />
+        {mineNoteShown && (
+          <span id={mineNoteId} className="text-xs text-text-muted">
+            {MINE_SEARCH_ONLY}
+          </span>
+        )}
+        {agentSelect("w-48 sm:hidden")}
+        <span id={quotesHintId} className="text-xs text-text-muted">
+          {QUOTES_HINT}
+        </span>
+      </div>
 
       {/* Always mounted, so a screen reader announces each change of its text. */}
       <p role="status" className="sr-only">
@@ -603,17 +782,17 @@ export function Conversations() {
           <ListState
             kind="empty"
             icon="chat"
-            title="No conversations yet in this namespace"
-            // Recording off: no agent can fill the page until it is on, so the next step is the
-            // switch in the header (shown to every role, unavailable to one that cannot set it),
-            // not a connect.
+            // Recording off: the turns Loom keeps for memories are still searchable, so the
+            // page says so; the switch in the header keeps every turn, for a role that can set it.
             {...(loggingEnabled === false
               ? {
-                  description: canSetLogging
-                    ? "Conversations appear here when an agent saves its chat turns while Record conversations is on. It is off here: turn on Record conversations above, then connect an agent."
-                    : "Conversations appear here when an agent saves its chat turns while Record conversations is on. It is off here; an admin of this namespace can turn it on.",
+                  title: "No recorded conversations",
+                  description: `Turns kept for memories can still be searched above.${
+                    canSetLogging ? " To keep every turn, turn on Record conversations." : ""
+                  }`,
                 }
               : {
+                  title: "No conversations yet in this namespace",
                   // A viewer's agent saves nothing here; a read that failed leaves whether
                   // recording is on unknown. Either way, no connect.
                   description: canWrite(roleHere)
@@ -631,84 +810,138 @@ export function Conversations() {
         threads.length > 0 &&
         renderRecentThreads()}
 
+      {!busy && answer?.lexical_truncated && <p className="mb-2 text-xs text-text-muted">{OLDER_NOT_SEARCHED}</p>}
+
       {!busy && hits !== null && hits.length === 0 && (
         <div className="space-y-6">
-          <ListState
-            kind="filtered"
-            things="conversations"
-            filter={`"${hitsFor}"`}
-            onClear={() => {
-              setSearchBox((n) => n + 1);
-              clearSearch();
-            }}
-          />
+          <div>
+            <ListState
+              kind="filtered"
+              things="conversations"
+              filter={hitsFor.match(QUOTE_MARKS) ? hitsFor : `"${hitsFor}"`}
+              onClear={() => {
+                setSearchBox((n) => n + 1);
+                clearSearch();
+              }}
+            />
+            {/* The server's reason: nothing recorded, only the caller's own sessions read, … */}
+            {answer?.empty_note && <p className="text-sm text-text-muted">{answer.empty_note}</p>}
+          </div>
           {renderRecentThreads("Or, the most recent threads")}
         </div>
       )}
 
-      {/* One row per thread: its name, then up to three of its matching turns, each of which
-          opens the replay at that turn. */}
+      {/* One row per thread: its name, then up to three of its matching turns. The row opens
+          the turns around its first hit, and each line the turns around its own. A session
+          kept only for memories has no thread to replay: its row says so. */}
       {!busy && groupedHits !== null && groupedHits.length > 0 && (
         <div ref={hitsNav} className="space-y-2">
-          {groupedHits.map((g) => (
-            <ListRow key={g.key} data-thread-row="" data-focus-key={`hit:${g.key}`}>
-              <button
-                type="button"
-                data-row-open=""
-                onClick={() =>
-                  openThreadDialog(g.thread_id, {
-                    namespace: g.namespace,
-                    knownTitle: g.title || UNTITLED_THREAD,
-                  })
-                }
-                className="list-row-open block w-full"
-              >
-                <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                  <span
-                    data-untitled={g.title ? undefined : ""}
-                    className="min-w-0 flex-1 truncate text-sm font-semibold text-text data-[untitled]:text-text-muted"
-                  >
-                    {g.title || UNTITLED_THREAD}
-                  </span>
-                  {g.namespace !== identity.namespace && (
-                    <span className="min-w-0 truncate font-mono text-xs text-text-muted">{g.namespace}</span>
-                  )}
-                  <span className="shrink-0 text-xs text-text-muted tabular">
-                    {g.hits.length} match{g.hits.length === 1 ? "" : "es"} · <ListTime time={g.newest} quiet />
-                  </span>
+          {groupedHits.map((g) => {
+            const head = (
+              <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <span
+                  data-untitled={g.title ? undefined : ""}
+                  className="min-w-0 flex-1 truncate text-sm font-semibold text-text data-[untitled]:text-text-muted"
+                >
+                  {g.title || UNTITLED_THREAD}
                 </span>
-              </button>
-              <div className="mt-1 space-y-0.5">
-                {g.hits.slice(0, HIT_LINES).map((h, i) => (
-                  <button
-                    type="button"
-                    key={`${h.msg_id}-${i}`}
-                    onClick={() =>
-                      openThreadDialog(g.thread_id, {
-                        namespace: g.namespace,
-                        hit: h,
-                        knownTitle: g.title || UNTITLED_THREAD,
-                      })
-                    }
-                    // The row's own hover is this tint already: a matching turn takes the full text colour.
-                    className="list-row-control -mx-1 flex w-[calc(100%+0.5rem)] min-w-0 items-center gap-2 rounded px-1 py-0.5 text-left text-xs text-text-muted hover:text-text"
-                  >
-                    <span className="inline-flex shrink-0">
-                      <Badge text={sentenceCase(h.role)} state="neutral" size="sm" />
-                    </span>
-                    {/* A space for the line's name ("user Are refunds…"); the flex gap draws it. */}{" "}
-                    <span className="min-w-0 flex-1 truncate">
-                      {emphasize(truncate(h.content_excerpt || "", 280), hitsFor)}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </ListRow>
-          ))}
+                {g.namespace !== identity.namespace && (
+                  <span className="min-w-0 truncate font-mono text-xs text-text-muted">{g.namespace}</span>
+                )}
+                <span className="shrink-0 text-xs text-text-muted tabular">
+                  {g.hits.length} match{g.hits.length === 1 ? "" : "es"} · <ListTime time={g.newest} quiet />
+                </span>
+              </span>
+            );
+            return (
+              <ListRow
+                key={g.key}
+                data-thread-row=""
+                data-focus-key={`hit:${g.key}`}
+                trailing={
+                  g.deletable && (
+                    <RowMenu
+                      name={g.title || UNTITLED_THREAD}
+                      items={[
+                        {
+                          label: "Delete my session",
+                          icon: "trash",
+                          danger: true,
+                          onSelect: () =>
+                            void deleteSession(
+                              { org: identity.org, namespace: g.namespace },
+                              g.agent || "-",
+                              g.thread_id,
+                              g.title || UNTITLED_THREAD,
+                            ).then((sent) => sent && afterDelete()),
+                        },
+                      ]}
+                    />
+                  )
+                }
+              >
+                <button
+                  type="button"
+                  data-row-open=""
+                  onClick={() => openHit(g, g.hits[0], false)}
+                  className="list-row-open block w-full"
+                >
+                  {head}
+                  {!g.recorded && <span className="block text-xs text-text-muted">{KEPT_ONLY}</span>}
+                </button>
+                <div className="mt-1 space-y-0.5">
+                  {g.hits.slice(0, HIT_LINES).map((h, i) => (
+                    <button
+                      type="button"
+                      key={`${h.ref ?? h.msg_id}-${i}`}
+                      onClick={() => openHit(g, h, true)}
+                      // The row's own hover is this tint already: a matching turn takes the full text colour.
+                      className="list-row-control -mx-1 flex w-[calc(100%+0.5rem)] min-w-0 items-center gap-2 rounded px-1 py-0.5 text-left text-xs text-text-muted hover:text-text"
+                    >
+                      {/* Who said it; a previous build's hit names no one. */}
+                      {h.said && (
+                        <span className="inline-flex shrink-0">
+                          <Badge text={speakerLabel(h.said, h.by)} state="neutral" size="sm" />
+                        </span>
+                      )}
+                      {/* Spaces for the line's name ("You Are refunds… 3h ago"); the flex gap draws them. */}{" "}
+                      <span className="min-w-0 flex-1 truncate">
+                        {emphasize(truncate(h.content_excerpt || "", 280), emphasized)}
+                      </span>{" "}
+                      <span className="shrink-0">
+                        <ListTime time={h.ts} quiet />
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </ListRow>
+            );
+          })}
         </div>
       )}
 
-      <ThreadReplayDialog identity={identity} thread={openThread} onClose={closeThreadDialog} />
+      <ThreadReplayDialog
+        identity={identity}
+        thread={openThread}
+        onClose={closeThreadDialog}
+        onDeleted={() => {
+          closeThreadDialog();
+          afterDelete();
+        }}
+      />
+      <TurnWindowDialog
+        identity={identity}
+        open={openTurns}
+        onClose={closeTurnsDialog}
+        onOpenThread={(thread) => {
+          closeTurnsDialog();
+          openThreadDialog(thread.thread_id, thread);
+        }}
+        onDeleted={() => {
+          closeTurnsDialog();
+          afterDelete();
+        }}
+      />
     </PageContainer>
   );
 }

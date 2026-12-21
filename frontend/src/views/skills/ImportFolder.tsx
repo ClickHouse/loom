@@ -1,6 +1,7 @@
 // Import a folder: the browser reads a picked folder, the server checks it, the dialog names
 // the revision a save would replace, and only then can the folder be saved, as a draft and
-// with its files as they were read.
+// with its files as they were read, and with the note typed under the check. A folder names
+// no evidence: the dialog says so when the revision it replaces names some.
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { checkSkill, getLatestSkill, saveSkill, savedAt, type SkillCheckResponse, type SkillFile } from "../../api";
@@ -12,16 +13,20 @@ import { callReason } from "../../lib/callReason";
 import { humanizeError } from "../../lib/errorWords";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { isOpAbsent } from "../../lib/opAbsent";
+import { NOTE_ON_SAVE } from "../../lib/skillWords";
 import { useIdentity, useStore } from "../../lib/state";
 import { accepts, canPickFolder, CheckLists, LeftOut, readFolder, Stopped } from "./CheckFolder";
+import { entriesCount } from "./EvidencePanel";
+import { checkNote, NoteField } from "./NoteField";
 import { NotServed } from "./NotServed";
-import { lowerFirst, reviewLine, revisionLine } from "./revision";
+import { lowerFirst, reviewLine, revisionLine, savedToast } from "./revision";
 
 /** The latest revision of the skill the folder names: what a save replaces. A revision of
- *  0 is a skill the namespace does not hold. */
+ *  0 is a skill the namespace does not hold. `cites` is how many runs and memories that
+ *  revision names as what it was built from. */
 type Replaces =
   | { phase: "reading" }
-  | { phase: "read"; revision: number; author: string; savedAt: string | null }
+  | { phase: "read"; revision: number; author: string; savedAt: string | null; cites: number }
   | { phase: "failed"; error: unknown };
 
 type Import =
@@ -38,6 +43,7 @@ type Import =
 export function ImportFolder({ onSaved }: { onSaved: () => void }) {
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
+  const navigate = useStore((s) => s.navigate);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const reason =
     callReason("skill.save", roleRead, whoami, identity.namespace) ??
@@ -46,6 +52,8 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
   const [flow, setFlow] = useState<Import | null>(null);
   const [busy, setBusy] = useState(false);
   const [notSaved, setNotSaved] = useState<string | null>(null);
+  // What the person says of the draft: kept until the dialog closes.
+  const [note, setNote] = useState("");
   // The run in flight: closing the dialog, or picking again, drops its answers.
   const run = useRef<AbortController | null>(null);
   useEffect(() => () => run.current?.abort(), []);
@@ -57,9 +65,15 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
     const set = (replaces: Replaces) => setFlow((f) => (f?.phase === "checked" && live() ? { ...f, replaces } : f));
     set({ phase: "reading" });
     try {
-      const latest = await getLatestSkill(id, name, { signal: mine.signal });
+      const latest = await getLatestSkill(id, name, { includeEvidence: true, signal: mine.signal });
       const revision = latest.found ? (latest.revision ?? 0) : 0;
-      set({ phase: "read", revision, author: latest.author ?? "", savedAt: savedAt(latest, revision) });
+      set({
+        phase: "read",
+        revision,
+        author: latest.author ?? "",
+        savedAt: savedAt(latest, revision),
+        cites: latest.found ? (latest.evidence_count ?? 0) : 0,
+      });
     } catch (e) {
       set({ phase: "failed", error: e });
     }
@@ -100,10 +114,12 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
     run.current?.abort();
     setFlow(null);
     setNotSaved(null);
+    setNote("");
   };
 
   const checked = flow?.phase === "checked" ? flow : null;
   const replaces = checked?.replaces ?? null;
+  const noted = checkNote(note);
   const saveReason = !checked
     ? "The folder is not checked yet."
     : !accepts(checked.report)
@@ -112,7 +128,7 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
         ? "What a save would replace could not be read."
         : replaces?.phase !== "read"
           ? "Still reading what a save would replace."
-          : null;
+          : noted.reason;
 
   const save = async () => {
     const mine = run.current;
@@ -120,7 +136,9 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
     setBusy(true);
     setNotSaved(null);
     try {
-      const answer = await saveSkill(id, checked.files, replaces.revision);
+      const answer = noted.note
+        ? await saveSkill(id, checked.files, replaces.revision, { note: noted.note })
+        : await saveSkill(id, checked.files, replaces.revision);
       if (run.current !== mine) return;
       if (answer.conflict) {
         // Someone saved since the dialog read the skill: nothing was stored, and the
@@ -132,14 +150,11 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
         return;
       }
       if ((answer.refusals ?? []).length > 0) return setNotSaved(answer.refusals.map((r) => r.message).join(" "));
-      toast(
-        answer.written
-          ? `Saved revision ${answer.revision} of ${answer.name} as a draft`
-          : "No change to save: the latest revision already holds these files",
-        "ok",
-      );
+      if (answer.written) savedToast(answer, id.namespace, navigate);
+      else toast("No change to save: the latest revision already holds these files", "ok");
       run.current?.abort();
       setFlow(null);
+      setNote("");
       // An answer at a revision the dialog did not read is a skill the list has not read.
       if (answer.written || answer.revision !== replaces.revision) onSaved();
     } catch (e) {
@@ -205,7 +220,10 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
               )}
               <CheckLists report={checked.report} refused="Blocks saving" />
               {accepts(checked.report) && (
-                <p className="m-0 text-xs text-text-muted wrap-anywhere">{reviewLine(whoami, id.namespace)}</p>
+                <>
+                  <NoteField id="skill-import-note" value={note} onChange={setNote} helper={NOTE_ON_SAVE} busy={busy} />
+                  <p className="m-0 text-xs text-text-muted wrap-anywhere">{reviewLine(whoami, id.namespace)}</p>
+                </>
               )}
             </>
           )}
@@ -239,8 +257,8 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
   );
 }
 
-/** What a save of the folder does: the skill it saves a draft of, and the revision that
- *  draft replaces as the latest. */
+/** What a save of the folder does: the skill it saves a draft of, the revision that
+ *  draft replaces as the latest, and the evidence of that revision the draft will not name. */
 function Replaced({ name, namespace, replaces }: { name: string; namespace: string; replaces: Replaces | null }) {
   if (replaces === null || replaces.phase === "reading")
     return <Loading label="Reading what a save would replace" layout="inline" />;
@@ -249,17 +267,24 @@ function Replaced({ name, namespace, replaces }: { name: string; namespace: stri
   const skill = <span className="font-mono">{name}</span>;
   const place = <span className="font-mono">{namespace}</span>;
   return (
-    <p role="status" className="m-0 text-sm wrap-anywhere">
-      {replaces.revision === 0 ? (
-        <>
-          {skill} is a new skill in {place}. A save stores it as a draft.
-        </>
-      ) : (
-        <>
-          This saves a draft of {skill} in {place} on top of{" "}
-          {lowerFirst(revisionLine(replaces.revision, replaces.author, replaces.savedAt))}.
-        </>
+    <div role="status" className="space-y-1 text-sm wrap-anywhere">
+      <p className="m-0">
+        {replaces.revision === 0 ? (
+          <>
+            {skill} is a new skill in {place}. A save stores it as a draft.
+          </>
+        ) : (
+          <>
+            This saves a draft of {skill} in {place} on top of{" "}
+            {lowerFirst(revisionLine(replaces.revision, replaces.author, replaces.savedAt))}.
+          </>
+        )}
+      </p>
+      {replaces.revision > 0 && replaces.cites > 0 && (
+        <p className="m-0">
+          Revision {replaces.revision} cites {entriesCount(replaces.cites)}; an imported folder cites none.
+        </p>
       )}
-    </p>
+    </div>
   );
 }

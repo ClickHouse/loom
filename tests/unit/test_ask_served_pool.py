@@ -95,7 +95,7 @@ async def test_the_pool_keeps_only_what_the_authority_serves(monkeypatch) -> Non
     chunk = _chunk()
     si = SimpleNamespace(org="o", namespace="n")
     assert await pool._served_pool([served, deleted, chunk], si) == [served, chunk]
-    assert sorted(asked) == [("n", "a", "-", "-", k, "semantic", 5) for k in ("k1", "k2")]
+    assert sorted(asked) == [("n", "a", "-", "-", k, "semantic", 5, "") for k in ("k1", "k2")]
 
 
 @pytest.mark.asyncio

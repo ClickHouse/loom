@@ -4,16 +4,18 @@ entities a write declared again."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
+from server.core import governance_journal, pg
 from server.core.ch import get_client
 from server.core.repo_base import query_all_sliced
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
-from server.memory.app import graph_holders, projections, set_entities
+from server.memory.app import entity_resolution, graph_holders, projections, set_entities
 from server.memory.app.edge_repair import end_overtaken_edges
 from server.memory.app.projection_errors import (
     EDGES_LINKED_PAIRS,
@@ -28,7 +30,8 @@ from server.memory.app.projection_failures import (
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.graph_quality import canonical_entity_text
 from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL
-from server.memory.store import edge_row_links
+from server.memory.domain.triples_follow_rows import SortKey
+from server.memory.store import edge_row_links, pg_memory
 from server.memory.store.rows import version_time
 
 log = logging.getLogger(__name__)
@@ -101,7 +104,11 @@ async def project_memory_set_entities(
     ):
         return 0
     with traced("entities.write_edges", entities=len(ents)):
-        await projections.write_entity_edges(bulk_like, [result], ch=ch, wait_visible=wait_visible)
+        # The edges store the names as written; the map only keeps reads current.
+        await asyncio.gather(
+            projections.write_entity_edges(bulk_like, [result], ch=ch, wait_visible=wait_visible),
+            entity_resolution.resolve_entities_for_write(input.org, input.namespace, ents, ch=ch),
+        )
     # Revised or retired while the edges were written: its close may have run before
     # they landed, so end the ones no live row names.
     version = (memory_id, memory_key, content_sha256)
@@ -139,7 +146,12 @@ async def drop_undeclared_links(
 
 
 async def _rows_still_high(input: Any, ids: list[str], *, ch: Any) -> dict[str, set[str]]:
-    """Of the rows `ids`, those 'high' now, each with the entities whose edges it keeps."""
+    """Of the rows `ids`, those 'high' now, each with the entities whose edges it keeps.
+    Under Postgres, read from the heads, deleted ones included (the ClickHouse read has
+    no tombstone filter), and durably: the answer decides which links ClickHouse deletes."""
+    if pg.enabled():
+        high = await pg_memory.high_entities_by_ids(input.org, input.namespace, ids)
+        return {mid: set(set_entities.declared_entities(e)) for mid, e in high.items()}
     current = await query_all_sliced(
         ch,
         """
@@ -215,14 +227,15 @@ async def _drop_links_of(
     # a pair in `keep`, and one its row names now is of a pair in `high`. It also matches
     # a link a write made since the last read to a pair in neither, which no read here
     # saw: the restore writes those back from the two lists.
-    await edge_row_links.delete_links_outside(
-        ch,
-        org=input.org,
-        namespace=input.namespace,
-        values=sorted({(memory_id, sha) for memory_id, sha, *_ in deleted}),
-        kept=keep,
-        named=high,
-    )
+    with governance_journal.not_journalled("store.derived"):
+        await edge_row_links.delete_links_outside(
+            ch,
+            org=input.org,
+            namespace=input.namespace,
+            values=sorted({(memory_id, sha) for memory_id, sha, *_ in deleted}),
+            kept=keep,
+            named=high,
+        )
     try:
         await _restore_kept_links(
             input, drop, set(deleted), close_ids, ch=ch, kept=keep, named=high
@@ -312,8 +325,8 @@ async def _restore_kept_links(
     rows = await query_all_sliced(
         ch,
         f"""
-        SELECT toString(memory_id) AS id, user_id, toString(content_sha256) AS sha,
-               sensitivity, entities, version
+        SELECT toString(memory_id) AS id, agent, user_id, session_id, memory_key,
+               toString(content_sha256) AS sha, sensitivity, entities, version
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND memory_id IN {{ids:Array(UUID)}} AND {EDGE_HOLDER_SQL}
@@ -348,14 +361,12 @@ async def _restore_kept_links(
             "loom.entity_edge_rows",
             [
                 projections.edge_row_link(
-                    SimpleNamespace(
-                        org=input.org,
-                        namespace=input.namespace,
-                        user_id=current[memory_id]["user_id"],
-                    ),
+                    input.org,
+                    input.namespace,
                     memory_id,
                     sha,
                     (a, b),
+                    key=SortKey.of(current[memory_id]),
                 )
                 for memory_id, sha, a, b in sorted(back)
             ],
@@ -418,10 +429,17 @@ async def drop_undeclared_edges(
 
 
 async def _record_drop(
-    input: Any, versions: Mapping[str, int], *, op: str, error: Any, ch: Any = None
+    input: Any,
+    versions: Mapping[str, int],
+    *,
+    op: str,
+    error: Any,
+    ch: Any = None,
+    intent: bool = False,
 ) -> str:
     """An EDGES_DROP_UNDECLARED failure for the rows `versions`: the drop the projection
-    repair owes. Returns its id."""
+    repair owes, or with `intent` the one a write owes until it settles it. Returns its
+    id."""
     return await record_projection_failure(
         org=input.org,
         namespace=input.namespace,
@@ -432,6 +450,7 @@ async def _record_drop(
         payload=drop_payload(versions),
         ch=ch,
         user_id=str(getattr(input, "user_id", "") or ""),
+        intent=intent,
     )
 
 
@@ -449,7 +468,7 @@ async def drop_undeclared_edges_beside(input: Any, versions: Mapping[str, int], 
         return
     try:
         intent = await _record_drop(
-            input, versions, op=op, error="rows made high: undeclared edges to drop"
+            input, versions, op=op, error="rows made high: undeclared edges to drop", intent=True
         )
     except Exception as e:  # noqa: BLE001 — the drop still runs; a failure is recorded then
         log.warning("%s: drop intent not written for %d rows: %s", op, len(versions), e)
@@ -526,12 +545,13 @@ async def drop_redeclared_links(
     await projections.reopen_closed_by(
         ch, org=org, namespace=namespace, close_ids=close_ids, pairs=made
     )
-    await edge_row_links.delete_links(
-        ch,
-        org=org,
-        namespace=namespace,
-        links=[(memory_id, sha, a, b) for a, b in drop if (a, b) not in made],
-    )
+    with governance_journal.not_journalled("store.derived"):
+        await edge_row_links.delete_links(
+            ch,
+            org=org,
+            namespace=namespace,
+            links=[(memory_id, sha, a, b) for a, b in drop if (a, b) not in made],
+        )
 
 
 def drop_redeclared_edges_beside(
@@ -595,8 +615,11 @@ async def project_revised_edges(
                 memory_id=version[0],
                 content_sha256=version[2],
             )
-        await projections.write_entity_edges(
-            write, results, ch=ch, wait_visible=True, linked=set(linked)
+        await asyncio.gather(
+            projections.write_entity_edges(
+                write, results, ch=ch, wait_visible=True, linked=set(linked)
+            ),
+            entity_resolution.resolve_entities_for_write(write.org, write.namespace, ents, ch=ch),
         )
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
         if high:

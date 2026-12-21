@@ -5,13 +5,17 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import time
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from loom import cli
+from loom.credentials import signed_in_server
 from loom.errors import AuthInsufficient
+
+from tests.unit.cli_commands import parsed, session_of
 
 
 class _Wire:
@@ -123,8 +127,8 @@ def test_connect_uses_the_normal_profile_credentials(wire, monkeypatch, capsys) 
             request.headers["Authorization"] = "Bearer private-profile-bearer"
             yield request
 
-    monkeypatch.setattr("loom.agent.StoredLogin", Login)
-    monkeypatch.setattr("loom.agent.signed_in_server", lambda _profile: "https://profile.test")
+    monkeypatch.setattr("loom.transport.StoredLogin", Login)
+    monkeypatch.setattr("loom.transport.signed_in_server", lambda _profile: "https://profile.test")
     wire.body = {
         "connections": [
             {
@@ -163,6 +167,112 @@ def test_connect_refusal_prints_no_server_secrets_or_consent_link(wire, capsys) 
     assert captured.out == "" and "loom login" in captured.err
     assert "private-" not in captured.err
     assert wire.clients and all(client.is_closed for client in wire.clients)
+
+
+def test_the_sign_in_a_refusal_names_carries_the_server_and_profile_of_the_run(
+    wire, capsys, monkeypatch
+) -> None:
+    """Fails when the `loom login` a failed `loom connect` names leaves out the
+    `--server` and `--profile` the run was given: copied, it signs in to the default
+    server and stores the session under the default profile. Fails too when a run given
+    neither, whose profile holds no session, prints one. The profile `work` holds none
+    either, so the first read fails before any request."""
+    hint = "loom connect: could not read your provider dashboard link. Check your server and "
+    given = ["--server", "https://loom.example", "--profile", "work"]
+    assert cli.main(["connect", "google", *given]) == 1
+    err = capsys.readouterr().err
+    login = err.split("`")[1]
+    assert err == f"{hint}sign-in: run `loom login --server https://loom.example --profile work`.\n"
+    assert session_of(login) == (None, "https://loom.example", "work")
+    assert parsed(login).cmd == "login" and wire.seen == []
+    # The stored file, which holds no session, answers in place of the fixture's
+    # stand-in: the run asks the server `loom login` signs in at.
+    monkeypatch.setattr("loom.credentials.signed_in_server", signed_in_server)
+    wire.status = 403
+    assert cli.main(["connect", "google"]) == 1
+    assert capsys.readouterr().err == f"{hint}sign-in: run `loom login`.\n"
+    assert wire.seen[-1].url.host == "localhost" and len(wire.seen) == 1
+
+
+def test_the_sign_in_a_refusal_names_at_the_server_of_the_default_session_is_a_login(
+    wire, capsys
+) -> None:
+    """Fails when a run given `--server` at the server the default profile's session is
+    for is told that profile is signed in elsewhere: a sign-in there ends no other
+    session, so the line is the `loom login` of that server."""
+    hint = "loom connect: could not read your provider dashboard link. Check your server and "
+    wire.status = 403
+    assert cli.main(["connect", "google", "--server", "https://loom.test"]) == 1
+    err = capsys.readouterr().err
+    assert err == f"{hint}sign-in: run `loom login --server https://loom.test`.\n"
+    assert wire.seen[-1].url.host == "loom.test"
+
+
+def test_the_sign_in_a_refusal_names_keeps_the_server_of_the_profiles_session(
+    wire, capsys, monkeypatch, tmp_path
+) -> None:
+    """Fails when the `loom login` named to a run given `--profile` and no `--server`
+    leaves out the server that profile's session is for: `loom login` signs in at
+    `LOOM_BASE_URL`, else localhost, and replaces the session the profile holds, so the
+    copied command moves the profile to another server. Fails too when the address is
+    printed with its fragment, where a credential can ride, or when a profile that holds
+    no session prints a server."""
+    hint = "loom connect: could not read your provider dashboard link. Check your server and "
+    monkeypatch.setenv("LOOM_BASE_URL", "https://other.loom.example")
+    stored = {"access_token": "t", "expires_at": int(time.time()) + 3600}
+    profiles = {
+        "work": {**stored, "server": "https://staging.loom.example"},
+        "held": {**stored, "server": "https://staging.loom.example#s3cret"},
+    }
+    (tmp_path / "credentials").write_text(json.dumps({"profiles": profiles}))
+    wire.status = 403
+    server = "https://staging.loom.example"
+    for profile in profiles:
+        assert cli.main(["connect", "google", "--profile", profile]) == 1
+        err = capsys.readouterr().err
+        assert err == f"{hint}sign-in: run `loom login --server {server} --profile {profile}`.\n"
+        assert session_of(err.split("`")[1]) == (None, server, profile)
+        # The run asked the server of the session, not the one of the environment.
+        assert wire.seen[-1].url.host == "staging.loom.example"
+    assert len(wire.seen) == 2
+    assert cli.main(["connect", "google", "--profile", "new"]) == 1
+    assert capsys.readouterr().err == f"{hint}sign-in: run `loom login --profile new`.\n"
+    assert len(wire.seen) == 2
+
+
+def test_the_sign_in_a_refusal_names_keeps_the_server_of_the_default_session(
+    wire, capsys, monkeypatch, tmp_path
+) -> None:
+    """Fails when the `loom login` named to a run given neither `--server` nor
+    `--profile`, with `LOOM_BASE_URL` unset, leaves out the server of the default
+    profile's session, which is the server the run asked: `loom login` signs in at
+    localhost and replaces that session. Fails too when it names a profile, or when a
+    run that read another server from `LOOM_BASE_URL` is told to sign the default
+    profile in there, which would end its session: it gets the line `loom whoami`
+    prints."""
+    hint = "loom connect: could not read your provider dashboard link. Check your server and "
+    # The stored file answers in place of the fixture's stand-in.
+    monkeypatch.setattr("loom.credentials.signed_in_server", signed_in_server)
+    stored = {"access_token": "t", "expires_at": int(time.time()) + 3600}
+    profiles = {"default": {**stored, "server": "https://staging.loom.example#s3cret"}}
+    (tmp_path / "credentials").write_text(json.dumps({"profiles": profiles}))
+    wire.status = 403
+    server = "https://staging.loom.example"
+    assert cli.main(["connect", "google"]) == 1
+    err = capsys.readouterr().err
+    assert err == f"{hint}sign-in: run `loom login --server {server}`.\n"
+    assert session_of(err.split("`")[1]) == (None, server, None)
+    assert wire.seen[-1].url.host == "staging.loom.example"
+    monkeypatch.setenv("LOOM_BASE_URL", "https://other.loom.example")
+    assert cli.main(["connect", "google"]) == 1
+    held = (
+        f"profile 'default' is signed in to {server}, not https://other.loom.example; "
+        "ask it with `loom whoami --profile default`, or sign in here with "
+        "`loom login --server https://other.loom.example --profile '<name>'` and give the "
+        "commands that call it `--profile '<name>'` (or set LOOM_PROFILE)"
+    )
+    assert capsys.readouterr().err == f"{hint}sign-in: {held}.\n"
+    assert wire.seen[-1].url.host == "other.loom.example" and len(wire.seen) == 2
 
 
 @pytest.mark.parametrize(
@@ -206,16 +316,16 @@ def test_connect_refuses_an_invalid_response_shape(wire, capsys) -> None:
 
 
 def test_server_cli_delegates_connect_before_loading_deployment_environment(monkeypatch) -> None:
-    from server.cli import app
+    from server.cli import _entrypoint, app, main
 
     def no_dotenv() -> None:
         raise AssertionError("connect uses the SDK session, not the deployment environment")
 
     seen = []
-    monkeypatch.setattr(app, "_load_dotenv_like_the_container", no_dotenv)
+    monkeypatch.setattr(_entrypoint, "_load_dotenv_like_the_container", no_dotenv)
     monkeypatch.setattr(app, "run_sdk_command", lambda argv: seen.append(argv) or 0)
     argv = ["connect", "linear", "--profile", "work"]
-    assert app.main(argv) == 0 and seen == [argv]
+    assert main(argv) == 0 and seen == [argv]
 
 
 def test_unknown_provider_is_a_parser_error_before_any_request(wire) -> None:

@@ -12,14 +12,13 @@ on:
         "server/**",
         "schemas/**",
         "scripts/gates/docker*",
-        "scripts/gates/cell_trigger_acceptance.py",
-        "scripts/gates/testsupport/cell_trigger/**",
-        "bench/cell_trigger_gate.py",
-        "tests/unit/test_cell_trigger_ci_creator.py",
         "scripts/gates/sandbox-requirements.*",
         "frontend/**",
         "tests/fixtures/docker_provider_app.py",
+        "tests/fixtures/scip_jvm/**",
+        "tests/fixtures/media/**",
         "scripts/install-code-toolchains.sh",
+        "scripts/install-jvm-toolchain.sh",
         "scripts/code-toolchains/**",
         "scripts/serve.sh",
         "scripts/scip_harness/**",
@@ -56,14 +55,13 @@ on:
         "server/**",
         "schemas/**",
         "scripts/gates/docker*",
-        "scripts/gates/cell_trigger_acceptance.py",
-        "scripts/gates/testsupport/cell_trigger/**",
-        "bench/cell_trigger_gate.py",
-        "tests/unit/test_cell_trigger_ci_creator.py",
         "scripts/gates/sandbox-requirements.*",
         "frontend/**",
         "tests/fixtures/docker_provider_app.py",
+        "tests/fixtures/scip_jvm/**",
+        "tests/fixtures/media/**",
         "scripts/install-code-toolchains.sh",
+        "scripts/install-jvm-toolchain.sh",
         "scripts/code-toolchains/**",
         "scripts/serve.sh",
         "scripts/scip_harness/**",
@@ -247,15 +245,63 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
 
+  transcriber:
+    # The extractor image's transcriber target on its real models: no format declared without a
+    # qualification record, then with a test record the startup check, a dialogue, music, a clip
+    # over its bound and a video (scripts/gates/docker_transcriber_smoke.py).
+    name: Transcriber image (${{ matrix.arch }})
+    needs: clickhouse
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ needs.clickhouse.outputs.gates_release == 'true' && 75 || 50 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the transcriber image
+        id: transcriber
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: extractor/Dockerfile
+          target: stt
+          load: true
+          tags: loom-transcriber:docker-smoke
+          no-cache: ${{ needs.clickhouse.outputs.gates_release == 'true' }}
+          platforms: linux/${{ matrix.arch }}
+          cache-from: type=gha,scope=docker-smoke-transcriber-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=docker-smoke-transcriber-${{ matrix.arch }},ignore-error=true
+      - name: Transcribe the media fixtures in the image
+        run: python3 scripts/gates/docker_transcriber_smoke.py loom-transcriber:docker-smoke
+      - name: Scan the transcriber image with the release's scan settings
+        if: ${{ !cancelled() && steps.transcriber.outcome == 'success' }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        continue-on-error: ${{ needs.clickhouse.outputs.gates_release == 'false' }}
+        env:
+          TRIVY_PLATFORM: linux/${{ matrix.arch }}
+        with:
+          image-ref: loom-transcriber:docker-smoke
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
   sandbox-profile:
     # Where the shipped AppArmor profile first runs: the colours' security
     # options (dev/docker-compose.colour.yml) on Ubuntu 24.04 with its
-    # unprivileged user-namespace restriction left on, the probe and the
-    # hostile suite inside the production image. ci.yml's sandbox job runs on
+    # unprivileged user-namespace restriction left on, the probe, the hostile
+    # suite and the JVM tier inside the production image. ci.yml's sandbox job runs on
     # the host with that restriction off and tests bubblewrap, not the profile.
     name: Repository-job sandbox under the shipped profiles
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -298,3 +344,61 @@ jobs:
             -v "$RUNNER_TEMP/pylib:/pylib:ro" -e PYTHONPATH=/pylib -e PYTHONDONTWRITEBYTECODE=1 \
             -e LOOM_ENV_FILE= -e LOOM_TEST_REQUIRE_OWNER_CHECK=1 --entrypoint python loom:sandbox-ci \
             -m pytest -q -p no:cacheprovider tests/unit/test_scip_checkout_fetch_ref.py
+      # The worker's own steps on each fixture, Maven and Gradle: a full pass, the
+      # checkout's move and clean, a one-file window. The default bridge network: the
+      # egress relay needs a route to Maven Central and the Gradle distributions.
+      - name: JVM tier under the profile
+        run: |
+          docker run --rm --user loom --pids-limit 8192 \
+            --security-opt seccomp=dev/seccomp/loom-repo-sandbox.json \
+            --security-opt apparmor=loom-repo-sandbox \
+            --security-opt systempaths=unconfined \
+            -w /app -v "$PWD:/src:ro" \
+            -e LOOM_ENV_FILE= -e LOOM_CODE_SANDBOX_REQUIRED=true -e PYTHONDONTWRITEBYTECODE=1 \
+            --entrypoint python loom:sandbox-ci \
+            /src/scripts/gates/docker_jvm_smoke.py --fixtures /src/tests/fixtures/scip_jvm
+
+  census-drill:
+    # Retiring a killed and replaced container's participants takes a
+    # container run as root in the Docker host's PID namespace, with CAP_SYS_PTRACE
+    # and no AppArmor profile. On a runner that container could read the job's
+    # processes and their Actions credentials, so the drill runs in a disposable
+    # KVM guest with no network device, which gets this checkout and the built image
+    # on a disk and nothing else; the runner reads only its serial console.
+    name: Host-census retirement in a disposable guest
+    needs: clickhouse
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The image, its saved copy on the guest's disk and the guest's own Docker
+      # storage do not fit beside the toolchains a hosted runner carries.
+      - name: Make room for the guest
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the production image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: loom:census-drill
+          platforms: linux/amd64
+          cache-from: type=gha,scope=docker-smoke-amd64
+      - name: Install the virtual machine tools and open /dev/kvm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Pause, kill and replace a container, and retire it from the guest's host census
+        env:
+          CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+        run: |
+          bash scripts/gates/docker_census_drill_vm.sh loom:census-drill "$CLICKHOUSE_IMAGE" \
+            "$RUNNER_TEMP/census-drill"

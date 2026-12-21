@@ -49,10 +49,16 @@ class _Writes(_Store):
         monkeypatch.setattr(knowledge_repo, "count_matching_chunk_hashes", zero)
 
     async def get_one(
-        self, org: str, namespace: str, uri: str, *, include_superseded: bool = False
+        self,
+        org: str,
+        namespace: str,
+        uri: str,
+        *,
+        include_superseded: bool = False,
+        own_write: bool = False,
     ) -> documents_repo.DocumentRow | None:
         found = await documents_repo.get_many_by_uris(
-            org, namespace, [uri], include_superseded=include_superseded
+            org, namespace, [uri], include_superseded=include_superseded, own_write=own_write
         )
         return found[0] if found else None
 
@@ -60,6 +66,7 @@ class _Writes(_Store):
         self,
         row: Any,
         *,
+        admission: Any,
         over: int,
         retire_older: bool = False,
         built_from: str = "",
@@ -67,18 +74,25 @@ class _Writes(_Store):
     ) -> None:
         await documents_repo.insert_many(
             [row],
+            admission=admission,
             over={row["source_uri"]: over},
             retire_older={row["source_uri"]} if retire_older else frozenset(),
             chunked=chunked,
         )
 
     async def get_many_by_uris(
-        self, org: str, namespace: str, uris: list[str], *, include_superseded: bool = False
+        self,
+        org: str,
+        namespace: str,
+        uris: list[str],
+        *,
+        include_superseded: bool = False,
+        own_write: bool = False,
     ) -> list[documents_repo.DocumentRow]:
         if uris:  # the store reads nothing for no source
             self.log.append("rows read")
         return await super().get_many_by_uris(
-            org, namespace, uris, include_superseded=include_superseded
+            org, namespace, uris, include_superseded=include_superseded, own_write=own_write
         )
 
     async def document_versions(self, org: str, namespace: str, uris: list[str]) -> dict[str, int]:
@@ -126,6 +140,11 @@ def _bulk_add(content: str) -> Any:
 
 
 WRITES = pytest.mark.parametrize("write", [_add, _upsert, _bulk_add])
+
+
+def _other_chunk() -> dict[str, Any]:
+    """A live chunk of another address, as the fake store keeps one."""
+    return {"source_uri": "doc-other", "doc_version": 1, "content": "another document"}
 
 
 def _overtaken(monkeypatch: pytest.MonkeyPatch, write: Callable[[str], Any]) -> _Writes:
@@ -248,12 +267,12 @@ def test_a_failed_check_answers_older_not_retired(
     assert store.live_text(URI) == {"first text"}
 
 
-def test_an_add_repeated_after_a_failed_check_stores_a_further_version(
+def test_an_add_repeated_after_a_failed_check_leaves_one_live_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the repeat of an add whose check failed retires the first attempt's
-    chunks under the ClickHouse authority, where an add retires no earlier version: the
-    docs say both versions are then searched until an upsert or a delete of the address."""
+    """Fails when the repeat of an add whose check failed leaves the first attempt's
+    chunks live beside its own: an add replaces the document at its address, as an
+    upsert does, so the address serves the repeat's version alone."""
     store = _Writes(monkeypatch)
     store.check_fails = True
     with pytest.raises(documents_repo.OlderNotRetired):
@@ -261,5 +280,35 @@ def test_an_add_repeated_after_a_failed_check_stores_a_further_version(
     first = store.documents[URI].version
     store.check_fails = False
     _add("first text")
-    assert store.live(URI) == {first, store.documents[URI].version}
+    assert store.live(URI) == {store.documents[URI].version} and first not in store.live(URI)
     assert store.own_retirements == []
+
+
+@WRITES
+def test_a_write_at_an_address_that_holds_a_document_retires_the_older_version(
+    monkeypatch: pytest.MonkeyPatch, write: Callable[[str], Any]
+) -> None:
+    """Fails when an add, an upsert or a load's entry leaves the earlier version's
+    chunks live under the ClickHouse authority: the address would serve two documents,
+    and one of them could not be read back."""
+    store = _Writes(monkeypatch)
+    write("first text")
+    first = store.documents[URI].version
+    write("second text")
+    assert store.live(URI) == {store.documents[URI].version}
+    assert store.live_text(URI) == {"second text"}
+    # Retired by the row's publication, not as the write's own chunks.
+    assert (URI, first) in store.retired and store.own_retirements == []
+
+
+@WRITES
+def test_a_write_at_a_new_address_retires_nothing(
+    monkeypatch: pytest.MonkeyPatch, write: Callable[[str], Any]
+) -> None:
+    """Fails when a first write of an address retires a chunk: there is no older
+    version, and another address's chunks are not this write's to retire."""
+    store = _Writes(monkeypatch)
+    asyncio.run(knowledge_repo.insert_chunks([_other_chunk()]))
+    write("first text")
+    assert store.retired == set()
+    assert store.live_text(URI) == {"first text"} and store.live("doc-other") == {1}

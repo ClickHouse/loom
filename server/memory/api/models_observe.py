@@ -10,19 +10,22 @@ lifecycle is tag-driven (`observation` → `crystallize:ready` →
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
+from server.memory.api.models_common import IdentityName
+from server.operations.arguments import PerItemInput
 
 
-class ObserveRecordInput(BaseModel):
+class ObserveRecordInput(PerItemInput):
     org: str
     namespace: str
     agent: str
-    user_id: str = Field(default=SENTINEL)
-    session_id: str = Field(default=SENTINEL)
+    user_id: IdentityName = Field(default=SENTINEL)
+    session_id: IdentityName = Field(default=SENTINEL)
     run_id: str = Field(default=SENTINEL)
 
     # Name of the tool that ran; it picks the observation `kind` by substring match.
@@ -43,7 +46,12 @@ class ObserveRecordInput(BaseModel):
     # The client's own action class (file_read, command_run, …), added as an
     # `action:<type>` tag.
     action_type: str = Field(default="", max_length=64)
-    # Client context (project, repo, event); accepted, not stored.
+    # Client context (project, repo, event); only the call's `duration_ms`, `tool_use_id`,
+    # `agent_id` and `agent_type` are stored, in the row's value. `duration_ms` is whole
+    # milliseconds from 0 to a week; the three ids are strings of 1 to 200 characters.
+    # A key of the wrong kind or size is left out, and every other key is not stored.
+    # A string a blacklist pattern of the namespace matches is refused as the narrative
+    # is: the row keeps the step, with none of the call fields.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # The moment the tool ran, so a capture posted later is dated when it
     # happened. Read only when `observation_date` is absent.
@@ -59,10 +67,10 @@ class ObserveRecordOutput(BaseModel):
     # file_edit / command_run / error / web_fetch / file_read / tool_use.
     kind: str = ""
     # The tags stored on the row (at most 32).
-    tags: list[str] = Field(default_factory=list)
+    tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # File paths stored on the row: the ones sent plus those found in the input and
     # narrative; empty for a self-referential call.
-    file_paths: list[str] = Field(default_factory=list)
+    file_paths: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Hash of the stored observation value (kind, tool, narrative, paths, error).
     content_sha256: str = ""
     # What the row holds, on the ledger as out_tool_name /
@@ -83,8 +91,8 @@ class ObserveCrystallizeInput(BaseModel):
     org: str
     namespace: str
     agent: str
-    user_id: str = Field(default=SENTINEL)
-    session_id: str = Field(default=SENTINEL)
+    user_id: IdentityName = Field(default=SENTINEL)
+    session_id: IdentityName = Field(default=SENTINEL)
 
     # At most this many pending observations of the session are marked ready, oldest first.
     max_observations: int = Field(default=500, ge=1, le=2000)

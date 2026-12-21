@@ -1,9 +1,15 @@
-import type { Browser, Locator, Page, TestInfo } from "@playwright/test";
+import type { Browser, Locator, Page, Route, TestInfo } from "@playwright/test";
 
 /** A plain JSON object: not null and not an array. Same body as src/lib/guards.ts, which sits
  *  outside the e2e project; request bodies and nested values narrow through this, not a cast. */
 export function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** A routed request's JSON body, or an empty object when it has none. */
+export function posted(route: Route): Record<string, unknown> {
+  const body: unknown = route.request().postDataJSON();
+  return isRecord(body) ? body : {};
 }
 
 /** The value as a string array, or null when it is not an array of strings. */
@@ -22,6 +28,16 @@ export async function pickOption(scope: Page | Locator, name: string | RegExp, v
   await selectTrigger(scope, name).click();
   const page = "page" in scope && typeof scope.page === "function" ? scope.page() : (scope as Page);
   await page.locator(`[cui-select-item][data-value="${value}"]`).click();
+}
+
+/** Resolves once the element's own animations end. Click UI's dialog opens with a 150 ms
+ *  scale, so a size read during it is short of the drawn one. Radix makes the dialog the
+ *  top layer, the one Escape closes, a render after the focus enters it: the wait covers
+ *  that render because the animation outlasts it, which reduced motion would not. */
+export async function settled(l: Locator): Promise<void> {
+  await l.evaluate(async (el) => {
+    await Promise.allSettled(el.getAnimations().map((a) => a.finished));
+  });
 }
 
 /** The locator's bounding box; an element with no box fails the test by name
@@ -159,6 +175,223 @@ const LIST_MINE = {
   ],
 };
 
+/** The `list_mine` rows with `role` on `NAMESPACE`, for a token with no admin claim
+ *  (`viewer: true`), whose role there comes from this row. */
+export const mineAs = (role: "viewer" | "writer") => [{ ...LIST_MINE.rows[0], role }];
+
+/** A row an upstream change names: its key, id and whole writer identity. */
+export interface UpstreamRowFixture {
+  key: string;
+  memory_id: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+}
+
+/** One changed upstream of a row, as `memory.get`'s `upstream_changes` and an
+ *  `upstream_changed` worklist entry's `upstream` carry it. */
+export interface UpstreamChangeFixture extends UpstreamRowFixture {
+  relation: "depends_on" | "derived_from";
+  change: "revised" | "superseded" | "retired" | "expired";
+  changed_at: string;
+  changed_by: string | null;
+  successor: UpstreamRowFixture | null;
+  since: string;
+  version_then: string | null;
+  version_then_at: string | null;
+  version_then_by: string | null;
+  version_now: string | null;
+  also_settles_other_writers: number;
+  keep_call: { op: "memory.link"; arguments: Record<string, unknown> } | null;
+}
+
+/** The row at `fromKey` rests on `assumption/pg`, which bob revised on 12 Dec after the row
+ *  stood behind alice's text of 3 Dec; `over` replaces any field. The keep call re-affirms
+ *  that edge, as the server builds it. */
+export function upstreamChange(fromKey: string, over: Partial<UpstreamChangeFixture> = {}): UpstreamChangeFixture {
+  const c = {
+    key: "assumption/pg",
+    memory_id: "up-pg",
+    agent: "planner",
+    user_id: "-",
+    session_id: "-",
+    relation: "depends_on" as const,
+    change: "revised" as const,
+    changed_at: "2026-12-12 14:05:00",
+    changed_by: "human:bob",
+    successor: null,
+    since: "2026-12-03 09:00:00",
+    version_then: "100",
+    version_then_at: "2026-12-03 09:00:00",
+    version_then_by: "human:alice",
+    version_now: "200",
+    also_settles_other_writers: 0,
+    ...over,
+  };
+  const keep = { namespace: NAMESPACE, from_key: fromKey, to_key: c.key, relation: c.relation, reaffirm: true };
+  return { keep_call: { op: "memory.link", arguments: keep }, ...c };
+}
+
+/** `memory.get`'s answer for the live row at `key`, written by `planner` (the writer the
+ *  upstream fixtures name), with `over` in place of any field. */
+export function memoryDetail(key: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    found: true,
+    memory_id: `m-${key}`,
+    memory_key: key,
+    value: "We stay on Postgres for the event store.",
+    memory_type: "semantic",
+    confidence: 1,
+    version: 3,
+    pinned: false,
+    created_at: "2026-12-01T09:00:00Z",
+    status: "active",
+    agent: "planner",
+    user_id: "-",
+    session_id: "-",
+    actor: "human:alice",
+    content_sha256: "a".repeat(64),
+    tags: [],
+    ...over,
+  };
+}
+
+/** A decision mined from a meeting, as memory.get serves it to a person who took part: its
+ *  confirmation and the review actions it offers them. */
+export function meetingDecision(key: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return memoryDetail(key, {
+    value: "Decided Drop the Redis session cache.",
+    memory_type: "decision",
+    agent: "loom-extractor",
+    origin: "meeting",
+    confirmation: {
+      state: "unconfirmed",
+      by: [],
+      process_checked: false,
+      stale_review: false,
+      needs_evidence: false,
+      marked_wrong: null,
+    },
+    review_actions: ["confirm"],
+    review_refusals: {},
+    review_refusal_text: {},
+    caller_participant: true,
+    caller_review: "",
+    ...over,
+  });
+}
+
+/** decision.review's answer to `call` on `decision`: a confirm by a participant stands, a
+ *  withdraw leaves the decision unconfirmed. */
+export function decisionReviewed(
+  decision: Record<string, unknown>,
+  call: Record<string, unknown>,
+): Record<string, unknown> {
+  const confirmed = call.action === "confirm";
+  const actor = "human:e2e@example.com";
+  return {
+    changed: true,
+    memory_id: decision.memory_id,
+    namespace: decision.namespace ?? NAMESPACE,
+    version: 4,
+    content_sha256: decision.content_sha256,
+    status: "active",
+    confirmation: {
+      state: confirmed ? "confirmed" : "unconfirmed",
+      by: confirmed ? [{ actor, at: "2026-12-14 08:00:00", participant: true }] : [],
+      process_checked: false,
+      stale_review: false,
+      needs_evidence: false,
+      marked_wrong: null,
+    },
+    review_id: confirmed ? "r-confirm" : "r-withdraw",
+    actor,
+    check_flags_reviewed: 0,
+    sha256_before: decision.content_sha256,
+    participant: true,
+  };
+}
+
+/** A meeting decision as decision.review_queue serves it to a person who took part: "18%"
+ *  carries a check flag, and the turns before and after the quote come with it. */
+export function queueRow(key: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    memory_id: `m-${key}`,
+    namespace: NAMESPACE,
+    memory_key: key,
+    sensitivity: "",
+    content_sha256: "a".repeat(64),
+    version: 3,
+    outcome: "Roll out payments in Rusk at 18%",
+    category: "release",
+    scenario: "payments",
+    origin: "meeting",
+    confirmation: {
+      state: "unconfirmed",
+      by: [],
+      process_checked: false,
+      stale_review: false,
+      needs_evidence: false,
+      marked_wrong: null,
+    },
+    check_flags: [
+      {
+        category: "number",
+        text: "18%",
+        field: "quote",
+        quote_index: 0,
+        char_start: 25,
+        char_end: 28,
+        offset_ms: null,
+        said_at: null,
+        suggestion: "",
+        reviewed: false,
+      },
+    ],
+    item: {
+      title: "Weekly planning",
+      topic: "",
+      item_time: "2026-12-10T14:00:00Z",
+      source_uri: "zoom://weekly",
+      source_name: "zoom",
+      link: "https://zoom.us/rec/share/weekly",
+    },
+    quote: {
+      text: "we roll out in Russia at 18% next week",
+      turn_id: 2,
+      speaker: "Ben",
+      offset_start_ms: 5000,
+      offset_end_ms: 9000,
+      said_at: "2026-12-10T14:20:00Z",
+      permalink: "",
+      recording_file: 1,
+      recording_files: 1,
+      offset_text: "0:05 into the recording",
+      link: "https://zoom.us/rec/share/weekly",
+      link_kind: "recording",
+      time_precision: "turn",
+      section_window: "",
+      check_spans: [[25, 28]],
+      low_confidence_spans: [],
+      turn_before: "Ana Ruiz: Where do we start?",
+      turn_after: "Cy: Agreed.",
+    },
+    more_quotes_count: 0,
+    more_quotes: [],
+    review_actions: ["confirm"],
+    review_refusals: {},
+    review_refusal_text: {},
+    caller_participant: true,
+    caller_review: "",
+    ...over,
+  };
+}
+
+/** decision.review_queue's page of `rows`, each from a conversation the caller was in. */
+export function queuePage(rows: Record<string, unknown>[]): Record<string, unknown> {
+  return { rows, total: rows.length, participant_items: rows.length, older_total: 0, next_cursor: "", degraded: [] };
+}
+
 const TAXONOMY = {
   tags: [],
   entities: [
@@ -239,10 +472,12 @@ export interface RecordedCalls {
   list: Record<string, unknown>[];
   /** Every `knowledge.list` body — the Library page asks for the fields its rows read. */
   knowledge: Record<string, unknown>[];
-  /** Every `audit.list` body — the Audit log page asks for the four fields its rows read. */
+  /** Every `audit.list` body — the Audit log page asks for the six fields its rows read. */
   audit: Record<string, unknown>[];
   /** Every `namespace.browse` body — a search over a full page goes to the server. */
   browse: Record<string, unknown>[];
+  /** Every `knowledge.access.explain` body — a source's Explain access sends one per press. */
+  explain: Record<string, unknown>[];
   other: string[];
 }
 
@@ -279,6 +514,8 @@ export interface TrackerSourceFixture {
   breaker: { state: string; consecutive_failures: number };
   freshness: Record<string, unknown>;
   namespaces: TrackerSourceNamespaceFixture[];
+  /** The last feed run; `null` for none reported. Absent as a server a release behind. */
+  feed?: { provider: string; last_run_at: string; ok: boolean; error: string } | null;
 }
 
 export const TRACKER_PUBLIC_NS = "tracker-clickhouse";
@@ -374,13 +611,21 @@ export interface CodeRepoFixture {
   my_role: "" | "viewer" | "writer" | "admin";
   source: "config" | "registry";
   searchable: boolean;
+  /** The repository's trunk code namespace, whichever branch the row is. */
+  primary_namespace?: string;
 }
 
-// `knowledge.formats` as a server answers it with the reference extractor (every format
-// available): each known format sorted by name, with the extensions and media types that
-// name it (`server/core/document_formats.py`).
+// `knowledge.formats` as a server answers it with the reference extractor and a transcriber
+// (every format available): each known format sorted by name, with the extensions and media
+// types that name it (`server/core/document_formats.py`).
 const KNOWLEDGE_FORMATS = {
   formats: [
+    {
+      format: "audio",
+      extensions: ["aac", "flac", "m4a", "mp3", "oga", "ogg", "opus", "wav", "weba"],
+      media_types: ["audio/flac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-m4a"],
+      available: true,
+    },
     {
       format: "csv",
       extensions: ["csv", "tsv"],
@@ -412,6 +657,12 @@ const KNOWLEDGE_FORMATS = {
     { format: "text", extensions: ["log", "rst", "text", "txt"], media_types: ["text/plain"], available: true },
     { format: "toml", extensions: ["toml"], media_types: ["application/toml"], available: true },
     {
+      format: "video",
+      extensions: ["m4v", "mov", "mp4", "webm"],
+      media_types: ["video/mp4", "video/quicktime", "video/webm"],
+      available: true,
+    },
+    {
       format: "xlsx",
       extensions: ["xlsx"],
       media_types: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
@@ -431,6 +682,10 @@ function isJoinRole(v: unknown): v is (typeof JOIN_ROLES)[number] {
 }
 
 export const CODE_REPO = "ClickHouse/ClickHouse";
+
+// The keys `code.repos` sends on every row whatever `fields` names: the server's
+// `CODE_REPOS_ALWAYS` (`server/code/app/repos.py`), held equal by a unit test.
+const CODE_REPOS_ALWAYS = ["namespace", "tier_health", "groups", "default_branch", "documents", "pr_decisions"];
 
 export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
   const indexed = new Date(now - 2 * 3600 * 1000).toISOString().slice(0, 19).replace("T", " ");
@@ -456,6 +711,7 @@ export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
     my_role: "",
     source: "config",
     searchable: true,
+    primary_namespace: "code-clickhouse",
   });
   return [
     row("code-clickhouse", "master"),
@@ -464,8 +720,313 @@ export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
   ];
 }
 
-/** One document source on the trunk's namespace, as `knowledge.source.list` writes it:
- *  its last turn synced and left one file unconverted. */
+/** `code.agent_use` for `codeReposFixture`'s repository: Claude Code and Cursor over the last
+ *  three weeks, Codex calling the index over MCP with no code hook reporting, data starting
+ *  inside the window, Cursor experimental with its savings and follows not measured, and one
+ *  path to improve. */
+export function agentUseFixture(now = Date.now()): Record<string, unknown> {
+  const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  // The ISO week's Monday, UTC, `back` weeks before this one.
+  const week = (back: number) => {
+    const d = new Date(now - back * 7 * 86_400_000);
+    return day(d.getTime() - ((d.getUTCDay() + 6) % 7) * 86_400_000);
+  };
+  const ratio = (num: number, den: number) => ({ num, den });
+  const firstEvent = day(now - 18 * 86_400_000);
+  const row = (client: string, wk: string, n: number, tokens: number | null) => ({
+    repo: CODE_REPO,
+    namespaces: ["code-clickhouse", "code-clickhouse-25-8"],
+    client,
+    week: wk,
+    checked: 40 * n,
+    eligible: 4 * n,
+    answered: 3 * n,
+    ran_locally: 36 * n,
+    no_full_answer: n,
+    observed: 0,
+    ran_locally_reasons: [
+      { reason: "modified", count: 20 * n, tokens: 9000 * n },
+      { reason: "targeted_span", count: 15 * n, tokens: 4000 * n },
+      { reason: "index_base_unknown", count: n, tokens: 300 * n },
+    ],
+    no_full_answer_reasons: [{ reason: "index_timeout", count: n, tokens: 500 * n }],
+    outcomes: { followed: 2 * n, re_ran: 0, worked_around: n, none: 0 },
+    answered_of_eligible: ratio(3 * n, 4 * n),
+    answered_of_checked: ratio(3 * n, 40 * n),
+    re_ran_or_worked_around: ratio(n, 3 * n),
+    tokens_saved_net: tokens,
+    sessions: n,
+    mcp: { calls: 5 * n, sessions: n, abstained: n, followed: n, fell_back: 0, unattributed_calls: 0 },
+    new_ops: { "code.rename_plan": n, "code.diagram": 0, "code.read:prefix": n },
+  });
+  // Codex: three MCP calls in one session and no hook event, what `mcp_without_hook` reports.
+  const codex = (wk: string) => ({
+    ...row("codex", wk, 0, 0),
+    ran_locally_reasons: [],
+    no_full_answer_reasons: [],
+    sessions: 1,
+    mcp: { calls: 3, sessions: 1, abstained: 0, followed: 0, fell_back: 0, unattributed_calls: 0 },
+  });
+  const rows = [
+    row("claude-code", week(0), 3, 12000),
+    codex(week(0)),
+    row("cursor", week(0), 1, null),
+    row("claude-code", week(1), 2, 8000),
+    row("claude-code", week(2), 1, -400),
+  ];
+  return {
+    summary: `${CODE_REPO} (2 branches), 28 days: 280 reads and searches checked.`,
+    scope: "repository",
+    since: day(now - 28 * 86_400_000),
+    first_event: firstEvent,
+    rows,
+    totals: [
+      row("claude-code", day(now - 28 * 86_400_000), 6, 19600),
+      codex(day(now - 28 * 86_400_000)),
+      row("cursor", day(now - 28 * 86_400_000), 1, null),
+    ],
+    top_paths: [
+      { namespace: "code-clickhouse", path: "src/Core/Settings.cpp", answers: 4, re_ran: 0, worked_around: 2 },
+    ],
+    sessions_visible: "all",
+    empty_reason: "",
+    notes: [
+      {
+        code: "mcp_without_hook",
+        client: "codex",
+        text: "Codex calls the index over MCP, but no code hook reported: install or enable the Loom plugin; LOOM_SHUNT_REPORT=off also stops hook events.",
+        detail: { calls: "3" },
+      },
+      {
+        code: "data_starts",
+        client: "",
+        text: `Data starts at ${firstEvent}; nothing in this scope was recorded before it.`,
+        detail: { first_event: firstEvent },
+      },
+      {
+        code: "client_experimental",
+        client: "cursor",
+        text: "Cursor (Grok Build) support is experimental; checked with versions 3.34.14, 3.34.23.",
+        detail: { checked_versions: "3.34.14, 3.34.23" },
+      },
+      {
+        code: "savings_not_measured",
+        client: "cursor",
+        text: "Est. tokens saved is not measured for Cursor (Grok Build): Loom has not verified that its refusals reach the model.",
+        detail: {},
+      },
+      {
+        code: "follow_by_tool_unmeasured",
+        client: "cursor",
+        text: "Calls of the tool an answer named are not seen for Cursor (Grok Build); 'followed' is a lower bound.",
+        detail: {},
+      },
+    ],
+    method: "Est. tokens saved (net): for each answer, the local result it replaced, minus the answer's size.",
+  };
+}
+
+/** `code.agent_sessions` for `codeReposFixture`'s repository: the caller's own Claude Code
+ *  session, which answered and was followed, and another person's Cursor session on two
+ *  branches. */
+export function agentSessionsFixture(now = Date.now()): Record<string, unknown> {
+  const at = (hoursAgo: number) => new Date(now - hoursAgo * 3_600_000).toISOString().slice(0, 19).replace("T", " ");
+  return {
+    sessions: [
+      {
+        session_id: "sess-e2e",
+        client: "claude-code",
+        actor: "dev-user",
+        own: true,
+        first_ts: at(3),
+        last_ts: at(2),
+        namespaces: ["code-clickhouse"],
+        checked: 6,
+        answered: 3,
+        re_ran: 0,
+        worked_around: 1,
+        mcp_calls: 2,
+      },
+      {
+        session_id: "sess-e2e-other",
+        client: "cursor",
+        actor: "teammate",
+        own: false,
+        first_ts: at(30),
+        last_ts: at(26),
+        namespaces: ["code-clickhouse", "code-clickhouse-25-8"],
+        checked: 2,
+        answered: 1,
+        re_ran: 1,
+        worked_around: 0,
+        mcp_calls: 0,
+      },
+    ],
+    next_cursor: "",
+    visible: "all",
+    empty_reason: "",
+  };
+}
+
+/** `code.session_timeline` for `agentSessionsFixture`'s own session: two code calls, a local
+ *  search the index answered and the agent followed, a read that ran locally, a shell search,
+ *  a call whose query only its author reads, and one call of the same person that named no
+ *  session. */
+export function sessionTimelineFixture(now = Date.now()): Record<string, unknown> {
+  const start = now - 3 * 3_600_000;
+  const at = (minutes: number, ms = false) => {
+    const iso = new Date(start + minutes * 60_000).toISOString().replace("T", " ");
+    return ms ? iso.slice(0, 23) : iso.slice(0, 19);
+  };
+  const step = (fields: Record<string, unknown>) => ({
+    kind: "code_call",
+    ts: at(0),
+    namespace: "code-clickhouse",
+    repo: CODE_REPO,
+    op: "",
+    query: "",
+    query_hidden: false,
+    route: "",
+    returned_paths: [],
+    returned_ids: [],
+    result_count: 0,
+    abstain: false,
+    origin: "",
+    trace_run_id: "",
+    tool: "",
+    path: "",
+    start_line: 0,
+    end_line: 0,
+    decision: "",
+    reason: "",
+    follow: "",
+    event_id: "",
+    follows: "",
+    outcome: "",
+    only_here: false,
+    redacted: false,
+    ...fields,
+  });
+  return {
+    session_id: "sess-e2e",
+    client: "claude-code",
+    actor: "dev-user",
+    own: true,
+    first_ts: at(0),
+    last_ts: at(58),
+    steps: [
+      step({
+        op: "code.search",
+        query: "MergeTreeSettings max_parts_in_total",
+        route: "lexical",
+        returned_paths: ["src/Storages/MergeTree/MergeTreeSettings.cpp"],
+        returned_ids: ["MergeTreeSettings::loadFromQuery"],
+        result_count: 4,
+        trace_run_id: "trace-e2e-1",
+      }),
+      step({
+        kind: "local",
+        ts: at(2, true),
+        op: "code.search",
+        tool: "Grep",
+        path: "src/Storages/MergeTree/MergeTreeSettings.cpp",
+        decision: "answered",
+        outcome: "followed",
+        event_id: "evt-e2e-1",
+      }),
+      step({
+        kind: "local",
+        ts: at(4, true),
+        tool: "Read",
+        path: "src/Core/Settings.cpp",
+        start_line: 120,
+        end_line: 180,
+        decision: "ran_locally",
+        reason: "targeted_span",
+        follow: "followed",
+        follows: "evt-e2e-1",
+        event_id: "evt-e2e-2",
+      }),
+      step({
+        kind: "local",
+        ts: at(9, true),
+        tool: "Bash:rg",
+        path: "src/Core/Settings.h",
+        decision: "ran_locally",
+        reason: "modified",
+        event_id: "evt-e2e-3",
+      }),
+      step({
+        ts: at(31),
+        op: "code.read",
+        query_hidden: true,
+        route: "symbol",
+        result_count: 1,
+        trace_run_id: "trace-e2e-2",
+      }),
+      step({
+        ts: at(58),
+        op: "code.callers",
+        query: "MergeTreeData::checkPartitionCanBeDropped",
+        route: "graph",
+        result_count: 0,
+        abstain: true,
+        trace_run_id: "trace-e2e-3",
+      }),
+    ],
+    next_cursor: "",
+    total_steps: 6,
+    truncated: false,
+    unattributed: [
+      step({
+        ts: at(40),
+        op: "code.outline",
+        query: "src/Interpreters/Context.h",
+        result_count: 1,
+        trace_run_id: "trace-e2e-4",
+      }),
+    ],
+    compare: null,
+    empty_reason: "",
+  };
+}
+
+/** `code.repo_group.list` for `codeReposFixture`'s branches: one group the caller reads only
+ *  part of, with the restricted 25.7 branch request-only and one member the caller cannot
+ *  see, counted. */
+export function repoGroupsFixture(): Record<string, unknown>[] {
+  return [
+    {
+      repo_group: "clickhouse-releases",
+      members: ["code-clickhouse", "code-clickhouse-25-8", "code-clickhouse-25-7"],
+      description: "The trunk and the supported release branches",
+      readable: false,
+      maintainer: false,
+      unreadable: ["code-clickhouse-25-7"],
+      hidden_members: 1,
+      not_indexed: 0,
+      version: 1,
+      updated_at: "2026-09-16T00:00:00+00:00",
+    },
+  ];
+}
+
+/** A source's upstream budget as `knowledge.source.list` answers it to a namespace admin. */
+export function sourceRateFixture(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    state: "ok",
+    declared_rps: 3,
+    learned_rps: null,
+    rate_rps: 3,
+    paused_until: "",
+    rate_limited_24h: 0,
+    ...over,
+  };
+}
+
+/** One document source on the trunk's namespace, as `knowledge.source.list` writes it to a
+ *  namespace admin: its last turn synced and left one file unconverted, and its upstream
+ *  budget runs at 3 requests a second. */
 export function knowledgeSourcesFixture(): Record<string, unknown>[] {
   return [
     {
@@ -496,8 +1057,98 @@ export function knowledgeSourcesFixture(): Record<string, unknown>[] {
         skipped: 0,
         error: "",
       },
+      rate: sourceRateFixture(),
     },
   ];
+}
+
+/** A Zoom source whose retention Privacy and retention… sets, with `knowledge.source.list`,
+ *  `inspect` and `set_retention` answered from one state: a dry run counts 214 transcripts,
+ *  a confirm with the source's name and the dry run's hash opens a pending change the row
+ *  shows, and `cancel_pending` takes it away. Routed after `installApi`, so it answers
+ *  those three ops. Returns the bodies `set_retention` was sent. */
+export async function routeSourceRetention(page: Page, name: string): Promise<Record<string, unknown>[]> {
+  const sent: Record<string, unknown>[] = [];
+  const hash = "a".repeat(64);
+  let pending: Record<string, unknown> | null = null;
+  const source = () => ({
+    ...knowledgeSourcesFixture()[0],
+    name,
+    kind: "recording",
+    config: { provider: "zoom", ids: ["81234567890"] },
+    items: [],
+    retention_days: 0,
+    retention_scope: "all",
+    effective_retention: null,
+    retention_unknown_time: 0,
+    retention_pending: 0,
+    pending_changes: pending ? [pending] : [],
+    retention_unreadable: false,
+    recording_links: false,
+    participants: "available",
+    missing_scope: "",
+  });
+  const answer = (over: Record<string, unknown>) => ({
+    name,
+    retention_days: 0,
+    retention_scope: "all",
+    effective_retention: null,
+    changed: false,
+    would_delete: null,
+    pending_change: null,
+    previous: null,
+    restored: "",
+    retention_unreadable: false,
+    ...over,
+  });
+  await page.route(/\/v1\/knowledge\.source\.(list|inspect|set_retention)$/, async (route) => {
+    const op = new URL(route.request().url()).pathname.split(".").pop();
+    if (op === "list") return route.fulfill({ json: { enabled: true, sources: [source()] } });
+    if (op === "inspect") return route.fulfill({ json: { ...source(), documents: [] } });
+    const body = (route.request().postDataJSON() ?? {}) as Record<string, unknown>;
+    sent.push(body);
+    if (body.cancel_pending) {
+      pending = null;
+      return route.fulfill({
+        json: answer({ changed: true, restored: "Retention goes back to none, and nothing is deleted." }),
+      });
+    }
+    if (body.dry_run)
+      return route.fulfill({
+        json: answer({
+          would_delete: {
+            documents: 214,
+            by_type: { meeting_transcript: 214 },
+            decisions_deleted: 37,
+            restorable: false,
+            decisions_kept: 5,
+            decisions_exact: true,
+            documents_on_hold: 0,
+            unknown_time: 0,
+            as_of: new Date().toISOString(),
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+            preview_sha256: hash,
+          },
+        }),
+      });
+    if (body.confirm !== name || body.preview_sha256 !== hash)
+      return route.fulfill({
+        status: 422,
+        json: { detail: { code: "CONFIRM_REQUIRED", message: "Type the source's name." } },
+      });
+    pending = {
+      id: "pc_1",
+      cause: "retention",
+      deletes_at: new Date(Date.now() + 3_600_000).toISOString(),
+      documents: 214,
+      by_type: { meeting_transcript: 214 },
+      previous: { retention_days: 0, retention_scope: "all" },
+      next: { retention_days: body.retention_days, retention_scope: "all" },
+      confirmed_by: "admin",
+    };
+    return route.fulfill({ json: answer({ changed: true, pending_change: pending }) });
+  });
+  return sent;
 }
 
 /** A token with the flat VIEWER role and no admin claim. */
@@ -626,8 +1277,8 @@ const INCIDENT_ROWS = [
     top_function: "src/Storages/MergeTree/MergeTreeData.cpp",
   },
 ];
-// The `duplicates` template's rows for 119601: 116490 and 116481 are `related_to`
-// (direction "out": the seed relates to them), not `duplicate_of` — the picture must say
+// The `duplicates` template's rows for 119601: 116490 and 116481 are `references`
+// (direction "out": the seed references them), not `duplicate_of` — the picture must say
 // so.
 const DUPLICATE_ROWS: Record<number, Record<string, unknown>[]> = {
   119601: [
@@ -642,7 +1293,7 @@ const DUPLICATE_ROWS: Record<number, Record<string, unknown>[]> = {
       closed_at: null,
       open: true,
       has_test: null,
-      rel_type: "related_to",
+      rel_type: "references",
       direction: "out",
       state_reason: "",
     },
@@ -657,7 +1308,7 @@ const DUPLICATE_ROWS: Record<number, Record<string, unknown>[]> = {
       closed_at: null,
       open: true,
       has_test: null,
-      rel_type: "related_to",
+      rel_type: "references",
       direction: "out",
       state_reason: "",
     },
@@ -890,6 +1541,8 @@ export interface InstallOptions {
   savedNamespace?: string | null;
   /** Answer `code.repos` with these rows (joins flip their standing). Default: none. */
   codeRepos?: CodeRepoFixture[];
+  /** Answer `code.repo_group.list` with these groups. Default: none. */
+  repoGroups?: Record<string, unknown>[];
   /** Answer `memory.list` with this many rows, each carrying a ~600-character preview — a
    *  render-budget fixture. Default: the empty list. */
   memoryRows?: number;
@@ -925,6 +1578,14 @@ export interface InstallOptions {
    *  sections, each short enough to fit the list's preview (`value_truncated: false`), so
    *  the page has no row to read after the list. Default: the empty list. */
   profileRows?: number;
+  /** A server a release behind, per op ("knowledge.source.update"): the request fields it
+   *  names in `ignored_args`, merged into the op's answer when the request sent them. */
+  ignoring?: Partial<Record<string, string[]>>;
+  /** Ops a server a release behind does not serve: answered 404 `UNKNOWN_OP`. */
+  absentOps?: string[];
+  /** Answer `knowledge.access.explain` with this (default: the answer for an item the
+   *  namespace does not hold). */
+  accessExplain?: { reads: boolean; codes: string[] };
 }
 
 /** A token that names only a code index and a tracker namespace — a QA team's or a
@@ -972,6 +1633,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
     knowledge: [],
     audit: [],
     browse: [],
+    explain: [],
     other: [],
   };
   // The tracker sources and the caller's standing on each namespace; a join, a withdrawal
@@ -1020,8 +1682,25 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
     } catch {
       /* not JSON */
     }
+    const op = url.pathname.replace(/^\/v1\//, "");
+    if (options.absentOps?.includes(op))
+      return route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: JSON.stringify({ code: "UNKNOWN_OP", message: "unknown operation" }),
+      });
+    // The fields an older server names as ignored: those of its list the request sent.
+    const ignored = (options.ignoring?.[op] ?? []).filter((field) => field in body);
     const json = (b: unknown) =>
-      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(b) });
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(
+          ignored.length && isRecord(b)
+            ? { ...b, ignored_args: [...(Array.isArray(b.ignored_args) ? b.ignored_args : []), ...ignored] }
+            : b,
+        ),
+      });
     const ns = String(body.namespace ?? "");
     if (url.pathname.startsWith("/v1/memory.")) calls.memory.push(url.pathname);
     switch (url.pathname) {
@@ -1037,6 +1716,32 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
             connect_url: `/settings/connected-accounts?kind=${kind}`,
           })),
         });
+      // Well-shaped empties for the four reads of Health's namespace section, which its Is it
+      // good tab opens with every other section of that tab; the default answer's bare rows
+      // would make them throw.
+      case "/v1/memory.health":
+        return json({
+          live: 0,
+          recalled_ever: 0,
+          silent: 0,
+          silent_older: 0,
+          silent_share: 0,
+          silent_after_days: Number(body.silent_after_days ?? 30),
+          staleness: { expiring_7d: 0 },
+        });
+      case "/v1/calibration.get":
+        return json({
+          source: "scalar",
+          embedder_model: "",
+          noise_floor: 0,
+          abstain_threshold: 0,
+          conflict_threshold: 0,
+          duplicate_threshold: 0,
+        });
+      case "/v1/memory.extraction_status":
+        return json({ batches: [], pending: 0, failed: 0 });
+      case "/v1/memory.user_corrections.list":
+        return json({ counting: true, shown: "own", events: [] });
       // Well-shaped empties for the two summaries the Sharing and Usage views read fields
       // of; the default answer's bare rows/entries would make them throw.
       case "/v1/me/sharing-summary":
@@ -1060,6 +1765,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
             member_count: 1,
             writes_7d: 0,
             recalls_7d: 0,
+            served_7d: 0,
           })),
           agents: [],
           agent_namespaces: [],
@@ -1191,7 +1897,31 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       case "/v1/task.history":
         return json(taskHistoryFixture(String(body.task_id ?? "")));
       case "/v1/code.repos":
-        return json({ repos: projectRows(codeRepos, body, "namespace") });
+        return json({ repos: projectRows(codeRepos, body, CODE_REPOS_ALWAYS) });
+      case "/v1/code.index_status": {
+        const row = codeRow(ns);
+        if (!row) return route.fulfill({ status: 404, json: { detail: "Repository not found" } });
+        const { indexed_at: _indexedAt, ...repo } = row;
+        return json({
+          ...repo,
+          scip_commit: "",
+          scip_commit_py: "",
+          compiler_tiers: [],
+          pr_cursor: "",
+          last_refresh_detail: "",
+          path_prefixes: [],
+          state: {},
+          workers: {},
+        });
+      }
+      case "/v1/code.repo_group.list":
+        return json({ groups: options.repoGroups ?? [] });
+      case "/v1/code.agent_use":
+        return json(agentUseFixture());
+      case "/v1/code.agent_sessions":
+        return json(agentSessionsFixture());
+      case "/v1/code.session_timeline":
+        return json(sessionTimelineFixture());
       case "/v1/skill.list":
         // The built-in skills hold no draft: the Review queue's count of the drafts that
         // wait is zero here.
@@ -1209,6 +1939,9 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       case "/v1/skill.usage":
         // The built-in skills are no namespace's: the report names none.
         return json({ window_days: 30, statement: "", skills: [] });
+      case "/v1/knowledge.corrections.list":
+        // What an opened report's Corrections section and the Corrections tab read: none.
+        return json({ items: [], next_cursor: "" });
       case "/v1/knowledge.suites.list":
         return json({ suites: SUITES });
       case "/v1/knowledge.suites.get":
@@ -1239,6 +1972,12 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json(runGetFixture(runRowsFixture(options.runRows ?? 0, ns), String(body.run_id ?? "")));
       case "/v1/run.reliance":
         return json(runRelianceFixture(String(body.namespace ?? ns)));
+      case "/v1/run.revision_runs":
+        return json(
+          revisionRunsFixture(String(body.namespace ?? ns), String(body.kind ?? "memory"), String(body.key ?? "")),
+        );
+      case "/v1/run.compare_revisions":
+        return json(compareRevisionsFixture(body));
       case "/v1/tracker.source.list":
         calls.trackerSources++;
         if (trackerSources === null) {
@@ -1259,6 +1998,14 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           });
         }
         return json({ sources: options.knowledgeSources ?? [], enabled: options.knowledgeSources !== undefined });
+      case "/v1/knowledge.source.list_org":
+        return json(orgSourcesPage(body));
+      case "/v1/knowledge.access.explain":
+        calls.explain.push(body);
+        return json(options.accessExplain ?? { reads: false, codes: ["item_not_found"] });
+      case "/v1/knowledge.source.worker_accounts":
+        // No worker is set up here, so the Sources list shows no "Worker accounts" entry.
+        return json({ status: "unavailable", profiles: [] });
       case "/v1/namespace.join": {
         calls.join.push({ op: "join", ...body });
         const code = codeRow(ns);
@@ -1425,6 +2172,20 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           eligible: false,
           refusal: "This namespace has 0 chunks. The index is offered from 200,000.",
         });
+      // A namespace no SQL user is granted: the settings dialog's SQL read access line.
+      case "/v1/insights.sql_access":
+        return json({
+          grants: [],
+          total: 0,
+          truncated: false,
+          views_unread: false,
+          restricted: false,
+          restricted_in_configuration_only: false,
+          statement: "No SQL user is granted this namespace.",
+        });
+      // No meeting or chat decision waits for review.
+      case "/v1/decision.review_queue":
+        return json(queuePage([]));
       default:
         break;
     }
@@ -1432,6 +2193,46 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
     return json({ rows: [], entries: [], total: 0, today: 0, truncated: false });
   });
   return calls;
+}
+
+/** A synced source's last error, past the 120 characters Health → Sources shows before Show all. */
+export const ORG_SOURCE_ERROR =
+  "The provider refused the folder listing: the credential's scope no longer covers the shared drive. Reconnect the account with read access to that drive, then sync again.";
+
+/** `knowledge.source.list_org` as the server answers an org admin: one page of a synced
+ *  source that failed and one that is current, and a live source whose breaker opened. */
+function orgSourcesPage(body: Record<string, unknown>): Record<string, unknown> {
+  if (body.rows === "live")
+    return {
+      sources: [],
+      live: [
+        {
+          namespace: NAMESPACE,
+          name: "warehouse",
+          engine: "clickhouse",
+          breaker: "open",
+          opened_at: "2026-09-19T10:00:00Z",
+          outcomes_24h: { searched: 40, "unavailable:timeout": 6, "unavailable:breaker_open": 3 },
+          org_cap: 4,
+        },
+      ],
+      next: null,
+    };
+  const row = { namespace: NAMESPACE, kind: "gdrive", lag_bound_s: 10_800, rate: null, can_retry: true };
+  return {
+    sources: [
+      {
+        ...row,
+        name: "handbook",
+        state: "not_syncing",
+        last_synced_at: "2026-09-19T09:00:00Z",
+        detail: ORG_SOURCE_ERROR,
+      },
+      { ...row, name: "runbooks", state: "current", last_synced_at: "2026-09-19T10:00:00Z", detail: "" },
+    ],
+    live: [],
+    next: null,
+  };
 }
 
 /** namespace.inventory as the server sends it, for a namespace with one user and one agent. */
@@ -1468,17 +2269,18 @@ function inventoryFor(org: string, namespace: string) {
 }
 
 /** A fixture answers what a projecting server would send. When the request carries
- *  `fields`, every row keeps only those keys (plus the operation's always-field) — so a
- *  page that reads a field its list forgot to ask for fails here, not in production (a
- *  missing field crashes the row; a key the server lacks is a 422). */
+ *  `fields`, every row keeps only those keys plus the operation's always-fields (one name,
+ *  or a list of which a row keeps the ones it holds) — so a page that reads a field its
+ *  list forgot to ask for fails here, not in production (a missing field crashes the row;
+ *  a key the server lacks is a 422). */
 function projectRows<T extends object>(
   rows: T[],
   body: Record<string, unknown>,
-  always: keyof T & string,
+  always: (keyof T & string) | string[],
 ): Partial<T>[] {
   const fields = body.fields;
   if (!Array.isArray(fields) || fields.length === 0) return rows;
-  const keep = new Set<unknown>([...fields, always]);
+  const keep = new Set<unknown>(fields.concat(always));
   return rows.map((r) => {
     const kept: Partial<T> = {};
     for (const k of keep) if (isKeyOf(r, k)) kept[k] = r[k];
@@ -1531,6 +2333,147 @@ function runRelianceFixture(namespace: string): Record<string, unknown> {
   return {
     ...RUN_RELIANCE_FIXTURE,
     items: RUN_RELIANCE_FIXTURE.items.map((item) => ({ namespace, ...item })),
+  };
+}
+
+/** `run.revision_runs` for one item (RunRevisionRunsOutput in
+ *  server/tasks/api/models_revision.py): two revisions of it, the newer with a readable
+ *  run, the older with runs stored where the call did not read. */
+function revisionRunsFixture(namespace: string, kind: string, key: string): Record<string, unknown> {
+  const memory = kind === "memory";
+  const revision = (version: string, over: Record<string, unknown>) => ({
+    versions: [version],
+    written_at: memory ? "2026-09-19T08:00:00.000Z" : null,
+    comparable: true,
+    revision_recorded: true,
+    first_served_at: "2026-09-19T09:00:00.000Z",
+    last_served_at: "2026-09-20T08:00:00.000Z",
+    receipts: 3,
+    unlabelled_receipts: 0,
+    runs: 1,
+    runs_readable: 1,
+    grades: { pass: 1, fail: 0, ungraded: 0 },
+    reported: memory ? 1 : null,
+    retrieved_only: memory ? 0 : null,
+    reliance_unknown: memory ? 0 : null,
+    runs_elsewhere: 0,
+    runs_ambiguous: 0,
+    reports: null,
+    resolved_reports: null,
+    flags: [],
+    runs_listed: [
+      {
+        namespace,
+        run_id: "run-0001",
+        status: "completed",
+        grade: "pass",
+        grade_source: "ci",
+        graded_at: "2026-09-20T08:05:00.000Z",
+        duration_ms: 42000,
+        reported: memory ? true : null,
+      },
+    ],
+    session_runs: 0,
+    readers: 2,
+    statement: "The record holds 3 reads of it by 2 readers. 1 run read it.",
+    ...over,
+  });
+  return {
+    found: true,
+    kind,
+    key,
+    since: "2026-08-21T00:00:00Z",
+    until: "2026-09-20T09:00:00Z",
+    revisions: [
+      revision(memory ? "1789891260000000000" : "2", {}),
+      revision(memory ? "1789804800000000000" : "1", {
+        runs: 2,
+        runs_readable: 0,
+        runs_elsewhere: 2,
+        grades: { pass: 0, fail: 0, ungraded: 0 },
+        reported: memory ? 0 : null,
+        runs_listed: [],
+        statement: "2 runs are not shown: their rows are in a namespace this call did not read.",
+      }),
+    ],
+    revisions_total: 2,
+    truncated: false,
+    statement: `The record holds reads of 2 revisions of this ${kind}.`,
+  };
+}
+
+/** `run.compare_revisions` for the two revisions of that listing (RunCompareRevisionsOutput
+ *  in server/tasks/api/models_revision.py): the baseline's runs are stored where the call
+ *  did not read, so it has no graded run and no known cost; the compared side has one run.
+ *  A memory's answer lists one suite, which holds no result set for the baseline. */
+function compareRevisionsFixture(body: Record<string, unknown>): Record<string, unknown> {
+  const kind = String(body.kind ?? "memory");
+  const memory = kind === "memory";
+  const none = { top: [], other: 0 };
+  const side = (version: unknown, over: Record<string, unknown>) => ({
+    versions: [String(version ?? "")],
+    runs: 0,
+    grades: { pass: 0, fail: 0, ungraded: 0 },
+    pass_share: null,
+    pass_share_interval: null,
+    reported: memory ? 0 : null,
+    retrieved_only: memory ? 0 : null,
+    reliance_unknown: memory ? 0 : null,
+    duration_ms_p50: null,
+    duration_ms_p90: null,
+    runs_without_duration: 0,
+    values: { agent: none, environment: none, model: none, consumer: none },
+    runs_examined: 0,
+    runs_elsewhere: 0,
+    runs_ambiguous: 0,
+    session_runs: 0,
+    cost: { agent_execution_usd: null, turns: 0, runs_with_cost: 0, runs_cost_unknown: 0 },
+    ...over,
+  });
+  const one = (value: string) => ({ top: [{ value, runs: 1 }], other: 0 });
+  return {
+    found: true,
+    kind,
+    key: String(body.key ?? ""),
+    since: "2026-08-21T00:00:00Z",
+    until: "2026-09-20T09:00:00Z",
+    baseline: side(body.baseline, { runs_examined: 2, runs_elsewhere: 2 }),
+    compared: side(body.compared, {
+      runs: 1,
+      grades: { pass: 1, fail: 0, ungraded: 0 },
+      pass_share: 1,
+      pass_share_interval: { low: 0.2065, high: 1 },
+      reported: memory ? 1 : null,
+      duration_ms_p50: 42000,
+      duration_ms_p90: 42000,
+      values: { agent: one("loom-ui"), environment: none, model: one("m-large"), consumer: none },
+      runs_examined: 1,
+      cost: { agent_execution_usd: 0.42, turns: 6, runs_with_cost: 1, runs_cost_unknown: 0 },
+    }),
+    missing: [],
+    truncated: false,
+    served_both: 0,
+    outside_task_set: 0,
+    differs: [],
+    cost_not_included: ["capture", "extraction", "curation", "embedding", "indexing", "serving"],
+    shared_preparation: "not attributed",
+    suites: memory
+      ? [
+          {
+            suite: "release-checks",
+            revision: 1,
+            baseline: null,
+            compared: { sets: 1, passed: 4, failed: 0, unavailable: 0 },
+          },
+        ]
+      : null,
+    suites_note: memory
+      ? "Result sets are matched by the content hash the read record stored, so a set recorded under another hash of the same value is not shown."
+      : "",
+    suites_truncated: false,
+    statement:
+      "Baseline: no run with a readable row. Compared: 1 run, 1 passed. 2 runs of the baseline are not shown: their rows are in a namespace this call did not read.",
+    note: "The counts describe the runs listed. A difference between the two sides is an association, not a cause: the runs differ in more than the revision they were served.",
   };
 }
 
@@ -1589,7 +2532,6 @@ function runGetFixture(runs: Record<string, unknown>[], runId: string): Record<s
       run: null,
       recalled: -1,
       recalled_keys: [],
-      memories_written: [],
       observations: 0,
       turns: 0,
       unpriced_turns: 0,
@@ -1603,7 +2545,6 @@ function runGetFixture(runs: Record<string, unknown>[], runId: string): Record<s
     run,
     recalled: 2,
     recalled_keys: [...(run.memories_used as string[]), "runbooks/ingest-lag"],
-    memories_written: run.memories_written,
     observations: 1,
     turns: 4,
     unpriced_turns: 1,
@@ -1700,6 +2641,7 @@ function auditRowsFixture(n: number): Record<string, unknown>[] {
     ts: `2026-09-19T${String(23 - (i % 24)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}:00Z`,
     event_type: ["memory.set", "memory.delete", "memory.pin"][i % 3],
     actor: i % 2 ? "alice@example.com" : "alert-bot",
+    namespace: "team-alerts",
     subject: JSON.stringify({
       namespace: "team-alerts",
       memory_key: `alerts/2026-09-19/${String(i).padStart(4, "0")}`,
@@ -1746,14 +2688,16 @@ function threadRowsFixture(n: number): Record<string, unknown>[] {
 }
 
 /** `conversation.search` over `threadRowsFixture(n)`: three turns of each thread, cut to
- *  `topK`. */
+ *  `topK`, each with its speaker and ref, in the caller's own sessions. */
 function conversationHitsFixture(n: number, topK: number): Record<string, unknown>[] {
   return threadRowsFixture(n)
     .flatMap((t, i) =>
       [0, 1, 2].map((k) => ({
         thread_id: t.thread_id,
         msg_id: `msg-${i}-${k}`,
-        role: k % 2 ? "assistant" : "user",
+        said: k % 2 ? "assistant" : "user",
+        ref: `session:${t.thread_id}#${k + 1}`,
+        by: "",
         content_excerpt: `The lane ${i % 5} exporter backlog grew again; replay ${k} drained it.`,
         ts: t.last_seen,
       })),
@@ -1944,7 +2888,7 @@ export const SUITES = [
 
 /** `knowledge.suites.get` for `suite`: the first listed suite with its cases, sorted by id;
  *  any other name is not found. */
-function suiteFixture(suite: string): Record<string, unknown> {
+export function suiteFixture(suite: string): Record<string, unknown> {
   const head = SUITES[0];
   if (suite !== head.suite)
     return {
@@ -2099,23 +3043,26 @@ export const ROUTES = [
   "/settings",
   "/settings/connected-accounts",
   "/repositories",
+  "/repositories?session=sess-e2e",
   "/flow",
-  "/library",
+  "/documents",
   "/skills",
   "/conversations",
   "/graph",
   "/spaces",
   "/profile",
   "/runs",
+  "/runs?runs_tab=history",
   "/tasks",
   "/admin/review_queue",
   "/admin/health",
+  "/admin/health?tab=sources",
   "/admin/guardrails",
   "/admin/policies",
   "/admin/suites",
   "/admin/activity",
   "/admin/usage",
-  "/admin/agents",
+  "/admin/usage?tab=clients",
   "/admin/users",
 ];
 
@@ -2125,7 +3072,11 @@ export const ROUTES = [
 function runListFixture(all: Record<string, unknown>[], body: Record<string, unknown>): Record<string, unknown> {
   const q = String(body.q ?? "").toLowerCase();
   const used = (r: Record<string, unknown>) => (r.memories_used as string[]).length;
-  const active = (r: Record<string, unknown>) => used(r) + (r.memories_written as string[]).length > 0;
+  // An open run's lists are written at its close, so `with` keeps it, as an off-the-record one.
+  const active = (r: Record<string, unknown>) =>
+    r.status === "active" ||
+    (r.metadata as { off_record?: unknown } | undefined)?.off_record === true ||
+    used(r) + (r.memories_written as string[]).length > 0;
   const kept = all.filter(
     (r) =>
       (!body.status || r.status === body.status) &&

@@ -698,16 +698,20 @@ def test_history_coverage_gives_a_viewer_no_skills_date_before_a_publish(
     assert skills(space.token("sa:viewer", "viewer"))["retained_from"] is None
 
 
-def test_receipt_only_for_the_published_revision(
+def test_a_read_at_a_time_leaves_a_receipt_of_the_revision_it_answers(
     space: Space, skill: _Skill, ch_client: Any
 ) -> None:
-    """A read at a time notes a receipt only when it answers the text served now. The
-    read of the superseded revision is made first and the read of the published one
-    after it: once that receipt has landed it is the only one."""
+    """A read at a time notes a receipt of the revision whose text it answers: the one
+    served then, whether or not it is the published one now. A read that answers no
+    text notes none."""
     writer = space.token("sa:writer")
     skill.published(1, _hours_ago(9), _hours_ago(8), "Deploy with the old runbook.")
     skill.published(2, _hours_ago(5), _hours_ago(4), "Deploy with the new runbook.")
 
+    assert skill.get(writer, known_as_of=_hours_ago(10))["found"] is False
     assert skill.get(writer, known_as_of=_hours_ago(6))["revision"] == 1
     assert skill.get(writer, known_as_of=_hours_ago(1))["revision"] == 2
-    assert space.receipts(ch_client, skill.name, 1) == [(2, skill.sha[2], "skill.get")]
+    assert sorted(space.receipts(ch_client, skill.name, 2)) == [
+        (1, skill.sha[1], "skill.get"),
+        (2, skill.sha[2], "skill.get"),
+    ]

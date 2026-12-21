@@ -25,20 +25,17 @@ afterEach(() => {
 
 describe("the stewardship clients", () => {
   // Fails when a filter is sent under a name the server does not read, so it lists every
-  // item, or when the list asks for a field the register does not draw.
-  it("lists with its filters and the fields the register draws", async () => {
-    const fields = ["steward", "responsible", "state", "problem", "next_review_at", "last_review"];
+  // item, or when the list names `fields`: a server one release behind answers 422 for a
+  // field name it does not know.
+  it("lists with its filters and names no fields", async () => {
     expect(
       await sent(async () => {
         await listStewardship(SCOPE, { mine: true, problemsOnly: false, limit: 500 });
         await listStewardship(SCOPE, { mine: false, problemsOnly: true, states: ["overdue", "due"], limit: 500 });
       }),
     ).toEqual([
-      ["stewardship.list", { ...SCOPE, limit: 500, mine: true, problems_only: false, state: [], fields }],
-      [
-        "stewardship.list",
-        { ...SCOPE, limit: 500, mine: false, problems_only: true, state: ["overdue", "due"], fields },
-      ],
+      ["stewardship.list", { ...SCOPE, limit: 500, mine: true, problems_only: false, state: [] }],
+      ["stewardship.list", { ...SCOPE, limit: 500, mine: false, problems_only: true, state: ["overdue", "due"] }],
     ]);
   });
 

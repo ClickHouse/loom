@@ -6,7 +6,9 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { hookClient } from "../lib/hook-client.mjs";
 import { promptHeaders } from "../lib/prompt-context.mjs";
+import { withEnv } from "./host-env.mjs";
 
 test("host prompt IDs bind hook calls without capturing prompt text", () => {
   const claude = promptHeaders({ session_id: "conversation-a", prompt_id: "prompt-a", prompt: "private text" });
@@ -16,6 +18,22 @@ test("host prompt IDs bind hook calls without capturing prompt text", () => {
   assert.equal(claude["x-loom-conversation-id"], "conversation-a");
   assert.equal(claude["x-loom-call-origin"], "hook");
   assert.equal(JSON.stringify(claude).includes("private text"), false);
+});
+
+test("a hook request names the payload's client, else the hook's, and never a client the server does not know", () => {
+  withEnv({ LOOM_CLIENT: undefined }, () => {
+    // The code hook's call names its client: Codex under a process Claude Code started.
+    assert.equal(promptHeaders({ client: "codex" })["X-Loom-Client"], "codex");
+    assert.equal(hookClient(), "claude-code");
+    assert.equal(promptHeaders({ client: "bogus" })["X-Loom-Client"], "claude-code");
+    assert.equal(promptHeaders({})["X-Loom-Client"], "claude-code");
+  });
+  // A hand-wired client outside CLIENT_IDS: the header is left out.
+  withEnv({ LOOM_CLIENT: "bogus-client" }, () => {
+    assert.equal(hookClient(), "bogus-client");
+    assert.equal("X-Loom-Client" in promptHeaders({ session_id: "c" }), false);
+    assert.equal(promptHeaders({ client: "codex" })["X-Loom-Client"], "codex");
+  });
 });
 
 test("optional IDs are independent and ambiguous prompt IDs are dropped", () => {

@@ -10,7 +10,9 @@ from functools import partial
 from typing import Any
 
 from server.core.background import create_deferred_task
+from server.knowledge.app.hit_documents import stored_at
 from server.knowledge.app.source_corpus import LostCorpus
+from server.llm import endpoint_posture
 from server.memory.app.ask.abstain import _early_answer
 from server.memory.app.ask.cascade import (
     _answer_with_deep_pass,
@@ -18,8 +20,10 @@ from server.memory.app.ask.cascade import (
     _audit_answer,
     _mid_verify,
     _route_tier,
+    deep_reason,
 )
 from server.memory.app.ask.context_blocks import (
+    AskBlock,
     AskKnowledge,
     CheckedAskLLM,
     knowledge_passages,
@@ -67,6 +71,7 @@ from server.memory.app.ask.state import (
 )
 from server.memory.domain import ask_attribution as _attr
 from server.memory.domain.ask_definitions import holds_definitions_of_one_name
+from server.memory.domain.request_repo import without_request_repo
 from server.memory.domain.search_types import governed_after_computed
 from server.observability import degradations
 
@@ -139,8 +144,13 @@ async def _reuse_precedent(
     # read is final here. If an earlier answer to this question+shape was
     # written from the SAME keys with the SAME content hashes, the model
     # would read the same bytes — serve that answer and skip the call. Not over
-    # definitions of one name: what the other claims say is no row of the window.
-    if precedent_key and not holds_definitions_of_one_name(run.memories):
+    # definitions of one name: what the other claims say is no row of the window. Nor
+    # over a row a memory it rests on changed under: the answer was not written knowing.
+    if (
+        precedent_key
+        and not holds_definitions_of_one_name(run.memories)
+        and not any(getattr(m, "upstream_changed", None) for m in run.memories)
+    ):
         from server.memory.app import precedents as _prec
 
         prior = await _prec.reuse(
@@ -182,7 +192,7 @@ def _synthesized_result(
     premise: Any,
     premise_text: str,
     deferred_run: Any,
-    knowledge_hits: int,
+    block: AskBlock,
 ) -> MemoryAskResult:
     """The synthesized answer with every telemetry field the phases left."""
     _pool_facts, _pool_chunks = pool_composition(run.memories)
@@ -230,7 +240,8 @@ def _synthesized_result(
         context_tokens_est=run.context_tokens_est,
         context_trimmed=run.context_trimmed,
         summary_hits=run.summary_hits,
-        knowledge_hits=knowledge_hits,
+        knowledge_hits=block.hits,
+        knowledge_passages=list(block.passages),
         count_recomputed=bool(_LAST_COUNT_RECOMPUTED.get()),
         decomposed=list(run.decomposed),
         superseded_dropped=run.superseded_dropped,
@@ -273,16 +284,19 @@ async def _fill_pool(
     then the hard tag belt after the last of them; sets the run's results and
     synthesis pool. Returns the reader notes the question's shape switched on
     (inference, temporal derive, chain)."""
-    await _retrieve(run)
-    notes = await _widen_by_question(run, llm=llm, llm_cheap=llm_cheap, decompose=decompose)
-    await _order_pool(run)
+    # Loom's model answers from this pool and never read the request's instruction file:
+    # the searches leave out nothing that file carries.
+    with without_request_repo():
+        await _retrieve(run)
+        notes = await _widen_by_question(run, llm=llm, llm_cheap=llm_cheap, decompose=decompose)
+        await _order_pool(run)
 
-    await _inject_named_evidence(run)
-    await _complete_options(run)
+        await _inject_named_evidence(run)
+        await _complete_options(run)
 
-    await _complete_bridges(run)
+        await _complete_bridges(run)
 
-    await _complete_facets(run)
+        await _complete_facets(run)
 
     # The hard tag belt and the authority's check, after the last leg that adds a row.
     run.ranked = await _tag_belt(run.ranked, run.search_input)
@@ -298,8 +312,7 @@ async def _fill_pool(
 
 
 async def _generate_answer(
-    knowledge_block: str,
-    knowledge_hits: int,
+    block: AskBlock,
     checked: AskKnowledge | None,
     *,
     run: _AskRun,
@@ -318,36 +331,44 @@ async def _generate_answer(
     precedent_key: str,
     precedent_shape: str,
 ) -> MemoryAskResult:
-    reader = replace(reader, knowledge_block=knowledge_block)
+    reader = replace(reader, knowledge_block=block.text)
     if checked is not None:
         client = CheckedAskLLM(client, checked) if client is not None else None
         llm = CheckedAskLLM(llm, checked) if llm is not None else None
         llm_cheap = CheckedAskLLM(llm_cheap, checked) if llm_cheap is not None else None
     ans = _AskAnswer(tier=tier, reason=reason, client=client)
-    await _answer_with_deep_pass(
-        run,
-        reader,
-        ans,
-        llm=llm,
-        llm_cheap=llm_cheap,
-        depth=depth,
-        temporal_question=temporal_question,
-        deep_select=deep_select,
-        deep_first=deep_first,
-    )
+    # Each call below hands its model the window and the block, and a deep pass the ranked
+    # pool past the window too: it is judged by where every row and passage was read, a
+    # mirror's included, not by the request's namespace alone.
+    deep = deep_reason(depth, temporal_question)
+    deep_pool = run.ranked[: int(run.settings.memory_ask_deep_evidence_pool)] if deep else []
+    carried = run.read_from(deep_pool) | {stored_at(h)[0] for h in block.passages}
+    with endpoint_posture.carrying(carried):
+        await _answer_with_deep_pass(
+            run,
+            reader,
+            ans,
+            llm=llm,
+            llm_cheap=llm_cheap,
+            depth=depth,
+            temporal_question=temporal_question,
+            deep_select=deep_select,
+            deep_first=deep_first,
+        )
 
-    await _mid_verify(run, reader, ans, llm=llm)
+        await _mid_verify(run, reader, ans, llm=llm)
 
-    verdict, note, premise_text, _deferred_run = await _audit_answer(
-        run,
-        ans,
-        llm=llm,
-        llm_cheap=llm_cheap,
-        consistency_mode=consistency_mode,
-        premise=premise,
-        precedent_key=precedent_key,
-        precedent_shape=precedent_shape,
-    )
+        verdict, note, premise_text, _deferred_run = await _audit_answer(
+            run,
+            ans,
+            llm=llm,
+            llm_cheap=llm_cheap,
+            consistency_mode=consistency_mode,
+            premise=premise,
+            precedent_key=precedent_key,
+            precedent_shape=precedent_shape,
+            carried=carried,
+        )
     if checked is not None:
         await checked.require()
         if not checked.fresh():
@@ -361,29 +382,29 @@ async def _generate_answer(
         premise=premise,
         premise_text=premise_text,
         deferred_run=_deferred_run,
-        knowledge_hits=knowledge_hits,
+        block=block,
     )
 
 
 async def _answer_with_knowledge(
-    generate: Callable[[str, int, AskKnowledge | None], Coroutine[Any, Any, MemoryAskResult]],
+    generate: Callable[[AskBlock, AskKnowledge | None], Coroutine[Any, Any, MemoryAskResult]],
     knowledge: AskKnowledge,
     *,
     marked: bool,
 ) -> MemoryAskResult:
-    block, hits = await knowledge.current()
+    block = await knowledge.current()
     if not marked:
-        return await generate(block, hits, None)
+        return await generate(block, None)
     if knowledge.mirrored:
         # The mirrored attempt's notes are named unless a lost document discards it: then
         # the ordinary attempt's are the answer's.
         try:
             with degradations.scoped() as noted:
-                result = await owned_attempt(generate(block, hits, knowledge))
+                result = await owned_attempt(generate(block, knowledge))
                 if not knowledge.fresh():
                     raise LostCorpus()
         except LostCorpus:
-            block, hits = await knowledge.ordinary()
+            block = await knowledge.ordinary()
         except BaseException:
             degradations.restore(noted)
             raise
@@ -395,7 +416,7 @@ async def _answer_with_knowledge(
                 for proof in knowledge.passages.publication_proofs():
                     source_publication.retain(proof)
             return result
-    return await owned_attempt(generate(block, hits, None))
+    return await owned_attempt(generate(block, None))
 
 
 async def ask(

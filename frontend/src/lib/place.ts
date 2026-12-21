@@ -197,8 +197,27 @@ export function openerUsable(opener: Element | null | undefined): boolean {
   return !panel || panel.hasAttribute("data-open");
 }
 
+let givenBack = false;
+
+/** Focuses `el` as a closing dialog gives the focus back. A control that opens a tooltip on
+ *  focus reads `focusGivenBack()` in its focus handler, which runs inside this call, and
+ *  opens none. */
+export function giveFocusBack(el: HTMLElement): void {
+  givenBack = true;
+  try {
+    el.focus();
+  } finally {
+    givenBack = false;
+  }
+}
+
+/** Whether the focus event being handled is one a closing dialog gave back. */
+export function focusGivenBack(): boolean {
+  return givenBack;
+}
+
 /** The view's h1, focused as an arrival focuses it: where a dialog sends the focus when its
- *  opener is gone. */
+ *  opener is gone and no other dialog is open. */
 export function focusViewHeading(): void {
   const h1 = viewHeading();
   if (h1) focusHeading(h1);

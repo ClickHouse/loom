@@ -273,6 +273,39 @@ def test_continuous_index_advances_fail_without_caching_an_unstable_map(
     assert len(hc._MAP_CACHE) == 1
 
 
+def test_a_cache_hit_reads_the_head_once_and_does_not_put_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hit keeps the TTL its build gave it. The miss reads the head for the lookup,
+    builds at it, and reads it again after the build (`at_stable_head`)."""
+    repo = _Repo([_summary("src/a")])
+    puts: list[Any] = []
+    put = hc._MAP_CACHE.put
+    monkeypatch.setattr(hc._MAP_CACHE, "put", lambda *a, **k: (puts.append(a), put(*a, **k)))
+    _render(repo)
+    assert len(puts) == 1 and repo.head_reads == 2
+    _render(repo)
+    assert len(puts) == 1, "a hit is not put again"
+    assert repo.head_reads == 3, "a hit reads the head once"
+
+
+def test_the_overloaded_text_names_the_map(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "code_map_render_attempts", 1)
+    repo = _Repo([_summary("src/a")])
+    top_summaries = repo.top_summaries
+
+    async def _advancing(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        repo.head = f"commit-{len(repo.summary_reads)}"
+        return await top_summaries(*args, **kwargs)
+
+    monkeypatch.setattr(repo, "top_summaries", _advancing)
+    with pytest.raises(OverloadedError) as caught:
+        _render(repo)
+    assert (
+        caught.value.message == "Repository index changed while rendering the map; retry shortly."
+    )
+
+
 def test_map_render_attempts_defaults_to_three() -> None:
     assert CodeSettings().code_map_render_attempts == 3
 

@@ -265,6 +265,9 @@ fn configured_content() -> FileIngestOptions {
             ("nested".into(), json!({"null": null, "array": [1, true]})),
             ("private_marker".into(), json!("do-not-display")),
         ]))
+        .source_link("https://example.com/rfc.pdf")
+        .source_modified_at("2030-01-01T09:00:00+00:00")
+        .source_class("imported")
         .expected_revision(6)
         .allow_partial(true)
         .options(
@@ -290,6 +293,9 @@ fn assert_defaults(request: &Request, source_uri: &str, title: &str) {
     for key in ["format", "encoding", "sql_dialect"] {
         assert_eq!(options.get(key).cloned().unwrap_or(json!("")), "");
     }
+    for key in ["source_link", "source_modified_at", "source_class"] {
+        assert!(request.body.get(key).is_none(), "{key}");
+    }
 }
 
 fn assert_configured(request: &Request, source_uri: &str, title: &str) {
@@ -303,6 +309,12 @@ fn assert_configured(request: &Request, source_uri: &str, title: &str) {
         request.body["metadata"],
         json!({"nested": {"null": null, "array": [1, true]}, "private_marker": "do-not-display"})
     );
+    assert_eq!(request.body["source_link"], "https://example.com/rfc.pdf");
+    assert_eq!(
+        request.body["source_modified_at"],
+        "2030-01-01T09:00:00+00:00"
+    );
+    assert_eq!(request.body["source_class"], "imported");
     assert_eq!(request.body["expected_revision"], 6);
     assert_eq!(request.body["allow_partial"], true);
     assert_eq!(

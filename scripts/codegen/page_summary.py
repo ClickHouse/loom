@@ -40,13 +40,19 @@ def page_key(uri: str) -> tuple[str, int, int, str]:
 
 def shorten(text: str, limit: int) -> str:
     """`text` if it fits in `limit` characters, else the words from its start that fit
-    (a first word longer than the limit is cut), trailing punctuation dropped, plus "…"."""
+    (a first word longer than the limit is cut), ending before a code span the cut falls
+    inside and before the bracket that opens around it, trailing punctuation dropped,
+    plus "…". A `text` whose backticks do not pair is cut by words alone."""
     if len(text) <= limit:
         return text
     head = text[: limit - 1]
     if text[limit - 1] not in " ,;:":  # a word that ends at a space or punctuation fits
         head = head.rsplit(" ", 1)[0]  # the slice ends inside a word: drop that word
-    return head.rstrip(",;:—-/ ") + "…"
+    drop = ",;:—-/ "
+    if head.count("`") % 2 and not text.count("`") % 2:
+        # Half a span would pair its backtick with the next one on the page.
+        head, drop = head[: head.rfind("`")], drop + "(["
+    return head.rstrip(drop) + "…"
 
 
 def first_sentence(text: str | None, limit: int = 200) -> str:

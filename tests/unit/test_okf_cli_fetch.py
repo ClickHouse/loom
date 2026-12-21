@@ -1,4 +1,4 @@
-"""`loom export-okf` reads the rows the bundle needs: superseded rows stay in
+"""`loom export` reads the rows the bundle needs: superseded rows stay in
 the export so the supersedes chain has both
 ends; the typed edges are paged through memory.export_evidence kind=edges."""
 
@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from server.cli import okf as cli_okf
+from tests.unit.cli_notes import NOTED, okf_client_over, run_notes_of
 
 _DELETED = "2026-09-01T00:00:00"
 
@@ -101,8 +102,8 @@ async def test_export_keeps_superseded_rows_and_pages_edges() -> None:
     old = next(r for r in rows if r["memory_key"] == "old")
     assert old["superseded_by"] == "m-new" and old["source_class"] == "extracted"
 
-    edges = await cli_okf._fetch_edges(client, "o", "ns")  # type: ignore[arg-type]
-    assert [e["relation"] for e in edges] == ["supersedes", "precedes"]
+    edges, links_why = await cli_okf._fetch_edges(client, "o", "ns")  # type: ignore[arg-type]
+    assert [e["relation"] for e in edges] == ["supersedes", "precedes"] and links_why == ""
     cursors = [b.get("cursor") for op, b in client.calls if op == "memory.export_evidence"]
     assert cursors == ["", "c1"]
 
@@ -119,6 +120,7 @@ async def test_export_keeps_superseded_rows_and_pages_edges() -> None:
         title=None,
         include_high=False,
         complete=True,
+        links_complete=True,
     )
     newer = okf.parse_concept("semantic/new.md", files["semantic/new.md"])
     assert newer.relates_to == [{"path": "semantic/old.md", "kind": "supersedes"}]
@@ -376,7 +378,15 @@ async def test_export_keeps_high_and_unreadable_rows_home() -> None:
     )
     assert unreadable == ["gone-long"]
     files, _orphans, skipped = cli_okf._plan_export(
-        rows, [], [], [], namespace="ns", title=None, include_high=False, complete=False
+        rows,
+        [],
+        [],
+        [],
+        namespace="ns",
+        title=None,
+        include_high=False,
+        complete=False,
+        links_complete=False,
     )
     text = "\n".join(files.values())
     assert skipped == 3  # secret, split and gone-high
@@ -423,11 +433,14 @@ def test_export_keeps_the_evidence_of_a_held_row_home(tmp_path, monkeypatch, cap
 
     monkeypatch.setattr(cli_okf, "_Client", lambda *_a: _OlderEvidenceClient())
     monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    # No `--server-url`: the server is asked of a `loom login` session, under a home of
+    # the test's own.
+    monkeypatch.setenv("HOME", str(tmp_path))
     parser = argparse.ArgumentParser()
     cli_okf.register_okf_cli(parser.add_subparsers())
     out = tmp_path / "b"
     args = parser.parse_args(
-        ["export-okf", "--token", "t", "--org", "o", "--namespace", "ns", "--out", str(out)]
+        ["export", "--token", "t", "--org", "o", "--namespace", "ns", "--out", str(out)]
     )
     assert int(args.func(args)) == 0
     evidence = "\n".join(p.read_text() for p in (out / "evidence").rglob("*.md"))
@@ -586,3 +599,57 @@ async def test_a_high_row_past_its_retention_leaves_an_include_high_export_compl
     )
     assert why == "" and unreadable == []
     assert [r["memory_key"] for r in rows] == ["plain"]
+
+
+def _export_command(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """`loom export` of namespace `ns` into a folder of the test's, as the parser reads it."""
+    import argparse
+
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    flags = ["--token", "t", "--org", "o", "--namespace", "ns", "--no-evidence"]
+    return parser.parse_args(
+        ["export", "--server-url", "http://loom", *flags, "--out", str(tmp_path / "b")]
+    )
+
+
+def test_an_export_ends_with_the_notes_of_its_answers(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an export whose reads name a field the server did not apply and a part
+    it could not read ends with its counts alone (a listing served degraded is what the
+    counts rest on), or when the notes change the exit code or standard output beyond the
+    one line that says a page of typed links answered in part leaves them unmarked."""
+    import shutil
+
+    args = _export_command(tmp_path, monkeypatch)
+    printed, marked = [], []
+    for keys in ({}, NOTED):
+        answered = okf_client_over(monkeypatch, _FakeClient(), keys)
+        assert int(args.func(args)) == 0
+        printed.append(capsys.readouterr())
+        marked.append("links_complete: true" in (tmp_path / "b" / "index.md").read_text())
+        shutil.rmtree(tmp_path / "b")  # the next export writes every file again
+    unmarked = (
+        "  typed links not marked complete: the server answered a page of typed links in "
+        "part; an import with --prune retracts no link\n"
+    )
+    assert marked == [True, False] and unmarked not in printed[0].out
+    assert printed[0].err == "" and printed[1].out.replace(unmarked, "", 1) == printed[0].out
+    assert len(answered) >= 2 and printed[1].err == run_notes_of(answered)
+
+
+def test_an_export_whose_read_fails_prints_the_notes_of_the_reads_before_it(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an export stopped by a refused read drops the note of the read answered
+    before it, counts the refusal, or ends in a traceback rather than one line and exit 1."""
+    args = _export_command(tmp_path, monkeypatch)
+    answered = okf_client_over(monkeypatch, _FakeClient(), NOTED, refuse_from=2)
+    assert args.func(args) == 1
+    printed = capsys.readouterr()
+    assert len(answered) == 1 and printed.out == ""
+    refusal, _, notes = printed.err.partition("\n")
+    assert refusal.startswith("could not export ns: ") and "HTTP 500 INTERNAL" in refusal
+    assert notes == run_notes_of(answered)

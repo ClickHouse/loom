@@ -140,7 +140,7 @@ reads every registered repository, so it does not show whether members do.
 | `AUTH_INSUFFICIENT` on a member's `code.*` read | the entry is not org-readable, and the member holds no grant on its namespace and no token whose claim covers it | set `org_readable` on the entry and restart, or give the member a `viewer` grant (`grants.create`) |
 | `REPO_NOT_INDEXED` on `code.repo.add_branch`    | the entry of `LOOM_CODE_REPOS_JSON` has no first index                                                           | run `loom code backfill` for it (step 3)                                                           |
 | `REPO_EXISTS` on `code.repo.add`                | the branch is indexed here already, by an entry of either route, or its namespace is taken                       | members read or join the index that exists                                                         |
-| `REPO_FROM_CONFIG` on `code.repo.remove`        | the index comes from `LOOM_CODE_REPOS_JSON`, which the operation does not retire                                 | take the entry out of `LOOM_CODE_REPOS_JSON`                                                       |
+| `REPO_FROM_CONFIG` on `code.repo.remove`        | the index comes from `LOOM_CODE_REPOS_JSON` and self-service is off, so no retirement would hold                 | take the entry out of `LOOM_CODE_REPOS_JSON`                                                       |
 
 Each code is in the [error reference](../reference/errors.md#error-codes).
 
@@ -159,8 +159,25 @@ as `viewer`). With `approval`, a maintainer answers each request (`grants.approv
 route; its row is stored in ClickHouse and holds after a restart. It does not make an
 index org-readable.
 
+## Group the repositories that call each other
+
+A repository group names the indexed repositories of the org that belong together, such
+as the services that call each other. A maintainer of every member creates it on the
+Repositories page (**New group** under the repositories), or from a terminal:
+
+```bash
+loom repo-group set checkout --member code-orders --member code-billing
+```
+
+What a group holds, who sees and edits one, and its limits are in
+[repository groups](../features/code-index/repository-groups.md). With a group,
+`code.callers` and `code.impact` also list the call sites in its other repositories:
+[find callers in other repositories](find-callers-across-repositories.md).
+
 ## Related
 
+- [Repository groups](../features/code-index/repository-groups.md)
+- [Find who calls this across our repositories](find-callers-across-repositories.md)
 - [Adding repositories](../features/code-index/repositories.md) and
   [who can read](../features/code-index/repositories.md#who-can-read)
 - [Tokens and grants](tokens-and-grants.md)

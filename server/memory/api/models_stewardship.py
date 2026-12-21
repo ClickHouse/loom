@@ -11,9 +11,11 @@ reads that enforce access to content, and sends it back as `if_match_sha256`.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Annotated
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.memory.domain.stewardship import (
     MAX_INTERVAL_DAYS,
     MAX_ITEMS,
@@ -22,7 +24,9 @@ from server.memory.domain.stewardship import (
     State,
     TargetKind,
 )
+from server.operations.arguments import PerItemInput
 from server.operations.read_projection import ProjectedRow
+from server.operations.reply_shape import ReplyChars
 
 
 class _Target(BaseModel):
@@ -39,7 +43,7 @@ class _Target(BaseModel):
     agent: str = "-"
 
 
-class StewardshipAssignInput(_Target):
+class StewardshipAssignInput(_Target, PerItemInput):
     """Name who answers for a shared memory or a document and how often it is reviewed,
     or the namespace's fallback steward. A field left out keeps its stored value."""
 
@@ -61,6 +65,9 @@ class StewardshipReview(BaseModel):
     # The same version as a decimal string, exact for a JavaScript caller (the number
     # is above 2^53, which JSON.parse rounds).
     target_version_text: str
+    # The document revision that held the reviewed text; null for a memory's review and
+    # for a review stored without one.
+    target_revision: int | None = None
 
 
 class StewardshipReviewRow(StewardshipReview):
@@ -70,7 +77,9 @@ class StewardshipReviewRow(StewardshipReview):
 
 class StewardshipItem(ProjectedRow):
     target_kind: TargetKind
-    target_key: str
+    # The memory key or the document's `source_uri`: it names a row a reader's
+    # permission governs.
+    target_key: Annotated[str, CONTENT]
     agent: str = "-"
     # The named steward: an account's subject or `group:<id>`; '' when nobody is named.
     steward: str = ""
@@ -91,6 +100,17 @@ class StewardshipItem(ProjectedRow):
     # When a confirmed review of the current content runs out; null without one.
     next_review_at: datetime | None = None
     last_review: StewardshipReview | None = None
+    # True when a document's text was stored again after its last review and its content
+    # hash is the reviewed one: the words are the same and the review stands. Always
+    # false for a memory, and for a review that stored no revision.
+    rewritten_since_review: bool = False
+    # Open marks on a document target's sections; null for a memory target and when the
+    # count could not be read.
+    open_marks: int | None = None
+    # Agents' drafts of a document target waiting for a person, to a writer of the
+    # namespace on stewardship.list; null for a memory target, to another reader, and
+    # when the count was not read.
+    open_drafts: int | None = None
 
 
 class StewardshipAssignOutput(BaseModel):
@@ -100,14 +120,14 @@ class StewardshipAssignOutput(BaseModel):
     item: StewardshipItem | None = None
 
 
-class StewardshipListInput(BaseModel):
+class StewardshipListInput(ReplyChars, PerItemInput):
     """The namespace's items under stewardship: who maintains what, and what needs
     attention. Items with a problem come first, then by state, then by next review."""
 
     org: str
     namespace: str
     # Only items in one of these states; empty lists every state.
-    state: list[State] = Field(default_factory=list)
+    state: list[State] = Field(default_factory=list, fail_fast=True)
     # Only items whose steward has a problem.
     problems_only: bool = False
     # Only items the caller is responsible for.
@@ -143,7 +163,7 @@ class StewardshipListOutput(BaseModel):
     fallback_problem: Problem | None = None
 
 
-class StewardshipGetInput(_Target):
+class StewardshipGetInput(_Target, ReplyChars, PerItemInput):
     """One target's assignment, state and newest reviews."""
 
 
@@ -155,7 +175,7 @@ class StewardshipGetOutput(BaseModel):
     reviews: list[StewardshipReviewRow] = Field(default_factory=list)
 
 
-class StewardshipReviewInput(_Target):
+class StewardshipReviewInput(_Target, PerItemInput):
     """Record a person's review of the content they read: that it is still right, that
     it needs a correction, or that it needs evidence. A review changes no value."""
 

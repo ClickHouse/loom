@@ -38,8 +38,12 @@ def test_every_worker_is_classified_once() -> None:
     assert all(registry.ORG_FREE_WORKERS.values())
 
 
+def _all_picks() -> dict[str, registry.OrgPicks]:
+    return {**registry.ORG_PICKS, "pg_lanes": registry.LANE_PICKS}
+
+
 def test_every_pick_read_leaves_out_the_refused_orgs() -> None:
-    for worker, picks in registry.ORG_PICKS.items():
+    for worker, picks in _all_picks().items():
         for read in picks.reads:
             params = inspect.signature(_resolve(read)).parameters
             assert {"refused", "exclude_orgs"} & set(params) or (
@@ -48,7 +52,7 @@ def test_every_pick_read_leaves_out_the_refused_orgs() -> None:
 
 
 def test_every_check_calls_takes_work() -> None:
-    for worker, picks in registry.ORG_PICKS.items():
+    for worker, picks in _all_picks().items():
         calls = ("work_refused(",) if worker == "instance_transfers" else ("takes_work(", "taken(")
         for check in picks.checks:
             source = _source(check)
@@ -78,12 +82,13 @@ def _skip_locked_holders() -> set[str]:
 
 
 def test_every_postgres_claim_is_a_listed_read_or_deletion() -> None:
-    reads = {read for picks in registry.ORG_PICKS.values() for read in picks.reads}
+    reads = {read for picks in _all_picks().values() for read in picks.reads}
     holders = _skip_locked_holders()
     assert holders, "the scan found no SKIP LOCKED statement"
     unlisted = sorted(holders - reads - set(registry.NOT_PICKS))
     assert not unlisted, (
-        f"{unlisted}: add each to an ORG_PICKS read or to NOT_PICKS in server/workers/registry.py"
+        f"{unlisted}: add each to an ORG_PICKS or LANE_PICKS read or to NOT_PICKS in "
+        "server/workers/registry.py"
     )
     assert not set(registry.NOT_PICKS) - holders  # no stale entry
 

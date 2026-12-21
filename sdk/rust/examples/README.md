@@ -71,6 +71,17 @@ The profile supplies the server and tokens. The profile argument defaults to
 `default`; `LOOM_NAMESPACE` has no default and must be nonblank. The example
 prints `found: true` or `found: false`.
 
+## File ingest, assistant streams and workload identity
+
+Run these from the repository root:
+
+| Example                                                      | Command                                                                                                 | Prerequisite                                                                                                                                                                                       |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [ingest_file.rs](ingest_file.rs)                             | `cargo run --manifest-path sdk/rust/Cargo.toml --example ingest_file -- ./notes.md`                     | Set `LOOM_ORG` and `LOOM_NAMESPACE`; set `LOOM_TOKEN` for bearer authentication. The example writes `ingestion-id.txt` in the working directory and waits for the job.                             |
+| [assistant_stream.rs](assistant_stream.rs)                   | `cargo run --manifest-path sdk/rust/Cargo.toml --example assistant_stream`                              | The server must support Assistant streaming and have a model provider configured.                                                                                                                  |
+| [assistant_stream_blocking.rs](assistant_stream_blocking.rs) | `cargo run --manifest-path sdk/rust/Cargo.toml --features blocking --example assistant_stream_blocking` | The same server support as the async stream.                                                                                                                                                       |
+| [workload_auth.rs](workload_auth.rs)                         | `cargo run --manifest-path sdk/rust/Cargo.toml --example workload_auth`                                 | Set `LOOM_ORG`, `LOOM_NAMESPACE`, `LOOM_BASE_URL`, `LOOM_CLIENT_ID` and a workload proof source for a registered worker. GitHub Actions also needs `LOOM_WORKLOAD_AUDIENCE` and `id-token: write`. |
+
 ## memory.rs
 
 The [memory.rs](memory.rs) example saves a value under an agent identity, reads
@@ -246,12 +257,18 @@ cargo run --manifest-path sdk/rust/Cargo.toml --example agent_memory
 ```
 
 Prints a `Client::probe` report for the required operations and continues even
-when the report lists missing capabilities. Writes three travel facts under unique keys,
-recalls by meaning and asks for a grounded seat-and-meal answer. It omits automatic
-`used` outcomes because returned memory keys can include uncited grounding facts.
-It checks a missing key and HTTP 404 for an
-unknown operation. It attempts deletion of its own keys even after failure.
-An abstaining answer is a valid response; this example prints it.
+when the report lists missing capabilities. Starts a run, writes three travel
+facts under unique keys, recalls by meaning and asks for a grounded seat-and-meal
+answer through the run's client. Ask results do not automatically add keys to run
+completion: `memory_keys` may include uncited evidence, and completion resolves
+bare keys within its scope without binding the cited row's identity. Applications can
+report keys they relied on with `used()` or completion options.
+
+For a non-abstaining answer, the example reads the seat and meal preferences,
+includes them in the final response and explicitly reports their keys with `used()`.
+An abstaining answer completes without these reports. It checks a missing key and
+HTTP 404 for an unknown operation. It attempts
+deletion of its own keys even after failure.
 
 ### document_search.rs
 

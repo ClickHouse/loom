@@ -11,21 +11,36 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-# Memory types that don't carry embeddings and don't surface in
-# similarity-ranked search:
+# Memory types memory.search leaves out:
 #
-#   episodic: session-scoped, replayed by recency not similarity
-#   profile:  always-loaded prompt context (agent profile) — fetched
-#             by exact label, never ranked against natural-language
-#             queries. Embedding them would waste compute on every
-#             profile write and pollute memory.search rankings with the
-#             persona/preferences text the agent is supposed to be
-#             injecting into the system prompt instead.
+#   episodic: session-scoped, replayed by recency not similarity; stored
+#             without an embedding.
+#   profile:  always-loaded prompt context (agent profile), fetched by
+#             exact label. The memory.set write stores no embedding; the
+#             embedding worker gives the row one for profile.render and
+#             search.query (`profile_search.queue_profile_reembed`), and
+#             memory.search still leaves it out so persona text does not
+#             crowd its rankings.
 #
 # Custom taxonomies (observation/decision/... domain-specific types)
 # are searchable by default. Add an entry here only when "fetched by
-# exact key, never by similarity" is the explicit design intent.
+# exact key, never by memory.search" is the explicit design intent.
 NON_SEARCHABLE_TYPES: frozenset[str] = frozenset({"episodic", "profile"})
+
+# The `memory.set` advisory for a write of each type memory.search leaves out: an episodic
+# row belongs in `semantic` to be recalled, while a profile row has its own readers, so it
+# is not told to become a duplicate semantic row.
+NOT_SEARCHABLE_ADVISORIES: Mapping[str, str] = {
+    "episodic": (
+        "not_searchable: memory_type 'episodic' is stored without an embedding, so "
+        "memory.search never returns it; memory.get reads it by key. Write 'semantic' for a "
+        "memory to recall by search."
+    ),
+    "profile": (
+        "not_searchable: memory.search leaves out memory_type 'profile'; profile.render "
+        "and search.query (loom_search over MCP) serve it, and memory.get reads it by key."
+    ),
+}
 
 
 # Memory types that ARE embedded (a reflection about a run is worth finding
@@ -39,10 +54,20 @@ HIDDEN_FROM_UNFILTERED_SEARCH: frozenset[str] = frozenset({"reflection"})
 # is not a revision of `ARR`), and its namespace-wide row is revised only by its own write.
 DEFINITION = "definition"
 
+# The four kinds of development knowledge (`record_kinds`): a row of one is served with its
+# kind and state, and is identified by its key.
+KIND_TYPES: frozenset[str] = frozenset({"requirement", "hypothesis", "experiment", "decision"})
+
 # Types whose rows are identified by their key, not their text: a decision's key is
 # its category + scenario, so two rows under different keys are two rows however
 # alike they read.
-KEY_IDENTIFIED_TYPES: frozenset[str] = frozenset({"decision", DEFINITION})
+KEY_IDENTIFIED_TYPES: frozenset[str] = KIND_TYPES | {DEFINITION}
+
+# Types judged against no row under another key: a definition names a term, and a
+# requirement, hypothesis or experiment contradicts another row only through a
+# `contradicts` link. Templated experiment runs and competing hypotheses read alike, and
+# an automatic verdict on them would flag or retire rows nobody asked to change.
+JUDGED_ALONE_TYPES: frozenset[str] = KEY_IDENTIFIED_TYPES - {"decision"}
 
 
 def _row_field(row: Any, name: str) -> Any:
@@ -52,6 +77,12 @@ def _row_field(row: Any, name: str) -> Any:
 def is_definition(row: Any) -> bool:
     """Whether `row` (a mapping or a memory row) is a definition."""
     return bool(_row_field(row, "memory_type") == DEFINITION)  # the field is Any
+
+
+def judged_alone(row: Any) -> bool:
+    """Whether `row` (a mapping or a memory row) is of a JUDGED_ALONE_TYPES type: no write
+    verdict, flag, fold or automatic retirement judges it against a row under another key."""
+    return _row_field(row, "memory_type") in JUDGED_ALONE_TYPES
 
 
 def is_namespace_definition(row: Any) -> bool:

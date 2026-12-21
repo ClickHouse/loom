@@ -146,6 +146,17 @@ def render_brief(s: BriefSections, meta: RenderMeta, *, char_cap: int = RENDER_C
     return out
 
 
+def workstream_header(name: str, branches: list[str], repos: list[str], closed: bool) -> str:
+    """The line above a workstream brief: its name, whether a person closed it, and the
+    branches (and, past one, the repositories) it was saved from."""
+    parts = [f"Workstream {name}" + (" (closed)" if closed else "")]
+    if branches:
+        parts.append("branches: " + ", ".join(branches))
+    if len(repos) > 1:
+        parts.append("repositories: " + ", ".join(repos))
+    return "; ".join(parts) + "."
+
+
 def one_line(text: str, cap: int) -> str:
     """`text` flattened to one line of at most `cap` characters."""
     return _clip(text, cap)

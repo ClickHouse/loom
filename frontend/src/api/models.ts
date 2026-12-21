@@ -1,6 +1,6 @@
 import { getJson, post } from "../api";
 
-export type LlmProvider = "openai" | "anthropic" | "bedrock";
+export type LlmProvider = "openai" | "anthropic" | "bedrock" | "local";
 // `local` runs a model on the server's CPU, with no key.
 export const EMBEDDING_PROVIDERS = ["openai", "gemini", "compatible", "bedrock", "local"] as const;
 export type EmbeddingProvider = (typeof EMBEDDING_PROVIDERS)[number];
@@ -23,18 +23,22 @@ export const MODEL_JOBS = {
   code_search_concept_expand_model: "Concept expansion (optional)",
   code_bisect_llm_rerank_model: "Change-history ranking",
   code_summary_model: "Code summaries",
+  code_draft_doc_model: "Code document purposes",
   tracker_dupcheck_rerank_model: "Duplicate ranking",
   tracker_dupcheck_judge_model: "Duplicate judging",
   retrieval_judge_model: "Retrieval judging",
 } as const;
 
+export interface LlmConfiguration {
+  provider: LlmProvider;
+  model: string;
+  base_url?: string;
+  overrides: Partial<Record<keyof typeof MODEL_JOBS, string>>;
+  verification_models: string[] | null;
+}
+
 export interface ModelConfiguration {
-  llm: {
-    provider: LlmProvider;
-    model: string;
-    overrides: Partial<Record<keyof typeof MODEL_JOBS, string>>;
-    verification_models: string[] | null;
-  };
+  llm?: LlmConfiguration;
   embedding: {
     provider: EmbeddingProvider;
     model: string;
@@ -51,6 +55,9 @@ export interface ModelStatus {
   source: "environment" | "dashboard";
   llm_provider: string;
   llm_model: string;
+  llm_source?: "environment" | "dashboard";
+  llm_base_url?: string;
+  environment_llm_provider?: string;
   embedding_provider: string;
   embedding_model: string;
   embedding_dimensions: number;
@@ -58,7 +65,7 @@ export interface ModelStatus {
   embedding_send_dimensions?: boolean;
   configured_keys: Partial<Record<ModelProvider, boolean>>;
   requires_setup: boolean;
-  llm_overrides: ModelConfiguration["llm"]["overrides"];
+  llm_overrides: LlmConfiguration["overrides"];
   verification_models: string[] | null;
   pending?: { config_id: string; state: string; error_code: string; progress: Record<string, string | number> } | null;
   embedding_change_blocked?: string;
@@ -89,3 +96,5 @@ export const resetModelConfiguration = (expected_version: string) =>
   post<ModelSaveResult>("/v1/admin/models/reset", { expected_version });
 export const retryModelConfiguration = (config_id: string) =>
   post<ModelSaveResult>("/v1/admin/models/retry", { config_id });
+export const discardModelConfiguration = (config_id: string) =>
+  post<ModelSaveResult>("/v1/admin/models/discard", { config_id });

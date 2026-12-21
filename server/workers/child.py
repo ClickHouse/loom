@@ -6,11 +6,12 @@ no port, no serving lifespan, only what the workers use (`server/worker_main.py`
 the child's composition root).
 
 The parent writes the lease's deadline (on the host's monotonic clock, which
-both processes share) down a pipe every second; the deadline stops moving
-once the lease is no longer fresh. The child's passes stop at that deadline,
-as they would in the parent, and the child is gone by the deadline plus the
-drain time (T/6): it exits by itself then, the parent kills it then, and the
-kernel kills it when the parent dies. The pipe closing stops it too.
+both processes share) and its term's token (`-` for none) down a pipe every
+second; the deadline stops moving once the lease is no longer fresh. The
+child's passes stop at that deadline, as they would in the parent, and the
+child is gone by the deadline plus the drain time (T/6): it exits by itself
+then, the parent kills it then, and the kernel kills it when the parent dies.
+The pipe closing stops it too.
 
 The child's event loop writes a beat down a second pipe every second; a child
 whose beats stopped (a hung loop) is not `task_alive` in /v1/health.
@@ -21,7 +22,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ctypes
-import fcntl
 import logging
 import os
 import signal
@@ -30,6 +30,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 
+from server.core.election_fence import Term
 from server.core.errors import error_kind
 from server.settings import settings
 from server.workers import leader
@@ -165,8 +166,7 @@ class ChildWorkers:
         try:
             read_fd, self._write_fd = os.pipe()
             child_fds.append(read_fd)
-            fl = fcntl.fcntl(self._write_fd, fcntl.F_GETFL)
-            fcntl.fcntl(self._write_fd, fcntl.F_SETFL, fl | os.O_NONBLOCK)
+            os.set_blocking(self._write_fd, False)
             self._send_deadline()
             self._alive_fd, alive_w = os.pipe()
             child_fds.append(alive_w)
@@ -243,13 +243,16 @@ class ChildWorkers:
             log.warning("reaped workers child retirement remains unproved")
 
     def _send_deadline(self) -> None:
-        """Send the lease deadline; it moves only while the lease is fresh."""
+        """Send the lease deadline, which moves only while the lease is fresh, and the
+        held term's token."""
         if self._lease.fresh():
             self._deadline = time.monotonic() + self._lease.remaining_s()
         if self._write_fd is None:
             return
+        token = self._lease.token
+        line = f"{self._deadline!r} {'-' if token is None else token}\n"
         with contextlib.suppress(BlockingIOError, BrokenPipeError, OSError):
-            os.write(self._write_fd, f"{self._deadline!r}\n".encode())
+            os.write(self._write_fd, line.encode())
 
     def _read_beats(self) -> None:
         assert self._alive_fd is not None
@@ -373,8 +376,10 @@ def current_runner() -> WorkerSupervisor | ChildWorkers:
 
 class ChildLease:
     """The child's view of the parent's lease: `fresh()` until the deadline
-    the parent last sent. `held` is False: the leader's duties (tracker rows,
-    retention, the published config) stay with the parent."""
+    the parent last sent, and `token`, the term's the parent last sent (None
+    before its first line, and while the parent holds none). `held` is False:
+    the leader's duties (tracker rows, retention, the published config) stay
+    with the parent."""
 
     def __init__(self) -> None:
         self.held = False
@@ -382,6 +387,7 @@ class ChildLease:
         self.given_up = ""
         self.reason = f"workers child of pid {os.getppid()}"
         self.deadline = time.monotonic()
+        self.token: int | None = None
 
     def remaining_s(self) -> float:
         return self.deadline - time.monotonic()
@@ -389,14 +395,21 @@ class ChildLease:
     def fresh(self) -> bool:
         return self.remaining_s() > 0
 
+    def term(self) -> Term:
+        """The parent's term as its last line gave it, fenced: a child runs only under an
+        `auto` holder, and a new term stops it first, so it sees one token."""
+        return Term(self.token)
+
 
 def read_deadlines(fd: int, lease: ChildLease, on_eof: Callable[[], None]) -> None:
-    """Thread: keep `lease.deadline` at the last value the parent wrote. EOF
-    means the parent exited: the lease is stale and the child stops."""
+    """Thread: keep `lease.deadline` and `lease.token` at the last line the parent
+    wrote. EOF means the parent exited: the lease is stale and the child stops."""
     with os.fdopen(fd, "rb") as pipe:
         for line in pipe:
             with contextlib.suppress(ValueError):
-                lease.deadline = float(line)
+                deadline, _, token = line.decode().partition(" ")
+                lease.deadline = float(deadline)
+                lease.token = None if token.strip() in ("", "-") else int(token)
     lease.deadline = min(lease.deadline, time.monotonic())
     on_eof()
 

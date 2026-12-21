@@ -24,7 +24,7 @@ describe("Repositories, the filter", () => {
 
   it("Clear filters on a filter that matches nothing empties the box and brings the cards back", async () => {
     render(<CodeView />);
-    expect((await screen.findAllByText("acme/app", {}, { timeout: 2000 })).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("acme/app")).length).toBeGreaterThan(0);
     const box = screen.getByLabelText("Filter repositories");
     await userEvent.type(box, "nothing");
     await userEvent.click(await screen.findByRole("button", { name: "Clear filters" }));

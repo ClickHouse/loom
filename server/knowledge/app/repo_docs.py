@@ -15,19 +15,21 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-import time
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, TypedDict
 
+from server.code.domain.index.repo_documents import KIND_TAG
 from server.core.background import gather_or_cancel
 from server.core.diagnostics import private_work
+from server.core.read_envelope import CoverageNotes
+from server.core.ttl_cache import TtlCache
 from server.knowledge.api.models_knowledge import (
     KnowledgeListInput,
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
     _SearchHit,
 )
-from server.knowledge.app import source_publication
+from server.knowledge.app import lexical_leg, source_publication
 from server.observability import degradations
 from server.settings import settings
 
@@ -190,12 +192,56 @@ class RepoSearch:
             ]
         )
         output = _merge_output(self.base.output, extra, int(self.request.base.input.top_k))
+        if self.extra is not None:
+            # A new slot: this property is read again, and the base output's slot must not grow.
+            output = output.model_copy()
+            output._coverage_notes = CoverageNotes.joined(
+                self.base.output._coverage_notes, self.extra.output._coverage_notes
+            )
+            # A repository ranking that read a sample leaves the merged answer incomplete.
+            output._lexical = lexical_leg.first_path([output._lexical, self.extra.output._lexical])
+            # Both searches take the same literal fields: they differ only when one's
+            # literal leg failed.
+            if self.extra.output._literal == "dropped":
+                output._literal = "dropped"
+            # The archived hits the repository leg's `lifecycle` left out count as the
+            # base's do, and each option it served otherwise is named once.
+            output._archived_trimmed += self.extra.output._archived_trimmed
+            output.applied = output.applied + [
+                a for a in self.extra.output.applied if a not in output.applied
+            ]
         selected = {id(hit) for hit in output.results}
         self._base_used = self.base.metadata_uses_mirrors or any(
             id(hit) in selected for hit in self.base.output.results
         )
         self._extra_used = any(id(hit) in selected for hit in extra)
         return output
+
+
+def repo_input(input: KnowledgeSearchInput, repo_namespace: str) -> KnowledgeSearchInput:
+    """The search of `repo_namespace`'s documents that joins the search `input` asks for;
+    a parked page reads the repository's document refs under its filters."""
+    return KnowledgeSearchInput(
+        org=input.org,
+        namespace=repo_namespace,
+        query=input.query,
+        top_k=max(1, min(int(input.top_k), 20)),
+        namespace_scope="this",
+        # The repository's documents join a search whatever tags it asks for, but never
+        # one carrying a tag the caller left out, nor one dated outside its window or its
+        # literal filters.
+        exclude_tags=list(input.exclude_tags),
+        since=input.since,
+        until=input.until,
+        contains=input.contains,
+        contains_whole=input.contains_whole,
+        match=input.match,
+        uri_prefix=list(input.uri_prefix),
+        literal=input.literal,
+        # A model reranker would outlast this additive leg's deadline.
+        rerank="none",
+        lifecycle=input.lifecycle,
+    )
 
 
 async def resolve_repo_search(
@@ -210,17 +256,7 @@ async def resolve_repo_search(
     if repo_namespace and input.query.strip():
         try:
             async with asyncio.timeout_at(deadline):
-                extra = await resolve_search(
-                    KnowledgeSearchInput(
-                        org=input.org,
-                        namespace=repo_namespace,
-                        query=input.query,
-                        top_k=max(1, min(int(input.top_k), 20)),
-                        namespace_scope="this",
-                        # A model reranker would outlast this additive leg's deadline.
-                        rerank="none",
-                    )
-                )
+                extra = await resolve_search(repo_input(input, repo_namespace))
         except Exception:  # noqa: BLE001 — an additive scope failure leaves the base search intact
             degradations.partial("knowledge", "repo_docs_dropped")
             log.info("repo docs search did not answer")
@@ -269,15 +305,16 @@ async def run_repo_search(request: RepoSearchRequest, plan: ReadPlan) -> RepoSea
 
 
 def merge_hits(base: list[_SearchHit], extra: list[_SearchHit], top_k: int) -> list[_SearchHit]:
-    """One knowledge list: both legs' hits, one per (namespace, document,
-    chunk), by fused score, then similarity, the noise sections last (`noise_last`)."""
-    from server.knowledge.app.knowledge_search import noise_last
+    """One knowledge list: both legs' hits, one per (namespace, document, chunk), the
+    literal matches first, then by fused score, then similarity, the noise sections last
+    (`noise_last`) but never ahead of a literal match (`literal_first`)."""
+    from server.knowledge.app.knowledge_search import literal_first, noise_last
 
     seen: set[tuple[str, str, int]] = set()
     out: list[_SearchHit] = []
     for h in sorted(
         [*base, *extra],
-        key=lambda x: (x.score, x.similarity),
+        key=lambda x: ("literal" in x.matched_by, x.score, x.similarity),
         reverse=True,
     ):
         key = (h.namespace, h.source_uri, h.chunk_idx)
@@ -285,7 +322,7 @@ def merge_hits(base: list[_SearchHit], extra: list[_SearchHit], top_k: int) -> l
             continue
         seen.add(key)
         out.append(h)
-    return noise_last(out)[: max(1, int(top_k))]
+    return literal_first(noise_last(out))[: max(1, int(top_k))]
 
 
 async def knowledge_with_repo_docs(
@@ -307,7 +344,7 @@ async def knowledge_with_repo_docs(
 def _merge_output(
     base: KnowledgeSearchOutput, extra: list[_SearchHit], top_k: int
 ) -> KnowledgeSearchOutput:
-    from server.knowledge.app.knowledge_search import noise_last
+    from server.knowledge.app.knowledge_search import literal_first, noise_last
 
     if not extra:
         return base
@@ -316,7 +353,7 @@ def _merge_output(
         # Scores select repository hits; the base reranker's order stays intact.
         listed = {(h.namespace, h.source_uri, h.chunk_idx) for h in base.results}
         repo = [h for h in picked if (h.namespace, h.source_uri, h.chunk_idx) not in listed]
-        results = noise_last([*base.results[: top_k - len(repo)], *repo])
+        results = literal_first(noise_last([*base.results[: top_k - len(repo)], *repo]))
         return base.model_copy(update={"results": results})
     return base.model_copy(update={"results": picked})
 
@@ -329,7 +366,10 @@ class RepoDoc(TypedDict):
 
 DOCS_SECTION_MAX_TOKENS = 300
 DOCS_SECTION_MAX_DOCS = 12
-_LIST_CACHE: dict[tuple[str, str, int], tuple[float, list[RepoDoc]]] = {}
+# (org, code namespace, limit) -> the unmarked listing's documents.
+_LIST_CACHE: TtlCache[tuple[str, str, int], list[RepoDoc]] = TtlCache(
+    lambda: settings.knowledge_repo_docs_list_ttl_s, name="knowledge.repo_docs", maxsize=10_000
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -367,15 +407,18 @@ async def list_repo_docs(
                     namespace=ns,
                     limit=max(1, min(int(limit), 50)),
                     fields=["source_uri", "title", "description"],
+                    # The documents made from the repository's files are found by
+                    # search; this lists the ones people attached.
+                    tags_none=[KIND_TAG],
                 )
             )
             plan = await prepare(org, list(request.namespaces))
             marked = plan.marked
             if not plan.marked:
                 hit = _LIST_CACHE.get((org, ns, limit))
-                if hit is not None and hit[0] > time.monotonic():
-                    return RepoListing(ns, list(hit[1]))
-            checked = await run_checked_list(request, plan)
+                if hit is not None:
+                    return RepoListing(ns, list(hit))
+            checked = await run_checked_list(request, plan, living=False)
             await settle([checked])
         # Check retained deadlines after the timeout context has finished its cleanup.
         if checked.proofs is not None and not checked.proofs.fresh():
@@ -389,10 +432,7 @@ async def list_repo_docs(
         for r in checked.output.rows
     ]
     if not plan.marked:
-        _LIST_CACHE[(org, ns, limit)] = (
-            time.monotonic() + settings.knowledge_repo_docs_list_ttl_s,
-            docs,
-        )
+        _LIST_CACHE.put((org, ns, limit), docs)
     proof = checked.proofs
     if proof is not None:
         # The docs section uses page rows/counts, never knowledge.list's cursor.

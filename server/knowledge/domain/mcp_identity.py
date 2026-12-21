@@ -8,25 +8,27 @@ import unicodedata
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, ConfigDict, Field
 
+from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.sources import mirror_uri
 
 _RESOURCE_ADDRESS = "mcp-resource:"
 _DIGEST_CHARS = frozenset("0123456789abcdef")
 
 
+def has_control(value: str) -> bool:
+    """Whether `value` holds a control character (category Cc: C0, DEL or C1)."""
+    return any(unicodedata.category(char) == "Cc" for char in value)
+
+
 def _identifier(value: str) -> str:
-    if (
-        not value.strip()
-        or len(value.encode("utf-8")) > 2048
-        or any(unicodedata.category(char) == "Cc" for char in value)
-    ):
+    if not value.strip() or len(value.encode("utf-8")) > 2048 or has_control(value):
         raise ValueError("invalid resource identifier")
     return value
 
 
-class ResourceIdentity(BaseModel):
+class ResourceIdentity(ClosedModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
 
     type: Literal["resource"]

@@ -9,14 +9,15 @@ from server.core.ch import get_client, set_query_tag
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.connected_restore import offline_refusal
 from server.knowledge.domain.restore import RestoreRefused
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import KnowledgeSource, retired
 from server.knowledge.store import sources as source_store
 from server.settings import settings
 
 
 async def _retire(source: KnowledgeSource, *, ch: Any) -> None:
-    # Connected restore runs first and refuses any worker source history in the
-    # deployment, so no row reaching here carries a worker marker.
+    # A crawl row can carry a worker marker. The worker step runs first and, where it
+    # reads the registry, verified or refused that row; here it is retired like any
+    # other, its raw columns kept.
     async with source_ops.sources_lease(source.org, source.namespace):
         pending = await source_ops._queue_retirement(source)
         current = await source_store.latest_source(source.org, source.namespace, source.name, ch=ch)
@@ -25,9 +26,8 @@ async def _retire(source: KnowledgeSource, *, ch: Any) -> None:
             and current.credential_mode == "crawl"
             and current.source_id == source.source_id
         ):
-            retired = source_ops._retired(current, pending)
             await source_store.insert_source(
-                dataclasses.replace(retired, crawl_generation=""), ch=ch
+                dataclasses.replace(retired(current, pending), crawl_generation=""), ch=ch
             )
 
 

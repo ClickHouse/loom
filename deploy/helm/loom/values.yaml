@@ -15,6 +15,12 @@ fullnameOverride: ""
 
 replicaCount: 3
 
+# The OTel service.name of every Loom pod of the release (LOOM_OTEL_SERVICE_NAME, set
+# here only); "" = <fullname>.<release namespace>. Prometheus's OTLP receiver exports the
+# pods under the job loom/<this name>, and the alert rules select that job, so each
+# release's rules read only its own series.
+otelServiceName: ""
+
 # Public URL clients reach Loom on (LOOM_PUBLIC_BASE_URL). Required: a pod that
 # listens on every interface refuses to start without it.
 publicBaseUrl: ""
@@ -61,20 +67,33 @@ postgres:
   # LOOM_PG_DURABILITY: synchronous refuses to start when the server's
   # synchronous_standby_names is empty; local accepts commits the primary alone holds.
   durability: synchronous
-  # LOOM_PG_POOL_MAX_SIZE of each web process and the chart's Job pods: pooled
-  # connections per process, at least 2 (boot refuses fewer).
+  # LOOM_PG_POOL_MAX_SIZE of each web process and the chart's Job pods: pooled connections
+  # per process, at least 2 (boot refuses fewer). A web process opens 4 more, 2 for the
+  # tenant reserve (LOOM_TENANT_POOL_RESERVE), 1 for its session-protection proofs and 1 for
+  # its instance heartbeat, which the budget counts.
   poolMaxSize: 4
   # LOOM_PG_DEDICATED_MAX_SESSIONS and LOOM_PG_DEDICATED_LONG_MAX_SESSIONS of the same
-  # processes: sessions outside the pool for request-bounded work and for work with no
-  # statement timeout, an erasure or the boot migration (each at least 1).
-  dedicatedMax: 2
+  # processes: sessions outside the pool for request-bounded work and for work the pool's
+  # statement timeout would cut short, an erasure or the boot migration among them
+  # (docs/operations/postgres.md lists them; each at least 1). Three short sessions hold a
+  # document source write beside two regression suite writes, or beside one and a
+  # namespace's knowledge take-backs waiting out an erasure; nothing reserves one for any of
+  # them, and a write that finds none free answers 503.
+  dedicatedMax: 3
   dedicatedLongMax: 1
   # The connections the cell's Postgres gives this release; "" = none checked. Set, every
   # render refuses values whose pods, through a rollout, could open more
-  # (docs/operations/postgres.md#connection-budget). It needs webWorkers set.
+  # (docs/operations/postgres.md#connection-budget), and a new web pod counts as available
+  # only after terminationGracePeriodSeconds, so the old ones it replaces could exit first.
+  # It needs webWorkers set.
   connectionBudget: ""
   # Connections the budget keeps for operator commands (`kubectl exec ... loom ...`).
   operatorReserve: 16
+  # LOOM_SQL_SURFACE_PG_CONNECTIONS: the connection limit of the SQL surface's own Postgres
+  # role, whose sessions ClickHouse opens to read the surface's grants (at least 3 per
+  # ClickHouse replica). The budget counts it once for the release
+  # (docs/reference/sql-surface.md).
+  sqlSurfaceConnections: 32
   # For a render that cannot read the cluster (helm template, Argo CD): the sum of the
   # running Deployments' loom.clickhouse.com/pg-connections annotations (the web one, and a
   # workers Deployment while one still runs), which the upgrade's old pods can still open.
@@ -127,6 +146,10 @@ env: {}
 # values (schemas/loom-settings.schema.json). Mounted at /app/config/loom.yaml;
 # `env` wins over it, and the server refuses a secret in it. Empty = an empty settings map.
 settingsFile: {}
+# Settings the settings file holds only with postgres.host set, for values that suit the
+# Postgres memory authority alone; a key settingsFile names too keeps settingsFile's value.
+# The chart refuses here what it refuses in settingsFile.
+settingsFileWithPostgres: {}
 # Extra env entries in Kubernetes form (valueFrom etc.).
 extraEnv: []
 envFrom: []
@@ -157,7 +180,10 @@ tls:
 keepAliveSeconds: 75
 
 # uvicorn processes per pod. Empty lets the image size it from the pod's CPU
-# limit and memory (one per CPU, one per GiB, at most 8).
+# limit and memory (one per CPU, one per GiB, at most 8). Each process bounds
+# its cache of live results at an eighth of its share of the pod's memory
+# limit, at least 32 MiB and at most 256 MiB, and the live rows it holds at
+# once at a 32nd of that share, at least 8 MiB and at most 128 MiB.
 webWorkers: ""
 
 shutdown:
@@ -181,19 +207,31 @@ resources:
     cpu: "2"
     memory: 4Gi
 
+# `timeoutSeconds` is how long one probe request may take, web and workers pods alike: a
+# process whose event loop is busy answers late, and a probe that gives up first counts as
+# a failure.
 probes:
   startup:
     # A first boot can run the migrations, or wait on another pod's
-    # migration lease, and clone the git mirrors: up to 15 minutes.
+    # migration lease, and clone the git mirrors: up to 15 minutes. The
+    # readings alert rules wait out the same budget after a release first
+    # exports before a missing reading fires. Each try takes the longer of
+    # periodSeconds and timeoutSeconds, so the budget, those rules' wait and the
+    # Deployment's progressDeadlineSeconds follow a timeout above the period.
     periodSeconds: 10
     failureThreshold: 90
+    timeoutSeconds: 3
   readiness:
     periodSeconds: 5
     failureThreshold: 2
+    timeoutSeconds: 3
   liveness:
     periodSeconds: 10
     failureThreshold: 3
+    timeoutSeconds: 3
 
+# The web Deployment's rollout. With postgres.connectionBudget set, the budget counts the
+# surge twice (the new pods, and the old ones still exiting) and maxUnavailable once.
 strategy:
   rollingUpdate:
     maxUnavailable: 0
@@ -203,15 +241,66 @@ podDisruptionBudget:
   enabled: true
   maxUnavailable: 1
 
-# Alert rules for the Prometheus Operator (a PrometheusRule), for a deployment that
-# exports Loom's metrics over OTLP into Prometheus. Off by default: the chart
-# installs no CRD. The code-tier thresholds are the LOOM_CODE_TIER_FAILING_* settings;
-# the audit verifier alert fires past four hours of lag.
+# Alert rules for the Prometheus Operator (a PrometheusRule `<fullname>-alerts`), for a
+# deployment that exports Loom's metrics over OTLP into Prometheus: the groups of
+# rules/*.rules.yaml, the postgres and delivery ones only with postgres.host. Off by
+# default: the chart installs no CRD. The values below are starting thresholds; each
+# one derived from settings states its formula, so change it with them. The code-tier
+# values set fleet floors, and when one entry counts as failing is the
+# LOOM_CODE_TIER_FAILING_* settings. Runbooks: docs/operations/alerts.md.
 alerts:
   prometheusRule:
     enabled: false
     # Extra labels the Prometheus instance selects rules by (e.g. release: prometheus).
     labels: {}
+    # The page each rule's runbook_url links into, at the alert's own section.
+    runbookUrl: https://loom.clickhouse.com/docs/operations/alerts
+    # Seconds the oldest memory delivery may wait, held for a minute (LoomDeliveryBehind): a
+    # write's own flush lands within LOOM_PG_PUBLISH_INTERVAL_MS and its insert, and the
+    # publication lanes take what a stopped writer left once its lease ends, so only a
+    # ClickHouse that refuses or does not answer keeps one owed this long for a minute.
+    deliveryOldestPendingSeconds: 2
+    # Seconds the oldest task event not in ClickHouse may wait (LoomTaskEventsBehind):
+    # twice what one failed send holds it, LOOM_TASK_EVENT_SEND_LEASE_SECONDS plus the
+    # insert bound (15 + LOOM_CH_TIMEOUT_WRITE_S + 5), 2 x (30 + 80).
+    taskEventsOldestPendingSeconds: 220
+    # Seconds with no delivery backlog reading from any process (LoomBacklogNotRead):
+    # three LOOM_OTEL_METRICS_EXPORT_INTERVAL_S periods, 3 x 60.
+    backlogNotReadSeconds: 180
+    # Seconds since a retention sweep's last rescan, or its last backlog reading
+    # (LoomSweepRescanStale, LoomSweepReadingsStopped): twice LOOM_PG_SWEEP_RESCAN_SECONDS,
+    # 2 x 600.
+    sweepRescanAlertSeconds: 1200
+    # The age past which a retention sweep's backlog, held for 15 minutes, fires
+    # LoomSweepBehind: a caught-up sweep reads about one pass and its interval.
+    sweepBehindSeconds: 900
+    # The code-index fleet rules fire only above these floors: at least
+    # codeTierMinEntries entries, and failing entries in at least
+    # min(codeTierFailingMinOrgs, the orgs running the tier) orgs.
+    codeTierMinEntries: 5
+    codeTierFailingMinOrgs: 3
+    # Shares of a tier's entries: failing (operator-side or shared causes), the rise of
+    # those over an hour, those also far behind, and of the measured entries those
+    # behind; entries with no known lag over all the tier's entries.
+    codeTierFailingRatio: 0.05
+    codeTierFailingRiseRatio: 0.02
+    codeTierFailingErrorRatio: 0.02
+    codeTierBehindRatio: 0.05
+    codeTierUnmeasuredRatio: 0.05
+    # Share of the followed code namespaces whose memory links newly trail their head.
+    codeLinksBehindRiseRatio: 0.02
+    # Vector index cache misses a document search read may average on one ClickHouse
+    # replica, over 10 minutes, for 30 (LoomDocumentIndexCacheMisses). A starting value: a
+    # replica that holds the graphs misses only on parts made since its last read, one that
+    # cannot misses at least once a read. Set it from what your replicas show with every
+    # graph held.
+    documentIndexCacheMissesPerRead: 0.5
+    # Orgs self-service sign-ups may create in an hour (LoomSignupFlood): above what real
+    # onboarding reaches. Set it from your own launches.
+    signupOrgsPerHour: 500
+    # Personal orgs platform sign-ins may create in an hour (LoomJitOrgFlood), under
+    # oidc_jit_org_mode=personal. Set it from your own launches.
+    jitOrgsPerHour: 500
 
 autoscaling:
   # Rate-limit shares resize by themselves as pods come and go.
@@ -233,6 +322,14 @@ ingress:
   #  - host: loom.example.com
   #    paths: [{ path: /, pathType: Prefix }]
   tls: []
+
+# Org hosts (LOOM_ORG_HOST_SUFFIX): with `suffix` set (`orgs.example.com`), a request to
+# `<org>.orgs.example.com` acts in that org alone, and the ingress routes `*.<suffix>` to
+# the server. `tlsSecret` names the Secret of a wildcard certificate for `*.<suffix>`.
+# Roll the build out to every pod before setting the suffix, then add the wildcard DNS name.
+orgHost:
+  suffix: ""
+  tlsSecret: ""
 
 serviceAccount:
   create: true
@@ -286,9 +383,12 @@ securityContext:
 # by one pod at a time: the Deployment then uses the Recreate strategy (the old pod stops
 # before the new one starts), and the chart refuses more than one replica for it, any
 # autoscaling, and one claim for both roles. Size it for full clones of every indexed
-# repository plus the Go module cache; the pod that runs an instance transfer holds its
-# bundle twice. The workers pods keep theirs on `workers.claim`, or on the claim
-# `workers.claim.existingClaim` names.
+# repository, one per org for a repository added with code.repo.add, plus the Go module
+# cache; the pod that runs an instance transfer holds its bundle twice. A web pod runs no
+# compiler tier unless you turn one on there: one that turns the JVM tier on adds its
+# dependency caches (0.5 to 5 GB per JVM entry) to this volume, past whose sizeLimit an
+# emptyDir pod is evicted. The workers pods keep theirs on `workers.claim`, or on the
+# claim `workers.claim.existingClaim` names.
 cache:
   volume: emptyDir
   sizeLimit: 20Gi
@@ -326,7 +426,8 @@ sandbox:
   #   procMount: Unmasked
   securityContext: {}
   # false runs the pod in its own user namespace (`hostUsers: false`), which
-  # procMount: Unmasked requires (Kubernetes 1.33+).
+  # procMount: Unmasked requires (Kubernetes 1.33+). The pod's containers then share one
+  # process namespace, whose pause container reaps what a job leaves.
   hostUsers: true
 
 # A pre-upgrade Job that records this release's LOOM_JWT_SECRET as the root and
@@ -344,13 +445,19 @@ mustMatchChange:
 # one on (docs/operations/kubernetes.md#compiler-tiers).
 workers:
   enabled: false
-  # One leader runs the workers; a second pod is a warm standby that takes the
-  # lease within seconds of a graceful stop (30 s after a crash) and gets a PDB.
-  # With 1, every rollout stops the workers while the only pod is replaced: run 2.
+  # One leader runs the workers, and a second pod takes the lease within seconds of a
+  # graceful stop (30 s after a crash); with two or more the pods get a PDB. With 1, every
+  # rollout stops the workers while the only pod is replaced: run 2. ClickHouse-only, the
+  # second pod is a standby with warm mirrors. Under the Postgres authority every workers
+  # pod also runs the code workers that read the git mirrors (code_ingest, the compiler
+  # tiers and the per-repository code passes) over the entries it owns and keeps only their
+  # mirrors: max(2, ceil(entries / 250)) pods.
   replicaCount: 1
   # Sized for the C++ compiler tier: scip-clang runs `scipClangJobs` translation
-  # units at once, a few GiB each on a large tree. Without a C++ entry 2 CPUs
-  # and 8Gi are plenty.
+  # units at once, a few GiB each on a large tree. Without a C++ or JVM entry 2 CPUs
+  # and 8Gi are plenty. A JVM pass runs up to three JVMs at once, each with
+  # LOOM_CODE_SCIP_JVM_HEAP_MB of heap: about 14Gi at the default 4096, less with a
+  # lower heap.
   resources:
     requests:
       cpu: "2"
@@ -362,11 +469,20 @@ workers:
   # workers runs 1); 0 = half the node's CPUs, which the memory limit rarely covers.
   scipClangJobs: 4
   # Each workers pod's claim at /app/var: git mirrors, a checkout and build tree per
-  # compiler tier, the Go module cache and instance transfer scratch. It outlives rollouts
-  # and is deleted with its pod's ordinal on a scale-down, or with the StatefulSet. Fixed at
-  # install: an upgrade that changes it fails (Forbidden), so grow a claim by editing its
-  # PVC (cache-<release>-workers-<n>) on a StorageClass with allowVolumeExpansion
-  # (docs/operations/kubernetes.md#the-workers-claims).
+  # compiler tier, the Go module cache, the JVM tier's dependency caches under
+  # /app/var/jvmcache (0.5 to 5 GB per JVM entry) and instance transfer scratch. During a
+  # pass the JVM tier writes its temporary build files (scip-java's target root, the index,
+  # the JVMs' java.io.tmpdir) in the entry's work/ there, on the claim and not under
+  # tmpSizeLimit, and removes that work/ after the pass. Under the Postgres authority each
+  # pod's claim holds those of its own shard's entries only: size it for its share. To keep
+  # the JVM caches elsewhere, point LOOM_CODE_SCIP_JVM_CACHE through env at a volume each
+  # pod has to itself, an ephemeral one in extraVolumes and extraVolumeMounts, never one
+  # claim: every pod mounts it and sweeps it, a web pod with the JVM tier off removes every
+  # JVM cache there, and a workers pod those of other pods' shards. The claim outlives
+  # rollouts and is deleted with its pod's ordinal on a scale-down, or with the
+  # StatefulSet. Fixed at install: an upgrade that changes it fails (Forbidden), so grow a
+  # claim by editing its PVC (cache-<release>-workers-<n>) on a StorageClass with
+  # allowVolumeExpansion (docs/operations/kubernetes.md#the-workers-claims).
   claim:
     # A claim you created, mounted at /app/var instead of a claim per pod: one pod holds it, so
     # the chart refuses more than one replicaCount, and it outlives the release. Empty: a claim
@@ -381,6 +497,12 @@ workers:
   pgPoolMaxSize: 8
   pgDedicatedMax: 2
   pgDedicatedLongMax: 2
+  # Further workers StatefulSets, each serving the shard group of its `name`: the code
+  # namespaces in its `repos` run on its pods (a group of one pod is a pin), the others on the
+  # workers StatefulSet (docs/operations/code-index-operations.md#shard-groups). `replicaCount`
+  # (1), `resources` and `claim` default to the workers'; `env` takes `LOOM_CODE_*` settings.
+  #   groups: [{name: heavy, replicaCount: 2, repos: [code-loom]}]
+  groups: []
 
 # A daily CronJob that runs `loom export-analytics`: the previous UTC day's
 # usage and a namespace snapshot as Parquet in an S3 bucket, for a data
@@ -423,6 +545,8 @@ extractor:
   image:
     repository: ghcr.io/clickhouse/loom-extractor
     # Defaults to the chart's appVersion. Pin a version or digest in production.
+    # When a release adds an extractor capability (hidden-text detection), upgrade
+    # the Loom pods first: pin tag to the running version for that upgrade, then raise it.
     tag: ""
     digest: ""
     pullPolicy: IfNotPresent
@@ -440,18 +564,82 @@ extractor:
   nodeSelector: {}
   tolerations: []
 
+# The transcriber (extractor/Dockerfile target stt; docs/operations/kubernetes.md#transcriber):
+# audio and video into transcripts, in pods that hold no Loom or ClickHouse credential and
+# no service-account token. Only the release's web and workers pods reach it, and they get
+# its URL as the audio and video routes. Its NetworkPolicy, rendered whatever
+# networkPolicy.enabled says, lets it reach nothing with backend local, and only remote.to
+# on remote.port with openai_compatible. The token is secrets.extractorToken.
+transcriber:
+  enabled: false
+  image:
+    repository: ghcr.io/clickhouse/loom-transcriber
+    tag: "" # defaults to the chart's appVersion; pin a version or digest in production
+    digest: ""
+    pullPolicy: IfNotPresent
+  # One job a pod, 1 to 64. The chart sets knowledge_stt_jobs_in_flight on the Loom pods to
+  # this unless env, extraEnv, secrets.extra or the settings file sets it: more pods than
+  # calls sit idle, and more calls than pods wait extractor_busy.
+  replicaCount: 2
+  profile: cpu
+  # local: recognition in the pod. openai_compatible: each speech region (at most 30 s) is
+  # posted to remote.url; voice activity and speaker clustering stay in the pod. Its objects
+  # are named <release>-transcriber-remote, so a change replaces them and moves the routes.
+  backend: local
+  threads: 2 # the recognizer's threads (LOOM_EXTRACTOR_STT_THREADS); a job wants 2 cores
+  maxMediaSeconds: 7200 # up to 10800 on cpu, with modelMemoryMb 8192
+  maxBytes: 2147483648
+  # The model process's address space. The pod requests this and is limited to it plus
+  # 2048 MiB, which holds the decode child and the service, so set the memory here.
+  modelMemoryMb: 6144
+  remote:
+    url: "" # https://host/v1, posted to at <url>/audio/transcriptions
+    model: ""
+    languages: "*" # "*" for any, or tags joined by commas: en,de,pt-BR
+    # The bearer token's Secret, mounted for the service to read at each job.
+    tokenSecret: { name: "", key: "" }
+    # A CA bundle's Secret, which replaces the default roots for the endpoint.
+    caSecret: { name: "", key: "" }
+    # The endpoint's NetworkPolicy peers: its addresses, never a host name, e.g.
+    # [{ipBlock: {cidr: 192.0.2.10/32}}]. A /0 (every address) and an empty selector
+    # are refused.
+    to: []
+    port: 443
+    # DNS for the endpoint's name; false with an address in url closes that channel too.
+    allowDns: true
+  models:
+    # A volume source mounted read-only at /models in place of the image's, e.g.
+    # {persistentVolumeClaim: {claimName: transcriber-models}}. {}: the image's own.
+    volume: {}
+  qualification:
+    # An operator's qualification record, read in place of the image's; with backend
+    # openai_compatible the transcriber declares nothing without one.
+    configMap: { name: "", key: "" }
+  work:
+    sizeLimit: 4Gi # maxBytes spooled, plus its PCM (32 kB a second), plus headroom
+  # Other LOOM_EXTRACTOR_* settings (extractor/README.md), values as strings. The token, the
+  # address, the job count and every LOOM_EXTRACTOR_STT_* name are the chart's.
+  env: {}
+  # Memory follows modelMemoryMb and is refused here.
+  resources:
+    requests: { cpu: "2", ephemeral-storage: 4Gi }
+    limits: { ephemeral-storage: 5Gi }
+  nodeSelector: {}
+  tolerations: []
+
 # The assistant runs in the Loom web process; provider keys use the release Secret.
 assistant:
   nativeEnabled: false
 
 # Ingress to the Loom port from `ingressFrom` only. Egress to DNS, the
-# release's web pods, the extractor's pods (with extractor.enabled), the dev
-# ClickHouse (with devClickhouse.enabled), the EKS Pod Identity agent, and TCP
+# release's web pods, the extractor's pods (with extractor.enabled), the
+# transcriber's (with transcriber.enabled), the dev ClickHouse (with
+# devClickhouse.enabled), the EKS Pod Identity agent, and TCP
 # 443, the ClickHouse port and postgres.port (with postgres.host) anywhere except
-# `egressExcept` (providers, the IdP and git remotes
-# have no fixed range); a ClickHouse or Postgres inside the cluster needs an
-# extraEgress rule. Off, `guardMetadata` gives the Loom pods an egress-only policy
-# that allows every pod and every address but `egressExcept`.
+# `egressExcept` (providers, the IdP and git remotes have no fixed range), unless
+# `components` lists a component's destinations; a ClickHouse or Postgres inside
+# the cluster needs an extraEgress rule. Off, `guardMetadata` gives the Loom pods an
+# egress-only policy that allows every pod and every address but `egressExcept`.
 networkPolicy:
   enabled: false
   # NetworkPolicy peers allowed to reach the pods (the ALB's subnets, the
@@ -473,6 +661,19 @@ networkPolicy:
   # More egress rules for the full policy (enabled: true), e.g. SSH git remotes or
   # an OTLP collector.
   extraEgress: []
+  # Per component (enabled: true only), the only destinations its pods reach beyond
+  # DNS, the release's web pods, the extractor, the transcriber, the dev ClickHouse, the
+  # Pod Identity agent and extraEgress. A component with either list set loses the rule
+  # above that allows 443, the ClickHouse port and the Postgres port to every address but
+  # egressExcept, so list ClickHouse, Postgres, the model providers, the IdP and git
+  # remotes here; other pods keep that rule. Each entry names its TCP port, and a
+  # range may share no address with egressExcept. With workers.enabled off the web
+  # pods run the workers: list theirs under web; a workers list then fails the render.
+  #   httpsCidrs: [{cidr: 203.0.113.0/24, port: 443}]
+  #   httpsPods: [{namespace: proxy, matchLabels: {app: egress-proxy}, port: 3128}]
+  components:
+    web: { httpsCidrs: [], httpsPods: [] }
+    workers: { httpsCidrs: [], httpsPods: [] }
 
 # A single-node ClickHouse with embedded Keeper inside the release, for kind or
 # a laptop. Never production: no replication, one volume.

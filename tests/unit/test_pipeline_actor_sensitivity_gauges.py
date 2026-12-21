@@ -26,6 +26,7 @@ from server.memory.store.sensitivity_sweep_sql import SORT_KEY
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.clock_fake import ManualClock
 from tests.unit.memory_rows import memory_head
+from tests.unit.principals import principal
 
 # ------------------------------------------------------------- (a) principal
 
@@ -158,7 +159,7 @@ def _input(**kw: Any):
 
 
 def test_the_queue_payload_carries_the_enqueuer_and_the_rebuild_strips_it() -> None:
-    set_current_auth(SimpleNamespace(org="o", subject="b5-memo-bench", is_service_account=True))
+    set_current_auth(principal(org="o", subject="b5-memo-bench"))
     try:
         payload, n_msgs, _chars = payload_for(_input(), scope=WHOLE_NAMESPACE, rule_agent="a")
     finally:
@@ -968,9 +969,11 @@ def test_the_cursor_keeps_the_agent_or_names_the_place_past_it() -> None:
     long_agent = key | {"agent": "a" * MAX_CURSOR, "memory_key": "k"}
     assert cursor_text(long_agent) == '{"past": ["o", "n"]}'
     assert cursor_key(cursor_text(long_agent, past=True)) == {"org": "o", "namespace": "n"}
-    # a non-ASCII agent name is measured in the characters the store keeps
-    cjk_agent = key | {"agent": "代" * 200, "memory_key": "k"}
-    assert cursor_key(cursor_text(cjk_agent)) == start | {"agent": "代" * 200, "memory_key": ""}
+    # a non-ASCII agent name is measured in the characters the store keeps: this one fits as
+    # itself, not escaped
+    cjk = "代" * (MAX_CURSOR // 2)
+    cjk_agent = key | {"agent": cjk, "memory_key": "k"}
+    assert cursor_key(cursor_text(cjk_agent)) == start | {"agent": cjk, "memory_key": ""}
     assert cursor_text(None) == "[]" and cursor_key("[]") is None and cursor_key("") is None
     # a cursor that is not one of this worker's forms reads as none
     assert cursor_key(json.dumps(["o", "n", "a", "u", "s", "k"])) is None
@@ -1330,37 +1333,18 @@ async def test_integrity_counts_and_the_dim0_repair(monkeypatch) -> None:
     assert out["version"] != 7 and "content_excerpt_lc" not in out  # MATERIALIZED, never inserted
 
 
-def test_the_probe_reads_the_three_new_keys_from_the_shared_sql() -> None:
+def test_the_census_reads_the_row_level_keys_from_one_slice_statement() -> None:
     from server.memory.store import integrity as repo
-    from server.observability import otel_probes
+    from server.observability import integrity_census
 
-    captured: list[str] = []
-
-    class _Rows:
-        # mutations_pending leads the census row; graph_facts_unlinked ends it.
-        result_rows = [(0, {}, 0, 0, 0, 0, 0, 0, 156, 1957, 23, 1, 4)]
-
-    class _Sync:
-        def query(self, sql: str, **_kwargs: Any) -> Any:
-            if sql is otel_probes._SLICE_END_SQL:
-                return SimpleNamespace(result_rows=[])  # no registry: one slice holds every org
-            captured.append(sql)
-            return _Rows()
-
-    import unittest.mock as um
-
-    with (
-        um.patch.object(otel_probes, "_probe_client", lambda: _Sync()),
-        um.patch.object(otel_probes, "_ROTATION", otel_probes._Rotation()),
-    ):
-        out = otel_probes._probe_invariants()
-    assert out["dim0_with_vector"] == 156 and out["tombstone_status_drift"] == 1957
-    assert out["active_past_valid_to"] == 23 and out["high_with_embedding"] == 1
-    assert out["graph_facts_unlinked"] == 4
-    # One pass computes all four; the integration equivalence test holds each
-    # equal to its shared statement (`repo.*_SQL`, what `integrity-repair` runs).
-    assert repo.GAUGES and all(f"AS {g}" in captured[0] for g in repo.GAUGES)
-    assert "sensitivity = 'high'" in captured[0] and "embedding_dim = 0" in captured[0]
+    sql = integrity_census.slice_sql(
+        " AND org = {slice_org:String}", bounded_below=False, bounded_above=False
+    )
+    # One slice statement computes all four; the integration equivalence test holds
+    # each equal to its shared statement (`repo.*_SQL`, what `integrity-repair` runs).
+    assert repo.GAUGES and all(f"AS {g}" in sql for g in repo.GAUGES)
+    assert set(repo.GAUGES) <= set(integrity_census.SLICE_COUNTS)
+    assert "sensitivity = 'high'" in sql and "dim = 0" in sql
 
 
 @pytest.mark.asyncio

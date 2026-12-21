@@ -1,8 +1,24 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildObservation, fallbackReason, withoutMiddle } from "../hooks/loom-capture.mjs";
-import { shouldObserve } from "../lib/after-tool.mjs";
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { placeCache, seedCache } from "./seeded-cache.mjs";
+import { hostEnv, withEnv } from "./host-env.mjs";
+import { codeStashPath, shouldObserve } from "../lib/after-tool.mjs";
+import { eventId } from "../lib/code-events.mjs";
+import { tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+
+/** A JWT-shaped token whose one claim is `jti: "t"`, the id its spool lines carry. */
+const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
+
+// Imported, the hook must not run: its main would read stdin and end this process.
+process.env.LOOM_HOOK_NO_MAIN = "1";
+const { answerScope, buildObservation, fallbackReason, withoutMiddle } = await import("../hooks/loom-capture.mjs");
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
 
@@ -22,6 +38,73 @@ test("an observation carries the server's canonical fields, bounded", () => {
   assert.match(String(body.tool_output), /12 passed/);
   assert.equal(body.error, null);
   for (const k of ["files", "is_error", "content"]) assert.equal(k in body, false);
+});
+
+test("an observation keeps the call's duration, id and agent from the host payload", () => {
+  const body = buildObservation(
+    "PostToolUse",
+    {
+      session_id: "s1",
+      tool_name: "Bash",
+      tool_input: { command: "ls" },
+      tool_response: { stdout: "a" },
+      duration_ms: 1234.6,
+      tool_use_id: "toolu_01",
+      agent_id: "agent-7",
+      agent_type: "Explore",
+    },
+    scope,
+  );
+  assert.equal(body.metadata.duration_ms, 1235);
+  assert.equal(body.metadata.tool_use_id, "toolu_01");
+  assert.equal(body.metadata.agent_id, "agent-7");
+  assert.equal(body.metadata.agent_type, "Explore");
+});
+
+test("an observation leaves out a host id over 200 characters instead of cutting it", () => {
+  const send = (extra) =>
+    buildObservation("PostToolUse", { session_id: "s1", tool_name: "Bash", tool_input: {}, ...extra }, scope).metadata;
+  // Two long ids that share their first 200 characters would be one id if cut.
+  const a = send({ tool_use_id: "x".repeat(200) + "a", agent_id: "y".repeat(201), agent_type: "z".repeat(300) });
+  const b = send({ tool_use_id: "x".repeat(200) + "b" });
+  for (const k of ["tool_use_id", "agent_id", "agent_type"]) assert.equal(k in a, false, k);
+  assert.equal("tool_use_id" in b, false);
+  // 200 characters is the longest id the server takes, and it is sent whole.
+  assert.equal(send({ tool_use_id: "x".repeat(200) }).tool_use_id, "x".repeat(200));
+  assert.equal("duration_ms" in send({ duration_ms: -5 }), false);
+});
+
+test("an observation redacts a secret in a host id before it sends or bounds it", () => {
+  const secret = "ghp_" + "a1B2".repeat(9);
+  const body = buildObservation(
+    "PostToolUse",
+    {
+      session_id: "s1",
+      tool_name: "Bash",
+      tool_input: {},
+      tool_use_id: `toolu-${secret}`,
+      agent_id: `a-${"q".repeat(150)}-${secret}`,
+      agent_type: `Explore ${secret}`,
+    },
+    scope,
+  );
+  assert.equal(JSON.stringify(body).includes("a1B2"), false);
+  assert.match(body.metadata.tool_use_id, /^toolu-/);
+  assert.match(body.metadata.agent_type, /^Explore /);
+  // The agent id is over 200 characters only before redaction, so it is kept.
+  assert.ok(body.metadata.agent_id.length <= 200 && body.metadata.agent_id.includes("[redacted]"));
+});
+
+test("an observation leaves out a host field that is missing or the wrong kind", () => {
+  const body = buildObservation(
+    "PostToolUse",
+    { session_id: "s1", tool_name: "Bash", tool_input: { command: "ls" }, duration_ms: "slow", tool_use_id: 5 },
+    scope,
+  );
+  for (const k of ["duration_ms", "tool_use_id", "agent_id", "agent_type"]) assert.equal(k in body.metadata, false);
+  // `Number(null)` is 0, so a null duration must not read as a call that took no time.
+  const empty = buildObservation("PostToolUse", { session_id: "s1", tool_name: "Bash", duration_ms: null }, scope);
+  assert.equal("duration_ms" in empty.metadata, false);
 });
 
 test("a failed tool call carries its error text", () => {
@@ -312,4 +395,138 @@ test("withoutMiddle keeps whole lines at the end and counts what it left out", (
     withoutMiddle("aaaa\nbbbb\ncccc", 0, 7, (c) => c, 100),
     "…[95 chars elided]\ncccc",
   );
+});
+
+test("answerScope: a code answer's repository is the one the call named, else the checkout's indexed entry", async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-capture-scope-")));
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-capture-scope-tmp-")));
+  const url = "http://127.0.0.1:9";
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    await withEnv({ TMPDIR: tmp, LOOM_BASE_URL: url, LOOM_API_KEY: TOKEN }, () => {
+      // Outside an indexed checkout, only what the call named.
+      assert.deepEqual(answerScope({ query: "x" }, dir), { org: "", namespace: "" });
+      assert.deepEqual(answerScope({ namespace: "code-y" }, dir), { org: "", namespace: "code-y" });
+      seedCache(dir, tmp, { ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] });
+      placeCache(tmp, url, "t");
+      assert.deepEqual(answerScope({ query: "x" }, dir), { org: "o", namespace: "code-x" });
+      assert.deepEqual(answerScope({ namespace: "code-x" }, dir), { org: "o", namespace: "code-x" });
+      // Another namespace than the entry's takes no org from it: the token's.
+      assert.deepEqual(answerScope({ namespace: "code-y" }, dir), { org: "", namespace: "code-y" });
+      assert.deepEqual(answerScope({ namespace: "code-y", org: "p" }, dir), { org: "p", namespace: "code-y" });
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// ---- the capture hook run as the host runs it ----
+
+const CAPTURE = fileURLToPath(new URL("../hooks/loom-capture.mjs", import.meta.url));
+
+/** A stand-in Loom that answers {} and keeps each request as {op, body};
+ *  `close` drops it. Then `fn({url, seen, tmp, capture})`, where `capture(event,
+ *  payload)` runs the capture hook in code mode with `tmp` as its home and
+ *  temp directory. */
+async function capturing(fn) {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-capture-run-")));
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      seen.push({ op: String(req.url).replace("/v1/", ""), body: raw ? JSON.parse(raw) : {} });
+      res.setHeader("content-type", "application/json");
+      res.end("{}");
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const env = hostEnv({
+    PATH: process.env.PATH,
+    HOME: tmp,
+    TMPDIR: tmp,
+    LOOM_BASE_URL: url,
+    LOOM_API_KEY: TOKEN,
+    LOOM_MODE: "code",
+  });
+  const capture = (event, payload) =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, [CAPTURE, event], { env, stdio: ["pipe", "ignore", "ignore"] });
+      child.on("close", resolve);
+      child.stdin.end(JSON.stringify({ hook_event_name: event, cwd: tmp, ...payload }));
+    });
+  try {
+    return await fn({ url, seen, tmp, capture });
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+const until = async (cond) => {
+  for (let i = 0; i < 100 && !cond(); i++) await new Promise((r) => setTimeout(r, 50));
+  return cond();
+};
+
+test("Stop and SessionEnd post the session's code hook events, and no other session's; off the record they post nothing", async () => {
+  for (const event of ["Stop", "SessionEnd"]) {
+    await capturing(async ({ url, seen, tmp, capture }) => {
+      const spool = (session_id) => {
+        const head = {
+          v: 1,
+          srv: url,
+          tid: "t",
+          org: "o",
+          namespace: "code-x",
+          session_id,
+          client: "claude-code",
+        };
+        const file = tmpStatePath("code-events", `${url}|${head.tid}|o/code-x|${session_id}`, {
+          ext: ".events.jsonl",
+          tmp,
+        });
+        const line = { ...head, hook_version: "1.0.0", ev: { event_id: eventId(), ts_ms: Date.now(), tool: "Read" } };
+        fs.writeFileSync(file, `${JSON.stringify(line)}\n`, { mode: 0o600 });
+        return file;
+      };
+      const mine = spool("s1");
+      const other = spool("s2");
+      const posted = () => seen.filter((s) => s.op === "code.hook_events");
+      // Off the record the spool is not claimed: the idle sweep of a session on the record posts it.
+      await capture(event, { session_id: "s1", loom_off_record: true });
+      assert.deepEqual([fs.existsSync(mine), fs.existsSync(other), posted()], [true, true, []], event);
+      await capture(event, { session_id: "s1" });
+      assert.ok(await until(() => posted().length === 1), event);
+      assert.deepEqual(
+        posted().map((p) => [p.body.session_id, p.body.events.length]),
+        [["s1", 1]],
+        event,
+      );
+      assert.deepEqual([fs.existsSync(mine), fs.existsSync(other)], [false, true], event);
+    });
+  }
+});
+
+test("a code answer that names no repository reports no outcome: it would land on the token's namespace", async () => {
+  await capturing(async ({ seen, tmp, capture }) => {
+    const read = { session_id: "s1", tool_name: "Read", tool_input: { file_path: path.join(tmp, "parser.py") } };
+    const held = (namespace) =>
+      writeJsonFile(codeStashPath("s1", tmp), [
+        { ts: Date.now(), traceId: "trace-1", paths: ["parser.py"], abstained: false, org: "", namespace },
+      ]);
+    held("");
+    await capture("PostToolUse", read);
+    // The same read after an answer for code-x is reported, to code-x.
+    held("code-x");
+    await capture("PostToolUse", read);
+    const outcomes = () => seen.filter((s) => s.op === "code.outcome");
+    assert.ok(await until(() => outcomes().length > 0));
+    assert.deepEqual(
+      outcomes().map((o) => [o.body.action, o.body.namespace, o.body.trace_run_id]),
+      [["opened_file", "code-x", "trace-1"]],
+    );
+  });
 });

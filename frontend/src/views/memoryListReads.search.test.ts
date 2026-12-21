@@ -155,6 +155,61 @@ describe("useMemorySearch when the ranked search fails", () => {
   });
 });
 
+describe("useMemorySearch keeps what the ranked answer left out", () => {
+  const RERANK = "rerank: input_order_kept (ReadTimeout)";
+  const LEXICAL = "memory.search: lexical_leg_skipped";
+
+  // Fails when the hook keeps one note of the answer, or none.
+  it("keeps every note of the ranked answer", async () => {
+    server.search = { results: [hit("held")], embedding_model: "m", degraded: [RERANK, LEXICAL] };
+    const { result } = search("coffee", NO_FILTER, [entry("held")]);
+    await waitFor(() => expect(result.current.searchNotes).toEqual([RERANK, LEXICAL]), { timeout: 5000 });
+    await settled(result);
+    expect(result.current.searchHits).toHaveLength(1);
+  });
+
+  it("holds no note for an answer that carries none", async () => {
+    const { result } = search("coffee");
+    await waitFor(() => expect(server.searchBodies).toHaveLength(1), { timeout: 5000 });
+    await settled(result);
+    expect(result.current.searchNotes).toEqual([]);
+  });
+
+  // Fails when an earlier answer's notes stand over a later search, a failed one or an
+  // empty box.
+  it("empties the notes when a later ranking starts, when it fails and when the box is cleared", async () => {
+    server.search = { results: [], embedding_model: "m", degraded: [RERANK] };
+    const { result, rerender } = search("coffee");
+    await waitFor(() => expect(result.current.searchNotes).toEqual([RERANK]), { timeout: 5000 });
+
+    // A later ranking: the notes go as it starts, before its answer lands.
+    let answer: (r: Response) => void = () => {};
+    vi.mocked(fetch).mockImplementationOnce(async (_url, init) => {
+      server.searchBodies.push(JSON.parse(String(init?.body)));
+      return new Promise<Response>((resolve) => {
+        answer = resolve;
+      });
+    });
+    rerender({ identity, query: "coffees", filter: NO_FILTER });
+    await waitFor(() => expect(server.searchBodies).toHaveLength(2), { timeout: 5000 });
+    await waitFor(() => expect(result.current.searchNotes).toEqual([]), { timeout: 5000 });
+    await act(async () => answer(json({ results: [], embedding_model: "m", degraded: [LEXICAL] })));
+    await waitFor(() => expect(result.current.searchNotes).toEqual([LEXICAL]), { timeout: 5000 });
+
+    // A failed ranking says why it failed and keeps no note of the answer before it.
+    server.search = "refused";
+    rerender({ identity, query: "tea", filter: NO_FILTER });
+    await waitFor(() => expect(result.current.rankedError).toBe(REFUSAL), { timeout: 5000 });
+    expect(result.current.searchNotes).toEqual([]);
+
+    server.search = { results: [], embedding_model: "m", degraded: [RERANK] };
+    rerender({ identity, query: "teas", filter: NO_FILTER });
+    await waitFor(() => expect(result.current.searchNotes).toEqual([RERANK]), { timeout: 5000 });
+    rerender({ identity, query: "t", filter: NO_FILTER });
+    expect(result.current.searchNotes).toEqual([]);
+  });
+});
+
 describe("useMemorySearch sends the list's agent filter with its ranked search", () => {
   it("sends the agent as given, or every agent without one, and searches again on an agent change only", async () => {
     const { result, rerender } = search("coffee");

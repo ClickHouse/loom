@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { Agent, Datapack, SENTINEL } from "./agent.js";
 import { LoomClient } from "./client.js";
-import { GENERATED_OP_COUNT, OP_BY_NAME, OPS } from "./generated/ops.js";
+import { OP_BY_NAME, OPS } from "./generated/ops.js";
 import { Transport } from "./transport.js";
 
 function client() {
@@ -16,7 +16,6 @@ function client() {
 
 describe("generated table", () => {
   it("covers every op with a unique name, a group and a camelCase method", () => {
-    expect(OPS.length).toBe(GENERATED_OP_COUNT);
     expect(OPS.length).toBeGreaterThan(200);
     expect(new Set(OPS.map((o) => o.name)).size).toBe(OPS.length);
     for (const o of OPS) {
@@ -30,6 +29,16 @@ describe("generated table", () => {
 });
 
 describe("LoomClient", () => {
+  it.each([
+    [{}, "loom login --profile staging"],
+    [{ baseUrl: "https://loom.staging.example" }, "loom login --server https://loom.staging.example --profile staging"],
+  ])("built on a profile that holds no session with %j, names the whole sign-in", (given, named) => {
+    // The home of this file holds no stored session.
+    expect(() => new LoomClient({ profile: "staging", ...given })).toThrow(
+      `not signed in (profile 'staging'); run \`${named}\``,
+    );
+  });
+
   it("routes call() and the group accessors to the dotted op path", async () => {
     const { c, calls } = client();
     await c.call("memory.search", { org: "o", namespace: "n", query: "q" });
@@ -172,6 +181,37 @@ describe("Agent / Datapack", () => {
     const a = new Agent("o", "n", "a", { baseUrl: "http://x", fetch: async () => new Response("{}") });
     expect(a.client).toBeInstanceOf(LoomClient);
     expect(a.identity()).toEqual({ org: "o", namespace: "n", agent: "a", user_id: "-", session_id: "-", run_id: "-" });
+  });
+});
+
+describe("author filter", () => {
+  it("a generic call reads every agent's rows where the op's agent defaults to them", async () => {
+    // memory.search reads `agent` as an author filter: the Agent's own name there would
+    // answer only the rows it wrote, while recall() and the server's default read them all.
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetch = async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(init.body as string));
+      return new Response(JSON.stringify({ results: [] }), { status: 200 });
+    };
+    const bot = new Agent("o", "n", "reader-bot", { baseUrl: "http://x", fetch });
+    await bot.call("memory.search", { query: "q" });
+    await bot.call("memory.search", { query: "q" }, { agentId: "writer-bot" });
+    await bot.call("memory.search", { query: "q", agent: "writer-bot" } as never);
+    await bot.call("memory.set", { memory_key: "k", value: "v" });
+    await bot.recall("q");
+    // A write addressed by key stays on this Agent's row.
+    await bot.outcome("k", "positive");
+    expect(bodies.map((body) => body.agent)).toEqual([
+      "*",
+      "writer-bot",
+      "writer-bot",
+      "reader-bot",
+      "*",
+      "reader-bot",
+    ]);
+    const marked = OPS.filter((op) => op.everyAgent).map((op) => op.name);
+    expect(marked).toEqual(expect.arrayContaining(["memory.search", "memory.ask"]));
+    expect(marked).not.toContain("memory.outcome");
   });
 });
 

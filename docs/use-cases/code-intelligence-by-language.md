@@ -1,25 +1,36 @@
 ---
-description: Check which languages Loom indexes and where compiler data resolves definitions and callers.
+title: "ClickHouse Loom: code index by language"
+description: "ClickHouse Loom's code index by language: definitions, callers and impact, with a compiler tier for C++, Python, TypeScript, Go, Java, Kotlin and Scala."
 seo:
-  title: Code intelligence by language
+  title: "ClickHouse Loom: code index by language"
 ---
 
-# Code intelligence for C++, Python, TypeScript, Go, Rust, Java and infrastructure code
+# ClickHouse Loom: code intelligence by language
 
-Loom's code index answers a coding agent's structure questions in the languages a
-repository holds: where a symbol is defined, who calls it, and what a change touches.
-Needs a repository added. Every language gets the fast
-tier, parsed with tree-sitter grammars or hand-written scanners; C/C++, Python, TypeScript
-and Go can add a compiler tier that resolves names the way the compiler does. The full
-list of extensions and edges is the
+ClickHouse Loom's code index answers a coding agent's structure questions in the languages a repository holds.
+
+## Short answer
+
+Use ClickHouse Loom when agents need definitions, callers and impact for the languages in the [language table](../features/code-index/overview.md#language-support). Every language with a parser gets the fast tier. C/C++, Python, TypeScript and Go, Java and Scala under Maven, Java and Kotlin under Gradle, and Scala under sbt can add a compiler tier that resolves names the way the compiler does. Other source languages are indexed as text, found by search and grep, with no symbols or callers. The published file-localization and caller numbers are not broken out by language. [Code index](code-intelligence.md#short-answer).
+
+It answers where a symbol is defined, who calls it, and what a change touches.
+Needs a repository added. The fast tier is parsed with tree-sitter grammars or
+hand-written scanners. The full list of extensions and edges is the
 [language support table](../features/code-index/overview.md#language-support), and the
 compiler tiers' setup is in
 [code index operations](../operations/code-index-operations.md#compiler-tier).
 
+A repository's build manifests choose its compiler tier. One added in the dashboard can
+name the tier instead, under **Advanced** → **Compiler tier**: Java, Kotlin and Scala
+take **Java / Kotlin / Scala (scip-java)**, which an SDK call to `code.repo.add` sends as
+`scip_producer: "jvm"`
+([adding repositories](../features/code-index/repositories.md#repository-profiles-and-compiler-preflight)).
+
 An answer names the tier behind it (`tier: "scip"` for the compiler tier, `"treesitter"`
 for the fast tier), and `code.coverage` reports what a namespace holds per language and
-tier. Read it before trusting `code.callers` or `code.impact` answers in a language you
-have not used Loom with.
+tier: each language's `tier` (`compiler`, `fast` or `text_search_only`) and, in
+`text_languages`, the source languages it holds only as text. Read it before trusting
+`code.callers` or `code.impact` answers in a language you have not used Loom with.
 
 ## C and C++
 
@@ -53,11 +64,74 @@ across packages, monorepos included.
 
 ## Rust and Java
 
-Rust gets calls, `use` imports and trait implementations; Java gets calls, with imports
-binding names, and SQL in Java strings. Both have the fast tier only: a call bound in the
-same file has confidence 1.0, through the enclosing class 0.8 and by a repository-wide name
-match 0.6, a call it cannot bind is declined rather than guessed, and `code.impact` adds
-mapped tests and co-change partners at file level.
+Rust gets calls, `use` imports and trait implementations; Java gets calls, imports as
+include edges (Java, Kotlin and Scala files), inheritance, Spring, JAX-RS and Micronaut
+routes, SQL in Java strings, and the HTTP calls it makes as contract facts. Rust has the
+fast tier only; Java's compiler tier is a `scip-java` run over a Maven or Gradle build, by
+the `code_scip_jvm_delta` worker (on by default), else uploaded. Java only in modules a
+Maven profile adds, or in a pom directory the root's `<modules>` does not list, gets no
+compiler rows: a build runs each root's default reactor. Java in an sbt build gets none
+either. In the fast tier, a call bound in the same file has confidence 1.0, through the
+enclosing class 0.8 and by a repository-wide name match 0.6, a call it cannot bind is
+declined rather than guessed, and `code.impact` adds mapped tests and co-change partners
+at file level.
+
+## C# and PHP
+
+C# gets calls (including `new`) and base-list inheritance, with no import edges: a
+`using` names a namespace, not a file. PHP gets calls (including `new`), `use` and
+`require` includes, and inheritance from base classes and traits; a `use` resolves to the
+file PSR-4 would load, guessed without the autoload map. Both record the HTTP routes a
+file serves as `http_route` facets named `<METHOD> <path>`, which `code.tests_for` reads:
+
+- ASP.NET Core attribute routes under their controller's `[Route]`, and minimal-API
+  `MapGet` … `MapMethods` calls under their `MapGroup` prefixes.
+- Laravel route registrations under their group prefixes, a resource route as each of its
+  actions.
+- Symfony route attributes and annotations under their class prefix.
+
+Both have the fast tier only.
+
+## Kotlin and Swift
+
+Kotlin gets calls, inheritance and `import` includes; an import of a Java or Scala class is
+an include edge to its `.java` or `.scala` file, and a test's import of a main class is one
+to the main file. Swift gets calls and inheritance from superclasses, protocols and
+extensions, with no import edges: an `import` names a module. A Swift extension is a symbol
+of its own whose members read as the extended type's. Swift has the fast tier only. Kotlin
+under Gradle gets its compiler tier from the same `scip-java` run as Java, with names that
+fold with the fast tier's (`<file scope>::Item::price` for a method, a companion's members under their
+class); Kotlin under Maven, and Android builds, have the fast tier only.
+
+## Scala
+
+Scala (`.scala`, `.sc`) gets calls (constructions included), inheritance and `import`
+includes to Scala, Java and Kotlin files, with members named as its compiler tier names them
+(`Type.member`). A type name binds only to a type in a file it can come from: the file its
+import names, its own package's, or a repository package's it imports with a wildcard. Its
+compiler tier comes from the SemanticDB the compiler writes in a Maven build
+(`semanticdb-scalac`) or an sbt 1.9.0 to 1.x build (Scala 2 and Scala 3), by the
+`code_scip_jvm_delta` worker (on by default), else uploaded. Its names fold with the fast
+tier's: a package object's members under `package`, and a Scala 3 top-level definition by
+its file's scope, as `src.main.scala.example.Util::helper`.
+
+## Files indexed before an upgrade
+
+C#, PHP, Kotlin, Swift and Scala files indexed before the server's build parsed them stay
+text until an operator re-reads them with
+`loom code backfill --org <org> --namespace <ns> --languages csharp --embed` (or `php`,
+`kotlin`, `swift`, `scala`); `code.coverage` lists each such language as "(not re-read yet)"
+with that command ([language support](../features/code-index/overview.md#language-support)).
+Java and Kotlin files indexed before a build that resolves JVM imports, reads Java
+inheritance or reads Java routes, or that gives up a Java route, inheritance edge or client
+call an earlier build read, keep what an earlier build read from them until an
+operator re-reads them with `loom code backfill --paths-file`
+([code index operations](../operations/code-index-operations.md#repairs)); `code.coverage`
+does not show this step; a build that reads Java HTTP client calls takes one run of
+`loom code backfill --contract-facets`, unless the `--paths-file` re-read ran after every
+replica ran that build. The Scala command re-reads the Scala files only: a repository that
+also holds `.java`, `.kt` or `.kts` files re-reads those after it with
+`loom code backfill --paths-file`.
 
 ## SQL and migrations
 

@@ -22,6 +22,12 @@ clause reads the stamps instead (`_fixed_ttl`): the same size for any number of
 namespaces, with a hold list of hashed namespaces and orgs whose retention was
 lengthened and whose rows still carry the shorter stamp.
 
+`loom.memory_usage_events` takes one global window and no namespace's: its readers sum
+credits across namespaces under one bound (`server/memory/store/usage.py::USAGE_WINDOW`),
+so its clause is `ts + INTERVAL N DAY DELETE` whatever the overrides, and it carries no
+stamps. The read receipts (`loom.read_receipts`, `loom.read_receipts_private`) take one
+window the same way: `retention_read_receipts_days`, the same for every namespace.
+
 The memory window reaches `loom.memory_versions`: a key's versions leave
 `created_at + N days` after the key's first write, the instant a read at another
 time stops serving them (`server/memory/app/past_time.py::aged_out`). The
@@ -39,6 +45,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from server.core import pg, pg_org_retention, pg_registry
 from server.core.ch_errors import error_code
 from server.core.ch_names import split_table
 from server.core.ch_params import FIELD_BYTES
@@ -59,13 +66,15 @@ class RetentionTarget:
     usually a column name (`ts`, `created_at`, `ingested_at`), but
     for loom.memory it's `coalesce(expires_at, created_at)` so caller
     expires_at wins over the operator backstop. `retention_days` and
-    `warm_days` read the table's two global settings.
+    `warm_days` read the table's two global settings. `per_namespace` False keeps a
+    namespace's and an org's retention and warm days off the table, with no stamps.
     """
 
     table: str
     ttl_column_expr: str
     retention_days: Callable[[Any], int]
     warm_days: Callable[[Any], int]
+    per_namespace: bool = True
 
 
 # Tables this module manages; each reads its retention_<t>_days and
@@ -137,7 +146,34 @@ TARGETS: tuple[RetentionTarget, ...] = (
         lambda s: s.retention_documents_days,
         lambda s: s.tiering_documents_warm_days,
     ),
+    # Keyed on ts, which the table is partitioned by, so its parts expire whole
+    # (ttl_only_drop_parts). Never on credited_at: a compensation's ts is later.
+    RetentionTarget(
+        "loom.memory_usage_events",
+        "ts",
+        lambda s: s.retention_memory_usage_events_days,
+        lambda s: 0,
+        per_namespace=False,
+    ),
+    # Keyed on ts, the partition key of both, so whole monthly parts expire.
+    RetentionTarget(
+        "loom.read_receipts",
+        "ts",
+        lambda s: s.retention_read_receipts_days,
+        lambda s: 0,
+        per_namespace=False,
+    ),
+    RetentionTarget(
+        "loom.read_receipts_private",
+        "ts",
+        lambda s: s.retention_read_receipts_days,
+        lambda s: 0,
+        per_namespace=False,
+    ),
 )
+
+# Tables whose one window covers every namespace.
+_GLOBAL_ONLY = frozenset(t.table for t in TARGETS if not t.per_namespace)
 
 
 # Tables a namespace's warm_days never moves: no history and no index graph (their
@@ -198,14 +234,24 @@ def _per_namespace(
         return default
     cases: list[str] = []
     for ovr in with_days:
-        cases.append(
-            f"org = {_sql_quote(ovr['org'])} AND namespace = {_sql_quote(ovr['namespace'])}"
-        )
+        cases.append(_namespace_case(ovr["org"], ovr["namespace"]))
         cases.append(per_row_expr(int(ovr[field])))
     for org, days in orgs:
         cases.append(f"org = {_sql_quote(org)}")
         cases.append(per_row_expr(days))
     return f"multiIf({', '.join(cases)}, {default})"
+
+
+def _namespace_case(org: str, namespace: str) -> str:
+    return f"org = {_sql_quote(org)} AND namespace = {_sql_quote(namespace)}"
+
+
+def _expires(target: RetentionTarget, days: int) -> str:
+    """When a row of `target` expires under a retention of `days`."""
+    if target.table == "loom.memory":
+        # caller expires_at wins; operator N-day backstops rows without one
+        return f"coalesce(expires_at, created_at + INTERVAL {days} DAY)"
+    return f"{target.ttl_column_expr} + INTERVAL {days} DAY"
 
 
 def _retention_clause(
@@ -216,18 +262,11 @@ def _retention_clause(
     org_defaults: dict[str, int] | None = None,
 ) -> str | None:
     """DELETE-side TTL expression; None if nothing should expire."""
-
-    def per_row_expr(days: int) -> str:
-        if target.table == "loom.memory":
-            # caller expires_at wins; operator N-day backstops rows without one
-            return f"coalesce(expires_at, created_at + INTERVAL {days} DAY)"
-        return f"{target.ttl_column_expr} + INTERVAL {days} DAY"
-
     expr = _per_namespace(
         namespace_overrides,
         "retention_days",
         global_days=global_days,
-        per_row_expr=per_row_expr,
+        per_row_expr=lambda days: _expires(target, days),
         org_defaults=org_defaults,
     )
     return None if expr is None else f"{expr} DELETE"
@@ -379,7 +418,14 @@ def _compose_ttl(
 async def fetch_namespace_overrides(ch: Any) -> list[dict[str, Any]]:
     """One dict per (org, namespace) with a non-zero retention/warm. Read with sequential
     consistency, as the recalculation worker reads the lowerings, so a clause planned
-    after that read holds each of them."""
+    after that read holds each of them. Under the Postgres authority the head's rows, which
+    `namespaces_retention` indexes."""
+    if pg.enabled():
+        return await pg_registry.select(
+            ("org", "namespace", "retention_days", "warm_days"),
+            "retention_days > 0 OR warm_days > 0",
+            order=("org", "namespace"),
+        )
     rows: list[dict[str, Any]] = await ch.query_all(
         """
         SELECT org, namespace, retention_days, warm_days
@@ -394,7 +440,9 @@ async def fetch_namespace_overrides(ch: Any) -> list[dict[str, Any]]:
 
 async def fetch_org_defaults(ch: Any) -> dict[str, int]:
     """Each org's default retention, read as consistently as the overrides. Only the
-    Postgres mode has org defaults (`org.set_retention`)."""
+    Postgres mode has org defaults (`org.set_retention`), in its Postgres table."""
+    if pg.enabled():
+        return await pg_org_retention.defaults()
     rows = await ch.query_all(
         "SELECT org, retention_days FROM loom.org_retention FINAL WHERE retention_days > 0"
         " SETTINGS select_sequential_consistency = 1"
@@ -430,6 +478,8 @@ def compute_alters(
             overrides = [{**o, "retention_days": 0} for o in ovr_all]
         if target.table in _NO_WARM_TIER:
             overrides = [{**o, "warm_days": 0} for o in ovr_all]
+        if not target.per_namespace:
+            overrides = []
         if target.table in (*_PG_HELD, "loom.chunks") and pg.enabled():
             # Postgres holds memory and document heads: a TTL here would delete only
             # ClickHouse's copy (or only its vectors, leaving live memories search no
@@ -469,7 +519,7 @@ def compute_alters(
                 {
                     "retention_global": r_days,
                     "tiering_global": t_days,
-                    "overrides": len(ovr_all),
+                    "overrides": len(overrides),
                 },
             )
         )
@@ -483,11 +533,13 @@ _CH_ONLY_RETENTION = (*_PG_HELD, "loom.chunks")
 
 def namespace_retention_applies(table: str) -> bool:
     """Whether a namespace's `retention_days` reaches `table`'s TTL. Mirrors
-    `compute_alters`: never on audit_log, and not on memory, its history, its vectors,
-    documents or chunks under the Postgres authority."""
+    `compute_alters`: never on audit_log or a table with one global window, and not on
+    memory, its history, its vectors, documents or chunks under the Postgres authority."""
     from server.core import pg
 
-    return table != "loom.audit_log" and not (table in _CH_ONLY_RETENTION and pg.enabled())
+    if table == "loom.audit_log" or table in _GLOBAL_ONLY:
+        return False
+    return not (table in _CH_ONLY_RETENTION and pg.enabled())
 
 
 def _shortens(settings_obj: Any, before: tuple[int, int], after: tuple[int, int]) -> bool:
@@ -536,7 +588,7 @@ def stamp_targets(table: str, warm_tables: frozenset[str]) -> frozenset[str]:
     out = set()
     if namespace_retention_applies(table):
         out.add(RETENTION)
-    if table in warm_tables and table not in _NO_WARM_TIER:
+    if table in warm_tables and table not in (*_NO_WARM_TIER, *_GLOBAL_ONLY):
         out.add(WARM)
     return frozenset(out)
 
@@ -700,15 +752,38 @@ async def current_ttl_matches(ch: Any, table: str, alter_sql: str) -> bool | Non
     boot piles up TTL mutations per table and draws code 517 ("previous
     mutations not finished") once a rewrite outlives the next restart."""
     try:
-        current = await current_ttl(ch, table)
-        if not current:
+        have = await installed_ttl(ch, table)
+        if not have:
             return False
         want = await _formatted(ch, alter_sql)
-        have = await _formatted(ch, f"ALTER TABLE {table} MODIFY TTL {current}")
         return bool(want) and want == have
     except Exception as e:  # noqa: BLE001 — the comparison never blocks the ALTER
         log.warning("retention/tiering: TTL comparison failed for %s (%s); applying", table, e)
         return None
+
+
+async def installed_ttl(ch: Any, table: str) -> str:
+    """`table`'s installed TTL after ClickHouse's formatter, as `retention_case` is;
+    '' when it has none. Raises when it cannot be read."""
+    current = await current_ttl(ch, table)
+    return await _formatted(ch, f"ALTER TABLE {table} MODIFY TTL {current}") if current else ""
+
+
+async def retention_case(ch: Any, table: str, org: str, namespace: str, days: int) -> str:
+    """The case that gives (`org`, `namespace`) a retention of `days` in `table`'s clause
+    that names each namespace, after ClickHouse's formatter. `carries` finds it in an
+    installed TTL whatever the rest of the clause holds, which depends on the other
+    namespaces and on the settings of the process that planned it."""
+    target = next(t for t in TARGETS if t.table == table)
+    case = f"{_namespace_case(org, namespace)}, {_expires(target, days)}"
+    formatted = await _formatted(ch, f"SELECT multiIf({case}, 0)")
+    return formatted.removeprefix("SELECT multiIf(").removesuffix(", 0)")
+
+
+def carries(installed: str, case: str) -> bool:
+    """Whether a formatted TTL (`installed_ttl`) holds a formatted case: the first of a
+    `multiIf` or a later one, always followed by another argument."""
+    return f"multiIf({case}, " in installed or f", {case}, " in installed
 
 
 MATERIALIZE_OFF = " SETTINGS materialize_ttl_after_modify = 0"
@@ -866,11 +941,13 @@ __all__ = [
     "alter_statement",
     "apply",
     "backfilled_stamps",
+    "carries",
     "compute_alters",
     "current_ttl",
     "current_ttl_matches",
     "fetch_namespace_overrides",
     "fetch_org_defaults",
+    "installed_ttl",
     "lengthens_retention",
     "lowers_retention",
     "namespace_retention_applies",
@@ -878,6 +955,7 @@ __all__ = [
     "org_lowers_retention",
     "planned_alters",
     "reading_stamps",
+    "retention_case",
     "stamp_targets",
     "warm_volume_tables",
 ]

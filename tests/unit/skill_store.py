@@ -9,8 +9,10 @@
 seams of a save, a fork, a delete, a decision, a listing or a usage report that reach
 other stores: the fleet gate, the namespace kinds, the namespace's claim, the role
 gate, the alias directory, the namespaces the caller took up, the audit log, the
-request ledger, the namespace's retention, the count of the namespace's admin grants,
-and the run ledger and the memory store a revision's evidence is read from. The role
+request ledger, the namespace's retention, the namespace's review rule
+(`Skills.review_rule`, '' for off), the namespace's admin grants,
+the run ledger and the memory store a revision's evidence is read from, and the
+memory rows and the exposure ledger of a draft built from memories. The role
 gate answers from the token's role claims, as
 `tests/unit/test_reviewer_rule.py` does, and so does the check a fork or a save with
 evidence makes of another namespace (`authz.row_in_scope`).
@@ -24,21 +26,27 @@ ClickHouse finishes a mutation nobody waits for.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+import server.memory.app.handlers as memory_handlers
 from server.auth import aliases, authz
 from server.auth.context import current_auth
 from server.auth.fanout import Split
+from server.core.errors import OverloadedError
 from server.identity.api.models_skills import SkillFile, SkillForkInput, SkillSaveInput
 from server.identity.app import (
     namespace_membership,
     skill_delete,
     skill_evidence,
+    skill_from_memories,
+    skill_publishers,
     skill_save,
     skill_usage,
     skills,
@@ -46,6 +54,7 @@ from server.identity.app import (
 from server.identity.domain.skill_format import content_sha256
 from server.identity.store import skill_fetches
 from server.identity.store import skills as repo
+from server.memory.app import review_routes
 from server.operations.base import Role
 from tests.unit.principals import NAMESPACE, ORG
 
@@ -159,6 +168,13 @@ class Skills:
         self.memories_fail = False
         self.scopes_asked: list[str] = []
         self.claimed = False
+        # The run and the memory pairs each read asked about, whether a memory read was
+        # made with sequential consistency, and whether one without it is expected: a
+        # usage report's is.
+        self.runs_asked: list[list[tuple[str, str]]] = []
+        self.memories_asked: list[list[tuple[str, str]]] = []
+        self.strong_asked: list[bool] = []
+        self.weak_reads = False
         # The subjects that hold a live admin grant on the namespace (one who saves
         # nothing, so a draft has someone to publish it unless a test says otherwise),
         # what each count of them was asked (the subjects it leaves out, and whether
@@ -166,6 +182,41 @@ class Skills:
         self.admins: list[str] = [OTHER_ADMIN]
         self.admins_asked: list[tuple[tuple[str, ...], bool]] = []
         self.admins_fail = False
+        # The namespace's stored review rule ('' is off), each read of it, and whether
+        # the read fails.
+        self.review_rule = ""
+        self.rules_asked: list[tuple[str, str]] = []
+        self.rule_fails = False
+        # The memory rows a draft is built from, by namespace and key, the keys each
+        # read of them asked of a namespace, whether that read fails, and the keys each
+        # exposure row named of a namespace.
+        self.memory_rows: dict[tuple[str, str], Any] = {}
+        self.keys_asked: list[tuple[str, list[str]]] = []
+        self.keys_fail = False
+        self.exposed: list[tuple[str, list[str]]] = []
+
+    def remember(
+        self,
+        namespace: str,
+        key: str,
+        value: Any,
+        *,
+        sensitivity: str = "",
+        user_id: str = "-",
+        expires_at: datetime | None = None,
+    ) -> str:
+        """A memory `namespace` holds under `key`, which exists as evidence; its id."""
+        memory_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{namespace}/{key}"))
+        self.memory_rows[(namespace, key)] = SimpleNamespace(
+            memory_id=memory_id,
+            memory_key=key,
+            value=value,
+            sensitivity=sensitivity,
+            user_id=user_id,
+            expires_at=expires_at,
+        )
+        self.memories.add((namespace, memory_id))
+        return memory_id
 
     def add(self, name: str, seq: int, act: str, revision: int, sha: str, **fields: Any) -> None:
         """A row another call, or a later build, wrote."""
@@ -436,6 +487,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
         return namespace in auth.namespaces and any(r >= role for r in auth.roles)
 
     async def existing_run_ids(org: str, pairs: set[tuple[str, str]]) -> set[tuple[str, str]]:
+        store.runs_asked.append(sorted(pairs))
         store.evidence_reads.append(("run", store.claimed))
         if store.runs_fail:
             raise RuntimeError("the run ledger read failed")
@@ -444,7 +496,9 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     async def live_or_merged(
         org: str, pairs: Sequence[tuple[str, str]], *, strong: bool
     ) -> dict[tuple[str, str], bool]:
-        assert strong, "evidence is read with sequential consistency"
+        assert strong or store.weak_reads, "evidence is read with sequential consistency"
+        store.strong_asked.append(strong)
+        store.memories_asked.append(list(pairs))
         store.evidence_reads.append(("memory", store.claimed))
         if store.memories_fail:
             raise RuntimeError("the memory head read failed")
@@ -473,15 +527,32 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     async def retention_days(org: str, namespace: str, **_: Any) -> int:
         return store.retention_days
 
-    async def count_active_admins(
-        org: str, namespace: str, *, excluding: Sequence[str] = (), ch: Any = None
-    ) -> int:
+    async def active_admin_subjects(
+        org: str, namespace: str, *, excluding: Sequence[str] = (), limit: int, ch: Any = None
+    ) -> list[str]:
         store.admins_asked.append((tuple(excluding), store.claimed))
         if store.admins_fail:
             raise RuntimeError("the grants read failed")
         left_out = {subject.lower() for subject in excluding}
-        return sum(subject.lower() not in left_out for subject in store.admins)
+        return sorted(s for s in store.admins if s.lower() not in left_out)[:limit]
 
+    async def rule_on(org: str, namespace: str) -> bool:
+        store.rules_asked.append((org, namespace))
+        if store.rule_fails:
+            raise OverloadedError("the namespace's review rule could not be read", retry_after_s=1)
+        return store.review_rule != ""
+
+    async def rows_by_keys(org: str, namespace: str, keys: list[str]) -> list[Any]:
+        store.keys_asked.append((namespace, list(keys)))
+        if store.keys_fail:
+            raise RuntimeError("the memory read failed")
+        return [row for key in keys if (row := store.memory_rows.get((namespace, key)))]
+
+    def record_exposure(*, operation: str, org: str, namespace: str, keys: list[str]) -> None:
+        store.exposed.append((namespace, list(keys)))
+
+    monkeypatch.setattr(memory_handlers, "rows_by_keys", rows_by_keys)
+    monkeypatch.setattr(skill_from_memories, "record_exposure", record_exposure)
     monkeypatch.setattr(skill_evidence.runs, "existing_run_ids", existing_run_ids)
     monkeypatch.setattr(skill_evidence.id_liveness, "live_or_merged", live_or_merged)
     monkeypatch.setattr(skill_fetches, "fetch_groups", store.fetch_groups)
@@ -495,7 +566,10 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     monkeypatch.setattr(authz.CachedGate, "admits", admits)
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(skills, "namespaces_to_search", to_search)
-    monkeypatch.setattr(skills.grants_repo, "count_active_admins", count_active_admins)
+    monkeypatch.setattr(
+        skill_publishers.grants_repo, "active_admin_subjects", active_admin_subjects
+    )
+    monkeypatch.setattr(review_routes, "rule_on", rule_on)
     monkeypatch.setattr(namespace_membership, "taken_up", taken_up)
     return store
 

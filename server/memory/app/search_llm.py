@@ -8,8 +8,10 @@ extraction preamble are imported lazily inside each fn.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from collections.abc import Callable
 
+from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.llm.json_text import strip_code_fence
 from server.memory.domain.graph_quality import canonical_entity_text
 from server.memory.domain.search_prompts import (
@@ -126,19 +128,21 @@ async def extract_derived_intent_llm(
 
 
 def _org_key(key: str) -> str:
-    """`key` within the request's org (`genai.request_org`, as the embedding
-    cache scopes its keys); "" outside a request, where nothing is cached: an
-    org never learns from a fast reply what another asked."""
-    from server.observability.genai import request_org
+    """`key` within the request's org (`genai.cache_org`, as the embedding
+    cache scopes its keys); "" outside a request and under private work, where
+    nothing is cached: an org never learns from a fast reply what another asked."""
+    from server.observability.genai import cache_org
 
-    org = request_org()
+    org = cache_org()
     return f"{org}\0{key}" if org else ""
 
 
-_QUERY_ENTITY_CACHE: dict[str, list[list[str]]] = {}
-
-
-_QUERY_ENTITY_CACHE_MAX = 2048
+# Each answer the LLM gave, by org and a digest of the text, so a key's size does not
+# follow the query's; a miss calls the LLM again. An answer names what a query named, so
+# it lives no longer than the server caches' erasure bound.
+_QUERY_ENTITY_CACHE: TtlCache[str, list[list[str]]] = TtlCache(
+    ENTRY_LIFE_MAX_S, name="memory.query_entities", maxsize=2048
+)
 
 
 @staged("triple_extract")
@@ -159,7 +163,8 @@ async def extract_query_triples_llm(
     """
     if not query or not query.strip():
         return []
-    key = _org_key("TRIPLES:" + query.strip().lower())
+    asked = query.strip().lower().encode("utf-8", "surrogatepass")
+    key = _org_key("TRIPLES:" + hashlib.blake2b(asked, digest_size=16).hexdigest())
     cached = _QUERY_ENTITY_CACHE.get(key) if key else None
     if cached is not None:
         return [tuple(t) for t in cached]  # type: ignore[misc]
@@ -199,19 +204,16 @@ async def extract_query_triples_llm(
                 continue
             out.append((s or "?", v, o or "?"))
         if key:
-            if len(_QUERY_ENTITY_CACHE) >= _QUERY_ENTITY_CACHE_MAX:
-                _QUERY_ENTITY_CACHE.pop(next(iter(_QUERY_ENTITY_CACHE)))
-            _QUERY_ENTITY_CACHE[key] = [list(t) for t in out]
+            _QUERY_ENTITY_CACHE.put(key, [list(t) for t in out])
         return out
     except Exception as err:  # noqa: BLE001 — a failed entity extraction means no query entities
         degradations.partial("llm", "query_entities_dropped", err)
         return []
 
 
-_VERB_SYNONYM_CACHE: dict[str, list[str]] = {}
-
-
-_VERB_SYNONYM_CACHE_MAX = 10000
+_VERB_SYNONYM_CACHE: TtlCache[str, list[str]] = TtlCache(
+    ENTRY_LIFE_MAX_S, name="memory.verb_synonyms", maxsize=10_000
+)
 
 
 @staged("verb_synonyms")
@@ -269,9 +271,7 @@ async def expand_verb_synonyms(
                 seen.add(cv)
                 out.append(cv)
         if key:
-            if len(_VERB_SYNONYM_CACHE) >= _VERB_SYNONYM_CACHE_MAX:
-                _VERB_SYNONYM_CACHE.pop(next(iter(_VERB_SYNONYM_CACHE)))
-            _VERB_SYNONYM_CACHE[key] = out
+            _VERB_SYNONYM_CACHE.put(key, out)
         return out
     except Exception as err:  # noqa: BLE001 — a failed synonym call keeps the verb alone
         degradations.partial("llm", "verb_synonyms_dropped", err)

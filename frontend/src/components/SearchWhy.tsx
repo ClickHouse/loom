@@ -65,7 +65,7 @@ export function SearchWhy(props: SearchWhyProps) {
 }
 
 function Ranked({ hit, rank }: { hit: SearchHit; rank: number }) {
-  const terms = whyTerms(hit.score_components);
+  const terms = whyTerms(hit.score_components, hit.entity_via);
   const { similarity, score } = scoresOf(hit);
   const explanation = String(hit.explanation ?? "")
     .replace(/\n/g, " ")
@@ -75,7 +75,7 @@ function Ranked({ hit, rank }: { hit: SearchHit; rank: number }) {
       {hit.use_guidance && (
         <>
           {hit.content_excerpt?.trim() && <p>Matched text: {hit.content_excerpt}</p>}
-          <GuidanceLabel hit={hit} reasons />
+          <GuidanceLabel hit={hit} />
         </>
       )}
       <p className="flex flex-wrap gap-x-2">

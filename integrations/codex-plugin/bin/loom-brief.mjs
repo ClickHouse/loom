@@ -7,8 +7,9 @@
 //       numbered briefs for this project (--all: every brief in the namespace)
 //   node loom-brief.mjs get [N | KEY] [--session SID] [--revision N] [--transcript [--turns N]]
 //       one brief, chosen by its number in `list`, its key, or a session that
-//       wrote it (default: this checkout's auto/<project>/<branch>), at one of
-//       two depths:
+//       wrote it (default: the brief the hooks save to, `resolveBriefKey`:
+//       $LOOM_SESSION_BRIEF_KEY, the session's workstream, else this
+//       checkout's auto/<project>/<branch>), at one of two depths:
 //         (default)     the brief (goal, status, next steps, decisions, …) and
 //                       the client's own summary from its last compaction
 //         --transcript  + every recorded turn of the brief's sessions (full
@@ -17,17 +18,27 @@
 //   node loom-brief.mjs get --handoff URL
 //       read the revision named by a dashboard handoff link
 //   node loom-brief.mjs save [KEY] < sections.json
-//       save sections you wrote (goal, status, decisions, …)
+//       save sections you wrote (goal, status, decisions, …), to the same
+//       default brief as get
+//
+// While the session it runs in is off the record (its client's MCP project
+// context names the session, lib/mcp-project.mjs), or no session record can
+// be read, every command prints the tool hold's line and exits 3. With no
+// session found it cannot tell, and runs.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { durableRootState } from "../lib/durable-state.mjs";
 import { git as gitIn, postBounded, resolveScope, resolveServerUrl, resolveToken } from "../lib/loom-client.mjs";
+import { sessionProject } from "../lib/mcp-project.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import { useHooksServer } from "../lib/plugin-options.mjs";
-import { ago, autoBriefKey, briefCheckout } from "../lib/session-brief.mjs";
+import { ago, briefBranch, briefCheckout, resolveBriefKey } from "../lib/session-brief.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
+import { sessionView } from "../lib/session-lineage.mjs";
+import { T_HOLD } from "../lib/session-switches.mjs";
 
 const TIMEOUT_MS = 30000;
 const LIST_LIMIT = 20;
@@ -134,7 +145,7 @@ async function recordedTurns(post, sessionId, maxTurns) {
   return { found: true, messages, total, capped: want < total };
 }
 
-async function resolveKey(args, post, scope, branch) {
+async function resolveKey(args, post, scope, defaultKey) {
   if (args.key && !isListNumber(args.key)) return { key: args.key };
   if (args.key) {
     const r = await post("session.brief_list", { project: args.all ? "" : scope.project, limit: LIST_LIMIT });
@@ -145,7 +156,7 @@ async function resolveKey(args, post, scope, branch) {
     return { key: b.brief_key };
   }
   if (args.session) return { fromSession: args.session };
-  return { key: autoBriefKey(scope.project, branch) };
+  return { key: defaultKey };
 }
 
 async function transcriptBlock(post, sessions, turns) {
@@ -197,8 +208,23 @@ export function parseHandoffLink(link, serverUrl, org) {
   return { namespace, key, revision, snapshot, commit };
 }
 
+/** The session this runs in: `view`, its `sessionView` (null when none is
+ *  found), and `refused` when it is off the record or cannot be told on. */
+async function sessionHere() {
+  if (durableRootState() === "unreadable") return { refused: true, view: null };
+  const session = (await sessionProject({ waitMs: 0 }))?.session;
+  const view = session ? sessionView(session) : null;
+  return { refused: Boolean(view?.off), view };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  const here = await sessionHere();
+  if (here.refused) {
+    process.stdout.write(`${T_HOLD}\n`);
+    process.exitCode = 3;
+    return;
+  }
   // The server the hooks save briefs on: under Claude Code's plugin the endpoint
   // the last SessionStart saved, which this shell's variables do not carry. Set
   // first, so an agent's token is exchanged there too.
@@ -228,7 +254,8 @@ async function main() {
   }
   const base = { org: scope.org, namespace: handoff?.namespace || scope.namespace, agent: scope.agent };
   const post = (op, body) => postBounded(op, { ...base, ...body }, { token, serverUrl, timeoutMs: TIMEOUT_MS });
-  const branch = git(["rev-parse", "--abbrev-ref", "HEAD"]);
+  const branch = briefBranch(process.cwd());
+  const defaultKey = resolveBriefKey({ view: here.view, scope, branch });
 
   if (args.cmd === "list") {
     const r = await post("session.brief_list", { project: args.all ? "" : scope.project, limit: LIST_LIMIT });
@@ -249,7 +276,7 @@ async function main() {
     }
     const head = git(["rev-parse", "--verify", "HEAD"]);
     const r = await post("session.brief_save", {
-      brief_key: args.key || autoBriefKey(scope.project, branch),
+      brief_key: args.key || defaultKey,
       project: scope.project,
       branch,
       head_sha: head,
@@ -263,7 +290,7 @@ async function main() {
     return;
   }
 
-  const sel = handoff ?? (await resolveKey(args, post, scope, branch));
+  const sel = handoff ?? (await resolveKey(args, post, scope, defaultKey));
   if (sel.error) return void process.stdout.write(`${sel.error}\n`);
   const r = await post("session.brief_get", {
     brief_key: sel.key || "",

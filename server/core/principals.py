@@ -8,13 +8,26 @@ from __future__ import annotations
 import hashlib
 import re
 
+from server.core.naming import SENTINEL
+
 USER, GROUP, AGENT = "user:", "group:", "agent:"
 PRINCIPAL_PREFIXES = (USER, GROUP, AGENT)
 EVERYONE = "everyone"
+# Reserved for writes: no grant is written under it, no Loom token or trusted caller's
+# assertion carries it as its subject, and no sign-up takes it as a login handle. A row an
+# older account with that handle holds is still its own grant on every read.
+PUBLIC = "public"
 SERVICE_ACCOUNT = "sa:"
+# How a receipt or a ledger row names an upstream user a trusted caller reported as no Loom
+# user (`X-Loom-Unmapped-Person`): never a Loom user id, so no token subject spells it.
+UNMAPPED = "unmapped:"
+# What no Loom token's subject starts with (`is_reserved_subject`).
+RESERVED_PREFIXES = (*PRINCIPAL_PREFIXES, UNMAPPED)
 # Subjects with one spelling: service accounts and these principals.
 ONE_SPELLING = (SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES)
-_ID = re.compile(r"[a-z0-9][a-z0-9._@-]{0,127}")
+# The form of a principal id, for the readers that match it in a statement too.
+ID_PATTERN = r"[a-z0-9][a-z0-9._@-]{0,127}"
+_ID = re.compile(ID_PATTERN)
 
 
 def is_principal_id(ident: str) -> bool:
@@ -33,8 +46,19 @@ def principal_id(value: str, prefix: str) -> str:
 # Why a Loom token refuses a subject `is_reserved_subject` holds.
 RESERVED_SUBJECT = (
     "a token subject may not be a grant principal (user:, group:, agent:, everyone), "
-    "nor end in one after a '/'"
+    "the reserved subject public, or an unmapped person (unmapped:), nor end in one "
+    "after a '/'"
 )
+# Why a Loom token refuses a subject that is empty or blank, or that starts or ends with
+# whitespace: the subject is who a row's `actor` and a subject revocation name, and a
+# name holds a character and has no whitespace around it.
+BLANK_SUBJECT = "a token subject may not be empty or blank, nor start or end with whitespace"
+# Why a Loom token refuses a subject that holds a NUL: revocation keys an operator's
+# cutoffs by a NUL a subject never has.
+NUL_SUBJECT = "a token subject may not contain a NUL character"
+# Why a Loom token refuses the subject `-`: a row and the run ledger hold it where no
+# caller is known, so a caller under it would be read as none.
+SENTINEL_SUBJECT = f"a token subject may not be {SENTINEL!r}, which stands for no caller"
 
 
 def has_aliases(subject: str) -> bool:
@@ -44,12 +68,57 @@ def has_aliases(subject: str) -> bool:
 
 
 def is_reserved_subject(subject: str) -> bool:
-    """True for anything spelled like a grant principal, in any case, or ending
-    in one after a `/` (an end user's revocation key, `<org>/user:<id>`): only
-    an end-user issuer's token may produce one (not a Loom token, not a trusted
-    caller), and `everyone` none at all."""
+    """True for anything spelled like a grant principal, `public` or an unmapped person,
+    in any case, or ending in one after a `/` (an end user's revocation key,
+    `<org>/user:<id>`): only an end-user issuer's token may produce a grant principal's
+    (not a Loom token, not a trusted caller), and `everyone`, `public` and `unmapped:`
+    none at all, so the erasure statements read an `unmapped:` value as no Loom user id."""
     lowered = subject.lower().rpartition("/")[2]
-    return lowered.startswith(PRINCIPAL_PREFIXES) or lowered == EVERYONE
+    return lowered.startswith(RESERVED_PREFIXES) or lowered in (EVERYONE, PUBLIC)
+
+
+def is_public(subject: str) -> bool:
+    """Whether `subject` spells the reserved subject `public`, in any case or padding:
+    the one test of every writer that refuses or leaves out a grant under it."""
+    return subject.strip().lower() == PUBLIC
+
+
+def subject_refusal(subject: str) -> str | None:
+    """Why no Loom token carries `subject` and no trusted caller acts for it, or None:
+    the one rule of the mint, of verification and of `X-Loom-On-Behalf-Of`. Every other
+    string is a subject as given: any case, whitespace inside the name, any length."""
+    if not subject or subject != subject.strip():
+        return BLANK_SUBJECT
+    if "\x00" in subject:
+        return NUL_SUBJECT
+    if is_reserved_subject(subject):  # only an end-user issuer's tokens carry these
+        return RESERVED_SUBJECT
+    if subject == SENTINEL:
+        return SENTINEL_SUBJECT
+    return None
+
+
+# Why an account's address is never a string `has_aliases` holds no person spells: the
+# directory would tie the account's owner to a subject that has one spelling.
+ONE_SPELLING_ADDRESS = (
+    "an account's address may not be a subject with one spelling (a service account's, sa:)"
+)
+
+
+def account_address_refusal(address: str) -> str | None:
+    """Why `address` is no address of an account, or None. An account's address is a
+    spelling of its owner, so never a string no token subject may spell
+    (`subject_refusal`), nor one that is no person's spelling in any case
+    (`has_aliases`: a service account's subject, `sa:`). The rule of the link, of an
+    identity provider's address and of the readers that tie a stored address. `public`
+    is reserved for writes alone: an address of that spelling an account took before
+    stays its owner's, so every reader of the directory's tie reads it as before."""
+    refusal = subject_refusal(address)
+    if refusal == RESERVED_SUBJECT and address.lower().rpartition("/")[2] == PUBLIC:
+        refusal = None
+    if refusal:
+        return refusal
+    return None if has_aliases(address.lower()) else ONE_SPELLING_ADDRESS
 
 
 def is_principal(subject: str) -> bool:
@@ -91,7 +160,13 @@ def revocation_refusal(subject: str) -> str | None:
     if "\x00" in subject:  # the prefixed keys are an operator cutoff's and SCIM's
         return "a subject may not contain a NUL character"
     stripped = subject.strip()  # as `subject_revocation.record` keys it
-    if is_reserved_subject(stripped) and not org_of_end_user_revocation(stripped):
+    # `public` is reserved for writes alone: the tokens of an account an older build gave
+    # that handle stay revocable by it, as `account_address_refusal` keeps its address.
+    if (
+        is_reserved_subject(stripped)
+        and not org_of_end_user_revocation(stripped)
+        and not is_public(stripped)
+    ):
         # No token's sub is a bare principal, and an end user's key is built from
         # a lowercase id under a named org: any other spelling cuts off no one.
         return (

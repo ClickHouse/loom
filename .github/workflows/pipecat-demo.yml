@@ -96,7 +96,7 @@ jobs:
       - name: Migrate and prepare the test issuer
         run: |
           set -euo pipefail
-          python -m server.core.schema.migrate
+          python -m server.cli migrate
           python -m tests.end_user_issuer "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Install the pinned native client
         run: >-

@@ -2,6 +2,7 @@ import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryDetail, MemoryHistoryEntry } from "../api";
+import { absoluteTime } from "../lib/format";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import { MemoryInspector } from "./MemoryInspector";
@@ -126,35 +127,57 @@ afterEach(() => {
 const open = () =>
   render(<MemoryInspector identity={identity} memoryKey="k" onClose={() => {}} onChanged={() => {}} />);
 
+/** A version's label in the list and in a header: its recorded time. The head is Current. */
+const written = (version: string) => absoluteTime(HISTORY.find((h) => h.version_text === version)?.written_at);
+const compareBox = (version: string) => screen.getByRole("checkbox", { name: `Compare ${written(version)}` });
+/** How often `part` occurs in `text`. */
+const occurrences = (text: string, part: string) => text.split(part).length - 1;
+
 describe("MemoryInspector compares two versions", () => {
   it("reads both ticked versions and shows their headers and the difference of their texts", async () => {
     open();
     await userEvent.click(await screen.findByRole("button", { name: /History/ }));
-    await userEvent.click(await screen.findByRole("checkbox", { name: "Compare v1" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: `Compare ${written(V1)}` }));
     // One tick compares nothing.
     expect(screen.queryByTestId("revision-compare")).toBeNull();
     expect(versionsRead()).toEqual([]);
-    await userEvent.click(screen.getByRole("checkbox", { name: "Compare v2" }));
+    await userEvent.click(compareBox(V2));
     const compare = await screen.findByTestId("revision-compare");
     expect(versionsRead().sort()).toEqual([V1, V2]);
     const [before, after] = within(compare)
       .getAllByTestId("revision-compare-header")
       .map((el) => el.textContent ?? "");
-    for (const text of ["v1", "human:ana", "asserted", "held"]) expect(before).toContain(text);
-    for (const text of ["v2", "agent:planner", "derived run:42", "held"]) expect(after).toContain(text);
+    for (const text of [written(V1), "human:ana", "asserted", "held"]) expect(before).toContain(text);
+    for (const text of [written(V2), "agent:planner", "derived run:42", "held"]) expect(after).toContain(text);
     // The older version is the left side of the difference, whichever was ticked first.
     expect(compare).toHaveTextContent("ship on monday");
     expect(compare).toHaveTextContent("ship on thursday");
     expect(compare).not.toHaveTextContent("ship on friday");
     expect(await axeViolations(compare)).toEqual([]);
-    // A third tick drops the oldest tick: v2 and v3 are compared.
-    await userEvent.click(screen.getByRole("checkbox", { name: "Compare v3" }));
+    // A third tick drops the oldest tick: the second version and the current one are compared.
+    await userEvent.click(screen.getByRole("checkbox", { name: "Compare Current" }));
     await waitFor(() => expect(screen.getByTestId("revision-compare")).toHaveTextContent("ship on friday"));
-    expect(screen.getByRole("checkbox", { name: "Compare v1" })).not.toBeChecked();
+    expect(compareBox(V1)).not.toBeChecked();
     expect(screen.getByTestId("revision-compare")).not.toHaveTextContent("ship on monday");
   });
 
-  it("opens with the two versions a change list named, one of them outside the loaded history", async () => {
+  it("a side's header gives its written time once", async () => {
+    open();
+    await userEvent.click(await screen.findByRole("button", { name: /History/ }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: `Compare ${written(V2)}` }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Compare Current" }));
+    const compare = await screen.findByTestId("revision-compare");
+    const [before, after] = within(compare)
+      .getAllByTestId("revision-compare-header")
+      .map((el) => el.textContent ?? "");
+    // The older side is labelled by its written time, which is not said a second time.
+    expect(before).toBe(`${written(V2)} · agent:planner · derived run:42 · held ${written(V2)} to ${written(V3)}`);
+    expect(occurrences(before.split(" · held ")[0], written(V2))).toBe(1);
+    // The head is labelled Current, so its written time follows its writer.
+    expect(after).toBe(`Current · human:cy · ${written(V3)} · asserted · held ${written(V3)} to now`);
+  });
+
+  it("a compared version outside the loaded rows is labelled by its recorded time", async () => {
     // The drawer loads the two newest versions; the change's older version is not among them.
     vi.mocked(memoryHistory).mockImplementation(async (_id, _key, _limit, period) =>
       period?.until
@@ -173,11 +196,17 @@ describe("MemoryInspector compares two versions", () => {
     const [before, after] = within(compare)
       .getAllByTestId("revision-compare-header")
       .map((el) => el.textContent ?? "");
-    expect(before).toContain("human:ana");
-    expect(after).toContain("human:cy");
+    // The older side's history row was read for it: its label is that row's recorded time,
+    // said once, in place of "earlier version".
+    expect(before.startsWith(`${written(V1)} · human:ana`)).toBe(true);
+    expect(occurrences(before.split(" · held ")[0], written(V1))).toBe(1);
+    expect(before).not.toContain("earlier version");
+    expect(after.startsWith("Current · human:cy")).toBe(true);
     expect(compare).toHaveTextContent("ship on monday");
     expect(compare).toHaveTextContent("ship on friday");
-    expect(await screen.findByRole("checkbox", { name: "Compare v2" })).toBeChecked();
+    // The current version is ticked; the other ticked version is not in the list.
+    expect(await screen.findByRole("checkbox", { name: "Compare Current" })).toBeChecked();
+    expect(compareBox(V2)).not.toBeChecked();
   });
 
   it("finds the version a judged retirement is stamped one above, both outside the loaded history", async () => {

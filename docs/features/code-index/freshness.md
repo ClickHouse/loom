@@ -52,10 +52,11 @@ empty.
   `last_refresh_at` and `chunks_total` / `chunks_embedded` / `embedding_coverage`.
 - Both return `tier_health`: each tier's last recorded outcome (fetch, ingest, the
   compiler tiers and the weekly C++ full run), with the error kind, `failing_since`,
-  `failed_passes` and the fix while it fails. A Go tier that left out modules whose
-  dependencies it cannot fetch on this host reads `state: "unavailable"` (kind
-  `dependency_unavailable`, `failing_since` when first noted, no pass count) with its
-  fix: not failing, and not in `as_of.failing_tiers`.
+  `failed_passes`, the fix and `error_line`, the line of the error that says why, while
+  it fails. A Go tier that left out modules whose dependencies it cannot fetch on this
+  host reads `state: "unavailable"` (kind `dependency_unavailable`, `failing_since` when
+  first noted, no pass count) with its fix: not failing, and not in
+  `as_of.failing_tiers`.
 - `code.repos` rows carry `searchable`: `embedding_coverage` has reached
   `LOOM_CODE_READY_EMBED_COVERAGE`.
 - The chunk counts and coverage are republished by an ingest pass that indexed a
@@ -129,6 +130,10 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.coverage.watch" \
   lease store (Keeper) does not answer; retry either.
 - `code.coverage.unwatch` (same fields) drops a pending watch; `removed: false` means
   none was live.
+- Under the Postgres storage authority a watch still undelivered 30 days after it was
+  last watched ends, since no tier will cover its commit by then; watching it again
+  starts the 30 days over. A delivered watch is kept 3 days. Once a commit's ready
+  event is posted, watching the same commit and inbox again does not post a second one.
 
 The Python SDK has `agent.code.coverage_watch(commit, inbox, namespace=…)` and
 `agent.code.coverage_unwatch(...)`. The inbox is described in
@@ -152,7 +157,12 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.refresh" \
   otherwise), and indexes its configured branch to the fetched tip.
 - `expected_head` is only logged. `wait=true` blocks until the pass ends (up to
   `wait_timeout_seconds`, default 300); the answer carries `triggered`,
-  `already_running`, `head_before` and `head_after`.
+  `already_running`, `head_before` and `head_after`. In Postgres mode a call that finds
+  the namespace's lease held, by the poller's pass (which may have fetched before the
+  merge) or another replica's refresh, waits for it first, then runs its own pass; only
+  triggers on one replica coalesce. When the lease store does not answer, a call with
+  `wait=true` fails with 503 and can be sent again. On a ClickHouse-only deployment a
+  call that finds another replica's refresh running answers `already_running`.
 - A pass that ran to its end is followed by a recheck of the
   [memories linked to the namespace's code](../../concepts/memory.md#memories-linked-to-code),
   so with `wait=true` their link state is that of `head_after` when the call returns. The
@@ -212,7 +222,9 @@ is off, the worker ledger holds no `code_ingest` pass from the last day and no
 switched off the error can take a day to appear. The first `code.refresh` for the
 repository clears it within `LOOM_CODE_REPOS_REFRESH_SECONDS`.
 
-Operators watch `loom.code.tier_lag_seconds{tier}`; the lagging-tier runbook is in
+With the poller off no tier lag is counted, so `loom.code.tiers_behind` and
+`loom.code.tiers_measured` export nothing: operators watch the `code_repos_untriggered`
+error and `code.status` for one entry's lag; the lagging-tier runbook is in
 [code index operations](../../operations/code-index-operations.md).
 
 ## Settings

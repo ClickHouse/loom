@@ -1,11 +1,15 @@
 """Instance transfers over the API against a real ClickHouse, the handlers and the worker
 in this process: a platform admin's export is stored in parts and downloads byte for byte,
 uploads as another transfer named by its manifest's orgs, and imports into a new org under
-a map, a plan first. An erasure of the org drops every stored bundle that carries it."""
+a map, a plan first. An erasure of the org drops every stored bundle that carries it.
+
+The round trip runs under the Postgres authority too (the `integration-postgres` job names
+it), where each transfer is a job and only its parts and org rows are in ClickHouse."""
 
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import time
 import uuid
@@ -19,7 +23,9 @@ import yaml
 
 from server.auth import machines
 from server.cli import instance_jobs
+from server.core import pg
 from server.core.ch import get_client
+from server.core.datetimes import to_naive_utc
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.erasure.store.census import table_residue
 from server.erasure.store.steps_ledgers import drop_instance_transfers
@@ -34,10 +40,12 @@ from server.identity.api.models_instance import (
     TransferListInput,
 )
 from server.identity.app import instance_transfers as h
+from server.identity.app import transfers_boot
 from server.identity.store import instance_transfers as store
+from server.identity.store import pg_transfers
 from server.operations.base import Role
 from server.settings import settings
-from tests.integration._resources import unique_org
+from tests.integration._resources import register_rows, unique_org
 from tests.unit.principals import acting_as, principal
 
 # A server on this ClickHouse recorded the deployment id an export names as its source.
@@ -66,6 +74,9 @@ async def ch(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     with acting_as(ADMIN):
         yield client
     await client.disconnect()
+    if pg.enabled():
+        # A later test opens its own pool: on another loop, or on a database of its own.
+        await pg.close_pool()
 
 
 async def _account(ch: Any, org: str, name: str, active: bool = True) -> dict[str, Any]:
@@ -83,7 +94,7 @@ async def _account(ch: Any, org: str, name: str, active: bool = True) -> dict[st
         "created_at": now,
         "updated_at": now,
     }
-    await ch.insert("loom.namespaces", [row])
+    await register_rows(ch, [row])
     return row
 
 
@@ -165,7 +176,9 @@ async def _versions(ch: Any, ids: list[str]) -> dict[str, list[int]]:
     return {r["id"]: sorted(r["v"]) for r in rows}
 
 
-async def test_an_org_exports_downloads_uploads_and_imports_through_the_ledger(ch: Any) -> None:
+async def test_an_org_exports_downloads_uploads_and_imports(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     src, dst = unique_org("xsrc"), unique_org("xdst")
     alice = await _account(ch, src, "alice")
 
@@ -223,20 +236,77 @@ async def test_an_org_exports_downloads_uploads_and_imports_through_the_ledger(c
         "updated_at": landed[0]["updated_at"],
     }
 
-    # A list reads no map or result; a delete leaves only its own version.
+    # A list reads no map or result; a delete keeps no map, in a ledger transfer no older
+    # version either.
     listed = {t.id: t for t in (await h.handle_list(TransferListInput(limit=200))).transfers}
     assert (listed[applied.id].map_yaml, listed[applied.id].result) == ("", {})
     assert (await h.handle_get(TransferGetInput(transfer_id=applied.id))).map_yaml == mapping
     await h.handle_delete(TransferDeleteInput(transfer_id=applied.id))
-    assert await _versions(ch, [applied.id]) == {applied.id: [2**64 - 1]}
+    if pg.enabled():
+        job = await pg_transfers.get(applied.id)
+        assert job is not None and (job["status"], job["map_yaml"]) == ("deleted", "")
+        assert await store.get(applied.id) is None  # a job only
+    else:
+        assert await _versions(ch, [applied.id]) == {applied.id: [2**64 - 1]}
 
     # The bundle the import applied holds what landed in the target: the saga's step for
     # the target org drops it.
     assert dst in {r["org"] for r in await _named(ch, uploaded.id)}
+    leases: list[float] = []
+
+    async def wait_out(left: list[float]) -> None:
+        leases.extend(left)
+
+    if pg.enabled():
+        # The runs the step fences have all ended: the real wait would sleep out the send
+        # bound for nothing.
+        monkeypatch.setattr(pg, "wait_out", wait_out)
     await drop_instance_transfers(dst, dst, ch=ch)
     assert await store.held_parts(uploaded.id) == []
-    gone = await store.get(uploaded.id)
-    assert gone is not None and gone["status"] == "deleted"
+    gone = await h.read(uploaded.id)
+    if pg.enabled():
+        assert gone is None  # the job is deleted
+        assert len(leases) == 3 and max(leases) <= 0  # the upload's and both imports'
+    else:
+        assert gone is not None and gone["status"] == "deleted"
+
+
+async def test_a_boot_under_the_postgres_authority_carries_the_ledger_into_jobs(
+    ch: Any,
+) -> None:
+    """Each transfer a ClickHouse-only build left in the ledger becomes a job of its id
+    holding its latest version, and every version of it leaves the ledger. Runs in the
+    `integration-postgres` job; skipped where this process is of another authority."""
+    if not pg.enabled():
+        pytest.skip("this process is not of the Postgres authority")
+    admin = "human:root@example.com"
+    first = store.new_row("export", "queued", admin, 72, orgs=[unique_org("xcar")])
+    await store.write(first)
+    result = '{"source": {}}'
+    await store.write(
+        store.next_row(first, status="ready", parts=1, sha256="ab" * 32, result=result)
+    )
+    receiving = store.new_row("upload", "receiving", admin, 72, parts=2)
+    await store.write(receiving)
+    ids = [first["id"], receiving["id"]]
+    left = {t: await store.get(t) for t in ids}
+    # The whole ledger is carried, rows other tests left included.
+    assert await transfers_boot.carry_at_boot(ch) >= 2
+    assert await _versions(ch, ids) == {}
+    for t, row in left.items():
+        assert row is not None
+        expected = {k: v for k, v in row.items() if k != "version"}
+        for k in ("created_at", "updated_at", "expires_at"):
+            expected[k] = to_naive_utc(expected[k])
+        assert await pg_transfers.get(t) == expected
+    states = await pg.fetch(
+        "SELECT id, state FROM loom.jobs WHERE org = '' AND id = ANY($1::uuid[])",
+        [uuid.UUID(t) for t in ids],
+    )
+    assert {str(r["id"]): r["state"] for r in states} == {
+        first["id"]: "done",
+        receiving["id"]: "ready",
+    }
 
 
 async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any) -> None:
@@ -389,3 +459,135 @@ async def test_a_bundle_indexed_after_the_step_read_the_index_fails_the_census(c
     kept = await store.get(late.id)
     assert kept is not None and kept["status"] == "deleted"
     assert await store.held_parts(late.id) == [] and await left() == 0
+
+
+async def _namespace(ch: Any, org: str, name: str, **over: Any) -> None:
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    row = {"org": org, "namespace": name, "owner_email": "", "visibility": "private"}
+    await register_rows(ch, [{**row, "created_at": now, "updated_at": now, **over}])
+
+
+async def _moved(src: str, dst: str) -> Transfer:
+    """`src` exported, planned and applied into `dst` through the ledger."""
+    exported = await _settled((await h.handle_export(InstanceExportInput(orgs=[src]))).id)
+    assert exported.status == "ready", exported.error
+    uploaded = await _settled(await _upload(await _download(exported.id), 1 << 20))
+    mapping = yaml.safe_dump({"orgs": {src: dst}})
+    ask = InstanceImportInput(bundle_id=uploaded.id, map_yaml=mapping)
+    planned = await _settled((await h.handle_import(ask)).id)
+    assert planned.status == "done", planned.result
+    digest = planned.result["digest"]
+    ask = InstanceImportInput(
+        bundle_id=uploaded.id, map_yaml=mapping, apply=True, expect_plan=digest
+    )
+    applied = await _settled((await h.handle_import(ask)).id)
+    assert applied.status == "done", applied.error
+    return applied
+
+
+async def test_a_created_namespace_lands_its_retention_with_times_of_the_landing(
+    ch: Any,
+) -> None:
+    """The source judged its change times against its own defaults: the row lands with
+    the landing's. A warm_days this ClickHouse has no warm volume for is cleared, and the
+    next reconcile pass installs a TTL that names the namespace on every table."""
+    from server.core.retention_stamps import EPOCH
+    from server.storage import retention_overrides, retention_state
+
+    src, dst = unique_org("xret"), unique_org("xrett")
+    before = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    old = before - timedelta(days=400)
+    times = {f"retention_{c}_at": old for c in ("changed", "lowered", "lengthened")}
+    await _namespace(ch, src, "kept", retention_days=30, warm_days=7, **times)
+    warm = await retention_overrides.warm_volume_tables(ch, settings)
+    try:
+        applied = await _moved(src, dst)
+    finally:
+        # The source is another deployment: its warm_days is not this ClickHouse's.
+        await _namespace(
+            ch, src, "kept", retention_days=30, **times, updated_at=before + timedelta(days=1)
+        )
+    [row] = await ch.query_all(
+        "SELECT retention_days, warm_days, retention_changed_at, retention_lowered_at, "
+        "retention_lengthened_at FROM loom.namespaces FINAL "
+        "WHERE org = {org:String} AND namespace = 'kept'",
+        params={"org": dst},
+    )
+    assert (row["retention_days"], row["warm_days"]) == (30, 7 if warm else 0)
+    assert row["retention_changed_at"] >= before
+    assert row["retention_lengthened_at"] == EPOCH
+    cleared = applied.result["receipt"]["counts"][f"{dst}/kept"].get("warm_days_cleared", 0)
+    assert cleared == (0 if warm else 1)
+    await retention_overrides.apply(settings, ch, leader=True)
+    assert set(retention_state.readings("ttl_unapplied").values()) <= {0.0}
+    for target in retention_overrides.TARGETS:
+        if not retention_overrides.namespace_retention_applies(target.table):
+            continue
+        case = await retention_overrides.retention_case(ch, target.table, dst, "kept", 30)
+        installed = await retention_overrides.installed_ttl(ch, target.table)
+        assert retention_overrides.carries(installed, case), target.table
+
+
+async def test_memories_that_outlive_the_default_land_once_the_ttl_carries_their_value(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a 30-day memory default, a namespace that keeps its memories 365 days lands
+    them, 100 days old, only once the reconcile pass installed its value: a TTL merge after
+    the import deletes none of them."""
+    import asyncio
+
+    from server.storage import retention_overrides
+
+    src, dst = unique_org("xlong"), unique_org("xlongt")
+    old = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(days=100)
+    await _namespace(ch, src, "long", retention_days=365)
+    keys = [f"fact-{i}" for i in range(3)]
+    rows = [
+        {
+            "org": src,
+            "namespace": "long",
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": key,
+            "memory_type": "semantic",
+            "value": f"the {key} the team kept",
+            "content_sha256": hashlib.sha256(f"the {key} the team kept".encode()).hexdigest(),
+            "version": 1,
+            "memory_id": str(uuid.uuid4()),
+            "created_at": old,
+            "updated_at": old,
+        }
+        for key in keys
+    ]
+    await ch.insert("loom.memory", rows)
+
+    count = "SELECT count() AS n FROM loom.memory WHERE org = {org:String}"
+
+    async def passes() -> None:
+        """The leader's reconcile pass every second, each after a TTL merge of whatever
+        memories the import wrote by then."""
+        while True:
+            if (await ch.query_one(count, params={"org": dst}))["n"]:
+                await ch.execute("OPTIMIZE TABLE loom.memory FINAL")
+            await retention_overrides.apply(settings, ch, leader=True)
+            await asyncio.sleep(1)
+
+    default = settings.retention_memory_days
+    monkeypatch.setattr(settings, "retention_memory_days", 30)
+    await retention_overrides.apply(settings, ch, leader=True)  # the source keeps its own
+    leader = asyncio.create_task(passes())
+    try:
+        await _moved(src, dst)
+        await ch.execute("OPTIMIZE TABLE loom.memory FINAL")
+        landed = await ch.query_all(
+            "SELECT memory_key FROM loom.memory FINAL WHERE org = {org:String} ORDER BY memory_key",
+            params={"org": dst},
+        )
+        assert [r["memory_key"] for r in landed] == keys
+    finally:
+        leader.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await leader
+        monkeypatch.setattr(settings, "retention_memory_days", default)
+        await retention_overrides.apply(settings, ch, leader=True)

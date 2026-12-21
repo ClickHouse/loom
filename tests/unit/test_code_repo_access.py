@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import logging
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -18,10 +19,12 @@ import pytest
 from server.auth import grant_claims
 from server.code.app.index import repo_registry as reg
 from server.code.domain.index import repos
+from server.core.diagnostics import public_log
 from server.core.errors import GrantBusyError, ValidationError
 from server.settings import settings
 from server.tracker.app import binding
 from tests.unit.claims_fake import MemoryClaims
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
 
 ORG = "clickhouse"
 
@@ -110,6 +113,27 @@ def test_an_entry_whose_namespace_a_member_added_is_skipped(monkeypatch, caplog)
     monkeypatch.setattr(repos, "registry_repos", lambda: [row])
     monkeypatch.setattr(repos, "_page_namespaces", frozenset())
     assert repos._with_registry([_cfg("code-weave")]) == [row]
+
+
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+def test_a_skip_met_where_diagnostics_are_not_public_is_logged_later(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: NotPublic
+) -> None:
+    """A code search under private work, or later in a marked request, that first reads
+    the configuration writes no line and keeps no key: the next ordinary read logs it."""
+    row = dataclasses.replace(_cfg("code-weave", source="registry"), row_kind="page")
+    monkeypatch.setattr(repos, "registry_repos", lambda: [row])
+    monkeypatch.setattr(repos, "_page_namespaces", frozenset({(ORG, "code-weave")}))
+    monkeypatch.setattr(repos, "_skipped_logged", set())
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    lines = unfiltered_lines(monkeypatch, repos.logger)  # what caplog's filter would hide
+    with caplog.at_level(logging.WARNING, logger=repos.logger.name):
+        with not_public(kind):
+            assert repos._with_registry([_cfg("code-weave")]) == [row]
+        assert lines == []
+        assert repos._with_registry([_cfg("code-weave")]) == [row]
+        assert repos._with_registry([_cfg("code-weave")]) == [row]
+    assert len([r for r in caplog.records if "code-weave" in r.getMessage()]) == 1
 
 
 def test_no_operator_entry_is_org_readable_before_the_registry_is_read(monkeypatch) -> None:
@@ -845,17 +869,17 @@ def test_the_default_code_namespace_never_lands_on_a_member_branch(monkeypatch) 
     monkeypatch.setattr(repos, "_page_namespaces", frozenset())
     assert resolve_code_identity("", "") == (ORG, "code-weave")
     assert gate_ns("code.search") == "code-weave"
-    # A member added that namespace from the page: no call naming none lands there, and
-    # an op that takes no namespace is not refused for it.
+    # A member added that namespace from the page, or a maintainer retired it there: no
+    # call naming none lands there, and an op that takes no namespace is not refused for it.
     monkeypatch.setattr(repos, "_page_namespaces", frozenset({(ORG, "code-weave")}))
-    with pytest.raises(ValidationError, match="added from the Repositories page"):
+    with pytest.raises(ValidationError, match="added or retired on the Repositories page"):
         resolve_code_identity("", "")
     for op in ("code.search", "code.repos", "code.repo.add", "code.repo.remote_branches"):
         assert gate_ns(op) is None, op
     assert resolve_code_identity("", "code-weave") == (ORG, "code-weave")  # named: authz ran
     _, ns, why = asyncio.run(test_signal._code_namespace_authorized(ORG, ""))
-    assert ns == "" and "added from the Repositories page" in why
-    with pytest.raises(SystemExit, match="added from the Repositories page"):
+    assert ns == "" and "added or retired on the Repositories page" in why
+    with pytest.raises(SystemExit, match="added or retired on the Repositories page"):
         code_run._identity(argparse.Namespace(org="", namespace=""))
     # Unread, a member's namespace is not known yet.
     monkeypatch.setattr(repos, "_page_namespaces", frozenset())
@@ -913,7 +937,7 @@ async def test_a_scoped_token_gets_the_default_namespace_refusal(monkeypatch) ->
 
     monkeypatch.setattr("server.auth.authz.check_acted_for", _noop)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)
-    monkeypatch.setattr(gates, "_admitted", _noop)
+    monkeypatch.setattr(gates, "admitted", _noop)
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
     monkeypatch.setattr(settings, "code_org", ORG)
     monkeypatch.setattr(settings, "code_namespace", "code-weave")
@@ -944,3 +968,81 @@ async def test_a_scoped_token_gets_the_default_namespace_refusal(monkeypatch) ->
     # Another org's token learns nothing of this org's namespaces.
     with pytest.raises(PermissionError):
         await call(ORG, scoped("other-org"))
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_restriction_runs_every_step_then_waits_once(monkeypatch) -> None:
+    """Both registries' writes only record their deliveries inside the op: the snapshot,
+    the classification note, the host's mirror and the maintainers' sync all run, and the
+    op answers PUBLICATION_PENDING (committed) once, outside its claims, while one of
+    them is owed; 200 once both have landed."""
+    from server.code.app import repo_admin as h
+    from server.code.app.index import maintainers
+    from server.core import pg, pg_lease, pg_mirrors
+    from server.identity.app import namespace_classification as nc
+
+    cfg = _cfg("code-weave", classification="standard", source="registry")
+    ch = _CH({"org": ORG, "namespace": "code-weave", "classification": "standard"})
+    claims = MemoryClaims()
+    steps: list[str] = []
+    owed: set[int] = {5, 6}
+
+    async def change_all(org: str, namespaces: list[str], edit: Any, **k: Any) -> Any:
+        assert all(grant_claims._account(ORG, ns)[0] in claims.held for ns in namespaces)
+        steps.append("directory row")
+        await h.pg_registry.land({org: [5]})
+        return []
+
+    async def upsert(c, *, classification, join_policy, created_by, current, ch=None):
+        steps.append("registry row")
+        await h.pg_registry.land({ORG: [6]})
+
+    async def refresh(*a, **k):
+        steps.append("refresh")
+        return []
+
+    async def sync(org: str, ns: str, **k: Any) -> None:
+        steps.append("sync")
+
+    async def live_row(c: Any, ch: Any = None) -> dict[str, Any]:
+        return {"org": ORG, "namespace": "code-weave", "active": True}
+
+    async def head_row(org: str, ns: str, columns: Any = ()) -> dict[str, Any]:
+        return dict(ch.row)  # under Postgres the directory row is read from the head
+
+    async def poll(sql: str, org: str, seqs: list[int]) -> int:
+        assert not claims.held  # outside every claim
+        steps.append("wait")
+        return len(owed & set(seqs))
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetchval", poll)
+    monkeypatch.setattr(pg_mirrors.settings, "pg_mirror_wait_s", 0.05)
+    monkeypatch.setattr(pg_mirrors, "POLL_S", 0.01)
+    monkeypatch.setattr(grant_claims, "take", claims.take)
+    monkeypatch.setattr(h.pg_registry, "change_all", change_all)
+    monkeypatch.setattr(h.pg_registry, "row", head_row)
+    monkeypatch.setattr(reg, "upsert_access", upsert)
+    monkeypatch.setattr(reg, "refresh_db_repos", refresh)
+    monkeypatch.setattr(reg, "live_row", live_row)
+    monkeypatch.setattr(maintainers, "sync_quietly", sync)
+    monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(nc, "note_restricted", lambda org, ns: steps.append("noted"))
+    monkeypatch.setattr(h, "restrict_entry", lambda c: steps.append("host mirror"))
+    monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
+    inp = SimpleNamespace(
+        org=ORG,
+        namespace="code-weave",
+        classification="restricted",
+        join_policy="approval",
+        confirm="",
+    )
+    with pytest.raises(pg_lease.PublicationPending):
+        await h.handle_code_repo_set_access(inp)
+    done = ["refresh", "directory row", "registry row", "refresh", "noted", "host mirror", "sync"]
+    assert steps[: len(done)] == done and set(steps[len(done) :]) == {"wait"}
+    owed.clear()
+    steps.clear()
+    out = await h.handle_code_repo_set_access(inp)
+    assert out.classification == "restricted" and steps[-1] == "wait"

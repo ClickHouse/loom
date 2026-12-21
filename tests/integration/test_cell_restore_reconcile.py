@@ -17,21 +17,23 @@ import server.clients._http  # noqa: F401
 from server.cli import cell_restore
 from server.cli import restore as reconciliation
 from server.core import ch as ch_module
-from server.core import pg
+from server.core import pg, pg_cursors
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import handlers
 from server.erasure.store import ledger
+from server.knowledge.domain.sources import SYNC_STATE_COPY
 from server.router import directory
 from server.settings import settings
 from tests.integration import test_cell_place as placement
-from tests.integration._resources import unique_org, worker_history_orgs
+from tests.integration._resources import unique_org
 from tests.integration.test_restore_reconcile import _PG_TABLES
 
 TABLES = ("tenancy", *_PG_TABLES)
 
 
 class ScratchClickHouse:
-    """Real I/O with singleton identity, receipts and audit isolated in exact tables."""
+    """Real I/O with singleton identity, receipts and audit isolated in exact tables, and
+    the thread projection the reconcile rebuilds from this test's heads in one too."""
 
     def __init__(self, real, aliases):
         self.real, self.aliases = real, aliases
@@ -53,7 +55,7 @@ class ScratchClickHouse:
         return await self.real.execute(self.sql(sql), params, **kwargs)
 
     async def insert(self, table, rows, **kwargs):
-        return await self.real.insert(self.aliases.get(table, table), rows, **kwargs)
+        return await self.real.insert(self.sql(table), rows, **kwargs)
 
     def __getattr__(self, name):
         return getattr(self.real, name)
@@ -72,21 +74,24 @@ async def ch(stores, monkeypatch):
     real = ch_module.get_client()
     await real.connect()
     tag = uuid.uuid4().hex
+    # Restore refuses while a participant is live, and the integration server's processes
+    # beat into the shared table: the test reads an empty table of its own.
     aliases = {
         f"loom.{name}": f"loom.restore_reconcile_{tag}_{name}"
-        for name in ("storage_authority", "erasure_requests", "audit_log", "instances")
+        for name in (
+            "storage_authority",
+            "erasure_requests",
+            "audit_log",
+            "conversation_threads",
+            "_provider_participants",
+        )
     }
     stack = contextlib.AsyncExitStack()
     stack.push_async_callback(real.disconnect)
     try:
+        # The instance rows are the private Postgres database's.
         for source, target in aliases.items():
-            if source == "loom.instances":
-                # A KeeperMap clone would share the running server's heartbeat keys.
-                await real.execute(
-                    f"CREATE TABLE {target} ENGINE = Memory AS SELECT * FROM {source} LIMIT 0"
-                )
-            else:
-                await real.execute(f"CREATE TABLE {target} AS {source}")
+            await real.execute(f"CREATE TABLE {target} AS {source}")
             stack.push_async_callback(real.execute, f"DROP TABLE IF EXISTS {target}")
         await real.insert(
             aliases["loom.storage_authority"],
@@ -102,6 +107,14 @@ async def ch(stores, monkeypatch):
             expected = unquote(urlsplit(stores["first"]).path.removeprefix("/"))
             assert await pg.fetchval("SELECT current_database()") == expected
             assert await conn.fetchval("SELECT current_database()") == expected
+            # The sync states' copy has ended, as a boot leaves it: the erasure's
+            # knowledge step waits for it.
+            await conn.execute(
+                "INSERT INTO loom.cursors (org, consumer, namespace, scope, value) "
+                "VALUES ('', $1, '', '', $2)",
+                SYNC_STATE_COPY,
+                pg_cursors.DONE,
+            )
         yield paired
     except BaseException:  # Cleanup must preserve the erasure or repair failure.
         with contextlib.suppress(BaseException):
@@ -140,6 +153,18 @@ async def restore_snapshot(org, tag):
                 f"SELECT {columns} FROM public.restore_{tag}_{table}"
             )
             await conn.execute(f"DROP TABLE public.restore_{tag}_{table}")
+
+
+def connected_source_orgs(client):
+    """Raw connected source registry rows by org, read as the connected-account cleanup
+    of `loom reconcile` reads them: a row whose connection id no account minted stops it."""
+    from server.knowledge.domain.source_bindings import WORKER_HISTORY
+
+    rows = client.query(
+        "SELECT org, count() FROM loom.knowledge_sources "
+        f"WHERE credential_mode = 'connected' AND NOT {WORKER_HISTORY} GROUP BY org ORDER BY org"
+    ).result_rows
+    return {str(org): int(n) for org, n in rows}
 
 
 async def write_and_erase(org, ns):
@@ -215,11 +240,13 @@ async def test_erased_permanent_org_reconciles_after_metadata_restore(
         argparse.Namespace(cell="first", wait=30), placement.ROUTER, cell_restore.Budget(30)
     ).run(ch)
     assert repaired["inserted_tenancy"] == 1 and repaired["snapshot_orgs"] == 1
-    result = await reconciliation.reconcile(restored, point, apply=True, live=False, ch=ch)
-    # `loom reconcile` refuses while any org holds source worker history: the orgs
-    # name the test that left it.
+    result = await reconciliation.reconcile(
+        restored, point, apply=True, live=False, ch=ch, steps=[]
+    )
+    # The connected-account cleanup stops on a connected row it cannot retire: the orgs
+    # name the test that left one.
     assert result == (0 if restored == "postgres" else 2), (
-        f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
+        f"connected source rows by org: {connected_source_orgs(ch_client)}"
     )
     assert await pg.fetchval("SELECT count(*) FROM loom.memory_current WHERE org=$1", org) == 0
     assert await pg.fetchval("SELECT count(*) FROM loom.tenancy WHERE org=$1", org) == 1
@@ -230,7 +257,9 @@ async def test_erased_permanent_org_reconciles_after_metadata_restore(
             uuid.UUID(erasure_id),
         )
         assert entry["completed_at"] is not None
-        assert {"pg_memory.delete", "pg_knowledge.delete"} <= set(entry["pg_steps"])
+        marked = set(entry["pg_steps"])
+        assert {"pg_memory.delete", "pg_knowledge.delete", "pg_reports.delete"} <= marked
+        assert "pg_corrections.delete" in marked
         assert (
             await pg.fetchval("SELECT fenced_at FROM loom.idempotency_fences WHERE org=$1", org)
             > erased_fence

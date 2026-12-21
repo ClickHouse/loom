@@ -55,10 +55,10 @@ def _turns(monkeypatch: pytest.MonkeyPatch, failing: set[str], *, how: str = "st
         return
     write_state = source_sync._write_state
 
-    async def state(src: KnowledgeSource, read: Any, turn: Any) -> None:
+    async def state(src: KnowledgeSource, read: Any, turn: Any, *, wait_s: float) -> None:
         if src.name in failing:
             raise ConnectionError("state store down")
-        await write_state(src, read, turn)
+        await write_state(src, read, turn, wait_s=wait_s)
 
     monkeypatch.setattr(source_sync, "_write_state", state)
 
@@ -315,11 +315,12 @@ def test_a_pass_cut_inside_one_orgs_failing_sources_is_not_the_others_failure(
         return await sync_one(src, *args)
 
     monkeypatch.setattr(source_sync, "_sync_one", counted)
-    monkeypatch.setattr(source_sync.Pass, "spent", lambda self: len(ran) >= 2)
+    monkeypatch.setattr(source_sync.Pass, "cut_by", lambda self: "time" if len(ran) >= 2 else "")
 
     result, ctx = asyncio.run(_supervised())
 
     assert ran == ["a", "b"] and result.cut and result.failed == 2
+    assert result.cut_reason == "time"
     assert ctx.failures == []
 
 

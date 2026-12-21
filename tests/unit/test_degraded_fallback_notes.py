@@ -99,7 +99,9 @@ async def _rerank(mp: pytest.MonkeyPatch) -> Any:
 
     mp.setattr(rerank, "rerank", _slow)
     mp.setattr(ks.settings, "knowledge_search_rerank_timeout_s", 0.01)
-    hit = SimpleNamespace(_context="", content="text", similarity=0.5)
+    hit = SimpleNamespace(
+        _context="", _stored_at=None, namespace="", source_uri="u", content="text", similarity=0.5
+    )
     return await ks._rerank("http://rerank", "q", [hit, hit], 2)  # type: ignore[list-item]
 
 
@@ -108,27 +110,24 @@ async def _spans(mp: pytest.MonkeyPatch) -> Any:
     from server.memory.app import spans
 
     mp.setattr(spans, "best_spans", _boom)
-    return await ks._narrow_spans(SimpleNamespace(), [0.1], [SimpleNamespace(content="x")])  # type: ignore[arg-type, list-item]
-
-
-async def _live_search(mp: pytest.MonkeyPatch) -> Any:
-    from server.knowledge.app import live_search as ls
-
-    mp.setattr(ls, "current_auth", lambda: SimpleNamespace(org="o"))
-    mp.setattr(ls.settings, "auth_required", True)
-    mp.setattr(ls.settings, "knowledge_mirrored_sources_enabled", True)
-    mp.setattr(ls, "protected_for", lambda _auth: True)
-    mp.setattr(ls, "is_answer_token", lambda _auth: False)
-    mp.setattr(ls.request_tail, "required_active", lambda: True)
-    mp.setattr(ls.request_work, "mark_mirrored", lambda **_k: True)
-    mp.setattr(ls.connected_accounts, "own_subject", _boom)
-    return await ls.search("o", ["n"], "q", top_k=3)
+    # A hit's text is judged by where it is stored (`hit_documents.stored_at`).
+    hit = SimpleNamespace(content="x", namespace="team", source_uri="doc://x", _stored_at=None)
+    return await ks._narrow_spans(SimpleNamespace(), [0.1], [hit])  # type: ignore[arg-type, list-item]
 
 
 async def _live_publish(mp: pytest.MonkeyPatch) -> Any:
     from server.knowledge.app import live_search as ls
 
-    return await ls.publish(SimpleNamespace(check=_boom, outcomes=None))  # type: ignore[arg-type]
+    # A search of named sources keeps its outcomes and serves none of its hits; an
+    # unnamed one raises, and its leg says why.
+    held = SimpleNamespace(
+        check=_boom,
+        outcomes=(),
+        contributions=(object(),),
+        deadline=float("inf"),
+        drop=lambda *, late: None,
+    )
+    return await ls.publish(held)  # type: ignore[call-overload]
 
 
 async def _repo_docs_renewal(mp: pytest.MonkeyPatch) -> Any:
@@ -186,8 +185,12 @@ async def _tune_artifacts(mp: pytest.MonkeyPatch) -> Any:
     mp.setattr(tune.blobs, "locate", _boom)
     row = {
         "source_uri": "u",
+        "revision": 1,
         "title": "t",
         "description": "",
+        "metadata": "{}",
+        "blob_content_type": "application/pdf",
+        "original_filename": "u.pdf",
         "artifact_sha256": "a" * 64,
         "chars": 0,
         "text": "",
@@ -488,7 +491,7 @@ async def _contract_unchecked(mp: pytest.MonkeyPatch) -> Any:
     mp.setattr(sources.contract_reports, "cached", lambda _name: None)
     mp.setattr(sources.contract, "enforced", lambda: True)
     mp.setattr(sources.contract, "check", _boom)
-    return await sources._contract_view("qa", "db", True)
+    return await sources._contract_view("qa", "qa", "db", True)
 
 
 async def _freshness(mp: pytest.MonkeyPatch) -> Any:
@@ -500,6 +503,14 @@ async def _freshness(mp: pytest.MonkeyPatch) -> Any:
     mp.setattr(sources, "_published", _unpublished)
     mp.setattr(source, "tracker_source", lambda _o, _n: _src("item_counts"))
     return await sources._freshness("o", "n")
+
+
+async def _feed_unread(mp: pytest.MonkeyPatch) -> Any:
+    from server.code.app import reads
+    from server.tracker.app import sources
+
+    mp.setattr(reads, "code_index", lambda: _src("all_state_many"))
+    return await sources._feed_views("o", ["qa"])
 
 
 async def _authorized(_org: str, _ns: str) -> tuple[str, str, str]:
@@ -616,6 +627,28 @@ async def _term_leg_wait(mp: pytest.MonkeyPatch) -> Any:
     return await term_leg.outcome(asyncio.ensure_future(_slow()), 0.01)
 
 
+async def _glossary_wait(mp: pytest.MonkeyPatch) -> Any:
+    from server.knowledge.app import glossary_search
+
+    async def _slow() -> Any:
+        await asyncio.sleep(5)
+
+    task = asyncio.ensure_future(_slow())
+    await asyncio.sleep(0)
+    return glossary_search._outcome(task)
+
+
+async def _glossary_read(mp: pytest.MonkeyPatch) -> Any:
+    from server.knowledge.app import glossary_search
+
+    async def _broken() -> Any:
+        raise RuntimeError("shared read failed")
+
+    task = asyncio.ensure_future(_broken())
+    await asyncio.sleep(0)
+    return glossary_search._outcome(task)
+
+
 async def _term_leg_work(mp: pytest.MonkeyPatch) -> Any:
     from server.memory.app.search import term_leg
 
@@ -648,7 +681,6 @@ _CASES: list[tuple[Driver, str]] = [
     (_inspect_heads, "knowledge: listed_heads_unchecked (RuntimeError)"),
     (_rerank, "rerank: input_order_kept (TimeoutError)"),
     (_spans, "knowledge: spans_unnarrowed (RuntimeError)"),
-    (_live_search, "knowledge: live_results_dropped"),
     (_live_publish, "knowledge: live_results_dropped"),
     (_repo_docs_renewal, "knowledge: repo_docs_dropped"),
     (_repo_docs_scope, "knowledge: repo_docs_dropped"),
@@ -684,6 +716,7 @@ _CASES: list[tuple[Driver, str]] = [
     (_vector_catch_up, "tracker: vector_fresh_dropped (RuntimeError)"),
     (_contract_unchecked, "tracker: contract_unchecked (RuntimeError)"),
     (_freshness, "tracker: freshness_unread (RuntimeError)"),
+    (_feed_unread, "tracker: feed_unread (RuntimeError)"),
     (_churn_ledger, "code_index: churn_ledger_unread (RuntimeError)"),
     (_smell_chunks, "code_index: smell_chunks_unread (RuntimeError)"),
     (_test_candidates, "tracker: test_candidates_dropped (RuntimeError)"),
@@ -695,6 +728,8 @@ _CASES: list[tuple[Driver, str]] = [
     (_adoption_followed, "mentor.brief: adoption_unread (RuntimeError)"),
     (_term_leg_wait, "memory.search: term_definitions_withheld (TimeoutError)"),
     (_term_leg_work, "memory.search: term_definitions_withheld (TimeoutError)"),
+    (_glossary_wait, "knowledge.search: glossary_withheld (TimeoutError)"),
+    (_glossary_read, "knowledge.search: glossary_withheld (RuntimeError)"),
     (_branch_code_state, "code_lessons: branch_code_state_unread (GitError)"),
 ]
 
@@ -720,7 +755,7 @@ async def test_an_absent_table_is_the_contracts_answer_not_a_fallback() -> None:
         raise RuntimeError("Code: 60. DB::Exception: Table db.t does not exist. (UNKNOWN_TABLE)")
 
     degradations.begin()
-    assert await contract.describe("c", "db", query=_query) == {}
+    assert await contract.describe("c", "db", query=_query) == ({}, [], [])
     assert degradations.current() == []
 
 

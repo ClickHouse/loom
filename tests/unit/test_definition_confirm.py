@@ -101,7 +101,7 @@ async def test_an_administrator_confirms_two_differing_definitions(
     assert (out.resolved, out.decision) == (True, "confirm")
     assert out.affected_memory_ids == [] and out.total is None and out.resolved_at is not None
     assert out.ignored_args == ["resolved_by"]
-    assert fleet.tombstoned == fleet.activated == []
+    assert fleet.retired == fleet.activated == []
     [row] = fleet.allowlisted
     assert (row["org"], row["namespace"], row["tombstoned_at"]) == ("acme", "a", None)
     assert (row["memory_key_a"], row["memory_key_b"]) == (KEY_A, KEY_B)
@@ -157,7 +157,7 @@ async def test_a_confirm_without_a_peer_is_refused(fleet: _Table, admin_of_a: No
         await _confirm(peer_id=None)
     with pytest.raises(ValidationError, match="peer_id"):
         await _resolve(T_OWN, "confirm")
-    assert len(fleet.allowlisted) == 1 and fleet.tombstoned == fleet.activated == []
+    assert len(fleet.allowlisted) == 1 and fleet.retired == fleet.activated == []
     assert len(fleet.head_reads) == reads
 
 
@@ -173,7 +173,7 @@ async def test_a_confirm_on_a_marked_conflict_is_refused(
         await _confirm()
     with pytest.raises(ValidationError, match="revise, contract or allow"):
         await _resolve(T_OWN, "confirm", P_OWN)
-    assert len(fleet.allowlisted) == 1 and fleet.tombstoned == fleet.activated == []
+    assert len(fleet.allowlisted) == 1 and fleet.retired == fleet.activated == []
 
 
 async def test_a_confirm_of_two_alternatives_is_refused(fleet: _Table, admin_of_a: None) -> None:
@@ -194,6 +194,28 @@ async def test_a_confirm_of_two_alternatives_is_refused(fleet: _Table, admin_of_
     out = await _confirm(approved_sha256=_sha(finance))
     assert out.resolved is True
     assert [_decides(r) for r in fleet.allowlisted] == ["allow", "confirm"]
+
+
+async def test_a_confirm_of_two_periods_that_share_no_day_is_refused(
+    fleet: _Table, admin_of_a: None
+) -> None:
+    """Fails when two definitions whose periods share no day, which are alternatives, are
+    confirmed as a disagreement, or when two whose periods share a day are refused."""
+    ended = {**THIRTY, "applies_to": {"effective_to": "2024-12-31"}}
+    since = {**NINETY, "applies_to": {"effective_from": "2025-01-01"}}
+    for memory_id, value in ((D_EARLY, ended), (D_LATE, since)):
+        head = fleet.rows[memory_id]["head"]
+        fleet.rows[memory_id]["head"] = head.model_copy(update={"value": value})
+    with pytest.raises(ValidationError, match="periods that share no day"):
+        await _confirm(approved_sha256=_sha(ended), peer_approved_sha256=_sha(since))
+    assert fleet.allowlisted == []
+    # The second starts on the day the first ends: the day is in both, and they disagree.
+    same_day = {**NINETY, "applies_to": {"effective_from": "2024-12-31"}}
+    head = fleet.rows[D_LATE]["head"]
+    fleet.rows[D_LATE]["head"] = head.model_copy(update={"value": same_day})
+    out = await _confirm(approved_sha256=_sha(ended), peer_approved_sha256=_sha(same_day))
+    assert out.resolved is True
+    assert [_decides(r) for r in fleet.allowlisted] == ["confirm"]
 
 
 async def test_a_confirm_of_two_definitions_that_agree_or_share_no_name_is_refused(

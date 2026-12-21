@@ -16,7 +16,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-from server.core.tag_sql import tag_predicate
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.search.anchor_pool import _enforce_agent_scope, _stamp_row_owner
 from server.memory.app.search.sql import (
@@ -83,7 +82,9 @@ def test_anchor_pool_where_carries_the_agent_predicate() -> None:
     params = {}
     parts = _anchor_pool_where(_inp(agent="bot", run_id="r", tags=["k"]), params)
     assert parts.index(AGENT) < parts.index("e.run_id = {run_id:String}")
-    assert parts.index("e.run_id = {run_id:String}") < parts.index(tag_predicate("e"))
+    assert parts.index("e.run_id = {run_id:String}") < parts.index(
+        "hasAny(e.tags, {tags:Array(String)})"
+    )
 
 
 def test_anchor_pool_where_is_unchanged_for_a_cross_agent_request() -> None:
@@ -124,7 +125,7 @@ def test_every_additive_arm_keeps_the_fact_legs_liveness_window() -> None:
 
 
 def test_anchor_pool_statement_selects_the_rows_agent_and_scope() -> None:
-    sql = anchor_pool_sql(" AND ".join(_anchor_pool_where(_inp(agent="bot"), {})))
+    sql = anchor_pool_sql(" AND ".join(_anchor_pool_where(_inp(agent="bot"), {})), 30)
     assert sql.count("e.session_id AS session_id") == 1
     assert "e.agent AS agent" in sql and "e.scope AS scope" in sql
     assert AGENT in sql
@@ -197,6 +198,7 @@ async def test_an_anchor_row_carries_its_version(monkeypatch) -> None:
         actual_work={},
         namespaces=["n"],
         effective_entity_filter=["alice"],
+        entity_filter_by_ns={},
         resolved_dates=[],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
@@ -239,6 +241,7 @@ async def test_an_anchor_row_of_another_writer_joins_though_its_excerpt_matches(
         actual_work={},
         namespaces=["n"],
         effective_entity_filter=["alice"],
+        entity_filter_by_ns={},
         resolved_dates=[],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),

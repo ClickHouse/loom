@@ -1,10 +1,11 @@
-"""Postgres delivery worker: publishes committed revisions a request did not.
-
-Each pass takes the deliveries whose writer's lease ran out before it published
-them (`server.memory.app.pg_delivery`), then publishes the audit rows waiting in the
-outbox (rows an erasure moved there, or those a claim deferred because the holder it
-replaced may still insert them). What has served its time is the retention worker's
-(`server.memory.workers.pg_retention_sweep`). Idle under the ClickHouse authority.
+"""Postgres delivery worker: publishes the audit outbox, runs the publish loop over the
+Postgres heads with a ClickHouse projection (`server.workers.pg_publish_jobs`,
+`PUBLISHERS`) until half a delivery lease from the pass's start, and reads the backlogs
+for the pipeline gauges. The outbox holds the audit rows an erasure moved there, and those
+a claim deferred because the holder it replaced may still insert them. The revisions a
+request did not publish are the publication lanes' (`server.memory.app.pg_lanes`); what
+has served its time is the retention worker's (`server.memory.workers.pg_retention_sweep`).
+Runs only under the Postgres authority.
 """
 
 from __future__ import annotations
@@ -12,71 +13,80 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from server.core import org_registry, pg
+from server.core import governance_journal
 from server.core.error_summary import error_summary
+from server.knowledge.app import state_publish, thread_publish
+from server.memory.app import record_publish, shared_publish
+from server.memory.store import pg_shared
 from server.settings import settings
-from server.workers import pass_context
+from server.workers import pass_context, pg_publish_jobs
 from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
 
 
+# The heads whose projection the publish loop fills, in the order each round takes them.
+PUBLISHERS = (
+    pg_publish_jobs.Publisher(
+        thread_publish.KIND, thread_publish.PROJECTION, thread_publish.publish_rows
+    ),
+    state_publish.PUBLISHER,
+    # Shared copies: loom.shared and the scope='shared' vectors.
+    pg_publish_jobs.Publisher(pg_shared.KIND, "loom.shared", send=shared_publish.send),
+    # Keyed records: memory_records, then their field rows, then their conflicts.
+    record_publish.PUBLISHER,
+)
+
+
 @dataclass
 class DeliveryResult:
-    claimed: int = 0
-    published: int = 0
-    # Failed publish attempts counted on their deliveries.
-    failed: int = 0
-    # Audit rows published from the outbox (rows an erasure moved there, or those a
-    # claim deferred because the holder it replaced may still insert them).
+    # Audit rows published from the outbox.
     published_audits: int = 0
+    # Publish jobs the publish loop claimed, completed, and released for a retry.
+    claimed_jobs: int = 0
+    published_jobs: int = 0
+    retried_jobs: int = 0
 
 
 async def run_pass() -> DeliveryResult:
-    from server.memory.app.pg_delivery import publish_audit_outbox, publish_claims
-    from server.memory.store import pg_memory
+    from server.memory.app.pg_delivery import publish_audit_outbox
 
     result = DeliveryResult()
-    if not pg.enabled():
-        pass_context.mark_idle()
-        return result
-    with record_pass("pg_delivery") as rec:
+    until = pg_publish_jobs.budget_end()
+    with record_pass("pg_delivery") as rec, governance_journal.not_journalled("pg.delivery"):
         await _read_backlog()
-        refused = await org_registry.work_refused()
-        claims = []
-        if refused is not None:  # a shut cell gate: nothing may be taken
-            claims = await pg_memory.claim_due(settings.pg_delivery_batch_rows, refused=refused)
-            if claims:
-                result.published, result.failed = await publish_claims(claims, refused=refused)
-        result.claimed = len(claims)
         result.published_audits = await publish_audit_outbox(settings.pg_delivery_batch_rows)
+        run = await pg_publish_jobs.run(PUBLISHERS, until=until)
+        result.claimed_jobs, result.published_jobs = run.claimed, run.completed
+        result.retried_jobs = run.retried
         rec.outcome = {
-            "claimed": result.claimed,
-            "published": result.published,
-            "failed": result.failed,
             "published_audits": result.published_audits,
+            "claimed_jobs": result.claimed_jobs,
+            "published_jobs": result.published_jobs,
+            "retried_jobs": result.retried_jobs,
         }
-        if not claims and not result.published_audits:
+        if not result.published_audits and not result.claimed_jobs:
             pass_context.mark_idle()
-        elif result.published or result.published_audits:
+        elif result.published_audits or result.published_jobs:
             log.info(
-                "pg_delivery: published %d revisions, %d outbox audit rows",
-                result.published,
+                "pg_delivery: published %d outbox audit rows, %d publish jobs",
                 result.published_audits,
+                result.published_jobs,
             )
     return result
 
 
 async def _read_backlog() -> None:
-    """The memory and audit outbox backlogs for the pipeline gauges, first in the pass so
-    a pass that fails on ClickHouse still takes them."""
+    """The memory, audit outbox and publish kinds' backlogs for the pipeline gauges, first
+    in the pass so a pass that fails on ClickHouse still takes them."""
     from server.memory.store import pg_memory
     from server.observability import pg_pipeline
 
+    cap = settings.pg_backlog_count_cap
     try:
-        pg_pipeline.set_backlog("memory", await pg_memory.backlog(settings.pg_backlog_count_cap))
-        pg_pipeline.set_backlog(
-            "audit_outbox", await pg_memory.outbox_backlog(settings.pg_backlog_count_cap)
-        )
+        pg_pipeline.set_backlog("memory", await pg_memory.backlog(cap))
+        pg_pipeline.set_backlog("audit_outbox", await pg_memory.outbox_backlog(cap))
+        for publisher in PUBLISHERS:
+            pg_pipeline.set_backlog(publisher.source, await pg_publish_jobs.backlog(publisher, cap))
     except Exception as e:  # noqa: BLE001 — the pass's publishes must not wait on a gauge
         log.warning("pg_delivery: backlog not read: %s", error_summary(e))

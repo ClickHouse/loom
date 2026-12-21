@@ -2,7 +2,8 @@
  * The org's trackers in one place on the Repositories page — every tracker with its state
  * in plain words, the repositories it lists, its scopes and counts; when the deployment
  * serves self-service, Check for any caller of a registry tracker and, for its admin, Edit
- * mapping / Rotate / Retire. Adding one starts here too, for anyone signed in (not only a
+ * mapping / Rotate / Retire, and Edit audience for an admin of one of its private
+ * namespaces. Adding one starts here too, for anyone signed in (not only a
  * repository's maintainer), when the deployment serves self-service. Reads nothing of its
  * own: the page's one `tracker.source.list`.
  */
@@ -14,11 +15,14 @@ import { fmtInt, relativeTime } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
 import {
   canAdminister,
+  feedUnfilled,
   freshnessOf,
   operatorOwned,
   trackerAnchor,
   trackerStatus,
   trackerVerbs,
+  UNFILLED_BADGE,
+  UNFILLED_NOTE,
   type TrackerSource,
   type TrackerSourceCheckResult,
   type TrackerTone,
@@ -39,6 +43,10 @@ const RetireSourceDialog = lazy(() =>
 const EditMappingDialog = lazy(() =>
   import("../flows/TrackerSourceDialogs").then((m) => ({ default: m.EditMappingDialog })),
 );
+const EditAudienceDialog = lazy(() =>
+  import("../flows/TrackerSourceDialogs").then((m) => ({ default: m.EditAudienceDialog })),
+);
+const AudienceChecks = lazy(() => import("../flows/TrackerSourceDialogs").then((m) => ({ default: m.AudienceChecks })));
 
 const TONE_STATE: Record<TrackerTone, BadgeState> = {
   ok: "success",
@@ -126,11 +134,12 @@ function TrackerRow({
   const whoami = useStore((st) => st.whoami);
   const verbs = trackerVerbs(s, org, whoami);
   const f = freshnessOf(s);
+  const unfilled = feedUnfilled(s);
   const repos = [...new Set(s.namespaces.flatMap((n) => n.repos))];
   const [check, setCheck] = useState<{ busy: boolean; result?: TrackerSourceCheckResult; error?: string }>({
     busy: false,
   });
-  const [dialog, setDialog] = useState<"rotate" | "retire" | "mapping" | null>(null);
+  const [dialog, setDialog] = useState<"rotate" | "retire" | "mapping" | "audience" | null>(null);
   const runCheck = async () => {
     setCheck({ busy: true });
     try {
@@ -148,6 +157,7 @@ function TrackerRow({
             <TipTarget tip={status.detail}>
               <Badge text={status.label} state={TONE_STATE[status.tone]} size="sm" />
             </TipTarget>
+            {unfilled && <Badge text={UNFILLED_BADGE} state="warning" size="sm" />}
             <span className="text-xs text-text-muted">
               {operatorOwned(s) ? "set up by the operator" : "added from the dashboard"}
             </span>
@@ -172,6 +182,7 @@ function TrackerRow({
               </>
             )}
           </p>
+          {unfilled && <p className="text-xs text-text-muted mt-1">{UNFILLED_NOTE}</p>}
           {status.tone !== "ok" && (
             <p className={`text-xs mt-1 ${status.tone === "danger" ? "text-danger" : "text-text-muted"}`}>
               {status.detail}
@@ -219,6 +230,12 @@ function TrackerRow({
                 {verbs.reason && <span className="text-xs text-text-muted basis-full">{verbs.reason}</span>}
               </>
             )}
+            {/* Admin of one private namespace is enough: the audience is that namespace's */}
+            {verbs.audience.length > 0 && (
+              <Button type="empty" htmlType="button" onClick={() => setDialog("audience")}>
+                Edit audience
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -230,10 +247,25 @@ function TrackerRow({
       {check.result && (
         <div className="mt-3 border-t border-border pt-3" role="status">
           {!check.result.reachable ? (
-            <p className="text-xs text-danger">Couldn't reach it: {check.result.contract.summary}</p>
+            <>
+              <p className="text-xs text-danger">Couldn't reach it: {check.result.contract.summary}</p>
+              {check.result.audiences && check.result.audiences.length > 0 && (
+                <Suspense fallback={null}>
+                  <div className="mt-2">
+                    <AudienceChecks checks={check.result.audiences} />
+                  </div>
+                </Suspense>
+              )}
+            </>
           ) : (
             <Suspense fallback={null}>
-              <ContractReportView report={check.result.contract} templates={check.result.view_templates} />
+              <ContractReportView
+                report={check.result.contract}
+                templates={check.result.view_templates}
+                audiences={check.result.audiences}
+                readiness={check.result.readiness}
+                ids={check.result}
+              />
             </Suspense>
           )}
         </div>
@@ -265,6 +297,24 @@ function TrackerRow({
             source={{ name: s.name, database: s.database, mode: s.mode, mapping: s.mapping, repos }}
             onSaved={() => {
               toast(`${s.name}: mapping saved; reads follow within a minute`, "ok");
+              onChanged();
+            }}
+          />
+        </Suspense>
+      )}
+      {dialog === "audience" && (
+        <Suspense fallback={null}>
+          <EditAudienceDialog
+            open
+            onOpenChange={(v) => {
+              if (!v) setDialog(null);
+            }}
+            org={org}
+            name={s.name}
+            namespaces={s.namespaces}
+            choices={verbs.audience}
+            onSaved={() => {
+              toast(`${s.name}: audience saved`, "ok");
               onChanged();
             }}
           />

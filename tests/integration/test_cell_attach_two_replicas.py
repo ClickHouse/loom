@@ -45,6 +45,7 @@ from tests.integration._resources import unique_org
 from tests.integration._spawn import ROOT, loom_server
 from tests.integration.test_cell_attach import (
     _args,
+    _insert_mirror_rows,
     _mode,
     _placed,
     _row,
@@ -292,9 +293,8 @@ async def _live(ch: Any, identities: list[dict[str, Any]], mode: str) -> None:
     async with asyncio.timeout(_WAIT_S):
         while True:
             rows = await instances.read_live(ch, all_deployments=True)
-            # KeeperMap PRIMARY KEY instance_id: one current row, no merge ordering.
-            cells = await ch.query_all(f"SELECT * FROM {instances.CELL_TABLE}")
-            by_id = {r["instance_id"]: r for r in cells}
+            # The cell's Postgres keeps one row an instance id.
+            by_id = await instances.read_cell_rows(sorted(expected))
             if {r["instance_id"] for r in rows} == expected and all(
                 i["instance"] in by_id
                 and by_id[i["instance"]]["tenancy_mode"] == mode
@@ -306,10 +306,10 @@ async def _live(ch: Any, identities: list[dict[str, Any]], mode: str) -> None:
             ):
                 break
             await asyncio.sleep(0.2)
-    processes = await ch.query_all(
-        f"SELECT instance_id, pid FROM {instances.TABLE} "
-        "WHERE instance_id IN {ids:Array(String)}",
-        {"ids": sorted(expected)},
+    # Under the Postgres authority the instance rows are the cell's Postgres's too.
+    processes = await pg.fetch(
+        "SELECT instance_id, pid FROM loom.instances WHERE instance_id = ANY($1::text[])",
+        sorted(expected),
     )
     pids = {r["instance_id"]: int(r["pid"]) for r in processes}
     boot = await asyncio.to_thread(Path("/proc/sys/kernel/random/boot_id").read_text)
@@ -452,8 +452,8 @@ async def test_attach_with_two_live_api_replicas(
                     )
                     await _live(stores["ch"], identities, "recording")
                     await pg.execute("INSERT INTO loom.tenancy (org) VALUES ($1)", org)
-                    await stores["ch"].insert(
-                        "loom.namespaces", [{"org": org, "namespace": "n", "owner_email": ""}]
+                    await _insert_mirror_rows(
+                        stores["ch"], [{"org": org, "namespace": "n", "owner_email": ""}]
                     )
                     capsys.readouterr()
                     assert (
@@ -466,12 +466,11 @@ async def test_attach_with_two_live_api_replicas(
                         == 0
                     )
                     # Attach returns only once both replicas report `enforced`: one read.
-                    reported = await stores["ch"].query_all(
-                        f"SELECT tenancy_mode FROM {instances.CELL_TABLE} "
-                        "WHERE has({ids:Array(String)}, instance_id)",
-                        {"ids": [i["instance"] for i in identities]},
-                    )
-                    assert [r["tenancy_mode"] for r in reported] == ["enforced", "enforced"]
+                    reported = await instances.read_cell_rows([i["instance"] for i in identities])
+                    assert [r["tenancy_mode"] for r in reported.values()] == [
+                        "enforced",
+                        "enforced",
+                    ]
                     assert json.loads(capsys.readouterr().out)["state"] == "serving"
                     assert await _mode() == "enforced"
                     row = await _row()

@@ -2,10 +2,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
-import { curatorStatus, type CuratorOpinion } from "../../api/curator";
-import { toast, toastError } from "../../components/Toast";
-import type { MemoryById, MemoryProposal, ProposalCitationCheck, SuiteChecks } from "../../api";
+import { curatorOpinionsRequest, curatorStatus, type CuratorOpinion, type CuratorRequest } from "../../api/curator";
+import { toast, toastError, toastErrorLine, toastWithId } from "../../components/Toast";
+import type { MemoryById, MemoryProposal, ProposalCitationCheck, ProposalDecision, SuiteChecks } from "../../api";
 import { FOUND_NOTE } from "../../lib/citationReasons";
+import { errorLine } from "../../lib/errorWords";
+import { ApiError } from "../../lib/errors";
 import { useStore } from "../../lib/state";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { axeViolations } from "../../test/axe";
@@ -13,7 +15,13 @@ import { opNames, repositoryText } from "../../test/opNames";
 import { ProposalsPanel } from "./Proposals";
 import { getSuiteAt, readSuiteResults, type SuiteResults } from "../../api/suiteResults";
 
-vi.mock("../../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
+vi.mock("../../components/Toast", () => ({
+  toast: vi.fn(),
+  toastError: vi.fn(),
+  toastErrorLine: vi.fn(),
+  toastWithId: vi.fn(),
+  ToastViewport: () => null,
+}));
 vi.mock("../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api")>();
   return {
@@ -22,6 +30,8 @@ vi.mock("../../api", async (importOriginal) => {
     listProposals: vi.fn(),
     decideProposals: vi.fn(async () => ({ decided: 1, results: [] })),
     isSingleUser: vi.fn(() => false),
+    // The panel's one read on open, of whether the namespace is the caller's own.
+    getNamespace: vi.fn(),
   };
 });
 // The review's Suite checks panel reads on open: no suite covers a key unless a test says so.
@@ -35,6 +45,7 @@ vi.mock("../../api/suiteResults", () => ({
 vi.mock("../../api/curator", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/curator")>()),
   curatorStatus: vi.fn(),
+  curatorOpinionsRequest: vi.fn(),
 }));
 
 const P: MemoryProposal = {
@@ -65,6 +76,14 @@ const COVERED: MemoryProposal = { ...P, checks: checks() };
 /** A reason as the server words it. */
 const READY = { code: "policy_ready", title: "Meets the evidence thresholds" };
 const SCOPE = { org: "acme", namespace: "team" };
+/** Why a text is not decided while another listed proposal of its key lists its hash. */
+const HASH_LISTED_ELSEWHERE =
+  "Another pending proposal of this key holds this text, so a decision cannot name this one.";
+/** Why a text whose hash is not the listed one is not decided while another proposal holds its key. */
+const HASH_NOT_LISTED =
+  "This text does not match the list. Refresh the list; if it still differs, reject it from its checkbox, or decide it once it is the key's only proposal.";
+/** The line under each row of a key that more than one row with a checkbox holds. */
+const ONE_PER_BATCH = "More than one proposal holds this key; a batch takes one of them.";
 const HOME = "/admin/review_queue?tab=proposals";
 const address = () => window.location.pathname + window.location.search;
 
@@ -81,6 +100,8 @@ beforeEach(() => {
   resetNamespaceRoleCache();
   signIn("admin");
   listed = [];
+  // Not the caller's own namespace unless a test says so.
+  vi.mocked(api.getNamespace).mockResolvedValue(null);
   // No opinion unless a test says so.
   vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [] } });
   vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) =>
@@ -221,7 +242,8 @@ describe("ProposalsPanel", () => {
       ),
     );
     expect(await screen.findByText("No proposals")).toBeInTheDocument();
-  });
+    // The file's first draw of the panel and of the review dialog.
+  }, 15_000);
 
   it("with sign-in off, only the single user of a local server accepts", async () => {
     // Fails when a server without sign-in that others may reach offers an acceptance the
@@ -235,6 +257,8 @@ describe("ProposalsPanel", () => {
     expect(refused).toHaveAttribute("aria-disabled", "true");
     expect(refused).toHaveAccessibleDescription("Acceptance needs an authenticated human administrator.");
     cleanup();
+    // The panel opens afresh, at an address that names no proposal.
+    window.history.replaceState(null, "", HOME);
 
     vi.mocked(api.isSingleUser).mockReturnValue(true);
     await show([P]);
@@ -334,7 +358,30 @@ describe("ProposalsPanel", () => {
     await open();
     await userEvent.click(screen.getByRole("button", { name: "Reject" }));
     await waitFor(() => expect(useStore.getState().reviewDecisions).toBe(before + 1));
-    expect(toast).toHaveBeenCalledWith("Rejected", "ok");
+    expect(toast).toHaveBeenCalledWith("Rejected", "ok", expect.objectContaining({ action: expect.anything() }));
+  });
+
+  // Fails if a rejection offers no Undo, or its Undo reopens another key or under another
+  // hash than the one the rejection sent: a rejection is undone in one click.
+  it("a rejection's toast offers Undo, which reopens the key at the hash it was rejected with", async () => {
+    const shown = "c".repeat(64);
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(P, { content_sha256: shown, version: 2 }));
+    await show([P]);
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Rejected", "ok", expect.anything()));
+    const undo = vi.mocked(toast).mock.calls.find(([msg]) => msg === "Rejected")?.[2]?.action;
+    expect(undo?.label).toBe("Undo");
+    const before = useStore.getState().reviewDecisions;
+    undo?.run();
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenLastCalledWith(SCOPE, ["deploy_window"], "reopen", {
+        deploy_window: shown,
+      }),
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Back in the queue", "ok"));
+    expect(useStore.getState().reviewDecisions).toBe(before + 1);
   });
 
   it("shows a high proposal as sensitive, and the toolbar says the list is cut", async () => {
@@ -628,15 +675,41 @@ describe("ProposalsPanel", () => {
     expect(within(dialog).queryByText(/not evidence/)).toBeNull();
   });
 
-  it("leaves the rows as they are when the opinions cannot be read", async () => {
+  it("leaves the rows as they are when the opinions cannot be read, and offers Retry", async () => {
+    // Fails when the failure draws an alert or a toast over a list that is whole without
+    // the opinions, names a request the tab never read, or leaves no way to read again.
     vi.mocked(curatorStatus).mockRejectedValue(new Error("no answer"));
     await show([P]);
-    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
+    const state = screen.getByTestId("opinions-request-state");
+    await waitFor(() => expect(state).toHaveTextContent(/^Couldn't load the model's opinions: no answer$/));
+    expect(curatorStatus).toHaveBeenCalledTimes(1);
     expect(opinionLine("deploy_window")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(2));
     const dialog = await open();
     expect(within(dialog).queryByText("Model opinion")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("a list that cannot be read shows its own Retry alone", async () => {
+    // Fails when the tab draws two buttons named Retry, the opinions' above the list's.
+    vi.mocked(curatorStatus).mockRejectedValue(new Error("no answer"));
+    await show([P]);
+    const state = screen.getByTestId("opinions-request-state");
+    await waitFor(() => expect(state).toHaveTextContent("Couldn't load the model's opinions: no answer"));
+    vi.mocked(api.listProposals).mockRejectedValueOnce(new Error("down"));
+    await userEvent.click(screen.getByRole("button", { name: "Oldest first" }));
+    await screen.findByText("Couldn't load proposals");
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    expect(state).toBeEmptyDOMElement();
+
+    // The list read again has rows whose opinions the tab reads, and says so when it cannot.
+    vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: [P], total: 1 });
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(state).toHaveTextContent("Couldn't load the model's opinions: no answer"));
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
   });
 
   it("keeps the opinion lines while the list is read again", async () => {
@@ -665,13 +738,17 @@ describe("ProposalsPanel", () => {
     expect(opinionLine("deploy_window")).toBeNull();
     expect(opinionLine("standup_time")).not.toBeNull();
 
-    // A read that fails leaves the rows without the line.
+    // A read that fails is no word that the opinions are gone: the rows keep their lines,
+    // and the tab offers to read again.
     await userEvent.click(screen.getByRole("button", { name: "Newest first" }));
     await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(3));
     await act(async () => {});
     expect(opinionLine("standup_time")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     await act(async () => fail(new Error("no answer")));
-    expect(opinionLine("standup_time")).toBeNull();
+    expect(opinionLine("standup_time")).not.toBeNull();
+    expect(opinionLine("deploy_window")).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
 
   it("shows no advice for an answer without the fields", async () => {
@@ -698,6 +775,58 @@ describe("ProposalsPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Accept reviewed fact" }));
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith("Accepted; it contradicts another fact, so it waits in Conflicts", "ok"),
+    );
+  });
+
+  /** Accepts `P` from its review over an answer whose result carries `over`. */
+  const acceptOver = async (over: Partial<ProposalDecision>) => {
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 1,
+      results: [{ memory_key: "deploy_window", decided: true, status: "active", reason: "", ...over }],
+    });
+    await show([P]);
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "Accept reviewed fact" }));
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+  };
+  const verdicts = (found: number, missed: number) => ({
+    checked: true,
+    verdict_counts: { found, not_in_cited_revision: missed, unchecked: 0 },
+  });
+
+  it("an accept with a citation not found says so in a toast that stays", async () => {
+    // Fails when the server's check after an acceptance reaches no screen, when the toast
+    // names no key once the review is closed, or when it leaves on a clock.
+    await acceptOver({ citation_check: verdicts(3, 2) });
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledWith("Accepted deploy_window. 2 of its 5 citations were not found.", "info", {
+      stays: true,
+    });
+  });
+
+  it("an accept whose citations were found, were not checked, or that cites nothing toasts as before", async () => {
+    // Fails when a check that found everything, or one that did not run, is said to have
+    // missed a citation.
+    for (const citation_check of [verdicts(3, 0), { checked: false, reason: "over_budget" }, null]) {
+      await acceptOver({ citation_check });
+      expect(toast).toHaveBeenCalledTimes(1);
+      expect(toast).toHaveBeenCalledWith("Accepted", "ok");
+      cleanup();
+      vi.mocked(toast).mockClear();
+      // The panel opens afresh, at an address that names no proposal.
+      window.history.replaceState(null, "", HOME);
+    }
+  });
+
+  it("a conflicted accept with a citation not found says both", async () => {
+    // Fails when the citation sentence replaces where the accepted fact waits, or the
+    // other way round.
+    await acceptOver({ status: "conflicted", citation_check: verdicts(2, 1) });
+    expect(toast).toHaveBeenCalledWith(
+      "Accepted deploy_window; it contradicts another fact, so it waits in Conflicts. 1 of its 3 citations was not found.",
+      "info",
+      { stays: true },
     );
   });
 
@@ -745,10 +874,46 @@ describe("ProposalsPanel", () => {
       "2000-01-01T00:00:00.000Z",
     );
     expect(fact(dialog, "Graded runs")).toHaveTextContent("4 passed · 1 failed");
-    expect(fact(dialog, "Graded runs")).toHaveTextContent("Graded runs relied on this key, not on this exact text.");
     const text = within(dialog).getByText("The complete proposal text");
     const facts = fact(dialog, "Graded runs").closest("dl") as HTMLElement;
     expect(facts.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("the review says the runs started after this text was written", async () => {
+    await show([{ ...P, graded_passes: 4, graded_fails: 1, graded_set_aside: 0 }]);
+    const runs = fact(await open(), "Graded runs");
+    expect(runs).toHaveTextContent("4 passed · 1 failed");
+    expect(runs).toHaveTextContent("Graded runs that started after this text was written.");
+    expect(runs).not.toHaveTextContent("this key");
+    expect(runs).not.toHaveTextContent("set aside");
+  });
+
+  it("the review says no graded run started after this text was written when none did", async () => {
+    await show([{ ...P, graded_passes: 0, graded_fails: 0, graded_set_aside: 0, ready: "" }]);
+    const runs = fact(await open(), "Graded runs");
+    expect(runs).toHaveTextContent("No graded run started after this text was written.");
+    expect(runs).not.toHaveTextContent("passed");
+    expect(runs).not.toHaveTextContent("this key");
+    expect(runs).not.toHaveTextContent("set aside");
+  });
+
+  it.each([
+    [1, "1 earlier run was set aside."],
+    [3, "3 earlier runs were set aside."],
+  ])("runs set aside are counted in the review (%i)", async (setAside, sentence) => {
+    await show([{ ...P, graded_passes: 0, graded_fails: 0, graded_set_aside: setAside, ready: "" }]);
+    const runs = fact(await open(), "Graded runs");
+    expect(runs).toHaveTextContent("No graded run started after this text was written.");
+    expect(runs).toHaveTextContent(sentence);
+    expect(runs).not.toHaveTextContent("passed");
+  });
+
+  it("an answer without the field keeps the old sentence", async () => {
+    await show([{ ...P, graded_passes: 4, graded_fails: 1 }]);
+    const runs = fact(await open(), "Graded runs");
+    expect(runs).toHaveTextContent("Graded runs relied on this key, not on this exact text.");
+    expect(runs).not.toHaveTextContent("this text was written");
+    expect(runs).not.toHaveTextContent("set aside");
   });
 
   it("says no graded run has used the key when none has", async () => {
@@ -760,6 +925,7 @@ describe("ProposalsPanel", () => {
   });
 
   it("says so when the reader proposed it", async () => {
+    vi.mocked(api.getNamespace).mockResolvedValue({ review_policy: "independent" } as never);
     await show([{ ...P, actor: "human:Alice" }]);
     const dialog = await open();
     const by = fact(dialog, "Proposed by");
@@ -767,6 +933,17 @@ describe("ProposalsPanel", () => {
     expect(by).toHaveTextContent("You proposed this, so another administrator accepts it.");
     // A hint: the server's answer decides, so the decision stays available.
     expect(screen.getByRole("button", { name: "Accept reviewed fact" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  // Fails if the reader is told another administrator accepts their own proposal where the
+  // namespace does not require independent review, and so they accept it themselves.
+  it("says nothing of another administrator where the namespace requires no independent review", async () => {
+    vi.mocked(api.getNamespace).mockResolvedValue({ review_policy: "off" } as never);
+    await show([{ ...P, actor: "human:Alice" }]);
+    const dialog = await open();
+    const by = fact(dialog, "Proposed by");
+    expect(by).toHaveTextContent("a person");
+    expect(by).not.toHaveTextContent("another administrator");
   });
 
   it("shows no proposer for a server that sends none", async () => {
@@ -847,6 +1024,15 @@ describe("ProposalsPanel", () => {
     );
   });
 
+  // Fails when a rule named without its source reads as no copy, or names a source.
+  it("says the source is withheld when the server names the rule alone", async () => {
+    await show([{ ...P, copied_from: "", copy_rule: "shared@3" }]);
+    const dialog = await open();
+    expect(within(dialog).queryByText("Copied from")).toBeNull();
+    expect(fact(dialog, "Copied by")).toHaveTextContent(/^copy rule shared, revision 3; source withheld$/);
+    expect(fact(dialog, "Key").nextElementSibling).toHaveTextContent(/^Copied by$/);
+  });
+
   it("omits the line when the server names no rule's run", async () => {
     // A server a release behind sends neither field, and a proposal no rule's run wrote has
     // both empty. A source without a rule is no answer of the server: no line either.
@@ -856,6 +1042,7 @@ describe("ProposalsPanel", () => {
     for (const key of [P.memory_key, "standup_time", "pager_rota"]) {
       const dialog = await open(key);
       expect(within(dialog).queryByText("Copied from")).toBeNull();
+      expect(within(dialog).queryByText("Copied by")).toBeNull();
       expect(fact(dialog, "Key").nextElementSibling).toHaveTextContent(/^Proposed by$/);
       await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -869,9 +1056,7 @@ describe("ProposalsPanel", () => {
     vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
     await open();
     const reason = screen.getByRole("textbox", { name: "Reason for rejecting" });
-    expect(reason).toHaveAccessibleDescription(
-      "Optional. Kept on the rejected fact. A rejection cannot be undone: the fact has to be proposed again.",
-    );
+    expect(reason).toHaveAccessibleDescription("Optional. Kept on the rejected fact.");
     expect(reason).toHaveAttribute("maxlength", "512");
     await userEvent.type(reason, "  Out of date ");
     await userEvent.click(screen.getByRole("button", { name: "Reject" }));
@@ -938,23 +1123,119 @@ describe("ProposalsPanel", () => {
     );
   });
 
-  it("a key two proposals hold opens with neither decision available", async () => {
-    const other = { ...P, memory_id: "m2", agent: "cursor" };
-    const lone = { ...P, memory_id: "m3", memory_key: "standup_time" };
-    await show([P, other, lone]);
-    expect(screen.getAllByRole("button", { name: "deploy_window" })).toHaveLength(2);
+  it("a shared key is decided from its row", async () => {
+    // Fails when the review of a key two proposals hold offers no decision, or sends
+    // anything but the hash read for the row it opened.
+    const other = { ...P, memory_id: "m2", agent: "nightly-agent", content_sha256: "d".repeat(64) };
+    await show([P, other]);
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [P], total: 1 });
+    await userEvent.click(screen.getAllByRole("button", { name: "deploy_window" })[1]);
+    const dialog = await screen.findByRole("dialog", { name: "Review proposal" });
+    await within(dialog).findByText("The complete proposal text");
+    expect(api.getMemoryById).toHaveBeenCalledWith("acme", "m2");
+    for (const name of ["Reject", "Accept reviewed fact"])
+      expect(screen.getByRole("button", { name })).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        ["deploy_window"],
+        "reject",
+        { deploy_window: other.content_sha256 },
+        "",
+      ),
+    );
+    // The key's other proposal is still listed, and is accepted under its own hash.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "deploy_window" })).not.toHaveAttribute("aria-disabled"),
+    );
     await open();
-    // A decision names only the key, so neither of the two can take one; each says why.
+    await userEvent.click(screen.getByRole("button", { name: "Accept reviewed fact" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenLastCalledWith(
+        SCOPE,
+        ["deploy_window"],
+        "accept",
+        { deploy_window: P.content_sha256 },
+        "",
+      ),
+    );
+  });
+
+  it("offers no decision on a text whose hash is not the listed one while another proposal holds its key", async () => {
+    // Fails when a review sends a hash that names no pending row of a key several proposals
+    // hold: the server answers changed, and reading the text again cannot help.
+    const other = { ...P, memory_id: "m2", agent: "nightly-agent", content_sha256: "d".repeat(64) };
+    vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) =>
+      id === "m1" ? whole(P, { content_sha256: "e".repeat(64) }) : whole(other),
+    );
+    await show([P, other]);
+    const dialog = await open();
     for (const name of ["Reject", "Accept reviewed fact"]) {
-      const decision = screen.getByRole("button", { name });
-      expect(decision).toHaveAttribute("aria-disabled", "true");
-      expect(decision).toHaveAccessibleDescription(/More than one proposal holds this key/);
-      await userEvent.click(decision);
+      const button = within(dialog).getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(HASH_NOT_LISTED);
+      await userEvent.click(button);
     }
     expect(api.decideProposals).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await open("standup_time");
-    expect(screen.getByRole("button", { name: "Reject" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("decides a sensitive proposal of a key another proposal holds from its review", async () => {
+    // Fails when a review compares the hash of a sensitive row, which the list does not serve:
+    // with no checkbox, the dashboard could not decide that row at all.
+    const high = { ...P, sensitivity: "high" as const, value_preview: "", content_sha256: "" };
+    const other = { ...P, memory_id: "m2", agent: "nightly-agent", content_sha256: "d".repeat(64) };
+    const read = "e".repeat(64);
+    vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) =>
+      id === "m1" ? whole(high, { content_sha256: read }) : whole(other),
+    );
+    await show([high, other]);
+    const dialog = await open();
+    for (const name of ["Reject", "Accept reviewed fact"])
+      expect(within(dialog).getByRole("button", { name })).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(SCOPE, ["deploy_window"], "reject", { deploy_window: read }, ""),
+    );
+  });
+
+  it("offers no decision on a text that another listed proposal of its key lists", async () => {
+    // Fails when a review sends, for the row it read, the hash the list serves for another
+    // row of the key: the server decides that row, or neither.
+    const other = { ...P, memory_id: "m2", agent: "nightly-agent", content_sha256: "d".repeat(64) };
+    // The full read of the first row answers the hash listed for the second.
+    vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) =>
+      id === "m1" ? whole(P, { content_sha256: other.content_sha256 }) : whole(other),
+    );
+    await show([P, other]);
+    const dialog = await open();
+    for (const name of ["Reject", "Accept reviewed fact"]) {
+      const button = within(dialog).getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(HASH_LISTED_ELSEWHERE);
+      await userEvent.click(button);
+    }
+    // No reason is typed for a rejection that cannot be sent.
+    expect(within(dialog).getByRole("textbox", { name: "Reason for rejecting" })).toBeDisabled();
+    expect(api.decideProposals).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    // The read of the second row answers its own listed hash, which names it.
+    await userEvent.click(screen.getAllByRole("button", { name: "deploy_window" })[1]);
+    await within(await screen.findByRole("dialog", { name: "Review proposal" })).findByText(
+      "The complete proposal text",
+    );
+    for (const name of ["Reject", "Accept reviewed fact"])
+      expect(screen.getByRole("button", { name })).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        ["deploy_window"],
+        "reject",
+        { deploy_window: other.content_sha256 },
+        "",
+      ),
+    );
   });
 
   it("opening a proposal writes its key to the address and closing drops it", async () => {
@@ -1021,7 +1302,8 @@ describe("ProposalsPanel", () => {
     expect(screen.getByRole("table", { name: "Proposals" }).closest("[tabindex='-1']")).toHaveFocus();
   });
 
-  it("a key several proposals hold says how many and opens no dialog", async () => {
+  it("a link to a shared key shows the notice", async () => {
+    // Fails when a link that names a key, and no row of it, opens one of the key's proposals.
     const other = { ...P, memory_id: "m2", agent: "cursor" };
     showLinked("deploy_window", [P, other], { proposals: [P, other], total: 2 });
     await notice("2 pending proposals hold this key, so this link opens none of them.");
@@ -1119,6 +1401,12 @@ const THIRD: MemoryProposal = {
   value_preview: "Roll back before asking",
 };
 
+/** Another pending proposal under the key of `P`, with its own listed hash. */
+const TWIN: MemoryProposal = { ...P, memory_id: "m4", agent: "nightly-agent", content_sha256: "d".repeat(64) };
+
+/** The checkboxes of the rows under the key of `P`, in the list's order. */
+const siblings = () => screen.getAllByRole("checkbox", { name: "Select deploy_window" });
+
 /** Ticks the checkbox of each key. */
 async function pick(...keys: string[]) {
   for (const key of keys) await userEvent.click(screen.getByRole("checkbox", { name: `Select ${key}` }));
@@ -1203,21 +1491,110 @@ describe("a batch of proposals", () => {
     expect(api.getMemoryById).not.toHaveBeenCalled();
   });
 
-  it("a shared-key row and a sensitive row take no checkbox, and each says why", async () => {
+  it("a sensitive row takes no checkbox and says why", async () => {
     // Fails when a row the batch cannot name by its listed hash can be selected.
-    const twin = { ...P, memory_id: "m4", agent: "cursor" };
     const high = { ...P, memory_id: "m5", memory_key: "door_code", value_preview: "", sensitivity: "high" as const };
-    await show([P, twin, high, SECOND]);
-    expect(screen.getAllByRole("checkbox")).toHaveLength(1);
-    expect(screen.getByRole("checkbox", { name: "Select standup_time" })).toBeInTheDocument();
-    const row = (name: string, nth = 0) => screen.getAllByRole("button", { name })[nth].closest("tr") as HTMLElement;
+    await show([P, high, SECOND]);
+    expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+    const row = (name: string) => screen.getByRole("button", { name }).closest("tr") as HTMLElement;
+    expect(within(row("door_code")).queryByRole("checkbox")).toBeNull();
     expect(within(row("door_code")).getByText("Sensitive proposals are decided one at a time.")).toBeInTheDocument();
-    for (const nth of [0, 1])
-      expect(within(row("deploy_window", nth)).getByText(/More than one proposal holds this key/)).toBeInTheDocument();
-    expect(within(row("standup_time")).queryByText(/one at a time|More than one proposal/)).toBeNull();
-    // Select all takes the one row that can be in a batch.
+    expect(within(row("standup_time")).queryByText(/one at a time/)).toBeNull();
+    // Select all takes the rows that can be in a batch.
+    await pick("deploy_window", "standup_time");
+    expect(screen.getByRole("checkbox", { name: "Select all 2 on this page" })).toBeChecked();
+  });
+
+  it("the sibling of a selected row cannot be selected", async () => {
+    // Fails when two rows of one key enter one batch: by a tick, by Space on the row's key
+    // or by Select all.
+    await show([P, TWIN, SECOND]);
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [P, TWIN, SECOND], total: 3 });
+    expect(siblings()).toHaveLength(2);
+    for (const box of siblings()) expect(box).toBeEnabled();
+    // Each row of the key says that a batch takes one of them, ticked or not; the row of
+    // another key says nothing.
+    const first = screen.getAllByRole("button", { name: "deploy_window" })[0];
+    expect(screen.getAllByText(ONE_PER_BATCH)).toHaveLength(2);
+    await userEvent.click(siblings()[1]);
+    expect(siblings()[1]).toBeChecked();
+    expect(screen.getAllByText(ONE_PER_BATCH)).toHaveLength(2);
+    // The row above holds the same key: its checkbox is described by that line.
+    expect(siblings()[0]).toBeDisabled();
+    expect(siblings()[0]).toHaveAccessibleDescription(ONE_PER_BATCH);
+    expect(within(first.closest("tr") as HTMLElement).getByText(ONE_PER_BATCH)).toBeInTheDocument();
+    await userEvent.click(siblings()[0]);
+    first.focus();
+    await userEvent.keyboard(" ");
+    expect(siblings()[0]).not.toBeChecked();
+    // Select all takes one row of each key, and keeps the row already selected.
+    const all = screen.getByRole("checkbox", { name: "Select all 2 on this page" });
+    await userEvent.click(all);
+    expect(all).toBeChecked();
+    expect(siblings()[0]).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Select standup_time" })).toBeChecked();
+    // The plan holds one row of the key, under that row's listed hash.
+    const dialog = await plan("Reject");
+    expect(within(dialog).getAllByText("deploy_window")).toHaveLength(1);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 2 proposals" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        ["deploy_window", "standup_time"],
+        "reject",
+        { deploy_window: TWIN.content_sha256, standup_time: SECOND.content_sha256 },
+        "",
+      ),
+    );
+  });
+
+  it("leaves out of the rejection a row whose hash another listed proposal of its key lists", async () => {
+    // Fails when a rejection sends a listed hash that another row of the key lists too: the
+    // server may decide that row instead, or neither.
+    await show([P, { ...TWIN, content_sha256: P.content_sha256 }, SECOND]);
+    await userEvent.click(siblings()[0]);
     await pick("standup_time");
-    expect(screen.getByRole("checkbox", { name: "Select all 1 on this page" })).toBeChecked();
+    const dialog = await plan("Reject");
+    expect(item(dialog, "deploy_window")).toHaveTextContent(`Left out. ${HASH_LISTED_ELSEWHERE}`);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 1 proposal" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        ["standup_time"],
+        "reject",
+        { standup_time: SECOND.content_sha256 },
+        "",
+      ),
+    );
+  });
+
+  it("a Shift-click over the sibling of a selected row leaves it out", async () => {
+    // Fails when a range takes both rows of a key.
+    await show([P, TWIN, THIRD, SECOND]);
+    await userEvent.click(siblings()[0]);
+    // A Shift-click. userEvent.setup() would leave a clipboard stub on navigator that a
+    // later test of this file cannot replace.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select standup_time" }), { shiftKey: true });
+    // The range took the row of another key between the two.
+    expect(screen.getByRole("checkbox", { name: "Select rollback_rule" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Select standup_time" })).toBeChecked();
+    expect(siblings()[0]).toBeChecked();
+    expect(siblings()[1]).not.toBeChecked();
+    expect(siblings()[1]).toBeDisabled();
+    expect(screen.getAllByText("3 selected").length).toBeGreaterThan(0);
+  });
+
+  it("unticking a row gives its sibling's checkbox back", async () => {
+    // Fails when a row stays unavailable after the selected row of its key is unticked.
+    await show([P, TWIN]);
+    await userEvent.click(siblings()[0]);
+    expect(siblings()[1]).toBeDisabled();
+    await userEvent.click(siblings()[0]);
+    expect(siblings()[1]).toBeEnabled();
+    expect(siblings()[1]).toHaveAccessibleDescription("");
+    await userEvent.click(siblings()[1]);
+    expect(siblings()[1]).toBeChecked();
+    expect(siblings()[0]).toBeDisabled();
   });
 
   it("the reject plan lists each preview, starts on Cancel and sends the listed hashes", async () => {
@@ -1231,9 +1608,6 @@ describe("a batch of proposals", () => {
     expect(item(dialog, "standup_time")).toHaveTextContent("Standup is at ten");
     expect(item(dialog, "standup_time")).toHaveTextContent("bob@example.com");
     expect(within(dialog).queryByText("rollback_rule")).toBeNull();
-    expect(
-      within(dialog).getByText("A rejection cannot be undone: a rejected fact has to be proposed again."),
-    ).toBeInTheDocument();
     const reason = within(dialog).getByRole("textbox", { name: "Reason for rejecting" });
     expect(reason).toHaveAccessibleDescription("Optional. Kept on each rejected fact.");
     expect(reason).toHaveAttribute("maxlength", "512");
@@ -1252,6 +1626,257 @@ describe("a batch of proposals", () => {
       ),
     );
     expect(api.decideProposals).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails if a batch rejection's Undo is a toast behind the plan, reopens a key the server
+  // did not reject or under another hash, counts what came back wrongly, words a key the
+  // reopen left in the Mine view's words, or leaves the list as it was.
+  it("a batch rejection's result offers Undo, which reopens the rejected rows and reads the list again", async () => {
+    vi.mocked(api.decideProposals)
+      .mockResolvedValueOnce({
+        decided: 2,
+        results: [
+          { memory_key: "deploy_window", decided: true, status: "rejected", reason: "" },
+          { memory_key: "standup_time", decided: true, status: "rejected", reason: "" },
+          { memory_key: "rollback_rule", decided: false, status: "proposed", reason: "", code: "changed" },
+        ],
+      })
+      .mockResolvedValueOnce({
+        decided: 1,
+        results: [
+          { memory_key: "deploy_window", decided: true, status: "proposed", reason: "" },
+          // Accepted since: not waiting, and not rejected either.
+          { memory_key: "standup_time", decided: false, status: "active", reason: "", code: "not_rejected" },
+        ],
+      });
+    await show([P, SECOND, THIRD]);
+    await pick("deploy_window", "standup_time", "rollback_rule");
+    const dialog = await plan("Reject");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 3 proposals" }));
+    const undo = await within(dialog).findByRole("button", { name: "Undo" });
+    expect(toast).not.toHaveBeenCalledWith(expect.stringMatching(/^Rejected/), "ok", expect.anything());
+    const reads = vi.mocked(api.listProposals).mock.calls.length;
+    await userEvent.click(undo);
+    await waitFor(() => expect(api.decideProposals).toHaveBeenCalledTimes(2));
+    expect(api.decideProposals).toHaveBeenLastCalledWith(SCOPE, ["deploy_window", "standup_time"], "reopen", {
+      deploy_window: P.content_sha256,
+      standup_time: SECOND.content_sha256,
+    });
+    expect(
+      await within(dialog).findByText(
+        "Back in the queue: 1 of 2. Not reopened: standup_time: Not rejected, so there is nothing to bring back.",
+      ),
+    ).toBeInTheDocument();
+    // The rejection's own result stays above its list of what it left undecided.
+    expect(within(dialog).getByText("Rejected 2 of 3")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Undo" })).toBeNull();
+    expect(document.activeElement?.textContent).toBe("Close");
+    await waitFor(() => expect(vi.mocked(api.listProposals).mock.calls.length).toBeGreaterThan(reads));
+  });
+
+  // Fails if a batch Undo that may pass (retryable, a rate limit, a sign-in in another tab)
+  // takes its Undo away or the focus from it, a running Undo does not say so or lets Escape
+  // close the plan, or a 422 that is not an older server's refusal of `reopen` reads as one.
+  it("a batch Undo that may pass stays offered, and a 422 of this build is an error", async () => {
+    let answer: (e: unknown) => void = () => {};
+    vi.mocked(api.decideProposals)
+      .mockResolvedValueOnce({
+        decided: 1,
+        results: [{ memory_key: "deploy_window", decided: true, status: "rejected", reason: "" }],
+      })
+      .mockRejectedValueOnce(
+        new ApiError({ status: 409, code: "CONFLICT", message: "busy", detail: { retryable: true } }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            answer = reject;
+          }),
+      )
+      .mockRejectedValueOnce(new ApiError({ status: 401, code: "SIGNED_IN_ELSEWHERE", message: "signed in again" }))
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "VALIDATION_FAILED",
+          message: "memory_keys hold more than 500 pending proposals; send fewer keys",
+        }),
+      );
+    await show([P, SECOND, THIRD]);
+    await pick("deploy_window");
+    const dialog = await plan("Reject");
+    await userEvent.click(within(dialog).getByRole("button", { name: /^Reject 1 proposal/ }));
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Undo" }));
+    const failed = await within(dialog).findByText(/^Undo failed: /);
+    const undo = within(dialog).getByRole("button", { name: "Undo" });
+    expect(undo).toHaveFocus();
+    // While the retry runs the line says so and the plan stays open; a rate limit may pass too.
+    await userEvent.click(undo);
+    expect(failed).toHaveTextContent("Undoing…");
+    await userEvent.keyboard("{Escape}");
+    expect(dialog).toBeInTheDocument();
+    await act(async () => answer(new ApiError({ status: 429, code: "RATE_LIMITED", message: "slow down" })));
+    expect(failed).toHaveTextContent(/^Undo failed: /);
+    expect(within(dialog).getByRole("button", { name: "Undo" })).toHaveFocus();
+    // So may a sign-in in another tab.
+    await userEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(api.decideProposals).toHaveBeenCalledTimes(4));
+    expect(await within(dialog).findByRole("button", { name: "Undo" })).toHaveFocus();
+    expect(failed).toHaveTextContent(/^Undo failed: /);
+    // A 422 of the current build is an error: no Undo again, and the reason is said.
+    await userEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(within(dialog).queryByRole("button", { name: "Undo" })).toBeNull());
+    expect(within(dialog).getByText(/^Undo failed: /)).not.toHaveTextContent("this deployment");
+    expect(document.activeElement?.textContent).toBe("Close");
+  });
+
+  // Fails if a failure that may have written takes its Undo away.
+  it.each([
+    ["a 502", new ApiError({ status: 502, code: "", message: "Bad Gateway" })],
+    ["a 504", new ApiError({ status: 504, code: "", message: "Gateway Timeout" })],
+    ["an unreadable answer", new ApiError({ status: 200, code: "ANSWER_UNREADABLE" })],
+  ])("a batch Undo after %s is offered again", async (_case, error) => {
+    vi.mocked(api.decideProposals)
+      .mockResolvedValueOnce({
+        decided: 1,
+        results: [{ memory_key: "deploy_window", decided: true, status: "rejected", reason: "" }],
+      })
+      .mockRejectedValueOnce(error);
+    await show([P, SECOND, THIRD]);
+    await pick("deploy_window");
+    const dialog = await plan("Reject");
+    await userEvent.click(within(dialog).getByRole("button", { name: /^Reject 1 proposal/ }));
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Undo" }));
+    expect(await within(dialog).findByText(/^Undo failed: /)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Undo" })).toHaveFocus();
+  });
+
+  // Fails if a retry after a failure that wrote nothing (a rate limit) counts as back a key
+  // that waits again under a proposal written since.
+  it("a batch Undo retried after a rate limit leaves a newer proposal of a key out", async () => {
+    vi.mocked(api.decideProposals)
+      .mockResolvedValueOnce({
+        decided: 1,
+        results: [{ memory_key: "deploy_window", decided: true, status: "rejected", reason: "" }],
+      })
+      .mockRejectedValueOnce(new ApiError({ status: 429, code: "RATE_LIMITED", message: "slow down" }))
+      .mockResolvedValueOnce({
+        decided: 0,
+        results: [
+          { memory_key: "deploy_window", decided: false, status: "proposed", reason: "", code: "not_rejected" },
+        ],
+      });
+    await show([P, SECOND, THIRD]);
+    await pick("deploy_window");
+    const dialog = await plan("Reject");
+    await userEvent.click(within(dialog).getByRole("button", { name: /^Reject 1 proposal/ }));
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Undo" }));
+    await within(dialog).findByText(/^Undo failed: /);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
+    expect(
+      await within(dialog).findByText("Not reopened: deploy_window: Not rejected, so there is nothing to bring back."),
+    ).toBeInTheDocument();
+  });
+
+  // Fails if, on a retry after a lost answer, a key that answer already brought back reads
+  // as not reopened, or the count of the reasons not shown is not after the last one.
+  it("a retried batch Undo counts a key already waiting as back, and names three reasons then the rest", async () => {
+    const rows = ["k1", "k2", "k3", "k4", "k5", "k6"].map((key, n) => ({
+      ...P,
+      memory_id: `m${n}`,
+      memory_key: key,
+      content_sha256: String(n).repeat(64),
+    }));
+    vi.mocked(api.decideProposals)
+      .mockResolvedValueOnce({
+        decided: 6,
+        results: rows.map((row) => ({ memory_key: row.memory_key, decided: true, status: "rejected", reason: "" })),
+      })
+      .mockRejectedValueOnce(new Error("Failed to fetch"))
+      .mockResolvedValueOnce({
+        decided: 1,
+        results: [
+          { memory_key: "k1", decided: true, status: "proposed", reason: "" },
+          { memory_key: "k2", decided: false, status: "proposed", reason: "", code: "not_rejected" },
+          ...["k3", "k4", "k5", "k6"].map((key) => ({
+            memory_key: key,
+            decided: false,
+            status: "rejected",
+            reason: "",
+            code: "changed",
+          })),
+        ],
+      });
+    await show(rows);
+    await pick(...rows.map((row) => row.memory_key));
+    const dialog = await plan("Reject");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 6 proposals" }));
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Undo" }));
+    await within(dialog).findByText(/^Undo failed: /);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
+    const gone = "The rejected text has changed since, so there is nothing to bring back";
+    expect(
+      await within(dialog).findByText(
+        `Back in the queue: 2 of 6. Not reopened: k3: ${gone}; k4: ${gone}; k5: ${gone}; and 1 more.`,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  // Fails if a single Undo blames "decided again" for a key the server left for another
+  // reason, a failure that may pass loses its Undo, an older server's refusal of `reopen`
+  // reads as a failure, or a cancelled call is offered again.
+  it("a single Undo words a key it did not reopen, offers Undo again only for a failure that may pass", async () => {
+    vi.mocked(api.decideProposals)
+      .mockResolvedValueOnce({
+        decided: 1,
+        results: [{ memory_key: "deploy_window", decided: true, status: "rejected", reason: "" }],
+      })
+      .mockResolvedValueOnce({
+        decided: 0,
+        results: [{ memory_key: "deploy_window", decided: false, status: "proposed", reason: "", code: "changed" }],
+      })
+      .mockRejectedValueOnce(new Error("Failed to fetch"))
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "VALIDATION_FAILED",
+          message: "Input validation failed",
+          detail: {
+            errors: [{ loc: ["decision"], type: "literal_error", msg: "Input should be 'accept' or 'reject'" }],
+          },
+        }),
+      )
+      .mockRejectedValueOnce(new DOMException("The operation was aborted.", "AbortError"));
+    await show([P]);
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Rejected", "ok", expect.anything()));
+    const undo = vi.mocked(toast).mock.calls.find(([msg]) => msg === "Rejected")?.[2]?.action;
+    undo?.run();
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "Not reopened: deploy_window: The rejected text has changed since, so there is nothing to bring back.",
+        "info",
+      ),
+    );
+    undo?.run();
+    await waitFor(() => expect(toastWithId).toHaveBeenCalledTimes(1));
+    const [line, kind, , opts] = vi.mocked(toastWithId).mock.calls[0];
+    expect(line).toMatch(/^Undo failed: /);
+    expect(kind).toBe("info");
+    expect(opts?.action?.label).toBe("Undo");
+    opts?.action?.run();
+    await waitFor(() => expect(toastWithId).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(toastWithId).mock.calls[1]).toEqual([
+      "Not reopened: this deployment does not undo a rejection yet.",
+      "info",
+      expect.anything(),
+      {},
+    ]);
+    undo?.run();
+    await waitFor(() =>
+      expect(toastErrorLine).toHaveBeenCalledWith(expect.stringMatching(/^Undo failed: /), expect.anything()),
+    );
   });
 
   it("the accept plan reads each text whole and sends each read's hash", async () => {
@@ -1330,7 +1955,48 @@ describe("a batch of proposals", () => {
     expect(screen.getByRole("button", { name: "Accept…" })).not.toHaveAttribute("aria-disabled");
     const dialog = await plan("Reject");
     expect(within(dialog).getByRole("button", { name: "Reject 20 proposals" })).toBeInTheDocument();
-  });
+    // Twenty-one rows, the fewest past the limit, drawn again at each tick.
+  }, 15_000);
+
+  it("more than 20 selected rows disable Get opinions and say why, and the selection is kept", async () => {
+    // Fails when a request the server refuses for its size can be opened, when the plan is
+    // read for other rows than the ones selected, or when closing the dialog clears them.
+    vi.mocked(curatorOpinionsRequest).mockResolvedValue({
+      dry_run: true,
+      asked: [],
+      passed_over: [],
+      estimate: { calls: 0, usd: 0, priced: true },
+      starts_within_s: 300,
+      request_id: "",
+      state: "",
+    });
+    const rows = Array.from({ length: 21 }, (_, n) => ({ ...P, memory_id: `m${n}`, memory_key: `fact_${n}` }));
+    await show(rows);
+    await pick("fact_0");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select all 21 on this page" }));
+    const ask = screen.getByRole("button", { name: "Get opinions…" });
+    expect(ask).toHaveAttribute("aria-disabled", "true");
+    expect(ask).toHaveAccessibleDescription("Ask about at most 20 proposals at a time.");
+    await userEvent.click(ask);
+    expect(curatorOpinionsRequest).not.toHaveBeenCalled();
+    // One row fewer is a request the server takes: the plan is read for the rows selected.
+    await pick("fact_20");
+    await userEvent.click(screen.getByRole("button", { name: "Get opinions…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Get opinions" });
+    await waitFor(() => expect(curatorOpinionsRequest).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(curatorOpinionsRequest).mock.calls[0][0]).toEqual(SCOPE);
+    expect(vi.mocked(curatorOpinionsRequest).mock.calls[0][1]).toMatchObject({
+      memoryIds: rows.slice(0, 20).map((p) => p.memory_id),
+      dryRun: true,
+    });
+    // Escape closes the dialog and leaves the rows selected; nothing more is sent.
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(screen.getAllByRole("checkbox", { checked: true }).length).toBeGreaterThanOrEqual(20);
+    expect(screen.getByRole("button", { name: "Get opinions…" })).toBeInTheDocument();
+    expect(curatorOpinionsRequest).toHaveBeenCalledTimes(1);
+    // Twenty-one rows, the fewest past the limit, drawn again at each tick.
+  }, 15_000);
 
   it("a service administrator selects and rejects, with Accept unavailable", async () => {
     // Fails when the batch offers an acceptance the server refuses to a service account.
@@ -1386,6 +2052,57 @@ describe("a batch of proposals", () => {
     expect(await within(dialog).findByText("Accepted 1 of 1")).toBeInTheDocument();
   });
 
+  it("accepts one proposal of a key that another listed proposal holds, under its read", async () => {
+    // Fails when an acceptance from a row of a shared key leaves it out or sends another hash.
+    await show([P, TWIN]);
+    await userEvent.click(siblings()[0]);
+    const dialog = await plan("Accept");
+    await within(dialog).findByText("The complete proposal text");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Accept 1 proposal" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        ["deploy_window"],
+        "accept",
+        { deploy_window: P.content_sha256 },
+        "",
+      ),
+    );
+  });
+
+  it("leaves out of the acceptance a text whose hash is not the listed one while another proposal holds its key", async () => {
+    // Fails when an acceptance sends a hash that names no pending row of the key.
+    readsHashes({ m1: READ_ONE });
+    await show([P, TWIN]);
+    await userEvent.click(siblings()[0]);
+    const dialog = await plan("Accept");
+    await waitFor(() => expect(item(dialog, "deploy_window")).toHaveTextContent(`Left out. ${HASH_NOT_LISTED}`));
+  });
+
+  it("leaves out of the acceptance a text that another listed proposal of its key lists", async () => {
+    // Fails when an acceptance sends, for a row it read, the hash the list serves for an
+    // unselected row of the key: the server accepts that row, or neither.
+    vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) =>
+      id === "m1" ? whole(P, { content_sha256: TWIN.content_sha256 }) : whole(SECOND, { value: "Standup is at ten" }),
+    );
+    await show([P, TWIN, SECOND]);
+    await userEvent.click(siblings()[0]);
+    await pick("standup_time");
+    const dialog = await plan("Accept");
+    await within(dialog).findByText("Standup is at ten");
+    expect(item(dialog, "deploy_window")).toHaveTextContent(`Left out. ${HASH_LISTED_ELSEWHERE}`);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Accept 1 proposal" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        ["standup_time"],
+        "accept",
+        { standup_time: SECOND.content_sha256 },
+        "",
+      ),
+    );
+  });
+
   it("the result lists each undecided row with its words, and decided rows leave the selection", async () => {
     // Fails when a row the server left pending is reported as decided, or reported without
     // the reason.
@@ -1436,6 +2153,96 @@ describe("a batch of proposals", () => {
     expect(screen.getAllByText("1 selected").length).toBeGreaterThan(0);
     await waitFor(() => expect(screen.getByRole("button", { name: "Reject…" })).toHaveFocus());
     expect(api.decideProposals).toHaveBeenCalledTimes(1);
+  });
+
+  /** A decided key's result, with the citations the server's check after the decision
+   *  found and did not find. */
+  const acceptedWith = (key: string, found: number, missed: number): ProposalDecision => ({
+    memory_key: key,
+    decided: true,
+    status: "active",
+    reason: "",
+    code: "",
+    citation_check: { checked: true, verdict_counts: { found, not_in_cited_revision: missed, unchecked: 0 } },
+  });
+  const MISSED = "Citations not found";
+
+  it("the result lists each accepted key with a citation not found", async () => {
+    // Fails when a batch's acceptances say nothing of a citation the server did not find,
+    // when a key whose citations were all found gets a row, or when a missing citation is
+    // listed among the keys left undecided.
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 2,
+      results: [
+        acceptedWith("deploy_window", 2, 1),
+        acceptedWith("standup_time", 3, 0),
+        {
+          memory_key: "rollback_rule",
+          decided: false,
+          status: "proposed",
+          reason: "the text changed since it was read; read it again",
+          code: "changed",
+          citation_check: null,
+        },
+      ],
+    });
+    await show([P, SECOND, THIRD]);
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [THIRD], total: 1 });
+    await pick("deploy_window", "standup_time", "rollback_rule");
+    const dialog = await plan("Accept");
+    await waitFor(() => expect(within(dialog).getAllByText("The complete proposal text")).toHaveLength(3));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Accept 3 proposals" }));
+    expect(await within(dialog).findByText("Accepted 2 of 3")).toHaveAttribute("role", "status");
+    const rows = (name: string) =>
+      within(within(dialog).getByRole("list", { name }))
+        .getAllByRole("listitem")
+        .map((row) => row.textContent);
+    expect(rows(MISSED)).toEqual(["deploy_window1 of its 3 citations was not found."]);
+    expect(rows("Not decided")).toEqual(["rollback_ruleChanged since you read it. Read it again."]);
+    expect(within(dialog).queryByText("standup_time")).toBeNull();
+    // A keyboard reaches the second list, and Close still takes the focus.
+    expect(within(dialog).getByRole("list", { name: MISSED })).toHaveAttribute("tabindex", "0");
+    const close = within(dialog).getAllByRole("button", { name: "Close" }).at(-1) as HTMLElement;
+    await waitFor(() => expect(close).toHaveFocus());
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  it("a result with nothing missing, and a rejection's, draw no such list", async () => {
+    // Fails when an acceptance whose citations were all found, or that cites nothing, grows
+    // a second list, or when a rejection's result claims anything about citations.
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 2,
+      results: [
+        acceptedWith("deploy_window", 3, 0),
+        { memory_key: "standup_time", decided: true, status: "active", reason: "", code: "", citation_check: null },
+      ],
+    });
+    await show([P, SECOND]);
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    await pick("deploy_window", "standup_time");
+    const accept = await plan("Accept");
+    await waitFor(() => expect(within(accept).getAllByText("The complete proposal text")).toHaveLength(2));
+    await userEvent.click(within(accept).getByRole("button", { name: "Accept 2 proposals" }));
+    expect(await within(accept).findByText("Accepted 2 of 2")).toBeInTheDocument();
+    expect(within(accept).queryByRole("list")).toBeNull();
+    cleanup();
+    window.history.replaceState(null, "", HOME);
+
+    // A rejection's rows hold no check; one that did would still draw no list.
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 2,
+      results: [
+        { ...acceptedWith("deploy_window", 2, 1), status: "rejected" },
+        { memory_key: "standup_time", decided: true, status: "rejected", reason: "", code: "", citation_check: null },
+      ],
+    });
+    await show([P, SECOND]);
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    await pick("deploy_window", "standup_time");
+    const reject = await plan("Reject");
+    await userEvent.click(within(reject).getByRole("button", { name: "Reject 2 proposals" }));
+    expect(await within(reject).findByText("Rejected 2 of 2")).toBeInTheDocument();
+    expect(within(reject).queryByRole("list")).toBeNull();
   });
 
   it("a decided row leaves the selection before the list is read again", async () => {
@@ -1615,7 +2422,7 @@ describe("a batch of proposals", () => {
     );
     expect(item(dialog, "key_not_proposed")).toHaveTextContent("Already rejected.");
     expect(item(dialog, "key_not_independent")).toHaveTextContent(
-      "You proposed this. Another administrator accepts it.",
+      "You proposed this, and this namespace requires independent review. Another administrator accepts it.",
     );
   });
 
@@ -1895,7 +2702,7 @@ describe("the review's suite checks", () => {
     const panel = await within(dialog).findByRole("region", { name: "Suite checks" });
     expect(await within(panel).findByText("No regression suite covers this key.")).toBeInTheDocument();
     expect(vi.mocked(readSuiteResults).mock.calls.map((call) => call.slice(0, 3))).toEqual([
-      [SCOPE, P.memory_key, currentHash],
+      [SCOPE, { memoryKey: P.memory_key }, currentHash],
     ]);
     const after = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
     expect(after(within(dialog).getByText("The complete proposal text"), panel)).toBe(true);
@@ -2433,6 +3240,37 @@ describe("more pages of proposals", () => {
     });
   }
 
+  it("a proposal of a selected row's key that Load more appends cannot be selected", async () => {
+    // Fails when the one-row-per-key rule compares only the rows of the first page.
+    await firstPage([row(1), row(2)], 3, "c1");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select key_1" }));
+    nextPage([{ ...row(3), memory_key: "key_1", content_sha256: "d".repeat(64) }]);
+    await userEvent.click(more());
+    await waitFor(() => expect(screen.getAllByRole("checkbox", { name: "Select key_1" })).toHaveLength(2));
+    const [ticked, sibling] = screen.getAllByRole("checkbox", { name: "Select key_1" });
+    expect(ticked).toBeChecked();
+    expect(sibling).toBeDisabled();
+    expect(sibling).toHaveAccessibleDescription(ONE_PER_BATCH);
+  });
+
+  it("a review compares the hash it read with the rows Load more appended", async () => {
+    // Fails when a review checks the hash it would send against the first page alone.
+    const sibling = { ...row(3), memory_key: "key_1", content_sha256: "d".repeat(64) };
+    vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) =>
+      id === "m1" ? whole(row(1), { content_sha256: sibling.content_sha256 }) : whole(sibling),
+    );
+    await firstPage([row(1), row(2)], 3, "c1");
+    nextPage([sibling]);
+    await userEvent.click(more());
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "key_1" })).toHaveLength(2));
+    const dialog = await open("key_1");
+    for (const name of ["Reject", "Accept reviewed fact"]) {
+      const button = within(dialog).getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(HASH_LISTED_ELSEWHERE);
+    }
+  });
+
   it("Load more appends the next page", async () => {
     // Fails when the next page replaces the rows, is asked with another cursor or order
     // than the list's, when the count stops saying that more wait, when the button stays
@@ -2550,6 +3388,92 @@ describe("more pages of proposals", () => {
     expect(line("key_4")).toBeNull();
   });
 
+  it("a second page's opinions read that fails offers Retry, which reads the rows listed", async () => {
+    // Fails when the read after Load more fails in silence, its rows left without their
+    // opinions until the tab is opened again, or when the line names a request: none is
+    // known here.
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce({ opinions: { items: [opinion("m1")] } })
+      .mockRejectedValueOnce(new Error("no answer"))
+      .mockResolvedValue({ opinions: { items: [opinion("m1"), opinion("m3")] } });
+    await firstPage([row(1), row(2)], 3, "c1");
+    await waitFor(() => expect(line("key_1")).not.toBeNull());
+    nextPage([row(3)]);
+    await userEvent.click(more());
+    const state = screen.getByTestId("opinions-request-state");
+    await waitFor(() => expect(state).toHaveTextContent(/^Couldn't load the model's opinions: no answer$/));
+    expect(line("key_1")).not.toBeNull();
+    expect(line("key_3")).toBeNull();
+
+    // Retry leaves when the read answers: the panel has taken the focus it held.
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(state.closest("[tabindex='-1']")).toHaveFocus();
+    await waitFor(() => expect(line("key_3")).not.toBeNull());
+    expect(curatorStatus).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(curatorStatus).mock.calls[2][1]).toMatchObject({ memoryIds: ["m1", "m2", "m3"] });
+    expect(state).toBeEmptyDOMElement();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(state.closest("[tabindex='-1']")).toHaveFocus();
+  });
+
+  it("a first page's opinions read that answers after a second page's failed keeps the failure on the line", async () => {
+    // Fails when a read that was out while another failed takes the failure off the line:
+    // its answer names none of the rows the failed read named, and nothing reads them.
+    type Answer = Awaited<ReturnType<typeof curatorStatus>>;
+    let answer: (said: Answer) => void = () => {};
+    vi.mocked(curatorStatus)
+      .mockImplementationOnce(() => new Promise<Answer>((resolve) => (answer = resolve)))
+      .mockRejectedValueOnce(new Error("no answer"));
+    await firstPage([row(1), row(2)], 3, "c1");
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
+    nextPage([row(3)]);
+    await userEvent.click(more());
+    const state = screen.getByTestId("opinions-request-state");
+    await waitFor(() => expect(state).toHaveTextContent(/^Couldn't load the model's opinions: no answer$/));
+    const retry = screen.getByRole("button", { name: "Retry" });
+
+    await act(async () => answer({ opinions: { items: [opinion("m1")] } }));
+    expect(line("key_1")).not.toBeNull();
+    expect(state).toHaveTextContent(/^Couldn't load the model's opinions: no answer$/);
+    expect(screen.getByRole("button", { name: "Retry" })).toBe(retry);
+  });
+
+  it("a Retry that answers after the read of a later page failed keeps the failure on the line", async () => {
+    // Fails when a Retry that was out while the read after Load more failed takes the
+    // failure off the line: the rows that page added stay without their opinions, and
+    // nothing on the tab reads them.
+    type Answer = Awaited<ReturnType<typeof curatorStatus>>;
+    let answer: (said: Answer) => void = () => {};
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce({ opinions: { items: [opinion("m1")] } })
+      .mockRejectedValueOnce(new Error("no answer"))
+      .mockImplementationOnce(() => new Promise<Answer>((resolve) => (answer = resolve)))
+      .mockRejectedValueOnce(new Error("still none"))
+      .mockResolvedValue({ opinions: { items: [opinion("m1"), opinion("m3"), opinion("m4")] } });
+    await firstPage([row(1), row(2)], 4, "c1");
+    await waitFor(() => expect(line("key_1")).not.toBeNull());
+    nextPage([row(3)], "c2");
+    await userEvent.click(more());
+    const state = screen.getByTestId("opinions-request-state");
+    await waitFor(() => expect(state).toHaveTextContent(/^Couldn't load the model's opinions: no answer$/));
+
+    // Retry is out with the three rows listed when the next page's read fails.
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(3));
+    nextPage([row(4)]);
+    await userEvent.click(more());
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(4));
+    await act(async () => answer({ opinions: { items: [opinion("m1"), opinion("m3")] } }));
+    expect(line("key_3")).not.toBeNull();
+    expect(line("key_4")).toBeNull();
+    expect(state).toHaveTextContent(/^Couldn't load the model's opinions: no answer$/);
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(line("key_4")).not.toBeNull());
+    expect(vi.mocked(curatorStatus).mock.lastCall?.[1]).toMatchObject({ memoryIds: ["m1", "m2", "m3", "m4"] });
+    expect(state).toBeEmptyDOMElement();
+  });
+
   it.each<[string, Listed | Error]>([
     ["fails", new Error("no answer")],
     ["answers", { proposals: [row(3)], total: 1 }],
@@ -2610,5 +3534,1039 @@ describe("more pages of proposals", () => {
       await second.catch(() => {});
     });
     expect(line("key_3")).toHaveTextContent(/^Model opinion: Does not fit, the server says$/);
+  });
+});
+
+describe("a request for opinions on the Proposals tab", () => {
+  const POLL_MS = 15_000;
+  const request = (over: Partial<CuratorRequest> = {}): CuratorRequest => ({
+    request_id: "curq-1700000000",
+    state: "queued",
+    filed_at: new Date(Date.now() - 60_000).toISOString(),
+    asked: 1,
+    answered: 0,
+    calls: 0,
+    usd: 0,
+    model: "",
+    model_title: "",
+    ...over,
+  });
+  const opinion: CuratorOpinion = {
+    memory_id: "m1",
+    verdict: { code: "fits", title: "Fits, the server says" },
+    reason: { code: "in_scope", title: "In the guide's scope" },
+  };
+  const stateLine = () => screen.getByTestId("opinions-request-state");
+  const rowLine = () =>
+    within(screen.getByRole("button", { name: P.memory_key }).closest("tr") as HTMLElement).queryByTestId(
+      "proposal-opinion",
+    );
+  /** Lets `ms` of the tab's clock pass, and what the timers then started settle. */
+  const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const PLAN = {
+    dry_run: true,
+    asked: [{ memory_id: "m1", memory_key: P.memory_key }],
+    passed_over: [],
+    estimate: { calls: 1, usd: 0.0014, priced: true },
+    starts_within_s: 300,
+    request_id: "",
+    state: "",
+  };
+
+  afterEach(() => vi.useRealTimers());
+
+  it("the opinions appear when the request is done, and the tab then reads no more", async () => {
+    // Fails when the tab waits for a reload to show a request's opinions, reads them in a
+    // call of its own, or keeps reading once the request ended.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce({ opinions: { items: [], request: request() } })
+      .mockResolvedValueOnce({ opinions: { items: [], request: request({ state: "running" }) } })
+      .mockResolvedValue({
+        opinions: { items: [opinion], request: request({ state: "done", answered: 1, calls: 1 }) },
+      });
+    await show([P]);
+    await waitFor(() => expect(stateLine()).toHaveTextContent("Opinions requested at"));
+    expect(stateLine()).toHaveAttribute("role", "status");
+    expect(rowLine()).toBeNull();
+
+    await pass(POLL_MS);
+    expect(curatorStatus).toHaveBeenCalledTimes(2);
+    expect(stateLine()).toHaveTextContent("The model is reading 1 proposal.");
+    await pass(POLL_MS);
+    expect(curatorStatus).toHaveBeenCalledTimes(3);
+    // The read that says done is the one that brings the opinions.
+    expect(vi.mocked(curatorStatus).mock.calls[2][1]).toMatchObject({ sections: ["opinions"], memoryIds: ["m1"] });
+    expect(stateLine()).toHaveTextContent("1 of 1 proposal got an opinion, $0.0000 for 1 model call.");
+    expect(rowLine()).toHaveTextContent("Model opinion: Fits, the server says");
+    await pass(POLL_MS * 8);
+    expect(curatorStatus).toHaveBeenCalledTimes(3);
+  });
+
+  describe("with a second page listed", () => {
+    const row = (n: number): MemoryProposal => ({ ...P, memory_id: `m${n}`, memory_key: `key_${n}` });
+    const lineAt = (key: string) =>
+      within(screen.getByRole("button", { name: key }).closest("tr") as HTMLElement).queryByTestId("proposal-opinion");
+    const idsOf = (call: number) => vi.mocked(curatorStatus).mock.calls[call][1].memoryIds;
+
+    /** Renders the panel over `first`, then appends `second` with Load more. */
+    async function twoPages(first: MemoryProposal[], second: MemoryProposal[]) {
+      listed = [...first, ...second];
+      vi.mocked(api.listProposals)
+        .mockResolvedValueOnce({ proposals: first, total: listed.length, next_cursor: "c1" })
+        .mockResolvedValueOnce({ proposals: second, total: second.length });
+      render(<ProposalsPanel />);
+      await screen.findByText(first[0].memory_key);
+      await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+      await screen.findByText(second[0].memory_key);
+    }
+
+    it("an open request is polled with one read, and the read that ends it reads every other page", async () => {
+      // Fails when a tick reads the opinions of every listed row while the request is open,
+      // or when the rows past the first read's 100 never get the opinions of a request that
+      // ended.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let state: CuratorRequest["state"] = "running";
+      vi.mocked(curatorStatus).mockImplementation(async (_scope, asked) => ({
+        opinions: {
+          items:
+            state === "done"
+              ? ["m1", "m101"]
+                  .filter((id) => asked.memoryIds?.includes(id))
+                  .map((id) => ({ ...opinion, memory_id: id }))
+              : [],
+          request: request({ state, asked: 2, answered: state === "done" ? 2 : 0 }),
+        },
+      }));
+      const first = Array.from({ length: 100 }, (_, n) => row(n + 1));
+      await twoPages(first, [row(101)]);
+      await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(2));
+      expect(stateLine()).toHaveTextContent("The model is reading 2 proposals.");
+
+      // A tick while the request runs: one read, of the first 100 rows.
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(3);
+      expect(idsOf(2)).toHaveLength(100);
+      expect(idsOf(2)?.[0]).toBe("m1");
+
+      // The read that says done is followed by one read for the rows after it.
+      state = "done";
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(5);
+      expect(idsOf(3)).toHaveLength(100);
+      expect(idsOf(4)).toEqual(["m101"]);
+      expect(stateLine()).toHaveTextContent("2 of 2 proposals got an opinion.");
+      expect(lineAt("key_1")).toHaveTextContent("Model opinion: Fits, the server says");
+      expect(lineAt("key_101")).toHaveTextContent("Model opinion: Fits, the server says");
+      await pass(POLL_MS * 8);
+      expect(curatorStatus).toHaveBeenCalledTimes(5);
+      // 101 rows are drawn: more than the default time on a loaded machine.
+    }, 60_000);
+
+    it("a read past the first 100 rows that fails keeps their opinions and offers Retry, which reads every page", async () => {
+      // Fails when a failed read after a request ended deletes the opinions its rows held,
+      // leaves the tab without Retry, or when Retry reads the first 100 rows alone.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let state: CuratorRequest["state"] = "running";
+      let fails = false;
+      let title = "Fits, the server said before";
+      vi.mocked(curatorStatus).mockImplementation(async (_scope, asked) => {
+        const later = asked.memoryIds?.[0] === "m101";
+        if (later && fails) throw new Error("no answer");
+        return {
+          opinions: {
+            items: later ? [{ ...opinion, memory_id: "m101", verdict: { code: "fits", title } }] : [],
+            request: request({ state, asked: 2, answered: state === "done" ? 2 : 0 }),
+          },
+        };
+      });
+      const first = Array.from({ length: 100 }, (_, n) => row(n + 1));
+      await twoPages(first, [row(101)]);
+      // Row 101 holds the opinion of an earlier pass.
+      await waitFor(() => expect(lineAt("key_101")).toHaveTextContent("Model opinion: Fits, the server said before"));
+      expect(curatorStatus).toHaveBeenCalledTimes(2);
+
+      // The request ends, and the read for the row after the first 100 fails.
+      state = "done";
+      fails = true;
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(4);
+      expect(idsOf(3)).toEqual(["m101"]);
+      expect(lineAt("key_101")).toHaveTextContent("Model opinion: Fits, the server said before");
+      expect(stateLine().textContent).toBe(
+        "2 of 2 proposals got an opinion. Couldn't load the model's opinions: no answer",
+      );
+
+      // Retry reads the first 100 rows and the row after them, whose answer lands.
+      fails = false;
+      title = "Fits, the server says";
+      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(lineAt("key_101")).toHaveTextContent("Model opinion: Fits, the server says"));
+      expect(curatorStatus).toHaveBeenCalledTimes(6);
+      expect(idsOf(4)).toHaveLength(100);
+      expect(idsOf(5)).toEqual(["m101"]);
+      expect(stateLine().textContent).toBe("2 of 2 proposals got an opinion.");
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      // 101 rows are drawn: more than the default time on a loaded machine.
+    }, 60_000);
+
+    it("Retry reads a page past the first 100 rows again while a request is open", async () => {
+      // Fails when Retry, under a request that is queued or running, reads the first 100
+      // rows alone and takes the failure off the line with the page's rows still unread.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let fails = true;
+      vi.mocked(curatorStatus).mockImplementation(async (_scope, asked) => {
+        const later = asked.memoryIds?.[0] === "m101";
+        if (later && fails) throw new Error("no answer");
+        return {
+          opinions: {
+            items: later ? [{ ...opinion, memory_id: "m101" }] : [],
+            request: request({ state: "running", asked: 2 }),
+          },
+        };
+      });
+      const first = Array.from({ length: 100 }, (_, n) => row(n + 1));
+      await twoPages(first, [row(101)]);
+      await waitFor(() =>
+        expect(stateLine().textContent).toBe(
+          "The model is reading 2 proposals. Couldn't load the model's opinions: no answer",
+        ),
+      );
+      expect(curatorStatus).toHaveBeenCalledTimes(2);
+      expect(lineAt("key_101")).toBeNull();
+
+      fails = false;
+      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(lineAt("key_101")).toHaveTextContent("Model opinion: Fits, the server says"));
+      expect(curatorStatus).toHaveBeenCalledTimes(4);
+      expect(idsOf(2)).toHaveLength(100);
+      expect(idsOf(3)).toEqual(["m101"]);
+      expect(stateLine().textContent).toBe("The model is reading 2 proposals.");
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+
+      // With no failure on the line, a tick reads the first 100 rows alone again.
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(5);
+      expect(idsOf(4)).toHaveLength(100);
+      // 101 rows are drawn: more than the default time on a loaded machine.
+    }, 60_000);
+
+    it("after a failure a tick under an open request reads every page, and a page that keeps failing keeps the line in place", async () => {
+      // Fails when a tick after a failed read names the first 100 rows alone, or when their
+      // answer takes the failure off the line before the page that failed is read again:
+      // the failure and Retry leave and come back at every tick.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let fails = true;
+      // Each failure the server answers carries its own request id.
+      let answers = 0;
+      // The reads of row 101 that are out: each answers, or fails, when the test settles it.
+      const out: (() => void)[] = [];
+      const settle = () => act(async () => out.shift()?.());
+      vi.mocked(curatorStatus).mockImplementation(async (_scope, asked) => {
+        const later = asked.memoryIds?.[0] === "m101";
+        if (later) await new Promise<void>((done) => void out.push(done));
+        if (later && fails) throw new ApiError({ status: 503, message: "no answer", requestId: `r${++answers}` });
+        return {
+          opinions: {
+            items: later ? [{ ...opinion, memory_id: "m101" }] : [],
+            request: request({ state: "running", asked: 2 }),
+          },
+        };
+      });
+      const first = Array.from({ length: 100 }, (_, n) => row(n + 1));
+      await twoPages(first, [row(101)]);
+      await waitFor(() => expect(out).toHaveLength(1));
+      await settle();
+      const refused = new ApiError({ status: 503, message: "no answer", requestId: "r1" });
+      const unread = `The model is reading 2 proposals. Couldn't load the model's opinions: ${errorLine(refused, { read: true })}`;
+      expect(unread).toContain("Request id r1.");
+      expect(stateLine().textContent).toBe(unread);
+      const retry = screen.getByRole("button", { name: "Retry" });
+      expect(curatorStatus).toHaveBeenCalledTimes(2);
+
+      // A tick reads both slices. The first rows answer while the page is still out, and
+      // the page then fails again, under another request id: the same words, which a
+      // screen reader is not told again, and the same button throughout.
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(4);
+      expect(idsOf(2)).toHaveLength(100);
+      expect(idsOf(3)).toEqual(["m101"]);
+      expect(stateLine().textContent).toBe(unread);
+      expect(screen.getByRole("button", { name: "Retry" })).toBe(retry);
+      await settle();
+      expect(answers).toBe(2);
+      expect(stateLine().textContent).toBe(unread);
+      expect(screen.getByRole("button", { name: "Retry" })).toBe(retry);
+
+      // The failure leaves the line when the page answers too, not with the first rows,
+      // and the tick after that reads the first 100 rows alone.
+      fails = false;
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(6);
+      expect(screen.getByRole("button", { name: "Retry" })).toBe(retry);
+      await settle();
+      expect(lineAt("key_101")).toHaveTextContent("Model opinion: Fits, the server says");
+      expect(stateLine().textContent).toBe("The model is reading 2 proposals.");
+      expect(retry).not.toBeInTheDocument();
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(7);
+      expect(idsOf(6)).toHaveLength(100);
+      // 101 rows are drawn: more than the default time on a loaded machine.
+    }, 60_000);
+
+    it("the read for a page Load more added leaves the request line to the poll", async () => {
+      // Fails when a request that ended between two ticks is read as done from the appended
+      // page's read: the poll stops there, and the rows listed before it never get their
+      // opinions.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const done = request({ state: "done", asked: 2, answered: 2, calls: 2 });
+      vi.mocked(curatorStatus)
+        .mockResolvedValueOnce({ opinions: { items: [], request: request({ state: "running", asked: 2 }) } })
+        .mockResolvedValueOnce({ opinions: { items: [{ ...opinion, memory_id: "m3" }], request: done } })
+        .mockResolvedValue({ opinions: { items: [opinion, { ...opinion, memory_id: "m3" }], request: done } });
+      await twoPages([row(1), row(2)], [row(3)]);
+      await waitFor(() => expect(lineAt("key_3")).not.toBeNull());
+      expect(stateLine()).toHaveTextContent("The model is reading 2 proposals.");
+      expect(lineAt("key_1")).toBeNull();
+
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(3);
+      expect(idsOf(2)).toEqual(["m1", "m2", "m3"]);
+      expect(stateLine()).toHaveTextContent("2 of 2 proposals got an opinion, $0.0000 for 2 model calls.");
+      expect(lineAt("key_1")).not.toBeNull();
+    });
+
+    it("a Load more read that answers after a read asked later leaves that read's opinion on the row", async () => {
+      // Fails when the answer of the read Load more started replaces what a read asked
+      // after it brought: the row loses the opinion of a request that ended, and with the
+      // poll stopped nothing reads the row again.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      type Answer = Awaited<ReturnType<typeof curatorStatus>>;
+      let state: CuratorRequest["state"] = "running";
+      const said = (items: CuratorOpinion[]): Answer => ({
+        opinions: { items, request: request({ state, answered: state === "done" ? 1 : 0 }) },
+      });
+      // The reads of row 101 that are out, in the order they were asked.
+      const out: ((answer: Answer) => void)[] = [];
+      vi.mocked(curatorStatus).mockImplementation((_scope, asked) =>
+        asked.memoryIds?.[0] === "m101"
+          ? new Promise<Answer>((resolve) => void out.push(resolve))
+          : Promise.resolve(said([])),
+      );
+      const first = Array.from({ length: 100 }, (_, n) => row(n + 1));
+      await twoPages(first, [row(101)]);
+      await waitFor(() => expect(out).toHaveLength(1));
+      // What the server read for Load more's call, while the request ran.
+      const early = said([]);
+
+      // The request ends: the tick's read of the first 100 rows is followed by one of row
+      // 101, which answers with its opinion while the read Load more started is still out.
+      state = "done";
+      await pass(POLL_MS);
+      expect(out).toHaveLength(2);
+      await act(async () => out[1](said([{ ...opinion, memory_id: "m101" }])));
+      expect(lineAt("key_101")).toHaveTextContent("Model opinion: Fits, the server says");
+
+      // The read asked first answers last.
+      await act(async () => out[0](early));
+      expect(lineAt("key_101")).toHaveTextContent("Model opinion: Fits, the server says");
+      // The request ended, so no tick reads the row again.
+      const made = vi.mocked(curatorStatus).mock.calls.length;
+      await pass(POLL_MS * 4);
+      expect(curatorStatus).toHaveBeenCalledTimes(made);
+      // 101 rows are drawn: more than the default time on a loaded machine.
+    }, 60_000);
+  });
+
+  it("a read that fails keeps the line, and Retry reads again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce({ opinions: { items: [], request: request({ state: "running" }) } })
+      .mockRejectedValueOnce(new Error("no answer"))
+      .mockResolvedValue({ opinions: { items: [], request: request({ state: "abandoned" }) } });
+    await show([P]);
+    await waitFor(() => expect(stateLine()).toHaveTextContent("The model is reading 1 proposal."));
+    await pass(POLL_MS);
+    expect(stateLine().textContent).toBe(
+      "The model is reading 1 proposal. Couldn't load the model's opinions: no answer",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(stateLine()).toHaveTextContent("The request stopped before it finished."));
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(stateLine().closest("[tabindex='-1']")).toHaveFocus();
+    expect(curatorStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it("Retry that leaves at a tick hands a focus it held to the panel, and takes none from a row", async () => {
+    // Fails when the reads of a tick answer and Retry, which held the focus, leaves it on
+    // the page, or when the line clearing moves a focus that was on a row.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const running = { opinions: { items: [], request: request({ state: "running" }) } };
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce(running)
+      .mockRejectedValueOnce(new Error("no answer"))
+      .mockResolvedValueOnce(running)
+      .mockRejectedValueOnce(new Error("no answer"))
+      .mockResolvedValue(running);
+    await show([P]);
+    await waitFor(() => expect(stateLine()).toHaveTextContent("The model is reading 1 proposal."));
+    const panel = stateLine().closest("[tabindex='-1']");
+    await pass(POLL_MS);
+    act(() => screen.getByRole("button", { name: "Retry" }).focus());
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+    await pass(POLL_MS);
+    expect(curatorStatus).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(panel).toHaveFocus();
+
+    // The next failure, with the focus on the row's key: it stays there when Retry leaves.
+    await pass(POLL_MS);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    const key = screen.getByRole("button", { name: P.memory_key });
+    act(() => key.focus());
+    await pass(POLL_MS);
+    expect(curatorStatus).toHaveBeenCalledTimes(5);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(key).toHaveFocus();
+  });
+
+  it("a sent request shows as queued at once", async () => {
+    // Fails when the line waits for the next poll after "Ask the model".
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce({ opinions: { items: [], request: null } })
+      .mockResolvedValue({ opinions: { items: [], request: request() } });
+    vi.mocked(curatorOpinionsRequest)
+      .mockResolvedValueOnce(PLAN)
+      .mockResolvedValueOnce({ ...PLAN, dry_run: false, request_id: "curq-1700000000", state: "queued" });
+    await show([P]);
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
+    expect(stateLine()).toBeEmptyDOMElement();
+    await userEvent.click(screen.getByRole("checkbox", { name: `Select ${P.memory_key}` }));
+    await userEvent.click(screen.getByRole("button", { name: "Get opinions…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Get opinions" });
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Ask the model" }));
+    await waitFor(() => expect(stateLine()).toHaveTextContent("Opinions requested at"));
+    expect(curatorStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("a server that sends no request draws no line, and a role without the report reads nothing", async () => {
+    // Fails when the tab polls with no request open, or calls an op the role cannot.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await show([P]);
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
+    await pass(POLL_MS * 4);
+    expect(stateLine()).toBeEmptyDOMElement();
+    expect(curatorStatus).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    vi.mocked(curatorStatus).mockClear();
+    signIn("writer");
+    await show([P]);
+    await pass(POLL_MS * 4);
+    expect(stateLine()).toBeEmptyDOMElement();
+    expect(curatorStatus).not.toHaveBeenCalled();
+  });
+
+  it("the review dialog asks about the proposal under review", async () => {
+    // Fails when the request names another row of the key, or when asking closes the review.
+    vi.mocked(curatorOpinionsRequest).mockResolvedValue(PLAN);
+    const twin: MemoryProposal = { ...P, memory_id: "m9", content_sha256: "b".repeat(64) };
+    await show([P, twin]);
+    const review = await open();
+    await userEvent.click(within(review).getByRole("button", { name: "Get an opinion" }));
+    const dialog = await screen.findByRole("dialog", { name: "Get opinions" });
+    await waitFor(() => expect(curatorOpinionsRequest).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(curatorOpinionsRequest).mock.calls[0][0]).toEqual(SCOPE);
+    expect(vi.mocked(curatorOpinionsRequest).mock.calls[0][1]).toMatchObject({ memoryIds: ["m1"], dryRun: true });
+    // Cancel closes the request alone: the review is open under it, with its text.
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(review).toBeInTheDocument();
+    expect(within(review).getByText("The complete proposal text")).toBeInTheDocument();
+    expect(curatorOpinionsRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("Get an opinion is unavailable for a sensitive row, and for a role that cannot ask", async () => {
+    // Fails when the review opens a request the server passes over or refuses.
+    const high: MemoryProposal = { ...P, value_preview: "", sensitivity: "high" };
+    await show([high]);
+    let ask = within(await open()).getByRole("button", { name: "Get an opinion" });
+    expect(ask).toHaveAttribute("aria-disabled", "true");
+    expect(ask).toHaveAccessibleDescription("A sensitive proposal is not sent to a model.");
+    await userEvent.click(ask);
+
+    cleanup();
+    window.history.replaceState(null, "", HOME);
+    signIn("viewer");
+    await show([P]);
+    ask = within(await open()).getByRole("button", { name: "Get an opinion" });
+    expect(ask).toHaveAttribute("aria-disabled", "true");
+    expect(ask).toHaveAccessibleDescription("Needs admin on team. An admin of it can grant that.");
+    await userEvent.click(ask);
+    expect(screen.queryByRole("dialog", { name: "Get opinions" })).toBeNull();
+    expect(curatorOpinionsRequest).not.toHaveBeenCalled();
+  });
+
+  it("Get an opinion is unavailable while the curator is off on the deployment, saying what it needs", async () => {
+    // Fails when the review opens a request the server refuses for a prerequisite that
+    // curator.status already answered, or reads the prerequisite as one that holds.
+    const setup = (code: string, needed_for: string, met: boolean, changed_by = "operator") => ({
+      code,
+      title: code === "deployment_on" ? "The curator is turned on for this deployment" : code,
+      needed_for,
+      met,
+      changed_by,
+    });
+    vi.mocked(curatorStatus).mockResolvedValue({
+      mode: "assist",
+      setup: [
+        setup("deployment_on", "pass", false),
+        setup("provider", "opinions", true),
+        setup("gaps_on", "repeated_questions", false),
+      ],
+      opinions: { items: [] },
+    });
+    await show([P]);
+    const ask = within(await open()).getByRole("button", { name: "Get an opinion" });
+    await waitFor(() => expect(ask).toHaveAttribute("aria-disabled", "true"));
+    expect(ask).toHaveAccessibleDescription(
+      "Opinions need this first: The curator is turned on for this deployment. An operator of this deployment can change this.",
+    );
+    await userEvent.click(ask);
+    expect(screen.queryByRole("dialog", { name: "Get opinions" })).toBeNull();
+    expect(curatorOpinionsRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "outside assist mode",
+      { mode: "findings", setup: [["mode", "pass", true]] },
+      "Opinions are asked for in assist mode. A namespace admin can change the namespace's curator mode.",
+    ],
+    // A failed read lists its prerequisite as not met and names it in `degraded`: it gates
+    // nothing, and the next prerequisite that does not hold does.
+    [
+      "past a prerequisite the answer could not read",
+      {
+        mode: "assist",
+        setup: [
+          ["guide", "opinions", false],
+          ["model_on", "opinions", false],
+        ],
+        degraded: ["curator.status: prerequisite_unread (guide)"],
+      },
+      "Opinions need this first: model_on. A namespace admin can change this.",
+    ],
+  ] as const)("Get opinions… is unavailable %s, saying why", async (_, status, reason) => {
+    // Fails when the toolbar opens a request the server refuses, or names a prerequisite
+    // whose read failed as one that does not hold.
+    vi.mocked(curatorStatus).mockResolvedValue({
+      ...status,
+      setup: status.setup.map(([code, needed_for, met]) => ({
+        code,
+        title: code,
+        needed_for,
+        met,
+        changed_by: "namespace_admin",
+      })),
+      degraded: "degraded" in status ? [...status.degraded] : undefined,
+      opinions: { items: [] },
+    });
+    await show([P]);
+    await pick(P.memory_key);
+    const ask = screen.getByRole("button", { name: "Get opinions…" });
+    await waitFor(() => expect(ask).toHaveAttribute("aria-disabled", "true"));
+    expect(ask).toHaveAccessibleDescription(reason);
+    await userEvent.click(ask);
+    expect(curatorOpinionsRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe("the session memories waiting for the caller's review", () => {
+  const MINE = "Waiting for my review";
+  const MINE_EMPTY = "No memories from your sessions are waiting for review";
+  const ATTESTS =
+    "Keeping it here records you as its reviewer, so views of verified memories include it. A keep through your coding agent does not.";
+  const NEEDS_ADMIN = "Needs admin on team. An admin of it can grant that.";
+  const SELF_HINT = "You proposed this, so another administrator accepts it.";
+  /** A session memory the agent's service account captured, waiting for review. */
+  const CAPTURE: MemoryProposal = {
+    ...P,
+    memory_id: "c1",
+    memory_key: "test_runner",
+    content_sha256: "f".repeat(64),
+    actor: "process:sa:agent",
+    value_preview: "Tests run with pytest -n 4",
+    source: { source_class: "extracted", kind: "conversation", refs: [], state: "none" },
+  };
+  /** The namespace.get answer the panel reads when it opens. */
+  const ownIs = (own: boolean) => vi.mocked(api.getNamespace).mockResolvedValue({ own } as never);
+  const mineSwitch = () => screen.queryByRole("switch", { name: MINE });
+  /** What each list read of the panel asked for `mine`, in order. */
+  const askedMine = () => vi.mocked(api.listProposals).mock.calls.map(([, opts]) => opts?.mine);
+  /** The list row of `key`. */
+  const rowOf = (key: string) => screen.getByRole("button", { name: key }).closest("tr") as HTMLElement;
+  /** Whether the focused `button` shows the tooltip that a keep records the caller as reviewer. */
+  async function tipOf(button: HTMLElement): Promise<string | null> {
+    act(() => button.focus());
+    // Past the moment a focus opens a tip.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    return screen.queryByRole("tooltip")?.textContent ?? null;
+  }
+
+  it("an administrator in a namespace that is their own opens on Mine, read once", async () => {
+    // Fails when the person behind an agent sign-up, or the single user, opens on every
+    // proposal, or when the list is read again once the namespace read answers.
+    ownIs(true);
+    await show([CAPTURE]);
+    expect(api.getNamespace).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.getNamespace).mock.calls[0][0]).toEqual(SCOPE);
+    expect(askedMine()).toEqual([true]);
+    expect(mineSwitch()).toBeChecked();
+    expect(await axeViolations(screen.getByRole("group", { name: "Proposal count and selection" }))).toEqual([]);
+    const dialog = await open(CAPTURE.memory_key);
+    expect(within(dialog).getByRole("button", { name: "Drop" })).not.toHaveAttribute("aria-disabled");
+    expect(within(dialog).getByRole("button", { name: "Keep" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("an administrator of a namespace that is not their own opens on every proposal, as before", async () => {
+    // Fails when a shared namespace's administrator gets the switch, or a list read with it.
+    await show([P]);
+    expect(askedMine()).toEqual([false]);
+    expect(mineSwitch()).toBeNull();
+    const dialog = await open();
+    expect(within(dialog).getByRole("button", { name: "Reject" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Accept reviewed fact" })).toBeInTheDocument();
+    cleanup();
+    window.history.replaceState(null, "", HOME);
+
+    // A namespace read that fails counts as not own.
+    vi.mocked(api.getNamespace).mockRejectedValue(new Error("no answer"));
+    await show([P]);
+    expect(askedMine()).toEqual([false, false]);
+    expect(mineSwitch()).toBeNull();
+  });
+
+  it("a writer elsewhere opens on every proposal, as the Review queue counts them, and decides none", async () => {
+    // Fails when a writer of a shared namespace opens on fewer proposals than the tab's
+    // count, is offered a decision the server refuses, or cannot list its own.
+    signIn("writer");
+    await show([CAPTURE, P]);
+    expect(askedMine()).toEqual([false]);
+    expect(mineSwitch()).not.toBeChecked();
+    const dialog = await open();
+    for (const name of ["Reject", "Accept reviewed fact"]) {
+      const decision = within(dialog).getByRole("button", { name });
+      expect(decision).toHaveAttribute("aria-disabled", "true");
+      expect(decision).toHaveAccessibleDescription(NEEDS_ADMIN);
+    }
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    listed = [CAPTURE];
+    vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: [CAPTURE], total: 1 });
+    await userEvent.click(screen.getByRole("switch", { name: MINE }));
+    await waitFor(() => expect(askedMine()).toEqual([false, true]));
+    expect(mineSwitch()).toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: `Select ${CAPTURE.memory_key}` })).toBeNull();
+  });
+
+  it("a writer in its own namespace keeps a session memory it wrote, which records no reviewer", async () => {
+    // Fails when a writer cannot decide where the server lets it, when the review says
+    // another administrator accepts it, or when the keep says it records a reviewer.
+    signIn("writer");
+    ownIs(true);
+    const written = { ...CAPTURE, actor: "human:alice" };
+    await show([written]);
+    expect(askedMine()).toEqual([true]);
+    const dialog = await open(CAPTURE.memory_key);
+    expect(within(dialog).queryByText(SELF_HINT)).toBeNull();
+    const keep = within(dialog).getByRole("button", { name: "Keep" });
+    expect(keep).not.toHaveAttribute("aria-disabled");
+    expect(await tipOf(keep)).toBeNull();
+    await userEvent.click(keep);
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        [CAPTURE.memory_key],
+        "accept",
+        { [CAPTURE.memory_key]: CAPTURE.content_sha256 },
+        "",
+      ),
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Kept", "ok"));
+  });
+
+  it("a keep with a citation not found says Kept and the key", async () => {
+    // Fails when the toast of a keep under Mine speaks of accepting, or names no memory once
+    // its review is closed.
+    signIn("writer");
+    ownIs(true);
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 1,
+      results: [
+        {
+          memory_key: CAPTURE.memory_key,
+          decided: true,
+          status: "active",
+          reason: "",
+          citation_check: { checked: true, verdict_counts: { found: 0, not_in_cited_revision: 1, unchecked: 0 } },
+        },
+      ],
+    });
+    await show([{ ...CAPTURE, actor: "human:alice" }]);
+    const dialog = await open(CAPTURE.memory_key);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Keep" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(`Kept ${CAPTURE.memory_key}. Its citation was not found.`, "info", {
+        stays: true,
+      }),
+    );
+  });
+
+  it("a writer in its own namespace keeps from a plan in the words of memories", async () => {
+    // Fails when the batch of a writer in its own namespace is not offered, or speaks of
+    // accepting proposals.
+    signIn("writer");
+    ownIs(true);
+    await show([CAPTURE]);
+    await pick(CAPTURE.memory_key);
+    expect(screen.getByRole("button", { name: "Drop…" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Keep…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Keep memories" });
+    expect(within(dialog).getByText("Read each complete memory before keeping it.")).toBeInTheDocument();
+    await within(dialog).findByText("The complete proposal text");
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 1,
+      results: [{ memory_key: CAPTURE.memory_key, decided: true, status: "active", reason: "", code: "" }],
+    });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Keep 1 memory" }));
+    expect(await within(dialog).findByText("Kept 1 of 1")).toBeInTheDocument();
+  });
+
+  // Fails if a drop's Undo under Mine speaks of rejecting, or a first Undo counts as back a
+  // key that waits again under a proposal written since the drop.
+  it("a writer's Undo of a drop under Mine speaks of memories and leaves a newer proposal out", async () => {
+    signIn("writer");
+    ownIs(true);
+    const other = { ...CAPTURE, memory_id: "c2", memory_key: "lint_rule", content_sha256: "e".repeat(64) };
+    await show([CAPTURE, other]);
+    await pick(CAPTURE.memory_key, other.memory_key);
+    vi.mocked(api.decideProposals)
+      .mockResolvedValueOnce({
+        decided: 2,
+        results: [
+          { memory_key: "test_runner", decided: true, status: "rejected", reason: "" },
+          { memory_key: "lint_rule", decided: true, status: "rejected", reason: "" },
+        ],
+      })
+      .mockResolvedValueOnce({
+        decided: 1,
+        results: [
+          { memory_key: "test_runner", decided: true, status: "proposed", reason: "" },
+          { memory_key: "lint_rule", decided: false, status: "proposed", reason: "", code: "not_rejected" },
+        ],
+      });
+    await userEvent.click(screen.getByRole("button", { name: "Drop…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Drop memories" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Drop 2 memories" }));
+    expect(await within(dialog).findByText("Dropped 2 of 2")).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
+    expect(
+      await within(dialog).findByText(
+        "Back in the queue: 1 of 2. Not reopened: lint_rule: Not dropped, so there is nothing to bring back.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("an empty Mine says so in the words of memories and keeps the switch", async () => {
+    // Fails when the empty state hides the one control that lists the other proposals.
+    signIn("writer");
+    ownIs(true);
+    vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: [], total: 0 });
+    render(<ProposalsPanel />);
+    expect(await screen.findByText(MINE_EMPTY)).toBeInTheDocument();
+    expect(screen.queryByText("No proposals")).toBeNull();
+    listed = [P];
+    vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: [P], total: 1 });
+    await userEvent.click(screen.getByRole("switch", { name: MINE }));
+    expect(await screen.findByText("Deploys run on Tuesdays")).toBeInTheDocument();
+    expect(screen.queryByText(MINE_EMPTY)).toBeNull();
+  });
+
+  it("a keep that records the caller as the reviewer says so", async () => {
+    // Fails when an administrator's keep of another writer's session memory, or a keep
+    // with sign-in off, gives no word that it attests, or when an administrator's keep of
+    // their own session memory says it does.
+    ownIs(true);
+    const theirs = { ...CAPTURE, memory_id: "c2", memory_key: "lint_rule", actor: "human:alice" };
+    await show([CAPTURE, theirs]);
+    let dialog = await open(CAPTURE.memory_key);
+    expect(await tipOf(within(dialog).getByRole("button", { name: "Keep" }))).toBe(ATTESTS);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    dialog = await open(theirs.memory_key);
+    expect(within(dialog).queryByText(SELF_HINT)).toBeNull();
+    expect(await tipOf(within(dialog).getByRole("button", { name: "Keep" }))).toBeNull();
+    cleanup();
+    window.history.replaceState(null, "", HOME);
+
+    // With sign-in off the single user's every keep attests, a session memory or not.
+    useStore.setState({ whoami: { authenticated: false, subject: "you" } });
+    vi.mocked(api.isSingleUser).mockReturnValue(true);
+    await show([P]);
+    dialog = await open();
+    expect(await tipOf(within(dialog).getByRole("button", { name: "Keep" }))).toBe(ATTESTS);
+  });
+
+  it("says what keeping a session memory replaces, in its row, its review and the plan, Mine or not", async () => {
+    // Fails when a row the server names replacements for does not say what a keep replaces,
+    // loses the count past those named, or words a pinned memory as replaced.
+    const replacing: MemoryProposal = {
+      ...CAPTURE,
+      replaces: [
+        { memory_id: "old1", value_preview: "Tests run with pytest", by_edit: false },
+        { memory_id: "old2", value_preview: "Never run tests in parallel", by_edit: true },
+        { memory_id: "old3", value_preview: "", by_edit: false },
+      ],
+      replaces_total: 5,
+    };
+    const lines = [
+      'Keeping this replaces: "Tests run with pytest"',
+      'Keeping this leaves "Never run tests in parallel" beside it, flagged as a conflict: it is pinned, locked or a definition.',
+      "Keeping this replaces: a sensitive memory",
+      "+2 more",
+    ];
+    const said = (root: HTMLElement) =>
+      within(within(root).getByRole("list", { name: "What keeping it replaces" }))
+        .getAllByRole("listitem")
+        .map((li) => li.textContent);
+    ownIs(true);
+    await show([replacing, P]);
+    expect(said(rowOf(CAPTURE.memory_key))).toEqual(lines);
+    // A proposal that replaces nothing says nothing of it.
+    expect(within(rowOf(P.memory_key)).queryByRole("list", { name: "What keeping it replaces" })).toBeNull();
+    expect(await axeViolations(rowOf(CAPTURE.memory_key))).toEqual([]);
+
+    listed = [replacing, P];
+    vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: [replacing, P], total: 2 });
+    await userEvent.click(screen.getByRole("switch", { name: MINE }));
+    await waitFor(() => expect(askedMine()).toEqual([true, false]));
+    await waitFor(() => expect(said(rowOf(CAPTURE.memory_key))).toEqual(lines));
+    const dialog = await open(CAPTURE.memory_key);
+    expect(said(dialog)).toEqual(lines);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+
+    await pick(CAPTURE.memory_key);
+    const accept = await plan("Accept");
+    await within(accept).findByText("The complete proposal text");
+    expect(said(item(accept, CAPTURE.memory_key))).toEqual(lines);
+  });
+
+  it("says which keeps record a memory as the keeper's decision, in its review and the plan", async () => {
+    // Fails when a keep that turns the assistant's words, or an idea nobody decided, into the
+    // person's decision says nothing of it, or when a keep that records no such thing (a
+    // session memory a user said, or any keep where the namespace is not the caller's own)
+    // says it does.
+    const DECIDES = "Keeping this records it as your decision.";
+    const undecided: MemoryProposal = { ...CAPTURE, stage: "undecided", said_by: "user" };
+    const assistantSaid: MemoryProposal = {
+      ...CAPTURE,
+      memory_id: "c2",
+      memory_key: "lint_rule",
+      content_sha256: "e".repeat(64),
+      stage: "decided",
+      said_by: "assistant",
+    };
+    const userSaid: MemoryProposal = {
+      ...CAPTURE,
+      memory_id: "c3",
+      memory_key: "ci_cache",
+      content_sha256: "d".repeat(64),
+      stage: "decided",
+      said_by: "user",
+    };
+    ownIs(true);
+    await show([undecided, assistantSaid, userSaid]);
+    let dialog = await open(undecided.memory_key);
+    expect(within(dialog).getByText(DECIDES)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    dialog = await open(userSaid.memory_key);
+    expect(within(dialog).queryByText(DECIDES)).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+
+    await pick(undecided.memory_key, assistantSaid.memory_key, userSaid.memory_key);
+    await userEvent.click(screen.getByRole("button", { name: "Keep…" }));
+    const keep = await screen.findByRole("dialog", { name: "Keep memories" });
+    await within(keep).findAllByText("The complete proposal text");
+    expect(within(item(keep, undecided.memory_key)).getByText(DECIDES)).toBeInTheDocument();
+    expect(within(item(keep, assistantSaid.memory_key)).getByText(DECIDES)).toBeInTheDocument();
+    expect(within(item(keep, userSaid.memory_key)).queryByText(DECIDES)).toBeNull();
+    cleanup();
+    window.history.replaceState(null, "", HOME);
+
+    // Where the namespace is not the caller's own, a keep leaves who said it as it is.
+    ownIs(false);
+    await show([undecided]);
+    dialog = await open(undecided.memory_key);
+    expect(within(dialog).queryByText(DECIDES)).toBeNull();
+  });
+
+  it("marks a proposal in the accept plan by the memories an accept flags", async () => {
+    // Fails when the plan reads `conflict_with` where the server counted what an accept
+    // flags: a peer that retired since is flagged by nothing.
+    await show([
+      { ...P, conflict_with: ["m9"], flagged_total: 0 },
+      { ...SECOND, conflict_with: [], flagged_total: 2 },
+    ]);
+    await pick("deploy_window", "standup_time");
+    const dialog = await plan("Accept");
+    await within(dialog).findAllByText("The complete proposal text");
+    expect(within(item(dialog, "standup_time")).getByText("Lands in Conflicts when accepted")).toBeInTheDocument();
+    expect(within(item(dialog, "deploy_window")).queryByText("Lands in Conflicts when accepted")).toBeNull();
+  });
+
+  it("words the codes of a decision a writer may not make", async () => {
+    // Fails when not_writer or not_rejected falls back to the server's sentence.
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 0,
+      results: [
+        { memory_key: "deploy_window", decided: false, status: "proposed", reason: "not yours", code: "not_writer" },
+        { memory_key: "standup_time", decided: false, status: "proposed", reason: "not dropped", code: "not_rejected" },
+      ],
+    });
+    // The reads after the first, which each decision makes, list the same rows.
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [P, SECOND], total: 2 });
+    await show([P, SECOND]);
+    await pick("deploy_window", "standup_time");
+    const dialog = await plan("Reject");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 2 proposals" }));
+    expect(await within(dialog).findByText("Rejected 0 of 2")).toBeInTheDocument();
+    expect(item(dialog, "deploy_window")).toHaveTextContent(
+      "Only its writer decides this here; an administrator decides the rest.",
+    );
+    expect(item(dialog, "standup_time")).toHaveTextContent("Not rejected, so there is nothing to bring back.");
+    await userEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).at(-1) as HTMLElement);
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+
+    // A review's decision says the same.
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 0,
+      results: [
+        { memory_key: "deploy_window", decided: false, status: "proposed", reason: "not yours", code: "not_writer" },
+      ],
+    });
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "Not decided: Only its writer decides this here; an administrator decides the rest.",
+        "info",
+      ),
+    );
+  });
+
+  it("a server a release behind lists every proposal: the switch goes off and says why", async () => {
+    // Fails when a list that is not the caller's waiting memories shows under Mine.
+    ownIs(true);
+    listed = [P];
+    vi.mocked(api.listProposals)
+      .mockResolvedValueOnce({ proposals: [P], total: 1, ignored_args: ["mine"] })
+      .mockResolvedValueOnce({ proposals: [P], total: 1 });
+    render(<ProposalsPanel />);
+    expect(
+      await screen.findByText("Waiting for my review is not available on this deployment yet."),
+    ).toBeInTheDocument();
+    await screen.findAllByText(P.memory_key);
+    expect(askedMine()).toEqual([true, false]);
+    expect(mineSwitch()).not.toBeChecked();
+    // Mine words no decision once the switch is off.
+    const dialog = await open();
+    expect(within(dialog).getByRole("button", { name: "Accept reviewed fact" })).toBeInTheDocument();
+  });
+
+  it("Load more reads the next page of Mine", async () => {
+    // Fails when the next page is asked without the `mine` its cursor is bound to.
+    signIn("writer");
+    ownIs(true);
+    const next = { ...CAPTURE, memory_id: "c2", memory_key: "lint_rule" };
+    listed = [CAPTURE, next];
+    vi.mocked(api.listProposals)
+      .mockResolvedValueOnce({ proposals: [CAPTURE], total: 2, next_cursor: "c1" })
+      .mockResolvedValueOnce({ proposals: [next], total: 1 });
+    render(<ProposalsPanel />);
+    await screen.findAllByText(CAPTURE.memory_key);
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findAllByText(next.memory_key);
+    expect(vi.mocked(api.listProposals).mock.calls[1][1]).toMatchObject({ mine: true, cursor: "c1" });
+  });
+});
+
+describe("an undecided proposal's labels", () => {
+  // The server's legend for a page whose proposals carry both labels.
+  const LEGEND =
+    "undecided: put forward, never decided; said=assistant: said by the assistant, adopted by no user turn; lines marked undecided are not rules: ask the user before acting on one.";
+  const rowOf = (key: string) => screen.getByRole("button", { name: key }).closest("tr") as HTMLElement;
+
+  it("labels each undecided row and its review, and says once under the list what the labels mean", async () => {
+    // Fails when a proposal nobody decided reads like any other, when said=assistant shows on
+    // a row a user said or on a decided row, or when the legend is missing or repeated.
+    const assistant: MemoryProposal = { ...P, stage: "undecided", said_by: "assistant" };
+    const user: MemoryProposal = { ...SECOND, stage: "undecided", said_by: "user" };
+    const decided: MemoryProposal = { ...THIRD, stage: "decided", said_by: "assistant" };
+    listed = [assistant, user, decided];
+    vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: listed, total: 3, legend: LEGEND });
+    render(<ProposalsPanel />);
+    await screen.findAllByText(P.memory_key);
+
+    expect(within(rowOf(P.memory_key)).getByText("Undecided")).toBeInTheDocument();
+    expect(within(rowOf(P.memory_key)).getByText("said=assistant")).toBeInTheDocument();
+    expect(within(rowOf(SECOND.memory_key)).getByText("Undecided")).toBeInTheDocument();
+    expect(within(rowOf(SECOND.memory_key)).queryByText("said=assistant")).toBeNull();
+    expect(within(rowOf(THIRD.memory_key)).queryByText(/Undecided|said=assistant/)).toBeNull();
+    expect(screen.getAllByText(LEGEND)).toHaveLength(1);
+    expect(screen.getByRole("table", { name: "Proposals" })).not.toHaveTextContent(LEGEND);
+    expect(await axeViolations(rowOf(P.memory_key))).toEqual([]);
+
+    let dialog = await open();
+    expect(within(fact(dialog, "Stage")).getByText("Undecided")).toBeInTheDocument();
+    expect(within(fact(dialog, "Stage")).getByText("said=assistant")).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    dialog = await open(THIRD.memory_key);
+    expect(within(dialog).queryByText("Stage", { selector: "dt" })).toBeNull();
+  });
+
+  it("a page with no label, and a server a release behind, show no label and no legend", async () => {
+    // Fails when a legend shows over rows that carry no label.
+    await show([P, SECOND]);
+    expect(screen.queryByText("Undecided")).toBeNull();
+    expect(screen.queryByText(/never decided/)).toBeNull();
+  });
+
+  it("Load more joins the next page's legend to the list's, each part once", async () => {
+    // Fails when a later page's legend replaces the one the rows above need, or repeats it.
+    const first: MemoryProposal = { ...P, stage: "undecided", said_by: "user" };
+    const later: MemoryProposal = { ...SECOND, stage: "undecided", said_by: "assistant" };
+    const firstLegend =
+      "undecided: put forward, never decided; lines marked undecided are not rules: ask the user before acting on one.";
+    listed = [first, later];
+    vi.mocked(api.listProposals)
+      .mockResolvedValueOnce({ proposals: [first], total: 2, next_cursor: "c1", legend: firstLegend })
+      .mockResolvedValueOnce({ proposals: [later], total: 1, legend: LEGEND });
+    render(<ProposalsPanel />);
+    expect(await screen.findByText(firstLegend)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findAllByText(SECOND.memory_key);
+    expect(
+      screen.getByText(
+        "undecided: put forward, never decided; lines marked undecided are not rules: ask the user before acting on one; said=assistant: said by the assistant, adopted by no user turn.",
+      ),
+    ).toBeInTheDocument();
   });
 });

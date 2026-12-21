@@ -16,8 +16,10 @@ import {
   useState,
 } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Icon } from "@clickhouse/click-ui/Icon";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { type CollectionCreated, createCollection, type CollectionEntry } from "../api";
+import { type CollectionCreated, createCollection, type CollectionEntry, type DocumentRulesOut } from "../api";
+import { holdsDrafts, holdsPrefixes } from "../api/documentRules";
 import { toastError } from "../components/Toast";
 import { fieldError } from "../components/ui/fieldError";
 import { Loading } from "../components/ui/Loading";
@@ -32,12 +34,14 @@ import {
   isUnder,
   MAX_TITLE,
   namespaceLabel,
+  newCollectionReaders,
   titleTooLong,
 } from "../lib/collections";
 import { LIBRARY_PLACES_LABEL } from "../lib/useTreeFocusHandoff";
 import { ALL_DOCUMENTS } from "../lib/libraryPlace";
 import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { useDragHold } from "../lib/useDragHold";
+import { docsText } from "../lib/docsText";
 import { fmtInt } from "../lib/format";
 import {
   collectionPath,
@@ -177,6 +181,7 @@ export const LibraryTree = memo(function LibraryTree({
   claimCreateVersion,
   onCreated,
   documentDrop = null,
+  makes = true,
 }: {
   /** Who is signed in: what one person opened is kept apart from another's. */
   subject: string;
@@ -207,6 +212,9 @@ export const LibraryTree = memo(function LibraryTree({
   onCreated: MadeCollection;
   /** Documents dragged from the list, or null while none is. */
   documentDrop?: DocumentDrop | null;
+  /** Whether New collection is offered at the foot: a trunk code namespace's page offers no
+   *  write but its review. */
+  makes?: boolean;
 }) {
   // What the person opened, remembered for the next visit.
   const [open, setOpen] = useState<Set<string>>(() => loadExpanded(subject, org));
@@ -345,6 +353,7 @@ export const LibraryTree = memo(function LibraryTree({
           count={c.document_count}
           countBusy={busy}
           countFailed={failed}
+          rules={c.document_rules}
           expanded={expanded}
           onToggle={kids.length > 0 ? () => toggle(c.namespace) : undefined}
           onPick={onPick}
@@ -399,6 +408,7 @@ export const LibraryTree = memo(function LibraryTree({
               count={tree.own.document_count}
               countBusy={busy}
               countFailed={failed}
+              rules={tree.own.document_rules}
               onPick={onPick}
               drop={dropAt(tree.own.namespace, tree.own)}
             />
@@ -429,11 +439,12 @@ export const LibraryTree = memo(function LibraryTree({
         </p>
       )}
       <div className="library-tree-foot">
-        {making ? (
+        {!makes ? null : making ? (
           <NewCollectionForm
             org={org}
             parent={into?.namespace ?? ""}
             label={into ? `New collection in ${distinctTitle(into, repeated)}` : "New collection at the top level"}
+            hint={newCollectionReaders(!!into, current === null ? (namespace ?? "") : "")}
             claimCreateVersion={claimCreateVersion}
             onClose={stopMaking}
             onCreated={onCreated}
@@ -541,6 +552,7 @@ function PlaceRow({
   count,
   countBusy = false,
   countFailed = false,
+  rules,
 }: {
   collection: string | null;
   label: string;
@@ -557,6 +569,9 @@ function PlaceRow({
   count?: number | null;
   countBusy?: boolean;
   countFailed?: boolean;
+  /** The collection's document rules: a lock when it protects addresses, a pencil when it
+   *  holds agents' edits as drafts. */
+  rules?: DocumentRulesOut | null;
 }) {
   const focusKey = placeFocusKey(collection);
   const countHint = countBusy
@@ -595,6 +610,18 @@ function PlaceRow({
         data-focus-key={focusKey}
         onOpen={() => onPick(collection, focusKey, label)}
       />
+      {holdsPrefixes(rules) && (
+        <span className="library-tree-rule" title={docsText("ui.review.tree_prefixes")}>
+          <Icon name="lock" size="xs" aria-hidden="true" />
+          <span className="sr-only">{docsText("ui.review.tree_prefixes_named", { place: label })}</span>
+        </span>
+      )}
+      {holdsDrafts(rules) && (
+        <span className="library-tree-rule" title={docsText("ui.review.tree_drafts")}>
+          <Icon name="pencil" size="xs" aria-hidden="true" />
+          <span className="sr-only">{docsText("ui.review.tree_drafts_named", { place: label })}</span>
+        </span>
+      )}
       {collection !== null && collection !== ALL_DOCUMENTS && (
         <span className="library-tree-count" title={countHint}>
           <span aria-hidden="true">{countBusy ? "…" : countFailed || count == null ? "—" : fmtInt(count)}</span>
@@ -612,6 +639,7 @@ function NewCollectionForm({
   org,
   parent,
   label,
+  hint,
   claimCreateVersion,
   onClose,
   onCreated,
@@ -619,6 +647,8 @@ function NewCollectionForm({
   org: string;
   parent: string;
   label: string;
+  /** Who can read the collection once made. */
+  hint: string;
   claimCreateVersion: ClaimCreateVersion;
   onClose: (focusBack: boolean) => void;
   onCreated: MadeCollection;
@@ -671,7 +701,11 @@ function NewCollectionForm({
           readOnly={busy}
           onChange={setTitle}
           {...fieldError("library-tree-title-error", tooLong ? `At most ${MAX_TITLE} characters.` : null)}
+          aria-describedby={tooLong ? "library-tree-title-error library-tree-title-hint" : "library-tree-title-hint"}
         />
+        <p id="library-tree-title-hint" className="m-0 mt-1 text-xs text-text-muted">
+          {hint}
+        </p>
       </div>
       <Button type="secondary" htmlType="submit" disabled={busy || !trimmed || tooLong} loading={busy}>
         Create

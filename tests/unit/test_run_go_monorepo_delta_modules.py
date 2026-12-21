@@ -171,10 +171,7 @@ def test_a_failed_module_directory_is_named_whole(tmp_path: Path, weird: str) ->
     proc, _ = _run(tmp_path, repo, {"GO_FAILS_AT": weird.split("/", 1)[1]})
     assert proc.returncode == 0, proc.stderr
     printed = Unmasked(os.fsencode(proc.stdout + proc.stderr))
-    broken, unreachable = printed.module_dirs()
-    # spelled as the worker lists modules (UTF-8, `replace`): the retry map's key
-    spelled = os.fsencode(weird).decode("utf-8", "replace")
-    assert (broken, unreachable) == ([spelled], [])
+    assert printed.module_dirs() == ([weird], [])
     shown_broken, shown_unreachable = printed.module_failures()
     assert len(shown_broken) == 1 and not shown_unreachable
     assert "connection refused" in shown_broken[0]

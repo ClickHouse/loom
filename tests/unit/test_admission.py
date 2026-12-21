@@ -20,7 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, TypeAdapter
 
-from server.core import admission
+from server.core import admission, tenant_slots
 from server.core.errors import register_exception_handler
 from server.memory.api.models_import import MemoryImportInput
 from server.settings import LITE_DEFAULTS, settings
@@ -459,12 +459,12 @@ async def test_a_long_poll_moves_to_the_held_pool_once_its_input_validates() -> 
 
 
 def test_every_op_that_waits_is_a_long_poll() -> None:
-    """`hold_long_poll` moves an op whose input has `wait_seconds`: task.pull and
-    task.updates, on their validated input."""
+    """`tenant_slots.hold_long_poll` moves an op whose input has `wait_seconds`:
+    task.pull, task.updates and question.ask, on their validated input."""
     from server.operations.registry import ALL_OPERATIONS
 
     waits = {op.name for op in ALL_OPERATIONS if "wait_seconds" in op.input_model.model_fields}
-    assert waits == {"task.pull", "task.updates"}
+    assert waits == {"task.pull", "task.updates", "question.ask"}
     pull = next(op for op in TASK_OPERATIONS if op.name == "task.pull")
     for value, moves in ((30, True), ("30", True), (30.0, True), (0, False)):
         held = admission.Admission()
@@ -473,7 +473,7 @@ def test_every_op_that_waits_is_a_long_poll() -> None:
             payload = pull.input_model.model_validate(
                 {"org": "o", "namespace": "n", "inbox": "i", "wait_seconds": value}
             )
-            admission.hold_long_poll(pull, payload)
+            tenant_slots.hold_long_poll(pull, payload)
             assert held.slot == (admission.HELD if moves else admission.REQUESTS)
 
 
@@ -557,6 +557,71 @@ async def test_an_mcp_body_the_pool_cannot_hold_is_an_http_refusal(
     assert r.status_code == 413 and r.json()["detail"]["code"] == "PAYLOAD_TOO_LARGE"
 
 
+async def test_a_batch_op_is_shed_at_its_share_of_the_pool_while_a_read_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The class comes from the path, before the body is read: with half the pool in
+    flight a bulk write gets 429 naming its class, and a search still runs."""
+    monkeypatch.setattr(settings, "admission_share_batch", 0.5)
+    gate = _Gate()
+    app = _app(gate)
+
+    @app.post("/v1/knowledge.bulk_add")
+    @app.post("/v1/memory.search")
+    async def op() -> dict[str, Any]:
+        return {}
+
+    async with _client(app) as c:
+        busy = [asyncio.create_task(c.get("/wait")) for _ in range(2)]
+        await _until(lambda: gate.entered == 2)
+        r = await c.post("/v1/knowledge.bulk_add", json={})
+        assert r.status_code == 429 and 1 <= int(r.headers["Retry-After"]) <= 3
+        detail = r.json()["detail"]
+        assert detail["code"] == "SERVER_BUSY" and detail["reason"] == "requests"
+        assert detail["criticality"] == "batch"
+        assert (await c.post("/v1/memory.search", json={})).status_code == 200
+        gate.open.set()
+        await asyncio.gather(*busy)
+        assert (await c.post("/v1/knowledge.bulk_add", json={})).status_code == 200
+
+
+@pytest.mark.usefixtures("_anonymous")
+async def test_an_mcp_entry_is_shed_by_the_class_of_the_op_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`loom_op` naming a bulk write is refused inside the batch at the batch share, while
+    a read and an `initialize` beside it answer."""
+    monkeypatch.setattr(settings, "admission_share_batch", 0.5)
+    gate = _Gate()
+    app = _mcp_app(gate, monkeypatch)
+
+    @app.get("/wait")
+    async def wait() -> dict[str, Any]:
+        await gate.wait()
+        return {}
+
+    bulk = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "loom_op", "arguments": {"op": "knowledge.bulk_add"}},
+    }
+    init = {"jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {}}
+    async with _client(app) as c:
+        busy = [asyncio.create_task(c.get("/wait")) for _ in range(2)]
+        await _until(lambda: gate.entered == 2)
+        r = await c.post("/mcp", json=[bulk, _call(2, "loom_memory_search"), init])
+        gate.open.set()
+        await asyncio.gather(*busy)
+    assert r.status_code == 200
+    refused, read, frame = r.json()
+    assert refused["id"] == 1 and refused["result"]["isError"] is True
+    body = refused["result"]["structuredContent"]
+    assert body["code"] == "SERVER_BUSY" and body["criticality"] == "batch"
+    assert read == {"jsonrpc": "2.0", "id": 2, "result": {"slot": "requests"}}
+    assert frame["id"] == 3 and frame["result"] == {"slot": "requests"}
+
+
 async def test_a_nested_request_takes_no_slot_and_reserves_no_bytes() -> None:
     """An assistant's tool call runs through the in-process transport inside the answer:
     with the request pool full it is still served, and holds nothing of its own."""
@@ -588,9 +653,7 @@ async def test_a_nested_request_takes_no_slot_and_reserves_no_bytes() -> None:
 
 
 def test_a_nested_request_takes_no_tenant_slot(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.core import tenant_slots
-
-    monkeypatch.setattr(tenant_slots, "inflight_cap", lambda: 1)
+    monkeypatch.setattr(tenant_slots, "inflight_cap", lambda org: 1)
     with tenant_slots.hold("acme"):
         # The answer's tool call, which the middleware marks nested: not refused.
         with admission.admitted(admission.Admission(nested=True)), tenant_slots.hold("acme"):
@@ -709,3 +772,103 @@ def test_an_mcp_call_sleeps_out_its_rate_limit_in_the_held_pool(
 
     assert asyncio.run(retry()) == admission.REQUESTS
     assert slept_in == [admission.HELD]
+
+
+def _rate_limited_pull(
+    monkeypatch: pytest.MonkeyPatch, during_sleep: Any = None
+) -> tuple[dict[str, Any], list[tuple[str, dict[str, int], dict[str, int]]]]:
+    """A real task.pull through `_call_tool` with no token, which the namespace tier
+    refuses once with a short retry hint. Returns the result and what the sleep, then the
+    handler, saw: the process slot and the org in-flight and held counts."""
+    import server.core.ratelimit as rl_mod
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call, mcp_outcome
+
+    seen: list[tuple[str, dict[str, int], dict[str, int]]] = []
+
+    def note() -> None:
+        running = admission.current()
+        seen.append(
+            (
+                running.slot if running else "",
+                dict(tenant_slots._IN_FLIGHT),
+                dict(tenant_slots._HELD),
+            )
+        )
+
+    async def inbox(payload: Any) -> Any:
+        note()
+        return base.output_model.model_construct()
+
+    async def sleep(_s: float) -> None:
+        note()
+        if during_sleep is not None:
+            during_sleep()
+
+    answers = [SimpleNamespace(allowed=False, retry_after_s=0.5)]
+
+    class _Limiter:
+        def check(self, *_a: Any, **_k: Any) -> Any:
+            return answers.pop() if answers else SimpleNamespace(allowed=True, retry_after_s=0.0)
+
+    base = OPERATIONS_BY_NAME["task.pull"]
+    op = dataclasses.replace(base, handler=inbox)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, op)
+    monkeypatch.setattr(mcp_call, "_emit_mcp_event", lambda *a, **k: None)
+    monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", lambda *a, **k: None)
+    monkeypatch.setattr(mcp_call.asyncio, "sleep", sleep)
+    monkeypatch.setattr(rl_mod, "get_limiter", _Limiter)
+    monkeypatch.setattr(settings, "mcp_ratelimit_retry_max_wait_s", 2.0)
+
+    async def pull() -> dict[str, Any]:
+        args = {"org": "o", "namespace": "n", "inbox": "i", "wait_seconds": 0}
+        with admission.admitted(admission.Admission()), admission.entry():
+            return await mcp_call._call_tool(1, {"name": op.mcp_tool_name, "arguments": args})
+
+    return asyncio.run(pull()), seen
+
+
+@pytest.mark.usefixtures("_anonymous")
+def test_a_tokenless_mcp_call_sleeps_out_its_rate_limit_in_its_orgs_held_share(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call whose token names no org holds its org's slot from its authorization, so
+    the rate-limit wait moves both slots to the held pools and back."""
+    monkeypatch.setattr(tenant_slots, "_IN_FLIGHT", {})
+    monkeypatch.setattr(tenant_slots, "_HELD", {})
+    out, seen = _rate_limited_pull(monkeypatch)
+    assert out["result"]["isError"] is False, out
+    assert seen == [(admission.HELD, {}, {"o": 1}), (admission.REQUESTS, {"o": 1}, {})]
+    assert tenant_slots._IN_FLIGHT == {} and tenant_slots._HELD == {}
+
+
+@pytest.mark.usefixtures("_anonymous")
+def test_a_tokenless_mcp_call_whose_orgs_held_share_is_full_waits_as_a_request_and_runs_its_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the org's held share full, the wait stays in both request slots, so a request
+    arriving meanwhile finds no room and the admitted call's handler runs."""
+    monkeypatch.setattr(settings, "max_in_flight_requests", 1)
+    monkeypatch.setattr(settings, "tenant_max_concurrent_held", 1)
+    monkeypatch.setattr(settings, "replica_count", 1)
+    monkeypatch.setattr(settings, "web_workers", 1)
+    monkeypatch.setattr(tenant_slots, "_IN_FLIGHT", {})
+    monkeypatch.setattr(tenant_slots, "_HELD", {"o": 1})  # another held call of the org
+    other = admission.Admission()
+    took: list[str] = []
+
+    def arrive() -> None:
+        if admission._POOLS[admission.REQUESTS].admits(None):
+            other.take(admission.REQUESTS)
+        took.append(other.slot)
+
+    try:
+        out, seen = _rate_limited_pull(monkeypatch, arrive)
+    finally:
+        other.release_slot()
+    assert out["result"]["isError"] is False, out
+    assert took == [""]  # the request pool had no room
+    assert seen == [
+        (admission.REQUESTS, {"o": 1}, {"o": 1}),
+        (admission.REQUESTS, {"o": 1}, {"o": 1}),
+    ]

@@ -7,15 +7,11 @@ the second landed on the first.
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Any
-
 import pytest
 
-from server.memory.app import entity_resolution
 from server.memory.app.entity_resolution import (
+    EntityResolutionDecision,
     choose_canonical_candidate,
-    resolve_entities_for_write,
 )
 from server.memory.domain.graph_quality import (
     canonical_entity_text,
@@ -23,44 +19,8 @@ from server.memory.domain.graph_quality import (
     identifier_kind,
     identifier_mismatch,
 )
-from tests.unit.ch_fake import RecordingCH
 
 SHA = "3f2a9c1d4e5b6a7980c1d2e3f4a5b6c7d8e9f012"
-CREATED = datetime(2026, 1, 2, 3, 4, 5)
-NOW = datetime(2026, 2, 3, 4, 5, 6)
-
-
-def _row(mention: str, canonical: str, evidence: int = 1) -> dict[str, Any]:
-    return {
-        "mention_text": mention,
-        "canonical_text": canonical,
-        "confidence": 0.96,
-        "evidence_count": evidence,
-        "created_at": CREATED,
-    }
-
-
-def _map_ch(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> RecordingCH:
-    monkeypatch.setattr(entity_resolution, "naive_utc_now", lambda: NOW)
-    return RecordingCH().on("FROM loom.entity_canonical_map FINAL", rows)
-
-
-def _written(
-    mention: str, canonical: str, confidence: float, strategy: str, evidence: int
-) -> dict[str, Any]:
-    """A map row the resolver writes, every column."""
-    return {
-        "org": "o",
-        "namespace": "n",
-        "mention_text": mention,
-        "canonical_text": canonical,
-        "confidence": confidence,
-        "strategy": strategy,
-        "evidence_count": evidence,
-        "created_at": CREATED,
-        "updated_at": NOW,
-        "tombstoned_at": None,
-    }
 
 
 @pytest.mark.parametrize(
@@ -224,113 +184,12 @@ def test_identity_merge_needs_the_same_kind_and_an_equal_key() -> None:
         "fuzzy",
         1.0,
     )
+    # Of the spellings stored apart, the plain one takes the join.
+    decision = choose_canonical_candidate(
+        "server/x.py:469", ["/server/x.py", "a/server/x.py", "server/x.py"]
+    )
+    assert decision == EntityResolutionDecision("server/x.py:469", "server/x.py", 1.0, "fuzzy")
     # A diff prefix on a directory without a file extension: two kinds, no identity
     # merge, and the score (0.93) keeps them apart.
     decision = choose_canonical_candidate("a/docs/api", ["docs/api"])
     assert (decision.canonical_text, decision.strategy) == ("a/docs/api", "self")
-
-
-@pytest.mark.asyncio
-async def test_a_stored_refused_merge_heals_before_its_evidence_can_flip(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # A stored shard-13 -> shard-12 (written before the gate); a third observation of
-    # shard-13 would flip shard-12's whole cluster onto shard-13.
-    ch = _map_ch(
-        monkeypatch,
-        [
-            _row("shard-12", "shard-12", 1),
-            _row("shard-13", "shard-12", 2),
-            _row("shard 12", "shard-12"),
-        ],
-    )
-    resolved = await resolve_entities_for_write(
-        ch, org="o", namespace="n", entity_texts=["shard-13"]
-    )
-    assert resolved == {"shard-13": "shard-13"}
-    assert ch.inserted("loom.entity_canonical_map") == [
-        _written("shard-13", "shard-13", 1.0, "self", 3)
-    ]
-
-
-@pytest.mark.asyncio
-async def test_a_redirect_leaves_refused_cluster_members_on_their_own(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # `b/server/x.py` and `server/y.py` were stored folded into the never-observed
-    # `a/server/x.py`; observing `/server/x.py` re-points that cluster, except a member
-    # the gate keeps apart.
-    ch = _map_ch(
-        monkeypatch,
-        [
-            _row("a/server/x.py", "a/server/x.py", 0),
-            _row("b/server/x.py", "a/server/x.py"),
-            _row("server/y.py", "a/server/x.py"),
-        ],
-    )
-    resolved = await resolve_entities_for_write(
-        ch, org="o", namespace="n", entity_texts=["/server/x.py"]
-    )
-    assert resolved == {"/server/x.py": "/server/x.py"}
-    a_score = entity_resolution.entity_similarity("a/server/x.py", "/server/x.py")
-    b_score = entity_resolution.entity_similarity("b/server/x.py", "/server/x.py")
-    assert sorted(ch.inserted("loom.entity_canonical_map"), key=lambda r: r["mention_text"]) == [
-        {**_written("/server/x.py", "/server/x.py", 1.0, "self", 1), "created_at": NOW},
-        _written("a/server/x.py", "/server/x.py", a_score, "fuzzy", 0),
-        _written("b/server/x.py", "/server/x.py", b_score, "fuzzy", 1),
-        _written("server/y.py", "server/y.py", 1.0, "self", 1),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_a_redirect_does_not_carry_a_batch_decision_past_the_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # In one write `t/x.test.m` keeps its stored cut-name mapping to `t/x.test.mjs`
-    # while `src/t/x.test.mjs` flips that cluster onto itself; `t/x.test.m` must not
-    # follow, because the cut-name and longer-root tolerances do not compose.
-    ch = _map_ch(
-        monkeypatch,
-        [
-            _row("t/x.test.mjs", "t/x.test.mjs", 2),
-            _row("t/x.test.m", "t/x.test.mjs", 1),
-            _row("src/t/x.test.mjs", "t/x.test.mjs", 2),
-        ],
-    )
-    resolved = await resolve_entities_for_write(
-        ch, org="o", namespace="n", entity_texts=["t/x.test.m", "src/t/x.test.mjs"]
-    )
-    assert resolved == {"t/x.test.m": "t/x.test.m", "src/t/x.test.mjs": "src/t/x.test.mjs"}
-    score = entity_resolution.entity_similarity("t/x.test.mjs", "src/t/x.test.mjs")
-    assert sorted(ch.inserted("loom.entity_canonical_map"), key=lambda r: r["mention_text"]) == [
-        _written("src/t/x.test.mjs", "src/t/x.test.mjs", 1.0, "self", 3),
-        _written("t/x.test.m", "t/x.test.m", 1.0, "self", 2),
-        _written("t/x.test.mjs", "src/t/x.test.mjs", score, "fuzzy", 2),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_evidence_never_renames_a_file_onto_a_line_of_it(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # A second sighting of `src/app/x.py:469` outweighs the file's one, and an unseen
-    # line joins a file never observed itself; the file keeps its plain name both times.
-    ch = _map_ch(
-        monkeypatch,
-        [_row("src/app/x.py", "src/app/x.py", 1), _row("src/app/x.py:469", "src/app/x.py", 1)],
-    )
-    resolved = await resolve_entities_for_write(
-        ch, org="o", namespace="n", entity_texts=["src/app/x.py:469"]
-    )
-    assert resolved == {"src/app/x.py:469": "src/app/x.py"}
-    assert ch.inserted("loom.entity_canonical_map") == [
-        _written("src/app/x.py:469", "src/app/x.py", 0.96, "existing", 2)
-    ]
-    ch = _map_ch(monkeypatch, [_row("src/app/x.py", "src/app/x.py", 0)])
-    resolved = await resolve_entities_for_write(
-        ch, org="o", namespace="n", entity_texts=["src/app/x.py:470"]
-    )
-    assert resolved == {"src/app/x.py:470": "src/app/x.py"}
-    assert ch.inserted("loom.entity_canonical_map") == [
-        {**_written("src/app/x.py:470", "src/app/x.py", 1.0, "fuzzy", 1), "created_at": NOW}
-    ]

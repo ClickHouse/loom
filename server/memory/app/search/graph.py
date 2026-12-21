@@ -7,7 +7,8 @@ import asyncio
 from typing import Any
 
 from server.core.ch import get_client
-from server.memory.app.search.context import SearchContext
+from server.memory.app import identity as identity_app
+from server.memory.app.search.context import SearchContext, entities_for, identity_of
 from server.memory.app.search.scope import _SearchRun
 
 
@@ -56,20 +57,28 @@ async def _run_graph_expansion(ctx: SearchContext) -> None:
     # memories join the query's entities as seeds for the expansion only — never as the entity
     # FILTER, which would narrow the legs to whatever the last turn mentioned.
     recent_seeds = await _recent_graph_seeds(ctx, _ch)
-    seeds = list(ctx.effective_entity_filter)
-    for e in recent_seeds:
-        if e not in seeds:
-            seeds.append(e)
     if recent_seeds:
         ctx.actual_work["graph_recent_seeds"] = len(recent_seeds)
-    if not seeds:
+    if not (ctx.effective_entity_filter or recent_seeds):
         return
     from server.memory.app.retrieval import fetch_graph_neighbors
 
     graph_query_date = ctx.query_anchor_iso or ctx.obs_date or None
 
     async def _neighbors_for(ns: str) -> list[str]:
-        return await fetch_graph_neighbors(
+        # A name a person hides in this namespace seeds nothing and is reached by nothing.
+        identity = identity_of(ctx, ns)
+        hidden_seeds = await identity_app.hidden_among(
+            identity, recent_seeds, op="memory.search", ch=_ch
+        )
+        seeds = [
+            n
+            for n in dict.fromkeys([*entities_for(ctx, ns), *recent_seeds])
+            if n not in hidden_seeds
+        ]
+        if not seeds:
+            return []
+        found = await fetch_graph_neighbors(
             _ch,
             org=input.org,
             namespace=ns,
@@ -86,6 +95,10 @@ async def _run_graph_expansion(ctx: SearchContext) -> None:
             # date. NULL bounds always-valid.
             query_date=graph_query_date,
         )
+        hidden = await identity_app.hidden_among(identity, found, op="memory.search", ch=_ch)
+        for name in hidden:
+            ctx.graph_paths_by_ns[ns].pop(name, None)
+        return [n for n in found if n not in hidden]
 
     # Per-namespace neighbor expansions are independent CH reads;
     # gather concurrently. Result map is order-independent.
@@ -103,7 +116,7 @@ def _graph_via_path(ctx: SearchContext, ns: str, hit: Any) -> list[str]:
         return []
     from server.memory.domain.graph_paths import via_path
 
-    return via_path(ents, ctx.effective_entity_filter, ctx.graph_paths_by_ns.get(ns, {}))
+    return via_path(ents, entities_for(ctx, ns), ctx.graph_paths_by_ns.get(ns, {}))
 
 
 async def _run_graph_stages(ctx: SearchContext) -> None:

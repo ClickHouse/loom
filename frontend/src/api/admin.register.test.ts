@@ -29,6 +29,16 @@ describe("registerNamespace", () => {
     expect("coverage_sweep" in sent()).toBe(false);
   });
 
+  it("sends tags when set, the empty list included, and omits them when not", async () => {
+    // Omitted tags keep the stored ones: a create dialog that names none clears none.
+    await registerNamespace(id, { owner_email: "owner@example.com", tags: [] });
+    expect(sent()["tags"]).toEqual([]);
+    post.mockClear();
+
+    await registerNamespace(id, { owner_email: "owner@example.com" });
+    expect("tags" in sent()).toBe(false);
+  });
+
   it("sends the proposal policy when set and omits it when not", async () => {
     const policy = { mode: "auto", min_passes: 3, max_fails: 1, reject_after_fails: 4 } as const;
     await registerNamespace(id, { owner_email: "owner@example.com", proposal_policy: policy });
@@ -46,6 +56,17 @@ describe("registerNamespace", () => {
 
     await registerNamespace(id, { owner_email: "owner@example.com" });
     expect("curator_mode" in sent()).toBe(false);
+  });
+
+  // Fails when a save that names no review rule sends one: the row the dialog read may be
+  // older than the stored rule, and would replace it.
+  it("sends the review policy when set and omits it when not", async () => {
+    await registerNamespace(id, { owner_email: "owner@example.com", review_policy: "off" });
+    expect(sent()["review_policy"]).toBe("off");
+    post.mockClear();
+
+    await registerNamespace(id, { owner_email: "owner@example.com" });
+    expect("review_policy" in sent()).toBe(false);
   });
 
   // Fails when turning the reminder off sends no field (which keeps the inbox), or when an

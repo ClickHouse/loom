@@ -146,6 +146,7 @@ class PublicLauncher(unittest.TestCase):
                         "model_id": "claude-haiku-5-5",
                         "source_roots": ["src"],
                         "tasks": [{"task_id": "cold"}],
+                        "primary_tasks": ["cold", "history"],
                     }
                 )
             )
@@ -170,6 +171,7 @@ class PublicLauncher(unittest.TestCase):
             check=True,
         )
         plan = json.loads(result.stdout)
+        # The suite lock's three primary tasks; its five corrections tasks stay out.
         self.assertEqual(plan["total_attempts"], 45)
         self.assertEqual(plan["evaluation"]["id"], "flask")
         self.assertEqual(plan["primary_attempts"], 45)
@@ -206,8 +208,9 @@ class PublicLauncher(unittest.TestCase):
         self.assertEqual((result["cases"], result["repeats"], result["total_attempts"]), (1, 1, 5))
         self.assertEqual(result["blind_judges"]["requests"], 1)
         self.assertEqual(result["memory"]["memory_namespaces"], 2)
-        with self.assertRaises(launch.LaunchError):
-            launch.plan(pilot_task="unknown")
+        for task in ("unknown", "pallets__flask-4045"):
+            with self.subTest(task), self.assertRaises(launch.LaunchError):
+                launch.plan(pilot_task=task)
 
     def test_pilot_can_freeze_the_compact_catalog(self):
         result = launch.plan(pilot_task="pallets__flask-4230", loom_schema_profile="compact")

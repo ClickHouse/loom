@@ -9,9 +9,13 @@ import os from "node:os";
 import path from "node:path";
 import { assertMode } from "./host-env.mjs";
 
-process.env.LOOM_HOOK_NO_MAIN = "1";
-const { agentToken, agentTokenPath, proofHash, resolveToken } = await import("../lib/loom-client.mjs");
-const { exchange } = await import("../bin/loom-agent-token.mjs");
+const { agentToken, agentTokenPath, exchangeAgentToken, proofHash, resolveToken } = await import(
+  "../lib/loom-client.mjs"
+);
+// A copy of lib/loom-client.mjs of its own marked as a host's process, as
+// OpenCode's plugin marks it, so the other tests keep a hook's renewal.
+const host = await import("../lib/loom-client.mjs?host");
+host.markHostProcess();
 
 const SERVER = "https://loom.example";
 
@@ -113,6 +117,53 @@ test("a saved token serves only the proof it was exchanged for", () => {
   assert.equal(agentToken({ env, renew: assert.fail }), "of-a1");
 });
 
+/** A stand-in for the exchange that settles when the test says: `calls`
+ *  counts its starts, `settle(token)` saves `token` and resolves true, or
+ *  with no token resolves false, and `fail()` rejects. */
+function heldExchange(env) {
+  const held = { calls: 0 };
+  held.exchange = () => {
+    held.calls++;
+    return new Promise((resolve, reject) => {
+      held.settle = (token) => {
+        if (token) save(env, { server: SERVER, client_id: "fleet", token, exp: now() + 3600, ttl: 3600 });
+        resolve(Boolean(token));
+      };
+      held.fail = () => reject(new Error("socket hang up"));
+    });
+  };
+  return held;
+}
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+test("in a host's process a token that is due is renewed in the process, one exchange at a time, and serves meanwhile", async () => {
+  const env = agentEnv();
+  save(env, { server: SERVER, client_id: "fleet", token: "t1", exp: now() + 60 });
+  const held = heldExchange(env);
+  const renew = assert.fail; // never a child of the host's binary
+  assert.equal(host.agentToken({ env, renew, exchange: held.exchange }), "t1");
+  assert.equal(host.agentToken({ env, renew, exchange: held.exchange }), "t1");
+  assert.equal(held.calls, 1);
+  held.settle("t2");
+  await settled();
+  assert.equal(host.agentToken({ env, renew, exchange: assert.fail }), "t2");
+});
+
+test("in a host's process a failed exchange marks a retry for its proof, and the first call with none saved runs signed out", async () => {
+  const env = agentEnv();
+  const t = now();
+  for (const end of ["settle", "fail"]) {
+    const held = heldExchange(env);
+    assert.equal(host.agentToken({ env, renew: assert.fail, exchange: held.exchange, now: t }), "");
+    held[end]();
+    await settled();
+    const saved = JSON.parse(fs.readFileSync(agentTokenPath(env), "utf8"));
+    assert.deepEqual([saved.retry_proof, saved.retry_at], [proofHash(env), t + 30]);
+    assert.equal(host.agentToken({ env, renew: assert.fail, exchange: assert.fail, now: t + 29 }), "");
+    fs.rmSync(agentTokenPath(env));
+  }
+});
+
 test("an agent whose exchange fails signs in as no one, not as a person", () => {
   const env = agentEnv();
   const cfg = path.join(env.HOME, ".loom", "config.json");
@@ -134,7 +185,7 @@ test("the exchange sends the workload token and saves the answer 0600", async ()
     sent = { url, form: Object.fromEntries(new URLSearchParams(init.body)) };
     return new Response(JSON.stringify({ access_token: "t1", expires_in: 3600 }), { status: 200 });
   };
-  assert.equal(await exchange({ env, fetchImpl, now: 1000 }), true);
+  assert.equal(await exchangeAgentToken({ env, fetchImpl, now: 1000 }), true);
   assert.equal(sent.url, `${SERVER}/oauth/token`);
   assert.equal(sent.form.grant_type, "urn:ietf:params:oauth:grant-type:token-exchange");
   assert.equal(sent.form.client_id, "fleet");
@@ -161,7 +212,7 @@ test("the saved token names the proof sent, though the file rotated meanwhile", 
     fs.writeFileSync(file, B); // rotated while the exchange was in flight
     return new Response(JSON.stringify({ access_token: "of-a1", expires_in: 3600 }), { status: 200 });
   };
-  assert.equal(await exchange({ env: fileEnv, fetchImpl }), true);
+  assert.equal(await exchangeAgentToken({ env: fileEnv, fetchImpl }), true);
   const saved = JSON.parse(fs.readFileSync(agentTokenPath(fileEnv), "utf8"));
   assert.equal(saved.proof, proofHash(fileEnv, A1));
 });
@@ -169,7 +220,7 @@ test("the saved token names the proof sent, though the file rotated meanwhile", 
 test("a refused exchange saves nothing", async () => {
   const env = agentEnv();
   const fetchImpl = async () => new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 });
-  assert.equal(await exchange({ env, fetchImpl }), false);
+  assert.equal(await exchangeAgentToken({ env, fetchImpl }), false);
   assert.equal(fs.existsSync(agentTokenPath(env)), false);
 });
 
@@ -196,7 +247,7 @@ test("a redirect from the token endpoint is never followed", async () => {
   });
   process.env.LOOM_BASE_URL = `http://127.0.0.1:${loom.address().port}`;
   try {
-    assert.equal(await exchange({ env, now: 1000 }), false);
+    assert.equal(await exchangeAgentToken({ env, now: 1000 }), false);
     assert.equal(new URLSearchParams(form).get("subject_token"), A1, "the proof went to the token endpoint");
     assert.deepEqual(asked, [], "and nowhere else");
     assert.equal(fs.existsSync(agentTokenPath(env)), false);

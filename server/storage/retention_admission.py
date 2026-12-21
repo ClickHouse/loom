@@ -20,10 +20,12 @@ from __future__ import annotations
 
 import math
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
+from server.core import pg_mirrors
 from server.core.datetimes import naive_utc_now
 from server.core.errors import OverloadedError, PreconditionFailedError
+from server.core.table_settings import table_setting
 from server.settings import settings
 from server.storage import retention_overrides, retention_state
 from server.storage.retention_state import HOLD_ORGS_CAP, HOLD_PAIRS_CAP, RETENTION
@@ -71,7 +73,7 @@ async def _next_hold_restamps(ch: Any, tables: list[str]) -> dict[str, int]:
     """Seconds until each table's next hold restamp may start: on the lightweight path
     an hour after the last one (a full list starts it early), else its rewrite run."""
     states = await retention_state.table_states(ch)
-    lightweight = await retention_state.lightweight_updates(ch)
+    lightweight = await retention_state.lightweight_tables(ch)
     now = naive_utc_now()
     out = {}
     for table in tables:
@@ -92,30 +94,45 @@ async def admit_named(
     """Refuse a namespace's own values when the TTL that names each namespace would
     then render past the server's `max_query_size` on some table: the ALTER would fail,
     and that table's retention would stop following any change."""
+    value = {
+        "org": org,
+        "namespace": namespace,
+        "retention_days": retention_days,
+        "warm_days": warm_days,
+    }
+    if past := await named_overflow(ch, [value]):
+        raise PreconditionFailedError(
+            f"{past.namespaces} namespaces with their own retention_days or warm_days "
+            f"would render the TTL of {past.table} past the server's max_query_size "
+            f"({past.limit} bytes) on this ClickHouse-only deployment; clear the value of a "
+            "namespace that no longer needs one, or raise max_query_size"
+        )
+
+
+class Overflow(NamedTuple):
+    table: str  # the first table whose TTL would pass the limit
+    namespaces: int  # namespaces with their own values, the given ones included
+    limit: int  # the server's max_query_size
+
+
+async def named_overflow(ch: Any, values: list[dict[str, Any]]) -> Overflow | None:
+    """The first table whose TTL that names each namespace would render past the
+    server's `max_query_size` once each of `values` (org, namespace, retention_days,
+    warm_days) replaces that namespace's own values; None when every table fits."""
+    given = {(v["org"], v["namespace"]) for v in values}
     overrides = [
         o
         for o in await retention_overrides.fetch_namespace_overrides(ch)
-        if (o["org"], o["namespace"]) != (org, namespace)
+        if (o["org"], o["namespace"]) not in given
     ]
-    overrides.append(
-        {
-            "org": org,
-            "namespace": namespace,
-            "retention_days": retention_days,
-            "warm_days": warm_days,
-        }
-    )
+    overrides += values
     limit = await _max_query_size(ch)
     for target, sql, _ in retention_overrides.compute_alters(
         settings, namespace_overrides=overrides
     ):
         if len(retention_overrides.alter_statement(sql).encode()) > limit:
-            raise PreconditionFailedError(
-                f"{len(overrides)} namespaces with their own retention_days or warm_days "
-                f"would render the TTL of {target.table} past the server's max_query_size "
-                f"({limit} bytes) on this ClickHouse-only deployment; clear the value of a "
-                "namespace that no longer needs one, or raise max_query_size"
-            )
+            return Overflow(target.table, len(overrides), limit)
+    return None
 
 
 async def _max_query_size(ch: Any) -> int:
@@ -128,23 +145,28 @@ async def applies_by(ch: Any, org: str, *, lowers: bool, lengthens: bool) -> dat
     reaches the rows written before it on its slowest table, as an estimate; None for no
     change. A lengthening holds the rows at the next reconcile pass. A lowering reaches
     them after the eligibility delay, the table's next restamp run plus one run per
-    share of the org's backlog, and the TTL merge its recalculation schedules."""
+    share of the org's backlog, and the TTL merge its recalculation schedules, within
+    that table's own `merge_with_ttl_timeout`."""
     if not (lowers or lengthens):
         return None
     now = naive_utc_now()
     interval = timedelta(seconds=settings.retention_reconcile_interval_seconds)
     if not lowers:
         return (now + interval).replace(tzinfo=UTC)
-    merge = timedelta(seconds=await _merge_with_ttl_timeout_s(ch))
+    merges = await _merge_with_ttl_timeouts(ch)
     tables = await held_tables(ch)
+    # A table whose clause names each namespace takes it at the next reconcile pass, and
+    # its recalculation follows.
+    latest = max(
+        (now + 2 * interval + merge for table, merge in merges.items() if table not in tables),
+        default=now,
+    )
     if not tables:
-        # The next reconcile pass puts it in the clause, its recalculation follows.
-        return (now + 2 * interval + merge).replace(tzinfo=UTC)
+        return latest.replace(tzinfo=UTC)
     states = await retention_state.table_states(ch)
-    lightweight = await retention_state.lightweight_updates(ch)
+    lightweight = await retention_state.lightweight_tables(ch)
     backlog = await _org_backlog(ch, org, tables)
     delay = timedelta(seconds=retention_state.eligibility_delay_s())
-    latest = now
     for table in tables:
         state = states.get(table, retention_state.TableState(table))
         rewrite = retention_state.rewrite_path(table, lightweight)
@@ -156,37 +178,45 @@ async def applies_by(ch: Any, org: str, *, lowers: bool, lengthens: bool) -> dat
         first = max(now + delay, state.daily_at + every)
         share = settings.retention_restamp_pairs_per_org
         extra_runs = max(0, math.ceil(backlog.get(table, 1) / share) - 1)
-        latest = max(latest, first + extra_runs * every + interval + merge)
+        latest = max(latest, first + extra_runs * every + interval + merges[table])
     return latest.replace(tzinfo=UTC)
 
 
-async def _merge_with_ttl_timeout_s(ch: Any) -> int:
-    row = await ch.query_one(
-        "SELECT value FROM system.merge_tree_settings WHERE name = 'merge_with_ttl_timeout'"
-    )
-    return int((row or {}).get("value") or 14_400)
+async def _merge_with_ttl_timeouts(ch: Any) -> dict[str, timedelta]:
+    """Per table a namespace's retention reaches, the least time between two of its
+    TTL merges: its own `merge_with_ttl_timeout` (a day on the event ledgers), else the
+    server's."""
+    tables = [
+        t.table
+        for t in retention_overrides.TARGETS
+        if retention_overrides.namespace_retention_applies(t.table)
+    ]
+    return {
+        t: timedelta(seconds=await table_setting(ch, t, "merge_with_ttl_timeout")) for t in tables
+    }
 
 
 async def _org_backlog(ch: Any, org: str, tables: list[str]) -> dict[str, int]:
     """Per table, the org's changes that the table has not restamped yet."""
-    rows = await ch.query_all(
-        """
-        SELECT n.table_name AS table_name, count() AS n
-        FROM (
-            SELECT namespace, retention_changed_at AS changed_at,
-                   arrayJoin({tables:Array(String)}) AS table_name
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND retention_changed_at > 0
-        ) AS n
-        LEFT JOIN (
-            SELECT namespace, table_name, done_changed_at
-            FROM loom.retention_restamps FINAL
-            WHERE org = {org:String}
-        ) AS r ON r.namespace = n.namespace AND r.table_name = n.table_name
-        WHERE n.changed_at > r.done_changed_at
-        GROUP BY table_name
-        SETTINGS join_use_nulls = 0
-        """,
-        params={"org": org, "tables": tables},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        rows = await ch.query_all(
+            """
+            SELECT n.table_name AS table_name, count() AS n
+            FROM (
+                SELECT namespace, retention_changed_at AS changed_at,
+                       arrayJoin({tables:Array(String)}) AS table_name
+                FROM loom.namespaces FINAL
+                WHERE org = {org:String} AND retention_changed_at > 0
+            ) AS n
+            LEFT JOIN (
+                SELECT namespace, table_name, done_changed_at
+                FROM loom.retention_restamps FINAL
+                WHERE org = {org:String}
+            ) AS r ON r.namespace = n.namespace AND r.table_name = n.table_name
+            WHERE n.changed_at > r.done_changed_at
+            GROUP BY table_name
+            SETTINGS join_use_nulls = 0
+            """,
+            params={"org": org, "tables": tables},
+        )
     return {str(r["table_name"]): int(r["n"]) for r in rows}

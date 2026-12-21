@@ -46,13 +46,15 @@ from server.code.app.answers_entry import (
     cache_key_for,
     cache_namespace_ok,
 )
+from server.code.app.history import holds_tracker_records
 from server.code.app.search import CodeSearchResult
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 from server.core.errors import error_kind
 from server.embedding.embedder import served_model_label
-from server.llm import customer
+from server.llm import customer, endpoint_posture
 from server.llm.traits import is_complete_stop
+from server.memory.domain import served_label
 from server.observability import degradations
 from server.observability.genai import staged
 from server.settings import settings
@@ -196,7 +198,7 @@ async def _answer_fresh(
     # side section only code.search callers see. A number question with no anchored code
     # excerpt is still answerable from them, so an empty unit list abstains only when
     # the history is empty too.
-    history = history_lines(getattr(retrieval, "history", None) or {})
+    history = history_lines(retrieval.history or {})
     # NONE is only a proposal, not stronger evidence than the repository index. This
     # extra check costs retrieval only for suspected off-repository questions and keeps
     # a repository-specific expansion prompt from rejecting another indexed stack.
@@ -238,13 +240,21 @@ async def _grounded_answer(
         units = units + await _expand_mechanism(repo, org, ns, question, units, ctx.model)
     memory = await _inject_memory_context(question, _asking_org(org))
     try:
-        synthesis = await _synthesize(
-            llm,
-            question,
-            units,
-            memories=[f"[{m.label}] {m.text}" if m.label else m.text for m in memory.items],
-            history=history,
-        )
+        # Judged by the namespace of each unit a search over several namespaces served, by
+        # the bound memory namespace its excerpts come from, and by the tracker the history
+        # lines' records were read from.
+        with (
+            endpoint_posture.carrying(u.namespace for u in units),
+            endpoint_posture.carrying([(memory.org, memory.namespace)] if memory.items else []),
+            endpoint_posture.carrying(_tracker_scope(org, retrieval)),
+        ):
+            synthesis = await _synthesize(
+                llm,
+                question,
+                units,
+                memories=[f"[{m.label}] {m.text}" if m.label else m.text for m in memory.items],
+                history=history,
+            )
     except customer.HOLDS:
         raise
     except Exception as exc:  # noqa: BLE001 — return cited evidence when synthesis is unavailable
@@ -300,6 +310,9 @@ async def _grounded_answer(
     result.memoize = (
         not result.partial
         and result.coverage != "none"
+        # a history of numbered items is read under this caller's grant on the tracker,
+        # records or none, and the cache is served to every reader of the code namespace
+        and not retrieval.history_as_caller
         and await _memory_context_cacheable(org, memory)
     )
     return result
@@ -472,6 +485,16 @@ def history_lines(history: dict[str, Any]) -> list[str]:
     return out[:12]
 
 
+def _tracker_scope(org: str, retrieval: CodeSearchResult) -> list[tuple[str, str]]:
+    """The tracker whose records the search's history section holds beside its items:
+    the namespace they were read from (`history_tracker`), never the binding as it stands
+    now, which may have changed since; [] when no item holds one. Records with no
+    namespace named are judged restricted."""
+    if not holds_tracker_records(retrieval.history):
+        return []
+    return [(org, retrieval.history_tracker or endpoint_posture.UNNAMED)]
+
+
 class _SynthesisResult(NamedTuple):
     text: str
     partial_reason: str
@@ -571,17 +594,29 @@ async def _inject_memory_context(question: str, asking_org: str) -> MemoryContex
         return MemoryContext()
     shown = 3  # memory lines, one per key
     try:
-        from server.core import tenant_slots
+        from server.core import scan_slots, tenant_slots
         from server.memory.api.models_search import MemorySearchInput
         from server.memory.app.search import handle_memory_search
         from server.memory.app.search.scoring import one_per_key, per_key_fetch
+        from server.memory.domain.request_repo import without_request_repo
 
         # The scan takes the asking org's slot, not the bound org's: other orgs' asks must
         # not fill the bound org's share. The slot is held for the whole search, its model
-        # calls included, as the search's own scans of the bound org run uncounted.
+        # calls included, as the search's own scans of the bound org run uncounted. Under
+        # the Postgres authority the search's statements count on the asking org's scan
+        # slots instead, and hold one only while they run; the account is opened inside the
+        # request's count, so a first claim that finds no slot answers 429 and the
+        # enrichment is left out rather than waiting.
         # The bound namespace only, whatever the deployment's default scope: an excerpt
         # of the caller's other namespaces would reach every reader of the code cache.
-        with tenant_slots.vector_scan(asking_org), tenant_slots.uncounted():
+        # Nothing an instruction file carries is left out: Loom's model reads these
+        # excerpts, and the cached answer serves requests from any repository.
+        with (
+            tenant_slots.vector_scan(asking_org),
+            scan_slots.counting(asking_org),
+            tenant_slots.uncounted(),
+            without_request_repo(),
+        ):
             out = await handle_memory_search(
                 MemorySearchInput(
                     org=mem_org,
@@ -599,17 +634,24 @@ async def _inject_memory_context(question: str, asking_org: str) -> MemoryContex
     if getattr(out, "abstain", False):
         return MemoryContext()
     # a hit names its namespace only on a cross-namespace search; one from another
-    # namespace is dropped all the same
+    # namespace is dropped all the same. An undecided memory is no reason the code is as
+    # it is, so it is left out.
     hits = [
         r
         for r in getattr(out, "results", None) or []
         if (getattr(r, "namespace", "") or mem_ns) == mem_ns
+        and getattr(r, "stage", "") != "undecided"
     ]
     # a fact whose tags the search could not read reads as [], like an untagged one
     tags_read = not (getattr(out, "retrieval_work", None) or {}).get("tags_unread")
     items: list[MemoryExcerpt] = []
     for r in one_per_key(hits, mem_ns, shown):
-        text = (getattr(r, "content_excerpt", "") or "").strip()[:400]
+        excerpt = getattr(r, "content_excerpt", "") or ""
+        stage = getattr(r, "stage", "") or ""
+        text = served_label.text(
+            excerpt, stage, getattr(r, "memory_type", "") or "", json_text=True
+        )
+        text = text.strip()[:400]
         if text:
             label = str(getattr(r, "memory_key", "") or "")
             items.append(MemoryExcerpt(label, text, _erasure_key(r, tags_read=tags_read)))

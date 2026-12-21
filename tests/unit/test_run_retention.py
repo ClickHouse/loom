@@ -76,6 +76,7 @@ class _Existing:
         self.org, self.namespace, self.memory_id = "o", "n", "m1"
         self.agent, self.user_id, self.session_id = "a", "-", "-"
         self.memory_key = "fact"
+        self.version = 1
 
 
 def _overrides(update: dict[str, Any]) -> dict[str, Any]:
@@ -111,12 +112,15 @@ def test_demote_writes_scaled_confidence_and_mirrors_it(monkeypatch) -> None:
     from server.memory.app import apply as memory_apply
 
     written: list[tuple[list[str], dict[str, Any]]] = []
+    versions: list[int] = []
     mirrored: list[tuple[str, dict[str, Any]]] = []
 
     async def fake_write(
         org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None
     ) -> int:
-        written.append((ids, _overrides(update(_Existing(0.8)))))
+        changed = update(_Existing(0.8))
+        versions.append(changed["version"])
+        written.append((ids, _overrides(changed)))
         return len(ids)
 
     async def fake_mirror(row: Any, **overrides: Any) -> None:
@@ -148,7 +152,8 @@ def test_demote_writes_scaled_confidence_and_mirrors_it(monkeypatch) -> None:
     )
     assert counts.as_dict() == {"retained": 2, "demoted": 1, "expiring": 0}
     assert written == [(["m1"], {"confidence": 0.4})]
-    assert mirrored == [{"confidence": 0.4, "key": "fact"}]
+    # at the memory row's version: a later write's search row is left as it is
+    assert mirrored == [{"confidence": 0.4, "version": versions[0], "key": "fact"}]
     # The run's rows are selected by run_id; the shared check saw only unlocked keys.
     sql, params = ch.calls[0]
     assert "run_id = {rid:String}" in sql and params["rid"] == "r1"
@@ -160,12 +165,15 @@ def test_expire_sets_expiry_and_demote_post_action(monkeypatch) -> None:
     from server.memory.app import apply as memory_apply
 
     written: list[dict[str, Any]] = []
+    versions: list[int] = []
     mirrored: list[tuple[str, dict[str, Any]]] = []
 
     async def fake_write(
         org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None
     ) -> int:
-        written.append(_overrides(update(_Existing(0.8))))
+        changed = update(_Existing(0.8))
+        versions.append(changed["version"])
+        written.append(_overrides(changed))
         return len(ids)
 
     async def fake_mirror(row: Any, **overrides: Any) -> None:
@@ -195,7 +203,7 @@ def test_expire_sets_expiry_and_demote_post_action(monkeypatch) -> None:
             "expire_reason": "run r1 completed (retain=expire)",
         }
     ]
-    assert mirrored == [{"expires_at": T0 + timedelta(days=7)}]
+    assert mirrored == [{"expires_at": T0 + timedelta(days=7), "version": versions[0]}]
 
 
 def test_apply_is_fail_open() -> None:
@@ -307,6 +315,7 @@ class _Store:
         self.heads = {str(h.memory_id): h for h in heads}
         self.refuses = refuses
         self.written: dict[str, dict[str, Any]] = {}
+        self.versions: dict[str, int] = {}  # the version each key's memory row was written at
         self.reemitted: dict[tuple[str, ...], dict[str, Any]] = {}
 
     def run_rows(self) -> list[dict[str, Any]]:
@@ -317,14 +326,19 @@ class _Store:
         self, org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None
     ) -> int:
         for mid in ids:
-            self.written[self.heads[mid].memory_key] = _overrides(update(self.heads[mid]))
+            changed = update(self.heads[mid])
+            self.versions[self.heads[mid].memory_key] = changed["version"]
+            self.written[self.heads[mid].memory_key] = _overrides(changed)
         return len(ids)
 
-    async def reemit_embedding_rows_for_key(self, *identity: str, **overrides: Any) -> int:
-        if identity[-1] in self.refuses:
-            raise RuntimeError("the insert was refused")
-        self.reemitted[identity] = overrides
-        return 1
+    async def reemit_embedding_rows_for_keys(
+        self, items: list[tuple[tuple[str, ...], dict[str, Any]]], **_: Any
+    ) -> int:
+        for identity, overrides in items:
+            if identity[-1] in self.refuses:
+                raise RuntimeError("the insert was refused")
+            self.reemitted[identity] = overrides
+        return len(items)
 
 
 def _retain(monkeypatch: pytest.MonkeyPatch, store: _Store, mode: str) -> rr.Counts:
@@ -333,7 +347,7 @@ def _retain(monkeypatch: pytest.MonkeyPatch, store: _Store, mode: str) -> rr.Cou
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", store.write_versions_by_ids)
     monkeypatch.setattr(
-        memory_repo, "reemit_embedding_rows_for_key", store.reemit_embedding_rows_for_key
+        memory_repo, "reemit_embedding_rows_for_keys", store.reemit_embedding_rows_for_keys
     )
     counts: rr.Counts = _run(
         rr.apply(
@@ -363,9 +377,10 @@ def test_demote_reemits_each_revised_keys_embeddings_at_the_demoted_confidence(
     store = _Store([_head(1, confidence=0.8), _head(2, confidence=0.3)])
     counts = _retain(monkeypatch, store, "demote")
     assert store.written == {"k1": {"confidence": 0.4}, "k2": {"confidence": 0.15}}
+    # at the memory row's version: a later write's search row is left as it is
     assert store.reemitted == {
-        _identity("k1"): {"confidence": 0.4},
-        _identity("k2"): {"confidence": 0.15},
+        _identity("k1"): {"confidence": 0.4, "version": store.versions["k1"]},
+        _identity("k2"): {"confidence": 0.15, "version": store.versions["k2"]},
     }
     assert counts.as_dict() == {"retained": 0, "demoted": 2, "expiring": 0}
 
@@ -380,8 +395,8 @@ def test_expire_reemits_each_revised_keys_embeddings_with_the_expiry(
     expiry = T0 + timedelta(days=7)
     assert {k: w["expires_at"] for k, w in store.written.items()} == {"k1": expiry, "k2": expiry}
     assert store.reemitted == {
-        _identity("k1"): {"expires_at": expiry},
-        _identity("k2"): {"expires_at": expiry},
+        _identity("k1"): {"expires_at": expiry, "version": store.versions["k1"]},
+        _identity("k2"): {"expires_at": expiry, "version": store.versions["k2"]},
     }
     assert counts.as_dict() == {"retained": 0, "demoted": 0, "expiring": 2}
 
@@ -394,8 +409,26 @@ def test_a_high_row_is_revised_and_counted_and_nothing_is_reemitted_for_it(
     store = _Store([_head(1, confidence=0.8), _head(2, confidence=0.8, sensitivity="high")])
     counts = _retain(monkeypatch, store, "demote")
     assert store.written == {"k1": {"confidence": 0.4}, "k2": {"confidence": 0.4}}
-    assert store.reemitted == {_identity("k1"): {"confidence": 0.4}}
+    assert store.reemitted == {
+        _identity("k1"): {"confidence": 0.4, "version": store.versions["k1"]}
+    }
     assert counts.demoted == 2
+
+
+@pytest.mark.parametrize("mode", ["demote", "expire"])
+def test_a_head_its_writer_stamped_ahead_of_this_clock_is_revised_above_it(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Fails when the revision takes a bare drawn version: under a head whose writer's
+    clock ran ahead it lands below the head and loses to it, while the count says the
+    row changed."""
+    from server.memory import store as memory_repo
+
+    ahead = memory_repo.next_version() + 10**15  # about 12 days ahead
+    store = _Store([_head(1, confidence=0.8, version=ahead)])
+    counts = _retain(monkeypatch, store, mode)
+    assert store.versions["k1"] > ahead
+    assert counts.as_dict()["demoted" if mode == "demote" else "expiring"] == 1
 
 
 @pytest.mark.parametrize(("mode", "counted"), [("demote", "demoted"), ("expire", "expiring")])

@@ -91,6 +91,7 @@ class _FakeRepo:
                     "last_at": "2026-09-08 22:52:55",
                 },
             ],
+            "text_exts": [],
             "chunks": [
                 {
                     "lang": "cpp",
@@ -257,6 +258,240 @@ async def test_index_status_reports_whether_a_detected_tier_is_selected(
     ]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("storage", "watermark", "apply", "go_warnings"),
+    [
+        (
+            "chdb",
+            False,
+            False,
+            [
+                "scip-go is switched off here (LOOM_CODE_SCIP_GO_DELTA_ENABLED); "
+                "set it to true where scip-go is installed."
+            ],
+        ),
+        (
+            "chdb",
+            True,
+            False,
+            [
+                "scip-go is switched off here (LOOM_CODE_SCIP_GO_DELTA_ENABLED); "
+                "set it to true where scip-go is installed."
+            ],
+        ),
+        # An upload code_scip_apply applies moves the tier's watermark: it is current.
+        ("chdb", True, True, []),
+        # With no watermark, no upload has been applied: the note names the upload path.
+        (
+            "chdb",
+            False,
+            True,
+            [
+                "scip-go is switched off here (LOOM_CODE_SCIP_GO_DELTA_ENABLED) and no "
+                "scip-go index uploaded through code.scip_ingest has been applied yet; "
+                "upload one (code.scip_status shows a batch already sent) or set the switch "
+                "to true where scip-go is installed."
+            ],
+        ),
+        # A web pod with the tier off cannot tell whether a workers pod runs it.
+        (
+            "clickhouse",
+            False,
+            False,
+            ["scip-go is available for this tree but has not run (code_scip_go_delta)."],
+        ),
+        (
+            "clickhouse",
+            False,
+            True,
+            ["scip-go is available for this tree but has not run (code_scip_go_delta)."],
+        ),
+    ],
+    ids=[
+        "lite",
+        "lite-upgraded",
+        "lite-uploads",
+        "lite-uploads-pending",
+        "server",
+        "server-uploads",
+    ],
+)
+async def test_lite_names_the_switch_of_a_go_tier_it_does_not_run(
+    monkeypatch: pytest.MonkeyPatch,
+    storage: str,
+    watermark: bool,
+    apply: bool,
+    go_warnings: list[str],
+) -> None:
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    class GoTree(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            go = {"scip_commit_go": {"value": "d" * 40, "detail": "", "updated_at": "x"}}
+            return {**_STATE, **(go if watermark else {})}
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            return set()
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return ["go.mod"]
+
+    monkeypatch.setattr(index_status, "CodeRepo", GoTree)
+    monkeypatch.setattr(settings, "storage", storage)
+    monkeypatch.setattr(settings, "code_scip_go_delta_enabled", False)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", apply)
+    monkeypatch.setattr(settings, "code_repos_json", '[{"namespace": "code-clickhouse"}]')
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+
+    assert out.compiler_candidates == ["go"]
+    assert [w for w in out.quality_warnings if w.startswith("scip-go")] == go_warnings
+
+
+class _MavenTree(_FakeRepo):
+    """A tree with a root pom.xml, which calls for the jvm tier."""
+
+    async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        return {"pom.xml"}
+
+    async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+        return []
+
+
+_JVM_NOT_RUN = (
+    "scip-java is available for this tree but has not run (code_scip_jvm_delta, code_scip_apply)."
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True], ids=["off", "on"])
+async def test_the_jvm_card_names_both_workers_that_move_its_watermark(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    """An entry naming jvm gets the jvm card: the worker's per-merge delta and the
+    uploads code_scip_apply applies both move scip_commit_jvm. A web pod cannot tell
+    whether a workers pod runs the tier, so with no watermark the warning says it has
+    not run, whatever this pod's switch says."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    monkeypatch.setattr(index_status, "CodeRepo", _MavenTree)
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(settings, "code_scip_jvm_delta_enabled", enabled)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", True)
+    monkeypatch.setattr(
+        settings, "code_repos_json", '[{"namespace": "code-clickhouse", "scip_producer": "jvm"}]'
+    )
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+
+    [card] = [t for t in out.compiler_tiers if t.producer == "jvm"]
+    assert card.primary and card.watermark_key == "scip_commit_jvm"
+    assert card.workers == ["code_scip_jvm_delta", "code_scip_apply"]
+    assert card.label == "Java / Kotlin / Scala"
+    assert card.note == (
+        "Per-merge delta in the tier's working tree, one build per Maven, Gradle or sbt root "
+        "the window touches; a first run indexes the tree. Uploads through code.scip_ingest "
+        "move it too."
+    )
+    assert [w for w in out.quality_warnings if w.startswith("scip-java")] == [_JVM_NOT_RUN]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("apply", "note"),
+    [
+        (
+            False,
+            "scip-java is switched off here (LOOM_CODE_SCIP_JVM_DELTA_ENABLED); "
+            "set it to true where scip-java is installed.",
+        ),
+        (
+            True,
+            "scip-java is switched off here (LOOM_CODE_SCIP_JVM_DELTA_ENABLED) and no "
+            "scip-java index uploaded through code.scip_ingest has been applied yet; "
+            "upload one (code.scip_status shows a batch already sent) or set the switch "
+            "to true where scip-java is installed.",
+        ),
+    ],
+    ids=["lite", "lite-uploads"],
+)
+async def test_lite_names_the_switch_of_a_jvm_tier_it_does_not_run(
+    monkeypatch: pytest.MonkeyPatch, apply: bool, note: str
+) -> None:
+    """A root pom.xml calls for the jvm tier, whose worker Lite keeps off: the note
+    names its switch as every other tier's does, and the upload path where
+    code_scip_apply runs."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    monkeypatch.setattr(index_status, "CodeRepo", _MavenTree)
+    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(settings, "code_scip_jvm_delta_enabled", False)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", apply)
+    monkeypatch.setattr(settings, "code_repos_json", '[{"namespace": "code-clickhouse"}]')
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+
+    assert out.compiler_candidates == ["jvm"]
+    assert [w for w in out.quality_warnings if w.startswith("scip-java")] == [note]
+
+
+@pytest.mark.asyncio
+async def test_jvm_status_during_a_rebuild(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker cleared the watermark to rebuild every root after the root rules rose:
+    until that pass ends the entry reads as before its first pass, the watermark's
+    detail says why, and the note it rebuilds for still stands."""
+    from datetime import UTC, datetime
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.domain.index import tier_health
+
+    note = tier_health.unavailable(
+        None,
+        "jvm",
+        "g (gradle: not built by this Loom version)",
+        datetime(2026, 9, 8, 9, tzinfo=UTC),
+        kind="jvm_not_built",
+    )
+    monkeypatch.setitem(
+        _STATE, "tier_health:jvm", {"value": note.to_json(), "detail": "", "updated_at": "x"}
+    )
+    monkeypatch.setitem(
+        _STATE,
+        "scip_commit_jvm",
+        {"value": "", "detail": "note inputs changed", "updated_at": "2026-09-08 09:00:00"},
+    )
+    monkeypatch.setattr(index_status, "CodeRepo", _MavenTree)
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", True)
+    monkeypatch.setattr(
+        settings, "code_repos_json", '[{"namespace": "code-clickhouse", "scip_producer": "jvm"}]'
+    )
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+
+    assert _JVM_NOT_RUN in out.quality_warnings
+    assert out.state["scip_commit_jvm"]["detail"] == "note inputs changed"
+    [held] = [t for t in out.tier_health if t.tier == "jvm"]
+    assert (held.state, held.kind) == ("unavailable", "jvm_not_built")
+
+
+def test_lite_names_both_switches_of_the_cpp_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(settings, "code_scip_delta_enabled", False)
+    monkeypatch.setattr(settings, "code_scip_full_enabled", False)
+    assert index_status._switched_off_notes(applies_uploads=False)["clang"] == (
+        "scip-clang is switched off here (LOOM_CODE_SCIP_DELTA_ENABLED and "
+        "LOOM_CODE_SCIP_FULL_ENABLED); set them to true where scip-clang is installed."
+    )
+    assert index_status._switched_off_notes(applies_uploads=True)["clang"] == (
+        "scip-clang is switched off here (LOOM_CODE_SCIP_DELTA_ENABLED and "
+        "LOOM_CODE_SCIP_FULL_ENABLED) and no scip-clang index uploaded through "
+        "code.scip_ingest has been applied yet; upload one (code.scip_status shows a batch "
+        "already sent) or set the switches to true where scip-clang is installed."
+    )
+
+
 def test_an_unselected_tier_of_a_dashboard_repository_names_its_producer() -> None:
     # A repository added from the dashboard has no scip_extra_producers to set.
     from tests.unit.code_fixtures import repo_config
@@ -409,6 +644,45 @@ async def test_a_stored_clone_reason_is_shown_only_in_a_shape_this_build_writes(
 
 
 @pytest.mark.asyncio
+async def test_a_failing_tier_carries_its_error_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`code.index_status` and `code.repos` give a failing record the line of its error
+    that says why; an ok record and a note give none."""
+    from datetime import UTC, datetime
+
+    import server.auth.context as actx
+    from server.code.api.models_repos import CodeReposInput
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.domain.index import tier_health
+
+    at = datetime(2026, 9, 8, 10, tzinfo=UTC)
+    out = (
+        "harness exit 1: [ERROR] BUILD FAILURE\n"
+        ">> jvm build failed: app: [ERROR] app/src/main/java/App.java:[3,1] cannot find symbol\n"
+        "jvm harness: a build failed — nothing written, the window retries\n"
+    )
+    records = {
+        "jvm": tier_health.failed(None, "jvm", out, at),
+        "go": tier_health.unavailable(None, "go", "m: go mod download failed", at),
+        "fetch": tier_health.recovered("fetch", at),
+    }
+    for tier, record in records.items():
+        monkeypatch.setitem(
+            _STATE, f"tier_health:{tier}", {"value": record.to_json(), "updated_at": "x"}
+        )
+    monkeypatch.setattr(actx, "current_auth", lambda: None)
+    expected = {
+        "jvm": "app: [ERROR] app/src/main/java/App.java:[3,1] cannot find symbol",
+        "go": "",
+        "fetch": "",
+    }
+    assert tier_health.error_line("jvm_build", records["jvm"].error) == expected["jvm"]
+    status = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert {t.tier: t.error_line for t in status.tier_health} == expected
+    listed = await repos.handle_code_repos(CodeReposInput(org="clickhouse"))
+    assert {t.tier: t.error_line for t in listed.repos[0].tier_health} == expected
+
+
+@pytest.mark.asyncio
 async def test_code_repos_shows_unreadable_entries_to_flat_admins(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -490,6 +764,8 @@ async def test_coverage_groups_by_language_and_tier_with_timestamps(
     py = by["python"]
     assert py.files_errored == 1 and py.symbols_scip == 19127 and py.symbols_treesitter == 0
     assert by[""].chunks == 66  # rows whose file is outside code_files
+    assert [row.tier for row in out.languages] == ["compiler", "compiler", ""]
+    assert out.text_languages == []
     assert {t.tier: t.edges for t in out.tiers} == {"treesitter": 206365, "scip": 1226159}
     assert out.pr_history_to == "2026-08-24 06:37:26" and out.pr_history_enabled is False
     assert out.summaries_last_at == ""  # epoch == unknown
@@ -497,6 +773,182 @@ async def test_coverage_groups_by_language_and_tier_with_timestamps(
     assert out.gaps is not None
     assert out.gaps.functions_uncalled == 66788 and out.gaps.uncalled_share == 0.5449
     assert out.gaps.untested_share == 0.546 and out.gaps.no_symbols_share == 0.1285
+
+
+async def _coverage_with(monkeypatch: pytest.MonkeyPatch, **cov: Any) -> Any:
+    """`code.coverage` of the fake namespace whose published lists `cov` replaces."""
+    from server.code.api.models_status import CodeCoverageInput
+
+    class _Tree(_FakeRepo):
+        async def coverage(self, org: str, ns: str) -> dict[str, Any]:
+            return {**await _FakeRepo.coverage(self, org, ns), **cov}
+
+    monkeypatch.setattr(index_status, "CodeRepo", _Tree)
+    index_status.reset_repo_status_cache()
+    return await index_status.handle_code_coverage(CodeCoverageInput())
+
+
+def _files(*langs: str) -> list[dict[str, Any]]:
+    return [
+        {"lang": lang, "files": 10 - i, "errored": 0, "first_at": "", "last_at": ""}
+        for i, lang in enumerate(langs)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_coverage_names_each_language_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    lists = {
+        "files": _files("cpp", "python", "sql", "config", "text"),
+        "chunks": [{"lang": "", "chunks": 66, "embedded": 0, "described": 0, "last_at": ""}],
+        "symbols": [
+            {"lang": "cpp", "tier": "scip", "symbols": 9, "last_at": ""},
+            {"lang": "python", "tier": "treesitter", "symbols": 5, "last_at": ""},
+            # compiler-tier symbols of a generated header outside the prefixes
+            {"lang": "", "tier": "scip", "symbols": 3, "last_at": ""},
+        ],
+    }
+    monkeypatch.setattr(settings, "code_sql_statement_records", False)
+    out = await _coverage_with(monkeypatch, **lists)
+    assert {row.lang: row.tier for row in out.languages} == {
+        "cpp": "compiler",  # compiler-tier symbols present
+        "python": "fast",  # a parser reads it, no compiler tier
+        "sql": "text_search_only",  # line windows while statement records are off
+        "config": "text_search_only",  # chunked for search and grep only
+        "text": "text_search_only",
+        "": "",  # chunks and symbols outside code_files
+    }
+    # statement records on: `parse_sql` reads every SQL file. Host islands on: they read
+    # only the host files among the config files, so config stays text search only
+    monkeypatch.setattr(settings, "code_sql_statement_records", True)
+    monkeypatch.setattr(settings, "code_host_islands", True)
+    host_jobs = {"lang": "config", "tier": "treesitter", "symbols": 4, "last_at": ""}
+    out = await _coverage_with(monkeypatch, **{**lists, "symbols": [*lists["symbols"], host_jobs]})
+    tiers = {row.lang: row.tier for row in out.languages}
+    assert (tiers["sql"], tiers["config"]) == ("fast", "text_search_only")
+
+
+@pytest.mark.asyncio
+async def test_coverage_lists_text_languages_by_display_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = await _coverage_with(
+        monkeypatch,
+        text_exts=[
+            {"ext": ".txt", "files": 9},  # no language: not listed
+            {"ext": ".dart", "files": 4},
+            {"ext": ".ex", "files": 3},
+            {"ext": ".exs", "files": 2},
+        ],
+    )
+    assert [t.model_dump() for t in out.text_languages] == [
+        {
+            "name": "Elixir",
+            "extensions": [".ex", ".exs"],
+            "files": 5,
+            "tier": "text_search_only",
+            "next_step": "",
+        },
+        {
+            "name": "Dart",
+            "extensions": [".dart"],
+            "files": 4,
+            "tier": "text_search_only",
+            "next_step": "",
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_text_language_a_jvm_upload_read_is_at_tier_compiler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Scala files indexed before the Scala lane are text rows in code_files; a JVM-tier
+    # upload gives them compiler symbols, which join to the text row. Scala is then read by
+    # a compiler tier, the text row itself is not, and the fast tier has not re-read it yet;
+    # a language no upload read stays text search only
+    out = await _coverage_with(
+        monkeypatch,
+        files=_files("java", "text"),
+        symbols=[
+            {"lang": "java", "tier": "scip", "symbols": 40, "last_at": "", "exts": []},
+            {"lang": "text", "tier": "scip", "symbols": 12, "last_at": "", "exts": [".scala"]},
+            # parser-tier symbols in a text file are no compiler tier
+            {"lang": "text", "tier": "treesitter", "symbols": 2, "last_at": "", "exts": [".dart"]},
+        ],
+        text_exts=[{"ext": ".scala", "files": 5}, {"ext": ".dart", "files": 3}],
+    )
+    tiers = {row.lang: row.tier for row in out.languages}
+    assert (tiers["java"], tiers["text"]) == ("compiler", "text_search_only")
+    assert [(t.name, t.tier) for t in out.text_languages] == [
+        ("Scala (not re-read yet)", "compiler"),
+        ("Dart", "text_search_only"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_lane_language_s_text_rows_are_named_not_re_read_yet_once_it_parses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text_exts = [
+        {"ext": ".cs", "files": 7},
+        {"ext": ".kt", "files": 3},
+        {"ext": ".kts", "files": 1},
+        {"ext": ".swift", "files": 3},
+        {"ext": ".scala", "files": 1},
+        {"ext": ".sc", "files": 1},
+        {"ext": ".dart", "files": 2},
+    ]
+    # this build reads C#, Kotlin, Swift and Scala: their text rows predate the lanes, and
+    # the step re-reads them; it has no Dart lane, so the Dart files are a text-only
+    # language like any other
+    out = await _coverage_with(monkeypatch, text_exts=text_exts)
+    csharp, kotlin, swift, dart, scala = out.text_languages
+    assert (csharp.name, csharp.extensions, csharp.files) == ("C# (not re-read yet)", [".cs"], 7)
+    assert csharp.next_step == (
+        "loom code backfill --org clickhouse --namespace code-clickhouse --languages csharp --embed"
+    )
+    assert (kotlin.name, kotlin.extensions, kotlin.files) == (
+        "Kotlin (not re-read yet)",
+        [".kt", ".kts"],
+        4,
+    )
+    assert kotlin.next_step.endswith("--languages kotlin --embed")
+    assert (swift.name, swift.files) == ("Swift (not re-read yet)", 3)
+    assert swift.next_step.endswith("--languages swift --embed")
+    assert (scala.name, scala.extensions, scala.files) == (
+        "Scala (not re-read yet)",
+        [".scala", ".sc"],
+        2,
+    )
+    assert scala.next_step.endswith("--languages scala --embed")
+    assert (dart.name, dart.files, dart.next_step) == ("Dart", 2, "")
+
+
+@pytest.mark.asyncio
+async def test_published_row_without_text_exts_is_recomputed() -> None:
+    """A row an older build published lacks `text_exts`: it is stale, so the reader computes
+    once and publishes a row that carries them."""
+    published: list[str] = []
+
+    class _Repo(_FakeRepo):
+        async def set_state(
+            self, org: str, ns: str, key: str, value: str, detail: str = ""
+        ) -> None:
+            published.append(value)
+
+    repo = _Repo()
+    state = dict(_STATE)
+    fp = cr.counts_fingerprint(state)
+    cov = await repo.coverage("o", "n")
+    row = {"value": json.dumps({"cov": cov, "gaps": {}}), "detail": fp}
+    assert cr.parse_shared_coverage(row, fp) is not None
+    del cov["text_exts"]
+    old = {"value": json.dumps({"cov": cov, "gaps": {}}), "detail": fp}
+    assert cr.parse_shared_coverage(old, fp) is None
+    state["coverage"] = old
+    got, _ = await index_status._coverage_cached(repo, "o", "n", state)
+    assert got["text_exts"] == [] and len(published) == 1
+    assert cr.parse_shared_coverage({"value": published[0], "detail": fp}, fp) is not None
 
 
 def test_gaps_from_counts_handles_empty_namespace() -> None:
@@ -532,7 +984,6 @@ async def test_refresh_writes_last_refresh_breadcrumb(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(refresh_mod, "CodeRepo", _R)
     monkeypatch.setattr(refresh_mod, "_settle_links", _no_links)
-    monkeypatch.setattr(refresh_mod, "_REFRESH_LOCKS", {})
     monkeypatch.setattr(refresh_mod, "_take_lease", _no_lease)
     monkeypatch.setattr(worker_mod, "run_pass", _pass)
     out = await refresh_mod.handle_code_refresh(

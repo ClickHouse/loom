@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMemory, type MemoryDetail } from "../../api";
 import { getKnowledge, type KnowledgeDocument } from "../../api/knowledge";
-import { updateReport, type ReportDetail, type ReportState } from "../../api/reports";
+import { REASON_MAX, updateReport, type ReportDetail, type ReportState } from "../../api/reports";
 import { toast } from "../../components/Toast";
 import { ApiError } from "../../lib/errors";
 import {
@@ -16,7 +16,11 @@ import {
 import { axeViolations } from "../../test/axe";
 import { ReportResolveDialog } from "./ReportResolveDialog";
 
-vi.mock("../../api/reports", () => ({ updateReport: vi.fn() }));
+// The real module under the mocked call: the dialog reads the bound of its note from it.
+vi.mock("../../api/reports", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/reports")>()),
+  updateReport: vi.fn(),
+}));
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   getMemory: vi.fn(),
@@ -42,6 +46,9 @@ const SERVED_AT = new Date(1765000600000).toISOString();
 const CHANGED_ELSEWHERE = "This report changed elsewhere. Check it and try again.";
 const WRITING = "Wait for the change that is being made.";
 const SERVER_WORDS = "the server's own words";
+const NOTE = "Note (optional)";
+const NOTE_HINT = "Shown to the reporter with the resolution.";
+const LEAVES_OPEN = "A correction is open on this report. Resolving the report does not close it.";
 
 const report = (over: Partial<ReportDetail> = {}): ReportDetail => ({
   report_id: "rep-1",
@@ -124,7 +131,7 @@ const reread = vi.fn();
 const onClose = vi.fn();
 
 /** The dialog over a report its owner reads again when asked, as the report dialog does. */
-function Harness({ first }: { first: ReportDetail }) {
+function Harness({ first, correctionOpen = false }: { first: ReportDetail; correctionOpen?: boolean }) {
   const [shown, setShown] = useState(first);
   const [open, setOpen] = useState(true);
   if (!open) return null;
@@ -132,6 +139,7 @@ function Harness({ first }: { first: ReportDetail }) {
     <ReportResolveDialog
       {...SCOPE}
       report={shown}
+      correctionOpen={correctionOpen}
       onChanged={async () => {
         reread();
         setShown({ ...held });
@@ -144,15 +152,16 @@ function Harness({ first }: { first: ReportDetail }) {
   );
 }
 
-async function open(over: Partial<ReportDetail> = {}): Promise<HTMLElement> {
+async function open(over: Partial<ReportDetail> = {}, correctionOpen = false): Promise<HTMLElement> {
   held = report(over);
-  render(<Harness first={held} />);
+  render(<Harness first={held} correctionOpen={correctionOpen} />);
   return screen.findByRole("dialog", { name: "Resolve this report" });
 }
 /** The item's form with its read answered. */
-async function openRead(over: Partial<ReportDetail> = {}): Promise<HTMLElement> {
-  const dialog = await open(over);
-  await waitFor(() => expect(within(dialog).queryByRole("status")).toBeNull());
+async function openRead(over: Partial<ReportDetail> = {}, correctionOpen = false): Promise<HTMLElement> {
+  const dialog = await open(over, correctionOpen);
+  // The read's own status region: the notice of an open correction is another.
+  await waitFor(() => expect(under(dialog, "Served now")?.querySelector("[role='status']")).toBeNull());
   return dialog;
 }
 const button = (dialog: HTMLElement, name: string) => within(dialog).getByRole("button", { name });
@@ -602,12 +611,93 @@ describe("resolving a report with no target", () => {
   });
 });
 
+describe("the note of a resolve", () => {
+  // Fails when the note is not sent as the reason, is sent untrimmed, or an empty or blank
+  // note adds a `reason` key to the change.
+  it("sends the note as the reason, trimmed, and no reason without one", async () => {
+    const item = await openRead();
+    await userEvent.type(field(item, NOTE), "  Fixed by the new policy page.  ");
+    await userEvent.click(button(item, "Resolve"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    cleanup();
+    const blank = await openRead();
+    await userEvent.type(field(blank, NOTE), "   ");
+    await userEvent.click(button(blank, "Resolve"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    cleanup();
+    const reference = await open(NO_TARGET);
+    await userEvent.type(field(reference, "Key"), "policy/refunds");
+    await userEvent.type(field(reference, NOTE), "See the policy.");
+    await userEvent.click(button(reference, "Resolve"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    cleanup();
+    const bare = await open(NO_TARGET);
+    await userEvent.type(field(bare, "Key"), "policy/refunds");
+    await userEvent.click(button(bare, "Resolve"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sent()).toEqual([
+      { action: "resolve", resolution_revision: SERVED, reason: "Fixed by the new policy page.", expected_version: 4 },
+      { action: "resolve", resolution_revision: SERVED, expected_version: 4 },
+      {
+        action: "resolve",
+        resolution_kind: "shared",
+        resolution_key: "policy/refunds",
+        reason: "See the policy.",
+        expected_version: 4,
+      },
+      { action: "resolve", resolution_kind: "shared", resolution_key: "policy/refunds", expected_version: 4 },
+    ]);
+  });
+
+  // Fails when a refused resolve clears what the maintainer typed.
+  it("keeps the note through a refusal", async () => {
+    vi.mocked(updateReport).mockRejectedValue(invalid("not_accepted"));
+    const dialog = await openRead();
+    await userEvent.type(field(dialog, NOTE), "Fixed by the new policy page.");
+    await userEvent.click(button(dialog, "Resolve"));
+    await waitFor(() => expect(alertLine(dialog)).toHaveTextContent(REPORT_REASON_WORDS.not_accepted));
+    expect(field(dialog, NOTE)).toHaveValue("Fixed by the new policy page.");
+  });
+
+  // Fails when the note takes more than the op's `reason`, or its helper is not tied to it.
+  it("the note is bounded and described by its helper", async () => {
+    for (const over of [{}, NO_TARGET]) {
+      const dialog = await open(over);
+      const note = field(dialog, NOTE);
+      expect(note).toHaveAttribute("maxlength", String(REASON_MAX));
+      expect(note).toHaveAccessibleDescription(NOTE_HINT);
+      cleanup();
+    }
+  });
+});
+
+describe("a correction open on the report", () => {
+  // Fails when the dialog does not say an open correction stays open, says it as an alert,
+  // or says it of a report with none.
+  it("says a correction is open", async () => {
+    for (const over of [{}, NO_TARGET]) {
+      const dialog = await open(over, true);
+      const notice = within(dialog)
+        .getAllByRole("status")
+        .find((el) => el.textContent?.includes(LEAVES_OPEN));
+      expect(notice).toBeVisible();
+      expect(within(dialog).queryByRole("alert")).toBeNull();
+      cleanup();
+      const none = await open(over);
+      expect(within(none).queryByText(LEAVES_OPEN)).toBeNull();
+      cleanup();
+    }
+  });
+});
+
 describe("the resolve dialog", () => {
   // Fails when a field has no name, a hint or an error is not tied to its field, the
-  // choice has no group name, or a refusal's line has no role.
+  // choice has no group name, a refusal's line has no role, or the notice of an open
+  // correction has none.
   it("has no accessibility violation in either form", async () => {
     vi.mocked(updateReport).mockRejectedValue(invalid("not_accepted"));
-    const item = await openRead();
+    const item = await openRead({}, true);
+    expect(within(item).getByText(LEAVES_OPEN)).toBeVisible();
     await userEvent.click(button(item, "Resolve"));
     await waitFor(() => expect(alertLine(item)).toHaveTextContent(REPORT_REASON_WORDS.not_accepted));
     expect(await axeViolations(item)).toEqual([]);
@@ -619,7 +709,8 @@ describe("the resolve dialog", () => {
     expect(await axeViolations(unread)).toEqual([]);
     cleanup();
 
-    const reference = await open(NO_TARGET);
+    const reference = await open(NO_TARGET, true);
+    expect(within(reference).getByText(LEAVES_OPEN)).toBeVisible();
     expect(within(reference).getByRole("radiogroup", { name: "What now holds the knowledge?" })).toBeVisible();
     await userEvent.click(button(reference, "Resolve"));
     expect(within(reference).getByText("Enter the key.")).toBeVisible();

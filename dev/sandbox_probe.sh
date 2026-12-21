@@ -19,7 +19,7 @@ containers=("loom-$colour" "loom-$colour-workers")
 stop() {
   echo "!!! $1; not swapping."
   echo "    Removing the staged loom-$colour containers. See docs/operations/code-index-operations.md."
-  docker rm -f "${containers[@]}" >/dev/null || true
+  docker rm -f -v "${containers[@]}" >/dev/null || true
   exit 1
 }
 

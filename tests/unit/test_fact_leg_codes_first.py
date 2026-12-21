@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import pytest
 
-from server.core.vectors.quantized_setting import set_quantized_codes_supported
 from server.memory.app.retrieval import vector_search
 from tests.unit.test_memory_search_service import StubCH, _hit, _q
 
@@ -18,10 +17,8 @@ def _pinned(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(settings, "memory_search_key_axis", "off")
     monkeypatch.setattr(settings, "memory_search_fact_codes_first", "off", raising=False)
-    set_quantized_codes_supported(True)
     patch_parts.reset()
     yield
-    set_quantized_codes_supported(None)
     patch_parts.reset()
 
 
@@ -39,7 +36,7 @@ async def test_defaults_render_one_unpinned_final_statement(
     pin line."""
     from server.settings import settings
 
-    assert settings.memory_search_fact_leg_max_threads == 0
+    assert settings.memory_search_scan_max_threads == 0
     ch = StubCH()
     ch.query_all_returns.append([_hit()])
     await vector_search(_q(search_mode="semantic", execution_planes=["fact"]), ch=ch)
@@ -51,7 +48,7 @@ async def test_defaults_render_one_unpinned_final_statement(
     assert "max_threads" not in sql
     assert "vector_search_use_quantized_codes" not in sql  # codes mode pinned off above
     # Pin 4: the same text, the only difference being the pin line.
-    monkeypatch.setattr(settings, "memory_search_fact_leg_max_threads", 4, raising=False)
+    monkeypatch.setattr(settings, "memory_search_scan_max_threads", 4, raising=False)
     ch2 = StubCH()
     ch2.query_all_returns.append([_hit()])
     await vector_search(_q(search_mode="semantic", execution_planes=["fact"]), ch=ch2)
@@ -69,7 +66,7 @@ async def test_main_statement_thread_pin_follows_the_setting(
 ) -> None:
     from server.settings import settings
 
-    monkeypatch.setattr(settings, "memory_search_fact_leg_max_threads", pin, raising=False)
+    monkeypatch.setattr(settings, "memory_search_scan_max_threads", pin, raising=False)
     ch = StubCH()
     ch.query_all_returns.append([_hit()])
     await vector_search(_q(search_mode="semantic", execution_planes=["fact"]), ch=ch)

@@ -20,6 +20,7 @@ from server.identity.api.models_findings import FindingEvidence
 from server.identity.api.models_namespace_catalog import NamespaceAuditFinding
 from server.identity.api.models_namespace_tune import NamespaceTuneInput
 from server.identity.app import namespace_tune as tune
+from server.memory.domain.delete_marks import set_aside_trace
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -236,6 +237,15 @@ class World:
 
         # The document drafts are test_namespace_tune_documents.py's.
         monkeypatch.setattr(tune, "document_drafts", no_documents)
+        # And the ontology drafts test_namespace_tune_ontology.py's: none here.
+        from server.identity.app import namespace_tune_ontology
+
+        monkeypatch.setattr(
+            namespace_tune_ontology,
+            "handle_namespace_list_ontology",
+            reader("ontology", lambda: SimpleNamespace(entries=[])),
+        )
+        monkeypatch.setattr(tune.store, "relation_verbs", reader("ontology.verbs", []))
 
 
 @pytest.fixture
@@ -754,6 +764,8 @@ async def test_only_set_from_messages_rows_count_as_extractions() -> None:
         "a/2": "conversation:t1",
         "a/3": "learning:c1",
         "a/4": "",
+        # A set-aside changes the row's state, not who wrote its text.
+        "a/5": set_aside_trace("pipeline:set_from_messages|prompt=v3"),
     }
     rows = [
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
@@ -763,10 +775,10 @@ async def test_only_set_from_messages_rows_count_as_extractions() -> None:
     ]
     ch = LocalCH("SET enable_quantized_codec = 1", ddl("memory"), *rows)
     writers = await tune.store.extraction_writers("o", "ns", scope=WHOLE_NAMESPACE, limit=20, ch=ch)
-    assert [(r["agent"], int(r["rows"])) for r in writers] == [("bot", 1)]
+    assert [(r["agent"], int(r["rows"])) for r in writers] == [("bot", 2)]
     ids = [("bot", "-", "-", k) for k in traces]
     cited = await tune.store.written_by_extraction("o", "ns", ids, scope=WHOLE_NAMESPACE, ch=ch)
-    assert [r["memory_key"] for r in cited] == ["a/1"]
+    assert sorted(r["memory_key"] for r in cited) == ["a/1", "a/5"]
 
 
 @pytest.mark.asyncio
@@ -800,7 +812,7 @@ async def test_the_sql_filter_keeps_only_plain_names_on_enough_rows() -> None:
     kw: dict[str, Any] = {
         "scope": WHOLE_NAMESPACE,
         "min_rows": 2,
-        "name_pattern": tune._NAME.pattern,
+        "name_pattern": tune.PLAIN_NAME.pattern,
         "limit": 10,
         "ch": ch,
     }
@@ -945,4 +957,75 @@ def test_the_documents_tab_labels_the_memory_checks_as_the_audit_panel_does() ->
 
 
 def test_a_count_of_one_is_said_in_the_singular() -> None:
-    assert tune._memories(1) == "1 memory" and tune._memories(2) == "2 memories"
+    assert tune.memories_phrase(1) == "1 memory" and tune.memories_phrase(2) == "2 memories"
+
+
+@pytest.mark.parametrize("admin", [False, True])
+@pytest.mark.asyncio
+async def test_the_ontology_drafts_follow_the_guide_under_the_callers_policy(
+    world: World, monkeypatch: pytest.MonkeyPatch, admin: bool
+) -> None:
+    from server.identity.app import namespace_tune_ontology as onto
+
+    world.admin = admin
+    verb = {"relation": "depend_on", "memories": 6, "triples": 6, "sample_ids": []}
+
+    async def verbs(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return [verb]
+
+    async def untyped(*_a: Any, **_k: Any) -> list[str]:
+        return []
+
+    async def under_cap(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(tune.store, "relation_verbs", verbs)
+    monkeypatch.setattr(onto.store, "untyped_entities", untyped)
+    monkeypatch.setattr(onto, "operation_over_share", under_cap)
+    out = await tune.handle_namespace_tune(_inp(draft_entity_types=True))
+    targets = [p.target for p in out.proposals]
+    assert targets.index("namespace.ontology") > targets.index("namespace.guide")
+    (d,) = _by_target(out, "namespace.ontology")
+    # Only extraction reads an accepted entry: its writers, not every agent, are named.
+    assert (d.proposed, d.affected_agents, d.affected_agents_total) == ("depend_on", ["bot"], 1)
+    # The type drafts take the report's own read of the caller's policy: an admin passes
+    # to the sample, anyone else is told why not.
+    skipped = [s for s in out.skipped if s.startswith("ontology.entity_types")]
+    assert skipped == (
+        ["ontology.entity_types: 0 untyped entities"]
+        if admin
+        else [
+            "ontology.entity_types: only the org's admin or an admin of the namespace reads "
+            "the extraction rules"
+        ]
+    )
+
+
+@pytest.mark.asyncio
+async def test_extractions_writers_are_read_once_a_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[int] = []
+
+    async def writers(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        reads.append(1)
+        return [{"agent": "bot", "rows": 3, "total": 1, "total_rows": 3}]
+
+    monkeypatch.setattr(tune.store, "extraction_writers", writers)
+    run = tune.TuneRun(_inp())
+    assert await run.extraction_writers() == await run.extraction_writers()
+    assert len(reads) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_writers_read_is_read_and_reported_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads: list[int] = []
+
+    async def writers(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        reads.append(1)
+        raise RuntimeError("writers")
+
+    monkeypatch.setattr(tune.store, "extraction_writers", writers)
+    run = tune.TuneRun(_inp())
+    assert await run.extraction_writers() is None and await run.extraction_writers() is None
+    assert len(reads) == 1 and run.skipped == ["extraction.writers: RuntimeError"]

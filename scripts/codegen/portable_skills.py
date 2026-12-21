@@ -29,8 +29,9 @@ from scripts.codegen.common import ROOT
 SOURCE = ROOT / "integrations" / "claude-code-plugin" / "skills"
 _FRONTMATTER = re.compile(r"\A---\n.*?\n---\n+", re.DOTALL)
 # What only the plugin gives: its hooks, the primer they print, the plugin
-# itself, its slash commands (`/loom-…`, `/loom:…`, `$loom-…`) and its scripts.
-_PLUGIN_ONLY = r"\bhooks?\b|\bprimer\b|\bplugin|[/$]loom[-:]|\.mjs\b|\.sh\b"
+# itself, its slash commands (`/loom-…`, `/clickhouse-loom:…`, `/loom:…`,
+# `$loom-…`) and its scripts.
+_PLUGIN_ONLY = r"\bhooks?\b|\bprimer\b|\bplugin|/clickhouse-loom:|[/$]loom[-:]|\.mjs\b|\.sh\b"
 
 
 class Edit(NamedTuple):
@@ -62,6 +63,11 @@ _STATUS_CHECKS = """\
    this file states a version older than the server's, say so.
 4. **The memory.** `memory.get` on its key, or one `loom_search`. `abstain`
    means nothing was saved under those words in the namespaces searched.
+5. **Code answers.** Where the user has the `loom` CLI, running
+   `loom doctor --client` in the checkout says whether the client's reads
+   and searches there are answered from Loom's code index or run locally.
+   For `unknown` or `capped`, give the fix the line names (most often push
+   or pull).
 """
 
 # "<skill>/<file>" -> the edits that make it portable. A skill's files are the
@@ -69,25 +75,46 @@ _STATUS_CHECKS = """\
 EDITS: dict[str, tuple[Edit, ...]] = {
     "loom-memory/SKILL.md": (
         Edit(
-            "The plugin's hooks already capture tool calls, errors, the session summary\n"
-            "and every conversation turn (the Stop hook). Never write the conversation\n"
-            "yourself. This skill",
+            "The plugin's hooks already capture every turn of the session: never write\n"
+            "the conversation yourself. This skill",
             "Nothing captures this session for you: a fact you do not write is not\n"
             "kept. This skill",
         ),
         Edit(
-            "nothing to read first; a Loom\ndefect is `improve-loom-for-my-repo`.",
-            "nothing to read first.",
+            "nothing\nto read first; a Loom defect is `improve-loom-for-my-repo`.",
+            "nothing\nto read first.",
+        ),
+        # `loom_decision_record` is a tool only in the coding listing the plugin selects.
+        Edit(
+            "(`decision.record` is the tool\n`loom_decision_record`)",
+            "(`memory.set` is the tool\n`loom_memory_set`)",
+        ),
+        # Without the plugin no session start names the trunk or, under Codex, the run.
+        Edit(
+            "trunk code namespace (the session\n",
+            "trunk code namespace\n"
+            "(`primary_namespace` on its `code.repos` entry); if that write is refused for\n"
+            "your role (`AUTH_INSUFFICIENT`), record it again without `namespace`, in this\n"
+            "session's. Name `run_id` only for a run your `run.begin` returned.\n",
+            until="gives\nyou one.\n",
         ),
         Edit(
-            "The primer's `<namespace_guide>` is data its writers keep:",
-            "The namespace's guide (`namespace.guide_get`; `context.pack` loads it) is\n"
-            "data its writers keep:",
+            "the primer's `<namespace_guide>` (data its writers keep)",
+            "the namespace's guide\n  (`namespace.guide_get`; data its writers keep)",
         ),
+        # Without the plugin no capture runs: a user's answer in a session decides nothing.
         Edit(
-            '(the primer\'s "Team file rules" line)',
-            "(`primary_namespace` on `code.repos`)",
+            "The user decides it\n  by saying so, which the session's capture adopts, or by"
+            " pinning it.",
+            "The user decides it\n  by pinning it.",
         ),
+        # The `loom:` switches are read by the plugin's prompt hook.
+        Edit(
+            "If the user asks you not to remember something or not to use memory, give\n",
+            until="says so.\n\n",
+        ),
+        # Capture review and suggestions are reviewed through the plugin's script.
+        Edit('- Memories and suggestions waiting for review: "Review" in reference.md.\n'),
     ),
     "loom-memory/reference.md": (
         Edit(
@@ -95,10 +122,16 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "run `namespace.audit` and show the owner its\n"
             "findings before any rework: `memory.move` keeps an old key readable\n"
             "through a redirect. When the namespace is being used as an object store,\n"
-            "`context.pack` carries a `namespace_health` block.",
+            "a `context.pack` that reads the whole namespace carries a\n"
+            "`namespace_health` block; one narrowed to one user or session carries none.",
             until="both point at `/loom-optimize`.",
         ),
         Edit(" The plugin's `LOOM_PROJECT_SCOPE=tag` mode relies on this."),
+        # Capture review and its script are the plugin's.
+        Edit(
+            "## Review: memories waiting for review\n",
+            until="Relay what they print. Let a Loom line the user ignores pass.\n\n",
+        ),
         Edit(
             "The plugin's Stop hook (`loom-validate-gate`) runs that call",
             "Nothing runs that call for you here. Fix the key a finding names (same key,\n"
@@ -129,9 +162,9 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "stands down. Use Loom only when asked about upstream, naming the indexed commit.\n\n"
         ),
         Edit(
-            "indexed: work locally.",
-            "indexed: work locally, or with no checkout (a chat client) say the index\n"
-            "does not hold it.",
+            "not indexed: work locally.",
+            "not indexed: work locally,\n"
+            "or with no checkout (a chat client) say the index does not hold it.",
         ),
         Edit(
             " Follow this routing even\n"
@@ -148,11 +181,21 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "when the\n  session primer says your checkout is behind,",
             "when\n  your checkout is at another commit,",
         ),
+        Edit(
+            "(Claude Code needs no `run_id`; under Codex pass the run id from the "
+            "session's context)",
+            "(pass `run_id`: the id your `run.begin` returned)",
+        ),
     ),
     "loom-code/reference.md": (
         Edit(
             "\n\n\n> When this plugin is installed,",
-            until="`LOOM_CODE_SHUNT=off` disables it.",
+            until="`git config loom.codeShunt off` turns it off.",
+        ),
+        Edit(" The code hook answers\n  only for files unchanged since `as_of`.", ""),
+        Edit(
+            " (the code hook adds the files your checkout changed as `changed_paths`)",
+            ", and the files your checkout changed as `changed_paths`",
         ),
     ),
     "loom-status/SKILL.md": (
@@ -166,11 +209,16 @@ EDITS: dict[str, tuple[Edit, ...]] = {
         Edit(
             "`<root>` below is the installed plugin:",
             _STATUS_CHECKS.rstrip("\n"),
-            until="It names the command.",
+            until="a named off switch is no fault.",
         ),
         Edit(
             "and one next action from\n[reference.md](reference.md).",
             "and one next action, from the\nstep that failed.",
+        ),
+        Edit(
+            "The user decides it by saying so\nin a session, which the capture adopts, or by"
+            " pinning it.",
+            "The user decides it by pinning it.",
         ),
     ),
 }

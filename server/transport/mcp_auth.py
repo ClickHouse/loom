@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import Request, Response
 
-from server.auth import authz
+from server.auth import authz, bot_flags
 from server.auth.authz import ActedForRefused, may_act_in_org
 from server.auth.context import caller_org
 from server.auth.fanout import knowledge_search_reads_collections
@@ -24,9 +24,18 @@ from server.core.errors import (
     classified,
     unverified_class,
 )
+from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, shown_name
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
+from server.core.nesting import MAX_NESTING, nests_past
+from server.memory.domain.request_repo import (
+    set_request_branch,
+    set_request_client,
+    set_request_lineage,
+    set_request_repo,
+)
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
+from server.transport.arg_check import SEARCH_NAMESPACE_DROPPED
 from server.transport.mcp_config import (
     _LOOM_SEARCH_TOOL_NAME,
     _TRANSPORT_ERROR_ID,
@@ -35,7 +44,7 @@ from server.transport.mcp_config import (
     _err,
     _ok,
 )
-from server.transport.mcp_op import invalid_private_request_id
+from server.transport.mcp_op import invalid_request_id
 from server.transport.mcp_schemas import set_tool_loading
 
 if TYPE_CHECKING:
@@ -58,9 +67,9 @@ DASHBOARD_REQUEST = (
 # The next step for a namespace the token may not read. A namespace that does not exist
 # is refused alike, so the step is the same for both and confirms neither.
 NAMESPACE_NEXT = (
-    "namespace.list_mine (the loom_namespace_list_mine tool, or through loom_op) lists the "
-    "namespaces this token can use: check the namespace name against it before requesting "
-    "a grant"
+    "Call namespace.list_accessible (through loom_op) to check which namespaces "
+    "this token can read and its role in each. A scoped token may have less "
+    "access than the memberships shown by namespace.list_mine"
 )
 
 
@@ -120,14 +129,15 @@ def _not_accessible_result(
         if needs:
             return _refusal_body(
                 f"collection {ns!r} is not in your accessible list: {needs}, and"
-                f" {getattr(auth, 'subject', '')!r} must hold a grant of at least viewer on it or"
-                f" a collection above it (directly, through a group or to everyone).{creator}",
+                f" {quoted_name(getattr(auth, 'subject', ''))} must hold a grant of at least viewer"
+                f" on it or a collection above it (directly, through a group or to everyone)."
+                f"{creator}",
                 ns,
                 auth,
                 org,
                 role,
             )
-    msg = f"{noun} {ns!r} is not in your accessible list and you don't have an active grant on it."
+    msg = not_listed
     grant = f"a grant from the dashboard {DASHBOARD_REQUEST}"
     omit = "Omit the namespace argument to use your default namespace"
     if assistant:
@@ -169,7 +179,7 @@ def _refusal_body(
     itself when the token holds a `platform_admin` it does not wield
     (`authz.wielding_admits`): from the token and the name alone, so the answer is the same
     whether or not the namespace exists, and never above a read."""
-    msg = authz.unwielded_note(msg, authz.wielding_admits(auth, role, org, ns))
+    msg = authz.unwielded_note(msg, authz.wielding_admits(auth, role, org, ns), auth)
     body = {"error": msg, "code": "NAMESPACE_NOT_ACCESSIBLE", "namespace": ns, **extra}
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}
 
@@ -308,6 +318,13 @@ async def _verify_bearer(request: Request) -> AuthInfo | None:
     # helper named one; applied to namespace-less code.* calls. Read here, on
     # the same per-request path that reads the bearer.
     set_code_scope(request.headers.get("x-loom-code-scope"))
+    # The checkout's repository and the coding-agent client: a memory the repository's
+    # instruction file already carries for that client is left out of what is served.
+    set_request_repo(request.headers.get("x-loom-repo"))
+    set_request_client(request.headers.get("x-loom-client"))
+    # And its line of work, which serves a session- or branch-scoped memory on it.
+    set_request_lineage(request.headers.get("x-loom-lineage"))
+    set_request_branch(request.headers.get("x-loom-branch"))
     # Whether the client asks for no tool schema loaded upfront (a plugin connection).
     set_tool_loading(request.headers.get("x-loom-tool-loading"))
     from server.auth.bearer import bearer_token
@@ -346,8 +363,9 @@ def _requires_auth(method: str, mode: str) -> bool:
 def _oauth_challenge_header(request: Request) -> str:
     """`WWW-Authenticate` value pointing a native MCP connector at the
     protected-resource metadata, so it can discover the authorization server and
-    start the browser OAuth sign-in. Same issuer logic as the discovery routes
-    (`server.auth.oauth.issuer`) so the advertised URL can't drift."""
+    start the browser OAuth sign-in. Same base as the discovery route
+    (`server.auth.oauth.issuer`) so the advertised URL can't drift: on an org host its
+    own metadata."""
     from server.auth.oauth import issuer
 
     prm = f"{issuer(request)}/.well-known/oauth-protected-resource"
@@ -367,26 +385,26 @@ def _echo_request_id(payload: Any) -> str | int:
     MCP narrows `JSONRPCError.id` to string | number, so the reference
     TypeScript SDK's `JSONRPCMessageSchema.parse` rejects an `id: null` frame
     with a zod union error and the client never shows our message. Echo the
-    first id the payload carried; fall back to a fixed string when it had none
-    (a notification, or a body that isn't JSON-RPC at all).
+    first id of the payload an answer can return (`invalid_request_id`); fall
+    back to the transport's own when it holds none (a notification, a body that
+    isn't JSON-RPC at all, or ids the rule refuses).
     """
     reqs = payload if isinstance(payload, list) else [payload]
     for req in reqs:
-        if not isinstance(req, dict):
-            continue
-        rid = req.get("id")
-        if isinstance(rid, (str, int)) and not isinstance(rid, bool):
-            return _TRANSPORT_ERROR_ID if invalid_private_request_id(req) else rid
+        if isinstance(req, dict) and "id" in req and not invalid_request_id(req):
+            rid: str | int = req["id"]
+            return rid
     return _TRANSPORT_ERROR_ID
 
 
 def _first_method_requiring_auth(payload: Any, mode: str) -> str | None:
-    """The first method in the payload that `mode` gates, or None."""
+    """The first method in the payload that `mode` gates, as the words the refusal names it
+    by (the method when it can be listed, else `the request`), or None."""
     reqs = payload if isinstance(payload, list) else [payload]
     for req in reqs:
-        method = str(req.get("method", "") or "") if isinstance(req, dict) else ""
-        if _requires_auth(method, mode):
-            return method
+        method = req.get("method", "") if isinstance(req, dict) else ""
+        if _requires_auth(str(method or ""), mode):
+            return shown_name(method) or "the request"
     return None
 
 
@@ -417,31 +435,38 @@ def _reject_unauthenticated(
     payload: Any,
     *,
     message: str,
-    invalid_token_reason: str | None = None,
+    refused: TokenError | None = None,
 ) -> dict[str, Any]:
-    """401 + `WWW-Authenticate` + a JSON-RPC error frame whose id is never null.
+    """401 + `WWW-Authenticate` + a JSON-RPC error frame whose id is never null, its
+    `data` naming the refusal's `reason` (`missing` with no token) as HTTP's 401 does.
 
     An authentication failure is an HTTP-level fact — the MCP Authorization
     spec has invalid or expired tokens answered with 401 — and does not depend
     on whether this deployment runs an authorization server.
     """
-    if invalid_token_reason is None:  # a refused token was counted by _token_refused
+    from server.observability.metrics import auth_refusal_reason
+
+    if refused is None:  # a refused token was counted by _token_refused
         _record_refusal(None, payload)
+    reason = auth_refusal_reason(refused)
     response.status_code = 401
     response.headers["WWW-Authenticate"] = _bearer_challenge(
-        request, invalid_token_reason=invalid_token_reason
+        request, invalid_token_reason=None if refused is None else f"{reason}: {refused}"
     )
-    return _err(_echo_request_id(payload), INVALID_REQUEST, message)
+    detail = {"code": "AUTH_INVALID", "message": message, "reason": reason}
+    return _err(_echo_request_id(payload), INVALID_REQUEST, message, classified(detail, 401))
 
 
 def _record_refusal(error: BaseException | None, payload: Any) -> None:
-    """One `loom.auth.refusals` tick per tools/call the refused POST carried (`op`: each
-    would have written a counted ledger row), or one `other` tick for a POST with none
-    (initialize, tools/list, ping, a notification, a session's DELETE)."""
+    """One `loom.auth.refusals` tick per tools/call with an `id` the refused POST carried
+    (`op`: each would have written a counted ledger row), or one `other` tick for a POST
+    with none (initialize, tools/list, ping, a message with no `id`, a session's DELETE)."""
     from server.observability.metrics import record_auth_refusal
 
     messages = payload if isinstance(payload, list) else [payload]
-    calls = sum(1 for m in messages if isinstance(m, dict) and m.get("method") == "tools/call")
+    calls = sum(
+        1 for m in messages if isinstance(m, dict) and "id" in m and m.get("method") == "tools/call"
+    )
     if calls:
         record_auth_refusal(error, transport="mcp", surface="op", n=calls)
     else:
@@ -464,7 +489,7 @@ def _served_without_token(request: Request, error: TokenError) -> bool:
     token, so a client with a mis-templated header still works: not a person SCIM
     refuses, and not an answer token or one delegated from one (`claims_answer_token`).
     An answer's tool calls read under its viewer token for one namespace; served with no
-    token they would reach what the single user reaches, so that bearer is refused."""
+    token they would read any namespace the call names, so that bearer is refused."""
     from server.auth.answer_tokens import claims_answer_token
     from server.auth.bearer import bearer_token
     from server.auth.jwt import TokenError
@@ -479,25 +504,24 @@ def _served_without_token(request: Request, error: TokenError) -> bool:
 
 
 def _token_refused(
-    request: Request, response: Response, payload: Any, error: Exception
+    request: Request, response: Response, payload: Any, error: TokenError
 ) -> dict[str, Any]:
     """The answer to a bearer that failed verification. A revocation list that has
     not loaded yet is a 503 + Retry-After: the token may be good, and a 401 would
-    make the client discard it and re-authenticate."""
+    make the client discard it and re-authenticate. A bot whose flags this server
+    cannot enforce is answered the same, with its reason."""
+    from server.auth.bearer import unavailable_reason
     from server.auth.jwt import AuthUnavailable
 
     _record_refusal(error, payload)
     if isinstance(error, AuthUnavailable):
         response.status_code = 503
-        response.headers["Retry-After"] = "5"
-        data = classified({"code": "AUTH_UNAVAILABLE", "message": str(error)}, 503)
+        response.headers["Retry-After"] = str(error.retry_after_s)
+        said = {"code": "AUTH_UNAVAILABLE", "message": str(error), **unavailable_reason(error)}
+        data = classified(said, 503)
         return _err(_echo_request_id(payload), TOOL_EXEC_FAILED, str(error), data)
     return _reject_unauthenticated(
-        request,
-        response,
-        payload,
-        message=f"unauthenticated: {error}",
-        invalid_token_reason=str(error),
+        request, response, payload, message=f"unauthenticated: {error}", refused=error
     )
 
 
@@ -514,9 +538,10 @@ async def _screen_tool_call(
     connection names, which a refusal row carries below a token's claim."""
     from server.transport import namespace_resolve as nr
 
-    # The resolution note is this call's: a batch runs its entries in one
-    # task, so the previous entry's would otherwise reach this result.
+    # The resolution note and the dropped namespace are this call's: a batch runs its
+    # entries in one task, so the previous entry's would otherwise reach this result.
     nr.RESOLVED.set(None)
+    SEARCH_NAMESPACE_DROPPED.set(False)
     params = req.get("params")
     args = params.get("arguments") if isinstance(params, dict) else None
     if not isinstance(params, dict) or not isinstance(args, dict):
@@ -526,11 +551,13 @@ async def _screen_tool_call(
     req_ns = present(args.get("namespace"))
     # loom_search addresses the caller's home and reads its own memory
     # namespaces (`server.auth.fanout`), so strip any namespace arg rather
-    # than reject the call, and let the handler run with defaults.
+    # than reject the call, and let the handler run with defaults. The answer
+    # names it in `ignored_args`, so the caller knows it searched elsewhere.
     tool_name = params.get("name")
     if tool_name == _LOOM_SEARCH_TOOL_NAME and req_ns:
         args.pop("namespace", None)
         req_ns = None
+        SEARCH_NAMESPACE_DROPPED.set(True)
 
     # The one cross-org rule (a token that wields platform_admin acts in any org).
     if req_org and not may_act_in_org(auth, req_org):
@@ -540,7 +567,9 @@ async def _screen_tool_call(
         # the one the call named.
         _ledger_refusal(tool_name, auth, error_code="ORG_MISMATCH", consumer=consumer)
         msg = authz.unwielded_note(
-            f"token org {auth.org!r} != request org {req_org!r}", authz.wielding_admits(auth)
+            f"token org {quoted_name(auth.org)} != request org {quoted_name(req_org)}",
+            authz.wielding_admits(auth),
+            auth,
         )
         return _ok(
             req.get("id"),
@@ -557,6 +586,16 @@ async def _screen_tool_call(
     from server.transport.mcp_op import TOOLS_BY_NAME
 
     op = TOOLS_BY_NAME.get(str(tool_name or ""))
+    if op is not None and bot_flags.refuses(auth) and op.name not in bot_flags.GRANT_OPS:
+        # A grants-only bot's call outside the grant ops, which the op gate refuses
+        # whatever it names: no namespace is read for it, so a namespace that exists is
+        # answered as one that does not.
+        return None
+    if op is not None and nests_past(args.get("namespace"), MAX_NESTING):
+        # A namespace nested too deep is no name to screen: dispatch refuses it by name
+        # before validation (`named_argument_error`), as HTTP does before its gates, and
+        # no step before that rewrites a namespace the call names.
+        return None
     acting = acting_org(op, args, auth) if op is not None else req_org
     # The namespace is read in the org the handler runs in, as the gate reads it: the one
     # the defaults fill in (an org-wide token's sign-up org), or a plane's.
@@ -665,7 +704,18 @@ async def _screen_namespace(
     the refusal, ledgered in `target_org`. `read_org`: the org the call acts in, where
     its branch resolves and its namespace is read (a code or tracker call that omits
     `org` acts in its plane's, as on HTTP). `away`: the call acts in an org other than
-    the caller's. `role`: the one the call needs, which decides a refusal's note."""
+    the caller's. `role`: the one the call needs, which decides a refusal's note.
+    A name that cannot be listed (`shown_name`) is refused first, on any tool, before the
+    branch, the grants or the registry are read."""
+    if shown_name(req_ns) is None:
+        # No namespace has such a name, so no role admits the call and no next step
+        # applies: fixed words and no `namespace` field, which confirm nothing.
+        msg = f"namespace {NAME_NOT_SHOWN} is not in your accessible list."
+        code = "NAMESPACE_NOT_ACCESSIBLE"
+        _ledger_refusal(tool_name, auth, error_code=code, org=target_org, consumer=consumer)
+        content = [{"type": "text", "text": msg}]
+        body = {"error": msg, "code": code}
+        return _ok(req.get("id"), {"content": content, "isError": True, "structuredContent": body})
     # A call in no org has no branch to resolve, as `gates.with_branch_name` reads it.
     branch: str | dict[str, Any] | None = None
     if read_org:

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -53,7 +54,7 @@ from server.code.domain.index import blame_range as br
 from server.code.domain.index import symbol_history as sh
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.store.index import CodeRepo
-from server.core.ttl_cache import TtlCache
+from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import bisect as bi
@@ -72,13 +73,18 @@ _CACHE: TtlCache[tuple[Any, ...], Any] = TtlCache(
 # (git_dir, base sha) -> (tip, the `base..tip` graph): the widest window read so
 # far for that base. History does not change, so a narrower window is derived from
 # it in memory (`br.subgraph`) and a newer tip adds only its own commits.
-_WIDE: dict[tuple[str, str], tuple[str, br.WindowGraph]] = {}
-# Bases held at once (each a graph of up to `code_blame_max_graph_commits` commits); a caller's
-# good_version picks the base, so the least recently used one is dropped.
-_WIDE_MAX = 4
+# Four bases are held at once (each a graph of up to `code_blame_max_graph_commits` commits);
+# a caller's good_version picks the base, so the least recently used one is dropped. A
+# graph holds commit subjects, so its TTL is the server caches' erasure bound.
+_WIDE: TtlCache[tuple[str, str], tuple[str, br.WindowGraph]] = TtlCache(
+    ENTRY_LIFE_MAX_S, name="code.blame_wide", maxsize=4
+)
 # One build per (git_dir, base) at a time: concurrent ranges of one bisect (same
-# base, same parent) wait for the first instead of each walking history.
-_WIDE_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+# base, same parent) wait for the first instead of each walking history. A lock dropped
+# while held lets one more build start beside it.
+_WIDE_LOCKS: TtlCache[tuple[str, str], asyncio.Lock] = TtlCache(
+    math.inf, name="code.blame_wide_locks", maxsize=1024
+)
 
 
 def reset_cache_for_tests() -> None:
@@ -332,7 +338,10 @@ async def _graph(git_dir: str, w: Window) -> br.WindowGraph:
     if hit is not None:
         return hit
     wide_key = (git_dir, w.base_sha)
-    lock = _WIDE_LOCKS.setdefault(wide_key, asyncio.Lock())
+    lock = _WIDE_LOCKS.get(wide_key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _WIDE_LOCKS.put(wide_key, lock)
     async with lock:
         hit = _CACHE.get(key)
         if hit is None:
@@ -344,9 +353,8 @@ async def _graph(git_dir: str, w: Window) -> br.WindowGraph:
 async def _window_graph(git_dir: str, w: Window, wide_key: tuple[str, str]) -> br.WindowGraph:
     """`base..to` from the widest graph held for `base` when it holds `to` or its tip
     is an ancestor of `to` (then only `^tip to` is read); a full read otherwise."""
-    held = _WIDE.pop(wide_key, None)
+    held = _WIDE.get(wide_key)
     if held is not None:
-        _WIDE[wide_key] = held  # most recently used last
         tip, wide = held
         sub = br.subgraph(wide, w.to_sha)
         if sub is not None:
@@ -357,19 +365,12 @@ async def _window_graph(git_dir: str, w: Window, wide_key: tuple[str, str]) -> b
             )
             grown = br.merge_graphs(wide, newer, w.to_sha)
             if not grown.truncated:
-                _hold(wide_key, w.to_sha, grown)
+                _WIDE.put(wide_key, (w.to_sha, grown))
             return grown
     g = br.parse_graph(await _rev_list(git_dir, f"{w.base_sha}..{w.to_sha}"), w.to_sha)
     if not g.truncated and (held is None or len(g.parents) > len(held[1].parents)):
-        _hold(wide_key, w.to_sha, g)
+        _WIDE.put(wide_key, (w.to_sha, g))
     return g
-
-
-def _hold(wide_key: tuple[str, str], tip: str, graph: br.WindowGraph) -> None:
-    _WIDE.pop(wide_key, None)
-    _WIDE[wide_key] = (tip, graph)
-    while len(_WIDE) > _WIDE_MAX:
-        _WIDE.pop(next(iter(_WIDE)))
 
 
 async def _rev_list(git_dir: str, *revs: str) -> str:
@@ -608,6 +609,10 @@ async def _no_symbol() -> tuple[dict[str, Any], list[dict[str, Any]]]:
     return {}, []
 
 
+async def _no_points() -> list[tuple[str, int, str]]:
+    return []
+
+
 def _order_view(candidates: list[br.Candidate]) -> list[dict[str, Any]]:
     """The first stage's ranking, as the response's `last_touched`."""
     return [
@@ -759,7 +764,10 @@ async def _introduced_stage(
     return ranked, out
 
 
-async def handle_code_blame_range(input: Any) -> Any:
+async def handle_code_blame_range(input: Any, *, lines_only: bool = False) -> Any:
+    """`code.blame_range`. `lines_only`, for an in-process caller that keeps only the pull
+    requests and their lines (code.why): no tracker facts and no release points are read,
+    and no trace row is written, since the caller traces its own call."""
     require_code_intel()
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
@@ -801,6 +809,7 @@ async def handle_code_blame_range(input: Any) -> Any:
             qa=("", False),
             started=started,
             trace_run_id=trace_run_id,
+            traced=not lines_only,
             output_cls=CodeBlameRangeOutput,
             branch_points=[],
             stage_leg=stage_leg,
@@ -816,7 +825,7 @@ async def handle_code_blame_range(input: Any) -> Any:
             _ledger_leg(repo, org, ns, siblings, path, w),
             _blame_leg(git_dir, path, w, start, end),
             _indexed(repo, org, ns, path),
-            _branch_points(git_dir, "release_points_unread"),
+            _no_points() if lines_only else _branch_points(git_dir, "release_points_unread"),
             _symbol_and_comments(repo, org, ns, path, start, end) if introduced else _no_symbol(),
         )
     stage_leg.comments = comments
@@ -839,13 +848,13 @@ async def handle_code_blame_range(input: Any) -> Any:
         branch_points=points,
         repo=cfg.repo,  # past the window: only an entry's namespace has a mirror
         git_remote=cfg.git_remote,
-        forge=cfg.forge,
+        pr_source=cfg.pr_source,
         limit=max(input.limit, intro.STAGE_POOL) if introduced else input.limit,
     )
     await fill_merge_shas(git_dir, w.to_sha, candidates)
     tracker_ns, qa_ok = "", False
     facts: dict[int, dict[str, Any]] = {}
-    if candidates:
+    if candidates and not lines_only:
         with code_span("blame_range.qa", seeds=len(candidates)):
             facts, edges, tracker_ns, qa_ok = await _tracker_side(
                 org,
@@ -893,6 +902,7 @@ async def handle_code_blame_range(input: Any) -> Any:
         qa=(tracker_ns, qa_ok),
         started=started,
         trace_run_id=trace_run_id,
+        traced=not lines_only,
         output_cls=CodeBlameRangeOutput,
         branch_points=points,
         stage_leg=stage_leg,
@@ -963,6 +973,7 @@ def _finish(
     qa: tuple[str, bool],
     started: float,
     trace_run_id: str,
+    traced: bool,
     output_cls: Any,
     branch_points: list[tuple[str, int, str]],
     stage_leg: IntroducedLeg,
@@ -989,27 +1000,28 @@ def _finish(
     latest = 0
     if blamed:
         latest = max(blamed, key=lambda c: (br.unix_of(c.merged_at), c.pr_number)).pr_number
-    schedule_code_trace(
-        org=org,
-        ns=ns,
-        op="code.blame_range",
-        query=f"{path}:{start}-{end}",
-        route="blame",
-        returned_ids=[f"pr:{c.pr_number}" for c in candidates],
-        returned_paths=[path],
-        returned_scores=[float(c.lines_blamed) for c in candidates],
-        top_k=inp.limit,
-        tokens_returned=0,
-        abstain=verdict == br.UNKNOWN,
-        retrieval_risk="low",
-        embedding_model="",
-        started_monotonic=started,
-        trace_run_id=trace_run_id,
-        consumer=inp.consumer,
-        agent=inp.agent,
-        user_id=inp.user_id,
-        verdict=verdict,
-    )
+    if traced:
+        schedule_code_trace(
+            org=org,
+            ns=ns,
+            op="code.blame_range",
+            query=f"{path}:{start}-{end}",
+            route="blame",
+            returned_ids=[f"pr:{c.pr_number}" for c in candidates],
+            returned_paths=[path],
+            returned_scores=[float(c.lines_blamed) for c in candidates],
+            top_k=inp.limit,
+            tokens_returned=0,
+            abstain=verdict == br.UNKNOWN,
+            retrieval_risk="low",
+            embedding_model="",
+            started_monotonic=started,
+            trace_run_id=trace_run_id,
+            consumer=inp.consumer,
+            agent=inp.agent,
+            user_id=inp.user_id,
+            verdict=verdict,
+        )
     set_code_span_attributes(route="blame", results=len(candidates), consumer=inp.consumer)
     return output_cls(
         verdict=verdict,
@@ -1031,6 +1043,7 @@ def _finish(
         last_touched=list(stage_leg.last_touched),
         symbol=dict(stage_leg.symbol),
         lines=att.as_counts(),
+        unmapped_commits=list(att.unmapped_commits),
         legs={
             "blame": {
                 "status": "ok" if leg.ok else (leg.error or "skipped"),

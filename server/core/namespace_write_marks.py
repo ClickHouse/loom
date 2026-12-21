@@ -2,19 +2,24 @@
 
 One row per (org, namespace, plane), kept at the max write time, fed by the
 ClickHouse client after every INSERT into a plane table and flushed from an
-in-process buffer; `last_writes` reads them. Where the server has a Keeper, a namespace's
-last write is also one key of `loom.namespace_write_keys`, for read-your-writes on
-any replica (`written_within`).
+in-process buffer; `last_writes` reads them. Where the server has a Keeper, the time
+a namespace's identity decisions last changed is one key of `loom.namespace_write_keys`
+(`identity_keys_within`), and on ClickHouse alone so is its last write, for
+read-your-writes on any replica (`written_within`). Under the Postgres authority a
+search's gap read decides read-your-writes (`server.memory.app.search.overlay`), so a
+write sets no such key.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Collection
 from datetime import datetime, timedelta
 from functools import partial
-from typing import Any
+from typing import Any, Final
 
+from server.core import pg
 from server.core.background import TaskSet
 from server.core.ch_writes import async_insert_settings, committed_insert_settings
 from server.core.datetimes import as_aware_utc as _utc
@@ -53,8 +58,9 @@ def _interval_s() -> float:
 
 def observe_insert(table: str, rows: list[dict[str, Any]]) -> None:
     """Called by the client after a successful INSERT: one mark per distinct
-    (org, namespace) in the batch for the table's plane. Tables outside the
-    planes, and the buffer's own flush, are ignored."""
+    (org, namespace) in the batch for the table's plane, and on ClickHouse alone that
+    namespace's write key, landed before the answer. Tables outside the planes, and the
+    buffer's own flush, are ignored."""
     plane = PLANE_BY_TABLE.get(table)
     if plane is None or not rows:
         return
@@ -69,6 +75,8 @@ def observe_insert(table: str, rows: list[dict[str, Any]]) -> None:
             continue
         seen.add((org, ns))
         touch(org, ns, plane, at=now)
+    if pg.enabled():
+        return
     for org, ns in seen:
         _land_key_before_answer(org, ns)
 
@@ -224,6 +232,43 @@ async def land_key(org: str, namespace: str, *, ch: _CHClient | None = None) -> 
         query_tag_var.reset(tag)
 
 
+def _identity_key(org: str, namespace: str) -> str:
+    """The key of a namespace's identity decisions: a read whose namespace's key landed
+    within the window reads decisions with sequential consistency."""
+    return f"identity{_SEP}{org}{_SEP}{namespace}"
+
+
+async def land_identity_key(org: str, namespace: str, *, ch: _CHClient | None = None) -> None:
+    """(org, namespace)'s identity decisions change now: its identity key is set, before
+    the decision rows are inserted. Raises, unlike `land_key`: a decision a read on
+    another replica could miss is never answered."""
+    from server.core.ch import query_tag_var
+
+    tag = query_tag_var.set(KEY_QUERY_TAG)
+    try:
+        ch = ch or _default_client()
+        await ch.execute(_KEY_INSERT, {"key": _identity_key(org, namespace)})
+    finally:
+        query_tag_var.reset(tag)
+
+
+async def identity_keys_within(
+    org: str, namespaces: list[str], window_s: float, *, ch: _CHClient | None = None
+) -> frozenset[str]:
+    """Those of `namespaces` whose identity key landed within the last `window_s`
+    seconds, by the server's clock: one Keeper read for all of them."""
+    if not namespaces:
+        return frozenset()
+    ch = ch or _default_client()
+    by_key = {_identity_key(org, ns): ns for ns in namespaces}
+    rows = await ch.query_all(
+        f"SELECT key FROM {KEYS_TABLE} WHERE key IN {{keys:Array(String)}} "
+        "AND last_write >= now64(3) - toIntervalMillisecond({ms:UInt32})",
+        {"keys": list(by_key), "ms": int(window_s * 1000)},
+    )
+    return frozenset(by_key[str(r["key"])] for r in rows if str(r["key"]) in by_key)
+
+
 def pending() -> dict[tuple[str, str, str], datetime]:
     return dict(_pending)
 
@@ -241,11 +286,13 @@ async def last_writes(
     org: str,
     namespaces: list[str],
     *,
+    planes: Collection[str] = (),
     ch: _CHClient | None = None,
 ) -> dict[str, datetime]:
     """namespace → latest write across its planes, for the namespaces asked
     plus the org-wide sentinel. A namespace absent from the result has no
-    recorded write since the marks began.
+    recorded write since the marks began. With `planes`, only those planes' marks
+    count, and the process-start mark (`RESTART_PLANE`).
 
     This process's unflushed marks are folded in, so it reads its own writes at
     once; another process sees them after the flush (at most
@@ -260,28 +307,61 @@ async def last_writes(
         return {}
     ch = ch or _default_client()
     wanted = sorted({*namespaces, ORG_WIDE})
-    rows = await ch.query_all(
-        f"""
-        SELECT namespace, max(last_write) AS last_write
-        FROM {TABLE}
-        WHERE (org = {{org:String}} AND namespace IN {{nss:Array(String)}})
-           OR (org = '{ORG_WIDE}' AND namespace = '{ORG_WIDE}')
-        GROUP BY namespace
-        """,
-        params={"org": org, "nss": wanted},
-    )
+    params: dict[str, Any] = {"org": org, "nss": wanted}
+    if planes:
+        params["planes"] = sorted(planes)
+    rows = await ch.query_all(_LAST_WRITES_IN_PLANES if planes else _LAST_WRITES, params=params)
     out: dict[str, datetime] = {}
     for r in rows:
         ts = _utc(r.get("last_write"))
         if ts is not None:
             out[str(r.get("namespace") or "")] = ts
     wanted_set = set(wanted)
-    for (p_org, p_ns, _plane), at in _pending.items():
-        if p_org != org or p_ns not in wanted_set:
+    for (p_org, p_ns, p_plane), at in _pending.items():
+        if p_org != org or p_ns not in wanted_set or (planes and p_plane not in planes):
             continue
         ts = _utc(at)
         if ts is not None and (p_ns not in out or ts > out[p_ns]):
             out[p_ns] = ts
+    return out
+
+
+_LAST_WRITES: Final = f"""
+SELECT namespace, max(last_write) AS last_write
+FROM {TABLE}
+WHERE (org = {{org:String}} AND namespace IN {{nss:Array(String)}})
+   OR (org = '{ORG_WIDE}' AND namespace = '{ORG_WIDE}')
+GROUP BY namespace
+"""
+# The disjunction is in parentheses: AND binds tighter than OR, so a bare plane condition
+# would filter only the all-orgs restart row.
+_LAST_WRITES_IN_PLANES: Final = f"""
+SELECT namespace, max(last_write) AS last_write
+FROM {TABLE}
+WHERE ((org = {{org:String}} AND namespace IN {{nss:Array(String)}})
+       OR (org = '{ORG_WIDE}' AND namespace = '{ORG_WIDE}'))
+  AND (plane IN {{planes:Array(String)}} OR plane = '{RESTART_PLANE}')
+GROUP BY namespace
+"""
+
+
+async def raised_marks(
+    org: str,
+    namespaces: list[str],
+    *,
+    planes: Collection[str] = (),
+    ch: _CHClient | None = None,
+) -> dict[str, datetime]:
+    """namespace → its last write (`last_writes`, over `planes` when given), raised to the
+    org-wide mark, which every writing process moves when it starts. A namespace with
+    neither is absent."""
+    got = await last_writes(org, namespaces, planes=planes, ch=ch)
+    floor = got.get(ORG_WIDE)
+    out: dict[str, datetime] = {}
+    for ns in namespaces:
+        times = [t for t in (got.get(ns), floor) if t is not None]
+        if times:
+            out[ns] = max(times)
     return out
 
 
@@ -321,8 +401,9 @@ async def bump(
     *,
     ch: _CHClient | None = None,
 ) -> None:
-    """Record a write no plane-table INSERT carries. Best-effort: a failed bump is
-    logged, never raised — the caller is on an erasure or a write path."""
+    """Record a write no plane-table INSERT carries, and on ClickHouse alone set its
+    write key. Best-effort: a failed bump is logged, never raised — the caller is on an
+    erasure or a write path."""
     ch = ch or _default_client()
     try:
         await ch.insert(
@@ -339,4 +420,5 @@ async def bump(
         )
     except Exception as e:  # noqa: BLE001 — telemetry-grade write
         log.warning("namespace_write_marks bump failed (%s/%s/%s): %s", org, namespace, plane, e)
-    await land_key(org, namespace, ch=ch)
+    if not pg.enabled():
+        await land_key(org, namespace, ch=ch)

@@ -124,7 +124,9 @@ async def test_gap_draft_invalidates_evidence_when_live_threshold_increases(
     monkeypatch.setattr(
         gap_drafts.repo, "gap_for_draft", AsyncMock(return_value={"head": "revenue", "samples": []})
     )
-    monkeypatch.setattr(gap_drafts.repo, "draft_queries", AsyncMock(return_value=["revenue"]))
+    monkeypatch.setattr(
+        gap_drafts.repo, "draft_queries", AsyncMock(return_value=[("revenue", 3, 0)])
+    )
 
     async def draft(*args: Any, **kwargs: Any) -> str:
         assert await kwargs["still_valid"]()

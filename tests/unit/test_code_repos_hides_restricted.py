@@ -117,6 +117,37 @@ async def test_same_org_viewer_sees_both_as_request_only(plane) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_request_only_row_under_a_field_list_answers_no_documents(plane) -> None:
+    """`documents` and `pr_decisions` are serialized on every row of a projected answer.
+    A request-only row holds neither: a caller who cannot read the repository learns
+    nothing of its options."""
+    from server.code.api.models_repos import CodeReposInput
+
+    set_current_auth(
+        AuthInfo(
+            subject="v@x",
+            org=ORG,
+            namespaces=("personal",),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG, fields=["readable"]))
+    assert [r.model_dump() for r in out.repos] == [
+        {
+            "namespace": ns,
+            "readable": False,
+            "tier_health": [],
+            "groups": [],
+            "default_branch": "",
+            "documents": None,
+            "pr_decisions": None,
+        }
+        for ns in ("code-clickhouse", "code-example-private")
+    ]
+
+
+@pytest.mark.asyncio
 async def test_closed_restricted_entry_is_hidden_even_from_admin(plane) -> None:
     from server.code.api.models_repos import CodeReposInput
 
@@ -491,6 +522,7 @@ async def test_a_request_under_the_callers_verified_email_is_listed_and_joined_a
         tmp_path,
         ddl("namespaces"),
         ddl("sso_links"),
+        ddl("person_aliases"),
         ddl("namespace_grants"),
         "INSERT INTO loom.namespaces (org, namespace, kind, join_policy, active, created_at,"
         f" updated_at) VALUES ('{ORG}', '{ns_name}', 'code', 'open', 1, now(), now())",

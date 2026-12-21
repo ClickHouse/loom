@@ -8,6 +8,8 @@ reads its input or the store.
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from server.code.api.models_repos import CodeRepoRemoveInput
@@ -17,7 +19,7 @@ from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS
 from server.settings import settings
 
-_SERVED_WITH_THE_SWITCH_OFF = {"code.repo.remove"}
+_SERVED_WITH_THE_SWITCH_OFF = {"code.repo.remove", "code.repo.remove_all"}
 _CODE_OPS = sorted(
     (
         op
@@ -44,6 +46,9 @@ async def test_a_retirement_is_not_behind_the_switch(monkeypatch: pytest.MonkeyP
     with self-service off the registry is empty, so the namespace is not a repository."""
     monkeypatch.setattr(settings, "code_intel_enabled", False)
     monkeypatch.setattr(settings, "code_self_service_enabled", False)
+    monkeypatch.setattr(
+        "server.erasure.app.ledger_reads.unfinished_reaching", AsyncMock(return_value=[])
+    )
     with pytest.raises(ValidationError) as refused:
         await handle_code_repo_remove(CodeRepoRemoveInput(org="o", namespace="n", confirm="n"))
     assert refused.value.to_detail()["code"] == "NOT_A_REPO"

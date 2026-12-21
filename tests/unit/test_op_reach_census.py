@@ -297,18 +297,19 @@ def test_the_tune_card_calls_tune_apply_so_it_gives_no_reason_to_be_off_the_dash
 # ------------------------------------------------------------------ the exposed verbs
 
 
-def test_agent_controlled_verbs_are_on_the_core_tier():
-    """The standing-memory, refusal and lock verbs an agent controls: pin,
-    refuse, lock. The scratchpad is on the coding and atomic tiers."""
-    for name in ("memory.pin", "blacklist.add", "memory.lock"):
-        assert name in _MCP_CORE_OPS and name not in _MCP_HIDDEN_OPS, name
-        assert "mcp_core" in op_reach(name)
-    names = {t["name"] for t in _listing("core", False)}
-    assert {"loom_memory_pin", "loom_blacklist_add", "loom_memory_lock"} <= names
-    pin = next(t for t in _listing("core", False) if t["name"] == "loom_memory_pin")
-    # a curated description that names loom_memory_set as the default save
-    assert "loom_memory_set" in pin["description"] and "WHEN NOT" in pin["description"]
-    assert len(pin["description"]) // 4 <= 480
+def test_core_lists_refuse_and_keeps_pin_and_lock_behind_loom_op():
+    """Refuse is listed on core; keep is memory.set's `pinned`, and memory.pin
+    and memory.lock stay callable through loom_op."""
+    assert "blacklist.add" in _MCP_CORE_OPS and "mcp_core" in op_reach("blacklist.add")
+    for name in ("memory.pin", "memory.lock"):
+        assert name not in _MCP_CORE_OPS and name not in _MCP_HIDDEN_OPS, name
+    listing = {t["name"]: t for t in _listing("core", False)}
+    assert "loom_blacklist_add" in listing
+    assert not {"loom_memory_pin", "loom_memory_lock"} & set(listing)
+    memory_set = listing["loom_memory_set"]
+    pinned = memory_set["inputSchema"]["properties"]["pinned"]
+    assert "'always remember X'" in pinned["description"]
+    assert "memory.lock (via loom_op)" in memory_set["description"]
 
 
 # ------------------------------------------------------------------ the all tier

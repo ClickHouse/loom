@@ -5,7 +5,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { Popover } from "@clickhouse/click-ui/Popover";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { GuidanceLabel } from "./GuidanceLabel";
+import { SuggestedUse } from "./DisputeChip";
 import {
   listMemories,
   browseNamespaces,
@@ -207,7 +207,7 @@ export function HeaderSearch({
     [open, identity?.org],
   );
 
-  // Merged at render, so a reached namespace leaves Jump to once whoami loses platform_admin.
+  // Merged at render, so a reached namespace leaves Jump to once whoami loses the reach.
   const nsRows = useMemo(() => {
     // Repositories (kind = code) are not memory identities: they live in
     // the Repositories section and never appear as a namespace to switch
@@ -875,7 +875,7 @@ export function HeaderSearch({
                         {e.agent ? `${displayAgent(e.agent)} · ` : ""}
                         {e.content_excerpt || "(empty)"}
                       </div>
-                      <GuidanceLabel hit={e} />
+                      <SuggestedUse hit={e} />
                       {!e.inspectWriter && <div className="pl-6 text-xs text-text-muted">Preview only</div>}
                     </button>
                   );
@@ -884,7 +884,7 @@ export function HeaderSearch({
             )}
 
             {documentsShown.length > 0 && (
-              <OptionGroup id={`${listboxId}-doc`} icon="document" label="Library">
+              <OptionGroup id={`${listboxId}-doc`} icon="document" label="Documents">
                 {documentsShown.map((d, i) => {
                   const idx = offDoc + i;
                   const label = d.title || d.original_filename || d.source_uri;
@@ -1044,11 +1044,11 @@ function SyntaxHelp() {
       <div className="pb-1 space-y-1 text-xs text-text-muted">
         <div className="flex items-baseline gap-2">
           <code className="code-inline">coffee</code>
-          <span>match across profile, memory, library</span>
+          <span>match across profile, memories, documents</span>
         </div>
         <div className="flex items-baseline gap-2">
           <code className="code-inline">tag:work</code>
-          <span>memories + library tagged work (partial OK)</span>
+          <span>memories + documents tagged work (partial OK)</span>
         </div>
         <div className="flex items-baseline gap-2">
           <code className="code-inline">namespace:qa</code>

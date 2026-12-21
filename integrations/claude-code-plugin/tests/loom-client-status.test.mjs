@@ -5,13 +5,16 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { hostEnv } from "./host-env.mjs";
+import { hostEnv, withEnv } from "./host-env.mjs";
 
 import { execFileSync } from "node:child_process";
 import http from "node:http";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { TEST_QUERY, pointersStatus } from "../lib/pointers-status.mjs";
 import { cachePathFor, writeCache } from "../lib/repo-scope.mjs";
+import { syncGapLine } from "../lib/instructions.mjs";
+import { askedStatePath, repoIdentity } from "../lib/loom-client.mjs";
+import { writeJsonFile } from "../lib/tmp-state.mjs";
 
 process.env.LOOM_HOOK_NO_MAIN = "1";
 const { clientStatus } = await import("../bin/loom-client-status.mjs");
@@ -84,8 +87,14 @@ test("status distinguishes an expired token, rejected bearer and viewer grant", 
 test("status reports stranded capture jobs without reading their contents", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-flush-"));
   try {
-    // A flusher job and a hook payload the recording launcher handed off.
-    for (const name of ["loom-flush-1790320000000-123.json", "loom-record-Stop-1790320000000-123.json"]) {
+    // A flusher job and a hook payload the recording launcher handed off count.
+    // A job of the code hook's events names only claims, which the idle sweep
+    // posts; the `code hook: reporting` line counts what waits.
+    for (const name of [
+      "loom-flush-1790320000000-123.json",
+      "loom-record-Stop-1790320000000-123.json",
+      "loom-code-events-job-1790320000000-123.json",
+    ]) {
       const job = path.join(dir, name);
       fs.writeFileSync(job, "sensitive content never read");
       fs.utimesSync(job, new Date(now - 900_000), new Date(now - 900_000));
@@ -96,6 +105,34 @@ test("status reports stranded capture jobs without reading their contents", asyn
     assert.equal(flush.grade, "WARN");
     assert.match(flush.detail, /^2 capture job\(s\) /);
     assert.equal(JSON.stringify(result).includes("sensitive content"), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the code hook's lines follow pointers, each named `code hook: <line>`", async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-code-")));
+  try {
+    const { fetchImpl } = responses();
+    // The hook's own token lookup finds none here, so no principal line.
+    const none = { LOOM_API_KEY: undefined, LOOM_API_KEY_FILE: undefined, CLAUDE_PLUGIN_OPTION_TOKEN: undefined };
+    // `prompt_pack` off: a pointers line that sends no request.
+    const pointers = { setting: "off", root: dir, serverUrl };
+    const result = await withEnv(none, () =>
+      clientStatus({ serverUrl, token: token(), scope, now, fetchImpl, pointers, codeHook: { cwd: dir } }),
+    );
+    assert.deepEqual(result.checks.map((c) => c.name).slice(-4), [
+      "flush",
+      "pointers",
+      "code hook: checkout",
+      "code hook: reporting",
+    ]);
+    assert.deepEqual(result.checks.at(-2), {
+      name: "code hook: checkout",
+      grade: "PASS",
+      detail: "not inside a git checkout: the hook judges nothing here",
+    });
+    assert.equal(result.ok, true, "the code hook's lines never decide `ok`");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -217,6 +254,7 @@ async function statusProcess(plugin, config, env, hookEnv = {}, checkout = {}) {
   saveInstall({ LOOM_BASE_URL: "http://127.0.0.1:9", ...hookEnv }, { tmp: home });
   const asked = { serverUrl: "http://127.0.0.1:9", token: config.token };
   if (checkout.entry) writeCache(checkout.root, checkout.entry, home, asked);
+  if (checkout.sync) writeJsonFile(askedStatePath("instructions-sync", checkout.root, home, asked), checkout.sync);
   try {
     return await new Promise((resolve) => {
       const child = spawn(process.execPath, [script], {
@@ -250,6 +288,130 @@ test("for Claude Code's plugin the script compares LOOM_API_KEY with the saved t
   const agent = { LOOM_API_KEY: live(60), LOOM_CLIENT_ID: "ci", LOOM_WORKLOAD_TOKEN: "proof" };
   assert.deepEqual(source(await statusProcess("claude-code-plugin", config, agent, plugin)), named);
   assert.deepEqual(source(await statusProcess("claude-code-plugin", config, { LOOM_API_KEY: live(60) })), named);
+});
+
+const REFUSED_ENV =
+  "Loom: the token from LOOM_API_KEY must be printable ASCII: " +
+  "it holds a line break or another character outside printable ASCII";
+
+test("a token that is not printable ASCII fails the token check with its source, names no source line and asks the server nothing with it", async () => {
+  const { calls, fetchImpl } = responses();
+  const result = await clientStatus({
+    serverUrl,
+    token: "",
+    tokenKind: "env",
+    tokenRefused: REFUSED_ENV,
+    scope,
+    now,
+    fetchImpl,
+  });
+  assert.equal(result.ok, false);
+  assert.deepEqual(
+    result.checks.map((c) => [c.name, c.grade, c.detail]),
+    [
+      ["server", "PASS", `${serverUrl} answers; build abc123`],
+      ["token", "FAIL", REFUSED_ENV],
+      ["auth", "WARN", "skipped until server and token pass"],
+      ["flush", "PASS", "no stale capture jobs"],
+    ],
+  );
+  assert.deepEqual(
+    calls.map((c) => c.url),
+    [`${serverUrl}/v1/health`],
+  );
+});
+
+test("as a process the script refuses a token of JWT shape that holds a tab, and prints no part of it", async () => {
+  const odd = `${token(Math.floor(Date.now() / 1000) + 3600)}\tup-key`;
+  const out = await statusProcess("claude-code-plugin", {}, { LOOM_API_KEY: odd });
+  const checks = JSON.parse(out).checks;
+  assert.deepEqual(
+    checks.filter((c) => c.name === "token"),
+    [{ name: "token", grade: "FAIL", detail: REFUSED_ENV }],
+  );
+  assert.deepEqual(
+    checks.filter((c) => c.name === "source"),
+    [],
+  );
+  assert.equal(out.includes("up-key") || out.includes(odd.split(".")[1]), false);
+});
+
+test("beside a refused token the source line says what the Loom tools send with the saved one", async () => {
+  const { loomConfigPath, loomTokenPath } = await import("../lib/loom-client.mjs");
+  const run = (mcpToken) =>
+    clientStatus({
+      serverUrl,
+      token: "",
+      tokenKind: "env",
+      tokenRefused: REFUSED_ENV,
+      mcpToken,
+      scope,
+      now,
+      fetchImpl: responses().fetchImpl,
+    });
+  const reads = `token from LOOM_API_KEY; the loom MCP tools read ${loomConfigPath()}, then ${loomTokenPath({})}, and `;
+  // A saved token the helper carries: the tools send it, whatever the hooks' token is.
+  const other = await run("saved.tok");
+  assert.deepEqual(
+    other.checks.map((c) => [c.name, c.grade, c.detail]),
+    [
+      ["server", "PASS", `${serverUrl} answers; build abc123`],
+      ["token", "FAIL", REFUSED_ENV],
+      ["source", "WARN", `${reads}send another token`],
+      ["auth", "WARN", "skipped until server and token pass"],
+      ["flush", "PASS", "no stale capture jobs"],
+    ],
+  );
+  assert.equal(JSON.stringify(other).includes("saved.tok"), false);
+  // A saved token the helper refuses too: the tools send no bearer.
+  const none = await run("sk-made\tup-key");
+  assert.deepEqual(
+    none.checks.find((c) => c.name === "source"),
+    { name: "source", grade: "WARN", detail: `${reads}send no bearer: the token saved there is not printable ASCII` },
+  );
+  assert.doesNotMatch(JSON.stringify(none), /sk-made|up-key/);
+  // Nothing saved: the token line stands alone.
+  assert.equal(
+    (await run("")).checks.some((c) => c.name === "source"),
+    false,
+  );
+});
+
+test("the source line says the Loom tools send no bearer when the saved token is not printable ASCII", async () => {
+  const { loomConfigPath, loomTokenPath } = await import("../lib/loom-client.mjs");
+  const result = await clientStatus({
+    serverUrl,
+    token: token(),
+    tokenKind: "env",
+    mcpToken: "sk-made\u00e9up-key",
+    scope,
+    now,
+    fetchImpl: responses().fetchImpl,
+  });
+  assert.deepEqual(result.checks[2], {
+    name: "source",
+    grade: "WARN",
+    detail:
+      `token from LOOM_API_KEY; the loom MCP tools read ${loomConfigPath()}, then ${loomTokenPath({})}, ` +
+      "and send no bearer: the token saved there is not printable ASCII",
+  });
+  assert.doesNotMatch(JSON.stringify(result), /sk-made|up-key/);
+});
+
+test("as a process, for Claude Code's plugin, the script says the Loom tools send the saved token beside a refused LOOM_API_KEY", async () => {
+  const live = token(Math.floor(Date.now() / 1000) + 3600);
+  const odd = `${live}\tup-key`;
+  const plugin = { CLAUDE_PLUGIN_ROOT: "/plugin" };
+  const out = await statusProcess("claude-code-plugin", { token: live }, { LOOM_API_KEY: odd }, plugin);
+  const checks = JSON.parse(out).checks;
+  assert.deepEqual(
+    checks.filter((c) => c.name === "token"),
+    [{ name: "token", grade: "FAIL", detail: REFUSED_ENV }],
+  );
+  const source = checks.find((c) => c.name === "source");
+  assert.equal(source?.grade, "WARN");
+  assert.ok(source.detail.endsWith("and send another token"), source.detail);
+  assert.equal(out.includes("up-key") || out.includes(live), false);
 });
 
 test("status names a prompt-recall value that names no mode, from the variable or the option a session saved", async () => {
@@ -328,6 +490,19 @@ test("the Codex copy checks the hooks' server and makes no source comparison", a
   assert.equal(out.includes(live), false);
 });
 
+test("codex hooks row: the Codex copy warns while no Loom hook has run, Claude Code's has no such row", async () => {
+  const live = token(Math.floor(Date.now() / 1000) + 3600);
+  const codex = JSON.parse(await statusProcess("codex-plugin", { url: "http://127.0.0.1:9", token: live }, {}));
+  const row = codex.checks.find((c) => c.name === "hooks");
+  assert.equal(row.grade, "WARN");
+  assert.equal(row.detail, "no Loom hook has run under Codex on this machine; trust them in /hooks");
+  const claude = JSON.parse(await statusProcess("claude-code-plugin", { url: "http://127.0.0.1:9", token: live }, {}));
+  assert.equal(
+    claude.checks.some((c) => c.name === "hooks"),
+    false,
+  );
+});
+
 test("status warns, without failing, about a server older than the plugin's minimum", async () => {
   const fetchImpl = async (url) => ({
     status: 200,
@@ -341,6 +516,74 @@ test("status warns, without failing, about a server older than the plugin's mini
   const check = result.checks.find((c) => c.name === "server version");
   assert.equal(check.grade, "WARN");
   assert.ok(check.detail.includes("runs 0.0.1") && check.detail.includes("upgrade the server"), check.detail);
+});
+
+test("with the memory plane, status warns of every session-search gap the server reports, after the server line", async () => {
+  const run = async (health, memoryPlane = true) => {
+    const fetchImpl = async (url) => ({
+      status: 200,
+      json: async () =>
+        url.endsWith("/v1/health")
+          ? { build_commit: "abc123", ...health }
+          : { rows: [{ namespace: "work", role: "writer", status: "active" }] },
+    });
+    return clientStatus({ serverUrl, token: token(), scope, now, fetchImpl, memoryPlane });
+  };
+  const both = await run({ extraction_queue_enabled: false, fake_embedding: true });
+  assert.equal(both.ok, true, "a gap warns; it does not fail the check");
+  assert.deepEqual(both.checks.slice(0, 4), [
+    { name: "server", grade: "PASS", detail: `${serverUrl} answers; build abc123` },
+    {
+      name: "session search",
+      grade: "WARN",
+      detail:
+        "unavailable: session search over extracted turns — the server's extraction worker is off; " +
+        "the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true",
+    },
+    {
+      name: "session search",
+      grade: "WARN",
+      detail:
+        "unavailable: session search by meaning — the server has no embedder; the Loom operator sets LOOM_EMBEDDING_MODEL",
+    },
+    { name: "token", grade: "PASS", detail: "tester @ test-org" },
+  ]);
+  // An older server reports neither field, a fake LLM is no gap, and without
+  // the memory plane there is no session search to report on.
+  for (const [health, memoryPlane] of [
+    [{}, true],
+    [{ fake_llm: true, extraction_queue_enabled: true, fake_embedding: false }, true],
+    [{ extraction_queue_enabled: false, fake_embedding: true }, false],
+  ]) {
+    const result = await run(health, memoryPlane);
+    assert.equal(
+      result.checks.some((c) => c.name === "session search"),
+      false,
+      JSON.stringify({ health, memoryPlane }),
+    );
+  }
+});
+
+test("as a process the session search line follows the install's mode", async (t) => {
+  const server = http.createServer((req, res) => {
+    req.resume();
+    const body = req.url === "/v1/health" ? { build_commit: "abc123", fake_embedding: true } : {};
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const config = { url, token: token(Math.floor(Date.now() / 1000) + 3600) };
+  const grades = async (env) =>
+    JSON.parse(await statusProcess("codex-plugin", config, { LOOM_BASE_URL: url, ...env }))
+      .checks.filter((c) => c.name === "session search")
+      .map((c) => c.grade);
+  assert.deepEqual(await grades({}), ["WARN"]);
+  assert.deepEqual(await grades({ LOOM_MODE: "code" }), []);
 });
 
 // ---- the pointers check: why a prompt here gets code pointers, or does not ----
@@ -569,6 +812,57 @@ test("pointers: under auto an index that is not the checkout's own repository wa
   }
 });
 
+test("pointers: an origin with a user info and no scheme is read by its reduction, and no part of the user info is printed", async (t) => {
+  const origin = "ci:made-up@git.example/acme/api";
+  // An index of the same name on another host, and the index of the origin's own host and path.
+  const namesake = { ...LISTED, repo: "acme/api", repo_key: "github.com/acme/api", namespace: "code-api" };
+  const hosted = { ...namesake, repo: "git.example/acme/api", repo_key: "git.example/acme/api" };
+  const other = await pointersFixture(t, { remotes: { origin }, repos: [namesake] });
+  const warned = await other.check();
+  assert.equal(warned.grade, "WARN");
+  assert.equal(
+    warned.detail,
+    "this Loom holds acme/api as code-api, matched through a repository of the same name on another host than this checkout's origin, which reads as git.example/acme/api, and not this checkout's own repository: under `auto` prompts here get no code pointers and none of their text is sent to code search; `prompt_pack` `on` searches that index",
+  );
+  assert.deepEqual(
+    [warned.section.repository, warned.section.own_remote_indexed, warned.section.matched_via],
+    ["acme/api", false, "origin"],
+  );
+  assert.deepEqual(other.ops(), ["code.repos", "code.index_status"]);
+  // The index of the host the reduction names is the checkout's own, and is searched.
+  const own = await pointersFixture(t, { remotes: { origin }, repos: [hosted] });
+  const passed = await own.check();
+  assert.equal(passed.grade, "PASS");
+  assert.deepEqual(
+    [
+      passed.section.repository,
+      passed.section.own_remote_indexed,
+      passed.section.matched_via,
+      passed.section.namespace,
+    ],
+    ["acme/api", true, "origin", "code-api"],
+  );
+  assert.deepEqual(own.ops(), ["code.repos", "code.index_status", "code.search"]);
+  assert.doesNotMatch(JSON.stringify([warned, passed, other.requests, own.requests]), /made|ci[:@/]/);
+});
+
+test("pointers: an origin written as an owner and a name alone is said to name no host", async (t) => {
+  // The index of that owner and name on a host: the origin names none, so it is not its own.
+  const hosted = { ...LISTED, repo: "git.example/acme/api", repo_key: "git.example/acme/api", namespace: "code-api" };
+  const { check, ops } = await pointersFixture(t, { remotes: { origin: "acme/api" }, repos: [hosted] });
+  const { grade, detail, section } = await check();
+  assert.equal(grade, "WARN");
+  assert.equal(
+    detail,
+    "this Loom holds git.example/acme/api as code-api, matched through a repository of the same name on another host than this checkout's origin, which names no host, and not this checkout's own repository: under `auto` prompts here get no code pointers and none of their text is sent to code search; `prompt_pack` `on` searches that index",
+  );
+  assert.deepEqual(
+    [section.repository, section.own_remote_indexed, section.matched_via, section.namespace],
+    ["acme/api", false, "origin", "code-api"],
+  );
+  assert.deepEqual(ops(), ["code.repos", "code.index_status"]);
+});
+
 test("pointers: an operator's entry on a server that does not say its host warns under auto and is not searched", async (t) => {
   const { repo_key: _, ...unkeyed } = LISTED;
   const auto = await pointersFixture(t, { repos: [{ ...unkeyed, source: "config" }] });
@@ -614,8 +908,15 @@ test("pointers: off by the option, by prompt_context or by the mode passes and s
     /^no pointers here: this folder is not inside a git checkout$/,
   );
   const bare = await pointersFixture(t, { remotes: {} });
-  assert.match((await bare.check()).detail, /^no pointers here: this checkout has no git remote$/);
-  assert.deepEqual([...outside.ops(), ...bare.ops()], []);
+  const none = "no pointers here: this checkout has no git remote that names a repository";
+  assert.equal((await bare.check()).detail, none);
+  // A remote with no repository identity names none either.
+  const unnamed = await pointersFixture(t, { remotes: { origin: "https://git.example/acme/api@v2" } });
+  assert.equal((await unnamed.check()).detail, none);
+  // Nor does a local path written with backslashes.
+  const local = await pointersFixture(t, { remotes: { origin: "C:\\repo\\app" } });
+  assert.equal((await local.check()).detail, none);
+  assert.deepEqual([...outside.ops(), ...bare.ops(), ...unnamed.ops(), ...local.ops()], []);
 });
 
 test("pointers: a lookup or a search the server does not answer warns, and no token asks nothing", async (t) => {
@@ -751,13 +1052,19 @@ test("as a process the instructions check reads the lookup the hooks cached and 
   assert.equal(await instructions(plugin), undefined);
   // The same index while it is being built: the block is one to write.
   const building = await instructions(plugin, { ...ready, stage: "embedding", searchable: false });
-  assert.match(building.detail, /CLAUDE\.md has no Loom instruction block.*`\/loom:loom-setup` writes it$/);
+  assert.match(
+    building.detail,
+    /CLAUDE\.md has no Loom instruction block.*`\/clickhouse-loom:loom-setup` shows the block to add$/,
+  );
   // A block under `on`, which searches another repository's index too: one setup removes.
   fs.writeFileSync(path.join(root, "CLAUDE.md"), `${instructionBlock()}\n`);
   const on = { ...plugin, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" };
   const held = await instructions(on, { ...ready, own: false });
   assert.equal(held.grade, "WARN");
-  assert.match(held.detail, /CLAUDE\.md holds a Loom instruction block.*`\/loom:loom-setup` removes it$/);
+  assert.match(
+    held.detail,
+    /CLAUDE\.md holds a Loom instruction block.*`\/clickhouse-loom:loom-setup` shows how to remove it$/,
+  );
 });
 
 for (const [kind, configUrl, secret] of [
@@ -784,3 +1091,225 @@ for (const [kind, configUrl, secret] of [
     assert.equal(result.ok, true);
   });
 }
+
+const SYNC_WHYS = [
+  "git",
+  "too_many",
+  "no_namespace",
+  "not_writable",
+  "too_many_namespaces",
+  "old_server",
+  "unreachable",
+  "http_502",
+];
+const rulesCheck = (result) => result.checks.filter((check) => check.name === "repository rules");
+
+test("repository rules line for each failed outcome", async () => {
+  for (const why of SYNC_WHYS) {
+    const outcome = { ok: false, why, ns: "work", unwritable: [], ref: "refs/remotes/origin/main" };
+    const result = await clientStatus({
+      serverUrl,
+      token: token(),
+      scope,
+      now,
+      ...responses(),
+      instructionsSync: outcome,
+    });
+    assert.equal(result.ok, true, why);
+    assert.deepEqual(
+      rulesCheck(result),
+      [{ name: "repository rules", grade: "WARN", detail: syncGapLine(outcome) }],
+      why,
+    );
+    assert.match(syncGapLine(outcome), /^unavailable: repository rules sync — /, why);
+  }
+});
+
+test("repository rules partial line for unwritable namespaces", async () => {
+  for (const [names, pronoun] of [
+    [["team-x"], "it"],
+    [["team-x", "team-y"], "them"],
+  ]) {
+    const instructionsSync = { ok: true, why: "", unwritable: names };
+    const result = await clientStatus({ serverUrl, token: token(), scope, now, ...responses(), instructionsSync });
+    assert.equal(result.ok, true);
+    const [check] = rulesCheck(result);
+    assert.equal(check.grade, "WARN");
+    assert.equal(
+      check.detail,
+      `partial: repository rules sync — this token cannot write ${names.join(", ")}; merged rules from ${pronoun} ` +
+        "stay in your sessions until the CI sync job or a writer token syncs",
+    );
+  }
+});
+
+test("no repository rules check for an ok outcome without unwritable namespaces, or a missing outcome", async () => {
+  for (const instructionsSync of [{ ok: true, why: "", unwritable: [] }, null, undefined]) {
+    const result = await clientStatus({ serverUrl, token: token(), scope, now, ...responses(), instructionsSync });
+    assert.deepEqual(rulesCheck(result), []);
+  }
+});
+
+test("the check reads the outcome the hooks' server wrote", async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-rules-")));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/app.git"], { cwd: root });
+    const id = repoIdentity("https://github.com/acme/app.git").id;
+    const config = { token: token(Math.floor(Date.now() / 1000) + 3600) };
+    const sync = { [id]: { ok: false, why: "old_server", ns: "work", unwritable: [], commit: "a".repeat(40), at: 1 } };
+    const out = await statusProcess(
+      "claude-code-plugin",
+      config,
+      {},
+      { CLAUDE_PLUGIN_ROOT: "/plugin" },
+      { root, sync },
+    );
+    const [check] = JSON.parse(out).checks.filter((c) => c.name === "repository rules");
+    assert.equal(check.detail, syncGapLine(sync[id]));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("native memory row is PASS with the doctor's words", async () => {
+  const native = "Claude Code auto memory is on for this project, with no notes yet (decided by default)";
+  const result = await clientStatus({ serverUrl, token: token(), scope, now, ...responses(), native });
+  assert.deepEqual(result.checks.at(-1), { name: "native memory", grade: "PASS", detail: native });
+  assert.equal(result.ok, true);
+  const quiet = await clientStatus({ serverUrl, token: token(), scope, now, ...responses() });
+  assert.equal(
+    quiet.checks.some((c) => c.name === "native memory"),
+    false,
+  );
+});
+
+test("as a process the native memory row reads the folder of the checkout it runs in, and the saved option", async () => {
+  // The long spelling of a Windows temp path, as git and realPath give it.
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-native-")));
+  const config = path.join(root, "cfg");
+  try {
+    const project = path.join(root, "app");
+    fs.mkdirSync(project);
+    execFileSync("git", ["init", "-q"], { cwd: project });
+    const memory = path.join(config, "projects", project.replace(/[^A-Za-z0-9]/g, "-"), "memory");
+    fs.mkdirSync(memory, { recursive: true });
+    fs.writeFileSync(path.join(memory, "a.md"), "x");
+    const row = async (option) => {
+      const out = await statusProcess(
+        "claude-code-plugin",
+        { token: token(Math.floor(Date.now() / 1000) + 3600) },
+        { CLAUDE_CONFIG_DIR: config },
+        { CLAUDE_PLUGIN_ROOT: "/plugin", ...option },
+        { root: project },
+      );
+      return JSON.parse(out).checks.find((c) => c.name === "native memory");
+    };
+    const line = `Claude Code auto memory is on for this project: 1 note in ${memory} (decided by default); Loom works beside it`;
+    assert.deepEqual(await row({}), { name: "native memory", grade: "PASS", detail: line });
+    // The option reaches hooks alone: the status script reads what session start saved.
+    assert.deepEqual(await row({ CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY: "both" }), {
+      name: "native memory",
+      grade: "PASS",
+      detail: `${line}; native_memory=both keeps session start quiet about it`,
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("after a cd below the start directory the native memory row reads the settings the doctor reads", async () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-native-")));
+  const config = path.join(root, "cfg");
+  try {
+    const project = path.join(root, "app");
+    const sub = path.join(project, "src");
+    fs.mkdirSync(path.join(project, ".claude"), { recursive: true });
+    fs.mkdirSync(sub);
+    execFileSync("git", ["init", "-q"], { cwd: project });
+    const local = path.join(project, ".claude", "settings.local.json");
+    fs.writeFileSync(local, JSON.stringify({ autoMemoryEnabled: false }));
+    // The session's transcript folder is named for the directory it started in.
+    const folder = path.join(config, "projects", project.replace(/[^A-Za-z0-9]/g, "-"));
+    fs.mkdirSync(path.join(folder, "memory"), { recursive: true });
+    fs.writeFileSync(path.join(folder, "memory", "a.md"), "x");
+    fs.writeFileSync(path.join(folder, "s-1.jsonl"), "");
+    const out = await statusProcess(
+      "claude-code-plugin",
+      { token: token(Math.floor(Date.now() / 1000) + 3600) },
+      { CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_SESSION_ID: "s-1" },
+      { CLAUDE_PLUGIN_ROOT: "/plugin" },
+      { root: sub },
+    );
+    assert.deepEqual(
+      JSON.parse(out).checks.find((c) => c.name === "native memory"),
+      {
+        name: "native memory",
+        grade: "PASS",
+        detail: `Claude Code auto memory is off for this project (decided by ${local})`,
+      },
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("with the memory plane, status names capture review's switch and what waits", async () => {
+  const { reviewFile } = await import("../lib/capture-review.mjs");
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, body: JSON.parse(options.body || "{}") });
+    const op = url.split("/v1/")[1];
+    const body =
+      op === "namespace.list_mine"
+        ? { rows: [{ namespace: "work", role: "writer", status: "active" }] }
+        : op === "namespace.get"
+          ? { found: true, own: true, own_with_personal_token: true }
+          : op === "memory.proposals"
+            ? { total: 3, expiring_3d: 1, corrected_7d: 0, capture_ttl_days: 14 }
+            : { build_commit: "abc123" };
+    return { status: 200, json: async () => body };
+  };
+  const key = `${serverUrl}|test-org|work`;
+  const check = async (env, config = {}) =>
+    (
+      await clientStatus({ serverUrl, token: token(), scope, now, fetchImpl, captureReview: { key, env, config } })
+    ).checks.find((c) => c.name === "capture review");
+  assert.deepEqual(await check({}), {
+    name: "capture review",
+    grade: "PASS",
+    detail:
+      "capture review: off (LOOM_CAPTURE_REVIEW, capture_review in ~/.loom/config.json, or the plugin option turns it on)",
+  });
+  assert.deepEqual(await check({ LOOM_CAPTURE_REVIEW: "on" }), {
+    name: "capture review",
+    grade: "PASS",
+    detail: "capture review: on (LOOM_CAPTURE_REVIEW) in work: 3 waiting (1 dropped in 3 days)",
+  });
+  const count = calls.find((c) => c.url.endsWith("/v1/memory.proposals")).body;
+  assert.deepEqual(count, {
+    org: "test-org",
+    namespace: "work",
+    count_only: true,
+    mine: true,
+    consumer: "loom-client-status",
+  });
+  // The hooks' server keys the entry, so its answers are the ones asked and cached.
+  fs.rmSync(reviewFile(), { force: true });
+  calls.length = 0;
+  const hooks = "https://hooks.test";
+  await clientStatus({
+    serverUrl,
+    exchangeUrl: hooks,
+    token: token(),
+    scope,
+    now,
+    fetchImpl,
+    captureReview: { key: `${hooks}|test-org|work`, env: { LOOM_CAPTURE_REVIEW: "on" }, config: {} },
+  });
+  assert.deepEqual(
+    calls.map((c) => c.url).filter((url) => /namespace\.get|memory\.proposals/.test(url)),
+    [`${hooks}/v1/namespace.get`, `${hooks}/v1/memory.proposals`],
+  );
+  fs.rmSync(reviewFile(), { force: true });
+});

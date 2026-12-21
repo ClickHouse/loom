@@ -236,9 +236,14 @@ _LITERAL = re.compile(r"""database\s*(?:!?=|IN)\s*\(?\s*'loom(?:_telemetry)?'"""
 
 
 def test_no_statement_names_a_loom_database_by_value() -> None:
-    # scripts/ops runs on the server's clients; the gates run their own throwaway
-    # ClickHouse at the default names.
-    paths = [*(ROOT / "server").rglob("*.py"), *(ROOT / "scripts" / "ops").rglob("*.py")]
+    # scripts/ops and the cell checks run on the server's clients; the other gates run
+    # their own throwaway ClickHouse at the default names.
+    paths = [
+        *(ROOT / "server").rglob("*.py"),
+        *(ROOT / "scripts" / "ops").rglob("*.py"),
+        ROOT / "scripts" / "gates" / "p1h_check.py",
+        ROOT / "scripts" / "gates" / "scan_slots_check.py",
+    ]
     hits = [
         f"{path.relative_to(ROOT)}:{n}"
         for path in sorted(paths)
@@ -255,12 +260,13 @@ _CLIENT_MODULES = {
     "server/core/schema/preflight.py",
     "server/observability/otel_exporters.py",
 }
-# Clients that never name Loom's tables: the reader-login probe, the SQL surface
-# users' login probe, an external source.
+# Clients that name no Loom table, or name one with its database: the reader-login probe,
+# the login of a SQL user of the surface (its login check, and the probe user that reads the
+# surface's views), an external source.
 _UNWRAPPED = {
     "server/cli/ch_setup.py",
-    "server/cli/sql_access.py",
     "server/core/remote_ch.py",
+    "server/insights/store/sql_access.py",
 }
 # Builds the embedded engine's connections (Loom Lite), which each module above wraps.
 _WRAPPED_BY_CALLERS = {"server/core/chdb.py"}

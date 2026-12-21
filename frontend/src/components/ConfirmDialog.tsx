@@ -57,8 +57,9 @@ export function confirmAction(opts: ConfirmOptions): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     if (opts.signal?.aborted) return resolve(false);
     if (!_listener) {
-      // Viewport not mounted (e.g. SSR / test). Fall back to native
-      // so the caller's flow still works rather than hanging forever.
+      // Viewport not mounted (a test without the shell, or the shell's own import of this
+      // chunk failed). Fall back to native so the caller's flow still works rather than
+      // hanging forever.
       const ok =
         typeof window !== "undefined" && window.confirm(opts.title + (opts.message ? `\n\n${opts.message}` : ""));
       resolve(!!ok);

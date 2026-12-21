@@ -68,7 +68,8 @@ LIMIT $7
 """
 # The collection's active approvals after the cursor in key order, each with the caller's
 # own account on its profile: the linked account written last, else the account written
-# last. No other subject's account row is read.
+# last. No other subject's account row is read, and the row of a link in flight is not
+# an account yet.
 _MEMBER_PAGE = """
 SELECT a.worker_id, a.profile_digest, a.modes, a.team_access,
        account.connection_id, account.generation AS connection_generation,
@@ -78,6 +79,7 @@ LEFT JOIN LATERAL (
     SELECT connection_id, generation, active FROM loom.mcp_worker_accounts
     WHERE org = $1 AND namespace = $2 AND subject = $3
       AND worker_id = a.worker_id AND profile_digest = a.profile_digest
+      AND link_until IS NULL
     ORDER BY active DESC, updated_at DESC, connection_id
     LIMIT 1
 ) AS account ON true

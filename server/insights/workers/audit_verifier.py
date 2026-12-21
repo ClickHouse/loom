@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
 from server.insights.domain import audit_verify as verify
@@ -334,7 +335,7 @@ async def _close_point(cfg: AuditVerifierConfig, now: float) -> float | None:
     """C: windows that end at or before it are closed. The grace, and under the Postgres
     authority the oldest audit row Postgres still owes; None when that cannot be read."""
     close = now - cfg.grace_seconds
-    if settings.storage_authority != "postgres":
+    if not pg.enabled():
         return close
     from server.memory.app import pg_delivery
 
@@ -370,7 +371,7 @@ async def _run(cfg: AuditVerifierConfig, result: AuditVerifierResult, now: float
 
     if p.checkpoints_at is None or now - p.checkpoints_at >= cfg.checkpoint_interval_seconds:
         try:
-            await run_checkpoints(cfg, result)
+            await run_checkpoints(cfg, result, now=datetime.fromtimestamp(now, UTC))
             verify.merge(p, verify.recounted(p, result.recounts), window)
             p.checkpoints_at = now
         except Exception as e:  # noqa: BLE001 — additive leg, never blocks the row check

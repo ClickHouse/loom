@@ -11,10 +11,12 @@ from typing import TYPE_CHECKING, Any
 
 from server.core.ch import get_client
 from server.core.errors import VectorInputTooLargeError
+from server.embedding.bound import bounded_embed
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.app import identity as identity_app
+from server.memory.app.search import date_window
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.context import SearchContext
-from server.memory.app.search.embed import _bounded_embed
 from server.memory.app.search.evidence import (
     _apply_min_similarity_floor,
     _derived_evidence_hit,
@@ -23,6 +25,8 @@ from server.memory.app.search.evidence import (
 from server.memory.app.search.evidence_support import _evidence_support_count
 from server.memory.app.search.knobs import _floor_mode, _noise_floor
 from server.memory.app.search.scope import _SearchRun
+from server.memory.domain.graph_quality import entity_spellings
+from server.memory.domain.search_sql import hard_tag_filter
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -44,24 +48,27 @@ def _read_identity(input: Any) -> dict[str, Any]:
     }
 
 
-async def _canonical_terms(input: Any, term: str | None) -> list[str] | None:
-    """`term` through the namespace's canonical map for the derived aggregate;
-    None when there is no term or the lookup fails (the term counts unexpanded)."""
-    if not term:
-        return None
-    from server.memory.app.entity_resolution import lookup_canonical_entities
+async def _canonical_terms(input: Any, terms: list[str | None]) -> list[list[str] | None]:
+    """Each term's cluster in the namespace's identity for the derived aggregate, as the
+    search legs bind it, from one identity read: None when there is no term or it has no
+    name (a failed identity read counts the term as written); empty when a person hides
+    it, so nothing counts under it."""
+    asked = [t for t in terms if t]
+    if not asked:
+        return [None] * len(terms)
+    identity, names = await identity_app.term_names(
+        input.org, input.namespace, asked, op="memory.search"
+    )
 
-    try:
-        out = await lookup_canonical_entities(
-            get_client(), org=input.org, namespaces=[input.namespace], entity_texts=[term]
-        )
-        return out or None
-    except VectorInputTooLargeError:
-        raise
-    except Exception as e:  # noqa: BLE001 — the term counts unexpanded
-        degradations.partial("memory.search", "aggregate_unexpanded", e)
-        log.warning("derived canonical expand failed (non-fatal): %s", e)
-        return None
+    def one(term: str | None) -> list[str] | None:
+        if not term:
+            return None
+        spelled = entity_spellings(term)
+        if spelled and identity.hidden(spelled[0]):
+            return []
+        return names[term] or None
+
+    return [one(t) for t in terms]
 
 
 async def _predicate_verbs(ctx: SearchContext, predicate: str | None) -> list[str] | None:
@@ -72,6 +79,20 @@ async def _predicate_verbs(ctx: SearchContext, predicate: str | None) -> list[st
     from server.memory.app.search_llm import expand_verb_synonyms
 
     return await expand_verb_synonyms(predicate, on_llm_call=ctx.search_budget.note_llm_call)
+
+
+def _computes(input: MemorySearchInput) -> bool:
+    """False under `reviewed_only` or a date window: a computed row is no memory row, and
+    one placed in the window would hold a checked row's place until the last guard
+    dropped it."""
+    return not getattr(input, "reviewed_only", False) and not date_window.asked(input)
+
+
+def aggregate_refused(input: MemorySearchInput) -> bool:
+    """True when no derived aggregate may answer the search: where no computed row may
+    (`_computes`), and under a hard tag filter, as the derived records it counts carry
+    no tags."""
+    return not _computes(input) or hard_tag_filter(input) is not None
 
 
 async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
@@ -101,38 +122,41 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                 pred = intent.get("predicate") or None
                 cat = intent.get("category") or None
                 obj = intent.get("object") or None
-                # Expand each dimension SEPARATELY through the canonical
-                # map — a combined call returns a flat union that would
-                # cross-contaminate the per-dimension IN-lists. The
-                # self-canonical "user" subject needs no lookup. The
-                # predicate is expanded once for both reads below: a failed
-                # expansion is not cached, so each read would ask again.
-                cat_expanded, obj_expanded, subj_expanded, verbs = await asyncio.gather(
-                    _canonical_terms(input, cat),
-                    _canonical_terms(input, obj),
-                    _canonical_terms(input, subj if subj != "user" else None),
+                # Each dimension binds its own term's cluster, so the per-dimension
+                # IN-lists do not mix; one identity read serves the three. The
+                # self-canonical "user" subject needs no lookup. The predicate is
+                # expanded once for both reads below: a failed expansion is not
+                # cached, so each read would ask again.
+                (cat_expanded, obj_expanded, subj_expanded), verbs = await asyncio.gather(
+                    _canonical_terms(input, [cat, obj, subj if subj != "user" else None]),
                     _predicate_verbs(ctx, pred),
                 )
-                agg = await fetch_derived_aggregate(
-                    get_client(),
-                    org=input.org,
-                    namespace=input.namespace,
-                    subject=subj,
-                    predicate=pred,
-                    category=cat,
-                    object_like=obj,
-                    subject_canonical_expanded=subj_expanded,
-                    category_canonical_expanded=cat_expanded,
-                    object_canonical_expanded=obj_expanded,
-                    verbs=verbs,
-                    **_read_identity(input),
+                # A term a person hides is no entity: nothing counts under it.
+                hidden_term = [] in (cat_expanded, obj_expanded, subj_expanded)
+                agg = (
+                    None
+                    if hidden_term
+                    else await fetch_derived_aggregate(
+                        get_client(),
+                        org=input.org,
+                        namespace=input.namespace,
+                        subject=subj,
+                        predicate=pred,
+                        category=cat,
+                        object_like=obj,
+                        subject_canonical_expanded=subj_expanded,
+                        category_canonical_expanded=cat_expanded,
+                        object_canonical_expanded=obj_expanded,
+                        verbs=verbs,
+                        **_read_identity(input),
+                    )
                 )
                 # The canonical map may not carry the category surface; if
                 # the category filter matched nothing, broaden to
                 # predicate-only once rather than abstain. Flagged so the
                 # reader can hedge.
                 broadened = False
-                if agg is None and cat:
+                if agg is None and cat and not hidden_term:
                     agg = await fetch_derived_aggregate(
                         get_client(),
                         org=input.org,
@@ -180,7 +204,7 @@ async def _maybe_temporal_diff(ctx: SearchContext) -> dict[str, Any] | None:
             operands = list(ctx.temporal_diff_spec["operands"])
             to_observation = bool(ctx.temporal_diff_spec["to_observation"])
             operand_vecs = await asyncio.gather(
-                *[_bounded_embed(ctx.embedder, o, ctx.actual_work) for o in operands]
+                *[bounded_embed(ctx.embedder, o, ctx.actual_work) for o in operands]
             )
             ctx.actual_work["embedding_calls"] = int(ctx.actual_work["embedding_calls"]) + len(
                 operands
@@ -196,6 +220,7 @@ async def _maybe_temporal_diff(ctx: SearchContext) -> dict[str, Any] | None:
                 observation_date=ctx.obs_date,
                 to_observation=to_observation,
                 run_id=str(getattr(input, "run_id", "") or ""),
+                tag_filter=hard_tag_filter(input),
             )
         except Exception as e:  # noqa: BLE001 — the hits answer without the date difference
             degradations.partial("memory.search", "temporal_diff_dropped", e)
@@ -267,8 +292,15 @@ async def _floor_and_computed_evidence(
     #   1. Deterministic date-difference — correct for date-diff shapes;
     #      suppresses the single-predicate span aggregate when it fires.
     #   2. Derived aggregate (count / sum / single-predicate span).
-    temporal_diff = await _maybe_temporal_diff(ctx)
-    derived_aggregate = None if temporal_diff else await _maybe_derived_aggregate(ctx)
+    # Neither runs under `reviewed_only` or a date window (`_computes`). Under a hard tag
+    # filter the date difference reads the rows the filter keeps (`tag_filter`), and the
+    # aggregate does not run (`aggregate_refused`).
+    temporal_diff = await _maybe_temporal_diff(ctx) if _computes(input) else None
+    derived_aggregate = (
+        await _maybe_derived_aggregate(ctx)
+        if not temporal_diff and not aggregate_refused(input)
+        else None
+    )
     _clock.mark("computed")
     if temporal_diff and not any(getattr(h, "source", "") == "computed" for h in final_hits):
         final_hits.insert(

@@ -364,13 +364,13 @@ async def test_a_read_embeds_its_query_once(search_env, monkeypatch) -> None:
 def test_the_other_planes_read_the_mark(monkeypatch) -> None:
     from server.code.app.search_legs import llm_legs_off
     from server.memory.api.models_search import MemorySearchInput
-    from server.memory.app.search.query_spelling import _lookup_key
+    from server.memory.app.search.query_spelling import _lookup_for
 
     search = MemorySearchInput(org="o", namespace="ns", query="DataLakeCatalog sizes")
-    assert llm_legs_off("auto") is False and _lookup_key(search, "m") is not None
+    assert llm_legs_off("auto") is False and _lookup_for(search, "m") is not None
     with _serving(_op("code.search"), monkeypatch):
         assert llm_legs_off("auto") is True  # HyDE and model-named concept expansion
-        assert _lookup_key(search, "m") is None  # no spelling-fix embedding
+        assert _lookup_for(search, "m") is None  # no spelling-fix embedding
 
 
 async def test_the_tracker_and_bisect_model_steps_keep_their_deterministic_answer(
@@ -402,7 +402,7 @@ async def test_the_tracker_and_bisect_model_steps_keep_their_deterministic_answe
         assert await dupcheck._rerank_call(SimpleNamespace(title="t", body="b"), [{"k": 1}]) is None
         out = await dupcheck_answer.judge_uncertain(src, draft, run, related, object())
         assert out is related and judged == []
-        ranked, info = await bisect_fusion.rerank_stage(pool, text="crash", force=True)
+        ranked, info = await bisect_fusion.rerank_stage(pool, text="crash", force=True, carried=())
         assert ranked is pool and info == {}
 
 
@@ -507,7 +507,7 @@ async def test_off_the_setting_the_model_steps_that_need_results_reach_the_model
         from server.tracker.domain.bisect import Candidate
 
         pool = [Candidate(pr_number=1, title="t", author="a", merged_at="", minor_version="")]
-        await bisect_fusion.rerank_stage(pool, text="crash", force=True)
+        await bisect_fusion.rerank_stage(pool, text="crash", force=True, carried=())
     assert asked == ["client", "client"]
 
     from server.tracker.app import dup_judge

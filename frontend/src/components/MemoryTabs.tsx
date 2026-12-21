@@ -1,6 +1,7 @@
 import type { MouseEvent } from "react";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
+import { isReferenceKind, kindOf } from "../lib/namespace";
 import { navigationHref, useStore } from "../lib/state";
 
 /**
@@ -35,6 +36,11 @@ function go(tab: MemoryTab) {
 }
 
 export function MemoryTabs({ active }: { active: MemoryTab }) {
+  const namespace = useStore((s) => s.identity?.namespace ?? "");
+  const mine = useStore((s) => s.myNamespaces);
+  // Recall and Copy rules never open on a code namespace: on a repository's trunk, where
+  // Memories opens for its review alone, there is no section to switch in.
+  if (isReferenceKind(kindOf(namespace, mine))) return null;
   // Each tab is a link to its page, so a modified click still opens it in a new tab. The
   // panels are the pages themselves, so the triggers control no panel here.
   return (

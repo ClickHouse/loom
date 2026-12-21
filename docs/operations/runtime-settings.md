@@ -65,15 +65,17 @@ refusal counts: `//a/b@c d@e/f` shows as `//***@e/f`, though the refusal counts 
 The check uses the values in force in the process that runs it: a `loom settings set` from
 a CLI whose environment differs from the servers' is judged against the CLI's values, and
 each server judges the stored overrides again when it adopts them. The override is one row
-of `loom.runtime_overrides`. The process that stores it applies it at once; every other
-process, the workers included, applies it within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`
-(default 10). It outlives a restart and wins over the environment and the settings file
-until it is reset; resetting puts back each process's own value or the default. `reset`
-refuses a setting with no stored override, and one whose started-with value does not hold
-with the settings in force (resetting `assistant_model` while `assistant_provider=local`
-is overridden: reset the provider first). It removes the override of a setting a later
-build no longer has. Each change writes a `setting.changed` audit row with the value
-before and after.
+of `loom.runtime_overrides`, a Postgres table under the Postgres authority. The process that
+stores it applies it at once; every other process, the workers included, applies it within
+`LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10). It outlives a restart and wins over
+the environment and the settings file until it is reset; resetting puts back each process's
+own value or the default. `reset` refuses a setting with no stored override, and one whose
+started-with value does not hold with the settings in force (resetting `assistant_model`
+while `assistant_provider=local` is overridden: reset the provider first; resetting
+`outbound_hosts_implicit` while `outbound_hosts_mode=enforce` holds with an empty
+`outbound_hosts_allowlist`: add an entry first). It removes the
+override of a setting a later build no longer has. Each change writes a `setting.changed`
+audit row with the value before and after.
 
 `--expect <value>` (`expected` over HTTP) changes nothing unless that is the value in
 force after a fresh read of the stored overrides, and answers `409 PRECONDITION_FAILED`
@@ -82,6 +84,29 @@ overwritten unseen. Two changes sent in the same instant can still both pass. A 
 masked in a listing (above) matches as `--expect` (the dashboard sends it). Of a live
 setting, only a value the process started with (from the environment, the dotenv file or
 the settings file) shows masked, since no override holds an `@` after a URL's `//`.
+
+A change can answer `warnings`: what the stored value means for sources already there. A
+warning never refuses or fails the change. A copy bound of assigned document sources
+(`knowledge_source_worker_copy_withhold_seconds`,
+`knowledge_source_worker_copy_max_age_seconds`) set below the time between a source's
+turns names up to 20 such sources and counts the rest, and
+`knowledge_source_sync_full_interval_seconds` set at or above a bound says so
+([what each warning means](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)).
+`loom settings set` and `reset` print each warning after their own line, with the command
+that takes the change back:
+
+```text
+✓ set: knowledge_source_worker_copy_withhold_seconds = 3600 (override)
+! knowledge_source_worker_copy_withhold_seconds is now shorter than the time between turns of 1 source(s):
+acme/fleet-scout/notes: turns 7200 s apart
+Copies are withheld from the next request on.
+Undo: loom settings reset knowledge_source_worker_copy_withhold_seconds
+```
+
+The undo is a `set` of the value before when that was an override, and a `reset`
+otherwise. The dashboard shows the same warning under the setting's row with an **Undo**
+button, and `POST /v1/admin/settings.set` answers it in `warnings` with `previous` and
+`previous_source`.
 
 ## See and undo past changes
 
@@ -120,6 +145,22 @@ curl -s "$LOOM_BASE_URL/v1/admin/settings.set" -H "Authorization: Bearer $TOKEN"
 has `agent.deployment.settings()`, `set_setting(name, value, expected=...)`,
 `reset_setting(name, expected=...)` and `setting_history(name)`.
 
+## Settings out-of-date checks depend on
+
+Out-of-date checks compare a memory that calls a PR or issue unfinished with the item's
+state in the PR-history mirror. Three settings decide whether they can run:
+
+- `code_pr_history_enabled` (off by default): without the merged-PR history no memory is
+  checked.
+- `memory_code_links_enabled`: the link worker keeps the PRs and issues each memory names,
+  so with it off no memory is checked.
+- `code_gh_items_enabled`: without the issue and PR mirror only merged PRs are checked,
+  not closed issues or PRs closed without merging.
+
+`code.index_status` reports each repository's coverage as `event_coverage`, and
+`/v1/health` and `loom doctor` list the `out_of_date_checks_<cause>` problems
+([monitoring](monitoring.md)).
+
 ## During a rolling upgrade
 
 A build that does not have a setting, does not read it live, or whose field refuses the
@@ -127,7 +168,9 @@ stored value, logs the stored override once and ignores it; the other processes 
 applying it. A process does the same with a stored override that does not hold beside the
 others stored and its own started-with values under the startup rules (an override made
 under another environment, such as a `builtin:cohere` rerank default where the inference
-gateway is required), and keeps its started-with value. When two overrides each hold alone
+gateway is required), and keeps its started-with value; for a stored `outbound_hosts_mode`
+that process's Health raises `egress_mode_ignored`
+([a stored mode a process leaves out](../architecture/security.md#a-stored-mode-a-process-leaves-out)). When two overrides each hold alone
 but not together, the one first in name order is kept on every process. When a process's
 started-with values do not hold together even with no override, it cannot judge the stored
 set: it applies every override its field takes, as a build without that check does, so the
@@ -135,5 +178,14 @@ startup rules, the inference gateway's included, are not enforced on the stored 
 in that state; it logs that once, and refuses every new change until its settings hold
 again. A build from before runtime settings existed ignores
 the stored overrides without a word, so while one still serves, an override applies on the
-newer replicas only. Ranking settings change what `memory.search` returns: measure a change
-with a benchmark before you keep it ([running a benchmark](../benchmarks/running.md)).
+newer replicas only. A value whose effect needs every live process on the release that
+applies it is refused at save while an older one serves, with `409 PRECONDITION_FAILED`
+and reason `fleet_not_ready`: `outbound_hosts_mode=enforce` and
+`outbound_hosts_implicit=false` among them
+([outbound hosts](../architecture/security.md#outbound-hosts)). The release `enforce`
+waits for is the one that reads `outbound_hosts_implicit` while that setting is false in
+the process that takes the save. A save or a reset of `outbound_hosts_mode`,
+`outbound_hosts_allowlist` or `outbound_hosts_implicit` that leaves `enforce` with no
+allowlist entry waits for that release too. Ranking settings change
+what `memory.search` returns: measure a change with a benchmark before you keep it
+([running a benchmark](../benchmarks/running.md)).

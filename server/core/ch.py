@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import logging
 import math
 import re
@@ -22,17 +23,21 @@ from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import FrameType
-from typing import Any, cast
+from typing import Any, Final, cast
 
 import clickhouse_connect
 from clickhouse_connect.driver.asyncclient import AsyncClient
 from clickhouse_connect.driver.binding import quote_identifier
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import diagnostics, request_work
+from server.core import diagnostics, request_work, scan_slots, write_deadline
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
-    QUANTIZED_SETTING,
+    MEMORY_LIMIT_EXCEEDED_CODE,
+    TIMEOUT_EXCEEDED_CODE,
+    TOO_MANY_BYTES_CODE,
+    TOO_MANY_ROWS_CODE,
+    UNFINISHED_CODE,
     UNKNOWN_DATABASE_CODE,
     UNKNOWN_TABLE_CODE,
     WIDTH_MISMATCH_CODE,
@@ -42,18 +47,19 @@ from server.core.ch_errors import (
     is_shared_memory_limit,
     is_throw_if_refusal,
     is_transient_network_error,
-    is_unknown_quantized_setting,
-    strip_quantized_setting,
 )
 from server.core.ch_names import NamedClient, qualify, split_table
+from server.core.ch_params import encodes
 from server.core.ch_request_cost import note_result_summary, request_query_id
 from server.core.ch_schema_guard import guard_pending_schema
 from server.core.ch_statement_text import capture_statement, statement_digest, statement_shape
 from server.core.ch_target import connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
-from server.core.errors import BackendUnavailableError, OverloadedError
+from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
+from server.core.slots import acquire_slot
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
+from server.core.tenant_pool import TenantPool, current_key, no_reserve, share_reserve
 from server.core.traffic_context import traffic_class_var
 from server.settings import settings
 
@@ -77,6 +83,30 @@ def add_insert_observer(fn: Callable[[str, list[dict[str, Any]]], None]) -> None
     """Register `fn` once; a second registration of the same function is a no-op."""
     if fn not in _INSERT_OBSERVERS:
         _INSERT_OBSERVERS.append(fn)
+
+
+# Called before each statement is sent, with its text ('' for `CHClient.insert`), the table
+# an insert writes (None otherwise) and the statement's own settings; returns the settings
+# to send it with, or raises to refuse it. Registered by server/wiring.py in Postgres mode
+# only: the security mirrors' barrier and write guard (`server.core.pg_mirrors.guard`).
+StatementGuard = Callable[
+    [str, str | None, dict[str, Any] | None], Awaitable[dict[str, Any] | None]
+]
+_STATEMENT_GUARDS: list[StatementGuard] = []
+
+
+def add_statement_guard(fn: StatementGuard) -> None:
+    """Register `fn` once; a second registration of the same function is a no-op."""
+    if fn not in _STATEMENT_GUARDS:
+        _STATEMENT_GUARDS.append(fn)
+
+
+async def _guard_statement(
+    sql: str, table: str | None, extra: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    for guard in _STATEMENT_GUARDS:
+        extra = await guard(sql, table, extra)
+    return extra
 
 
 _QUERY_TAG_MAX = 120
@@ -351,14 +381,13 @@ def reader_user_error() -> str:
     return _reader_user_error
 
 
-# Caps a caller-shaped read hit: TOO_MANY_ROWS, TOO_MANY_BYTES, TIMEOUT_EXCEEDED.
-_CALLER_CAP_CODES = (158, 307, 159)
-_MEMORY_LIMIT_EXCEEDED = 241
+# Caps a caller-shaped read hit.
+_CALLER_CAP_CODES = (TOO_MANY_ROWS_CODE, TOO_MANY_BYTES_CODE, TIMEOUT_EXCEEDED_CODE)
 
 
 def _is_caller_cap(e: BaseException) -> bool:
     code = error_code(e)
-    if code == _MEMORY_LIMIT_EXCEEDED:
+    if code == MEMORY_LIMIT_EXCEEDED_CODE:
         # Only the per-query limit is this request's breadth; the server total
         # or the user's limit is the server or the shared user running short.
         text = str(e)
@@ -384,12 +413,43 @@ def _raise_if_caller_cap(e: BaseException) -> None:
 # issued while the scope is active carries the setting. Tasks spawned inside the scope
 # inherit it (contextvars copy on task creation); nothing leaks out.
 sequential_reads_var: ContextVar[bool] = ContextVar("ch_sequential_reads", default=False)
+# With LOOM_CH_LOG_COMMENT_SEQ_SITE, the function that entered the active scope.
+_sequential_site_var: ContextVar[str] = ContextVar("ch_sequential_site", default="")
+
+
+def _scope_site() -> str:
+    """`<module>.<function>` of the code that entered a sequential scope: the first frame
+    outside this module and `contextlib`."""
+    frame = sys._getframe(1)
+    while frame.f_back is not None and (
+        frame.f_globals.get("__name__") == __name__
+        or str(frame.f_globals.get("__name__", "")).startswith("contextlib")
+    ):
+        frame = frame.f_back
+    module = str(frame.f_globals.get("__name__", "?")).removeprefix("server.")
+    return f"{module}.{frame.f_code.co_name}"
 
 
 @contextmanager
 def sequential_reads() -> Iterator[None]:
-    """Every CH query in this block reads with sequential consistency."""
+    """Every CH query in this block reads with sequential consistency. With
+    LOOM_CH_LOG_COMMENT_SEQ_SITE the code that entered the innermost scope names the
+    block's reads, so a helper's own scope names the helper."""
+    site = _sequential_site_var.set(_scope_site()) if settings.ch_log_comment_seq_site else None
     token = sequential_reads_var.set(True)
+    try:
+        yield
+    finally:
+        sequential_reads_var.reset(token)
+        if site is not None:
+            _sequential_site_var.reset(site)
+
+
+@contextmanager
+def plain_reads() -> Iterator[None]:
+    """The CH queries in this block read without sequential consistency, inside a
+    caller's `sequential_reads()` too: for a read another store answers freshness for."""
+    token = sequential_reads_var.set(False)
     try:
         yield
     finally:
@@ -410,14 +470,112 @@ def own_write_reads() -> Iterator[None]:
     the old value without it). On these small point reads the Keeper round-trip costs
     ~10 ms, so the scope is unconditional rather than a per-process window
     that a request on another worker would never see."""
-    if sequential_reads_var.get():
+    with sequential_reads():
         yield
-        return
-    token = sequential_reads_var.set(True)
+
+
+# Whether this task's statements are decision statements (docs/architecture/clickhouse.md,
+# "Decision statements"). `query_settings` reads it as each statement is built, so tasks
+# spawned inside a `decision_reads()` block inherit it; a sequential read is no decision read.
+decision_reads_var: ContextVar[bool] = ContextVar("ch_decision_reads", default=False)
+
+
+def decision_settings() -> dict[str, int]:
+    """The settings a decision statement sends: the query condition cache off. A new dict
+    on every call, so a caller may merge into it."""
+    return {"use_query_condition_cache": 0}
+
+
+@contextmanager
+def decision_reads() -> Iterator[None]:
+    """Every ClickHouse statement in this block is a decision statement."""
+    token = decision_reads_var.set(True)
     try:
         yield
     finally:
-        sequential_reads_var.reset(token)
+        decision_reads_var.reset(token)
+
+
+# The writes of a governance removal (`governance_journal.removal`). Each insert is a quorum
+# insert: acknowledged once a majority of the table's replicas hold it. Its wait ends past
+# Keeper's default session timeout (30 s), by when a replica that died without a clean
+# shutdown has lost its `is_active` node; a quorum the replicas cannot form is retried once
+# with the active ones (`QUORUM_RETRY_CODES`: TOO_FEW_LIVE_REPLICAS, UNKNOWN_STATUS_OF_INSERT,
+# TIMEOUT_EXCEEDED), the same block under the same deduplication token. Parallel quorum
+# inserts, so concurrent removals into one table do not refuse each other.
+# not a setting: it must outlast Keeper's session timeout, which `is_active` follows
+QUORUM_TIMEOUT_MS: Final = 35_000
+QUORUM_SETTINGS: Final[dict[str, Any]] = {
+    "insert_quorum": "auto",
+    "insert_quorum_parallel": 1,
+    "insert_quorum_timeout": QUORUM_TIMEOUT_MS,
+}
+QUORUM_RETRY_CODES: Final = frozenset({285, 319, 159})
+# A mutation sent with `mutations_sync = 2` (or `lightweight_deletes_sync = 2`) raises
+# UNFINISHED with this text only once every active replica applied it; the replicated log
+# carries it to the inactive one when it returns. Inside the scope that answers as done.
+INACTIVE_REPLICAS_TEXT: Final = "some replicas are inactive"
+quorum_writes_var: ContextVar[bool] = ContextVar("ch_quorum_writes", default=False)
+_MUTATION_RE = re.compile(
+    LEADING_COMMENTS
+    + r"(?:ALTER\s+TABLE\s+(\S+)(?:\s+ON\s+CLUSTER\s+\S+)?\s+(?:UPDATE|DELETE)\b"
+    + r"|DELETE\s+FROM\s+(\S+))",
+    re.IGNORECASE,
+)
+_ACTIVE_REPLICAS = (
+    "SELECT max(active_replicas) AS n FROM system.replicas "
+    "WHERE database = {db:String} AND table = {table:String}"
+)
+# table -> when its last inactive-replica warning was logged (`time.monotonic()`).
+_INACTIVE_WARNED: dict[str, float] = {}
+
+
+@contextmanager
+def quorum_writes() -> Iterator[None]:
+    """Every insert in this block is a quorum insert, and a mutation every active replica
+    applied answers as done while a replica is down."""
+    token = quorum_writes_var.set(True)
+    try:
+        yield
+    finally:
+        quorum_writes_var.reset(token)
+
+
+def _mutation_table(sql: str) -> str | None:
+    """The table an `ALTER TABLE … UPDATE|DELETE` or a lightweight `DELETE FROM` names."""
+    m = _MUTATION_RE.match(sql)
+    return (m.group(1) or m.group(2)) if m else None
+
+
+def _applied_by_active_replicas(sql: str, e: BaseException) -> bool:
+    """Whether `e` is a removal mutation's UNFINISHED that every active replica applied,
+    inside a `quorum_writes()` scope. Logs one warning per table a minute, naming no
+    replica."""
+    if not quorum_writes_var.get() or error_code(e) != UNFINISHED_CODE:
+        return False
+    if INACTIVE_REPLICAS_TEXT not in str(e) or (table := _mutation_table(sql)) is None:
+        return False
+    now = time.monotonic()
+    if now - _INACTIVE_WARNED.get(table, -60.0) >= 60.0:
+        _INACTIVE_WARNED[table] = now
+        log.warning(
+            "removal mutation on %s applied by every active replica; an inactive replica "
+            "applies it when it returns",
+            table,
+        )
+    return True
+
+
+def _written_rows(result: Any) -> int:
+    """The `written_rows` of a statement's summary (`X-ClickHouse-Summary`); 0 without
+    one (a fake, or a driver that answers none)."""
+    summary = getattr(result, "summary", None)
+    if not isinstance(summary, dict):
+        return 0
+    try:
+        return int(summary.get("written_rows") or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 # Every statement belongs to a class with its own deadline.
@@ -463,6 +621,36 @@ def statement_timeout(seconds: float) -> Iterator[None]:
         statement_timeout_var.reset(token)
 
 
+# The check each attempt of an insert or statement in a `checked_attempts` block runs
+# before it is sent: the client retries inside one call, so a check made before the call
+# does not cover a retry sent later.
+_attempt_check: ContextVar[Callable[[], None] | None] = ContextVar("ch_attempt_check", default=None)
+
+
+@contextmanager
+def checked_attempts(check: Callable[[], None]) -> Iterator[None]:
+    """Run `check` before every attempt of each insert and statement the block sends, after
+    the check of a block around this one; what either raises ends the call without sending
+    that attempt."""
+    outer = _attempt_check.get()
+
+    def both() -> None:
+        if outer is not None:
+            outer()
+        check()
+
+    token = _attempt_check.set(both)
+    try:
+        yield
+    finally:
+        _attempt_check.reset(token)
+
+
+def _check_attempt() -> None:
+    if (check := _attempt_check.get()) is not None:
+        check()
+
+
 def _leading_keyword(sql: str) -> str:
     m = _LEAD_RE.match(sql or "")
     return (m.group(1) if m else "").upper()
@@ -481,7 +669,8 @@ def statement_class(sql: str) -> str:
 def class_timeout_s(cls: str) -> float:
     """The deadline for `cls` in seconds; 0 means unbounded. A
     `statement_timeout()` scope wins over the class default, and what is left of a
-    `best_effort()` block's deadline caps either (an unbounded one included)."""
+    `best_effort()` block's deadline or of a counted statement's scan slot hold
+    (`scan_slots.running`) caps either (an unbounded one included)."""
     scoped = statement_timeout_var.get()
     if scoped > 0:
         bound = scoped
@@ -494,6 +683,11 @@ def class_timeout_s(cls: str) -> float:
     claim = _best_effort_var.get()
     if claim is not None and claim.deadline > 0:
         left = max(claim.deadline - time.monotonic(), _PAST_DEADLINE_S)
+        bound = min(bound, left) if bound > 0 else left
+    # A statement under a scan slot ends inside the slot's hold.
+    counted = scan_slots.running()
+    if counted is not None:
+        left = max(counted.deadline - time.monotonic(), _PAST_DEADLINE_S)
         bound = min(bound, left) if bound > 0 else left
     return bound
 
@@ -523,7 +717,8 @@ def _apply_class_timeout(out: dict[str, Any], cls: str) -> dict[str, Any]:
     return out
 
 
-# The slot gate. One asyncio.Semaphore the size of the connection pool per process; a
+# The slot gate. One pool the size of the connection pool per process, keeping the tenant
+# reserve (`server.core.tenant_pool`) for the org of the request that sends a statement; a
 # statement that cannot get a slot inside `ch_pool_wait_ms` (twice, 1 s apart, in a
 # `bulk_share()` block) is refused with 503 OVERLOADED instead of queueing in the HTTP
 # connector for the length of a read timeout. The counts below, and the share's
@@ -562,27 +757,23 @@ class _Waiting:
     def __init__(self) -> None:
         self.count = 0
 
-    async def acquire(self, sem: asyncio.Semaphore, timeout_s: float) -> bool:
-        """One of `sem`'s slots within `timeout_s` (0: no ceiling); False when none came."""
-        if not sem.locked():
-            await sem.acquire()
+    async def acquire(self, pool: TenantPool, key: str, timeout_s: float) -> bool:
+        """One of `pool`'s slots for `key` within `timeout_s` (0: no ceiling); False when
+        none came."""
+        if pool.take(key):
             return True
         self.count += 1
         try:
-            if timeout_s > 0:
-                await asyncio.wait_for(sem.acquire(), timeout=timeout_s)
-            else:
-                await sem.acquire()
-        except TimeoutError:
-            return False
+            return await pool.enter(timeout_s if timeout_s > 0 else None, key)
         finally:
             self.count -= 1
-        return True
 
 
-# No pool slot within ch_pool_wait_ms, or no share slot within the class deadline;
+# No pool slot within ch_pool_wait_ms, or no share slot within the class deadline; no slot
+# of the analyst client (`AnalystCHClient`), kept out of the serving pool's gauges;
 # ClickHouse short of the server's or the user's memory.
 _POOL_REFUSALS = _Refusals()
+_ANALYST_REFUSALS = _Refusals()
 _SHORT_OF_MEMORY = _Refusals()
 # Statements waiting for a pool slot, and for a share slot.
 _POOL_WAITING = _Waiting()
@@ -602,7 +793,10 @@ HEARTBEAT_SLOTS = 1
 # Requests share a proof (`server.knowledge.store.mirror_latch`), so the depth bounds a
 # request's wait and not the proofs a second: a request waits for a slot and then for
 # its proof, inside five seconds. More slots shorten the wait for one when proofs are
-# slow: two serve a proof of up to two seconds, and a slower one needs four.
+# slow: two serve a proof of up to two seconds, and a slower one needs four. Under the
+# Postgres authority a proof opens no session and takes no slot: it waits for the Postgres
+# proof connection instead (`pg.latch_proof_place`), and the boot's one KeeperMap read
+# alone enters a session.
 PROOF_SLOTS = 4
 
 _heartbeat_slot_var: ContextVar[bool] = ContextVar("ch_heartbeat_slot", default=False)
@@ -721,15 +915,17 @@ def bulk_share() -> Iterator[None]:
 
 def shared_context() -> Context:
     """A copy of the current context without its `best_effort()`, `bulk_share()` or
-    `stops_when_cut()` block, for a task whose work outlives the block or is shared beyond
-    it: a load other requests join, a deferred write. Its statements hold none of a
-    best-effort claim's slots, are never refused for them and keep no deadline of the
-    claim's, take no slot of the pool's share and are sent as any read; a
-    `statement_timeout()` around the block (a claim's bound) still applies."""
+    `stops_when_cut()` block or its search's scan slot account (`scan_slots.counting`),
+    for a task whose work outlives the block or is shared beyond it: a load other requests
+    join, a deferred write. Its statements hold none of a best-effort claim's slots, are
+    never refused for them and keep no deadline of the claim's, take no slot of the pool's
+    share or of the org's scan slots and are sent as any read; a `statement_timeout()`
+    around the block (a claim's bound) still applies."""
     ctx = copy_context()
     ctx.run(_best_effort_var.set, None)
     ctx.run(_bulk_share_var.set, False)
     ctx.run(_stops_when_cut_var.set, False)
+    ctx.run(scan_slots.ACCOUNT.set, None)
     return ctx
 
 
@@ -737,14 +933,17 @@ def shared_context() -> Context:
 def shared_work() -> Iterator[None]:
     """`shared_context()` for work awaited inline: a fill of a process-wide cache or
     snapshot, whose answer every request reads. Its statements run outside the
-    `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks, so a refusal is never
-    kept as everyone's answer and the fill never queues behind one request's share."""
+    `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks and the search's scan slot
+    account, so a refusal is never kept as everyone's answer and the fill never queues behind
+    one request's share or slot."""
     token = _best_effort_var.set(None)
     share_token = _bulk_share_var.set(False)
     cut_token = _stops_when_cut_var.set(False)
+    account_token = scan_slots.ACCOUNT.set(None)
     try:
         yield
     finally:
+        scan_slots.ACCOUNT.reset(account_token)
         _stops_when_cut_var.reset(cut_token)
         _bulk_share_var.reset(share_token)
         _best_effort_var.reset(token)
@@ -786,11 +985,13 @@ def pool_has_room(slots: int) -> bool:
     """Whether `slots` more statements would each take a pool slot at once: that many are
     free and no statement waits for one, or the gate is off. For optional work beside a
     request's own reads, which starts only then: a statement that waits for a slot stands
-    in the queue ahead of the reads sent after it."""
+    in the queue ahead of the reads sent after it. The tenant reserve is not counted as
+    free: optional work leaves it to the orgs it is kept for."""
     limit = int(settings.ch_pool_maxsize)
     if limit <= 0 or int(settings.ch_pool_wait_ms) <= 0:
         return True
-    return _POOL_WAITING.count == 0 and limit - _POOL_IN_USE >= slots
+    unreserved = limit - share_reserve(limit)
+    return _POOL_WAITING.count == 0 and unreserved - _POOL_IN_USE >= slots
 
 
 def pool_reading() -> dict[str, int]:
@@ -832,7 +1033,11 @@ def statement_settings(
     caller's own `extra` wins on a name it already sets, and neither setting
     changes which rows the statement returns. A statement of a coordination
     session carries none of them: a proof is never queued behind the reads of
-    a class above its caller's."""
+    a class above its caller's. A read counted under an org's scan slot
+    (`server.core.scan_slots`) runs at most on the slot's `max_threads`, ends
+    inside the slot's hold, is sent read-only, as in `stops_when_cut()`, and
+    ends its `log_comment` with `scan_slots.MARK`, the whole comment under
+    private work."""
     session = _coordination_session.get()
     if session is not None:
         session.check()
@@ -852,6 +1057,8 @@ def statement_settings(
         shape_only = _uncaptured_var.get() or analyst is not None
         digest = statement_shape(sql) if shape_only else statement_digest(sql)
         out["log_comment"] = f"{tag} {digest}".strip()
+    if settings.ch_log_comment_seq_site and not diagnostics.codes_only():
+        _note_sequential_site(out, sql)
     if analyst is not None:
         # The analyst's profile pins its own caps, its time cap included: a
         # class deadline, a traffic class's or the caller's settings could only
@@ -865,6 +1072,15 @@ def statement_settings(
             out.setdefault(name, value)
     _apply_caller_ceilings(out, cls)
     _apply_statement_ceilings(out, cls)
+    counted = scan_slots.running()
+    if counted is not None:
+        # The slot's pin and its hold bound every statement it counts, whatever the
+        # statement or its traffic class asked for. Read-only, so ClickHouse stops a
+        # statement its search cut rather than run it on past the permit it gave back.
+        _lower(out, {"max_threads": counted.threads, "max_execution_time": class_timeout_s(cls)})
+        out.setdefault("readonly", _READ_ONLY_WITH_SETTINGS)
+        # A constant word, so private work's empty comment carries it too.
+        out["log_comment"] = f"{out.get('log_comment') or ''} {scan_slots.MARK}".strip()
     if cls == "read" and session is None and _stops_when_cut_var.get():
         out.setdefault("readonly", _READ_ONLY_WITH_SETTINGS)
     if session is not None:
@@ -880,6 +1096,16 @@ def statement_settings(
             use_query_condition_cache=0,
         )
     return _with_request_query_id(out)
+
+
+def _note_sequential_site(out: dict[str, Any], sql: str) -> None:
+    """Append `seq@<site>` to a sequentially consistent statement's `log_comment`: the
+    code that entered its scope, or, for a statement that asks for the setting itself,
+    the nearest caller outside the ClickHouse plumbing."""
+    if not out.get("select_sequential_consistency") and "select_sequential_consistency" not in sql:
+        return
+    site = _sequential_site_var.get() or _untagged_caller().removeprefix("untagged:")
+    out["log_comment"] = f"{out.get('log_comment') or ''} seq@{site or '?'}".strip()
 
 
 def _untagged_caller() -> str:
@@ -911,10 +1137,14 @@ def _is_plumbing(module: str) -> bool:
 
 
 def query_settings(extra: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Per-query settings: the caller's `extra` plus `log_comment` — the tag,
-    or the calling function when no tag is set — and
-    `select_sequential_consistency` inside a `sequential_reads()` scope."""
+    """Per-query settings: the caller's `extra` plus `log_comment` (the tag, or
+    the calling function when no tag is set), `select_sequential_consistency`
+    inside a `sequential_reads()` scope and the decision settings inside a
+    `decision_reads()` one."""
     out: dict[str, Any] = dict(extra or {})
+    if decision_reads_var.get():
+        # Over a caller's own value: a decision never reads the condition cache.
+        out.update(decision_settings())
     if "log_comment" not in out:
         tag = query_tag_var.get() or _untagged_caller()
         if tag:
@@ -931,30 +1161,30 @@ def query_settings(extra: dict[str, Any] | None = None) -> dict[str, Any]:
 
 
 async def _probe_vector_state(client: CHClient) -> None:
-    """The vector read state (does every replica know the codes setting, which
-    columns are coded, which tables carry patch parts) is probed by whichever
-    process connects first, not only by the server's lifespan, so CLIs and
-    benches build the same reads as the server. Once per process; a reconnect
-    skips it. Unit tests (fake clients) replace this function."""
+    """The vector read state (which columns are coded, which tables carry patch
+    parts) is probed by whichever process connects first, not only by the server's
+    lifespan, so CLIs and benches build the same reads as the server. Once per
+    process; a reconnect skips it. Unit tests (fake clients) replace this function."""
     from server.core.vectors.codes_state import ensure_probed
 
     await ensure_probed(client)
 
 
 def condition_cache_unsafe(oldest_version: str) -> bool:
-    """Before 26.8 (ClickHouse #112086) a vector-search read with a WHERE clause
-    could record granules as non-matching, and a later SELECT with the same
-    condition silently returned fewer rows. True when the oldest replica is
-    older than that, so Loom's sessions turn the cache off whatever any
-    profile says."""
+    """Before 26.12 the query condition cache can record granules as non-matching
+    after a statement with a JOIN, or with a filter above LIMIT or LIMIT BY on a join
+    side (ClickHouse #121946), so a later SELECT with the same condition silently
+    returns fewer rows. True when the oldest replica is older than 26.12, so every
+    Loom connection turns the cache off whatever any profile says. Decision statements
+    send their own setting on every release (`decision_reads`)."""
     from server.core.schema.preflight import version_key
 
-    return version_key(oldest_version)[:2] < (26, 8)
+    return version_key(oldest_version)[:2] < (26, 12)
 
 
 async def _turn_off_unsafe_condition_cache(client: AsyncClient) -> None:
-    """Run every Loom session with the query condition cache off when any
-    replica predates its vector-read fix (`condition_cache_unsafe`), or when the
+    """Run every Loom connection with the query condition cache off when any
+    replica predates the fix `condition_cache_unsafe` names, or when the
     replicas cannot be asked. Each new connection asks, so a reconnect keeps
     the setting."""
     from server.core.schema.preflight import CLUSTER_DOESNT_EXIST, replica_versions_sql, version_key
@@ -978,7 +1208,7 @@ async def _turn_off_unsafe_condition_cache(client: AsyncClient) -> None:
         return
     if condition_cache_unsafe(oldest):
         client.set_client_setting("use_query_condition_cache", 0)
-        log.info("ClickHouse %s: sessions run with use_query_condition_cache = 0", oldest)
+        log.info("ClickHouse %s: connections run with use_query_condition_cache = 0", oldest)
 
 
 _STORED_KINDS = "('MATERIALIZED', 'ALIAS', 'EPHEMERAL')"  # as rmt_carry reads the lists
@@ -1102,14 +1332,59 @@ def _as_utc_instant(value: Any) -> Any:
     return value
 
 
-def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
-    """The 503 for a statement refused before it was sent, counted in `overloaded_total` and
-    on the request, with a log line when one is due."""
-    since = _POOL_REFUSALS.count()
+class QueryVector(list[float]):
+    """A query embedding whose parameter text the client builds once, on its first bind.
+    Never mutate one: the statements after that bind would send the old text."""
+
+    @functools.cached_property
+    def param_text(self) -> str:
+        return "[" + ", ".join(map(str, self)) + "]"
+
+
+class _ParamText:
+    """A parameter's finished text. The driver sends `str()` of a type it does not know; a
+    `str` it would escape character by character."""
+
+    __slots__ = ("text",)
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __str__(self) -> str:
+        return self.text
+
+
+def driver_params(params: dict[str, Any] | None) -> dict[str, Any]:
+    """`params` as the driver gets them: each QueryVector as its text, every other value
+    as the same object. Raises ValidationError (422) for a value holding a string UTF-8
+    cannot encode (`ch_params.encodes`), so no statement is sent with one."""
+    if not params:
+        return {}
+    sent: dict[str, Any] = {}
+    for name, value in params.items():
+        if isinstance(value, QueryVector):
+            sent[name] = _ParamText(value.param_text)
+        elif encodes(value):
+            sent[name] = value
+        else:
+            raise ValidationError(
+                "A name, key or filter of this call holds a lone surrogate (half of a "
+                "UTF-16 pair), which UTF-8 cannot encode and no stored row holds"
+            )
+    return sent
+
+
+def _refusal(
+    op_name: str, why: str, message: str, refusals: _Refusals = _POOL_REFUSALS
+) -> OverloadedError:
+    """The 503 for a statement refused before it was sent, counted in `refusals` (the serving
+    pool's `overloaded_total` unless named) and on the request, with a log line when one is
+    due."""
+    since = refusals.count()
     request_work.note_ch_refused()
     if since is not None:
         log.warning(
-            "ch %s: %s; %d refused by the pool or its share since the last line — 503 OVERLOADED",
+            "ch %s: %s; %d refused by this gate since the last line — 503 OVERLOADED",
             op_name,
             why,
             since,
@@ -1117,23 +1392,13 @@ def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
     return OverloadedError(message, retry_after_s=_POOL_RETRY_AFTER_S)
 
 
-async def acquire_slot(slots: asyncio.Semaphore, what: str) -> None:
-    """One of `slots`, or 503 OVERLOADED after `ch_pool_wait_ms`. Each caller
-    (ClickHouse streams, the document bucket's streams and transfers) passes
-    slots of its own and names them in `what` for the error."""
-    wait_ms = int(settings.ch_pool_wait_ms)
-    if wait_ms <= 0:
-        await slots.acquire()
-        return
-    try:
-        await asyncio.wait_for(slots.acquire(), timeout=wait_ms / 1000.0)
-    except TimeoutError:
-        from server.core.errors import OverloadedError
-
-        raise OverloadedError(
-            f"every {what} of this process is busy; retry shortly",
-            retry_after_s=_POOL_RETRY_AFTER_S,
-        ) from None
+# A JSON string stays a string. With these on (ClickHouse's default) text parsed into the
+# JSON type, by an insert into a JSON column or by a cast, keeps a string that reads as a
+# date or a time as Date or DateTime64, and renders it in another spelling.
+JSON_STRINGS_AS_WRITTEN = {
+    "input_format_try_infer_dates": 0,
+    "input_format_try_infer_datetimes": 0,
+}
 
 
 async def _make_driver(
@@ -1149,6 +1414,7 @@ async def _make_driver(
         # Vector scans can otherwise bypass the filesystem cache in Cloud.
         "enable_filesystem_cache": 1,
         "session_timezone": "UTC",
+        **JSON_STRINGS_AS_WRITTEN,
         **({"use_query_cache": 0, "use_query_condition_cache": 0} if coordination else {}),
     }
     if settings.storage == "chdb":
@@ -1194,8 +1460,8 @@ class CHClient:
     _generation: int
     _inflight: dict[int, int]
     _retired: dict[int, AsyncClient]
-    _slots: asyncio.Semaphore | None
-    _share_slots: asyncio.Semaphore | None
+    _slots: TenantPool | None
+    _share_slots: TenantPool | None
     _stream_slots: asyncio.Semaphore
     _heartbeat_slots: asyncio.Semaphore
     _proof_slots: asyncio.Semaphore
@@ -1228,8 +1494,9 @@ class CHClient:
         d.setdefault("_retired", {})
         if "_slots" not in d:
             limit = int(settings.ch_pool_maxsize)
-            d["_slots"] = asyncio.Semaphore(limit) if limit > 0 else None
-            d["_share_slots"] = asyncio.Semaphore(max(1, limit // 2)) if limit > 0 else None
+            share = max(1, limit // 2)
+            d["_slots"] = TenantPool(lambda: limit) if limit > 0 else None
+            d["_share_slots"] = TenantPool(lambda: share) if limit > 0 else None
         d.setdefault("_stream_slots", asyncio.Semaphore(STREAM_SLOTS))
         d.setdefault("_heartbeat_slots", asyncio.Semaphore(HEARTBEAT_SLOTS))
         d.setdefault("_proof_slots", asyncio.Semaphore(PROOF_SLOTS))
@@ -1477,21 +1744,21 @@ class CHClient:
             self._inflight[gen] = self._inflight.get(gen, 1) - 1
             await self._retire_if_done(gen)
 
-    async def _acquire_slot(self, op_name: str, *, retry: bool = False) -> bool:
-        """Take one pool slot or raise 503 OVERLOADED after `ch_pool_wait_ms`; with `retry`
-        (a share holder), a second wait after `_POOL_RETRY_AFTER_S` before refusing. Returns
-        whether a slot was taken (False when the gate is off)."""
+    async def _acquire_slot(self, op_name: str, key: str, *, retry: bool = False) -> bool:
+        """Take one pool slot for `key` or raise 503 OVERLOADED after `ch_pool_wait_ms`; with
+        `retry` (a share holder), a second wait after `_POOL_RETRY_AFTER_S` before refusing.
+        Returns whether a slot was taken (False when the gate is off)."""
         global _POOL_IN_USE
-        sem = self._slots
+        pool = self._slots
         wait_ms = int(settings.ch_pool_wait_ms)
-        if sem is None or wait_ms <= 0:
+        if pool is None or wait_ms <= 0:
             return False
-        took = await _POOL_WAITING.acquire(sem, wait_ms / 1000.0)
+        took = await _POOL_WAITING.acquire(pool, key, wait_ms / 1000.0)
         if not took and retry:
             # Back off as a client does after a 503, out of the queue, so the requests
             # waiting behind it go first.
             await asyncio.sleep(_POOL_RETRY_AFTER_S)
-            took = await _POOL_WAITING.acquire(sem, wait_ms / 1000.0)
+            took = await _POOL_WAITING.acquire(pool, key, wait_ms / 1000.0)
         if not took:
             raise _refusal(
                 op_name,
@@ -1502,18 +1769,18 @@ class CHClient:
         _POOL_IN_USE += 1
         return True
 
-    async def _acquire_share(self, op_name: str, cls: str) -> asyncio.Semaphore | None:
-        """Take one share slot for a statement of a `bulk_share()` block, waiting up to
-        `class_timeout_s(cls)` (0: no ceiling), or raise 503 OVERLOADED. Returns the share
-        the slot was taken from, or None outside a block or when the share or the pool gate
-        is off."""
+    async def _acquire_share(self, op_name: str, cls: str, key: str) -> TenantPool | None:
+        """Take one share slot for `key` for a statement of a `bulk_share()` block, waiting
+        up to `class_timeout_s(cls)` (0: no ceiling), or raise 503 OVERLOADED. Returns the
+        share the slot was taken from, or None outside a block or when the share or the
+        pool gate is off."""
         global _SHARE_IN_USE
-        sem = self._share_slots
-        if sem is None or not _bulk_share_var.get() or int(settings.ch_pool_wait_ms) <= 0:
+        share = self._share_slots
+        if share is None or not _bulk_share_var.get() or int(settings.ch_pool_wait_ms) <= 0:
             return None
         limit = class_timeout_s(cls)
         started = time.monotonic()
-        took = await _SHARE_WAITING.acquire(sem, limit)
+        took = await _SHARE_WAITING.acquire(share, key, limit)
         request_work.note_share_wait((time.monotonic() - started) * 1000.0)
         if not took:
             raise _refusal(
@@ -1525,19 +1792,19 @@ class CHClient:
             )
         _SHARE_IN_USE += 1
         request_work.note_share_held(1)
-        return sem
+        return share
 
-    def _release_share(self, share: asyncio.Semaphore) -> None:
+    def _release_share(self, share: TenantPool, key: str) -> None:
         global _SHARE_IN_USE
         _SHARE_IN_USE -= 1
         request_work.note_share_held(-1)
-        share.release()
+        share.give(key)
 
-    def _release_slot(self) -> None:
+    def _release_slot(self, key: str) -> None:
         global _POOL_IN_USE
         _POOL_IN_USE -= 1
         if self._slots is not None:
-            self._slots.release()
+            self._slots.give(key)
 
     async def _guard_schema(
         self, op_name: str, sql: str, cls: str, *, insert_table: str | None = None
@@ -1569,15 +1836,19 @@ class CHClient:
     ):
         """Run `fn` under the slot gate and the class deadline, with the
         retry ladder: a transient network failure is retried exactly once on
-        a fresh connection (every INSERT carries a deduplication token, so a
-        retried batch lands once); a replica-bound server error gets up to two
-        more connections; a class deadline and every other error raise at once."""
+        a fresh connection (an INSERT carries a deduplication token, so a
+        retried batch lands once, unless it is an `INSERT … SELECT` whose retry
+        selects again what is left, `execute(dedup=False)`); a replica-bound server
+        error gets up to two more connections; a class deadline and every other
+        error raise at once."""
         self._ensure_state()
-        claim = await self._hold_best_effort(op_name)
+        key = current_key()
+        claim = await self._hold_best_effort(op_name, key)
         session = _coordination_session.get()
         took = False
-        share: asyncio.Semaphore | None = None
+        share: TenantPool | None = None
         took_heartbeat = False
+        counted: scan_slots.Statement | None = None
         if session is not None:
             session.inflight += 1
         try:
@@ -1589,10 +1860,12 @@ class CHClient:
             elif session is None:
                 # A coordination session holds one of `PROOF_SLOTS` and sends on its own
                 # transport: its statements wait for no pool slot. A best-effort statement
-                # never waits, so it takes no share slot.
+                # never waits, so it takes no share slot and no scan slot.
                 if claim is None:
-                    share = await self._acquire_share(op_name, cls)
-                took = await self._acquire_slot(op_name, retry=share is not None)
+                    if cls == "read":
+                        counted = await scan_slots.start()
+                    share = await self._acquire_share(op_name, cls, key)
+                took = await self._acquire_slot(op_name, key, retry=share is not None)
             if session is not None:
                 session.check(self)
                 result = await self._bounded(op_name, cls, fn)
@@ -1609,23 +1882,26 @@ class CHClient:
             if took_heartbeat:
                 self._heartbeat_slots.release()
             if took:
-                self._release_slot()
+                self._release_slot(key)
             if share is not None:
-                self._release_share(share)
+                self._release_share(share, key)
+            if counted is not None:
+                counted.end()
             if claim is not None:
                 claim.slots.in_use -= 1
                 claim.width.release()
 
-    async def _hold_best_effort(self, op_name: str) -> BestEffortClaim | None:
+    async def _hold_best_effort(self, op_name: str, key: str) -> BestEffortClaim | None:
         """Count a statement of a `best_effort()` block against its kind's slots, once one
         of its caller's (`width`) is free, or raise BusyError, before it is sent, when its
-        kind's are held or the pool has no slot free at once. None outside such a block."""
+        kind's are held or the pool has no slot free for `key` at once. None outside such a
+        block."""
         claim = _best_effort_var.get()
         if claim is None:
             return None
         await claim.width.acquire()
         pool = self._slots
-        if claim.slots.in_use >= claim.slots.limit or (pool is not None and pool.locked()):
+        if claim.slots.in_use >= claim.slots.limit or (pool is not None and pool.full(key)):
             claim.width.release()
             claim.refused = True
             request_work.note_ch_refused()
@@ -1636,8 +1912,9 @@ class CHClient:
 
     async def _retry_ladder(self, op_name: str, fn, *, cls: str):  # type: ignore[no-untyped-def]
         """`_attempts`, with a 241 against the server's or the user's memory (shared by
-        every query) answered as a retryable 503, whichever attempt met it. A statement's
-        own cap is the caller's (`_raise_if_caller_cap`)."""
+        every query), or an awaited mutation's 341 quoting one, answered as a retryable
+        503, whichever attempt met it. A statement's own cap is the caller's
+        (`_raise_if_caller_cap`)."""
         try:
             return await self._attempts(op_name, fn, cls=cls)
         except Exception as e:
@@ -1695,56 +1972,41 @@ class CHClient:
     ) -> dict[str, Any] | None:
         """Execute a SELECT and return the first row as a dict, or None if no rows."""
 
-        result = await self._query_fail_open("query_one", sql, params)
+        result = await self._select("query_one", sql, params)
         rows = result.result_rows
         if not rows:
             return None
         return dict(zip(result.column_names, rows[0], strict=False))
 
-    async def _query_fail_open(
+    async def _select(
         self,
         op_name: str,
         sql: str,
         params: dict[str, Any] | None,
         settings: dict[str, Any] | None = None,
+        external_data: ExternalData | None = None,
     ) -> Any:
-        """Run a SELECT with the standard retry; if the server rejects the
-        quantized-codes setting (a replica that does not know it), turn the
-        setting off for this process and run the query once
-        more without the fragment. The codec path is a speed-up; a read that
-        fails for want of it is the wrong trade."""
+        """Run a SELECT with the standard retry."""
+        bound = driver_params(params)  # refused before the schema guard and the pool slot
+        settings = await _guard_statement(sql, None, settings)
+        # Passed only with tables, so every other read, chDB's included, is sent as before.
+        payload: dict[str, Any] = (
+            {"external_data": external_data} if external_data is not None else {}
+        )
 
-        async def _q(text: str) -> Any:
+        async def _q() -> Any:
             res = await self._statement_client().query(
-                text,
-                parameters=params or {},
-                settings=statement_settings(text, settings, cls="read"),
+                sql,
+                parameters=bound,
+                settings=statement_settings(sql, settings, cls="read"),
+                **payload,
                 **_reader_auth(),
             )
             note_result_summary(res)
             return res
 
         await self._guard_schema(op_name, sql, "read")
-        try:
-            return await self._with_retry(op_name, lambda: _q(sql), cls="read")
-        except Exception as e:
-            if not is_unknown_quantized_setting(e):
-                raise
-            stripped = strip_quantized_setting(sql)
-            from server.core.vectors import quantized_setting
-
-            if quantized_setting.quantized_codes_supported():
-                log.warning(
-                    "ch %s: a replica rejected %s (%s); turning the setting off for "
-                    "this process and retrying without it",
-                    op_name,
-                    QUANTIZED_SETTING,
-                    str(e)[:80],
-                )
-                quantized_setting.set_quantized_codes_supported(False)
-            if stripped == sql:
-                raise
-            return await self._with_retry(op_name, lambda: _q(stripped), cls="read")
+        return await self._with_retry(op_name, _q, cls="read")
 
     async def query_all(
         self,
@@ -1752,8 +2014,12 @@ class CHClient:
         params: dict[str, Any] | None = None,
         *,
         settings: dict[str, Any] | None = None,
+        external_data: ExternalData | None = None,
     ) -> list[dict[str, Any]]:
-        result = await self._query_fail_open("query_all", sql, params, settings)
+        """A SELECT's rows as dicts. `external_data` sends tables in the request's body,
+        which ClickHouse does not log, unlike a parameter, which it writes into the
+        statement's text in `system.query_log`."""
+        result = await self._select("query_all", sql, params, settings, external_data)
         return [dict(zip(result.column_names, row, strict=False)) for row in result.result_rows]
 
     async def query_columns(
@@ -1761,7 +2027,7 @@ class CHClient:
     ) -> tuple[list[str], list[str], list[tuple[Any, ...]]]:
         """A SELECT's column names, column type names and rows, for a statement
         whose columns the caller does not know (two columns may share a name)."""
-        result = await self._query_fail_open("query_columns", sql, params)
+        result = await self._select("query_columns", sql, params)
         types = [t.name for t in result.column_types]
         return list(result.column_names), types, [tuple(r) for r in result.result_rows]
 
@@ -1775,11 +2041,13 @@ class CHClient:
         """A statement's whole output as bytes: a SELECT's (`FORMAT RawBLOB` for one String
         value), or a `SYSTEM … ON CLUSTER` statement's status rows; read under one pool slot
         like any query. `settings` are this statement's own ClickHouse settings."""
+        bound = driver_params(params)  # refused before the schema guard and the pool slot
+        settings = await _guard_statement(sql, None, settings)
 
         async def _q() -> bytes:
             return await self._statement_client().raw_query(
                 sql,
-                parameters=params or {},
+                parameters=bound,
                 settings=statement_settings(sql, settings, cls="read"),
                 **_reader_auth(),
             )
@@ -1803,6 +2071,8 @@ class CHClient:
         if session := _coordination_session.get():
             session.closed = True
             raise CoordinationSessionLost()
+        bound = driver_params(params)  # refused before the schema guard and the stream slot
+        settings = await _guard_statement(sql, None, settings)
         held: list[int] = []  # the generation whose client opened the stream
 
         async def _open() -> Any:
@@ -1811,7 +2081,7 @@ class CHClient:
             gen, client = int(self._generation), self.client
             stream = await client.raw_stream(
                 sql,
-                parameters=params or {},
+                parameters=bound,
                 settings=statement_settings(sql, settings, cls="read"),
                 **_reader_auth(),
             )
@@ -1841,35 +2111,84 @@ class CHClient:
         *,
         settings: dict[str, Any] | None = None,
         external_data: ExternalData | None = None,
-    ) -> None:
-        """Execute a non-returning statement (INSERT, ALTER, DDL). The class
-        deadline follows the leading keyword. A raw INSERT
+        form_params: bool = False,
+        dedup: bool = True,
+    ) -> int:
+        """Execute a non-returning statement (INSERT, ALTER, DDL) and return the rows it
+        wrote as the server's summary counts them, its materialized views' rows included
+        (0 for an answer without a summary). The class deadline follows the leading
+        keyword. A raw INSERT
         gets a deduplication token from its text and parameters, so the
-        driver's retry after a peer close cannot land it twice. `settings` are
+        driver's retry after a peer close cannot land it twice. With `dedup=False` it
+        gets none, for an `INSERT … SELECT` whose retry selects again what a cut attempt
+        left, where a token, which names each block by its index, would drop the
+        retry's first blocks as the cut attempt's whatever they hold. `settings` are
         this statement's own ClickHouse settings. Large typed batches can use
-        `external_data` instead of oversized HTTP parameter fields."""
+        `external_data` instead of oversized HTTP parameter fields. Each attempt of an
+        INSERT starts only before the request's write deadline (`write_deadline`), and
+        each attempt of any statement only once the block's check passes
+        (`checked_attempts`). Inside `quorum_writes()`, a mutation's UNFINISHED that names
+        inactive replicas returns: every active replica applied it.
+
+        The parameters ride the URL, which ClickHouse caps at `http_max_uri_size` (1 MiB)
+        percent-encoded, so a CJK character takes 9 bytes of it. For a statement under
+        128 KiB, `form_params` sends parameters past 4 KiB in all as form fields in the body
+        instead, each up to `http_max_field_value_size` (`ch_params.text` cuts a longer
+        string); the driver keeps a longer statement's parameters in the URL."""
+        bound = driver_params(params)  # refused before the schema guard and the pool slot
+        settings = await _guard_statement(sql, None, settings)
+        from server.core import governance_journal
+
+        governance_journal.observe_statement(sql)
         cls = statement_class(sql)
+        inserts = _leading_keyword(sql) == "INSERT"
         extra: dict[str, Any] | None = dict(settings) if settings else None
-        if cls == "write" and _leading_keyword(sql) == "INSERT":
+        if inserts:
+            # Refused before the schema guard and the pool slot; each attempt checks again.
+            write_deadline.check("a ClickHouse insert")
+        if inserts and dedup:
             token = insert_dedup_token(
                 "sql", [sql], [{sql: sorted((params or {}).items())}], uuid.uuid4().hex
             )
             extra = dedup_settings(token, extra)
 
-        async def _q() -> None:
+        async def _q() -> int:
+            _check_attempt()
+            if inserts:
+                write_deadline.check("a ClickHouse insert")
             payload: dict[str, Any] = (
                 {"external_data": external_data} if external_data is not None else {}
             )
+            if form_params:
+                # `command` keeps every parameter in the URL; `raw_query` moves them to
+                # the body once they pass 4 KiB. It answers the body alone, with no
+                # summary, so the rows the statement read and wrote reach neither the
+                # request's work nor its `ch.*` span: accepted for the rare statement
+                # that needs form fields.
+                await self._statement_client().raw_query(
+                    sql,
+                    parameters=bound,
+                    settings=statement_settings(sql, extra, cls=cls),
+                    **payload,
+                )
+                return 0
             res = await self._statement_client().command(
                 sql,
-                parameters=params or {},
+                parameters=bound,
                 settings=statement_settings(sql, extra, cls=cls),
                 **payload,
             )
             note_result_summary(res)
+            return _written_rows(res)
 
         await self._guard_schema("execute", sql, cls)
-        await self._with_retry("execute", _q, cls=cls)
+        try:
+            written: int = await self._with_retry("execute", _q, cls=cls)
+        except Exception as e:  # only a removal mutation's UNFINISHED returns
+            if not _applied_by_active_replicas(sql, e):
+                raise
+            return 0
+        return written
 
     async def insert(
         self,
@@ -1891,9 +2210,19 @@ class CHClient:
         loses a column's values, not its rows.
 
         `required_columns` must occur in every row and every INSERT attempt;
-        they are never projected away when cached or live schema is behind."""
+        they are never projected away when cached or live schema is behind. Each attempt
+        starts only before the request's write deadline (`write_deadline`) and once the
+        block's check passes (`checked_attempts`). Inside `quorum_writes()` the batch is a
+        quorum insert (`QUORUM_SETTINGS`) unless `settings` names its own quorum."""
         if not rows:
             return
+        settings = await _guard_statement("", table, settings)
+        from server.core import governance_journal
+
+        governance_journal.observe_insert(table, rows)
+        # Refused before the reads and the bookkeeping it makes for the rows; each attempt
+        # checks again.
+        write_deadline.check("a ClickHouse insert")
         required = frozenset(required_columns)
         _validate_required_insert_columns(table, rows, required)
         # Before the DESCRIBE — that read is the first statement
@@ -1917,10 +2246,10 @@ class CHClient:
                         await self._insert_batch(table, batch, settings, required)
         finally:
             retention_stamps.reset_send_by(token)
-        # Once per call, after the last batch; a stamp that fails fails the write.
-        from server.core import write_stamps
+        # Once per call, after the last batch; a marker that fails fails the write.
+        from server.core import unconfirmed
 
-        await write_stamps.stamp_direct(table, rows)
+        await unconfirmed.mark_direct(table, rows)
 
     async def _insert_batch(
         self,
@@ -2003,6 +2332,10 @@ class CHClient:
         required_columns: frozenset[str] = frozenset(),
     ) -> None:
         _validate_required_insert_columns(table, rows, required_columns)
+        # A removal's insert is a quorum insert, unless its caller asked for a quorum.
+        quorum = quorum_writes_var.get() and "insert_quorum" not in (settings or {})
+        if quorum:
+            settings = {**(settings or {}), **QUORUM_SETTINGS}
         columns = list(rows[0].keys())
         project_onto_table = table in PROJECTED_TABLES
         if project_onto_table:
@@ -2051,6 +2384,9 @@ class CHClient:
         async def _q() -> None:
             from server.core import retention_stamps
 
+            # Every attempt, a retry's included: a plain insert has no start fence.
+            _check_attempt()
+            write_deadline.check("a ClickHouse insert")
             # No attempt starts with stamps older than a writer may keep them.
             retention_stamps.refuse_late_send(table)
             # A carried batch is guarded by the lists it was built against: one
@@ -2115,7 +2451,17 @@ class CHClient:
             note_result_summary(res)
 
         async def _run() -> None:
-            await self._with_retry("insert", _q, cls="write")
+            nonlocal settings
+            try:
+                await self._with_retry("insert", _q, cls="write")
+            except Exception as e:  # only a quorum insert's quorum error retries
+                if not quorum or error_code(e) not in QUORUM_RETRY_CODES:
+                    raise
+                # Once, with a quorum of the replicas active now: the same block and token,
+                # so a block that reached its quorum before the error lands once.
+                active = await self._active_replicas(table)
+                settings = {**(settings or {}), "insert_quorum": max(active, 1)}
+                await self._with_retry("insert", _q, cls="write")
 
         try:
             await _run()
@@ -2123,9 +2469,15 @@ class CHClient:
             from server.core.errors import LoomServerError
 
             # The re-describe ladder below re-runs the INSERT; never for a
-            # refused slot or a cut deadline.
-            if isinstance(e, LoomServerError) or error_code(e) == WIDTH_MISMATCH_CODE:
+            # refused slot, a cut deadline, an attempt check that refuses or a quorum
+            # its retry could not form.
+            if (
+                isinstance(e, LoomServerError)
+                or error_code(e) == WIDTH_MISMATCH_CODE
+                or (quorum and error_code(e) in QUORUM_RETRY_CODES)
+            ):
                 raise
+            _check_attempt()
             _validate_required_insert_columns(table, rows, required_columns)
             had_cache = type_names is not None or table in _COLUMN_TYPES
             _COLUMN_TYPES.pop(table, None)
@@ -2159,6 +2511,12 @@ class CHClient:
                 observe(table, rows)
             except Exception:
                 log.debug("ch insert observer %r failed", observe, exc_info=True)
+
+    async def _active_replicas(self, table: str) -> int:
+        """How many replicas of `table` are active; 0 for a table that is not Replicated."""
+        db, name = split_table(table)
+        row = await self.query_one(_ACTIVE_REPLICAS, {"db": db, "table": name})
+        return int(row["n"] or 0) if row else 0
 
     async def _live_column_types(self, table: str) -> dict[str, str] | None:
         """`{column: type}` of `table` from the per-process cache, filled by
@@ -2285,7 +2643,7 @@ class ExternalCHClient(CHClient):
             username=username,
             password=password,
         )
-        self._slots = asyncio.Semaphore(2)
+        self._slots = TenantPool(lambda: 2)
         # no brief reads a record database: its two slots take no share
         self._share_slots = None
 
@@ -2304,6 +2662,86 @@ class ExternalCHClient(CHClient):
         self._client = client
 
 
+def _analyst_slots() -> int:
+    """The analyst client's slots and connections: the users' statements, which
+    insights.query holds each process to `ch_analysis_max_concurrent`, and one for the
+    probe's statement."""
+    return int(settings.ch_analysis_max_concurrent) + 1
+
+
+_ANALYST_UNREACHABLE = (
+    "the ClickHouse compute LOOM_CH_ANALYST_HOST names did not answer; retry shortly"
+)
+
+
+class AnalystCHClient(CHClient):
+    """The client of the compute insights.query runs on when LOOM_CH_ANALYST_HOST names
+    one: the deployment's database and access entities on other replicas. Statements run
+    as the analyst (`as_analyst`); the connection's own user only opens the driver."""
+
+    def __init__(self, host: str) -> None:
+        super().__init__()
+        serving = connection_kwargs()
+        # The serving client's name with a suffix: system.query_log tells the two apart.
+        self._analyst_connection = {
+            **serving,
+            "host": host,
+            "client_name": f"{serving['client_name']} analyst",
+        }
+        # No tenant reserve: insights.query holds each org to its own cap before a
+        # statement takes a slot, and the pool holds every statement it admits.
+        self._slots = TenantPool(_analyst_slots, reserve=no_reserve)
+        self._share_slots = None
+        self._failed_connects = 0
+
+    async def connect(self) -> None:
+        # No schema or vector probe: the serving client ran them against the same storage.
+        self._client = await _make_driver(
+            self._analyst_connection, connector_limit=_analyst_slots()
+        )
+        self._connection_config = self._analyst_connection
+        self._disconnecting = False
+
+    async def _acquire_slot(self, op_name: str, key: str, *, retry: bool = False) -> bool:
+        """One of this client's slots, waited for up to `ch_pool_wait_ms` as a serving one
+        is, or 503 OVERLOADED. Its statements run on the other compute, so they stay out
+        of the serving pool's counts: its room (`pool_has_room`), its gauges and its
+        refusals, which `_ANALYST_REFUSALS` counts and logs."""
+        del retry  # no bulk share: the analyst client has none
+        pool = self._slots
+        wait_ms = int(settings.ch_pool_wait_ms)
+        if pool is None or wait_ms <= 0:
+            return False
+        if not await pool.enter(wait_ms / 1000.0, key):
+            raise _refusal(
+                op_name,
+                f"no analyst slot within {wait_ms} ms (limit {pool.size()}, in use {pool.in_use})",
+                f"all {pool.size()} of this process's connections to the analyst compute "
+                "(LOOM_CH_ANALYST_HOST) are busy; retry shortly",
+                _ANALYST_REFUSALS,
+            )
+        return True
+
+    def _release_slot(self, key: str) -> None:
+        if self._slots is not None:
+            self._slots.give(key)
+
+    async def connect_once(self) -> None:
+        """Connect unless connected. A failed connect answers 503, and so does every caller
+        queued behind it, at once, instead of each trying the host again in turn."""
+        failed = self._failed_connects
+        async with self._reconnect_lock:
+            if self.connected:
+                return
+            if self._failed_connects != failed:
+                raise BackendUnavailableError(_ANALYST_UNREACHABLE)
+            try:
+                await self.connect()
+            except Exception as e:
+                self._failed_connects += 1
+                raise BackendUnavailableError(_ANALYST_UNREACHABLE) from e
+
+
 def describe_cache_clear() -> None:
     """Forget every cached column type. A test hook: nothing in the server
     calls it, so a column added under a running process reaches that table's
@@ -2318,3 +2756,26 @@ _ch = CHClient()
 
 def get_client() -> CHClient:
     return _ch
+
+
+_analyst: AnalystCHClient | None = None
+
+
+async def analyst_client() -> CHClient:
+    """The analyst compute's client, connected on first use; the serving client when
+    LOOM_CH_ANALYST_HOST is empty. A failed connect answers 503: insights.query never
+    falls back to the serving compute, whose load the separate compute keeps off."""
+    global _analyst
+    if not settings.ch_analyst_host:
+        return _ch
+    if _analyst is None:
+        _analyst = AnalystCHClient(settings.ch_analyst_host)
+    if not _analyst.connected:
+        await _analyst.connect_once()
+    return _analyst
+
+
+async def disconnect_analyst_client() -> None:
+    """Close the analyst compute's client at shutdown, when one was connected."""
+    if _analyst is not None and _analyst.connected:
+        await _analyst.disconnect()

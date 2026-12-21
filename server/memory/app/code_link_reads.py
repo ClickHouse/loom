@@ -13,12 +13,14 @@ from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 from server.code.app import memory_links as code
-from server.code.domain.index.remote import repo_tag
+from server.code.app.anchor_follow import unparsed_cursor
+from server.code.domain.index.remote import entry_tag
 from server.code.domain.index.repos import RegistryUnread, configured_repos, derived_once
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
+from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_crud import CodeLink
-from server.memory.app.code_link_pass import unparsed_cursor
 from server.memory.domain import code_change
 from server.memory.domain.files import names_file
 from server.memory.domain.redaction_lineage import is_content_hash
@@ -83,7 +85,11 @@ async def current_links(org: str, links: list[LinkRow]) -> list[LinkRow]:
     by_mid: dict[str, list[LinkRow]] = defaultdict(list)
     for a in links:
         by_mid[a["memory_id"]].append(a)
-    heads = await store.heads_by_identity(org, [store.linked_memory(a) for a in links])
+    # The links handed in name their memories. The heads only decide which of those
+    # links are current and none is served, so they are read whatever the request's scope.
+    heads = await store.heads_by_identity(
+        org, [store.linked_memory(a) for a in links], scope=WHOLE_NAMESPACE
+    )
     with derived_once():  # each memory is asked for its trunk
         return [a for h in heads for a in current(org, h, by_mid.get(str(h["mid"]), []))]
 
@@ -127,7 +133,7 @@ def _tag_namespaces(org: str) -> list[tuple[str, str]]:
     """(repo tag, trunk namespace) of the org's repositories, in the order
     `namespace_for_tags` tries them."""
     return [
-        (repo_tag(cfg.git_remote or cfg.repo), code.trunk_namespace(org, cfg.namespace))
+        (entry_tag(cfg.git_remote, cfg.repo), code.trunk_namespace(org, cfg.namespace))
         for cfg in configured_repos()
         if cfg.org == org
     ]
@@ -164,7 +170,7 @@ async def _guidance_coverage(org: str, cns: str) -> tuple[str, set[str]]:
     """The head the repository's links were last checked at and the paths still owed a
     recheck."""
     checked = await code.checked_head(org, cns)
-    owed = set(await unparsed_cursor(org, cns).read()) if checked else set()
+    owed = set(await unparsed_cursor(code.MEMORY_CURSOR_NS, org, cns).read()) if checked else set()
     return checked, owed
 
 
@@ -236,7 +242,7 @@ async def _on_history(
     return kept
 
 
-def _guidance_candidates(
+def guidance_candidates(
     org: str, rows: Sequence[Mapping[str, Any]], states: list[str]
 ) -> dict[int, tuple[str, str, str, str]]:
     """The rows whose revision can have links, keyed by row index to (memory id, namespace,
@@ -267,7 +273,7 @@ def _guidance_candidates(
 async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> list[str]:
     """Classify every readable link made from the evidence in the served memory revision."""
     states = ["unknown"] * len(rows)
-    candidates = _guidance_candidates(org, rows, states)
+    candidates = guidance_candidates(org, rows, states)
     if not candidates:
         return states
     try:
@@ -345,7 +351,7 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
 
 
 def head_of(row: Any) -> dict[str, Any]:
-    """A read's memory row in the head shape `current` takes."""
+    """A read's memory row in the head shape `current` and `event_refs.marks` take."""
 
     def get(name: str, default: Any = "") -> Any:
         return getattr(row, name, None) or default
@@ -357,11 +363,14 @@ def head_of(row: Any) -> dict[str, Any]:
         "tags": list(get("tags", [])),
         "files": list(get("files", [])),
         "sha": get("content_sha256"),
+        "status": get("status"),
+        "tombstoned_at": get("tombstoned_at", None),
         "pinned": get("pinned", False),
         "lock_mode": get("lock_mode"),
         "lock_until": get("lock_until", None),
         "verified_by": get("verified_by"),
         "verified_sha256": get("verified_sha256"),
+        "verified_at": get("verified_at", None),
     }
 
 
@@ -469,31 +478,30 @@ def _heads_of(
     return [out.get(i) if i else None for i in idents]
 
 
-def _linked_keys(links: dict[Ident, list[LinkRow]]) -> list[tuple[str, str]]:
-    return sorted({(i[0], i[4]) for i in links})
-
-
 async def hit_memories(input: Any, hits: list[Any]) -> list[dict[str, Any] | None]:
     """Each search hit's stored memory head, with its live links as `links`: the memory
     the hit was read from; None when that is not known, or when it holds no links (no
-    memory head is read for those)."""
+    memory head is read for those). The heads are read inside the request's read scope,
+    and a scope that does not resolve raises before a link is read."""
+    scope = request_scope()
     # whether a repository is indexed, then each hit's memory is asked for its trunk
     with derived_once():
         idents, links = await _hit_links(input, hits)
-        heads = await store.served_heads(input.org, _linked_keys(links)) if links else []
+        heads = await store.served_heads(input.org, sorted(links), scope=scope) if links else []
         return _heads_of(input.org, idents, links, heads)
 
 
 async def _annotation_reads(
-    input: Any, hits: list[Any]
+    input: Any, hits: list[Any], scope: ReadFilters
 ) -> tuple[list[dict[str, Any] | None], set[str], dict[str, str]]:
-    """`hit_memories`, the code namespaces the caller may read and the code-change
-    policies: the last two read beside the memory heads, and only once a hit holds a link."""
+    """`hit_memories` with its heads read inside `scope`, the code namespaces the caller
+    may read and the code-change policies: the last two read beside the memory heads, and
+    only once a hit holds a link."""
     idents, links = await _hit_links(input, hits)
     if not links:
         return [None] * len(hits), set(), {}
     heads, seen, policies = await asyncio.gather(
-        store.served_heads(input.org, _linked_keys(links)),
+        store.served_heads(input.org, sorted(links), scope=scope),
         readable_namespaces(input.org, {a["code_namespace"] for v in links.values() for a in v}),
         store.code_change_policies(input.org, sorted({i[0] for i in links})),
     )
@@ -520,11 +528,15 @@ async def annotate_hits(input: Any, hits: list[Any]) -> None:
     memory was written against (`relocated`; the links themselves on `_code_links`),
     mark for a lower rank (`_code_ranked_down`) the hits whose code changed or went,
     and drop, in place, the hits about code that is gone (`code_change.hidden`). When
-    the links cannot be read a hit gets the `unlinked` label alone, which needs no link."""
+    the links cannot be read a hit gets the `unlinked` label alone, which needs no link.
+    The heads are read inside the request's read scope."""
+    # asked before the `try`: a scope that does not resolve refuses the request before any
+    # read, and is not noted as unread links
+    scope = request_scope()
     try:
         # each hit's memory is asked for its trunk, and the gate for each link's repository
         with derived_once():
-            memories, seen, policies = await _annotation_reads(input, hits)
+            memories, seen, policies = await _annotation_reads(input, hits, scope)
     except Exception as e:  # noqa: BLE001 — the links are additive to the read
         degradations.partial("memory.search", "code_links_unread", e)
         log.debug("code links unavailable: %s", e)

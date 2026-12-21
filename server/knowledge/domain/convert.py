@@ -12,8 +12,10 @@ since its content is not in the text.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
 from typing import Any
 
+from server.knowledge.domain import hidden_text
 from server.knowledge.domain.extract import Artifact
 
 # Consecutive bare numeric tokens at which a run is a diagram's cell values, not text.
@@ -22,8 +24,13 @@ NUMBER_RUN = 8  # not a setting: a property of the conversion, the same for ever
 IMAGE_ONLY_CHARS = 120  # not a setting: a property of the conversion
 # Characters of a document's first paragraph kept as its description.
 DESCRIPTION_CHARS = 300  # not a setting: a description is a line, not a summary
+# Characters of one comment's text kept in a file's comments section.
+COMMENT_CHARS_MAX = 4000  # not a setting: a bound on one comment, the same for every source
 
 _NUMBER = re.compile(r"[-+]?\d+(?:[.,]\d+)*%?")
+# A comment line a section split reads as a heading, from its first character: an ATX
+# `#`, an HTML `<hN>`, or a setext underline that would make the line above it a title.
+_HEADING_LIKE = re.compile(r"#|<h[1-6]|=+$|-+$", re.IGNORECASE)
 _TITLE_TYPES = {"TITLE", "CENTERED_TITLE"}
 _PICTURE_KINDS = ("image", "sheetsChart", "video")
 
@@ -136,21 +143,24 @@ def _fence(text: str, lang: str) -> str:
     return f"{ticks}{lang}\n{text}\n{ticks}"
 
 
-def artifact_markdown(artifact: Artifact) -> str:
+def artifact_markdown(artifact: Artifact) -> hidden_text.Rendered:
     """An extraction artifact's blocks as Markdown: a heading at its depth, code and
-    SQL fenced, every other block as its text."""
+    SQL fenced, every other block as its text; with the spans of the blocks the
+    original hid (`hidden_text.join_parts`)."""
     parts = []
     for block in artifact.blocks:
         text = block.text.strip("\n")
         if not text.strip():
             continue
         if block.type == "heading":
-            parts.append("#" * min(6, max(1, block.depth)) + " " + text.strip())
+            text = "#" * min(6, max(1, block.depth)) + " " + text.strip()
         elif block.type in _FENCED:
-            parts.append(_fence(text, _FENCED[block.type]))
+            text = _fence(text, _FENCED[block.type])
         else:
-            parts.append(text.strip())
-    return "\n\n".join(parts)
+            text = text.strip()
+        mark = hidden_text.block_mark(artifact.format, block.attrs, block.locator)
+        parts.append(hidden_text.Part(text, *(mark or ("", "")), key=block.id))
+    return hidden_text.join_parts(parts)
 
 
 _HEADINGS = {"heading_1": 1, "heading_2": 2, "heading_3": 3, "heading_4": 4}
@@ -564,6 +574,42 @@ def exported_markdown(markdown: str) -> str:
     return "\n".join(out)
 
 
+def comments_section(comments: Sequence[Mapping[str, Any]], *, cut: bool) -> str:
+    """A file's comments as the section its copy ends with: '' for none, else a
+    `# Comments` heading and one list item a comment (its author's name, time and text),
+    each reply one level under it. With `cut`, a last line says more were left out. The
+    section starts on a line of its own, so the text before it keeps its offsets."""
+    if not comments:
+        return ""
+    lines = ["", "", "# Comments", ""]
+    for comment in comments:
+        lines.extend(_comment_lines(comment, ""))
+        for reply in comment.get("replies") or ():
+            lines.extend(_comment_lines(reply, "  "))
+    if cut:
+        lines.extend(["", "_More comments on this file are not shown._"])
+    return "\n".join(lines) + "\n"
+
+
+def _comment_lines(comment: Mapping[str, Any], pad: str) -> list[str]:
+    """One comment as a list item indented by `pad`: `**<author>** (<time>): <text>`, a
+    later line of the text under the item and none opening a section."""
+    author = comment.get("author")
+    name = author.get("displayName") if isinstance(author, Mapping) else ""
+    name = " ".join(str(name or "").split()) or "unknown"
+    text = str(comment.get("content") or "")[:COMMENT_CHARS_MAX]
+    body = [_unheaded(ln.rstrip()) for ln in text.splitlines() if ln.strip()] or [""]
+    head = f"{pad}- **{name}** ({comment.get('createdTime') or ''}): {body[0]}".rstrip()
+    return [head, *(f"{pad}  {ln}" for ln in body[1:])]
+
+
+def _unheaded(line: str) -> str:
+    """`line` escaped when it would read as a heading or an underline (`_HEADING_LIKE`),
+    so it reads as text."""
+    bare = line.lstrip()
+    return line[: len(line) - len(bare)] + "\\" + bare if _HEADING_LIKE.match(bare) else line
+
+
 def description_of(markdown: str) -> str:
     """A document's first paragraph that is neither a heading nor a marker, cut short."""
     for paragraph in markdown.split("\n\n"):
@@ -576,6 +622,7 @@ def description_of(markdown: str) -> str:
 __all__ = [
     "artifact_markdown",
     "child_page_ids",
+    "comments_section",
     "coverage_of",
     "description_of",
     "drop_number_runs",

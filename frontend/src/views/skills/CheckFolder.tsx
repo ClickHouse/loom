@@ -5,13 +5,15 @@ import { useEffect, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { checkSkill, type SkillCheckResponse, type SkillFile, type SkillNote, type SkillOperation } from "../../api";
-import { Alert, Loading, MetaList, MetaRow, SectionHeading, Unavailable } from "../../components/ui";
+import { Alert, ExternalLink, Loading, MetaList, MetaRow, SectionHeading, Unavailable } from "../../components/ui";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { callReason } from "../../lib/callReason";
+import { docsUrl } from "../../lib/docsLinks";
 import { humanizeError } from "../../lib/errorWords";
 import { hiddenFolder } from "../../lib/folderUpload";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { isOpAbsent } from "../../lib/opAbsent";
+import { IN_TOOLSETS, NOT_OVER_MCP, roleNeeded } from "../../lib/skillWords";
 import { useIdentity, useStore } from "../../lib/state";
 import { NotServed } from "./NotServed";
 
@@ -27,7 +29,7 @@ const MAX_FILE_BYTES = 4 * MAX_FILE_CHARS;
 
 /** Whether the text holds more characters than `max`, as the server counts them: a
  *  character outside the basic plane is one, where a string's length counts it twice. */
-function longerThan(text: string, max: number): boolean {
+export function longerThan(text: string, max: number): boolean {
   if (text.length <= max) return false;
   let chars = 0;
   for (const _ of text) if (++chars > max) return true;
@@ -254,8 +256,17 @@ export function CheckLists({ report, refused = "Refused" }: { report: SkillCheck
  *  under a page's own section. */
 type ListLevel = 3 | 4;
 
+/** The section of docs/features/skills.md that says what to do about a finding, by the
+ *  finding's code: its anchor on that page. A code without a section has no entry. */
+export const FINDING_DOCS: Record<string, string> = {
+  builtin_name: "add-a-skill-beside-a-built-in-skill",
+  builtin_text: "add-a-skill-beside-a-built-in-skill",
+  literal_namespace: "name-the-namespace-in-a-skill",
+  unknown_argument: "an-argument-the-operation-does-not-take",
+};
+
 /** One list of the server's notes: each is its sentence, which names the file and the line,
- *  and the rule's code. */
+ *  and the rule's code, then a link to the code's docs section when it has one. */
 export function Notes({
   label,
   notes,
@@ -277,6 +288,14 @@ export function Notes({
           {notes.map((n, i) => (
             <li key={`${n.code}:${n.path}:${n.line}:${i}`} className="wrap-anywhere">
               {n.message} <span className="font-mono text-xs text-text-muted">{n.code}</span>
+              {Object.hasOwn(FINDING_DOCS, n.code) && (
+                <>
+                  {" "}
+                  <ExternalLink size="sm" href={docsUrl("features/skills.md", FINDING_DOCS[n.code])}>
+                    What to do
+                  </ExternalLink>
+                </>
+              )}
             </li>
           ))}
         </ul>
@@ -285,9 +304,11 @@ export function Notes({
   );
 }
 
-/** The operations and tools the folder's text names, each at its first mention; one this
- *  server's build does not hold is marked. A name stored with a saved revision has no
- *  place in the text, and shows without one. */
+/** The operations and tools the folder's text names, each at its first mention. A name the
+ *  build holds is marked with the least role a call needs, with a badge when MCP does not
+ *  serve it, and with the toolsets that list it; one the build does not hold is marked as
+ *  such. A name stored with a saved revision has no place in the text, and shows without
+ *  one. */
 export function Operations({ operations, level = 4 }: { operations: SkillOperation[]; level?: ListLevel }) {
   const label = "Operations it names";
   return (
@@ -300,6 +321,14 @@ export function Operations({ operations, level = 4 }: { operations: SkillOperati
           {operations.map((o) => (
             <li key={`${o.kind}:${o.name}`} className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-mono break-all">{o.name}</span>
+              {o.required_role && <span className="text-xs text-text-muted">{roleNeeded(o.required_role)}</span>}
+              {o.mcp === "none" && <Badge text={NOT_OVER_MCP} state="warning" size="sm" />}
+              {(o.toolsets ?? []).length > 0 && (
+                <span className="text-xs text-text-muted">
+                  {IN_TOOLSETS}
+                  <span className="font-mono">{(o.toolsets ?? []).join(", ")}</span>
+                </span>
+              )}
               {o.path && (
                 <span className="font-mono text-xs text-text-muted break-all">
                   {o.path}:{o.line}

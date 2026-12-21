@@ -563,7 +563,7 @@ async def test_the_clang_tier_with_no_delta_advances_the_watermark(monkeypatch, 
     res, apply, repo = await _run(scip_delta, _entry("clang"), state)
     assert not res.errors, res.errors
     apply.assert_not_awaited()
-    repo.set_state.assert_awaited_with("org", "code-clang", "scip_commit", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-clang", "scip_commit", "b" * 40)
 
 
 def _clang_host(monkeypatch, tmp_path: Path) -> None:

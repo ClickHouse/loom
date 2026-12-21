@@ -1599,8 +1599,13 @@ async def handle_code_symbol(
     include_related_source: bool = True,
 ) -> CodeSymbolOutput:
     require_code_intel()
-    # Presence on several namespaces: one verdict per namespace, no bodies. Unset: the
-    # plain single-namespace lookup below.
+    if input.repo_group.strip() and not input.presence:
+        raise ValidationError(
+            "code.symbol: repo_group works with presence: true (which repositories define "
+            "it); for the definition, call code.symbol with namespace set to one member"
+        )
+    # Presence on several namespaces or a repository group's members: one verdict per
+    # namespace, no bodies. Unset: the plain single-namespace lookup below.
     if input.presence:
         from server.code.app import presence as code_presence
 

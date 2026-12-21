@@ -190,6 +190,15 @@
     "a.rs",
     "A.java"
   ],
+  "lane_source_paths": [
+    "src/Upload/S3Uploader.cs",
+    "src/Upload/S3Uploader.php",
+    "app/src/main/kotlin/S3Uploader.kt",
+    "scripts/upload.main.kts",
+    "Sources/Upload/S3Uploader.swift",
+    "app/src/main/scala/S3Uploader.scala",
+    "scripts/upload.sc"
+  ],
   "document_paths": [
     "README.md",
     "Readme",
@@ -264,10 +273,6 @@
     "Dockerfile",
     "web/site.css",
     "app/services/s3_uploader.rb",
-    "app/src/main/kotlin/S3Uploader.kt",
-    "src/Upload/S3Uploader.php",
-    "src/Upload/S3Uploader.cs",
-    "Sources/Upload/S3Uploader.swift",
     "db/migrate/20240101120000_add_uploads.rb",
     "schemas/migrations/042_uploads.sql"
   ],

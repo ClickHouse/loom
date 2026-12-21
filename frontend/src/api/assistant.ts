@@ -1,7 +1,9 @@
 // The Assistant page's reads: namespace.inventory, memory.inspect, knowledge.inspect,
-// namespace.tune, namespace.worklist and namespace.findings_history. All six are VIEWER,
-// read-only and call no model; the types mirror their server models. The page's one write
-// is namespace.tune_apply (WRITER), sent from the tune card's dialog.
+// namespace.tune, namespace.worklist and namespace.findings_history. All six are VIEWER
+// and read-only; namespace.tune's one draft that calls a model, entity types, is asked
+// for only when an admin turns it on in the tune card. The types mirror their server
+// models. Its writes are namespace.tune_apply (WRITER), sent from the tune card's
+// dialog, and namespace.register_ontology (ADMIN), an ontology draft's Accept or Reject.
 import { post } from "../api";
 import type { RequestOpts } from "../api";
 
@@ -144,6 +146,7 @@ export type TuneTarget =
   | "extraction_instructions.request"
   | "namespace.category"
   | "namespace.guide"
+  | "namespace.ontology"
   | "settings.knowledge_chunking"
   | "settings.document_extractors_json";
 
@@ -184,21 +187,51 @@ export interface TuneProposal {
     /** For a document draft, the source_uri of documents or sources that show the problem,
      *  at most the sample limit; `supporting_count` counts them all. */
     documents?: string[];
+    /** For an entity type drafted from code, the definitions that name it, which its code
+     *  refs point at; `supporting_count` counts them. Absent from a server a release behind. */
+    code_symbols?: TuneCodeSymbol[];
+    /** The drafted name is a common word: a prompt names it to agents only as code. */
+    code_only?: boolean;
   };
   affected_agents: string[];
-  /** null when the namespace's writers could not be read. */
+  /** null when the namespace's writers were not read: their read failed, or `sources` is code alone. */
   affected_agents_total: number | null;
   effect: "future";
   historical: string;
   apply: TuneApply;
   /** Further writes the change needs, in order after `apply`. */
   apply_also?: TuneApply[];
+  /** For an ontology draft, the write that declines it: the name registered as tombstoned,
+   *  which no later draft proposes again; absent or null for other drafts. */
+  reject?: TuneApply | null;
   /** The deterministic before/after a chunking draft rests on; null for other drafts. */
   preview?: { before: ChunkStats; after: ChunkStats } | null;
   limits: string;
   /** Each exact name the text says in words (an op, setting, command, code or field). */
   refs?: string[];
 }
+
+/** One definition an entity type drafted from code names (server: TuneCodeSymbol). */
+export interface TuneCodeSymbol {
+  /** The repository, as owner/name. */
+  repo: string;
+  path: string;
+  qualified_name: string;
+  kind: string;
+  /** The definitions outside tests that use it. */
+  uses: number;
+}
+
+/** Why drafting from code drafted nothing, or less (server: TuneCodeSkip). */
+export interface TuneCodeSkip {
+  reason: "rollout_incomplete" | "no_repository" | "repository_unknown" | "not_indexed" | "all_taken" | "none_qualify";
+  /** The repository the cause names; "" when none. */
+  repo: string;
+}
+
+/** Where namespace.tune drafts from: the namespace's memories, and the domain types in the
+ *  code index of its repositories. */
+export type TuneSource = "memories" | "code";
 
 /** The ordinary write that would apply a proposal (server: TuneApply). */
 export interface TuneApply {
@@ -216,10 +249,13 @@ export interface TuneApply {
   guard: string;
 }
 
-/** A document sample cut at one chunk size and stride (server: ChunkStats). */
+/** A document sample's content class cut at one window and stride share, in the
+ *  embedder's tokens (server: ChunkStats). */
 export interface ChunkStats {
-  size: number;
-  stride: number;
+  /** The class, window and stride share are absent from a server a release behind. */
+  content_class?: string;
+  window_tokens?: number;
+  stride_share?: number;
   chunks: number;
   min_chars: number;
   median_chars: number;
@@ -228,12 +264,12 @@ export interface ChunkStats {
   sections: number;
   sections_cut: number;
   max_input_tokens: number;
-  /** null when the embedder's input limit is not known. */
-  over_input_limit?: number | null;
 }
 
-/** The namespace's documents re-chunked in process at the current values (server:
- *  ChunkingSample): no model, nothing written, no text returned. */
+/** The namespace's documents read and classed in process, those of the class with the
+ *  most re-chunked at its current window (server: ChunkingSample): no model, nothing
+ *  written, no text returned. `current` measures that class; `classes` counts the sampled
+ *  documents of each. */
 export interface ChunkingSample {
   cap: number;
   population: number | null;
@@ -242,6 +278,8 @@ export interface ChunkingSample {
   load_cap: number;
   embedder_model: string;
   input_token_limit?: number | null;
+  /** Absent from a server a release behind. */
+  classes?: Record<string, number>;
   current: ChunkStats;
 }
 
@@ -258,20 +296,47 @@ export interface NamespaceTune {
    *  absent from a server a release behind. */
   chunking?: ChunkingSample | null;
   skipped: string[];
+  /** Each cause of drafting nothing, or less, from code; absent from a server a release behind. */
+  code_skipped?: TuneCodeSkip[];
   model_used: boolean;
+  /** The inputs the server did not read: `sources` from a server that drafts from memories only. */
+  ignored_args?: string[];
 }
 
 /** The inputs the tune card reads its drafts with. `applyTune` sends the same object, so the
  *  server computes again the drafts the person saw; the card has no control that changes
- *  them. */
+ *  them. Its entity type control changes only the ontology drafts, which apply never
+ *  computes: each is decided with its own write. */
 export const TUNE_INPUTS = { min_rows: 5, max_category_proposals: 5 } as const;
 
-export async function tuneNamespace(scope: Scope, opts: RequestOpts = {}): Promise<NamespaceTune> {
+/** `draftEntityTypes` also drafts entity types: one model call, for an admin of the
+ *  namespace, under its spend cap. `sources`, sent only when given, says where the drafts
+ *  come from; the server's default is the memories alone. */
+export async function tuneNamespace(
+  scope: Scope,
+  opts: RequestOpts & { draftEntityTypes?: boolean; sources?: TuneSource[] } = {},
+): Promise<NamespaceTune> {
   return post<NamespaceTune>(
     "/v1/namespace.tune",
-    { org: scope.org, namespace: scope.namespace, ...TUNE_INPUTS },
+    {
+      org: scope.org,
+      namespace: scope.namespace,
+      ...TUNE_INPUTS,
+      ...(opts.draftEntityTypes ? { draft_entity_types: true } : {}),
+      ...(opts.sources ? { sources: opts.sources } : {}),
+    },
     opts.signal,
   );
+}
+
+/** An ontology draft's own write, its `apply` (accepted) or its `reject` (tombstoned), sent
+ *  as namespace.tune drafted it to POST /v1/namespace.register_ontology, an admin's op.
+ *  `keepalive`: sent as the page goes, and allowed to finish after it. */
+export async function decideOntologyDraft(
+  write: TuneApply,
+  opts: { keepalive?: boolean } = {},
+): Promise<{ registered: boolean }> {
+  return post("/v1/namespace.register_ontology", write.args, undefined, opts);
 }
 
 // ===== namespace.tune_apply (server/identity/api/models_namespace_tune.py) =====
@@ -354,13 +419,33 @@ export interface WorklistItem {
   /** `human:<subject>` or `process:<subject>`; empty when nobody verified the row. */
   verified_by: string;
   verified_at: string | null;
+  /** What the kind found on the row: `source_changed` or `source_gone` for changed
+   *  evidence, empty for every other kind, absent from a server a release behind. */
+  state?: string;
+  /** The steward named for the row's key, the account that should act and what keeps the
+   *  steward from acting: empty for none, null when the stewards could not be read, absent
+   *  from a server a release behind. */
+  steward?: string | null;
+  responsible?: string | null;
+  steward_problem?: string | null;
+  /** The distinct runs the key was served to over the window; null unless the answer's
+   *  `runs_evidence` is `recorded`, as the four below are. */
+  runs?: number | null;
+  /** The newest of those runs whose run rows were looked for. */
+  runs_examined?: number | null;
+  /** The examined runs stored in this namespace, which the three grades sum to. */
+  runs_readable?: number | null;
+  grades?: { pass: number; fail: number; ungraded: number } | null;
+  /** True when fewer runs were examined than the key was served to. */
+  runs_sampled?: boolean | null;
 }
 
 /** One waiting thing that is not a memory row. It carries no count and no value or text of
  *  the thing it names. */
 export interface WorklistEntry {
   kind: string;
-  /** What waits: `memory`, `document`, or a target added later. */
+  /** What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
+   *  `correction`, or a target added later. */
   target_kind: string;
   target_key: string;
   /** `-` when the target has no agent. */
@@ -373,6 +458,14 @@ export interface WorklistEntry {
   /** The short name a list shows. */
   label: string;
   waiting_since: string;
+  /** As on an item, for a target that is a memory or a document; empty for any other. */
+  steward?: string | null;
+  responsible?: string | null;
+  steward_problem?: string | null;
+  /** Under `upstream_changed`, the changed upstream the row rests on and the link's
+   *  relation: one row resting on two upstreams, or on one by two relations, is two
+   *  entries with one `ref`. Absent under every other kind. */
+  upstream?: { key: string; relation: string };
 }
 
 /** A kind that was not read for the caller. It has no total: nothing here says whether
@@ -405,11 +498,42 @@ export interface NamespaceWorklist {
    *  the order is by last write. */
   served_recorded: boolean;
   served_covers: string;
+  /** Every served read the namespace recorded in the window, of any key. A server a
+   *  release behind sends none of the fields below. */
+  served_total?: number | null;
+  /** Whether the items' run numbers could be read: `recorded`, `not_recorded` or
+   *  `unavailable`. */
+  runs_evidence?: string | null;
+  /** What a grade on an item says and which runs were graded. */
+  graded_covers?: string;
+  /** The namespace's fallback steward and what keeps it from acting: empty for none, null
+   *  when the stewards could not be read. */
+  fallback_steward?: string | null;
+  fallback_problem?: string | null;
+  /** What the answer left out, one note each; absent when nothing was noted. */
+  degraded?: string[];
 }
 
-/** The op's defaults: served reads over 30 days, 10 rows of each kind. */
-export async function namespaceWorklist(scope: Scope, opts: RequestOpts = {}): Promise<NamespaceWorklist> {
-  return post<NamespaceWorklist>("/v1/namespace.worklist", { org: scope.org, namespace: scope.namespace }, opts.signal);
+/** The largest `limit` the op takes: what listing a kind in full asks for. */
+export const WORKLIST_MAX_LIMIT = 100;
+
+/** Served reads over the op's 30 days. With neither option the op's defaults apply: 10 rows
+ *  of each kind. `limit` is the rows of each listed kind, and `kinds` names the kinds whose
+ *  rows are listed; every kind is counted either way. */
+export async function namespaceWorklist(
+  scope: Scope,
+  opts: RequestOpts & { limit?: number; kinds?: string[] } = {},
+): Promise<NamespaceWorklist> {
+  return post<NamespaceWorklist>(
+    "/v1/namespace.worklist",
+    {
+      org: scope.org,
+      namespace: scope.namespace,
+      ...(opts.limit === undefined ? {} : { limit: opts.limit }),
+      ...(opts.kinds === undefined ? {} : { kinds: opts.kinds }),
+    },
+    opts.signal,
+  );
 }
 
 // ===== namespace.findings_history (server/identity/api/models_findings_history.py) =====
@@ -457,18 +581,22 @@ export interface NamespaceFindingsHistory {
   codes: StoredFindingCode[];
   /** The stored days of the window, newest first; a day with no stored count is absent. */
   days: StoredFindingDay[];
-  /** The stored keys of worklist kinds the caller's role may not list: named, with no count. */
+  /** The stored keys of worklist kinds whose count the caller is not shown: named, with no count. */
   not_shown: string[];
 }
 
-/** The op's default window: the 30 days that end today. */
+/** The windows the audit card offers for the stored counts, in days, and the op's default. */
+export const FINDINGS_HISTORY_WINDOWS = [30, 90] as const;
+export const FINDINGS_HISTORY_DEFAULT_DAYS = 30;
+
+/** The stored counts of the `days` that end today; with none given, the op's default window. */
 export async function namespaceFindingsHistory(
   scope: Scope,
-  opts: RequestOpts = {},
+  opts: RequestOpts & { days?: number } = {},
 ): Promise<NamespaceFindingsHistory> {
   return post<NamespaceFindingsHistory>(
     "/v1/namespace.findings_history",
-    { org: scope.org, namespace: scope.namespace },
+    { org: scope.org, namespace: scope.namespace, ...(opts.days === undefined ? {} : { days: opts.days }) },
     opts.signal,
   );
 }
@@ -497,8 +625,15 @@ export interface DocumentChunks {
 
 export interface DecisionStage {
   total: number;
+  /** A person's confirmation at the current content. */
   confirmed: number;
+  /** Pinned, with no person's confirmation; absent from a server a release behind. */
+  pinned?: number;
+  /** The rest: confirmed + pinned + unconfirmed = total. */
   unconfirmed: number;
+  /** Of the unconfirmed, those a service account checked; absent from a server a release
+   *  behind. */
+  process_checked?: number;
   source_changed: number;
   outcome_known: number;
 }
@@ -579,9 +714,58 @@ interface FindingFields {
   uncertainty: string;
 }
 
+/** One place a document-check finding names: a document and a section of it. */
+export interface FindingSection {
+  source_uri: string;
+  /** The section's address; "(preamble)" above the first heading, "" the whole document. */
+  section: string;
+  /** What is wrong there, in one line. */
+  detail: string;
+  /** The link's 1-based line; 0 when the finding has none. */
+  line: number;
+  /** near_duplicate_sections: the group of near-identical sections, from 1; absent or 0 otherwise. */
+  group?: number;
+  /** near_duplicate_sections: the group's text is in 5 or more documents, listed once and not counted. */
+  boilerplate?: boolean;
+}
+
+/** One repository and kind whose marks were mostly confirmed rather than fixed. */
+export interface LowPrecision {
+  repo: string;
+  dimension: "channel" | "change_kind";
+  value: string;
+  /** Closes by a text or anchor change over those and confirms, 0 to 1. */
+  precision: number;
+  closed: number;
+  remedy: string;
+}
+
 export interface DocumentFinding extends FindingFields {
   ingested: number;
   ingested_samples: string[];
+  /** The document check's places, in order; absent from a server without the check. */
+  sections?: FindingSection[];
+  /** Pass with `finding` as `sample_cursor` for the next places; null when none remain. */
+  next_sample_cursor?: string | null;
+  repositories?: LowPrecision[];
+}
+
+/** The live anchors of one state and channel. */
+export interface AnchorStateCount {
+  state: string;
+  channel: string;
+  anchors: number;
+  /** Of them, the ones that track code. */
+  tracking: number;
+}
+
+/** The namespace's anchors and open marks; a count is null when its read failed. */
+export interface AnchorTotals {
+  anchored_documents: number | null;
+  anchors: AnchorStateCount[];
+  open_marks: number | null;
+  /** By cause and state ("code.changed": 3). */
+  open_marks_by_state: Record<string, number>;
 }
 
 export interface IngestFinding extends FindingFields {
@@ -599,6 +783,29 @@ export interface MemoryFindingRef {
   share: number;
   detail: string;
   remedy: string;
+}
+
+/** A namespace's postings, the stored term counts of each chunk: how far the worker that
+ *  fills them is. `none`: the worker has not looked at the namespace yet. A search ranks
+ *  the namespace from them once they are complete, and from chunk text until then. */
+export interface PostingsState {
+  state: "none" | "filling" | "complete";
+  /** Chunk rows of the postings, one a chunk that holds postings, of the versions not retired. */
+  chunk_rows: number;
+  /** Chunks search ranks: live, with text and a vector under the server's embedding model. */
+  rankable_chunks: number;
+  checked_at: string | null;
+  filled_by_last_check: number;
+  orphans_found_by_last_check: number;
+  /** Set until the worker deletes the postings for a requested reset. */
+  reset_requested_at: string | null;
+}
+
+/** Decisions the cascade handled after their documents were removed. */
+export interface CascadeCounts {
+  retired: number;
+  deleted: number;
+  kept: number;
 }
 
 /** A section the server could not read is null (or empty) and named in `skipped`. */
@@ -623,6 +830,8 @@ export interface KnowledgeInspection {
     unembedded: number | null;
     by_model: Array<{ model: string; live: number; embedded: number }>;
   };
+  /** Absent from a replica that does not report it during a rolling upgrade. */
+  postings?: PostingsState | null;
   /** `refs`: the exact field, citation format, command, op and tag the definition names. */
   decisions: { definition: string; refs?: string[]; all_documents: DocumentDecisions | null };
   listed: InspectDocument[];
@@ -648,7 +857,14 @@ export interface KnowledgeInspection {
   extraction: { documents: number | null; incomplete: number | null; lost: DocumentCount[] };
   ingest_findings: IngestFinding[];
   memory_findings: MemoryFindingRef[];
+  /** Absent from a server that does not report anchors. */
+  anchors?: AnchorTotals;
+  /** The decisions the cascade retired, deleted for good and kept after their document was
+   *  removed; null when unread, absent from a server a release behind. */
+  cascade?: CascadeCounts | null;
   skipped: string[];
+  /** Inputs this server does not know (a release behind), named rather than refused. */
+  ignored_args?: string[];
 }
 
 export async function inspectKnowledge(scope: Scope, opts: RequestOpts = {}): Promise<KnowledgeInspection> {

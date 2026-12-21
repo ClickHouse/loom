@@ -32,7 +32,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def find(*args: Any) -> Any:
         return dict(state.rows[-1]) if state.rows else None
 
-    async def insert(row: Any) -> None:
+    async def insert(row: Any, **kw: Any) -> None:
         state.pending = dict(row)
         if state.failure:
             raise state.failure
@@ -179,7 +179,7 @@ async def test_registry_eraser_cannot_finish_during_an_admitted_insert(
     entered, resume = asyncio.Event(), asyncio.Event()
     insert = sources.repo.insert
 
-    async def paused(row: Any) -> None:
+    async def paused(row: Any, **kw: Any) -> None:
         entered.set()
         await resume.wait()
         await insert(row)
@@ -316,15 +316,13 @@ async def test_probe_leaves_other_source_errors_alone(monkeypatch: pytest.Monkey
 async def test_recent_source_keeps_its_open_circuit_when_cache_evicts_an_older_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from collections import OrderedDict
-
     from server.knowledge.store import query_history_remote as remote
 
     @asynccontextmanager
     async def connection(source: Any) -> Any:
         yield object()
 
-    monkeypatch.setattr(remote, "_BREAKERS", OrderedDict())
+    remote._BREAKERS.clear()
     monkeypatch.setattr(remote, "connection", connection)
     query = AsyncMock(return_value=[])
     monkeypatch.setattr(remote, "query", query)
@@ -347,15 +345,13 @@ async def test_recent_source_keeps_its_open_circuit_when_cache_evicts_an_older_s
 async def test_remote_group_read_applies_the_history_window_and_group_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from collections import OrderedDict
-
     from server.knowledge.store import query_history_remote as remote
 
     @asynccontextmanager
     async def connection(source: Any) -> Any:
         yield object()
 
-    monkeypatch.setattr(remote, "_BREAKERS", OrderedDict())
+    remote._BREAKERS.clear()
     monkeypatch.setattr(remote, "connection", connection)
     read = AsyncMock(return_value=[{"query_hash": 1}])
     monkeypatch.setattr(remote, "query", read)

@@ -1,12 +1,17 @@
 """A document delete that a write raced, against a real store: once both have returned,
 a search of the deleted address finds nothing, none of its chunks is live, and a restore
-brings back the deleted document alone."""
+brings back the deleted document alone. Every write of a source holds its claim, so only
+a write that takes none (one of a build a release behind, during a rolling upgrade) can
+race a delete: the claims here hold nothing."""
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import sys
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
+from server.core import leases  # noqa: E402
 from server.core.ch import get_client  # noqa: E402
 from server.knowledge.api.models_knowledge import (  # noqa: E402
     KnowledgeBulkDeleteInput,
@@ -49,6 +55,12 @@ def _deleted(ch_client: Any, ns: str, uri: str) -> bool:
         parameters={"org": ORG, "ns": ns, "uri": uri},
     ).result_rows
     return bool(rows[0][0])
+
+
+@asynccontextmanager
+async def _no_claim(names: list[str], **_: Any) -> AsyncIterator[bool]:
+    """A claim that holds nothing: the racing write takes none."""
+    yield True
 
 
 async def _delete(op: str, ns: str, uri: str) -> int:
@@ -90,7 +102,9 @@ async def test_a_search_finds_nothing_of_a_document_whose_delete_a_write_raced(
             await wrote.wait()
 
     async def after_the_retirement(rows: list[Any], **kw: Any) -> int:
-        deleting.append(asyncio.create_task(_delete(op, ns, uri)))  # the version is stamped
+        # The version is stamped; the delete is another request, with a context of its own.
+        delete = _delete(op, ns, uri)
+        deleting.append(asyncio.create_task(delete, context=contextvars.Context()))
         await asyncio.wait_for(retired.wait(), 30)
         return await insert_chunks(rows, **kw)
 
@@ -98,6 +112,7 @@ async def test_a_search_finds_nothing_of_a_document_whose_delete_a_write_raced(
         await a.knowledge.add(content=FIRST, source_uri=uri, title="otters")
         monkeypatch.setattr(knowledge_repo, "insert_chunks", after_the_retirement)
         monkeypatch.setattr(knowledge_repo, "mark_docs_superseded", then_hold_the_row)
+        monkeypatch.setattr(leases, "holding_all", _no_claim)
         client = get_client()
         await client.connect()
         try:

@@ -170,6 +170,23 @@ async def test_a_hit_in_a_later_definition_of_the_same_name_keeps_its_match_wind
     ] == [(3, 6)]
 
 
+async def test_a_continuation_window_of_any_lane_reads_its_whole_unit_span() -> None:
+    from server.code.app import grep
+    from server.code.domain.extract.chunker import continuation_prefixes
+
+    class Symbols:
+        async def symbol_spans_by_ids(self, org: str, ns: str, ids: list[str]) -> list[dict]:
+            return [{"symbol_id": "s1", "path": "unit.x", "start_line": 1, "end_line": 90}]
+
+    for prefix in continuation_prefixes():
+        window = {
+            **_definition("unit.x", "unit::run", 40, f"{prefix}run\nbody\n"),
+            "symbol_ids": ["s1"],
+        }
+        spans = await grep._unit_spans(cast(CodeRepo, Symbols()), "org", "ns", [window])
+        assert spans == {("unit.x", "unit::run"): (1, 90)}, prefix
+
+
 def test_grep_headers_stay_within_the_page_line_budget() -> None:
     documentation = "".join(f"    line {number}\n" for number in range(2, 12))
     body = "    first()\n    return found()\n    # end\n"

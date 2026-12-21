@@ -9,15 +9,16 @@ import contextlib
 import os
 import shutil
 import signal
-import struct
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from server.code.app.index import sandbox
+from server.code.app.index import bootstrap, gitrepo, sandbox
 from server.code.app.index.output_mask import Unmasked
+from tests.fixtures.bpf import run_bpf
 from tests.unit.code_fixtures import ample_disk_space, git_config, repo_config
 
 EPERM = sandbox.SECCOMP_RET_ERRNO_EPERM
@@ -30,36 +31,16 @@ def _bwrap(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sandbox, "_SEATBELT", False)
 
 
-def _run_bpf(program: bytes, arch: int, nr: int, arg0: int = 0) -> int:
-    """Evaluate the classic-BPF seccomp program for one (arch, syscall nr, first
-    argument): the five instructions it uses — load word, jeq, jge, jset, ret."""
-    ins = [struct.unpack("=HBBI", program[i : i + 8]) for i in range(0, len(program), 8)]
-    data = {0: nr, 4: arch, 16: arg0}
-    acc, pc = 0, 0
-    while True:
-        code, jt, jf, k = ins[pc]
-        if code == 0x20:
-            acc = data[k]
-        elif code in (0x15, 0x35, 0x45):
-            hit = {0x15: acc == k, 0x35: acc >= k, 0x45: bool(acc & k)}[code]
-            pc += jt if hit else jf
-        elif code == 0x06:
-            return k
-        else:
-            raise AssertionError(f"unexpected BPF opcode {code:#x}")
-        pc += 1
-
-
 @pytest.mark.parametrize(("machine", "column"), [("x86_64", 0), ("aarch64", 1)])
 def test_seccomp_refuses_each_denied_syscall_and_allows_the_rest(machine: str, column: int) -> None:
     program = sandbox.seccomp_filter(machine)
     arch = sandbox._AUDIT_ARCH[machine]
     for name, numbers in sandbox._DENIED_SYSCALLS.items():
-        assert _run_bpf(program, arch, numbers[column]) == EPERM, name
+        assert run_bpf(program, arch, numbers[column]) == EPERM, name
     # read, write, openat, clone, execve stay allowed
     allowed = {"x86_64": (0, 1, 257, 56, 59), "aarch64": (63, 64, 56, 220, 221)}[machine]
     for nr in allowed:
-        assert _run_bpf(program, arch, nr) == ALLOW
+        assert run_bpf(program, arch, nr) == ALLOW
 
 
 @pytest.mark.parametrize(
@@ -73,17 +54,17 @@ def test_seccomp_refuses_a_clone_into_a_new_user_namespace(
     program = sandbox.seccomp_filter(machine)
     arch = sandbox._AUDIT_ARCH[machine]
     fork_flags = 0x01200011  # CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | SIGCHLD
-    assert _run_bpf(program, arch, clone, fork_flags) == ALLOW
-    assert _run_bpf(program, arch, clone, fork_flags | sandbox.CLONE_NEWUSER) == EPERM
-    assert _run_bpf(program, arch, clone3) == sandbox.SECCOMP_RET_ERRNO_ENOSYS
+    assert run_bpf(program, arch, clone, fork_flags) == ALLOW
+    assert run_bpf(program, arch, clone, fork_flags | sandbox.CLONE_NEWUSER) == EPERM
+    assert run_bpf(program, arch, clone3) == sandbox.SECCOMP_RET_ERRNO_ENOSYS
 
 
 def test_seccomp_kills_another_architecture_and_x32_calls() -> None:
     program = sandbox.seccomp_filter("x86_64")
     i386 = 0x40000003
-    assert _run_bpf(program, i386, 26) == KILL  # ptrace by its i386 number
+    assert run_bpf(program, i386, 26) == KILL  # ptrace by its i386 number
     x32_unshare = 0x40000000 | 272
-    assert _run_bpf(program, sandbox._AUDIT_ARCH["x86_64"], x32_unshare) == EPERM
+    assert run_bpf(program, sandbox._AUDIT_ARCH["x86_64"], x32_unshare) == EPERM
 
 
 def test_seccomp_names_the_syscalls_the_plan_lists() -> None:
@@ -893,6 +874,7 @@ def _tiers(monkeypatch, on: str | None = None) -> None:
         (True, "http://proxy.example:3128", "code_scip_ts_delta_enabled", "warn"),
         (True, "http://proxy.example:3128", "code_scip_py_delta_enabled", "warn"),
         (True, "http://proxy.example:3128", "code_scip_go_delta_enabled", "warn"),
+        (True, "http://proxy.example:3128", "code_scip_jvm_delta_enabled", "warn"),
         (True, "http://proxy.example:3128", "code_scip_full_enabled", "warn"),
     ],
 )
@@ -1212,3 +1194,50 @@ async def test_scip_full_hands_the_sandbox_an_absolute_checkout(
     checkout = (tmp_path / "checkout").resolve()
     assert move.await_args.args[0] == checkout
     assert harness.await_args.args[1] == checkout
+
+
+@pytest.mark.parametrize(
+    ("remote", "named"),
+    [
+        ("mirror.git", "{cwd}/mirror.git"),
+        ("../up/x.git", "{parent}/up/x.git"),
+        ("file:///abs/x.git", "file:///abs/x.git"),
+        ("file://rel/x.git", "file://rel/x.git"),
+        ("/abs/x.git", "/abs/x.git"),
+        ("https://github.com/o/r.git", "https://github.com/o/r.git"),
+        ("git@github.com:o/r.git", "git@github.com:o/r.git"),
+    ],
+)
+def test_a_job_names_a_local_remote_by_its_absolute_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remote: str, named: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    expected = named.format(cwd=tmp_path, parent=tmp_path.parent)
+    assert gitrepo.job_remote(remote) == expected
+    if gitrepo.is_local_remote(remote):
+        assert gitrepo.remote_access(remote)["readonly"] == [Path(expected.removeprefix("file://"))]
+
+
+async def test_relative_mirror_and_remote_reach_the_job_absolute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A macOS job runs in its scratch directory: every path it is given is absolute,
+    as the paths it may read and write are."""
+    jobs: list[tuple[list[str], dict[str, Any]]] = []
+
+    async def run_job(argv: list[str], **kw: Any) -> sandbox.JobResult:
+        jobs.append((argv, kw))
+        return sandbox.JobResult(0, b"", b"")
+
+    monkeypatch.setattr(sandbox, "run_job", run_job)
+    monkeypatch.chdir(tmp_path)
+    await gitrepo.fetch("mirror.git", "source", "main")
+    cfg = repo_config(git_dir="clone.git", git_remote="source")
+    assert await bootstrap.clone_mirror(cfg) == ""
+    (fetch_argv, fetch_kw), (clone_argv, clone_kw) = jobs
+    assert fetch_argv[fetch_argv.index("--git-dir") + 1] == str(tmp_path / "mirror.git")
+    assert str(tmp_path / "source") in fetch_argv and "source" not in fetch_argv
+    assert fetch_kw["writable"] == [tmp_path / "mirror.git"]
+    assert str(tmp_path / "source") in clone_argv
+    assert Path(clone_argv[-1]).is_absolute() and clone_kw["writable"] == [Path(clone_argv[-1])]
+    assert fetch_kw["readonly"] == clone_kw["readonly"] == [tmp_path / "source"]

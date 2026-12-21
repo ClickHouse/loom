@@ -4,13 +4,16 @@ op refuses the caller, and never failing the listing."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.core import ch_params
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.knowledge.app import conversations as conversations_app
 from server.knowledge.domain import assigned_source
+from server.knowledge.domain.session_reach import Reach
 from server.knowledge.store import conversations as conversations_store
 from server.memory.api.models_proposals import MemoryProposalsInput
 from server.memory.app import proposal_sources, proposals, proposals_ops
@@ -20,6 +23,8 @@ from server.observability import degradations
 from server.tasks.store import runs as runs_store
 from tests.unit.ch_fake import Answer, RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.proposal_history import no_text_history
+from tests.unit.session_reach_fakes import everyone, mine_only
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -69,7 +74,14 @@ def _every_source_exists(**answers: Answer) -> RecordingCH:
         "documents": (
             _DOCUMENTS,
             lambda _sql, p: [
-                {"source_uri": u, "version": 1, "content_sha256": "", "user_id": "-", "deleted": 0}
+                {
+                    "source_uri": u,
+                    "version": 1,
+                    "content_sha256": "",
+                    "user_id": "-",
+                    "revision": 1,
+                    "deleted": 0,
+                }
                 for u in p["uris"]
             ],
         ),
@@ -84,6 +96,19 @@ def _installed(monkeypatch: pytest.MonkeyPatch, ch: RecordingCH) -> RecordingCH:
     """`ch` as the client every source read reaches, under the ClickHouse authority."""
     monkeypatch.setattr("server.core.pg.enabled", lambda: False)
     return ch.install(monkeypatch, "server.tasks.app.run")
+
+
+@pytest.fixture(autouse=True)
+def reach_reads(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Session reach over every session; the namespaces of each read of it."""
+    reads: list[list[str]] = []
+
+    async def read(org: str, namespaces: list[str]) -> Reach:
+        reads.append(namespaces)
+        return everyone(*namespaces)
+
+    monkeypatch.setattr(conversations_app, "session_reach", read)
+    return reads
 
 
 @pytest.fixture
@@ -151,6 +176,81 @@ async def test_a_source_that_is_absent_reads_unavailable_with_no_ref(
         ("contrast", ("s-1-bad", "s-1-good"), "readable"),
         ("contrast", (), "unavailable"),
     ]
+
+
+async def test_a_memory_is_readable_where_the_caller_reads_its_namespace_and_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a stated memory of another namespace is served `readable` to a caller
+    who may not read that namespace, or whose key is not live there, when the key is read
+    in the request's namespace, or when a namespace is checked or read more than once for
+    the page instead of once, in one bulk read of its keys."""
+    asked: list[tuple[str, str, str]] = []
+    reads: list[tuple[str, str, list[str], ReadFilters]] = []
+
+    async def _reads(org: str, namespace: str, *, op: str, transport: str) -> bool:
+        assert org == "o"
+        asked.append((namespace, op, transport))
+        return namespace != "secret"
+
+    async def _heads(identity: Any, keys: list[str], *, scope: ReadFilters, **_: Any) -> Any:
+        reads.append((identity.namespace, identity.agent, keys, scope))
+        return [SimpleNamespace(memory_key=k) for k in keys if k != "gone"]
+
+    monkeypatch.setattr(proposal_sources, "reads_named_namespace", _reads)
+    monkeypatch.setattr("server.memory.store.get_many_by_keys", _heads)
+    traces = [
+        "memory:team-a/deploy/window",
+        "memory:team-a/gone",
+        "memory:secret/plan",
+        "memory:team-b/owner",
+        "memory:team-a/deploy/window",
+    ]
+    assert await _read([*traces, "memory:team-a", "memory:/k"], _OWN_USER) == [
+        ("memory", ("team-a/deploy/window",), "readable"),
+        ("memory", (), "unavailable"),
+        ("memory", (), "unavailable"),
+        ("memory", ("team-b/owner",), "readable"),
+        ("memory", ("team-a/deploy/window",), "readable"),
+        ("memory", (), "none"),
+        ("other", (), "none"),
+    ]
+    source = ("memory.proposals", "proposal_source")
+    assert asked == [("team-a", *source), ("secret", *source), ("team-b", *source)]
+    assert reads == [
+        ("team-a", "*", ["deploy/window", "gone"], _OWN_USER),
+        ("team-b", "*", ["owner"], _OWN_USER),
+    ]
+
+
+async def test_a_page_reads_memories_of_at_most_the_citation_checks_namespaces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when one page's writers can make the listing check and read any number of
+    namespaces: past the bound, a reference reads `unavailable` and its namespace is
+    neither checked nor read."""
+    from server.knowledge.app.citations import MAX_NAMESPACES
+
+    asked: list[str] = []
+
+    async def _reads(org: str, namespace: str, **_: Any) -> bool:
+        asked.append(namespace)
+        return True
+
+    async def _heads(identity: Any, keys: list[str], **_: Any) -> Any:
+        return [SimpleNamespace(memory_key=k) for k in keys]
+
+    monkeypatch.setattr(proposal_sources, "reads_named_namespace", _reads)
+    monkeypatch.setattr("server.memory.store.get_many_by_keys", _heads)
+    names = [f"ns-{i}" for i in range(MAX_NAMESPACES + 2)]
+    read = await _read([f"memory:{n}/k" for n in [*names, names[0]]])
+    assert [state for _, _, state in read] == [
+        *["readable"] * MAX_NAMESPACES,
+        "unavailable",
+        "unavailable",
+        "readable",
+    ]
+    assert asked == names[:MAX_NAMESPACES]
 
 
 @pytest.mark.parametrize("scope", [_OWN_USER, _OWN_SESSION])
@@ -243,7 +343,9 @@ async def test_a_copy_address_is_not_looked_up(ch: RecordingCH) -> None:
     assert ch.calls == []
 
 
-async def test_long_references_are_bound_in_slices(ch: RecordingCH) -> None:
+async def test_long_references_are_bound_in_slices(
+    ch: RecordingCH, reach_reads: list[list[str]]
+) -> None:
     """Fails when a page of the longest references is bound in one parameter, which
     ClickHouse refuses past its field limit, or when a slice's answer is lost."""
     long = [f"{i:03d}" + "t" * 509 for i in range(500)]
@@ -265,6 +367,8 @@ async def test_long_references_are_bound_in_slices(ch: RecordingCH) -> None:
         assert len(bound) > 1 and all(ch_params.fits(part) for part in bound), needle
         # Every id is asked once.
         assert len([x for part in bound for x in part]) == 500, needle
+    # The conversation slices share one read of the caller's session reach.
+    assert reach_reads == [["n"]]
 
 
 async def test_an_unread_source_is_degraded_and_has_no_state(
@@ -314,7 +418,9 @@ async def _advice(
     async def _policy(*_a: Any, **_k: Any) -> ProposalPolicy:
         return ProposalPolicy(min_passes=2)
 
-    async def _graded(_ch: Any, _org: str, _ns: str, keys: list[str], _scope: Any) -> Any:
+    async def _graded(
+        _ch: Any, _org: str, _ns: str, keys: list[str], _scope: Any, **_k: Any
+    ) -> Any:
         return dict.fromkeys(keys, proposals.GradedCounts(passes=2))
 
     rows = [
@@ -339,6 +445,7 @@ async def _advice(
     )
     monkeypatch.setattr(proposals, "policy_for", _policy)
     monkeypatch.setattr(proposals, "graded_counts", _graded)
+    no_text_history(monkeypatch)
     monkeypatch.setattr(proposals_ops, "get_client", lambda: listing)
     monkeypatch.setattr(proposals_ops, "request_scope", lambda: WHOLE_NAMESPACE)
     out = await proposals_ops.handle_memory_proposals(MemoryProposalsInput(org="o", namespace="n"))
@@ -352,12 +459,12 @@ _STORED = (
     ddl("learnings_queue"),
     ddl("agent_runs"),
     "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role, content,"
-    " user_id, tombstoned_at) VALUES"
-    f" ('o', 'n', 'a', '{_LIVE}', 'm1', 'user', 'hello', 'u', NULL),"
-    f" ('o', 'n', 'a', '{_LIVE}', 'm2', 'user', 'again', 'v', NULL),"
-    f" ('o', 'n', 'a', '{_ERASED}', 'm3', 'user', 'gone', 'u', '2026-01-02 00:00:00'),"
-    f" ('o', 'n', 'a', '{_THEIRS_ONLY}', 'm4', 'user', 'theirs', 'v', NULL),"
-    f" ('o', 'n2', 'a', 't-elsewhere', 'm5', 'user', 'another namespace', 'u', NULL)",
+    " user_id, writer, tombstoned_at) VALUES"
+    f" ('o', 'n', 'a', '{_LIVE}', 'm1', 'user', 'hello', 'u', 'w-me', NULL),"
+    f" ('o', 'n', 'a', '{_LIVE}', 'm2', 'user', 'again', 'v', 'w-them', NULL),"
+    f" ('o', 'n', 'a', '{_ERASED}', 'm3', 'user', 'gone', 'u', 'w-me', '2026-01-02 00:00:00'),"
+    f" ('o', 'n', 'a', '{_THEIRS_ONLY}', 'm4', 'user', 'theirs', 'v', 'w-them', NULL),"
+    f" ('o', 'n2', 'a', 't-elsewhere', 'm5', 'user', 'another namespace', 'u', 'w-me', NULL)",
     "INSERT INTO loom.learnings_queue (org, namespace, candidate_id, memory_key, source_kind,"
     " version) VALUES"
     f" ('o', 'n', '{_ORDINARY}', 'k1', 'review', 1),"
@@ -376,14 +483,15 @@ _STORED = (
 @needs_clickhouse
 async def test_the_three_statements_find_only_what_the_namespace_holds() -> None:
     """Fails when a statement, run on real rows, misses an id the namespace holds, or
-    finds a tombstoned thread, a session whose only run is a curator pass's row, or a
-    row of another namespace."""
+    finds a tombstoned thread, a thread with no turn in the caller's session reach, a
+    session whose only run is a curator pass's row, or a row of another namespace."""
     ch = LocalCH(*_STORED)
     threads = [_LIVE, _ERASED, _THEIRS_ONLY, "t-elsewhere", "t-never"]
-    assert await conversations_store.live_threads("o", "n", threads, ch=ch) == {
-        _LIVE,
-        _THEIRS_ONLY,
-    }
+    live = await conversations_store.live_threads("o", "n", threads, reach=everyone("n"), ch=ch)
+    assert live == {_LIVE, _THEIRS_ONLY}
+    # A namespace that is not the caller's and records nothing: only its own turns' threads.
+    mine = mine_only("n")
+    assert await conversations_store.live_threads("o", "n", threads, reach=mine, ch=ch) == {_LIVE}
     # The newest version of a candidate's row names its kind.
     candidates = [_ORDINARY, _DRAFT, _ELSEWHERE, _candidate(9)]
     assert await learnings_store.candidate_kinds("o", "n", candidates, ch=ch) == {

@@ -97,8 +97,7 @@ async def test_first_memory_call_begins_the_run_writes_stamped_reads_labelled(ag
     done = rec.by_path("/v1/run.complete")
     assert len(done) == 1
     assert done[0][1]["run_id"] == "amb-1" and done[0][1]["status"] == "completed"
-    assert done[0][1]["outcome"] == "none" and done[0][1]["metadata"]["closed_by"] == "sdk_close"
-    assert done[0][1]["metadata"]["calls"] == 3
+    assert done[0][1]["outcome"] == "none" and done[0][1]["metadata"] == {"calls": 3}
     assert agent.ambient_run is not None and agent.ambient_run.completed is not None
 
 
@@ -114,6 +113,17 @@ async def test_a_label_the_caller_passes_wins_over_the_ambient_run(agent: Agent)
                 path, {"org": "o"}, extra_headers={AMBIENT_RUN_HEADER: "mine"}
             )
             assert rec.by_path(path)[-1][2][AMBIENT_RUN_HEADER] == "mine"
+
+
+async def test_a_brief_save_is_labelled_and_names_no_run_in_its_body(agent: Agent) -> None:
+    rec: Any = agent._rec  # type: ignore[attr-defined]
+    async with agent:
+        await agent.memory.search("q")
+        await agent.briefs.save("b")
+        await agent.call("session.brief_save", {"brief_key": "b"})
+    typed, generic = rec.by_path("/v1/session.brief_save")
+    assert "run_id" not in typed[1] and generic[1]["run_id"] == "-"
+    assert typed[2][AMBIENT_RUN_HEADER] == generic[2][AMBIENT_RUN_HEADER] == "amb-1"
 
 
 async def test_an_exception_completes_it_failed_and_close_is_idempotent(agent: Agent) -> None:

@@ -5,14 +5,13 @@ this one (rolling upgrades, rule 68), so no namespace of the form exists to refu
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import json
 import re
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -36,7 +35,7 @@ from server.insights.app.admin_models import AuditSummaryInput, EventsTailInput
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, migration_client
 from tests.unit.clickhouse_local import ddl as local_ddl
 
 if TYPE_CHECKING:
@@ -195,11 +194,21 @@ async def test_a_platform_admin_s_org_wide_scope_leaves_out_the_stores(
     assert naming.not_reserved_sql() in (await resolve_org_scope("o")).where
 
 
+@pytest.mark.parametrize("postgres", [False, True])
 async def test_the_namespaces_listed_with_auth_off_leave_out_a_store(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
+    """A ClickHouse-only deployment reads alice's grants on each request, the Postgres mode
+    from her grant map: neither lists the store."""
+    from server.core import grant_cache, pg
+
     async def _granted(org: str, subjects: Any) -> set[str]:
+        assert not postgres, "the Postgres mode reads no grant of its own"
         return {"team", STORE}
+
+    async def _read(org: str, subject: str) -> grant_cache.GrantMap:
+        ranks = {"team": 1, STORE: 1} if (org, subject) == ("o", "alice") else {}
+        return grant_cache.GrantMap(ranks=ranks)
 
     async def _aliases(org: str, subject: str) -> list[str]:
         return [subject]
@@ -210,6 +219,8 @@ async def test_the_namespaces_listed_with_auth_off_leave_out_a_store(
     monkeypatch.setattr(auth_context, "_granted_namespaces", _granted)
     monkeypatch.setattr("server.auth.aliases.subject_aliases", _aliases)
     monkeypatch.setattr("server.auth.service_accounts.inheriting_creator", _no_creator)
+    monkeypatch.setattr(grant_cache, "_read", _read)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
     assert await auth_context.resolve_my_namespaces("o", "alice") == ["team"]
 
 
@@ -246,25 +257,10 @@ async def test_restore_refuses_a_store_as_its_target() -> None:
 # --- the pre-check migration (server/core/schema/prechecks.py) -----------------------
 
 
-class _Result:
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self.result_rows = [tuple(r.values()) for r in rows]
-
-
-class _LocalServer:
-    """The migration client's `query`, run on a clickhouse-local fake."""
-
-    def __init__(self, local: LocalCH) -> None:
-        self.local = local
-
-    def query(self, sql: str, parameters: Any = None) -> _Result:
-        return _Result(asyncio.run(self.local.query_all(sql, parameters or {})))
-
-
 def _server(*rows: str, tables: Iterable[str] = tuple(prechecks._LIVE_ROWS)) -> Client:
     made = [local_ddl(t) for t in tables]
     local = LocalCH("SET enable_quantized_codec = 1", *made, *rows)
-    return cast("Client", _LocalServer(local))
+    return migration_client(local)
 
 
 def _live_row(table: str, ns: str) -> str:
@@ -298,7 +294,7 @@ def test_the_migration_refuses_while_a_namespace_of_the_form_holds_rows() -> Non
     with pytest.raises(RuntimeError) as refused:
         check(_server(*rows))
     assert "crs-<24 hex> are reserved for code stores" in str(refused.value)
-    named = re.search(rf"o/{STORE} \(([^)]*)\)", str(refused.value))
+    named = re.search(rf"'o/{STORE}' \(([^)]*)\)", str(refused.value))
     assert named, refused.value
     assert sorted(named.group(1).split(", ")) == sorted(prechecks._LIVE_ROWS)
 
@@ -350,13 +346,16 @@ def test_a_table_a_dry_run_has_not_made_yet_is_skipped() -> None:
 
 # --- the sql_v1_* views (schemas/migrations, schemas/schema.sql) ---------------------
 
-VIEWS = (
+# The views the store-names migration replaces; a view made after it carries
+# both forms from its own migration.
+REPLACED_VIEWS = (
     "sql_v1_memories",
     "sql_v1_memory_history",
     "sql_v1_conversations",
     "sql_v1_agent_events",
     "sql_v1_usage_daily",
 )
+VIEWS = (*REPLACED_VIEWS, "sql_v1_runs")
 _MIRROR_ONLY_TERM = "'^acl-[0-9a-f]{24}$'"
 _RESERVED_TERM = "'^(acl|crs)-[0-9a-f]{24}$'"
 
@@ -375,7 +374,7 @@ def _view_statements(sql: str) -> dict[str, str]:
 def test_the_migration_replaces_every_view_with_both_forms_left_out() -> None:
     [path] = MIGRATIONS_DIR.glob("*_store_names_reserved.sql")
     views = _view_statements(path.read_text())
-    assert set(views) == set(VIEWS)
+    assert set(views) == set(REPLACED_VIEWS)
     for name, body in views.items():
         assert _RESERVED_TERM in body, name
         assert _MIRROR_ONLY_TERM not in body, name
@@ -384,7 +383,7 @@ def test_the_migration_replaces_every_view_with_both_forms_left_out() -> None:
 def test_the_schema_every_view_leaves_out_both_forms() -> None:
     schema = (MIGRATIONS_DIR.parent / "schema.sql").read_text()
     views = _view_statements(schema)
-    assert set(VIEWS) <= set(views)
+    assert set(VIEWS) == set(views)
     for name in VIEWS:
         assert "(acl|crs)-[0-9a-f]{24}" in views[name], name
         assert "'^acl-[0-9a-f]{24}$'" not in views[name], name
@@ -523,11 +522,18 @@ async def test_only_a_platform_admin_names_a_store_in_an_erasure(
         await erasure_handlers.handle_erasure_request(request)
 
 
-@pytest.mark.parametrize("scope_type", ["namespace", "namespace_list"])
+@pytest.mark.parametrize(
+    ("scope_type", "scope_value"),
+    [("namespace", STORE), ("namespace_list", json.dumps(["team", STORE]))],
+)
 @pytest.mark.parametrize("auth", [None, _org_admin(), _platform_admin()])
-async def test_no_export_names_a_store(scope_type: str, auth: AuthInfo | None) -> None:
+async def test_no_export_names_a_store(
+    scope_type: str, scope_value: str, auth: AuthInfo | None
+) -> None:
     set_current_auth(auth)
-    export = ErasureExportInput(org="o", scope_type=scope_type, scope_value=STORE, requester="r")
+    export = ErasureExportInput(
+        org="o", scope_type=scope_type, scope_value=scope_value, requester="r"
+    )
     with pytest.raises(AuthInsufficientError, match="no export names one"):
         await erasure_handlers.handle_erasure_export(export)
 
@@ -662,18 +668,34 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 
 # The modules that still ask for a mirror's name alone, each because what it does is a
 # mirror's own work: its registry, its retirement queue, its private events and spend, the
-# erasure steps that pair a name with the mirrors the registry holds, and the helpers
-# themselves. Any other module that reads a name's form reads both forms.
+# erasure steps that pair a name with the mirrors the registry holds, the legal holds that
+# keep a mirror's copies through its namespace's, the model-call check that holds a
+# mirror's copies as restricted, the document store that keeps access lists in mirrors
+# alone, the access explanation that looks for a copy where a mirrored source keeps it,
+# and the helpers themselves. Any other module that reads a name's form reads both forms.
 _MIRROR_ONLY = {
+    "server/cli/ops.py",  # a mirror's rechunk is private: its spend, scope and status rows
     "server/core/naming.py",
-    "server/core/schema/prechecks.py",  # migration 097's check
+    "server/core/schema/prechecks.py",  # the checks of migrations 097 and 308
     "server/erasure/app/replay.py",  # the privacy mark of a mirror's saga
     "server/erasure/app/saga.py",
     "server/erasure/app/saga_steps.py",
+    "server/erasure/store/steps_held.py",  # a mirror's copies kept by its namespace's holds
+    "server/knowledge/app/access_explain.py",  # a mirrored source keeps a copy in the namespace's one live mirror
+    "server/knowledge/app/ingest_run.py",  # a mirror's job runs inside the private scope
+    "server/knowledge/app/legal_holds.py",
+    "server/knowledge/app/media.py",  # a mirror's transcriptions are booked as its private spend
     "server/knowledge/app/mirrors.py",
     "server/knowledge/app/private_sync.py",
     "server/knowledge/app/source_access.py",  # the registry's own answers
+    "server/knowledge/app/vector_reuse.py",  # a mirror's write reuses the vectors of its other copies
+    "server/knowledge/domain/legal_holds.py",
+    "server/knowledge/store/documents.py",  # an access list is stored only in a mirror
+    "server/knowledge/store/legal_holds.py",  # a mirror's holds are its namespace's
+    "server/knowledge/store/mirrors.py",  # the latch counts a mirror's documents
     "server/knowledge/store/source_retirements.py",
+    "server/live/app/fresh.py",  # a mirrored copy is re-read under its registration's id and access list
+    "server/llm/endpoint_posture.py",  # a mirror's copies are restricted whatever the directory says
     "server/observability/events.py",  # `write_private_event`
 }
 

@@ -13,7 +13,6 @@ from uuid import uuid4
 import pytest
 
 from server.core.model_work_gate import ModelWorkGate
-from server.core.provider_keys import install_provider_keys
 from server.insights.api.models_provider_setup import (
     ProviderResetInput,
     ProviderSetupInput,
@@ -104,9 +103,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(runtime, "_refresh_calibration", AsyncMock())
     monkeypatch.setattr(runtime, "environment_embedding", lambda: _ENV)
     monkeypatch.setattr(reset, "environment_embedding", lambda: _ENV)
-    install_provider_keys({})
     yield {"rows": rows, "envelopes": envelopes, "gate": gate, "settings": s}
-    install_provider_keys({})
     runtime.llm_client.reset()
     runtime.embedder.reset()
 

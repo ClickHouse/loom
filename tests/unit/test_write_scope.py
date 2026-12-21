@@ -24,6 +24,7 @@ from server.identity.domain.read_scope import (
     resolve_read_filters,
     row_in_read_scope,
 )
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 
 _V_ROW = SimpleNamespace(
     memory_id="00000000-0000-0000-0000-00000000000v",
@@ -38,6 +39,7 @@ _V_ROW = SimpleNamespace(
     lock_mode="",
     lock_until=None,
     status="active",
+    sensitivity="",
 )
 
 
@@ -400,12 +402,19 @@ def test_update_by_id_supersession_under_a_namespace_wide_token_reads_the_existi
     from server.memory.app.update import _revision_supersession
 
     existing = SimpleNamespace(
-        memory_id="m-bob", memory_key="seat", namespace="n", agent="a", user_id="bob"
+        memory_id="m-bob",
+        memory_key="seat",
+        namespace="n",
+        agent="a",
+        user_id="bob",
+        session_id="-",
+        memory_type="semantic",
+        pinned=False,
     )
     ch = _SqlCH()
     _run_as(
         _namespace_wide(),
-        lambda: _revision_supersession("o", existing, "aisle", ch, "newest_wins", []),
+        lambda: _revision_supersession("o", existing, "aisle", [], ch, "newest_wins", []),
     )
     assert _scoped_to(ch, "bob")
 
@@ -532,6 +541,17 @@ def test_writes_to_tables_keyed_without_a_user_are_refused_when_narrowed(op: str
     assert not honours_read_scope(op)
 
 
+def _no_live_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run row is what these tests check; the run's live state, which the fake
+    ledgers do not hold, is test_run_begin_state.py's."""
+    from server.tasks.app import run_progress
+
+    async def none(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(run_progress, "write_begin_state", none)
+
+
 @pytest.fixture
 def runs(monkeypatch):
     """A run ledger holding V's run `r-v`."""
@@ -550,6 +570,7 @@ def runs(monkeypatch):
     monkeypatch.setattr(run_app, "get_client", lambda: None)
     monkeypatch.setattr(run_app.runs_store, "fetch_run", fetch_run)
     monkeypatch.setattr(run_app.runs_store, "insert_runs", insert_runs)
+    _no_live_state(monkeypatch)
     return inserted
 
 
@@ -609,6 +630,7 @@ def keeper_runs(monkeypatch):
     monkeypatch.setattr(run_app.runs_store, "_claims_atomic", None, raising=False)
     monkeypatch.setattr(run_app.runs_store, "fetch_run", fetch_run)
     monkeypatch.setattr(run_app.runs_store, "insert_runs", insert_runs)
+    _no_live_state(monkeypatch)
     return final
 
 
@@ -734,6 +756,7 @@ _V_PINNED_ROW = {
     "run_id": "-",
     "valid_at": None,
     "dist": 0.05,
+    "scope_tags": [],
 }
 
 
@@ -798,6 +821,7 @@ def _check_on_commit(
 
     monkeypatch.setattr(conflicts, "get_client", lambda: ch)
     return conflicts.check_on_commit(
+        write_scope=EVERYWHERE_KEY,
         org="o",
         namespace="n",
         agent="bot",
@@ -833,11 +857,17 @@ def _bulk_verdicts(
     monkeypatch.setattr(conflicts, "get_client", lambda: ch)
     monkeypatch.setattr(conflicts, "_allowlisted_keys", no_allowlist)
     put = SimpleNamespace(
-        org="o", namespace="n", agent="bot", user_id=user_id, run_id="-", valid_at=None
+        org="o",
+        namespace="n",
+        agent="bot",
+        user_id=user_id,
+        session_id="-",
+        run_id="-",
+        valid_at=None,
     )
     metas = [
         (SimpleNamespace(memory_type=memory_type, memory_key=f"k{i}", valid_at=None), value)
-        + (None,) * 3
+        + ([], None, None)
         for i in range(facts)
     ]
     row = {"default_conflict_policy": "auto_reinforce", "duplicate_threshold": 0.9}
@@ -924,6 +954,7 @@ def _own_row(i: int) -> dict[str, Any]:
         "pinned": 0,
         "user_id": "U",
         "dist": 0.01,
+        "scope_tags": [],
     }
 
 
@@ -1024,6 +1055,7 @@ def test_a_fact_whose_peers_are_passed_in_runs_no_pinned_statement(monkeypatch) 
 
     def check() -> Any:
         return conflicts.check_on_commit(
+            write_scope=EVERYWHERE_KEY,
             new_user_id="U",
             org="o",
             namespace="n",
@@ -1053,6 +1085,7 @@ def _peer_row(key: str, value: str, dist: float, **more: Any) -> dict[str, Any]:
         "pinned": 0,
         "user_id": "U",
         "dist": dist,
+        "scope_tags": [],
         **more,
     }
 
@@ -1145,8 +1178,104 @@ def test_each_bulk_fact_reads_its_peers_and_is_judged_as_its_memory_set_call(
             assert stage_a == [_BOB]
 
 
+def _head(r: dict[str, Any]) -> dict[str, Any]:
+    """A fixture row as its Postgres head holds it: its tags in place of the scope tags
+    a peer statement selects, no distance."""
+    row = {k: v for k, v in r.items() if k not in ("dist", "scope_tags", "vector_type")}
+    return {
+        **row,
+        "org": "o",
+        "namespace": "n",
+        "memory_type": _type(r),
+        "status": "active",
+        "tags": list(r.get("scope_tags") or []),
+        "tombstoned_at": None,
+        "redacted_at": None,
+        "sensitivity": "",
+    }
+
+
+def _set_verdict(
+    monkeypatch, ch: _SqlCH, auth: AuthInfo | None, memory_type: str, user_id: str
+) -> tuple[Any, ...]:
+    """A memory.set's conflict verdict (`_set_conflict_verdict`) on fact k, as the
+    verdict, its blocker, its review mark and its peers, or the 409's detail."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import conflicts, set_commit
+    from server.memory.domain.conflicts import WriteConfig
+
+    monkeypatch.setattr(conflicts, "get_client", lambda: ch)
+    input = MemorySetInput(
+        org="o",
+        namespace="n",
+        agent="bot",
+        user_id=user_id,
+        memory_key="k",
+        memory_type=memory_type,
+        value="U lives in Lisbon",
+    )
+    w = set_commit._SetWrite(
+        input=input, version=1, retyped_from="", existing=None, expires_at=None
+    )
+    w.serialized_value, w.embedding, w.memory_id = input.value, [0.1, 0.2], "new"
+
+    async def config() -> WriteConfig:
+        return WriteConfig(
+            threshold=0.85, duplicate_threshold=0.9, policy="auto_reinforce", allowlisted={}
+        )
+
+    async def verdict() -> tuple[Any, ...]:
+        try:
+            _cfg, result, peers, _dry = await set_commit._set_conflict_verdict(w, config())
+        except HTTPException as e:
+            return (e.status_code, e.detail)
+        ids = [p.memory_id for p in result.peers]
+        return (result.verdict, result.pinned_blocker_id, result.review, ids, peers)
+
+    return _run_as(auth, verdict)
+
+
+@pytest.mark.parametrize("case", sorted(_PEER_CASES))
+def test_a_postgres_sets_verdict_reads_its_peers_rows_from_the_heads(
+    monkeypatch, case: str
+) -> None:
+    """Under Postgres a set's verdict reads its peers' rows from the heads, never again from
+    ClickHouse after the vector scan, and answers what the ClickHouse rows give. The two
+    cases with no scoped candidate inside the reach (another user's pin, another user's row
+    under a namespace-wide token) read no head: they check only that the verdicts match."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+
+    auth, user, memory_type, rows, _verdict = _PEER_CASES[case]
+    namespace = type("_Rows", (_NamespaceCH,), {"rows": rows})
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = namespace()
+    clickhouse = _set_verdict(monkeypatch, ch, auth, memory_type, user)
+    reread = [tuple(i) for s, p in ch.sql if "IN {ids:" in s for i in p["ids"]]
+
+    heads = {(r["agent"], r["user_id"], r["session_id"], r["memory_key"]): r for r in rows}
+    asked: list[tuple[str, ...]] = []
+
+    async def heads_by_keys(keys: list[tuple[str, ...]], **_kw: Any) -> dict[Any, Any]:
+        asked.extend(k[2:] for k in keys)
+        return {k: _head(heads[k[2:]]) for k in keys if k[2:] in heads}
+
+    async def erased_ids(*_a: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
+    monkeypatch.setattr(pg_memory, "erased_ids", erased_ids)
+    ch = namespace()
+    postgres = _set_verdict(monkeypatch, ch, auth, memory_type, user)
+
+    assert not [s for s, _ in ch.sql if "IN {ids:" in s], "no peer row is read from ClickHouse"
+    assert asked == reread, "the heads of the rows ClickHouse would have read again"
+    assert postgres == clickhouse
+
+
 class _NoLivePeers(_SqlCH):
-    """Every vector is close, and none has a live row: stage A widens to `_PEER_MAX_K`."""
+    """Every vector is close, and none has a live row."""
 
     async def query_all(self, sql, params=None):
         await super().query_all(sql, params)
@@ -1156,15 +1285,20 @@ class _NoLivePeers(_SqlCH):
         return [{**vector, "memory_key": f"x{j}"} for j in range((params or {})["k"])]
 
 
-def test_each_bulk_fact_past_the_widest_stage_a_reads_the_joined_fallback_once(
-    monkeypatch,
-) -> None:
+def test_each_bulk_fact_with_no_live_peer_reads_its_candidates_once(monkeypatch) -> None:
+    """One read of the candidates' vectors and one of their rows per fact: no second
+    stage A and no join over the scope."""
+    from server.settings import settings
+
     ch = _NoLivePeers()
     _bulk_verdicts(monkeypatch, ch, None, user_id="-")
+    k = settings.memory_conflict_candidates_max
     for key in ("k0", "k1"):
-        stage_a = [p["k"] for s, p in _peer_statements(ch, key) if "LIMIT {k:UInt32}" in s]
-        joined = [s for s, _ in _peer_statements(ch, key) if "JOIN loom.memory_embeddings" in s]
-        assert stage_a == [32, 128, 512, 2048] and len(joined) == 1
+        read = _peer_statements(ch, key)
+        stage_a = [p["k"] for s, p in read if "LIMIT {k:UInt32}" in s]
+        stage_b = [len(p["ids"]) for s, p in read if "IN {ids:" in s]
+        assert stage_a == [k] and stage_b == [k]
+        assert not [s for s, _ in read if "JOIN loom.memory_embeddings" in s]
     assert not [s for s, _ in ch.sql if "qidx" in s]
 
 
@@ -1200,6 +1334,7 @@ def test_a_re_sent_begin_without_a_keeper_lands_on_the_same_run(monkeypatch) -> 
     monkeypatch.setattr(run_app.runs_store, "fetch_run", fetch_run)
     monkeypatch.setattr(run_app.runs_store, "insert_runs", insert_runs)
     monkeypatch.setattr(run_app.runs_store, "claim_run", no_claim)
+    _no_live_state(monkeypatch)
 
     first = asyncio.run(_begin_as(_pinned("U"), "U", "g"))
     again = asyncio.run(_begin_as(_pinned("U"), "U", "g"))
@@ -1240,6 +1375,7 @@ def test_a_begin_re_sent_after_the_keeper_returns_re_opens_its_own_run(monkeypat
     monkeypatch.setattr(run_app.runs_store, "insert_runs", insert_runs)
     monkeypatch.setattr(run_app.runs_store, "claim_run", claim)
     monkeypatch.setattr(run_app.runs_store, "delete_claim", delete_claim)
+    _no_live_state(monkeypatch)
 
     first = asyncio.run(_begin_as(_pinned("U"), "U", "g"))
     started = final[first]["started_at"]

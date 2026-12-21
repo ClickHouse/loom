@@ -14,22 +14,28 @@ where its writer said the text came from and whether the caller can still read t
 source (`source`), and the other keys under which a pending proposal holds the same
 text (`same_text_keys`).
 `memory.proposal_decide`
-requires an administrator; acceptance requires an authenticated human independent
+takes an administrator's decision; acceptance requires an authenticated human independent
 of the proposer, and satisfied checks where the suite that covers the key is required.
-An automatic policy may reject, but cannot accept.
+In a namespace that is the caller's own, a writer also keeps, drops and reopens the
+session memories it wrote. An automatic policy may reject, but cannot accept.
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
+from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.provenance import SourceState
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyChars
 
 
-class MemoryProposalsInput(BaseModel):
+class MemoryProposalsInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     # Narrow the listing: a key prefix (`lesson_`), any-match tags.
@@ -59,13 +65,25 @@ class MemoryProposalsInput(BaseModel):
     # memory_keys, and the namespace's `policy`, with no proposal or graded count read;
     # default off.
     count_only: bool = False
+    # Only the session memories waiting for the caller's review: captures (`source_class`
+    # extracted, a session id) still proposed. In a namespace that is the caller's own
+    # (namespace.get `own`), every capture in it for the single user or a person with
+    # ADMIN on it; otherwise the captures the caller wrote. Default false.
+    mine: bool = False
+    # With mine: when the caller was last offered a review, in an earlier session. With
+    # count_only, `expiring_3d` counts the waiting session memories last written before it
+    # that the expiry rule drops within 3 days; on a page, each such proposal has
+    # `expiring`. UTC; a later instant counts as now. None (the default): none is expiring.
+    offered_before: datetime | None = None
+    # With count_only and mine: also count `corrected_7d` (one more read). Default false.
+    corrected: bool = False
 
 
 class ProposalAdviceReason(BaseModel):
     # What holds for the proposal: `policy_ready`, `policy_reject`, `contradicts_fact`,
     # `harm_reported`, `usage_unread`, `sensitive`, `checks_required`, `policy_unmet`,
-    # `untested`, `stale`, `source_unavailable` or `same_text_pending`. A client shows a
-    # code it does not know by its title.
+    # `untested`, `stale`, `proposal_changed`, `source_unavailable` or
+    # `same_text_pending`. A client shows a code it does not know by its title.
     code: str
     # The words for it, at most 30 characters.
     title: str
@@ -86,6 +104,10 @@ class ProposalChecks(BaseModel):
     # True when the suite is required: `memory.proposal_decide` then accepts the proposal
     # only in the state `satisfied`.
     required: bool = False
+    # The current revision's cases whose pinned evidence changed or is gone, with or
+    # without a deciding set, left out of its counts; with no failing case the content
+    # cannot read `satisfied` until the suite pins the current evidence.
+    drifted: int = 0
 
 
 class CitedDocument(BaseModel):
@@ -134,11 +156,13 @@ class ProposalSource(BaseModel):
     # `derived`, `imported` or `external`; "" for a row with none.
     source_class: str = ""
     # What the trace names: `conversation`, `learning`, `run`, `contrast` (two sessions
-    # compared), `document`, `extracted`, `observed`, `consolidated`, `app` (an
-    # application's own `<scheme>://` trace), `other`, or `manual` for a row with no trace.
+    # compared), `document`, `memory` (a memory of another namespace), `extracted`,
+    # `observed`, `consolidated`, `app` (an application's own `<scheme>://` trace),
+    # `other`, or `manual` for a row with no trace.
     kind: str = ""
-    # The ids the trace names, in its order: a thread, a candidate, a run, two sessions
-    # or a document address. Empty unless `state` is `readable`.
+    # The ids the trace names, in its order: a thread, a candidate, a run, two sessions,
+    # a document address or a memory's `<namespace>/<key>`. Empty unless `state` is
+    # `readable`.
     refs: list[str] = Field(default_factory=list, max_length=2)
     # `readable`: the caller can read every id of `refs`. `unavailable`: at least one
     # does not exist or the caller may not read it; the two are not told apart.
@@ -146,6 +170,26 @@ class ProposalSource(BaseModel):
     # `not_recorded`: the row has no trace. "" when the state could not be read
     # (`degraded` then names `sources_unread`).
     state: SourceState = ""
+
+
+# The replaced memories a proposal names (`MemoryProposal.replaces`).
+REPLACES_SHOWN = 5
+
+
+class ReplacedMemory(BaseModel):
+    memory_id: str
+    # The stored content hash; "" for a high row.
+    content_sha256: str = ""
+    # The first 400 characters of the value; "" for a high row.
+    value_preview: Annotated[str, CONTENT] = ""
+    # Pinned, locked or a definition: a keep cannot supersede it, so it is flagged beside
+    # the kept memory; revise it with the kept text instead (memory.update_by_id).
+    by_edit: bool = False
+    # The tags to send when revising it with the kept or the user's text
+    # (memory.update_by_id `tags`): its own tags and the session memory's roles joined
+    # with the user's, without decision:proposed. [] for a high row, which is never
+    # revised.
+    kept_tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
 
 
 class MemoryProposal(BaseModel):
@@ -164,18 +208,29 @@ class MemoryProposal(BaseModel):
     # The first 400 characters of the value; "" for a high row, read by key (memory.get),
     # and for a row whose text the listing did not read, whose `citation_check` then
     # says `unavailable`.
-    value_preview: str = ""
+    value_preview: Annotated[str, CONTENT] = ""
     # Sensitivity tier ('' | low | medium | high).
     sensitivity: str = ""
-    tags: list[str] = Field(default_factory=list)
+    tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     created_at: str = ""
-    # Graded runs that relied on it (run.complete memories_used + run.grade).
+    # Graded runs that relied on its current text (run.complete memories_used +
+    # run.grade): the runs that named its key and started at or after that text was
+    # first written.
     graded_passes: int = 0
+    # Failed graded runs that relied on its current text.
     graded_fails: int = 0
+    # The newest grade among the runs of its current text; "" when none counts.
     last_graded_at: str = ""
+    # Graded runs that relied on the key and started before the proposal's current text
+    # was written. They count toward neither `graded_passes` nor `graded_fails`.
+    graded_set_aside: int = 0
     # Self-reported usage (run.complete / memory.outcome counters).
     used_count: int = 0
     harm_count: int = 0
+    # How often its text was said: 1, plus each time a session said it again (an exact
+    # repeat folded into it, from the usage totals' evidence count). 0 when the counts
+    # were not read.
+    seen_count: int = 0
     # What the policy thresholds say: `accept` = enough passes for a person to review,
     # `reject` = at the fail limit, "" = neither.
     ready: Literal["", "accept", "reject"] = ""
@@ -195,11 +250,12 @@ class MemoryProposal(BaseModel):
     # `checks_unread`), and for a token narrowed below the namespace.
     checks: ProposalChecks | None = None
     # The namespace a copy rule's run copied the proposal's text from, as stored on its
-    # row. "" for a proposal no rule's run wrote, and for text proposed again or revised
-    # at the key of a run's proposal.
+    # row. "" for a proposal no rule's run wrote, for text proposed again or revised at the
+    # key of a run's proposal, and for a source the caller does not read.
     copied_from: str = ""
-    # `<rule_id>@<revision>` of the copy rule whose run wrote the proposal's text. Set
-    # and "" with `copied_from`.
+    # `<rule_id>@<revision>` of the copy rule whose run wrote the proposal's text. "" for
+    # a proposal no rule's run wrote, and set without `copied_from` for a source the
+    # caller does not read.
     copy_rule: str = ""
     # The proposal's citations, checked now under the caller's token. None for a
     # proposal that cites nothing and for a `high` row; a proposal whose text the
@@ -217,6 +273,31 @@ class MemoryProposal(BaseModel):
     same_text_keys: list[str] = Field(default_factory=list)
     # How many other keys hold the same text, also past the five listed.
     same_text_total: int = 0
+    # With mine: the tags a keep of it stores, and an edit of it should send (its tags
+    # without decision:proposed, its roles joined with the user's).
+    kept_tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    # On a session memory, in a namespace that is the caller's own: the live memories its
+    # writer wrote under the key it was captured over (or a sibling of it) that keeping
+    # it replaces: each superseded and restorable, except a `by_edit` one, which the keep
+    # flags and only an edit replaces. One retired since stands for the memory that
+    # replaced it. At most `REPLACES_SHOWN`; `replaces_total` counts them all.
+    replaces: list[ReplacedMemory] = Field(default_factory=list, max_length=REPLACES_SHOWN)
+    replaces_total: int = 0
+    # How many memories accepting it flags as conflicting beside it. On a session memory
+    # in a namespace that is the caller's own: the live or waiting memories it does not
+    # replace (another writer's, another key's, or a `by_edit` one). On any other
+    # proposal: those of its `conflict_with` still live or waiting.
+    flagged_total: int = 0
+    # With mine and offered_before: last written before it, and dropped by the expiry rule
+    # within 3 days.
+    expiring: bool = False
+    # Who said it, from its `source_role:` tags, as on memory.get; "" for a row with none.
+    said_by: SaidBy = ""
+    # decided | undecided | "", from its tags, type, pin and attestation, as on memory.get.
+    stage: MemoryStage = ""
+    # The one parenthetical a printed line carries before its text, `(undecided)` or
+    # `(undecided, said=assistant)`; "" for none. The answer's `legend` explains it.
+    label: str = ""
 
 
 class MemoryProposalsOutput(BaseModel):
@@ -230,6 +311,18 @@ class MemoryProposalsOutput(BaseModel):
     next_cursor: str = ""
     # The namespace's proposal policy: `mode` (manual / auto) and thresholds.
     policy: ProposalPolicy = Field(default_factory=ProposalPolicy)
+    # With count_only and mine: the waiting session memories `mine` counts that were last
+    # written before offered_before and are dropped by the expiry rule within 3 days. 0
+    # otherwise.
+    expiring_3d: int = 0
+    # With count_only, mine and corrected: the session memories `mine` covers that were
+    # deleted in this namespace in the last 7 days. 0 otherwise.
+    corrected_7d: int = 0
+    # With mine: the deployment's memory_capture_proposal_ttl_days, the days an offered
+    # session memory waits before it is dropped. 0 otherwise.
+    capture_ttl_days: int = 0
+    # One line explaining the labels the page's proposals carry; "" when none carries one.
+    legend: str = ""
 
 
 class MemoryProposalDecideInput(BaseModel):
@@ -239,13 +332,16 @@ class MemoryProposalDecideInput(BaseModel):
     # proposal is left as is and reported.
     memory_keys: list[str] = Field(min_length=1, max_length=500)
     # `accept` makes each proposal live (`active`, or `conflicted` when contradicted
-    # on trial); `reject` sets it `rejected`.
-    decision: Literal["accept", "reject"]
-    # Binds either decision to the text the reviewer read: for each key the
-    # `content_sha256` of that read, from `memory.get_by_id` to accept, from it or from
-    # `memory.proposals` to reject. A key with no hash is left undecided
-    # (`hash_required`); among several pending rows of a key, the hash names the one.
-    approved_sha256: dict[str, str] = Field(default_factory=dict, max_length=500)
+    # on trial); `reject` sets it `rejected`; `reopen` sets a rejected proposal waiting
+    # again.
+    decision: Literal["accept", "reject", "reopen"]
+    # Required to decide a key: its `content_sha256` for the text the reviewer read, as
+    # `memory.get_by_id` or `memory.proposals` served it; a key with no hash is left
+    # undecided (`hash_required`). An accept takes the hash `memory.get_by_id` served, a
+    # reject that one or the one `memory.proposals` served, and a reopen the hash the
+    # proposal held when it was rejected (the `content_sha256` the listing served).
+    # Among several rows of a key, the hash names the one.
+    approved_sha256: dict[str, str] = Field(default_factory=dict, max_length=500, fail_fast=True)
     # Why; stored as the rejection reason on `reject` ("proposal rejected" when empty).
     reason: str = Field(default="", max_length=512)
 
@@ -253,20 +349,28 @@ class MemoryProposalDecideInput(BaseModel):
 class MemoryProposalDecision(BaseModel):
     memory_key: str
     decided: bool
-    # The row's status after the call ('' = no such key).
+    # The row's status after the call ('' = no such key); `proposed` after a reopen.
     status: str = ""
     # Why the key was left as it is, as a sentence; "" when decided.
     reason: str = ""
     # The same as a word: "" when decided, else `not_found`, `not_proposed`,
     # `hash_required`, `changed` (the hash names no pending row of the key), `ambiguous`
-    # (several pending rows match), `not_independent` (the reviewer proposed it),
+    # (several pending rows match), `not_independent` (the reviewer proposed it, and the
+    # namespace's review rule is on or the call is not the reviewer's own),
     # `proposer_unknown`, `value_refused` (an earlier deletion refuses the text, which
-    # no decision writes) or `checks_required` (the suite that covers the key is required
-    # and its checks are not satisfied for this content). A client shows a code it does
-    # not know by `reason`.
+    # no decision writes), `checks_required` (the suite that covers the key is required
+    # and its checks are not satisfied for this content), `not_writer` (outside an
+    # administrator's review, a caller decides only the session memories it wrote, in a
+    # namespace that is its own) or `not_rejected` (a reopen found no rejected proposal
+    # under the key). A client shows a code it does not know by `reason`.
     code: str = ""
     # The row decided or judged; "" when the key named none.
     memory_id: str = ""
+    # True when the reviewer accepted a proposal they made, which the namespace's review
+    # rule `off` allows from the dashboard, the CLI or an SDK, never over an agent's tool
+    # connection. Such an acceptance records no verifier, and its audit row says
+    # `self_accepted`.
+    self_accepted: bool = False
     # The accepted row's citations, checked after the decision under the caller's
     # token. None for a rejection, a key left undecided and a row that cites nothing.
     # It reports; it holds no acceptance back.

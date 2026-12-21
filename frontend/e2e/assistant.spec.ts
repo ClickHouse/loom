@@ -121,35 +121,35 @@ const INVENTORY = {
 const TAG = "billing-and-invoicing-for-enterprise-accounts";
 const LONG_URI = `https://example.com/${"specs/".repeat(30)}billing.pdf`;
 
-// The chunking draft's sample: the spec and the deck cut again at size 12000. The deck's
-// chunks were written at size 6000 under the earlier embedder, whose limit they fit; cut at
-// 12000 for gemini-embedding-001 (2048 tokens) two of its inputs are over, so the
-// over-the-limit rule drafts the largest smaller size that fits, 6000 (9000 is still over).
+// The chunking draft's sample: six prose documents cut again at a 400-token window. The
+// deck's long sections make 4 of the 11 sampled sections more windows than the largest
+// window gemini-embedding-001 allows (1474 tokens) would, more than a quarter, so the rule
+// drafts the smallest larger window that keeps three quarters whole, 800 (592 still cuts 3).
 const CUT_NOW = {
-  size: 12000,
-  stride: 9600,
-  chunks: 10,
+  content_class: "prose",
+  window_tokens: 400,
+  stride_share: 0.82,
+  chunks: 16,
   min_chars: 120,
   median_chars: 900,
-  p90_chars: 11200,
-  max_chars: 12000,
+  p90_chars: 1600,
+  max_chars: 1650,
   sections: 11,
-  sections_cut: 1,
-  max_input_tokens: 3050,
-  over_input_limit: 2,
+  sections_cut: 4,
+  max_input_tokens: 398,
 };
 const CUT_PROPOSED = {
-  size: 6000,
-  stride: 4800,
+  content_class: "prose",
+  window_tokens: 800,
+  stride_share: 0.82,
   chunks: 12,
   min_chars: 120,
   median_chars: 1000,
-  p90_chars: 6000,
-  max_chars: 6000,
+  p90_chars: 3200,
+  max_chars: 3300,
   sections: 11,
   sections_cut: 1,
-  max_input_tokens: 1530,
-  over_input_limit: 0,
+  max_input_tokens: 790,
 };
 
 // knowledge.inspect as the server builds it (server/knowledge/app/inspect.py), with long
@@ -493,56 +493,45 @@ const TUNE = {
       id: "9c0d3a71e5b24f68",
       target: "settings.knowledge_chunking",
       scope: "every namespace of this deployment (a deployment setting)",
-      title: "Cut documents into chunks of 6000 characters",
+      title: "Cut prose documents into windows of 800 tokens",
       rationale:
-        "Of 2 documents of dev/personal-alice cut again at the current values, 2 of 10 sampled chunks have an embedding input over gemini-embedding-001's 2048-token limit (the largest is 3050), which the provider refuses, so a write cut like them fails. At size 6000 and stride 4800 the same sample makes 12 chunks (now 10), cuts 1 of 11 sections (now 1) and its largest embedding input is 1530 tokens (now 3050). The stride keeps its ratio to the size.",
-      current: "knowledge_chunk_size=12000, knowledge_chunk_stride=9600",
+        "Of 6 documents of dev/personal-alice cut again at the current values, 6 are prose, and the window cuts 4 of 11 sampled sections of prose documents into more windows than the largest window gemini-embedding-001 allows would, so a search hit returns part of a section. At 800 tokens the same documents make 12 windows (now 16), cut 1 of 11 sections (now 4) and the largest window holds 790 tokens (now 398).",
+      current: "knowledge_window_tokens_prose=400",
       current_revision: null,
-      proposed: "knowledge_chunk_size=6000, knowledge_chunk_stride=4800",
+      proposed: "knowledge_window_tokens_prose=800",
       evidence: {
         finding_codes: [],
         supporting_count: 1,
         supporting: [],
-        counter_count: 1,
+        counter_count: 5,
         documents: [DECK_URI],
       },
       affected_agents: ["a-very-long-agent-name-from-a-client-config"],
       affected_agents_total: 1,
       effect: "future",
       historical:
-        "Documents already stored keep their chunks. A text document is cut again by the rechunk command; an ingested one only by downloading its original, uploading it again and ingesting it (the rechunk command would turn it into a text document). Each is a separate action with its own approval.",
-      // server/knowledge/app/tune.py _CHUNKS_REFS.
+        "Documents already stored keep their chunks. A text document is cut again by the rechunk command; an ingested one only by downloading its original, uploading it again and ingesting it (the rechunk command skips it). Each is a separate action with its own approval.",
+      // server/knowledge/app/tune.py: _CHUNKS_REFS, then the class's setting.
       refs: [
         "loom rechunk --org <org> --namespace <namespace> --apply",
         "GET /v1/knowledge.download",
         "POST /v1/knowledge.upload",
         "knowledge.ingest",
-        "settings.set knowledge_chunk_size",
-        "settings.set knowledge_chunk_stride",
         "expected",
+        "settings.set knowledge_window_tokens_prose",
       ],
       apply: {
         op: "settings.set",
         via: "admin_route",
-        args: { name: "knowledge_chunk_size", value: 6000, expected: 12000 },
+        args: { name: "knowledge_window_tokens_prose", value: 800, expected: 400 },
         args_complete: true,
         required_role: "platform_admin",
         guard: "The value it was drafted against: the change is refused when the value in force is no longer that one.",
       },
-      apply_also: [
-        {
-          op: "settings.set",
-          via: "admin_route",
-          args: { name: "knowledge_chunk_stride", value: 4800, expected: 9600 },
-          args_complete: true,
-          required_role: "platform_admin",
-          guard:
-            "The value it was drafted against: the change is refused when the value in force is no longer that one.",
-        },
-      ],
+      apply_also: [],
       preview: { before: CUT_NOW, after: CUT_PROPOSED },
       limits:
-        "The settings are the deployment's: every namespace's next writes are cut at them, and the evidence is this namespace's sample. A longer chunk keeps more of a section in one vector and a shorter one less; what either does to search quality is not measured here, which a paired search benchmark shows. Until both settings are set, a write uses a stride of at most the size.",
+        "The setting is the deployment's: every namespace's next documents of the class are windowed at it, and the evidence is this namespace's sample. A longer window keeps more of a section in one vector and a shorter one less; what either does to search quality is not measured here, which a paired search benchmark shows.",
     },
     {
       id: "4f1e8b2c7a903d56",
@@ -599,12 +588,13 @@ const TUNE = {
   // namespace_tune_document_sample (default 50) and MAX_SAMPLE_CHARS (8 Mi).
   chunking: {
     cap: 50,
-    population: 2,
-    documents: 2,
+    population: 6,
+    documents: 6,
     unread: 0,
-    load_cap: 8 * 1024 * 1024,
+    load_cap: 1024 * 1024,
     embedder_model: "gemini-embedding-001",
-    input_token_limit: 2048,
+    input_token_limit: 1638,
+    classes: { prose: 6 },
     current: CUT_NOW,
   },
   guide_revision: 2,
@@ -797,4 +787,84 @@ test("an old link to the Memories Insights tab opens the audit card, nothing ask
   await expect.poll(() => audit.length).toBeGreaterThan(0);
   await expect(page).not.toHaveURL(/section=/);
   await expect(page.locator("[data-card='namespace.audit']")).toBeVisible();
+});
+
+test("the worklist card says what its answer is missing and lists a kind in full", async ({ page }) => {
+  const conflict = (n: number) => ({
+    kind: "conflict",
+    memory_key: `deploy/window-${n}`,
+    memory_id: `c${n}`,
+    version: 3,
+    agent: "claude-code",
+    user_id: "-",
+    session_id: "-",
+    source_class: "direct",
+    sensitivity: "normal",
+    updated_at: "2026-11-01T10:00:00",
+    served_count: 4,
+    served_agents: 2,
+    last_served_at: "2026-11-01T09:00:00",
+    used_count: 0,
+    harm_count: 0,
+    verified_by: "",
+    verified_at: null,
+  });
+  const rows = (n: number) => Array.from({ length: n }, (_, i) => conflict(i));
+  const NOTE = "namespace.worklist: kind_unavailable (review)";
+  const answer = (listed: number, more: object = {}) => ({
+    org: "dev",
+    namespace: "personal-alice",
+    computed_at: "2026-11-01T10:00:00",
+    window_days: 30,
+    kinds: [
+      {
+        kind: "conflict",
+        total: 12,
+        truncated: listed < 12,
+        reason: "The row contradicts another live row. An admin of the namespace settles the pair.",
+        settle_op: "conflicts.resolve",
+        settle_role: "admin",
+        listing_role: "viewer",
+      },
+    ],
+    items: rows(listed),
+    entries: [],
+    served_recorded: true,
+    served_covers: "The served count holds retrieval reads by a named agent or consumer.",
+    ...more,
+  });
+  await installAssistant(page, { width: 360 });
+  const posted: Array<Record<string, unknown>> = [];
+  // The card's read names its scope alone; List all names the kind and the op's largest limit.
+  await page.route("**/v1/namespace.worklist", (r) => {
+    const body = r.request().postDataJSON();
+    posted.push(body);
+    return r.fulfill({
+      json: body.kinds
+        ? answer(12)
+        : answer(10, {
+            not_listed: [{ kind: "review", cause: "unavailable", listing_role: "viewer", code: "OVERLOADED" }],
+            degraded: [NOTE],
+          }),
+    });
+  });
+  await choose(page, "What waits for a decision here?");
+  const card = page.locator("[data-card='namespace.worklist']");
+  const notes = card.getByRole("status").filter({ hasText: "Part of this answer is missing:" });
+  await expect(notes).toContainText(NOTE);
+  await expect(card.getByText("Reviews: could not be read.")).toBeVisible();
+  const conflicts = card.locator("[data-kind='conflict']");
+  await expect(conflicts.getByRole("status")).toHaveText("Showing 5 of 12");
+  await expect(conflicts.locator("li[data-row]")).toHaveCount(5);
+  await fits(page);
+
+  await conflicts.getByRole("button", { name: "List all: Conflicts" }).click();
+  await expect(conflicts.locator("li[data-row]")).toHaveCount(12);
+  await expect(conflicts.getByRole("button", { name: /^(List all|Retry)/ })).toHaveCount(0);
+  await expect(conflicts.getByRole("status")).toHaveCount(0);
+  expect(posted).toHaveLength(2);
+  expect(posted[0]).not.toHaveProperty("kinds");
+  expect(posted[0]).not.toHaveProperty("limit");
+  expect(posted[1]).toMatchObject({ org: "dev", namespace: "personal-alice", kinds: ["conflict"], limit: 100 });
+  await fits(page);
 });

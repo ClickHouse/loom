@@ -99,6 +99,47 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "islands — a lane module outside the stamp like lang_go.py; rows arrive by a "
         "targeted backfill"
     ),
+    "lang_csharp.py": (
+        "C# types, members, call sites, `new` and base lists — a lane module outside the "
+        "stamp like lang_ruby.py; rows arrive by `loom code backfill --languages csharp "
+        "--embed`"
+    ),
+    "lang_kotlin.py": (
+        "Kotlin types, functions, call sites, supertypes and import candidates — a lane "
+        "module outside the stamp like lang_ruby.py; rows arrive by `loom code backfill "
+        "--languages kotlin --embed`"
+    ),
+    "lang_swift.py": (
+        "Swift types, protocols, extensions, members, call sites, constructions and "
+        "inheritance clauses — a lane module outside the stamp like lang_csharp.py; rows "
+        "arrive by `loom code backfill --languages swift --embed`"
+    ),
+    "lang_scala.py": (
+        "Scala types, objects, traits, functions, call sites, constructions, supertypes and "
+        "imports — a lane module outside the stamp like lang_kotlin.py; rows arrive by `loom "
+        "code backfill --languages scala --embed`"
+    ),
+    "lane_tree.py": (
+        "the iterative walk the grammar lanes outside the stamp share (lang_csharp.py, "
+        "lang_kotlin.py, lang_swift.py, lang_php.py, lang_scala.py): declarations, reference "
+        "sites and include specifiers, and the route facet collector of cs_routes.py, "
+        "php_routes.py and java_routes.py; its rows arrive with its lanes' backfills"
+    ),
+    "cs_routes.py": (
+        "ASP.NET Core attribute routes and minimal-API registrations as `http_route` facets "
+        "of the C# lane (lang_csharp.facets); rows arrive by `loom code backfill "
+        "--languages csharp --embed`, which re-reads every C# file"
+    ),
+    "php_routes.py": (
+        "Laravel route registrations and Symfony route attributes and annotations as "
+        "`http_route` facets of the PHP lane (lang_php.facets); rows arrive by `loom code "
+        "backfill --languages php --embed`, which re-reads every PHP file"
+    ),
+    "lang_php.py": (
+        "PHP types, functions, call sites, `new`, bases, trait uses and use / require "
+        "candidates — a lane module outside the stamp like lang_csharp.py; rows arrive by "
+        "`loom code backfill --languages php --embed`"
+    ),
     "lang_lua.py": (
         "lua functions, call sites and require candidates — a lane module outside the "
         "stamp like lang_proto.py; rows arrive by a targeted backfill"
@@ -119,9 +160,32 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "Go template / Helm scanner: defines, manifest documents, include "
         "sites and chart dependencies; applied by a targeted backfill, never a heal"
     ),
+    "java_annotations.py": (
+        "Java annotations and the string constants their values and the functional routes' "
+        "arguments name, read for java_routes.py and java_clients.py; rows arrive by `loom "
+        "code backfill --paths-file` over the Java files and by `loom code backfill "
+        "--contract-facets`"
+    ),
+    "java_clients.py": (
+        "Java declarative HTTP client interfaces as `http_call` facets, read by "
+        "contract_facets.py; rows arrive by `loom code backfill --contract-facets`"
+    ),
+    "java_routes.py": (
+        "Spring, JAX-RS and Micronaut annotation routes and Spring functional routes as "
+        "`http_route` facets of a Java file, and the method mappings java_clients.py reads; "
+        "rows arrive by `loom code backfill --paths-file` over the Java files and by `loom "
+        "code backfill --contract-facets`"
+    ),
     "lang_java.py": (
-        "Java parser: types, methods, constructors, imports and the SQL "
-        "islands; applied by a targeted backfill, never a heal"
+        "Java parser: types, methods, constructors, imports resolved by jvm_imports, "
+        "supertypes bound under F1 and the SQL islands; applied by a targeted backfill, "
+        "never a heal"
+    ),
+    "jvm_imports.py": (
+        "the JVM import ladder of lang_java.py, lang_kotlin.py and lang_scala.py: source "
+        "roots and candidate files, and the files a type name can come from (F1); rows "
+        "arrive with those lanes' re-reads (`loom code backfill --paths-file`, "
+        "`--languages scala`)"
     ),
     "lang_sql_columns.py": (
         "column-level lineage — column symbols, column_read / column_write "
@@ -266,6 +330,25 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "decorator and registration routers become `http_route` facet rows, dispatched from "
         "ingest.py; a stamp heal cannot add facets to rows that never carried them, so route "
         "files are re-chunked by `loom code backfill --paths-file`"
+    ),
+    "contract_facets.py": (
+        "the contract facts of a file (HTTP client calls, IDL definitions and references, "
+        "package manifests and imports) as facet rows, dispatched from ingest_chunks.py; a "
+        "stamp heal cannot add facets to rows that never carried them, so files gain them "
+        "by `loom code backfill --contract-facets`"
+    ),
+    "http_calls.py": (
+        "HTTP client call sites as `http_call` facets for TypeScript, JavaScript, Python, "
+        "Go and Java, read by contract_facets.py; repaired by "
+        "`loom code backfill --contract-facets`"
+    ),
+    "idl_keys.py": (
+        "protobuf, Thrift and GraphQL definition and reference keys as `idl_def` / `idl_ref` "
+        "facets, read by contract_facets.py; repaired by `loom code backfill --contract-facets`"
+    ),
+    "package_keys.py": (
+        "published package manifests and package imports as `pkg_export` / `pkg_import` "
+        "facets, read by contract_facets.py; repaired by `loom code backfill --contract-facets`"
     ),
     "name_scope.py": (
         "which repo-wide candidates a call site may bind to, by language class: "
@@ -608,8 +691,11 @@ def test_a_namespace_at_the_combined_stamp_without_stage_keys_heals_every_stage(
     """No stage key can say which stage is current, so every stage heals and
     completion records the keys; the next pass is silent."""
     repo = _Repo(["src/a.cpp", "src/b.cpp"], _state("s1"))
-    batches, _ = _run(repo, stamp="s1")
-    assert batches == [(["src/a.cpp", "src/b.cpp"], frozenset(STAGES))]
+    batches, _ = _run(repo, stamp="s1", passes=2)
+    assert batches == [
+        (["src/a.cpp", "src/b.cpp"], frozenset(STAGES)),
+        (["src/a.cpp", "src/b.cpp"], frozenset({"edge", "guard"})),
+    ]
     assert repo.stage_values() == CUR
     repo.writes.clear()
     batches, _ = _run(repo, stamp="s1")
@@ -623,10 +709,12 @@ def test_a_migration_without_stage_keys_heals_every_stage() -> None:
         ["src/a.cpp", "src/b.cpp", "src/c.cpp", "src/d.cpp"],
         _state("s0", {"target": "s1", "cursor": 2, "total": 4}),
     )
-    batches, _ = _run(repo, stamp="s1", per_pass=2, passes=2)
+    batches, _ = _run(repo, stamp="s1", per_pass=2, passes=4)
     assert batches == [
         (["src/a.cpp", "src/b.cpp"], frozenset(STAGES)),
         (["src/c.cpp", "src/d.cpp"], frozenset(STAGES)),
+        (["src/a.cpp", "src/b.cpp"], frozenset({"edge", "guard"})),
+        (["src/c.cpp", "src/d.cpp"], frozenset({"edge", "guard"})),
     ]
     assert repo.state["extractor_stamp"]["value"] == "s1"
     assert repo.stage_values() == CUR, "completion records the stage keys"
@@ -730,6 +818,77 @@ def test_an_edge_move_heals_chunk_edge_and_guard_and_a_parse_move_heals_everythi
     )
     batches, _ = _run(repo, stamp="s2")
     assert batches[0][1] == frozenset(STAGES)
+
+
+def test_a_symbol_move_walks_the_edges_again_before_the_stamp_completes() -> None:
+    """A caller that sorts before its definer resolved while the symbol walk had not yet
+    reached the definition: once every path's symbols are re-derived, the edge and guard
+    stages walk the paths again from the first, and only then does the stamp complete."""
+    old = {"chunk": "c0", "symbol": "s0", "edge": "e0", "guard": "g0"}
+    paths = ["a/caller.cpp", "b/lib.cpp"]
+    repo = _Repo(paths, _state("s1", stages=old))
+    batches, _ = _run(repo, stamp="s2")
+    assert batches == [(paths, frozenset(STAGES))]
+    assert repo.state["extractor_stamp"]["value"] == "s1", "not complete yet"
+    walk = repo.stamp_writes()[-1][2]
+    assert (walk["target"], walk["stages"], walk["through"], walk["cursor"]) == (
+        "s2",
+        ["edge", "guard"],
+        "",
+        0,
+    )
+    assert repo.stage_values() == old, "no stage key moves before the edge walk completes"
+    from server.code.app.symbol import impact
+
+    with (
+        patch.object(impact, "stage_stamps", return_value=dict(CUR)),
+        patch.object(impact, "extractor_stamp", return_value="s2"),
+    ):
+        assert impact._stage_of(repo.state).converged, "code.impact places every file's lines"
+    batches, _ = _run(repo, stamp="s2")
+    assert batches == [(paths, frozenset({"edge", "guard"}))]
+    assert repo.state["extractor_stamp"]["value"] == "s2"
+    assert repo.stamp_writes()[-1][2]["completed"] is True
+    assert repo.stage_values() == CUR
+    repo.writes.clear()
+    batches, _ = _run(repo, stamp="s2")
+    assert batches == [] and repo.writes == []
+
+
+def test_a_stamp_that_moves_back_during_the_edge_walk_heals_every_stage() -> None:
+    """The stage keys stay at the stamps the namespace last converged on until the edge
+    walk completes, so a build back on those stamps re-plans as it would mid-walk: no
+    stage key explains the move, and every stage heals, edges included."""
+    old = {"chunk": "c0", "symbol": "s0", "edge": "e0", "guard": "g0"}
+    paths = ["a/caller.cpp", "b/lib.cpp"]
+    repo = _Repo(paths, _state("s1", stages=old))
+    _run(repo, stamp="s2")
+    assert repo.stamp_writes()[-1][2]["stages"] == ["edge", "guard"]
+    batches, _ = _run(repo, stamp="s1", stages=old)
+    assert batches == [(paths, frozenset(STAGES))]
+
+
+def test_a_symbol_move_with_no_files_in_its_families_completes_in_one_pass() -> None:
+    """A heal of the Python family in a namespace of C++ files walks no path, so it has no
+    edges to walk again: the stamp completes on the pass that finds the walk empty."""
+    old = {"chunk": "c0", "symbol": "s0", "edge": "e0", "guard": "g0"}
+    walk = {"target": "s2", "stages": sorted(STAGES), "languages": ["python"], "through": ""}
+    repo = _Repo(["src/a.cpp", "src/b.cpp"], _state("s1", walk, stages=old))
+    batches, _ = _run(repo, stamp="s2")
+    assert batches == []
+    assert repo.state["extractor_stamp"]["value"] == "s2"
+    assert repo.stage_values() == CUR
+
+
+def test_a_move_that_leaves_the_symbols_completes_in_one_walk() -> None:
+    repo = _Repo(
+        ["src/a.cpp"],
+        _state("s1", stages={"chunk": "c0", "symbol": "s1", "edge": "e0", "guard": "g0"}),
+    )
+    batches, _ = _run(repo, stamp="s2")
+    assert batches == [(["src/a.cpp"], frozenset({"chunk", "edge", "guard"}))]
+    assert repo.state["extractor_stamp"]["value"] == "s2"
+    assert repo.stage_values() == CUR
 
 
 def test_a_namespace_recorded_before_the_guard_stage_heals_the_guard_stage_only() -> None:

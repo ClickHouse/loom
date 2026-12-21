@@ -1,13 +1,23 @@
-"""The hook contract uses requests and replies served by the existing wire models."""
+"""The hook contract uses requests and replies served by the existing wire models, and the
+plugin's primer bundle and skill name the fields the code ops take and serve."""
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
 
+from server.code.api.models_read import (
+    BundleBlock,
+    BundleFile,
+    CodeReadInput,
+    CodeReadOutput,
+    CountBlock,
+)
+from server.code.api.models_rename import CodeRenamePlanInput, CodeRenamePlanOutput
 from server.code.api.models_search import QUERY_MAX_CHARS, CodeSearchInput, CodeSearchOutput
 from server.code.api.models_symbol import (
     CodeCallersInput,
@@ -17,19 +27,21 @@ from server.code.api.models_symbol import (
     CodeSymbolInput,
     CodeSymbolOutput,
 )
+from server.code.app.index.ingest_chunks import chunks_and_facets
 from server.code.app.index.ingest_parse import _PARSERS, parse_file
 from server.code.app.search import priors, rerank, shape
 from server.code.app.search.definitions import _traces
 from server.code.app.search.state import CodeSearchResult
 from server.code.app.symbol import neighbours
-from server.code.domain import deadline
+from server.code.domain import bundle, deadline
 from server.code.domain.extract import lang_detect, treesitter
 from server.code.domain.extract.chunker import chunk_file
 from server.code.domain.index import verdicts
-from server.code.domain.units import CodeUnit
+from server.code.domain.units import CHARS_PER_TOKEN, CodeUnit
 from server.settings import Settings
 
-_FIXTURES = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin/tests/fixtures"
+_PLUGIN = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin"
+_FIXTURES = _PLUGIN / "tests/fixtures"
 _PY = b'''\
 import os
 from helpers import retry
@@ -75,13 +87,99 @@ workflow = Workflow.Config(
     enable_report=True,
 )
 """
-_KT = b"""\
-class S3Uploader {
-    fun upload(bucket: String, key: String) {
-        withRetries(3) { client.putObject(bucket, key) }
+_EX = b"""\
+defmodule S3Uploader do
+  def upload(bucket, key) do
+    with_retries(3, fn -> Client.put_object(bucket, key) end)
+  end
+end
+"""
+# A file of each language whose preamble alone the hook leaves out, by language: the
+# lane's grammar module and the source, a class constant above the class's one method.
+_LANE_SOURCES = {
+    "csharp": (
+        "tree_sitter_c_sharp",
+        b"""\
+using System;
+
+namespace Upload;
+
+public class S3Uploader
+{
+    public const int Attempts = 3;
+
+    public void Put(string key)
+    {
+        Console.WriteLine(key);
     }
 }
-"""
+""",
+    ),
+    "php": (
+        "tree_sitter_php",
+        b"""\
+<?php
+
+namespace Upload;
+
+class S3Uploader
+{
+    private const ATTEMPTS = 3;
+
+    public function put(string $key): void
+    {
+        echo $key;
+    }
+}
+""",
+    ),
+    "kotlin": (
+        "tree_sitter_kotlin",
+        b"""\
+package upload
+
+import java.io.File
+
+class S3Uploader {
+    private val attempts = 3
+
+    fun put(key: String) {
+        println(key)
+    }
+}
+""",
+    ),
+    "swift": (
+        "tree_sitter_swift",
+        b"""\
+import Foundation
+
+class S3Uploader {
+    let attempts = 3
+
+    func put(key: String) {
+        print(key)
+    }
+}
+""",
+    ),
+    "scala": (
+        "tree_sitter_scala",
+        b"""\
+package upload
+
+import scala.util.Try
+
+class S3Uploader {
+    val Attempts = 3
+
+    def put(key: String): Unit = {
+        println(key)
+    }
+}
+""",
+    ),
+}
 
 
 def _intent() -> dict:
@@ -182,15 +280,15 @@ def test_prompt_pack_sends_a_traceback_as_the_frame_lookup_reads_it():
     assert case["max_chars"] == QUERY_MAX_CHARS
 
 
-def test_prompt_pack_holds_to_definitions_only_source_the_index_parses_to_symbols():
+def test_prompt_pack_reads_by_kind_only_source_the_index_parses_to_symbols():
     wire = _intent()
-    held = wire["definition_source_paths"]
-    for path in held:
+    by_kind = [*wire["definition_source_paths"], *wire["lane_source_paths"]]
+    for path in by_kind:
         assert _language(path) in _PARSERS, path
-    # An extension the server reads as one of those languages is held too, or the
-    # fixture names it as a file whose every unit counts.
-    languages = {_language(path) for path in held}
-    named = [path.lower() for path in (*held, *wire["other_paths"])]
+    # An extension the server reads as one of those languages is in one of the two lists
+    # too, or the fixture names it as a file whose every unit counts.
+    languages = {_language(path) for path in by_kind}
+    named = [path.lower() for path in (*by_kind, *wire["other_paths"])]
     for ext in sorted({*treesitter._CPP_EXTS, *lang_detect.LANG_BY_EXTENSION}):
         if _language(f"a{ext}") in languages:
             assert any(path.endswith(ext) for path in named), ext
@@ -205,9 +303,28 @@ def test_prompt_pack_knows_every_chunk_kind_of_a_parsed_file():
     assert {"function", "class_skeleton", "file_header", "other"} <= kinds
     assert kinds <= {*wire["definition_kinds"], "file_header", "other"}
     # A language with no parser has no definition to return: every chunk is `other`.
-    text = parse_file("app/services/S3Uploader.kt", _KT)
+    text = parse_file("lib/s3_uploader.ex", _EX)
     assert text is not None
     assert {chunk.kind for chunk in chunk_file(text)} == {"other"}
+
+
+def test_prompt_pack_leaves_out_only_the_preamble_of_a_lane_file():
+    """In a C#, PHP, Kotlin, Swift or Scala file the hook leaves out the `file_header` and
+    counts every other unit. The language's lane writes the leading imports as that header,
+    a `function` per method and no `class_skeleton`: a class's head and its constant are an
+    `other` unit, where the chunker of Python or Java source writes them into a
+    `class_skeleton`. A file no lane read is line windows, all `other`, with no header
+    (`test_prompt_pack_knows_every_chunk_kind_of_a_parsed_file`)."""
+    wire = _intent()
+    for path in wire["lane_source_paths"]:
+        grammar, source = _LANE_SOURCES[_language(path)]
+        pytest.importorskip(grammar)
+        parsed = parse_file(path, source)
+        assert parsed is not None, path
+        chunks = chunks_and_facets(parsed, path, source, 6000)[0]
+        assert {chunk.kind for chunk in chunks} == {"file_header", "function", "other"}, path
+        constant = [chunk.kind for chunk in chunks if "attempts = 3" in chunk.content.lower()]
+        assert constant == ["other"], path
 
 
 def test_prompt_pack_counts_the_kind_that_holds_fixtures_and_ci_definitions():
@@ -268,3 +385,59 @@ def test_prompt_pack_typed_fixtures_match_the_server_wire_contract():
     assert body_request.include_body
     assert body_request.token_budget == 600
     CodeSymbolOutput.model_validate(wire["symbol_body"]["response"])
+
+
+# The rename line the plugin's skill carries, word for word (its line breaks aside).
+_RENAME_LINE = (
+    "Apply a rename plan by running its `patch_command`, which pipes the whole plan from the "
+    "loom CLI to git apply; do not retype `diff` (a typed patch loses CRLF line endings and "
+    "drifts over long diffs) unless the CLI is missing. A `mentions_count` above 0 means "
+    "comments or strings still name the symbol."
+)
+
+
+def _js_number(source: str, name: str) -> int:
+    """The value of `export const <name> = <digits>;`, which may group them with `_`."""
+    found = re.search(rf"export const {name} = (\d[\d_]*);", source)
+    assert found, f"no {name}"
+    return int(found.group(1))
+
+
+def test_the_skill_applies_a_rename_plan_by_the_fields_the_plan_serves():
+    reference = (_PLUGIN / "skills/loom-code/reference.md").read_text()
+    assert _RENAME_LINE in " ".join(reference.split())
+    skill = (_PLUGIN / "skills/loom-code/SKILL.md").read_text()
+    assert "`loom_code_rename_plan` (`name`, `new_name`)" in skill
+    assert "`patch_command`" in skill
+    assert {"patch_command", "mentions_count", "diff"} <= CodeRenamePlanOutput.model_fields.keys()
+    assert {"name", "new_name", "changed_paths"} <= CodeRenamePlanInput.model_fields.keys()
+
+
+def test_the_primer_bundle_sends_what_code_read_takes_and_reads_what_it_serves():
+    """The session-start hook asks code.read for a count, then a bundle, of the whole
+    repository within a budget the request schema takes, at most what the primer's
+    text can hold at 4 characters a token. tests/session-start.test.mjs asserts that it
+    sends the fixture's requests and reads its replies, an outlined file among them."""
+    lib = (_PLUGIN / "lib/session-start.mjs").read_text()
+    least, most = _js_number(lib, "PRIMER_BUNDLE_MIN"), _js_number(lib, "PRIMER_BUNDLE_MAX")
+    assert least == bundle.MIN_BUDGET < most <= bundle.HTTP_MAX
+    assert most * max(CHARS_PER_TOKEN.values()) == _js_number(lib, "PRIMER_TEXT_MAX")
+    wire = json.loads((_FIXTURES / "code-query-wire.json").read_text())["primer_bundle"]
+    count, read = wire["count"], wire["bundle"]
+    for leg in (count, read):
+        assert leg["request"].keys() <= CodeReadInput.model_fields.keys()
+        assert leg["response"].keys() <= CodeReadOutput.model_fields.keys()
+        for budget in (least, most):
+            CodeReadInput.model_validate({**leg["request"], "token_budget": budget})
+    asked = CodeReadInput.model_validate(count["request"])
+    assert asked.count_only and asked.prefix == ""
+    assert count["request"] == {**read["request"], "count_only": True}
+    assert not CodeReadInput.model_validate(read["request"]).count_only
+    counts = count["response"]["counts"]
+    assert counts.keys() <= CountBlock.model_fields.keys()
+    assert CodeReadOutput.model_validate(count["response"]).counts is not None
+    served = read["response"]["bundle"]
+    assert served.keys() <= BundleBlock.model_fields.keys()
+    assert all(f.keys() <= BundleFile.model_fields.keys() for f in served["files"])
+    block = CodeReadOutput.model_validate(read["response"]).bundle
+    assert block is not None and {f.mode for f in block.files} == {"full", "outline"}

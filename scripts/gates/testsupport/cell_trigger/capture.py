@@ -135,10 +135,10 @@ class Codec:
     def __init__(self, specification):
         self.p = specification
         need(
-            len(self.p["memory_fields"]) == 62
-            and len(set(self.p["memory_fields"])) == 62
+            len(self.p["memory_fields"]) == 65
+            and len(set(self.p["memory_fields"])) == 65
             and set(self.p["memory_types"]) == set(self.p["memory_fields"])
-            and len(self.p["sparse_defaults"]) == 44
+            and len(self.p["sparse_defaults"]) == 45
             and len(self.p["audit_fields"]) == 13,
             "closed protocol",
         )
@@ -432,6 +432,24 @@ class Capture:
         return build
 
 
+def expected_mint_summary(org, namespace, token_path):
+    """The `mint-token --json` summary but its `jti`; a unit test holds the CLI to it."""
+    return dict(
+        subject="benchmark",
+        org=org,
+        namespaces=[namespace],
+        roles=["writer"],
+        ttl_days=1,
+        is_service_account=True,
+        read_scope="namespace",
+        read_user_id="",
+        traffic_class="",
+        consumer="",
+        saves_to="",
+        token_path=str(token_path),
+    )
+
+
 def mint_metadata(context, minted):
     w = Path(context["workdir"])
     with private_stream(w / "mint-summary.stdout") as stream:
@@ -442,19 +460,7 @@ def mint_metadata(context, minted):
     need(type(summary["jti"]) is str and re.fullmatch(r"[a-f0-9]{32}", summary["jti"]), "mint jti")
     equal(
         {k: v for k, v in summary.items() if k != "jti"},
-        dict(
-            subject="benchmark",
-            org=context["org"],
-            namespaces=[context["namespace"]],
-            roles=["writer"],
-            ttl_days=1,
-            is_service_account=True,
-            read_scope="namespace",
-            read_user_id="",
-            traffic_class="",
-            consumer="",
-            token_path=str(w / "writer.jwt"),
-        ),
+        expected_mint_summary(context["org"], context["namespace"], w / "writer.jwt"),
     )
     with private_stream(w / "writer.jwt") as stream:
         token = stream.read(16385)
@@ -938,16 +944,6 @@ class Workload:
                         )
                     )
                 observation = api_cost_sample(take("api_costs"), arm)
-                for index in range(5):
-                    value = take(
-                        "worker",
-                        "kind arm index claimed published failed published_audits",
-                    )
-                    equal(
-                        [value[k] for k in ("arm", "index", "claimed", "published", "failed")],
-                        [arm, index, 500, 500, 0],
-                    )
-                    integer(value["published_audits"])
                 value = take("delivery_block", "kind arm elapsed_seconds rows rps")
                 equal([value["arm"], value["rows"]], [arm, 2500])
                 need(
@@ -957,7 +953,7 @@ class Workload:
                     and type(value["rps"]) in {int, float}
                     and math.isfinite(value["rps"])
                     and value["rps"] > 0,
-                    "finite worker record",
+                    "finite delivery block record",
                 )
                 value = take("settled", "kind arm api_rows delivery_rows physical")
                 equal([value["arm"], value["api_rows"], value["delivery_rows"]], [arm, 2050, 2500])

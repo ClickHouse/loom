@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, NamedTuple
 
+from server.core import pg
 from server.core.ch_params import fitting
 from server.core.hashing import hash_text
 from server.core.repo_base import query_all_sliced
@@ -17,7 +18,7 @@ from server.memory.app.retrieval.side_legs import exclude_pooled
 from server.memory.app.set_chunks import set_chunk_identities
 from server.memory.domain.context_block import hit_date_key
 from server.memory.domain.search_parsing import _iso_date
-from server.memory.domain.search_sql import _build_where
+from server.memory.domain.search_sql import _build_where, hard_tag_filter
 from server.memory.domain.search_types import (
     SHARED_AGENT,
     ChunkRef,
@@ -30,6 +31,7 @@ from server.memory.domain.search_types import (
     row_identity,
     row_key_of,
 )
+from server.memory.store import pg_memory
 from server.memory.store.rows import parse_memory_value
 from server.observability import degradations
 from server.settings import settings
@@ -53,9 +55,8 @@ async def _recency_backfill(
     weight = float(q.recency_pool_weight)
     if not (q.recency_intent and weight > 0.0 and int(q.top_k) > 0):
         return hits
-    from server.memory.domain.search_sql import hard_tag_filter
-
-    if not hard_tag_filter(q.tags, q.tags_soft):
+    hard = hard_tag_filter(q)
+    if hard is None or not hard.tags:  # excluded tags alone scope nothing
         return hits
     where, params = _build_where(q)
     exclude_pooled(where, params, hits)
@@ -333,7 +334,15 @@ async def _row_values(
     ch: _CHClient, q: SearchQuery, rows: list[dict[str, Any]]
 ) -> dict[RowKey, tuple[str, str]]:
     """The current stored value text and memory_type of each live row, read by
-    `loom.memory`'s sort-key prefix a form field at a time."""
+    `loom.memory`'s sort-key prefix a form field at a time; under Postgres from the
+    rows' heads."""
+    keys = sorted({(r["agent"], r["user_id"], r["session_id"], r["memory_key"]) for r in rows})
+    if pg.enabled():
+        heads = await pg_memory.heads_by_keys([(q.org, q.namespace, *k) for k in keys])
+        return {
+            row_key_of(q.namespace, h): (str(h["value"]), str(h["memory_type"]))
+            for h in heads.values()
+        }
     sql = """
         SELECT agent, user_id, session_id, memory_key, memory_type, value
         FROM loom.memory FINAL
@@ -343,7 +352,6 @@ async def _row_values(
               IN {rows:Array(Tuple(String, String, String, String))}
           AND tombstoned_at IS NULL
     """
-    keys = sorted({(r["agent"], r["user_id"], r["session_id"], r["memory_key"]) for r in rows})
     found = await query_all_sliced(ch, sql, {"org": q.org, "ns": q.namespace, "rows": keys}, "rows")
     return {row_key_of(q.namespace, r): (str(r["value"]), str(r["memory_type"])) for r in found}
 

@@ -18,29 +18,54 @@ class _Stop(Exception):
     """Ends a stubbed call once it has recorded what it was given."""
 
 
-def test_the_llm_and_embedding_retry_policies_follow_their_settings(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("module", "setting"),
+    [
+        ("server.llm._retry", "llm_retry_total_s"),
+        ("server.embedding._provider", "embedding_retry_total_s"),
+    ],
+)
+async def test_the_llm_and_embedding_retry_policies_follow_their_settings(
+    monkeypatch: pytest.MonkeyPatch, module: str, setting: str
 ) -> None:
-    from server.embedding import _provider
-    from server.llm import _retry
+    import importlib
 
-    monkeypatch.setattr(settings, "llm_retry_attempts", 2)
-    monkeypatch.setattr(settings, "llm_retry_max_wait_s", 1.5)
-    monkeypatch.setattr(settings, "embedding_retry_attempts", 5)
-    monkeypatch.setattr(settings, "embedding_retry_max_wait_s", 3.0)
-    llm, embed = _retry.retrying(), _provider.retrying()
-    assert (llm.stop.max_attempt_number, llm.wait.max) == (2, 1.5)  # type: ignore[attr-defined]
-    assert (embed.stop.max_attempt_number, embed.wait.max) == (5, 3.0)  # type: ignore[attr-defined]
+    import httpx
+
+    from server.clients import _retry
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(_retry, "_now", clock.monotonic)
+    monkeypatch.setattr(_retry, "_sleep", clock.async_sleep)
+    monkeypatch.setattr(_retry, "RETRY_FLOOR", 10**6)  # the time budget alone ends the retries
+    monkeypatch.setattr(settings, setting, 6.0)
+    tries: list[float] = []
+    with pytest.raises(httpx.ConnectError):
+        async for attempt in importlib.import_module(module).retrying("acme"):
+            with attempt:
+                tries.append(clock.t)
+                raise httpx.ConnectError("down")
+    # 0.5 s doubling, capped at a sixth of the budget: the next wait of 1 s would not fit.
+    assert tries == [1000.0, 1000.5, 1001.5, 1002.5, 1003.5, 1004.5, 1005.5]
 
 
 @pytest.mark.asyncio
 async def test_an_identity_provider_call_waits_its_setting(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.auth import oidc
+    from server.auth import issuer_keys
 
     seen: list[Any] = []
 
+    class _Stream:
+        async def __aenter__(self) -> None:
+            raise _Stop
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
+
     class _Client:
-        def __init__(self, *, timeout: float, follow_redirects: bool) -> None:
+        def __init__(self, *, timeout: float, follow_redirects: bool, **_: Any) -> None:
             seen.append(timeout)
             assert follow_redirects is False
 
@@ -50,29 +75,16 @@ async def test_an_identity_provider_call_waits_its_setting(monkeypatch: pytest.M
         async def __aexit__(self, *exc: object) -> None:
             return None
 
-        async def post(self, *a: Any, **k: Any) -> Any:
-            raise _Stop
+        def stream(self, *a: Any, **k: Any) -> _Stream:
+            return _Stream()
 
-    async def _discover() -> dict[str, str]:
-        return {"token_endpoint": "https://idp.example/token"}
-
+    # Every call to an identity provider (discovery, keys, token, revocation, UserInfo)
+    # goes through this one request.
     monkeypatch.setattr(settings, "identity_provider_timeout_s", 2.5)
-    monkeypatch.setattr(oidc, "_discover", _discover)
-    monkeypatch.setattr(oidc.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(issuer_keys.httpx, "AsyncClient", _Client)
     with pytest.raises(_Stop):
-        await oidc._token_request({"grant_type": "authorization_code"})
-
-    class _Jwk:
-        def __init__(self, uri: str, *, timeout: float, headers: dict[str, str], **_: Any) -> None:
-            seen.append(timeout)
-
-        def get_signing_key_from_jwt(self, token: str) -> Any:
-            return SimpleNamespace(key="k")
-
-    monkeypatch.setattr(oidc, "PyJWKClient", _Jwk)
-    monkeypatch.setattr(oidc, "_jwk_clients", {})
-    assert oidc.signing_key("https://idp.example/jwks", "token") == "k"
-    assert seen == [2.5, 2.5]
+        await issuer_keys.request("POST", "https://idp.example/token", tenant=False)
+    assert seen == [2.5]
 
 
 @pytest.mark.asyncio
@@ -124,21 +136,24 @@ async def test_the_gateway_token_exchange_waits_its_setting(
     assert seen == [3.0]
 
 
-def test_a_langfuse_score_post_waits_its_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_a_langfuse_score_post_waits_its_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    import server.clients._http as http_client
     from server.observability import langfuse_scores
 
     seen: list[float] = []
 
-    def _urlopen(req: Any, *, timeout: float) -> Any:
-        seen.append(timeout)
-        raise _Stop
+    class _Http:
+        async def post(self, url: str, **kw: Any) -> Any:
+            seen.append(kw["timeout"])
+            raise _Stop
 
     monkeypatch.setattr(settings, "langfuse_timeout_s", 7.0)
     monkeypatch.setattr(settings, "langfuse_url", "https://langfuse.example")
     monkeypatch.setattr(langfuse_scores, "_auth_header", lambda: "Basic x")
-    monkeypatch.setattr(langfuse_scores.urllib.request, "urlopen", _urlopen)
+    monkeypatch.setattr(http_client, "get_client", lambda: _Http())
     with pytest.raises(_Stop):
-        langfuse_scores._post_score({"name": "s", "value": 1})
+        await langfuse_scores._post_score({"name": "s", "value": 1})
     assert seen == [7.0]
 
 
@@ -266,30 +281,6 @@ async def test_a_classify_endpoint_call_waits_its_setting(
     )
     assert got == ""  # the caller's type stays
     assert [t.read for t in recording_client] == [2.5]
-
-
-@pytest.mark.asyncio
-async def test_an_end_user_issuers_jwks_fetch_waits_the_identity_provider_setting(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.auth import end_user_keys
-
-    seen: list[Any] = []
-
-    class _Client:
-        def __init__(self, **kw: Any) -> None:
-            seen.append(kw["timeout"])
-
-        async def __aenter__(self) -> _Client:
-            raise _Stop
-
-        async def __aexit__(self, *a: Any) -> None:
-            return None
-
-    monkeypatch.setattr(settings, "identity_provider_timeout_s", 4.0)
-    monkeypatch.setattr(end_user_keys.httpx, "AsyncClient", _Client)
-    await end_user_keys._fetch("issuer", "https://issuer.example/jwks")  # a failed fetch is logged
-    assert seen == [4.0]
 
 
 @pytest.mark.asyncio

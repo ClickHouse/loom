@@ -23,20 +23,85 @@ deciding only inside the row's own span. Every other version drops the prefix an
 the trace behind it (`carried_trace`), so a rollback to a correction or a restore of
 one writes an ordinary row.
 
-No caller may write any of the four prefixes.
+memory.move keeps a moved row's lineage behind its trace: a line `moved:` and a JSON
+object naming the source row's id and key (`MOVE_MARK`), on the version it writes at the
+new key when the old key has watched edges or the source is itself a marked move's row.
+The upstream rule reads the source's history through it, so a move neither raises nor
+settles an upstream note. Every other version drops the marker (`carried_trace`), so a
+row moved twice names only its last source, and a reader of the whole trace, a wire
+answer included, reads it without the marker (`trace_body`, `TRACE_BODY_SQL` in a
+statement).
+
+The decision cascade stamps the tombstone of a mined decision whose document left every
+read with the removal's cause (`decision_cascade:<cause>`), and the tombstone of one
+removed for privacy, which its purge follows, with `decision_cascade:privacy:<cause>`. A
+restore and every other version drop the prefix (`carried_trace`).
+
+memory.set_aside prefixes the trace of every version it writes, a restore included, with
+`memory.set_aside:` (`set_aside_trace`). memory.move stamps it on the row it writes for a
+set-aside decision, namespace.rollback on a decision version it reinstates whose
+set-aside state differs from its head's, and namespace.restore and every copy op on each
+set-aside decision they write, since they do not read the heads they write over
+(`set_aside_marked`). So every version where a decision is set aside anew carries the
+prefix, unless a build that predates it wrote the version. Two writes end that state
+without it: a restore or a copy of a decision that is not set aside over a set-aside
+head, and a move of one over a set-aside row its writer holds at the new key. A decision
+whose read versions carry no prefix reads no state, which is what a head not set aside
+reads. Every reader of the whole trace, a wire answer and a trace filter included, reads
+it without the prefix (`trace_body`, `TRACE_BODY_SQL`), and every other version drops it
+(`carried_trace`).
+
+No caller may write any of the six prefixes, nor the move marker anywhere in a trace.
 """
 
 from __future__ import annotations
+
+import json
+from collections.abc import Iterable
+
+from server.memory.domain.record_kinds import state_value
 
 DELETE_VERSION_TRACE = "memory.delete_version:"
 COPY_RULE_TRACE = "copy_rule:"
 CORRECTION_TRACE = "correction:"
 AMEND_TRACE = "amend:"
+CASCADE_TRACE = "decision_cascade:"
+CASCADE_PRIVACY_TRACE = "decision_cascade:privacy:"
+SET_ASIDE_TRACE = "memory.set_aside:"
+MOVE_MARK = "\nmoved:"
+# A row's `source_trace` as its writer stored it, in a statement: `trace_body`.
+TRACE_BODY_SQL = (
+    "splitByString('\\nmoved:', if(startsWith(source_trace, "
+    f"'{SET_ASIDE_TRACE}'), substring(source_trace, {len(SET_ASIDE_TRACE) + 1}), "
+    "source_trace))[1]"
+)
 
 
 def delete_version_trace(version: int) -> str:
     """The trace of the tombstone memory.delete_version writes over `version`."""
     return f"{DELETE_VERSION_TRACE}{int(version)}"
+
+
+def cascade_trace(cause: str) -> str:
+    """The trace of the tombstone the decision cascade writes when it retires a mined
+    decision whose document was removed for `cause`."""
+    return f"{CASCADE_TRACE}{cause}"
+
+
+def cascade_privacy_trace(cause: str) -> str:
+    """The trace of the tombstone the decision cascade writes before it purges a mined
+    decision whose document was removed for privacy (`cause`)."""
+    return f"{CASCADE_PRIVACY_TRACE}{cause}"
+
+
+def is_cascade(trace: str | None) -> bool:
+    """Whether `trace` is a decision cascade tombstone's, a privacy one included."""
+    return (trace or "").startswith(CASCADE_TRACE)
+
+
+def is_cascade_privacy(trace: str | None) -> bool:
+    """Whether `trace` is that of a tombstone the decision cascade wrote before a purge."""
+    return (trace or "").startswith(CASCADE_PRIVACY_TRACE)
 
 
 def copy_rule_trace(rule_id: str, revision: int | None = None) -> str:
@@ -48,7 +113,7 @@ def copy_rule_trace(rule_id: str, revision: int | None = None) -> str:
 def copy_rule_of(trace: str | None) -> str:
     """The `<rule_id>@<revision>` a copy rule's run stamped as `trace`; "" for any other
     trace."""
-    trace = trace or ""
+    trace = trace_body(trace)
     return trace.removeprefix(COPY_RULE_TRACE) if trace.startswith(COPY_RULE_TRACE) else ""
 
 
@@ -60,7 +125,7 @@ def correction_trace(correction_id: str, item: str) -> str:
 def correction_of(trace: str | None) -> tuple[str, str] | None:
     """The `(correction_id, item)` an accepted plan stamped as `trace`; None for any
     other trace. A correction id holds no colon and an item's name holds none."""
-    trace = trace or ""
+    trace = trace_body(trace)
     if not trace.startswith(CORRECTION_TRACE):
         return None
     correction_id, _, item = trace.removeprefix(CORRECTION_TRACE).partition(":")
@@ -78,22 +143,77 @@ def is_amend(trace: str | None) -> bool:
     return (trace or "").startswith(AMEND_TRACE)
 
 
+def move_trace(trace: str, memory_id: str, memory_key: str) -> str:
+    """`trace` with the marker naming the source row `memory_id` at `memory_key`: the
+    trace memory.move stores on the row it writes at the new key."""
+    source = json.dumps({"id": memory_id, "key": memory_key}, separators=(",", ":"))
+    return f"{trace}{MOVE_MARK}{source}"
+
+
+def set_aside_trace(trace: str) -> str:
+    """`trace` behind the prefix memory.set_aside stores on every version it writes."""
+    return f"{SET_ASIDE_TRACE}{trace}"
+
+
+def set_aside_marked(trace: str, memory_type: str, tags: Iterable[str]) -> str:
+    """`trace` on a row namespace.restore or a copy op writes from another row's columns:
+    behind memory.set_aside's prefix for a set-aside decision, which the write sets aside
+    where it lands unless the head it does not read is set aside too."""
+    if memory_type == "decision" and state_value(memory_type, tags) == "set_aside":
+        return set_aside_trace(trace)
+    return trace
+
+
+def trace_body(trace: str | None) -> str:
+    """`trace` without memory.set_aside's prefix and a move marker: what its writer stored
+    before any set-aside or move."""
+    return (trace or "").removeprefix(SET_ASIDE_TRACE).partition(MOVE_MARK)[0]
+
+
+def moved_from(trace: str | None) -> tuple[str, str] | None:
+    """The `(memory_id, memory_key)` of the source row the trace's last move marker names;
+    None for a trace with no well-formed marker."""
+    trace = trace or ""
+    at = trace.rfind(MOVE_MARK)
+    if at < 0:
+        return None
+    try:
+        source = json.loads(trace[at + len(MOVE_MARK) :])
+    except ValueError:
+        return None
+    if not isinstance(source, dict):
+        return None
+    memory_id, key = source.get("id"), source.get("key")
+    return (memory_id, key) if isinstance(memory_id, str) and isinstance(key, str) else None
+
+
 def caller_trace(trace: str) -> str:
     """`trace` when a caller may store it as a `source_trace`; raises otherwise."""
-    for reserved in (DELETE_VERSION_TRACE, COPY_RULE_TRACE, CORRECTION_TRACE, AMEND_TRACE):
+    for reserved in (
+        DELETE_VERSION_TRACE,
+        COPY_RULE_TRACE,
+        CORRECTION_TRACE,
+        AMEND_TRACE,
+        CASCADE_TRACE,
+        SET_ASIDE_TRACE,
+    ):
         if trace.startswith(reserved):
             raise ValueError(f"`source_trace` may not start with {reserved!r}")
+    if trace.startswith(MOVE_MARK[1:]) or MOVE_MARK in trace:
+        raise ValueError(f"`source_trace` may not hold the move marker {MOVE_MARK.strip()!r}")
     return trace
 
 
 def carried_trace(trace: str | None) -> str:
     """A row's `source_trace` as a new version of the row carries it: the marker stays on
-    memory.delete_version's own tombstone, and memory.amend's prefix on its own
-    correction, whose trace behind the prefix is carried."""
+    memory.delete_version's own tombstone and the decision cascade's on its own
+    tombstone, memory.amend's prefix on its own correction,
+    whose trace behind the prefix is carried, memory.move's marker on the version the
+    move wrote, and memory.set_aside's prefix on the versions it wrote."""
     trace = trace or ""
-    if trace.startswith(DELETE_VERSION_TRACE):
+    if trace.startswith((DELETE_VERSION_TRACE, CASCADE_TRACE)):
         return ""
-    return trace.removeprefix(AMEND_TRACE)
+    return trace_body(trace.removeprefix(AMEND_TRACE))
 
 
 def copied_trace(trace: str | None) -> str:

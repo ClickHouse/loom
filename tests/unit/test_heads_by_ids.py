@@ -13,7 +13,7 @@ import pytest
 from server.core.ch_params import chunks
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import conflicts
-from server.memory.store import lifecycle, reads
+from server.memory.store import lifecycle, pg_memory, reads
 from server.settings import settings
 from tests.unit.memory_store import heads_from, sort_key
 
@@ -195,6 +195,94 @@ async def test_writing_versions_of_ten_rows_reads_them_in_two_statements(
     assert n == 10 and [r["memory_id"] for r in written] == ids
     assert all(r["version"] > 1 for r in written)
     assert len(ch.statements) == 2
+
+
+@pytest.mark.parametrize("guard_index", [0, 1], ids=["winner", "loser"])
+@pytest.mark.parametrize("failure", ["missing", "mismatched"])
+async def test_reviewed_heads_that_are_stale_or_missing_write_nothing(
+    monkeypatch: pytest.MonkeyPatch, guard_index: int, failure: str
+) -> None:
+    winner, loser = _ids(2)
+    ids = [winner, loser]
+    rows = [_row(mid, f"k{i}", 1, content_sha256="reviewed") for i, mid in enumerate(ids)]
+    if failure == "missing":
+        rows.pop(guard_index)
+    else:
+        rows[guard_index]["content_sha256"] = "changed"
+    ch = _Memory(rows)
+
+    async def unexpected_write(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("stale heads must not be written")
+
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", unexpected_write)
+    assert (
+        await lifecycle.write_versions_by_ids(
+            "o",
+            [loser],
+            lambda row: {"status": "deleted"},
+            namespace="n",
+            ch=ch,
+            guard_sha256={winner: "reviewed", loser: "reviewed"},
+            exact=True,
+            whole=True,
+        )
+        == 0
+    )
+
+
+async def test_reviewed_heads_still_propagate_transient_admission_contention(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    winner, loser = _ids(2)
+    ch = _Memory(
+        [_row(mid, f"k{i}", 1, content_sha256="reviewed") for i, mid in enumerate([winner, loser])]
+    )
+
+    async def contended(*args: Any, **kwargs: Any) -> None:
+        raise pg_memory.AdmissionContendedError("head changed during admission")
+
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", contended)
+    with pytest.raises(pg_memory.AdmissionContendedError):
+        await lifecycle.write_versions_by_ids(
+            "o",
+            [loser],
+            lambda row: {"status": "deleted"},
+            namespace="n",
+            ch=ch,
+            guard_sha256={winner: "reviewed", loser: "reviewed"},
+            exact=True,
+            whole=True,
+        )
+
+
+@pytest.mark.parametrize("protected_index", [0, 1], ids=["winner", "loser"])
+async def test_a_protected_head_prevents_the_whole_settlement_write(
+    monkeypatch: pytest.MonkeyPatch, protected_index: int
+) -> None:
+    winner, loser = _ids(2)
+    ids = [winner, loser]
+    rows = [_row(mid, f"k{i}", 1, content_sha256="reviewed") for i, mid in enumerate(ids)]
+    rows[protected_index]["sensitivity"] = "high"
+    ch = _Memory(rows)
+
+    async def unexpected_write(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("a protected head must prevent the whole write")
+
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", unexpected_write)
+    assert (
+        await lifecycle.write_versions_by_ids(
+            "o",
+            ids,
+            lambda row: {"status": "active"},
+            namespace="n",
+            ch=ch,
+            skip=lambda row: row.sensitivity == "high",
+            guard_sha256={winner: "reviewed", loser: "reviewed"},
+            exact=True,
+            whole=True,
+        )
+        == 0
+    )
 
 
 async def test_marking_ten_peers_conflicted_reads_heads_in_six_statements(

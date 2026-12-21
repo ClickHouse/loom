@@ -139,7 +139,7 @@ async def test_usage_sums_one_utc_day_per_operation(ch: CHClient) -> None:
             _event(org, "2026-01-01 23:59:59.999"),
             _event(org, "2026-01-03 00:00:00"),
             _event(org, "2026-01-02 08:00:00", operation="memory.get", transport="mcp"),
-            # Ledgered from a raw /v1/me path: any string a caller sent.
+            # Every `me.*` operation leaves as `me`, whatever follows the prefix.
             # Ledgered as the transport writes them: no SLO class, no budget.
             _event(
                 org,

@@ -19,6 +19,7 @@ import {
   listSkills,
   revisionText,
   savedAt,
+  SKILL_USAGE_DEFAULT_DAYS,
   skillUsage,
   type SkillDetail,
   type SkillFileEntry,
@@ -27,7 +28,8 @@ import {
   type SkillRow,
   type SkillState,
 } from "../api";
-import { NOT_ANSWERED, PastTimeControl, SINCE, usePastTime } from "../components/PastTimeControl";
+import { PastTimeControl, usePastTime } from "../components/PastTimeControl";
+import { NOT_ANSWERED, SINCE } from "../lib/pastTimeWords";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { RowSkeleton } from "../components/Skeleton";
 import {
@@ -60,7 +62,9 @@ import { roleOnNamespace, useNamespaceRoleRead, type NamespaceRoleRead } from ".
 import { oneOf } from "../lib/oneOf";
 import { isOpAbsent } from "../lib/opAbsent";
 import { focusViewHeading, readBackLabel } from "../lib/place";
-import { setViewParam, urlParam, useIdentity, useStore } from "../lib/state";
+import { reviewDecided, setViewParam, urlParam, useIdentity, useStore } from "../lib/state";
+import { RUNS_SERVED_THIS } from "../lib/runsWords";
+import { PageLink } from "../components/PageLink";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useOpReason } from "../lib/useOpReason";
@@ -73,7 +77,9 @@ import { ChangesTab } from "./skills/ChangesTab";
 import { CheckFolder } from "./skills/CheckFolder";
 import { ChecksTab } from "./skills/ChecksTab";
 import { DeleteSkillButton, DeleteSkillDialog, type DeleteTarget } from "./skills/DeleteSkill";
+import { EvidencePanel } from "./skills/EvidencePanel";
 import type { UsageRead } from "./skills/FetchesTab";
+import { forkReason, ForkSkillButton, ForkSkillDialog, forkTargets, type ForkOriginal } from "./skills/ForkSkill";
 import { DownloadFile, GetItTab } from "./skills/GetIt";
 import { HistoryTab } from "./skills/HistoryTab";
 import { ImportFolder } from "./skills/ImportFolder";
@@ -82,6 +88,7 @@ import {
   actLabel,
   authorName,
   lastDecision,
+  lineageLine,
   noPublisherLine,
   revisionLine,
   revisionNotice,
@@ -164,12 +171,19 @@ interface ListRead {
   error: unknown;
 }
 
+/** How many of the caller's namespaces a page of `skill.list` left out: the names its
+ *  `skills` coverage leg holds and the ones the summary view counted without naming. */
+function unread(answer: SkillListResponse): number {
+  const leg = answer.coverage?.legs?.find((l) => l.leg === "skills");
+  return (leg?.namespaces?.length ?? 0) + (leg?.namespaces_more ?? 0);
+}
+
 /** What one page of `skill.list` adds to a read. */
 function pageOf(answer: SkillListResponse) {
   return {
     // A count the server did not send is no count, never zero.
     total: typeof answer.total === "number" ? answer.total : null,
-    skipped: (answer.namespaces_skipped ?? []).length,
+    skipped: unread(answer),
     notListed: answer.namespaces_not_listed ?? [],
     nextCursor: answer.next_cursor ?? "",
   };
@@ -198,6 +212,7 @@ function SkillList() {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
   const [archiving, setArchiving] = useState<ArchiveTarget | null>(null);
+  const [forking, setForking] = useState<ForkOriginal | null>(null);
   const rowNav = useRowNav();
 
   const scope = `${identity.org}/${identity.namespace}`;
@@ -417,12 +432,25 @@ function SkillList() {
       },
       back: "Skills",
     });
+  // The namespaces a fork may go to, read once for the list: each row leaves its own out.
+  const writable = forkTargets(whoami, roleRead.rows, "", identity.namespace);
   const menu = (row: SkillRow): RowMenuItem[] => [
     {
       label: "Edit…",
       icon: "pencil",
       reason: callReason("skill.save", roleOn(row.namespace), whoami, row.namespace),
       onSelect: () => setEditing({ namespace: row.namespace, name: row.name }),
+    },
+    {
+      label: "Fork to another namespace…",
+      icon: "share-network",
+      reason: forkReason(
+        row,
+        roleRead,
+        whoami,
+        writable.filter((n) => n !== row.namespace),
+      ),
+      onSelect: () => setForking({ namespace: row.namespace, name: row.name }),
     },
     {
       label: "Archive…",
@@ -569,6 +597,8 @@ function SkillList() {
           }}
         />
       )}
+      {/* A fork that was stored opens its draft's page: the list is left. */}
+      {forking && <ForkSkillDialog original={forking} onClose={() => setForking(null)} />}
     </PageContainer>
   );
 }
@@ -678,6 +708,8 @@ function SkillPage({ address }: { address: string }) {
   const [read, setRead] = useState<SkillRead | null>(null);
   const [view, setView] = useState<"raw" | "rendered">("raw");
   const [editing, setEditing] = useState(false);
+  // The dialog that forks the original's new revision into this namespace is open.
+  const [forkingAgain, setForkingAgain] = useState(false);
   const [tab, setTab] = useState<SkillTab>(() => oneOf(SKILL_TABS, urlParam("tab")) ?? "files");
   // The revision Changes compares with the latest one: 0 is the published revision.
   const [compared, setCompared] = useState(0);
@@ -688,6 +720,7 @@ function SkillPage({ address }: { address: string }) {
   // Set by a press in the Decision section, until the focus was moved for it.
   const [toDecision, setToDecision] = useState(false);
   const saveReason = useOpReason("skill.save", namespace);
+  const forkAgainReason = useOpReason("skill.fork", namespace);
   // The record time the page reads a namespace's skill at (`?known_as_of=`); a built-in
   // has no recorded history.
   const [time, setTime] = usePastTime();
@@ -717,23 +750,33 @@ function SkillPage({ address }: { address: string }) {
   // The answer of a read at a time, found or not: its coverage and what happened since.
   const then = at ? (now?.detail ?? null) : null;
   const since = then?.since ? SKILL_SINCE[then.since] : undefined;
-  // What the request ledger holds of a namespace's skill: the header's stale labels and
-  // the Fetches tab are drawn from this one read. A decision changes what is stale, so
-  // it is made again with each read of the skill.
+  // What the request ledger holds of a namespace's skill over the window the Fetches tab
+  // shows: the tab is drawn from this read. A decision changes what is stale, so it is
+  // made again with each read of the skill.
+  const [days, setDays] = useState<number>(SKILL_USAGE_DEFAULT_DAYS);
   const [usageReads, setUsageReads] = useState(0);
   const [usageRead, setUsageRead] = useState<(UsageRead & { key: string }) | null>(null);
-  const usageKey = `${identity.org}/${namespace}/${skill?.name}/${reads}/${usageReads}`;
+  // The stale codes of the newest answered read of this skill and this page read, which
+  // the header and the Decision section draw. The codes do not depend on the window: a
+  // change of window does not blink them, and a failed read of another window leaves them
+  // as the last answer drew them.
+  const [staleRead, setStaleRead] = useState<{ scope: string; codes: string[] } | null>(null);
+  const staleScope = `${identity.org}/${namespace}/${skill?.name}/${reads}`;
+  const usageKey = `${staleScope}/${days}/${usageReads}`;
   useAbortableEffect(
     async (signal, live) => {
       if (skill?.kind !== "team") return;
       try {
-        const answer = await skillUsage({ org: identity.org, namespace }, { name: skill.name, signal });
-        if (live()) setUsageRead({ key: usageKey, answer, error: null });
+        const answer = await skillUsage({ org: identity.org, namespace }, { name: skill.name, days, signal });
+        if (!live()) return;
+        setUsageRead({ key: usageKey, answer, error: null });
+        const codes = (answer.skills ?? []).find((s) => s.name === skill.name)?.stale ?? [];
+        setStaleRead({ scope: staleScope, codes });
       } catch (e) {
         if (live()) setUsageRead({ key: usageKey, answer: null, error: e });
       }
     },
-    [identity.org, namespace, skill?.kind, skill?.name, reads, usageReads],
+    [identity.org, namespace, skill?.kind, skill?.name, reads, days, usageReads],
   );
   const usage = usageRead?.key === usageKey ? usageRead : null;
   // A press in the Decision section redraws it, most often from a new read, and the
@@ -785,7 +828,12 @@ function SkillPage({ address }: { address: string }) {
   const state = detail?.revision_state ? revisionState(detail.revision_state) : null;
   const decision = detail && reviewable ? lastDecision(detail, revision) : null;
   const noPublisher = detail ? noPublisherLine(detail.no_publisher, namespace) : "";
-  const staleCodes = (detail && (usage?.answer?.skills ?? []).find((s) => s.name === detail.name)?.stale) || [];
+  const staleCodes = detail && staleRead?.scope === staleScope ? staleRead.codes : [];
+  const lineage = detail && team ? lineageLine(detail) : null;
+  // The original a fork is made from again: named only where the server answered it, and
+  // only while the usage read says it serves another revision.
+  const forkAgain = staleCodes.includes("fork_original_changed") ? (lineage?.original ?? null) : null;
+  const openSkill = (address: string) => navigate("skills", { query: { skill: address } });
   const readAgain = () => setReads((n) => n + 1);
   // Opens another revision of the skill on this page. A refusal was of the revision left.
   const openRevision = (n: number) => {
@@ -831,6 +879,7 @@ function SkillPage({ address }: { address: string }) {
             </Unavailable>
           ) : detail && team ? (
             <>
+              <ForkSkillButton original={{ namespace, name: detail.name }} kind="team" state={detail.state} />
               <ArchiveSkillButton
                 target={{ namespace, name: detail.name }}
                 state={detail.state}
@@ -850,6 +899,9 @@ function SkillPage({ address }: { address: string }) {
                 </Button>
               </Unavailable>
             </>
+          ) : detail ? (
+            // A built-in belongs to no namespace: the control stays in view with the reason.
+            <ForkSkillButton original={{ namespace: "", name: detail.name }} kind="builtin" state="" />
           ) : undefined
         }
       >
@@ -858,6 +910,22 @@ function SkillPage({ address }: { address: string }) {
         <StaleBadges codes={staleCodes} />
       </PageHeader>
       <StaleMeanings codes={staleCodes} className="mb-3" />
+      {forkAgain && (
+        <div className="mb-3">
+          <Unavailable reason={at ? PAST_READ_ONLY : forkAgainReason}>
+            <Button type="secondary" htmlType="button" iconLeft="share-network" onClick={() => setForkingAgain(true)}>
+              Fork the original's new revision
+            </Button>
+          </Unavailable>
+        </div>
+      )}
+      {detail && !team && (
+        <div className="mb-3 text-sm">
+          <ExternalLink href={docsUrl("features/skills.md", "fork-a-skill-to-another-namespace")}>
+            Add a skill of your own beside it
+          </ExternalLink>
+        </div>
+      )}
       {team && (
         <div className="mb-4 space-y-2">
           <PastTimeControl recordOnly time={time} onChange={setTime} coverage={then?.coverage ?? null} />
@@ -919,9 +987,15 @@ function SkillPage({ address }: { address: string }) {
                 {noPublisher ? (
                   <span className="block text-xs text-text-muted">{noPublisher}</span>
                 ) : (
-                  detail.state === "unpublished" && (
+                  // The open draft shown waits; a draft sent back, or one a newer
+                  // revision replaced, waits for nothing.
+                  detail.state === "unpublished" &&
+                  detail.revision_state === "draft" &&
+                  detail.open_draft?.revision === revision && (
                     <span className="block text-xs text-text-muted">
-                      Waits for an administrator other than its author, signed in as a person.
+                      {detail.self_publish
+                        ? "Waits to be published. You can publish it."
+                        : "Waits for an administrator, signed in as a person, to publish it."}
                     </span>
                   )
                 )}
@@ -956,6 +1030,25 @@ function SkillPage({ address }: { address: string }) {
               <MetaRow label="Author">{detail.author ? authorName(detail.author) : "—"}</MetaRow>
               <MetaRow label="Contributors">{(detail.contributors ?? []).map(authorName).join(", ") || "—"}</MetaRow>
               <SourceRow detail={detail} />
+              {/* Where a forked revision's text came from, as the server answered it. */}
+              {lineage && (
+                <MetaRow label="Fork">
+                  {lineage.lead}
+                  {lineage.original && (
+                    <>
+                      {" "}
+                      <Link
+                        component="button"
+                        type="button"
+                        onClick={() => openSkill(`${lineage.original?.namespace}/${lineage.original?.name}`)}
+                      >
+                        {lineage.original.namespace}/{lineage.original.name}
+                      </Link>
+                      , revision {lineage.original.revision}
+                    </>
+                  )}
+                </MetaRow>
+              )}
               {/* Who decided last on this revision, when, and the note they left. */}
               {decision && (
                 <MetaRow label="Last decision">
@@ -1058,9 +1151,24 @@ function SkillPage({ address }: { address: string }) {
                     namespace={namespace}
                     name={detail.name}
                     usage={usage}
+                    days={days}
+                    onDays={setDays}
                     onRetry={() => setUsageReads((n) => n + 1)}
                   />
                 </Suspense>
+                {/* The Runs page lists the header's namespace, where the name is another skill. */}
+                {namespace === identity.namespace && (
+                  <div className="mt-2">
+                    <PageLink
+                      view="runs"
+                      query={{ served_kind: "skill", served_key: detail.name }}
+                      namespace={namespace}
+                      mono={false}
+                    >
+                      {RUNS_SERVED_THIS}
+                    </PageLink>
+                  </div>
+                )}
               </Tabs.Content>
             )}
             {served && (
@@ -1069,12 +1177,15 @@ function SkillPage({ address }: { address: string }) {
               </Tabs.Content>
             )}
           </Tabs>
+          {/* What the revision was built from: the last thing read before the decision. */}
+          {team && <EvidencePanel detail={detail} />}
           {hasSection && (
             <ReviewBar
               namespace={namespace}
               detail={detail}
               reviewing={reviewing}
               refused={refused}
+              evidenceGone={staleCodes.includes("draft_evidence_gone")}
               onReview={(n) => {
                 setToDecision(true);
                 setReviewing(true);
@@ -1083,9 +1194,8 @@ function SkillPage({ address }: { address: string }) {
               onDecided={() => {
                 setToDecision(true);
                 setRefused(null);
-                // The sidebar's Review queue badge counts the drafts that wait: it reads
-                // again now, as after a decision in the queue.
-                useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
+                // The Review queue's counts hold the drafts that wait: they are read again.
+                reviewDecided();
                 readAgain();
               }}
               onRefused={(e) => {
@@ -1093,7 +1203,7 @@ function SkillPage({ address }: { address: string }) {
                 setRefused(e);
                 readAgain();
               }}
-              onMembersClosed={() => {
+              onDialogClosed={() => {
                 setToDecision(true);
                 readAgain();
               }}
@@ -1108,6 +1218,24 @@ function SkillPage({ address }: { address: string }) {
           onClose={(saved) => {
             setEditing(false);
             if (saved) showLatest();
+          }}
+        />
+      )}
+      {forkingAgain && forkAgain && (
+        <ForkSkillDialog
+          original={forkAgain}
+          // The revision named is the latest one this page shows, never one the dialog read.
+          fixed={{ namespace, revision: latest }}
+          onClose={(forked, movedOn) => {
+            setForkingAgain(false);
+            if (forked) {
+              // Changes compares the new draft with the served revision.
+              setCompared(0);
+              selectTab("changes");
+            }
+            // A dialog closed after it saw a revision this page has not read: the page reads
+            // again, so it and the next fork name that revision.
+            if (forked || movedOn) showLatest();
           }}
         />
       )}
@@ -1144,7 +1272,8 @@ function SourceRow({ detail }: { detail: SkillDetail }) {
  *  The history is a writer's: the server answers nothing to a read that asks for it from
  *  anyone else. A writer's read answers every file's text with it: what a review checks.
  *  Where that read finds nothing, the read without it answers what a reader of the
- *  namespace is served: the published revision, or by its number one that was. */
+ *  namespace is served: the published revision, or by its number one that was. Each read
+ *  asks for the evidence of the revision it answers. */
 async function readTeamSkill(
   id: { org: string; namespace: string },
   name: string,
@@ -1153,9 +1282,9 @@ async function readTeamSkill(
 ): Promise<SkillDetail> {
   const named = { name, kind: "team" as const };
   const full = revision
-    ? await getSkill(id, named, { revision, history: true, includeFiles: true, signal })
-    : await getLatestSkill(id, name, { includeFiles: true, signal });
-  return full.found ? full : getSkill(id, named, { revision, signal });
+    ? await getSkill(id, named, { revision, history: true, includeFiles: true, includeEvidence: true, signal })
+    : await getLatestSkill(id, name, { includeFiles: true, includeEvidence: true, signal });
+  return full.found ? full : getSkill(id, named, { revision, includeEvidence: true, signal });
 }
 
 /** Why a skill read at a record time takes no edit, delete or decision. */

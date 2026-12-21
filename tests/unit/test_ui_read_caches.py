@@ -91,8 +91,8 @@ async def test_a_stale_status_is_served_at_once_and_refreshed_behind(monkeypatch
     assert first.v == 1
     # age the entry past the TTL
     key = (cfg.org, cfg.namespace)
-    at, st, noted = index_status._status_cache[key]
-    index_status._status_cache[key] = (at - settings.code_status_ttl_s - 1, st, noted)
+    at, st, noted = index_status._status_cache.get(key)
+    index_status._status_cache.put(key, (at - settings.code_status_ttl_s - 1, st, noted))
     stale = await index_status._repo_status_cached(cfg)
     assert stale is first  # served at once, no wait
     await asyncio.sleep(0)  # let the background refresh run
@@ -180,7 +180,7 @@ async def test_statuses_that_share_a_failed_ledger_read_each_name_it_and_none_is
     await asyncio.sleep(0)
     note = "code_index: worker_ledger_unread (ConnectionError)"
     assert len(reads) == 1 and published == []
-    assert [index_status._status_cache[("acme", ns)][2] for ns in names] == [[note], [note]]
+    assert [index_status._status_cache.get(("acme", ns))[2] for ns in names] == [[note], [note]]
     assert degradations.current() == [note]
     index_status.reset_repo_status_cache()
 

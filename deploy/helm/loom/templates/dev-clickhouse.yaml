@@ -51,7 +51,7 @@ spec:
             - name: CLICKHOUSE_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "loom.secretName" . }}
+                  name: {{ include "loom.secretName" . | quote }}
                   key: LOOM_CH_PASSWORD
             - name: CLICKHOUSE_DB
               value: loom

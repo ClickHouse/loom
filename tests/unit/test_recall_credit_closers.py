@@ -207,7 +207,7 @@ def test_a_lookup_error_credits_nothing_and_caches_nothing() -> None:
             raise RuntimeError("ch down")
 
     assert asyncio.run(rc.consumer_closed_loop("o", "clickgap", ch=_Boom())) is False
-    assert rc._CLOSER_CACHE == {}
+    assert len(rc._CLOSER_CACHE) == 0
 
 
 def test_decide_recall_credit_end_to_end() -> None:
@@ -245,7 +245,7 @@ def test_decide_recall_credit_end_to_end() -> None:
 def test_note_closer_from_request_uses_the_named_consumer() -> None:
     consumer_mod.set_current_consumer("service-account", SOURCE_CLASS)
     rc.note_closer_from_request("o")
-    assert rc._CLOSER_CACHE == {}
+    assert len(rc._CLOSER_CACHE) == 0
     consumer_mod.set_current_consumer("clickgap", SOURCE_SELF_REPORTED)
     rc.note_closer_from_request("o")
     assert ("o", "clickgap") in rc._CLOSER_CACHE

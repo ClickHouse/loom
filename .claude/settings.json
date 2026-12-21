@@ -68,8 +68,7 @@
       "Bash(*python */bench/*.py*)",
       "Bash(*python3 */bench/*.py*)"
     ],
-    "ask": [
-    ],
+    "ask": [],
     "deny": [
       "Bash(git stash:*)",
       "Bash(git push --force)",

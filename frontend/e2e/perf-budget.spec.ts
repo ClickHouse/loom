@@ -13,11 +13,20 @@ const LCP_BUDGET_MS = 1500;
 // What a page of a hundred rows costs the browser — DOM nodes, and the main-thread time
 // in long tasks after the rows land.
 const ROWS = 100;
-// The node count does not vary between runs, so each budget is the count this spec
-// measured (its `dom_nodes` annotation: 3,150 for Memories, 3,413 for Library) plus a small
-// margin: about two more nodes per row trip it. A Library row's More button is always
-// drawn, since its menu shows without a hover.
-const NODE_BUDGET = { memories: 3400, library: 3600 };
+// The count is of the elements under `<body>`: `<head>` holds one `<link>` for each chunk
+// the page preloads, which no row costs. The Memories count varies by a node between runs
+// and the Library count by none, so each budget sits close to what this spec measures (its
+// `dom_nodes` annotation: 3,199 for Memories, 3,548 for Library): about one and a third
+// more nodes per row trip the Memories budget, and eleven more nodes trip the Library
+// budget. Both pages draw the rail, whose Flow entry is 16 elements (its link, hint, icon
+// and label). A Library row's More button is always drawn, since its menu shows without a
+// hover.
+// The Library's Dates button, 15 elements, is drawn once, as are its Filters and Recently
+// deleted buttons; the row of 21 Dates opens and the Filters menu are not in the count, since
+// they mount when opened. Filters is drawn whatever the rows hold.
+// The Checks toggle, 6 elements, is drawn for a person who may run the document check, as
+// this spec's token may; the check it opens mounts when opened.
+const NODE_BUDGET = { memories: 3334, library: 3558 };
 // Long tasks vary with the runner, so their budget is about four times what the pages cost
 // at 4x CPU.
 const LONG_TASK_BUDGET_MS = 2500;
@@ -26,12 +35,12 @@ const LONG_TASK_BUDGET_MS = 2500;
 // a closed dialog, a forced layout or a per-row formatter creeps back into every boot.
 const SHELL_LONG_TASK_BUDGET_MS = 1200;
 // Namespaces in your org with a full page of 200: the page draws 50 rows and "Show all 200".
-// At 4x CPU, drawing all 200 at once was a longest task of about 800 ms and 4,755 DOM nodes;
-// the first 50 take about 250 ms and 1,457 nodes. The task budget is twice that for CI's
-// slower runners and trips when the 200 rows mount at once again; the node budget is the
-// count plus about two nodes per drawn row.
+// At 4x CPU, drawing all 200 at once was a longest task of about 800 ms and about 4,700 DOM
+// nodes; the first 50 take about 250 ms and 1,443 nodes under `<body>`. The task budget is
+// twice that for CI's slower runners and trips when the 200 rows mount at once again; the
+// node budget is the count plus under one node per drawn row.
 const SPACES_LONGEST_TASK_BUDGET_MS = 500;
-const SPACES_NODE_BUDGET = 1550;
+const SPACES_NODE_BUDGET = 1481;
 const CLS_BUDGET = 0.1;
 
 test("boot on /memories: LCP and layout shift within budget at 4x CPU, fonts preloaded, boot reads leave together", async ({
@@ -124,7 +133,7 @@ async function renderBudget(
   await expect(page.locator("main").getByText(rowText).first()).toBeVisible();
   await page.waitForTimeout(1500); // the rows' own effects (previews, badges) settle
   const shown = await page.locator("main").getByText(rowText).count();
-  const nodes = await page.evaluate(() => document.querySelectorAll("*").length);
+  const nodes = await page.evaluate(() => document.body.querySelectorAll("*").length);
   const longTaskMs = await page.evaluate(() => window.__lt.reduce((a, b) => a + b, 0));
   const longestTaskMs = await page.evaluate(() => Math.max(0, ...window.__lt));
   await cdp.detach();
@@ -156,7 +165,7 @@ test("Memories with 100 rows: DOM nodes and long tasks within budget at 4x CPU",
 
 test("Library with 100 rows: DOM nodes and long tasks within budget at 4x CPU", async ({ page }) => {
   await installApi(page, { knowledgeRows: ROWS });
-  const m = await renderBudget(page, "/library", "Library", /^Runbook \d+: lane \d recovery$/, ROWS);
+  const m = await renderBudget(page, "/documents", "Documents", /^Runbook \d+: lane \d recovery$/, ROWS);
   expect(m.shown, "every row is in the DOM").toBe(ROWS);
   expect(
     m.nodes,
@@ -257,6 +266,7 @@ test("the Memories list asks for the fourteen fields the page reads and a 320-ch
   await expect(page.locator("[data-memory-key]").first()).toBeVisible();
   await expect.poll(() => calls.list.length).toBeGreaterThanOrEqual(1);
   const body = calls.list[0];
+  expect(body).toMatchObject({ agent: "*", user_id: "*", session_id: "*" });
   expect(body.preview_chars, "preview_chars rides on the list request").toBe(320);
   const fields = stringArray(body.fields) ?? [];
   expect(fields.length > 0, "fields rides on the list request").toBe(true);
@@ -325,7 +335,7 @@ test("the shell issues no scrollTo on a fresh boot", async ({ page }) => {
 // The Library page asks for the eleven fields its rows read; the 24 kB content_preview no row renders stays on the server.
 test("the Library list asks for the fields its rows read and no content preview", async ({ page }) => {
   const calls = await installApi(page, { knowledgeRows: 12 });
-  await page.goto("/library", { waitUntil: "domcontentloaded" });
+  await page.goto("/documents", { waitUntil: "domcontentloaded" });
   await expect(page.getByText("Runbook 0: lane 0 recovery")).toBeVisible();
   await expect.poll(() => calls.knowledge.length).toBeGreaterThanOrEqual(1);
   const fields = stringArray(calls.knowledge[0].fields) ?? [];
@@ -373,12 +383,12 @@ test("an idle Memories tab issues only its watermark poll and runs no long task"
   expect(idleLong, `no long task over 50 ms while idle (saw ${idleLong.map(Math.round).join(", ")})`).toEqual([]);
 });
 
-// The Audit log page asks for the four fields its rows read.
+// The Audit log page asks for the six fields its rows read.
 test("the Audit log list asks for the fields its rows read", async ({ page }) => {
   const calls = await installApi(page);
   await page.goto("/admin/activity", { waitUntil: "domcontentloaded" });
   await expect.poll(() => calls.audit.length).toBeGreaterThanOrEqual(1);
-  expect(calls.audit[0].fields).toEqual(["ts", "event_type", "actor", "subject"]);
+  expect(calls.audit[0].fields).toEqual(["ts", "event_type", "actor", "subject", "namespace", "request_id"]);
 });
 
 // Interactions are counted. On the 100-row fixture at 4x, the longest event-timing entry
@@ -450,7 +460,7 @@ test("Runs: typing and clearing the search stay under the INP budget at 4x with 
   await page.addInitScript(() => localStorage.setItem("loom_page_size_runs_v1", "100"));
   await installApi(page, { runRows: 100 });
   const cdp = await watchInteractions(page);
-  await page.goto("/runs", { waitUntil: "domcontentloaded" });
+  await page.goto("/runs?runs_tab=history", { waitUntil: "domcontentloaded" });
   await expect(page.locator("main").getByText("run-0099")).toBeVisible();
   await page.waitForTimeout(2000);
   const box = page.getByLabel("Search runs");
@@ -462,10 +472,10 @@ test("Runs: typing and clearing the search stay under the INP budget at 4x with 
 test("Library: typing and clearing the search stay under the INP budget at 4x with 100 documents", async ({ page }) => {
   await installApi(page, { knowledgeRows: 100 });
   const cdp = await watchInteractions(page);
-  await page.goto("/library", { waitUntil: "domcontentloaded" });
+  await page.goto("/documents", { waitUntil: "domcontentloaded" });
   await expect(page.locator("main").getByText("Runbook 99: lane 4 recovery")).toBeVisible();
   await page.waitForTimeout(2000);
-  const box = page.getByLabel("Search library");
+  const box = page.getByLabel("Search documents");
   await worstInteraction(page, "type", () => typeInto(box, "lane 4"));
   await worstInteraction(page, "clear", () => box.fill(""));
   await cdp.detach();
@@ -599,7 +609,7 @@ test("the shell alone: long tasks within budget at 4x CPU on a light page", asyn
   });
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
-  await page.goto("/runs", { waitUntil: "domcontentloaded" });
+  await page.goto("/runs?runs_tab=history", { waitUntil: "domcontentloaded" });
   await expect(page.locator("main").getByRole("heading", { name: "Runs" }).first()).toBeVisible();
   await page.waitForTimeout(1500);
   const longTaskMs = await page.evaluate(() => window.__lt.reduce((a, b) => a + b, 0));

@@ -29,7 +29,8 @@
           {
             "type": "command",
             "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"]
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"],
+            "timeout": 5
           }
         ]
       },
@@ -38,9 +39,87 @@
         "hooks": [
           {
             "type": "command",
+            "if": "Bash(cat *)",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "if": "Bash(bat *)",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "if": "Bash(less *)",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "if": "Bash(more *)",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "if": "Bash(nl *)",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "if": "Bash(tac *)",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "if": "Bash(head *)",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "if": "Bash(tail *)",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "if": "Bash(sed *)",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "if": "Bash(grep *)",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "if": "Bash(rg *)",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"],
+            "timeout": 5
+          },
+          {
+            "type": "command",
             "if": "Bash(gh *)",
             "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"]
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"],
+            "timeout": 5
           },
           {
             "type": "command",
@@ -51,12 +130,65 @@
         ]
       },
       {
+        "matcher": "mcp__(?:[a-z0-9]+[_-])*loom(?:[_-][a-z0-9]+)*__loom_code_rename_plan",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"],
+            "timeout": 5
+          }
+        ]
+      },
+      {
         "matcher": "Edit|Write|MultiEdit|NotebookEdit",
         "hooks": [
           {
             "type": "command",
             "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-file-context.mjs", "PreToolUse"]
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__(?:[a-z0-9]+[_-])*loom(?:[_-][a-z0-9]+)*__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-tool-hold.mjs", "PreToolUse"]
+          }
+        ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-record.mjs", "PreToolUse"]
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-record.mjs", "PermissionRequest"]
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-subagent-recall.mjs", "SubagentStart"]
           }
         ]
       }
@@ -81,6 +213,29 @@
             "type": "command",
             "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-record.mjs", "PostToolUseFailure"]
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt|idle_prompt|agent_needs_input",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-record.mjs", "Notification"]
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-record.mjs", "Interrupt"]
           }
         ]
       }

@@ -292,7 +292,6 @@ def run(client: httpx.Client, repeats: int) -> Payload:
             scope_type="user_id",
             scope_value=owner,
             requester="sa:" + org + "-admin",
-            purge=True,
         )
         if receipt["status"] != "completed":
             raise ValueError(receipt["failure_reason"])

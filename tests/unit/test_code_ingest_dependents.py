@@ -861,6 +861,9 @@ async def test_tombstone_file_returns_what_it_retired() -> None:
                 },
             ]
 
+        async def live_contracts_for_path(self, *_):
+            return []
+
         async def live_files_for_path(self, *_):
             return []
 

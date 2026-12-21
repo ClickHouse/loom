@@ -383,6 +383,7 @@ async def test_budget_violation_row_carries_the_consumer(monkeypatch: pytest.Mon
         namespace="n",
         agent="a",
         elapsed_ms=900,
+        loom_ms=900,
         budget_ms=600,
     )
     await _common.emit_budget_violation(
@@ -392,6 +393,7 @@ async def test_budget_violation_row_carries_the_consumer(monkeypatch: pytest.Mon
         namespace="n",
         agent="a",
         elapsed_ms=900,
+        loom_ms=900,
         budget_ms=600,
         consumer="plugin",
     )
@@ -466,6 +468,7 @@ def test_admin_consumers_joins_calls_and_outcome_feedback_per_window(
         limit: int,
         *,
         orgs: list[str] | None = None,
+        hidden: Any = (),
         operator: bool = False,
         ch: Any = None,
     ) -> list[dict[str, Any]]:
@@ -502,7 +505,7 @@ def test_admin_consumers_joins_calls_and_outcome_feedback_per_window(
         ]
 
     async def _outcomes(
-        since: int, limit: int, *, orgs: list[str] | None = None, ch: Any = None
+        since: int, limit: int, *, orgs: list[str] | None = None, hidden: Any = (), ch: Any = None
     ) -> list[dict[str, Any]]:
         seen.append(("o", since))
         return [
@@ -620,9 +623,7 @@ async def test_ops_capabilities_lists_every_served_op_with_fields_role_budget_an
         and "query" in by["memory.search"].request_fields
     )
     assert by["memory.set"].budget_p99_ms == 250 and by["memory.set"].required_role == "WRITER"
-    assert (
-        by["code.search"].mcp_tier == "code" and by["memory.pin"].mcp_tier == "core"
-    )  # pin is core
+    assert by["code.search"].mcp_tier == "code" and by["blacklist.add"].mcp_tier == "core"
     assert all(o.request_fields == sorted(o.request_fields) for o in out.ops)
     assert out.consumer_field == "consumer"
     assert op.required_role.name == "VIEWER" and op.skip_namespace_authz and op.idempotent

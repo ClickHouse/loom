@@ -194,6 +194,52 @@ async fn download_rejects_redirects_with_response_metadata() {
     assert_download_request(&server.request().await, "ns");
 }
 
+#[tokio::test]
+async fn a_file_upload_answers_a_redirect_with_the_fixed_error() {
+    // A complete upload answer, and nothing.
+    let bodies = [upload("word-a", "ns").to_string(), String::new()];
+    for status in [301, 302, 303, 307, 308] {
+        for body in &bodies {
+            // An upload that is followed or sent again is answered 201 and returns no error.
+            let server = Server::respond_with(|url| {
+                vec![
+                    response(
+                        status,
+                        body,
+                        &format!("Location: {url}/elsewhere\r\n{ECHO}"),
+                    ),
+                    response(201, upload("up", "ns"), ""),
+                ]
+            });
+            let failure = match server
+                .client()
+                .knowledge_upload_with_options(
+                    BYTES.to_vec(),
+                    "notes.pdf",
+                    KnowledgeUploadOptions::default(),
+                )
+                .await
+            {
+                Err(failure) => failure,
+                Ok(stored) => panic!("status {status}, body {body:?}: {:?}", stored.data),
+            };
+            routes::assert_fixed_redirect_error(
+                &failure.error,
+                status,
+                &["word-a", "elsewhere", "127.0.0.1"],
+            );
+            let request = server.request().await;
+            assert_upload_request(&request, "ns", "notes.pdf", "");
+            let metadata = failure.metadata.unwrap();
+            assert_eq!(metadata.status, Some(status));
+            assert_eq!(metadata.sent_request_id, request.headers["x-request-id"]);
+            assert_eq!(metadata.request_id, "final-attempt");
+            assert_eq!(metadata.attempts, 1);
+            no_request(&server).await;
+        }
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn failed_traversal_is_rejected_before_upload() {
@@ -377,6 +423,31 @@ async fn all_file_methods_preserve_defaults_options_and_generated_identity() {
             assert!(ids.insert(polled.headers["x-request-id"].clone()));
         }
     }
+}
+
+#[tokio::test]
+async fn an_older_servers_ignored_fields_reach_the_submission_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = file(&dir, "notes.pdf");
+    let mut submitted = job("job", URI, "ns");
+    submitted["ignored_args"] = json!(["source_link", "source_modified_at"]);
+    let server = Server::new(vec![
+        response(201, upload("up", "ns"), ""),
+        response(200, submitted, ECHO),
+    ]);
+    let started = server
+        .client()
+        .knowledge_start_file_ingest_with_options(&path, configured_file())
+        .await
+        .unwrap();
+    assert_eq!(started.data.ingestion_id, "job");
+    assert_eq!(
+        started.metadata.ignored_args,
+        ["source_link", "source_modified_at"]
+    );
+    assert!(started.metadata.degraded.is_empty());
+    server.request().await;
+    assert_configured(&server.request().await, URI, "Title");
 }
 
 #[tokio::test]

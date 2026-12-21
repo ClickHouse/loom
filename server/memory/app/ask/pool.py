@@ -6,6 +6,7 @@ time."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from dataclasses import field as dc_field
 from typing import Any
@@ -160,6 +161,21 @@ class _AskRun:
     summary_hits: int = 0
     timeline_rows: int = 0  # dated rows in the computed timeline
 
+    def read_from(self, rows: Iterable[Any] = ()) -> set[str | tuple[str, str]]:
+        """Where the window's rows and `rows` were read from, for a model call handed them
+        (`endpoint_posture.carrying`): each row's namespace, which a search across
+        namespaces names ('' for the request's own), and the bound code index's (org,
+        namespace) for a code grounding row."""
+        from server.memory.app.code_grounding import _resolve_code_target
+
+        out: set[str | tuple[str, str]] = set()
+        for m in (*self.memories, *rows):
+            if getattr(m, "source", "") == "code_index":
+                out.add(_resolve_code_target(self.search_input, self.settings))
+            else:
+                out.add(str(getattr(m, "namespace", "") or ""))
+        return out
+
 
 def _ask_pool_size(
     search_input: Any,
@@ -241,6 +257,13 @@ async def _retrieve(run: _AskRun) -> None:
     search_input, _settings = run.search_input, run.settings
     run.retrieved_at = _dt.now(_UTC)
     run.retrieval = await handle_memory_search(search_input)
+    # The searches that widen the pool read the scope this one settled: sent with none,
+    # each would read the deployment default again, a live setting.
+    settled = getattr(run.retrieval, "_settled_input", None)
+    if settled is not None and getattr(search_input, "namespace_scope", None) is None:
+        run.search_input = search_input = _with(
+            search_input, namespace_scope=settled.namespace_scope
+        )
     run.ranked = list(run.retrieval.results or [])
     # Probation: declared-external rows nobody attested stay
     # out of the synthesis pool; they still reach the caller as hits.

@@ -32,6 +32,7 @@ if str(ROOT) not in sys.path:  # run as a file
 from scripts.codegen.common import (  # noqa: E402
     GeneratedFile,
     OpFacts,
+    applied_fields,
     generator_main,
     ident,
     pascal,
@@ -242,6 +243,7 @@ def build() -> str:
         "from typing import Any, Literal, NotRequired, Optional, Required, TypedDict, Union",
         "",
         "__all__ = [",
+        '    "APPLIED_FIELDS",',
         '    "OPS",',
         '    "OP_NAMES",',
         '    "PAST_TIME_OPS",',
@@ -268,6 +270,14 @@ def build() -> str:
         "    # How long, in seconds, a client waits for the op's answer while the caller",
         "    # set no timeout (`Operation.client_timeout_s`); 0 keeps the transport's default.",
         "    client_timeout_s: int = 0",
+        "    # The op's `agent` defaults to every agent's rows (\"*\"): `Agent.call` sends",
+        '    # "*" there, not its own name, unless the caller names an agent.',
+        "    every_agent: bool = False",
+        "    # The op's contract number (`Operation.contract`); 0 while its schema is not pinned.",
+        "    contract: int = 0",
+        "    # False: the server keeps no answer of a keyed call (`Operation.replays`), so a",
+        "    # resend under the same key runs the op again. A read-only op keeps none either.",
+        "    replays: bool = True",
         "",
         "",
         "OpName = Literal[",
@@ -290,6 +300,9 @@ def build() -> str:
             f"{json.dumps(out_name)}, {f.idempotent}, {json.dumps(f.role)}, "
             f"{json.dumps(f.maturity)}, {f.budget_p99_ms}, {f.audit}, {f.read_only}"
             + (f", client_timeout_s={f.client_timeout_s}" if f.client_timeout_s else "")
+            + (", every_agent=True" if f.every_agent else "")
+            + (f", contract={f.contract}" if f.contract else "")
+            + ("" if f.replays else ", replays=False")
             + "),"
         )
     out += [
@@ -304,6 +317,17 @@ def build() -> str:
             f"    {json.dumps(name)}: (({', '.join(json.dumps(f) for f in fields)},), "
             f"{json.dumps(block)}),"
             for name, (fields, block) in past_time_ops().items()
+        ],
+        "}",
+        "",
+        "",
+        "# Each op whose request fields a client checks were applied: per field, the answer",
+        "# field only a server that applied it sends ('': only `ignored_args` tells). A field",
+        "# of each `entries` item is written `entries[].<name>`.",
+        "APPLIED_FIELDS: dict[str, dict[str, str]] = {",
+        *[
+            f"    {json.dumps(name)}: {json.dumps(fields)},"
+            for name, fields in applied_fields().items()
         ],
         "}",
         "",

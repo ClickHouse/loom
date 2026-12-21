@@ -90,26 +90,22 @@ def _configured_token(args: argparse.Namespace, application: Application | None)
     return ""
 
 
-async def _registered(args: argparse.Namespace) -> tuple[Any, set[str], set[str], str]:
-    """The registered endpoint, its allowlisted repositories, those listed in a standard
-    namespace, and its reader."""
-    from server.settings import settings
-    from server.tracker.app import registry_sources
+def _registered(args: argparse.Namespace) -> tuple[Any, set[str], set[str], str]:
+    """The org's registered endpoint of `--source`, its allowlisted repositories, those
+    listed in a standard namespace, and its reader."""
     from server.tracker.domain import sources
 
-    if not settings.tracker_org or args.org != settings.tracker_org:
-        raise FeedInputError("feed organization must match the configured tracker organization")
-    # This is a new CLI process: an unsuccessful refresh cannot inherit a
-    # previously cached registered source.
-    await registry_sources.refresh_db_sources(force=True)
-    endpoint = sources.endpoint(args.source)
+    key = sources.key_for(args.org, args.source)
+    if key is None:
+        raise FeedInputError(f"{args.source!r} is not a tracker source of org {args.org!r}")
+    endpoint = sources.endpoint(key)
     if endpoint is None or endpoint.mapping_json:
         raise FeedInputError("feed requires a registered source exposing the contract views")
-    reader, _password = sources.credentials_for(args.source)
+    reader, _password = sources.credentials_for(key)
     if not reader or args.writer_user == reader:
         raise FeedInputError("feed writer and registered reader must be separate credentials")
     entries = [
-        entry for entry in sources.namespace_entries().values() if entry.source == args.source
+        entry for entry in sources.namespace_entries_for(args.org).values() if entry.source == key
     ]
     repos = {repo for entry in entries for repo in entry.repos}
     if not repos:
@@ -207,8 +203,12 @@ async def _work(
         return await feed.ignore(
             record,
             **scope,
-            add={"label": args.label, "login": args.login},
-            remove={"label": args.remove_label, "login": args.remove_login},
+            add={"label": args.label, "login": args.login, "comment_login": args.comment_login},
+            remove={
+                "label": args.remove_label,
+                "login": args.remove_login,
+                "comment_login": args.remove_comment_login,
+            },
         )
     return await feed.sync(
         record,
@@ -220,26 +220,70 @@ async def _work(
     )
 
 
+def _error_code(exc: Exception) -> str:
+    """The code a failed run reports, a member of `FEED_ERROR_CODES`."""
+    from server.clients.github_feed import FeedProviderError, FeedTokenRefused
+    from server.tracker.domain.github_feed import FeedCapacityError
+
+    codes: tuple[tuple[type[Exception], str], ...] = (
+        (FeedTokenRefused, "credential"),  # before its base, FeedProviderError
+        (FeedProviderError, "provider"),
+        (FeedCapacityError, "capacity"),
+        (FeedInputError, "refused"),
+        (TimeoutError, "timeout"),
+    )
+    return next((code for kind, code in codes if isinstance(exc, kind)), "internal")
+
+
+async def _report(
+    args: argparse.Namespace, record: Any, owner: str, failure: Exception | None
+) -> None:
+    """Record how this sync run ended on its source, for `tracker.source.list`. The row
+    holds a provider name, the time and a result code, never the failure's text. The
+    run's outcome stands whatever happens here: no Exception leaves."""
+    from server.tracker.app import github_feed as feed
+    from server.tracker.app.sources import record_feed_run
+
+    provider = ""
+    if record is not None:
+        try:
+            provider = await feed.feed_provider(
+                record, org=args.org, owner_uuid=owner, repo=args.repo
+            )
+        except Exception:  # noqa: BLE001 — the report goes out without the provider
+            provider = ""
+    try:
+        await record_feed_run(
+            args.org,
+            args.source,
+            provider=provider,
+            ok=failure is None,
+            error="" if failure is None else _error_code(failure),
+        )
+    except Exception as exc:  # noqa: BLE001 — the run's outcome stands without its report
+        _say(f"run not reported: {type(exc).__name__}")
+
+
 async def _run(args: argparse.Namespace) -> dict[str, Any]:
     from types import SimpleNamespace
 
     from server.cli._ch import check_acceptance, connect_verified, disconnect
+    from server.cli.tracker import resolve_tracker_org
     from server.core.ch import get_client, set_query_tag
     from server.insights.app.provider_command import model_command
-    from server.settings import settings
     from server.tracker.store import github_feed as store
 
-    if not settings.tracker_org or args.org != settings.tracker_org:
-        raise FeedInputError("feed organization must match the configured tracker organization")
     # Before any connection: a missing id or key file reads and writes nothing.
     application = _application(args) if args.feed_command in ("configure", "sync") else None
     set_query_tag(f"cli.tracker-feed.{args.feed_command}")
     deployment = get_client()
     record = None
+    report = False  # only a sync of a registered source reports how it ended
     try:
         await connect_verified(deployment)
         async with model_command():
             try:
+                await resolve_tracker_org(args)
                 await check_acceptance(orgs=(args.org,))
                 owner = await store.database_uuid(deployment)
                 allowed: set[str] = set()
@@ -252,10 +296,16 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                         database=args.database,
                     )
                 else:
-                    endpoint, allowed, open_repos, _reader = await _registered(args)
+                    endpoint, allowed, open_repos, _reader = _registered(args)
+                    report = args.feed_command == "sync"
                 record = await _connection(args, endpoint, deployment)
                 result = await _work(args, record, owner, allowed, open_repos, application)
-            except BaseException:  # Keep work failure through the owned record close.
+                if report:
+                    await _report(args, record, owner, None)
+            except BaseException as exc:  # Keep work failure through the owned record close.
+                if report and isinstance(exc, Exception):
+                    with suppress(BaseException):
+                        await _report(args, record, owner, exc)
                 if record is not None:
                     with suppress(BaseException):
                         await record.disconnect()
@@ -321,16 +371,21 @@ def register_tracker_feed(sub: Any) -> None:
             "stored rows."
         ),
         "ignore": (
-            "Leave issues with these labels, and issues and comments by these logins, out "
-            "of the feed's documents. The tracker's own rows keep everything."
+            "Leave out of the feed's documents the issues with these labels, the issues and "
+            "comments by the logins of --login, and the comments by the logins of "
+            "--comment-login, keeping the issues those logins opened. The tracker's own rows "
+            "keep everything."
         ),
     }
     for name in ("init", "configure", "sync", "documents", "ignore"):
         command = commands.add_parser(name, help=helps[name])
         command.add_argument(
             "--org",
-            required=True,
-            help="Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
+            default="",
+            help=(
+                "Loom organization of the tracker record; the source is this org's "
+                "(default: the one org the tracker sources name)"
+            ),
         )
         command.add_argument(
             "--writer-user", required=True, help="ClickHouse user that writes the record"
@@ -379,9 +434,13 @@ def register_tracker_feed(sub: Any) -> None:
             command.add_argument("--source", required=True, help="Name of the tracker source")
             lists = {
                 "--label": "Ignore issues that carry this label; repeat for more",
-                "--login": "Ignore issues and comments by this login; repeat for more",
+                "--login": "Ignore issues opened by this login and its comments; repeat for more",
+                "--comment-login": (
+                    "Ignore comments by this login and keep the issues it opened; repeat for more"
+                ),
                 "--remove-label": "Take this label off the list; repeat for more",
                 "--remove-login": "Take this login off the list; repeat for more",
+                "--remove-comment-login": "Take this login off the comment list; repeat for more",
             }
             for flag, text in lists.items():
                 command.add_argument(flag, action="append", default=[], help=text)

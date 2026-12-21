@@ -10,6 +10,10 @@ Under the Lite harness (`LOOM_IT_LITE=1`, set by `tests/integration/_lite_server
 a test marked `lite_differs(reason)` skips with its reason: it needs what Loom Lite does
 not have by design.
 
+A file marked `oldest_clickhouse` asserts behaviour that depends on the ClickHouse
+release. It runs in the ordinary parts, and CI's `integration-oldest` job runs it once
+more (`-m oldest_clickhouse`) on the oldest release Loom runs on.
+
 Prerequisites: an unset LOOM_BASE_URL skips the suite; a set but unhealthy
 one fails it, because a configured server that does not answer is a broken
 environment, not a missing one. ClickHouse is reached only at an explicit
@@ -26,8 +30,18 @@ At session end every org minted by `unique_org` is purged from ClickHouse and
 the residue is counted; LOOM_IT_KEEP_ROWS=1 keeps the rows for debugging.
 Without LOOM_CH_HOST there is no store to purge from, and the run warns.
 A source registry row written for a source worker is deleted when its test
-ends (`worker_source_org`): `loom reconcile` refuses a deployment that holds
-one, and the restore drills run before the purge.
+ends (`worker_source_org`): after a ClickHouse restore `loom reconcile` removes
+one whose account Postgres does not hold and refuses one no account can vouch
+for, and the restore drills run before the purge. Under the Postgres authority the
+session also fails when system.query_log holds a server statement on a ClickHouse
+table moved to Postgres after its copy (`_moved_tables`).
+
+Every async test and fixture runs on one event loop (pyproject.toml). A test that
+leaves this process's Postgres pool or ClickHouse client on another loop (one
+`asyncio.run` opened) fails at its teardown, and that state is forgotten: a later
+`pg.close_pool()` on the shared loop would refuse while it is held. The pool a test
+leaves on the shared loop is closed at its teardown, for the same reason the other way
+round: a later test's close on a loop of its own (`_in_process.run`) would refuse.
 """
 
 from __future__ import annotations
@@ -37,13 +51,16 @@ import collections
 import os
 import time
 import warnings
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
 import httpx
 import pytest
 import pytest_asyncio
 
+from tests import _loop_state
+from tests._per_item_scope import handlers_run_as_a_read  # noqa: F401 — a fixture
+from tests.integration import _moved_tables
 from tests.integration._redact import redact
 from tests.integration._resources import (
     NO_CH_TARGET,
@@ -54,7 +71,9 @@ from tests.integration._resources import (
     purge,
     purge_pg,
     remove_worker_sources,
+    unique_org,
 )
+from tests.integration._tracker_contract_db import tracker_contract_db  # noqa: F401 — a fixture
 
 _TIERS = {
     "slow": "spends seconds of wall clock on purpose (lapses, retries, refresh cycles)",
@@ -75,6 +94,10 @@ _TIER_BY_FIXTURE = {
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    from server.settings import settings
+    from tests.integration._pg_database import require_pg_dsn
+
+    require_pg_dsn(settings.storage_authority, os.environ)
     for name, doc in _TIERS.items():
         config.addinivalue_line("markers", f"{name}: {doc}")
     config.addinivalue_line(
@@ -82,6 +105,11 @@ def pytest_configure(config: pytest.Config) -> None:
         "lite_zero_server_uuid: starts a second Loom process on the store, whose "
         "session-protection proof refuses while the engine reports a zero serverUUID(); "
         "skips under the Lite harness while it does",
+    )
+    config.addinivalue_line(
+        "markers",
+        "oldest_clickhouse: asserts behaviour that depends on the ClickHouse release; "
+        "CI runs it once more on the oldest release Loom runs on",
     )
 
 
@@ -295,6 +323,23 @@ def _record_loom_requests() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _writes_run_as_an_on_process() -> Iterator[None]:
+    """A pass or a leader write a test runs in this process carries no workers election
+    term, as in an `on` process (`server.core.election_fence`); a test of the fence binds
+    its own. Each test starts with no workers lease set: a pass binds the lease's term over
+    this one, and the `off` lease an in-process lifespan leaves set holds no term, so a
+    later test's fenced writes would match nothing."""
+    from server.core import election_fence
+    from server.workers import leader
+
+    election_fence.bind(election_fence.UNFENCED)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(leader, "_CURRENT", None)
+        yield
+    election_fence.bind(election_fence.NO_TERM)
+
+
+@pytest.fixture(autouse=True)
 def isolated_retirement_gate() -> Iterator[None]:
     """Each test owns a fresh process gate; shutdown stays permanent within it."""
     from server.core import retirement
@@ -302,6 +347,36 @@ def isolated_retirement_gate() -> Iterator[None]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(retirement, "_gate", retirement.RetirementGate())
         yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _ch_connected_on() -> Iterator[_loop_state.Connected]:
+    with _loop_state.ch_connects_recorded() as connected:
+        yield connected
+
+
+@pytest.fixture(autouse=True)
+async def _store_state_on_the_shared_loop(
+    _shared_loop: asyncio.AbstractEventLoop, _ch_connected_on: _loop_state.Connected
+) -> AsyncIterator[None]:
+    """Fail a test that leaves this process's Postgres pool or ClickHouse client on an
+    event loop of its own (`asyncio.run`, a private loop), and forget that state, so the
+    tests after it do not fail on it instead (`tests/_loop_state.py`). Then close the pool
+    the test left on the shared loop: while it is open, a close on any other loop refuses,
+    `_in_process.run`'s among them. The close runs after the forgetting, since state on
+    another loop makes it refuse too, and under the Postgres authority after the work the
+    test left running, which would open the pool again. No autouse fixture takes
+    `monkeypatch`, so what a test patched is put back before it reads."""
+    from server.core import pg
+    from tests.integration import _in_process
+
+    yield
+    forgotten = _loop_state.forget_state_off(_shared_loop, _ch_connected_on)
+    if pg.enabled():
+        await _in_process.drain()
+    await pg.close_pool()
+    if forgotten:
+        pytest.fail(forgotten, pytrace=False)
 
 
 @pytest.fixture(autouse=True)
@@ -340,6 +415,23 @@ def _quick_intent_marks() -> Iterator[None]:
     with pytest.MonkeyPatch.context() as m:
         m.setattr(intent_marks, "FLUSH_S", 0.2)
         yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_usage_meter_loop() -> Iterator[None]:
+    """No usage-meter flush loop starts in this process: one that an in-process request
+    or worker pass starts outlives its test and takes the versions `test_usage_meter.py`
+    asserts. Session-scoped, so module fixtures are covered too; the totals are dropped at
+    the end, so the exit hook flushes nothing."""
+    from server.observability import usage_meter
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(usage_meter, "_start_loop", lambda: None)
+    try:
+        yield
+    finally:
+        mp.undo()
+        usage_meter.reset()
 
 
 @pytest.hookimpl(wrapper=True)
@@ -384,3 +476,69 @@ def _purge_minted_orgs() -> Iterator[None]:
     finally:
         client.close()
     assert not left, f"rows of test orgs survived the purge: {left}"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def governance_bypass_none(_purge_minted_orgs: None) -> Iterator[None]:
+    """No write the server made in the run reached a governance table outside
+    `governance_journal.governed_write`, nor wrote a field its inventory does not classify:
+    `ops.health`'s `governance_journal_bypass` check, which only a platform admin reads.
+    It runs before the purge, which then takes what the check's request left."""
+    yield
+    if not _server_used:
+        return
+    from server.auth.jwt import mint_token
+
+    org = unique_org("governance-check")
+    token = mint_token(
+        subject="test-suite", org=org, namespaces=["*"], roles=["platform_admin"], ttl_seconds=60
+    )
+    with httpx.Client(base_url=_server_used[0], timeout=60.0) as c:
+        response = c.post(
+            "/v1/ops.health", json={"org": org}, headers={"Authorization": f"Bearer {token}"}
+        )
+    check = next(
+        (
+            c
+            for c in (response.json().get("checks") or [] if response.status_code == 200 else [])
+            if c["name"] == "governance_journal_bypass"
+        ),
+        None,
+    )
+    # A server that refuses the suite's platform admin token, or answers without the check,
+    # has not shown its bypasses: that fails the run as a bypass would.
+    assert check is not None, (
+        f"the server's governance bypasses were not read: ops.health {response.status_code}"
+    )
+
+    def line(s: dict[str, Any]) -> str:
+        value = f" value {s['value']!r}" if s["value"] else ""
+        return f"{s['kind']} {s['table']} {s['field']}{value} from {s['site']} ({s['count']}x)"
+
+    assert check["status"] == "ok", "governance writes outside the journal:\n" + "\n".join(
+        line(s) for s in check["data"]["sites"]
+    )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _moved_tables_left_alone() -> Iterator[None]:
+    """Under the Postgres authority, no server statement of the run named a ClickHouse table
+    the release moved to Postgres once its copy was done (`_moved_tables`)."""
+    yield
+    from server.settings import settings
+
+    dsn = os.environ.get("LOOM_PG_DSN")
+    if settings.storage_authority != "postgres" or not dsn or not ch_target_configured():
+        return
+    done = asyncio.run(_moved_tables.copies_done(dsn))
+    if not done:
+        return
+    client = ch_client_from_env()
+    try:
+        database = os.environ.get("LOOM_CH_DATABASE", "loom")
+        found = _moved_tables.statements_after_copy(client, database, done)
+    finally:
+        client.close()
+    assert not found, "server statements on ClickHouse tables moved to Postgres:\n" + "\n".join(
+        found
+    )

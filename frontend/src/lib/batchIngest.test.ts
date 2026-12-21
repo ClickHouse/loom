@@ -43,6 +43,9 @@ const FORMATS: KnowledgeFormats = {
   formats: [
     { format: "pdf", extensions: ["pdf"], media_types: ["application/pdf"], available: true },
     { format: "markdown", extensions: ["md"], media_types: [], available: true },
+    { format: "transcript", extensions: ["transcript.json", "vtt"], media_types: ["text/vtt"], available: true },
+    { format: "audio", extensions: ["m4a"], media_types: [], available: true },
+    { format: "video", extensions: ["mp4"], media_types: [], available: true },
   ],
   max_upload_bytes: 1_000_000,
   refused_extensions: ["doc"],
@@ -290,6 +293,26 @@ describe("runBatch", () => {
     expect(vi.mocked(ingestKnowledge).mock.calls[0][1]).not.toHaveProperty("expected_revision");
   });
 
+  // Fails when a video, whose transcript never carries the picture, is counted as a file
+  // read only in part.
+  it("counts a transcribed recording done, naming what its transcript does not carry", async () => {
+    vi.mocked(ingestKnowledge).mockImplementation(async (_id, o) => ({
+      ingestion_id: o.source_uri,
+      state: "pending",
+      source_uri: o.source_uri,
+    }));
+    vi.mocked(knowledgeIngestStatus).mockImplementation(async (_id, job) =>
+      job === "demo.mp4"
+        ? status("partial", { format: "video", coverage: { lost: ["visual"] } })
+        : status("ready", { format: "audio" }),
+    );
+    const rows = await run(plan(["demo.mp4", "call.m4a"]));
+    expect(rows.map((r) => [r.state, r.line])).toEqual([
+      ["done", "Revision 1, transcribed; not in the transcript: the video's picture (audio only)"],
+      ["done", "Revision 1, transcribed"],
+    ]);
+  });
+
   it("keeps a replaced document's title, description and tags, adding the batch's", async () => {
     vi.mocked(ingestKnowledge).mockResolvedValue({ ingestion_id: "j", state: "pending", source_uri: "a.md" });
     vi.mocked(knowledgeIngestStatus).mockResolvedValue(status("ready", { revision: 2 }));
@@ -344,6 +367,17 @@ describe("runBatch", () => {
     const [row] = await run(plan(["a.md"]), ctrl.signal);
     expect(cancelIngestion).toHaveBeenCalledWith(ID, "late");
     expect(row).toMatchObject({ state: "not_sent", line: "Stopped" });
+  });
+
+  it("calls a transcript added when Stop finds it published and writing its turns", async () => {
+    const ctrl = new AbortController();
+    vi.mocked(ingestKnowledge).mockImplementation(async (_id, o) => {
+      ctrl.abort(); // Stop lands while the ingest call is on its way
+      return { ingestion_id: "waiting", state: "pending", source_uri: o.source_uri };
+    });
+    vi.mocked(cancelIngestion).mockResolvedValue({ found: true, cancelled: false, state: "pending" });
+    const [row] = await run(plan(["call.vtt"]), ctrl.signal);
+    expect(row).toMatchObject({ state: "done", line: "Added before it could stop" });
   });
 
   it("says a file may be saved when its ingest call fails after Stop", async () => {

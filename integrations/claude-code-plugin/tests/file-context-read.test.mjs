@@ -20,6 +20,9 @@ import {
 import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
 
+/** A JWT-shaped token whose one claim is `jti: "t"`, the id its spool lines carry. */
+const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
+
 const HOOK = fileURLToPath(new URL("../hooks/loom-file-context.mjs", import.meta.url));
 const PROMPT_HOOK = fileURLToPath(new URL("../hooks/loom-prompt-recall.mjs", import.meta.url));
 // What memory.for_file renders for a linked row (server/memory/app/for_file.py).
@@ -81,7 +84,7 @@ function hook(box, url, event, payload, script = HOOK) {
     const started = Date.now();
     const child = spawn(process.execPath, [script, event], {
       cwd: box.dir,
-      env: hostEnv({ PATH: process.env.PATH, HOME: box.tmp, TMPDIR: box.tmp, LOOM_BASE_URL: url, LOOM_API_KEY: "t" }),
+      env: hostEnv({ PATH: process.env.PATH, HOME: box.tmp, TMPDIR: box.tmp, LOOM_BASE_URL: url, LOOM_API_KEY: TOKEN }),
     });
     let out = "";
     let err = "";

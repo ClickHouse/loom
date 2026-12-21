@@ -18,6 +18,7 @@ from server.knowledge.app import source_sync, source_sync_mirror
 from server.knowledge.store import mirrors as mirror_store
 from server.llm import customer
 from server.settings import settings
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_knowledge_source_sync import DOCS, _detail, _file, _source
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 from tests.unit.test_knowledge_source_sync_mirror import MIRROR, READERS, _mirrored, _own

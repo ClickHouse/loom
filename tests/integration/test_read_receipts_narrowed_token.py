@@ -151,7 +151,8 @@ async def test_a_document_search_under_an_own_user_token_is_filed_under_the_toke
         answer = await writer.run.reliance(run)
     [item] = answer["items"]
     assert (item["kind"], item["key"], item["state"]) == ("document", desk.uri, "returned")
-    assert item["revisions"] == [{"versions": ["1"]}]
+    [revision] = item["revisions"]
+    assert (revision["versions"], revision["past_time"]) == (["1"], False)
 
 
 @pytest.mark.parametrize("claims", _UNRESOLVED)

@@ -1,14 +1,19 @@
 import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { confirmAction } from "../../components/ConfirmDialog";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   decideSkill,
+  getNamespace,
   getSkill,
   isSingleUser,
   listGrants,
+  skillUsage,
   type MyNamespaceEntry,
+  type NamespaceInfo,
   type SkillDetail,
+  type SkillEvidenceEntry,
   type SkillOperation,
   type WhoAmI,
 } from "../../api";
@@ -22,6 +27,11 @@ import { Skills } from "../Skills";
 // one, what the page does with a refusal, and who may still send a draft back. The page
 // is drawn whole: the bar decides on the answer the page read.
 
+// A publish asks first: the person answers Publish unless a test says otherwise.
+vi.mock("../../components/ConfirmDialog", async (original) => ({
+  ...(await original<typeof import("../../components/ConfirmDialog")>()),
+  confirmAction: vi.fn(async () => true),
+}));
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   listSkills: vi.fn(),
@@ -30,7 +40,9 @@ vi.mock("../../api", async (importOriginal) => ({
   checkSkill: vi.fn(),
   decideSkill: vi.fn(),
   listGrants: vi.fn(),
+  skillUsage: vi.fn(),
   isSingleUser: vi.fn(() => false),
+  getNamespace: vi.fn(),
 }));
 
 const DRAWN = "a".repeat(64);
@@ -118,8 +130,13 @@ function reads(drawn: () => SkillDetail) {
 }
 
 const bar = () => screen.findByRole("region", { name: "Decision" });
+/** namespace.get's answer for a namespace whose review rule is `policy`. */
+const rule = (policy: string) => ({ namespace: "ns", review_policy: policy, tags: [] as string[] }) as NamespaceInfo;
 const publishButton = (within_: HTMLElement) => within(within_).queryByRole("button", { name: "Publish" });
 const live = (button: HTMLElement | null) => button !== null && button.getAttribute("aria-disabled") !== "true";
+const historyReads = () => vi.mocked(getSkill).mock.calls.filter((call) => call[2]?.history).length;
+const RULE_ON =
+  "ns requires independent review: an administrator who saved no part of a revision publishes it. Independent review is in the namespace's settings.";
 
 describe("The decision bar", () => {
   beforeEach(() => {
@@ -133,6 +150,8 @@ describe("The decision bar", () => {
     });
     resetNamespaceRoleCache();
     vi.mocked(isSingleUser).mockReturnValue(false);
+    // The namespace requires independent review unless a test says otherwise.
+    vi.mocked(getNamespace).mockResolvedValue(rule("independent"));
     reads(() => DRAFT);
     vi.mocked(listGrants).mockResolvedValue({
       rows: [
@@ -147,11 +166,29 @@ describe("The decision bar", () => {
       revision_state: "published",
       published_revision: 3,
     });
+    vi.mocked(skillUsage).mockResolvedValue({ window_days: 30, statement: "", skills: [] });
     window.history.replaceState(null, "", "/skills?skill=ns/deploy-notes&revision=3");
   });
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+  });
+
+  // Fails if a stray click on Publish publishes: the person is asked first, and Cancel
+  // sends nothing.
+  it("asks before a publish, and Cancel publishes nothing", async () => {
+    const user = userEvent.setup();
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    render(<Skills />);
+    const decision = await bar();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    await user.click(publishButton(decision) as HTMLElement);
+    await waitFor(() =>
+      expect(confirmAction).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Publish revision 3 of deploy-notes?", confirmLabel: "Publish" }),
+      ),
+    );
+    expect(decideSkill).not.toHaveBeenCalled();
   });
 
   // Fails if a publish sends a hash other than the one of the answer the page drew: one
@@ -207,8 +244,8 @@ describe("The decision bar", () => {
     await waitFor(() => expect(screen.queryByText(/saved by a newer build/)).toBeNull());
   });
 
-  // Fails if a decision that landed leaves the sidebar's Review queue badge at the count
-  // it held until the next minute's poll, or if a refused decision is counted as one.
+  // Fails if a decision that landed leaves the Review queue's counts as
+  // they were until the next poll, or if a refused decision is counted as one.
   it("has the sidebar count again after a decision, not after a refusal", async () => {
     const user = userEvent.setup();
     const decisions = () => useStore.getState().reviewDecisions;
@@ -258,7 +295,8 @@ describe("The decision bar", () => {
     {
       who: "a server without sign-in",
       whoami: { authenticated: false },
-      reason: /^This server runs without sign-in, so skills saved here stay drafts\.$/,
+      reason:
+        /^This server runs without sign-in, so a skill saved here stays a draft until an administrator publishes it with a token\.$/,
     },
     {
       who: "a service account",
@@ -266,14 +304,23 @@ describe("The decision bar", () => {
       reason: /^This token is a service account's\. Publishing needs an administrator signed in as a person\.$/,
     },
     {
+      // An administrator, where namespace.get answers the review rule on (the default here).
       who: "the revision's author",
       whoami: person("Bob"),
-      reason: /^You wrote this revision\. Another administrator publishes it\.$/,
+      reason: /^You wrote this revision, and ns requires independent review: another administrator publishes it\.$/,
     },
     {
       who: "another contributor",
       whoami: person("carol"),
-      reason: /^Written by a token you created, or on top of a draft you saved\./,
+      reason:
+        /^Written by a token you created, or on top of a draft you saved, and ns requires independent review: another administrator publishes it\.$/,
+    },
+    {
+      // A writer publishes nothing whatever the rule: the rule is not named.
+      who: "an author who does not administer the namespace",
+      whoami: { ...person("bob", ["viewer"]), namespaces: ["ns"] },
+      grants: [grant("ns", "writer")],
+      reason: /^You wrote this revision\. Another administrator publishes it\.$/,
     },
     {
       // The role is the one on the skill's namespace: the header's namespace is another,
@@ -300,14 +347,162 @@ describe("The decision bar", () => {
     expect(vi.mocked(decideSkill)).not.toHaveBeenCalled();
   });
 
-  // Fails if a draft that is no longer the latest revision keeps a live Publish.
-  it("says why it cannot decide: a newer revision was saved", async () => {
+  // Fails if the author is kept from a publish the server answered they may make: where the
+  // namespace does not require independent review, an administrator publishes their own,
+  // and the confirmation and the toast say no second person approves it.
+  it("lets the author publish where the server answers they may", async () => {
+    const user = userEvent.setup();
+    useStore.setState({ whoami: person("bob") });
+    reads(() => ({ ...DRAFT, self_publish: true }));
+    vi.mocked(decideSkill).mockResolvedValueOnce({
+      revision: 3,
+      state: "published",
+      revision_state: "published",
+      published_revision: 3,
+      self_published: true,
+    });
+    render(
+      <>
+        <Skills />
+        <ToastViewport />
+      </>,
+    );
+    const decision = await bar();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    expect(within(decision).queryByText(/You wrote this revision/)).toBeNull();
+    expect(within(decision).queryByText(RULE_ON)).toBeNull();
+    // The server already answered that they may: the rule is not read.
+    expect(vi.mocked(getNamespace)).not.toHaveBeenCalled();
+    await user.click(publishButton(decision) as HTMLElement);
+    await waitFor(() =>
+      expect(confirmAction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message:
+            "Sessions are served this revision from now on. A publish is not undone: a later revision replaces it. You contributed to this revision, and ns does not require independent review: no other administrator reviews it, and the audit log marks the publish as self-published.",
+        }),
+      ),
+    );
+    const toasts = document.querySelector("[data-toast-viewport]") as HTMLElement;
+    expect((await within(toasts).findByText(/^Published revision 3/)).textContent).toBe(
+      "Published revision 3 of deploy-notes as your own, with no other administrator's review",
+    );
+  });
+
+  // Fails if a publish by someone who saved no part of the revision is told it is their own.
+  it("says nothing of the rule to a reviewer who saved no part of it", async () => {
+    const user = userEvent.setup();
+    render(<Skills />);
+    const decision = await bar();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    await user.click(publishButton(decision) as HTMLElement);
+    await waitFor(() => expect(confirmAction).toHaveBeenCalled());
+    expect(vi.mocked(confirmAction).mock.calls[0][0].message).not.toMatch(/independent review/);
+  });
+
+  // Fails if an administrator the review rule keeps from publishing their own revision is
+  // not told the rule in view, or cannot reach the setting that holds it.
+  it("names the review rule that keeps the author from publishing, with its setting", async () => {
+    const user = userEvent.setup();
+    useStore.setState({ whoami: person("bob") });
+    render(<Skills />);
+    const decision = await bar();
+    expect(await within(decision).findByText(RULE_ON)).toBeVisible();
+    await user.click(within(decision).getByRole("button", { name: "Settings…" }));
+    const settings = await screen.findByRole("dialog", { name: "Settings · ns" }, { timeout: 10_000 });
+
+    // The rule is turned off there: closing the settings reads the skill again, whose
+    // answer for the draft now says the author may publish it.
+    const skillReads = historyReads();
+    vi.mocked(getNamespace).mockResolvedValue(rule("off"));
+    reads(() => ({ ...DRAFT, self_publish: true }));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(settings).not.toBeInTheDocument());
+    await waitFor(() => expect(historyReads()).toBe(skillReads + 1));
+    const after = await bar();
+    await waitFor(() => expect(within(after).queryByText(RULE_ON)).toBeNull());
+    await waitFor(() => expect(live(publishButton(after))).toBe(true));
+  }, 20_000);
+
+  // Fails if closing the settings leaves the rule as first read where the skill's answer
+  // cannot say it: an archived skill's latest revision carries no self_publish, so the
+  // page reads the rule again.
+  it("reads the rule again when the settings close over an archived skill", async () => {
+    const user = userEvent.setup();
+    useStore.setState({ whoami: person("bob") });
+    reads(() => ({ ...DRAFT, state: "archived", revision_state: "rejected", open_draft: null }));
+    render(<Skills />);
+    const decision = await bar();
+    expect(
+      await within(decision).findByText(
+        "You wrote this revision, and ns requires independent review: another administrator publishes it.",
+      ),
+    ).toBeVisible();
+    // Named once: beside the reason, with no line of its own.
+    expect(within(decision).getAllByText(/requires independent review/)).toHaveLength(1);
+    await user.click(within(decision).getByRole("button", { name: "Settings…" }));
+    const settings = await screen.findByRole("dialog", { name: "Settings · ns" }, { timeout: 10_000 });
+
+    const ruleReads = vi.mocked(getNamespace).mock.calls.length;
+    vi.mocked(getNamespace).mockResolvedValue(rule("off"));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(settings).not.toBeInTheDocument());
+    await waitFor(() => expect(vi.mocked(getNamespace).mock.calls.length).toBeGreaterThan(ruleReads));
+    const after = await bar();
+    expect(await within(after).findByRole("button", { name: "Review revision 3 to publish" })).toBeVisible();
+    expect(within(after).queryByText(/requires independent review/)).toBeNull();
+  }, 20_000);
+
+  // Fails if a service account that administers the namespace and saved the draft is told
+  // that the namespace requires independent review: it publishes nothing as no person,
+  // whatever the rule, and the server answers it no self_publish for that reason. The rule,
+  // which decides nothing for it, is not read.
+  it("names no rule to a service account that saved the draft", async () => {
+    useStore.setState({ whoami: { ...person("bob"), is_service_account: true } });
+    render(<Skills />);
+    const decision = await bar();
+    const publish = publishButton(decision);
+    await waitFor(() =>
+      expect(publish).toHaveAccessibleDescription(
+        "This token is a service account's. Publishing needs an administrator signed in as a person.",
+      ),
+    );
+    expect(vi.mocked(getNamespace)).not.toHaveBeenCalled();
+    expect(within(decision).queryByText(/requires independent review/)).toBeNull();
+    expect(within(decision).queryByRole("button", { name: "Settings…" })).toBeNull();
+  });
+
+  // Fails if an administrator author is told the namespace requires independent review
+  // while the rule could not be read: the server answers no self_publish then too.
+  it("names no rule it could not read", async () => {
+    vi.mocked(getNamespace).mockRejectedValue(
+      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "busy" }),
+    );
+    useStore.setState({ whoami: person("bob") });
+    render(<Skills />);
+    const decision = await bar();
+    await waitFor(() => expect(vi.mocked(getNamespace)).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(publishButton(decision)).toHaveAccessibleDescription(
+        "You wrote this revision. Another administrator publishes it.",
+      ),
+    );
+    expect(within(decision).queryByText(RULE_ON)).toBeNull();
+  });
+
+  // Fails if a draft that is no longer the latest revision keeps a live Publish, or if its
+  // author is told who publishes it, with no way to the revision that replaced it.
+  it.each([
+    { who: "a reviewer", whoami: undefined },
+    { who: "its author", whoami: person("bob") },
+  ])("says why $who cannot decide: a newer revision was saved", async ({ whoami }) => {
+    if (whoami) useStore.setState({ whoami });
     reads(() => MOVED);
     render(<Skills />);
     const decision = await bar();
     expect(publishButton(decision)).toBeNull();
     expect(within(decision).queryByRole("button", { name: "Send back" })).toBeNull();
     expect(within(decision).getByText(/^Revision 4 was saved after this one/)).toBeVisible();
+    expect(within(decision).queryByText(/You wrote this revision/)).toBeNull();
     await userEvent.click(within(decision).getByRole("button", { name: "Open revision 4" }));
     await waitFor(() => expect(new URLSearchParams(window.location.search).get("revision")).toBe("4"));
     // The link is gone with the answer it was drawn from: the section's heading has the focus.
@@ -620,6 +815,53 @@ describe("The decision bar", () => {
     }
   });
 
+  // Fails if the Decision section says nothing of the names the build holds that a session
+  // on MCP cannot call, counts an unknown name (it has its own line) or an answer that
+  // says nothing of MCP, words one as many, or keeps a person from publishing.
+  it("counts the operations MCP does not serve above Publish", async () => {
+    const op = (name: string, mcp?: string, known = true): SkillOperation => ({
+      name,
+      kind: "op",
+      known,
+      path: "",
+      line: 0,
+      ...(mcp === undefined ? {} : { required_role: known ? "ADMIN" : "", mcp, toolsets: [] }),
+    });
+    const served = op("memory.search", "tool");
+    reads(() => ({ ...DRAFT, operations: [served, op("admin/token.mint", "none"), op("erasure.run", "none")] }));
+    const { container, unmount } = render(<Skills />);
+    const decision = await bar();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    const sentence = within(decision).getByText("2 named operations are not served over MCP. See the Checks tab.");
+    const publish = publishButton(decision) as HTMLElement;
+    expect(sentence.compareDocumentPosition(publish) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await axeViolations(container)).toEqual([]);
+    await userEvent.click(publish);
+    await waitFor(() => expect(vi.mocked(decideSkill)).toHaveBeenCalledTimes(1));
+    unmount();
+
+    reads(() => ({ ...DRAFT, operations: [served, op("admin/token.mint", "none")] }));
+    const one = render(<Skills />);
+    expect(
+      await within(await bar()).findByText("1 named operation is not served over MCP. See the Checks tab."),
+    ).toBeInTheDocument();
+    one.unmount();
+
+    // Every name served, a name the build does not hold, and an answer without the field.
+    for (const operations of [
+      [served, op("memory.health", "loom_op")],
+      [op("tracker.no_such", "", false)],
+      [op("memory.search")],
+    ]) {
+      reads(() => ({ ...DRAFT, operations }));
+      const none = render(<Skills />);
+      const drawn = await bar();
+      await waitFor(() => expect(live(publishButton(drawn))).toBe(true));
+      expect(within(drawn).queryByText(/not served over MCP/)).toBeNull();
+      none.unmount();
+    }
+  });
+
   // Fails if a publish whose answer names an operation the server does not serve says
   // only that it published, or if one whose answer names none says more than that.
   it.each<{ answered: string; operations?: SkillOperation[]; said: string }>([
@@ -677,10 +919,9 @@ describe("The decision bar", () => {
   });
 
   const NO_OTHER_ADMIN =
-    "No other administrator of ns holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; an administrator whose token carries the role can publish it now.";
+    "No other administrator of ns holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; until then, an org administrator, or a person whose token carries the admin role, can publish it if they saved no part of it or the namespace does not require independent review.";
   const SIGN_IN_OFF =
-    "Nobody can publish this draft: the server runs without sign-in, so no caller is a person. Turn sign-in on.";
-  const historyReads = () => vi.mocked(getSkill).mock.calls.filter((call) => call[2]?.history).length;
+    "Nobody can publish this draft without a token: the server runs without sign-in, so a call without one is no person.";
 
   // Fails if the sentence or the control is absent, or if the code takes Publish or Send
   // back away: it reads grants only, and the server alone decides who publishes.
@@ -750,7 +991,164 @@ describe("The decision bar", () => {
     expect(live(publish)).toBe(false);
     if (publish) await waitFor(() => expect(publish).toHaveAccessibleDescription(SIGN_IN_OFF));
     expect(decision.textContent?.split(SIGN_IN_OFF)).toHaveLength(2);
-    expect(decision.textContent).not.toContain("stay drafts");
+    expect(decision.textContent).not.toContain("stays a draft");
     expect(within(decision).queryByRole("button", { name: "Members…" })).toBeNull();
+  });
+
+  /** The original a fork of `ns/deploy-notes` records, with the hash of the text copied. */
+  const original = (sha: string) => ({ namespace: "platform", name: "deploy-notes", revision: 5, content_sha256: sha });
+
+  // Fails if a reviewer is not told that a forked draft was edited since, so publishes it
+  // as the original's text.
+  it("warns beside Publish when the draft changed since it was forked", async () => {
+    reads(() => ({ ...DRAFT, forked: true, forked_from: original("f".repeat(64)) }));
+    const { container } = render(<Skills />);
+    const decision = await bar();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    const warning = within(decision).getByText(/^Changed since it was forked from/);
+    expect(warning).toHaveTextContent(
+      "Changed since it was forked from platform/deploy-notes, revision 5. Review it as this namespace's own text.",
+    );
+    const publish = publishButton(decision) as HTMLElement;
+    expect(warning.compareDocumentPosition(publish) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if a fork that still holds the original's text, a fork whose original the server
+  // withholds, or a draft that is no fork carries the warning.
+  it("shows no warning for a draft that is the original's text", async () => {
+    for (const lineage of [{ forked: true, forked_from: original(DRAWN) }, { forked: true, forked_from: null }, {}]) {
+      reads(() => ({ ...DRAFT, ...lineage }));
+      const { unmount } = render(<Skills />);
+      const decision = await bar();
+      await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+      expect(within(decision).queryByText(/Changed since it was forked/)).toBeNull();
+      expect(within(decision).queryByText(/Review it as this namespace's own text/)).toBeNull();
+      unmount();
+    }
+  });
+  const BLOCKED =
+    "This draft cannot be published: evidence it names no longer exists. Save it again without that evidence.";
+  const entry = (position: number, available: boolean): SkillEvidenceEntry => ({
+    position,
+    kind: "memory",
+    namespace: "ns",
+    id: `0b0e7a52-3c1d-4f6e-9a57-00000000000${position}`,
+    available,
+  });
+  /** What `skill.usage` says of the skill. */
+  const usage = (codes: string[]) => ({
+    window_days: 30,
+    statement: "",
+    skills: [
+      {
+        namespace: "ns",
+        name: "deploy-notes",
+        published_revision: 2,
+        published_at: "2026-01-01 01:00:00",
+        fetches: [],
+        stale: codes,
+        statement: "",
+      },
+    ],
+  });
+
+  // Fails if a draft with an entry the server answered as gone shows no warning above the
+  // buttons, if the warning takes Publish away (the server is the judge), or if a draft
+  // whose entries all exist is warned about.
+  it("says a gone entry blocks the publish", async () => {
+    reads(() => ({ ...DRAFT, evidence: [entry(1, true), entry(2, false)], evidence_count: 2 }));
+    const { container } = render(<Skills />);
+    const decision = await bar();
+    const warning = await within(decision).findByText(BLOCKED);
+    expect(warning).toBeVisible();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    expect(warning.compareDocumentPosition(publishButton(decision) as HTMLElement)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(await axeViolations(container)).toEqual([]);
+    cleanup();
+
+    reads(() => ({ ...DRAFT, evidence: [entry(1, true), entry(2, true)], evidence_count: 2 }));
+    render(<Skills />);
+    const clear = await bar();
+    await waitFor(() => expect(live(publishButton(clear))).toBe(true));
+    expect(within(clear).queryByText(BLOCKED)).toBeNull();
+  });
+
+  // Fails if a reviewer who is answered none of the gone entries is not warned from the
+  // usage report's code, or if the code, which speaks of the open draft alone, warns on a
+  // draft a newer revision replaced.
+  it("says so from the usage code when the entry is withheld", async () => {
+    const withheld = { evidence: [], evidence_count: 1, evidence_withheld: true };
+    reads(() => ({ ...DRAFT, ...withheld }));
+    vi.mocked(skillUsage).mockResolvedValue(usage(["draft_evidence_gone"]));
+    render(<Skills />);
+    const decision = await bar();
+    expect(await within(decision).findByText(BLOCKED)).toBeVisible();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    cleanup();
+
+    // Revision 3 is no longer the open draft: the code is about revision 4.
+    reads(() => ({ ...MOVED, ...withheld }));
+    render(<Skills />);
+    const moved = await bar();
+    expect(await within(moved).findByText(/Revision 4 was saved after this one/)).toBeVisible();
+    expect(await screen.findByText("Draft evidence gone")).toBeVisible();
+    expect(within(moved).queryByText(BLOCKED)).toBeNull();
+    cleanup();
+
+    // No code: nothing says the withheld entry is gone.
+    reads(() => ({ ...DRAFT, ...withheld }));
+    vi.mocked(skillUsage).mockResolvedValue(usage([]));
+    render(<Skills />);
+    const quiet = await bar();
+    await waitFor(() => expect(live(publishButton(quiet))).toBe(true));
+    expect(within(quiet).queryByText(BLOCKED)).toBeNull();
+  });
+
+  // Fails if the bar's own warning is drawn beside the server's refusal for evidence (the
+  // fact would be said twice), if Publish is disabled after it, or if the decision is sent
+  // a second time without a press.
+  it("shows the server's refusal once and keeps Publish enabled", async () => {
+    const said =
+      "This revision names evidence that no longer exists (entry 2). Whoever saved it could read every entry then. Ask a contributor (carol, bob) to save the revision again without that evidence, then publish the new revision.";
+    reads(() => ({ ...DRAFT, evidence: [entry(1, true), entry(2, false)], evidence_count: 2 }));
+    const user = userEvent.setup();
+    render(<Skills />);
+    const decision = await bar();
+    expect(await within(decision).findByText(BLOCKED)).toBeVisible();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    const before = vi.mocked(getSkill).mock.calls.filter((call) => call[2]?.history).length;
+
+    vi.mocked(decideSkill).mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: "PRECONDITION_FAILED",
+        message: said,
+        detail: { reason: "evidence_unavailable", positions: [2], contributors: ["carol", "bob"] },
+      }),
+    );
+    await user.click(publishButton(decision) as HTMLElement);
+
+    // The server's words, which name the positions, the contributors and what to do.
+    expect(await screen.findByText(/names evidence that no longer exists \(entry 2\)/)).toBeVisible();
+    await waitFor(() =>
+      expect(vi.mocked(getSkill).mock.calls.filter((call) => call[2]?.history).length).toBe(before + 1),
+    );
+    const again = await bar();
+    await waitFor(() => expect(live(publishButton(again))).toBe(true));
+    expect(within(again).getByRole("alert")).toHaveTextContent(/Ask a contributor \(carol, bob\)/);
+    expect(within(again).queryByText(BLOCKED)).toBeNull();
+    expect(vi.mocked(decideSkill)).toHaveBeenCalledTimes(1);
+
+    // Any other refusal leaves the bar's warning where it was.
+    vi.mocked(decideSkill).mockRejectedValueOnce(
+      new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "this revision was saved by a newer build" }),
+    );
+    await user.click(publishButton(again) as HTMLElement);
+    expect(await screen.findByText(/saved by a newer build/)).toBeVisible();
+    expect(await within(await bar()).findByText(BLOCKED)).toBeVisible();
+    expect(vi.mocked(decideSkill)).toHaveBeenCalledTimes(2);
   });
 });

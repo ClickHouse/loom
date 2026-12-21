@@ -47,9 +47,8 @@ func TestLoomFilesUpload(t *testing.T) {
 		up.ExpiresAt == "" || capture.Snapshot().Status != 201 {
 		t.Fatalf("upload fields: %+v metadata=%+v", up, capture.Snapshot())
 	}
-	job, err := client.Knowledge.Ingest(ctx, loom.KnowledgeIngestInput{
-		UploadID: up.UploadID, SourceURI: "repo://go-files/manual.pdf",
-	})
+	job, err := client.Knowledge.Ingest(ctx, "repo://go-files/manual.pdf",
+		loom.WithInput(loom.KnowledgeIngestInput{UploadID: loom.Ptr(up.UploadID)}))
 	if err != nil || job.State != "pending" {
 		t.Fatalf("ingest: %+v %v", job, err)
 	}

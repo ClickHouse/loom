@@ -41,7 +41,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from server.cli._client import TOKEN_FILE, get_json
+from server.cli._client import TOKEN_FILE, get_json, printed_command
 from server.cli._paths import write_private
 from server.core.paths import REPO_ROOT
 
@@ -167,10 +167,14 @@ def stack_mode(env: dict[str, str]) -> str:
     explicit = env.get("LOOM_IDENTITY_PROVIDER", "").strip()
     if explicit in ("single-user", "trust-network", "gateway"):
         return explicit
-    auth_required = env.get("LOOM_AUTH_REQUIRED", "false").strip().lower()
-    if auth_required in ("", "0", "false", "no", "off"):
-        return "single-user"
-    return "trust-network"
+    return "single-user" if _auth_off(env) else "trust-network"
+
+
+def _auth_off(env: dict[str, str]) -> bool:
+    """Whether this `.env` turns auth off: the dashboard then shows no sign-in, under
+    any identity provider. Unset or empty is on, as the dev compose file's
+    `${LOOM_AUTH_REQUIRED:-true}` and the setting's default read it."""
+    return env.get("LOOM_AUTH_REQUIRED", "").strip().lower() in ("0", "false", "no", "off")
 
 
 # ---- 2. docker compose -------------------------------------------------------
@@ -476,19 +480,48 @@ def _claude_mcp_add_line(base_url: str, token: str) -> str:
     return _shell_words(argv)
 
 
+def _install_line(base_url: str, token: str) -> str:
+    """The `loom install` that wires another client to this stack: it names the address
+    the stack answers on when a run given no `--server-url` resolves another, and ends
+    in the token placeholder unless a run given no `--token` resolves the stack's
+    `token`. A stack in single-user mode has none, and `loom install` stores one: the
+    reader supplies it."""
+    from server.cli.install import printed_server, printed_token
+
+    return printed_command(["loom", "install"], [*printed_server(base_url), *printed_token(token)])
+
+
 def print_connect(
-    *, base_url: str, mode: str, org: str, namespace: str, token: str, build_commit: str
+    *,
+    base_url: str,
+    mode: str,
+    org: str,
+    namespace: str,
+    token: str,
+    build_commit: str,
+    filled: str,
+    auth_off: bool = False,
 ) -> None:
     """The "how to connect" block: dashboard, first write (curl + SDK), and
     the Claude Code MCP line. Single-user prints tokenless snippets; auth-on
-    prints the minted token first and threads it through every snippet."""
+    prints the minted token first and threads it through every snippet.
+    `filled`: the org/namespace a single-user server gives a call that names none.
+    `auth_off`: another provider with auth off, whose dashboard has no sign-in."""
     dashboard = f"{base_url}/"
     print(f"\n✓ Loom is up at {base_url} (build {build_commit}, {mode} mode)")
     if mode == "single-user":
-        print(f"  No login and no token: every call lands in {org}/{namespace}.")
+        print(
+            "  No login and no token: a call such as memory.set or memory.search that names "
+            f"no namespace uses {filled}."
+        )
         print("  Never expose single-user mode to a network — it is a laptop mode.")
     else:
-        print(f"  Minted a writer token for {org}/{namespace}; sign-up also works at {dashboard}.")
+        also = (
+            "the dashboard opens without sign-in"
+            if auth_off
+            else f"sign-up also works at {dashboard}"
+        )
+        print(f"  Minted a writer token for {org}/{namespace}; {also}.")
     print(f"\n  Dashboard:  {dashboard}")
     print(f"  Health:     {base_url}/v1/health")
     if token:
@@ -506,7 +539,8 @@ def print_connect(
     print(_sdk_snippet(base_url, org, namespace, with_token=with_token))
     print("\n  Wire Claude Code (MCP, coding toolset):")
     print(f"    {_claude_mcp_add_line(base_url, token)}")
-    print("  Other clients: `loom install` (Claude Desktop, Cursor, VS Code, …).")
+    other = _install_line(base_url, token)
+    print(f"  Other clients: `{other}` (Claude Desktop, Cursor, VS Code, …).")
 
 
 # ---- the command -------------------------------------------------------------
@@ -606,9 +640,16 @@ def _resolve_identity(args: argparse.Namespace, env: dict[str, str]) -> tuple[st
             subject = getpass.getuser()
         except Exception:  # noqa: BLE001 — no passwd entry in some containers
             subject = "you"
-    org = args.org or env.get("LOOM_SELF_SIGNUP_ORG", "").strip() or "dev"
-    namespace = args.namespace or env.get("LOOM_DEFAULT_NAMESPACE", "").strip() or "local"
-    return subject, org, namespace
+    org, namespace = _server_scope(env)
+    return subject, args.org or org, args.namespace or namespace
+
+
+def _server_scope(env: dict[str, str]) -> tuple[str, str]:
+    """The org and namespace the server gives a call without a token that names none,
+    from the .env it starts with: --org and --namespace change what `loom up` prints
+    and mints, never this."""
+    org = env.get("LOOM_SELF_SIGNUP_ORG", "").strip() or "dev"
+    return org, env.get("LOOM_DEFAULT_NAMESPACE", "").strip() or "local"
 
 
 def _cmd_up(args: argparse.Namespace) -> int:
@@ -691,6 +732,8 @@ def _cmd_up(args: argparse.Namespace) -> int:
         namespace=namespace,
         token=token,
         build_commit=build_commit,
+        filled="/".join(_server_scope(env)),
+        auth_off=_auth_off(env),
     )
     if args.open:
         import webbrowser

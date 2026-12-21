@@ -4,107 +4,131 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core.vectors import codes_state, patch_parts
 from server.core.vectors.patch_parts import fact_codes_first
 from server.core.vectors.search_settings import vector_search_settings
-from server.memory.app.retrieval.fact_rank import _FactRankTerms
-from server.memory.app.retrieval.key_axis import resolve_key_axis
+from server.memory.app import scan_ceiling
+from server.memory.app.retrieval.fact_rank import (
+    NEIGHBOUR_WITHIN,
+    _FactRankTerms,
+    token_or_neighbour,
+)
+from server.memory.domain.search_sql import reads_whole_namespace
 from server.memory.domain.search_types import SearchQuery, _CHClient
 
 
 def _main_leg_threads_sql(settings_obj: Any) -> str:
-    """The thread pin on the main fact statement is a setting.
-    `max_threads = 4` measured neutral on the plain FINAL scan; under the codes
-    plan the same table serves (quantized shortlist, lazy
-    join over many parts) the pin cost server time for identical rows. 0 = no pin (the threads follow the marks)."""
-    pin = int(settings_obj.memory_search_fact_leg_max_threads or 0)
+    """The thread pin on the main fact statement is a setting, written in the statement's own
+    SETTINGS clause so it holds whoever sends the statement. `max_threads = 4` measured
+    neutral on the plain FINAL scan; under the codes plan the same table serves (quantized
+    shortlist, lazy join over many parts) the pin cost server time for identical rows. 0 = no
+    pin (the threads follow the marks)."""
+    pin = int(settings_obj.memory_search_scan_max_threads or 0)
     return f"max_threads = {pin},\n            " if pin > 0 else ""
 
 
-async def _fact_distance_expr(q: SearchQuery, ch: _CHClient, settings_obj: Any) -> str:
-    """Phase 6's vector fragment: the `distance` expression. Resolves the key axis for this
-    read."""
+def _fact_distance_expr(key_axis: bool) -> str:
+    """Phase 6's vector fragment: the `distance` expression over the statement's
+    `value_distance`, on the key axis (`resolve_key_axis`) or off it."""
     # Key-embedding axis. Referencing `memory_key_embedding`
     # at all makes ClickHouse read the whole bf16 column for every candidate
     # row — the eager IF cannot skip it, and lazy materialization does not
     # defer a column the ORDER BY's SELECT list computes on. Off, `distance`
     # is the bare value distance and the column is never named in the query.
-    key_axis_on = await resolve_key_axis(q, ch=ch, settings_obj=settings_obj)
-    if not key_axis_on:
-        return "cosineDistance(e.embedding, {q:Array(Float32)})"
+    if not key_axis:
+        return "value_distance"
     return (
-        "least("
-        "cosineDistance(e.embedding, {q:Array(Float32)}), "
-        "cosineDistance("
-        "if(e.memory_key_embedding_dim = length({q:Array(Float32)})"
-        " AND length(e.memory_key_embedding) = length({q:Array(Float32)}),"
-        " e.memory_key_embedding, e.embedding), {q:Array(Float32)})"
-        ")"
+        "least(value_distance, cosineDistance("
+        "if(e.memory_key_embedding_dim = length(query_vector)"
+        " AND length(e.memory_key_embedding) = length(query_vector),"
+        " e.memory_key_embedding, e.embedding), query_vector))"
     )
 
 
-async def _fact_leg_sql(
-    q: SearchQuery, ch: _CHClient, where: list[str], params: dict[str, Any], t: _FactRankTerms
-) -> str:
-    """Phase 6 of `vector_search`: the fact leg's statement. Binds
-    `internal_limit` into `params`."""
-    # Over-fetch 4× top_k (floor 60) so weak semantic candidates can rerank up
-    # on lexical / entity signals; truncate to top_k after the SQL returns.
-    internal_limit = max(int(q.top_k) * 4, 60)
-    params["internal_limit"] = internal_limit
+def _neighbours_from_codes(q: SearchQuery, codes_sql: str, settings_obj: Any) -> bool:
+    """Whether bm25_hybrid's fact read asks its neighbour test of the nearest rows
+    (`_nearest_within_sql`): a search of today's rows that reads its namespace whole, on a
+    read that is codes first (the statement carries the codes settings, the column carries
+    codes, the last reading of the table found no patch part), in a namespace whose kept
+    count is past `memory_search_bm25_codes_min_rows`. Under that size the two reads cost
+    more time than the one exact read. The count comes last, so a search that fails an
+    earlier test starts none."""
+    if not codes_sql or q.as_of_set is not None or not reads_whole_namespace(q):
+        return False
+    if codes_state.is_coded(patch_parts.TABLE, "embedding") is not True:
+        return False
+    if patch_parts.last_reading() != 0:
+        return False
+    return scan_ceiling.past_rows(
+        q.org, q.namespace, int(settings_obj.memory_search_bm25_codes_min_rows)
+    )
 
-    # The codes-first read applies only when ORDER BY is a BARE
-    # cosineDistance(col, ref). The `least(value_dist, key_dist)` composite
-    # that `distance` aliases does NOT qualify (full sort). So vector modes
-    # ORDER BY a bare value_distance alias and keep `distance` in the SELECT
-    # for scoring. The shortlist then sees only the value-embedding axis; the
-    # 4× over-fetch partially covers the key-embedding gap. Lexical keeps
-    # composite ordering (token WHERE filter).
-    if q.search_mode in ("semantic", "hybrid", "bm25_hybrid", "rrf"):
-        value_distance_select = "cosineDistance(e.embedding, {q:Array(Float32)}) AS value_distance,"
-        order_clause = "ORDER BY value_distance ASC"
-    else:  # lexical — token-match WHERE filter
-        value_distance_select = ""
-        order_clause = "ORDER BY rank_score DESC, distance ASC, e.memory_key ASC"
 
-    # PREWHERE only the identity tuple (stable across versions). PREWHERE runs
-    # BEFORE ReplacingMergeTree FINAL collapses parts, so a state-of-the-row
-    # predicate (tombstoned_at, status) in PREWHERE would drop the tombstone
-    # row and let FINAL return the original as if undeleted. Those filters
-    # MUST stay in WHERE (post-merge).
-    prewhere_keys = {
-        "e.org = {org:String}",
-        "e.namespace = {ns:String}",
-        "e.scope = {scope:String}",
-    }
-    prewhere_clauses = [w for w in where if w in prewhere_keys]
-    rest_clauses = [w for w in where if w not in prewhere_keys]
+def _nearest_within_sql(prewhere: list[str], where: list[str]) -> str:
+    """bm25_hybrid's neighbour test, asked of the nearest rows: the row is within 0.6 of
+    the query and among the `internal_limit` rows of the scope nearest to it. `prewhere`
+    and `where` are the fact read's own, without the predicate; they fix the org, the
+    namespace, the scope and the model, so the four columns name one row.
 
-    from server.settings import settings as _vs_settings
+    It keeps the rows the read returns. A row within 0.6 is among the read's LIMIT rows
+    only when fewer than LIMIT rows that pass the predicate are nearer; every row nearer
+    than it is within 0.6 too, and passes; so it is one of the scope's nearest LIMIT rows.
+    The inner read sorts every row of the scope by the bare distance and nothing else,
+    which is the read the codes serve, and the outer read tests no distance. The inner
+    read names the outer statement's `query_vector`, so the vector is bound once."""
+    prewhere_sql = "PREWHERE " + " AND ".join(prewhere) if prewhere else ""
+    where_sql = "WHERE " + " AND ".join(where) if where else ""
+    return f"""(e.agent, e.user_id, e.session_id, e.memory_key) IN (
+            SELECT agent, user_id, session_id, memory_key
+            FROM (
+                SELECT
+                    e.agent AS agent,
+                    e.user_id AS user_id,
+                    e.session_id AS session_id,
+                    e.memory_key AS memory_key,
+                    cosineDistance(e.embedding, query_vector) AS value_distance
+                FROM loom.memory_embeddings AS e FINAL
+                {prewhere_sql}
+                {where_sql}
+                ORDER BY value_distance ASC
+                LIMIT {{internal_limit:UInt32}}
+            )
+            WHERE {NEIGHBOUR_WITHIN})"""
 
-    # This leg's identity PREWHERE prunes granules
-    # before FINAL merges them, so FINAL is the cheaper plan here (42 vs
-    # 103 ms on a 148-row namespace, same bytes, identical rows).
-    from_sql = "FROM loom.memory_embeddings AS e FINAL"
-    prewhere_sql = " PREWHERE " + " AND ".join(prewhere_clauses) if prewhere_clauses else ""
-    where_sql = " WHERE " + " AND ".join(rest_clauses) if rest_clauses else ""
 
-    # use_query_cache is deliberately NOT set — it breaks write-then-read.
-    distance_expr = await _fact_distance_expr(q, ch, _vs_settings)
-    select_from = f"""
-        SELECT
-            e.memory_key       AS memory_key,
+# The modes whose fact leg orders by the bare value distance (`fact_order`).
+VECTOR_MODES = ("semantic", "hybrid", "bm25_hybrid", "rrf")
+
+
+def fact_order(q: SearchQuery) -> str:
+    """The fact leg's ORDER BY. The codes-first read applies only when ORDER BY is a BARE
+    cosineDistance(col, ref). The `least(value_dist, key_dist)` composite that `distance`
+    aliases does NOT qualify (full sort). So vector modes ORDER BY a bare value_distance
+    alias and keep `distance` in the SELECT for scoring. The shortlist then sees only the
+    value-embedding axis; the 4× over-fetch partially covers the key-embedding gap.
+    Lexical keeps composite ordering (token WHERE filter)."""
+    if q.search_mode in VECTOR_MODES:
+        return "ORDER BY value_distance ASC"
+    return "ORDER BY rank_score DESC, distance ASC, e.memory_key ASC"
+
+
+def fact_columns(t: _FactRankTerms, key_axis: bool) -> str:
+    """The fact leg's select list over `e`, a `loom.memory_embeddings` row, with the rank
+    terms `t`, on the key axis or off it."""
+    return f"""            e.memory_key       AS memory_key,
             e.memory_type      AS memory_type,
             e.content_excerpt  AS content_excerpt,
             e.status           AS status,
             e.version          AS version,
             -- The content hash, for the read receipt of a hit this leg ranks.
             e.content_sha256   AS content_sha256,
+            -- ClickHouse copies the vector for every placeholder: bind it once.
+            cosineDistance(e.embedding, {{q:Array(Float32)}} AS query_vector) AS value_distance,
             -- Multi-vector axis: min(value_dist, key_dist). CH's IF is eager,
             -- so we can't gate cosineDistance on key-dim; the inner IF falls
             -- back to the value embedding on dim mismatch, making `least` a
             -- no-op for rows without a key embedding.
-            {distance_expr} AS distance,
-            {value_distance_select}
+            {_fact_distance_expr(key_axis)} AS distance,
             ({t.entity_boost_expr}) AS entity_boost_sql,
             ({t.lexical_score_expr}) AS lexical_sql,
             -- Decomposition of the user-derived terms, so a
@@ -132,11 +156,42 @@ async def _fact_leg_sql(
             e.agent AS agent,
             e.user_id AS user_id,
             e.reinforcement_count AS reinforcement_base,
-            e.last_reinforced_at AS last_reinforced_base
-        {from_sql}
-        {prewhere_sql}
-        {where_sql}
-    """
+            e.last_reinforced_at AS last_reinforced_base"""
+
+
+async def _fact_leg_sql(
+    q: SearchQuery,
+    ch: _CHClient,
+    where: list[str],
+    params: dict[str, Any],
+    t: _FactRankTerms,
+    key_axis: bool,
+) -> str:
+    """Phase 6 of `vector_search`: the fact leg's statement, on the key axis or off it.
+    Binds `internal_limit` into `params`."""
+    # Over-fetch 4× top_k (floor 60) so weak semantic candidates can rerank up
+    # on lexical / entity signals; truncate to top_k after the SQL returns.
+    internal_limit = max(int(q.top_k) * 4, 60)
+    params["internal_limit"] = internal_limit
+
+    order_clause = fact_order(q)
+
+    # PREWHERE only the identity tuple (stable across versions). PREWHERE runs
+    # BEFORE ReplacingMergeTree FINAL collapses parts, so a state-of-the-row
+    # predicate (tombstoned_at, status) in PREWHERE would drop the tombstone
+    # row and let FINAL return the original as if undeleted. Those filters
+    # MUST stay in WHERE (post-merge).
+    prewhere_keys = {
+        "e.org = {org:String}",
+        "e.namespace = {ns:String}",
+        "e.scope = {scope:String}",
+    }
+    prewhere_clauses = [w for w in where if w in prewhere_keys]
+    rest_clauses = [w for w in where if w not in prewhere_keys]
+
+    from server.settings import settings as _vs_settings
+
+    # use_query_cache is deliberately NOT set — it breaks write-then-read.
     # The codes-first read on the main leg. The codes pass is
     # lazy materialization and ClickHouse skips the lazy step while the table
     # carries a patch part, so with patch parts present the
@@ -149,9 +204,35 @@ async def _fact_leg_sql(
     # granules, and ClickHouse sorts their distances exactly.
     codes_first = await fact_codes_first(ch, settings_obj=_vs_settings)
     codes_sql = vector_search_settings(
+        limit=internal_limit,
         fetch_multiplier=float(_vs_settings.memory_search_fact_codes_fetch_multiplier),
         quantized=codes_first,
     )
+    # bm25_hybrid's predicate tests a distance. In the WHERE that is the exact distance of
+    # every row of the scope, so the read takes nothing from the codes: the vector column
+    # whole. Where `_neighbours_from_codes` says so, the test is asked of the nearest rows
+    # instead (`_nearest_within_sql`): two reads the codes serve, for the rows of the one.
+    neighbour = token_or_neighbour()
+    if neighbour in rest_clauses and _neighbours_from_codes(q, codes_sql, _vs_settings):
+        scope_clauses = [w for w in rest_clauses if w != neighbour]
+        rest_clauses[rest_clauses.index(neighbour)] = token_or_neighbour(
+            _nearest_within_sql(prewhere_clauses, scope_clauses)
+        )
+
+    # This leg's identity PREWHERE prunes granules
+    # before FINAL merges them, so FINAL is the cheaper plan here (42 vs
+    # 103 ms on a 148-row namespace, same bytes, identical rows).
+    from_sql = "FROM loom.memory_embeddings AS e FINAL"
+    prewhere_sql = " PREWHERE " + " AND ".join(prewhere_clauses) if prewhere_clauses else ""
+    where_sql = " WHERE " + " AND ".join(rest_clauses) if rest_clauses else ""
+
+    select_from = f"""
+        SELECT
+{fact_columns(t, key_axis)}
+        {from_sql}
+        {prewhere_sql}
+        {where_sql}
+    """
     settings_head = f"{codes_sql}," if codes_sql else "SETTINGS"
     main_threads_sql = _main_leg_threads_sql(_vs_settings)
     sql = f"""{select_from}

@@ -28,9 +28,11 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from tests.integration import _vector_index
+from tests.integration import _in_process, _vector_index
 from tests.integration._eventually import eventually, overrides_adopted
 from tests.integration._resources import past_rate_limit, unique_org
+
+pytestmark = pytest.mark.oldest_clickhouse
 
 NS = "docs"
 MIN_CHUNKS = "knowledge_vector_index_min_chunks"
@@ -130,20 +132,18 @@ async def _turned_off(org: str) -> str:
     async def no_fill_runs(spec: vi.IndexSpec, org: str, namespaces: Any) -> float:
         return 0.0
 
-    ch = get_client()
-    await ch.connect()
     whole_after_ms, engine.whole_after_ms = engine.whole_after_ms, lambda: 0
     unread_after_ms, engine.unread_after_ms = engine.unread_after_ms, lambda: 0
     fill_wait = index_state.fill_wait_seconds
     index_state.fill_wait_seconds = no_fill_runs
     try:
-        state = await index_state.build_state(DOCUMENT_INDEX, org, NS)
-        return await engine.turn_off(build.DOCUMENTS, state)
+        async with _in_process.stores():
+            state = await index_state.build_state(DOCUMENT_INDEX, org, NS)
+            return await engine.turn_off(build.DOCUMENTS, state)
     finally:
         engine.whole_after_ms = whole_after_ms
         engine.unread_after_ms = unread_after_ms
         index_state.fill_wait_seconds = fill_wait
-        await ch.disconnect()
 
 
 async def test_a_namespace_set_to_hnsw_is_searched_through_its_index_and_back(
@@ -176,7 +176,8 @@ async def test_a_namespace_set_to_hnsw_is_searched_through_its_index_and_back(
     assert (again["changed"], again["state"]) == (False, "building"), again
 
     # The build copies the documents the namespace held before the set.
-    state = await _vector_index.build_until_ready(ns.org, NS, model=added["embedding_model"])
+    async with _in_process.stores():
+        state = await _vector_index.build_until_ready(ns.org, NS, model=added["embedding_model"])
     assert state.detail["rows"] == chunks, state.detail
     through = await ns.ranked_by(query, "hnsw")
     assert through["vector_index_skipped"] == [] and "degraded" not in through
@@ -228,12 +229,6 @@ async def test_hnsw_is_refused_below_the_minimum_and_writes_nothing(
     # `brute_force` is never refused, and the method it holds is no change.
     same = await ns.op("knowledge.vector_search_set", method="brute_force")
     assert (same["changed"], same["method"]) == (False, "brute_force"), same
-    ch = get_client()
-    await ch.connect()
-    try:
-        rows = await ch.query_all(
-            "SELECT slot FROM loom.chunk_vector_state WHERE org = {org:String}", {"org": ns.org}
-        )
-    finally:
-        await ch.disconnect()
+    async with _in_process.stores():
+        rows = await _vector_index.state_rows(ns.org)
     assert rows == []

@@ -10,7 +10,13 @@ import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import type { CollectionCreated, CollectionEntry, GrantEntry } from "../api";
 import { listConnections } from "../api/connections";
-import { addKnowledgeSource, listKnowledgeSources, parseKnowledgeSourceLinks } from "../api/knowledgeSources";
+import {
+  addKnowledgeSource,
+  assignSource,
+  listKnowledgeSources,
+  parseKnowledgeSourceLinks,
+  previewAssignment,
+} from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
 import { repeatedTitles } from "../lib/collections";
 import { ApiError } from "../lib/errors";
@@ -39,8 +45,10 @@ vi.mock("../api/connections", async (load) => ({
 vi.mock("../api/knowledgeSources", async (load) => ({
   ...(await load<typeof import("../api/knowledgeSources")>()),
   addKnowledgeSource: vi.fn(),
+  assignSource: vi.fn(),
   listKnowledgeSources: vi.fn(),
   parseKnowledgeSourceLinks: vi.fn(),
+  previewAssignment: vi.fn(),
 }));
 
 const ORG = "acme";
@@ -108,6 +116,22 @@ beforeEach(() => {
   vi.mocked(parseKnowledgeSourceLinks).mockImplementation(async (_id, links) => ({
     links: links.map((link) => ({ link, kind: "gdrive", item: { type: "file", id: "selected-item" }, unreadable: "" })),
   }));
+  vi.mocked(previewAssignment).mockResolvedValue({
+    name: "notes",
+    source_id: "0b9d7c1e-5a55-4a0e-9a53-6f0f4d1f3c11",
+    created: true,
+    changed: true,
+    access_rule: { reader_policy: "collection_wide", stores_copy: true, later_matches: false },
+    stores_copy: true,
+    includes_later_matches: false,
+    item_count: 1,
+  });
+  vi.mocked(assignSource).mockResolvedValue({
+    name: "notes",
+    source_id: "0b9d7c1e-5a55-4a0e-9a53-6f0f4d1f3c11",
+    created: true,
+    changed: true,
+  });
   vi.mocked(addKnowledgeSource).mockImplementation(async (id, _form, dry_run) => ({
     name: "selected",
     kind: "gdrive",
@@ -130,6 +154,7 @@ let setList: (list: ListState) => void;
  *  `onOpenChange`. */
 let leave: () => void;
 const onAdded = vi.fn();
+const onAssigned = vi.fn();
 const onOpenPlace = vi.fn();
 const onOpenChange = vi.fn();
 
@@ -175,6 +200,7 @@ function Harness({
         if (!v) setShown(false);
       }}
       onAdded={onAdded}
+      onAssigned={onAssigned}
     />
   );
 }
@@ -190,7 +216,7 @@ function open(
     />,
   );
 }
-/** The dialog as a person's own Library opens it: no opening place, nothing picked. */
+/** The dialog as a person's own My files opens it: no opening place, nothing picked. */
 async function openOwn(list: ListState = { rows: ROWS }) {
   render(<Harness list={list} opened={null} own={OWN} admin={false} />);
   // The form shows once the own place's source list said this deployment adds sources.
@@ -221,7 +247,7 @@ const grantReads = (namespace: string) =>
   api.listGrants.mock.calls.filter(([id]) => (id as { namespace: string }).namespace === namespace).length;
 const sourceReads = (namespace: string) =>
   vi.mocked(listKnowledgeSources).mock.calls.filter(([id]) => id.namespace === namespace).length;
-const stays = (title: string) => [`${title} stays in the Library, with no source.`, "info"];
+const stays = (title: string) => [`${title} stays in Documents, with no source.`, "info"];
 /** How many times the notice that `title` stays was said. */
 const staysSaid = (title: string) =>
   vi.mocked(toast).mock.calls.filter(([text, tone]) => text === stays(title)[0] && tone === "info").length;
@@ -254,6 +280,38 @@ async function check() {
 }
 const sentTo = () => vi.mocked(addKnowledgeSource).mock.calls.map(([id, , dry]) => [id.namespace, dry]);
 
+const WORKER_CHOICE = "A worker subject's connection";
+const workerChoice = () => screen.getByRole("radio", { name: WORKER_CHOICE });
+const reviewButton = () => screen.getByRole("button", { name: "Review" });
+const saveButton = () => screen.getByRole("button", { name: "Save" });
+/** The worker form's review panel. */
+const reviewPanel = () =>
+  screen
+    .getAllByRole("status")
+    .find((el) => el.tagName === "DIV" && el.className.includes("space-y-1") && !el.id) as HTMLElement;
+/** Chooses the worker subject's connection and fills its form. */
+async function fillAssignment() {
+  await userEvent.click(await screen.findByRole("radio", { name: WORKER_CHOICE }));
+  const set = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
+  await screen.findByLabelText("Worker subject");
+  fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "notes" } });
+  set("Worker subject", "sa:fleet:scout");
+  set("Reader", "wiki_pages");
+  set("Connection reference", "conn-7");
+  set("Generation", "3");
+  set("Profile digest", "ab".repeat(32));
+  set("Items", "page-1");
+}
+async function reviewAssignment() {
+  await waitFor(() => expect(reviewButton()).toBeEnabled());
+  fireEvent.click(reviewButton());
+  await waitFor(() => expect(saveButton()).toBeEnabled());
+}
+const assignedTo = () => [
+  ...vi.mocked(previewAssignment).mock.calls.map(([id]) => ["preview", id.namespace]),
+  ...vi.mocked(assignSource).mock.calls.map(([id]) => ["assign", id.namespace]),
+];
+
 describe("the add-source dialog's destination", () => {
   it("a destination changed after a check asks for a new check", async () => {
     open();
@@ -282,7 +340,7 @@ describe("the add-source dialog's destination", () => {
     const review = screen.getByText(/Access checked for 1 item/).closest('[role="status"]') as HTMLElement;
     expect([...review.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
       "Destination: Research",
-      "Who can see it: You and bob · 2 people here",
+      "Who can see it: You and bob · 2 people granted here",
       "Account: reader@example.com",
       "Access checked for 1 item. This check does not import documents.",
       "Of the people who can see Research:",
@@ -292,7 +350,7 @@ describe("the add-source dialog's destination", () => {
     expect(await axeViolations(document.body)).toEqual([]);
     await userEvent.click(addButton());
     await waitFor(() =>
-      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-research", title: "Research" }, true),
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-research", title: "Research" }, true, true),
     );
     expect(sentTo()).toEqual([
       ["col-research", true],
@@ -389,7 +447,7 @@ describe("the add-source dialog's destination", () => {
     await check();
     await userEvent.click(addButton());
     await waitFor(() =>
-      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-notes", title: "Notes" }, true),
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-notes", title: "Notes" }, true, true),
     );
   });
 
@@ -426,7 +484,9 @@ describe("the add-source dialog's destination", () => {
 
   it("a list cut short says so and keeps the opening place", async () => {
     open({ list: { rows: [TEAM, RESEARCH], truncated: true } });
-    expect(screen.getByText("Not every collection is listed: there are more than the Library reads.")).toBeVisible();
+    expect(
+      screen.getByText("Not every collection is listed: there are more than the Documents page reads."),
+    ).toBeVisible();
     expect(select()).toHaveTextContent("Team library");
     await userEvent.click(select());
     await waitFor(() => expect(items().map((i) => i.textContent)).toEqual(["Team library", "Research"]));
@@ -454,7 +514,7 @@ describe("the add-source dialog's destination", () => {
     for (const name of ["Shared credential", RECORDING]) {
       const radio = screen.getByRole("radio", { name });
       expect(radio).toBeDisabled();
-      expect(reasonOf(radio)).toBe(needsRole("admin", "Research"));
+      expect(reasonOf(radio)).toBe(needsRole("admin", "Research", null));
     }
     expect(screen.getByLabelText(/^Name/)).toHaveValue("selected");
     // Back where the person is an admin the option returns, with nothing typed in it.
@@ -486,6 +546,211 @@ describe("the add-source dialog's destination", () => {
     await userEvent.click(screen.getByRole("radio", { name: RECORDING }));
     expect(screen.queryByText(said)).toBeNull();
     expect(screen.getByLabelText(/^Read-only credential/)).toHaveValue("");
+  });
+
+  // Fails when a writer of the pick is not told why the worker subject's connection is
+  // not theirs to choose, or is offered its form.
+  it("a pick the caller does not administer lists the worker choice with its reason", async () => {
+    open();
+    await pick("Research");
+    await waitFor(() => expect(workerChoice()).toBeDisabled());
+    expect(reasonOf(workerChoice())).toBe(needsRole("admin", "Research", null));
+    expect(screen.queryByLabelText("Worker subject")).toBeNull();
+    // Where the person is an admin the choice says what it is.
+    await pick("Team library");
+    await waitFor(() => expect(workerChoice()).toBeEnabled());
+    expect(reasonOf(workerChoice())).toMatch(/^A worker subject reads the documents through a connection/);
+  });
+
+  // Fails when a pick the caller does not administer keeps the worker form, says the
+  // shared credential's sentence, or loses what was typed for the worker subject.
+  it("a pick the caller does not administer withdraws the worker choice and keeps what was typed", async () => {
+    open();
+    await fillAssignment();
+    await pick("Research");
+    expect(await screen.findByRole("radio", { name: "My connected account" })).toBeChecked();
+    const said =
+      "Only an admin of Research assigns a source to a worker subject there: the account is now My connected account.";
+    expect(screen.getByText(said)).toHaveAttribute("role", "status");
+    expect(screen.queryByLabelText("Worker subject")).toBeNull();
+    expect(screen.getByRole("button", { name: "Check" })).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Name/)).toHaveValue("notes");
+    // Back where the person is an admin, the choice shows the draft again.
+    await pick("Team library");
+    await waitFor(() => expect(workerChoice()).toBeEnabled());
+    await userEvent.click(workerChoice());
+    expect(await screen.findByLabelText("Worker subject")).toHaveValue("sa:fleet:scout");
+    expect(screen.getByLabelText("Profile digest")).toHaveValue("ab".repeat(32));
+    expect(screen.getByLabelText("Items")).toHaveValue("page-1");
+    expect(screen.queryByText(said)).toBeNull();
+    expect(previewAssignment).not.toHaveBeenCalled();
+  });
+
+  // Fails when the review leaves out where the copies go or who can see that place, or
+  // when a call goes to another place than the pick.
+  it("a review names the destination, who can see it and the rule under it", async () => {
+    open();
+    await pick("Research");
+    await pick("Team library");
+    await fillAssignment();
+    await reviewAssignment();
+    const lines = [...reviewPanel().children].map((line) => line.textContent);
+    expect(lines.slice(0, 3)).toEqual([
+      "Destination: Team library",
+      expect.stringMatching(/^Who can see it: /),
+      "Of the people who can see Team library:",
+    ]);
+    expect(lines.slice(3)).toEqual([
+      "Everyone who can see this collection can read the copies. The provider's permissions are not checked.",
+      "Loom stores a copy of each document.",
+      "Only the documents named here are imported.",
+      "1 document named.",
+    ]);
+    expect(reviewPanel().querySelector("strong")).toHaveTextContent("Team library");
+    await userEvent.click(saveButton());
+    await waitFor(() => expect(onAssigned).toHaveBeenCalledTimes(1));
+    expect(assignedTo()).toEqual([
+      ["preview", "col-team"],
+      ["assign", "col-team"],
+    ]);
+    expect(onAssigned).toHaveBeenCalledWith("notes", { namespace: "col-team", title: "Team library" }, true);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(addKnowledgeSource).not.toHaveBeenCalled();
+  });
+
+  // Fails when a review made for one place can be saved to another.
+  it("a change of the pick asks for a new review", async () => {
+    grantsAt["col-plans"] = [grant(ME, "admin")];
+    open({ list: { rows: [...ROWS, entry("col-plans", { title: "Plans" })] } });
+    await fillAssignment();
+    await reviewAssignment();
+    await pick("Plans");
+    await waitFor(() => expect(reviewButton()).toBeEnabled());
+    expect(saveButton()).toBeDisabled();
+    expect(reviewPanel()).toBeEmptyDOMElement();
+    expect(assignSource).not.toHaveBeenCalled();
+  });
+
+  // Fails when a source is assigned where other people can see it than the review said,
+  // or where that could not be read again.
+  it("an audience that changed, or could not be read again, saves nothing", async () => {
+    open();
+    await fillAssignment();
+    await reviewAssignment();
+    grantsAt["col-team"] = [grant(ME, "admin"), grant("mallory")];
+    await userEvent.click(saveButton());
+    const changed = await screen.findByText(
+      "Who can see Team library changed since the review. Nothing was saved. Review again.",
+    );
+    expect(changed.closest('[role="status"]')).toBe(reviewPanel());
+    expect(saveButton()).toBeDisabled();
+    await waitFor(() => expect(reviewButton()).toHaveFocus());
+
+    await reviewAssignment();
+    expect(screen.queryByText(/changed since the review/)).toBeNull();
+    api.listGrants.mockRejectedValueOnce(
+      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "the store did not answer" }),
+    );
+    await userEvent.click(saveButton());
+    const unread = await screen.findByText(
+      "Who can see Team library could not be read again. Nothing was saved. Review again.",
+    );
+    expect(unread.closest('[role="status"]')).toBe(reviewPanel());
+    // With its audience unread the pick is not ready: Review waits for the destination's Retry.
+    expect(reviewButton()).toBeDisabled();
+    expect(saveButton()).toBeDisabled();
+    expect(assignSource).not.toHaveBeenCalled();
+    expect(onAssigned).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Worker subject")).toHaveValue("sa:fleet:scout");
+  });
+
+  // Fails when a pick that stops being administered while a save is in flight takes the
+  // form away: the save's answer would then be reported to nobody.
+  it("a pick that stops being administered during a save keeps the form until the save answers", async () => {
+    grantsAt["col-plans"] = [grant(ME, "admin")];
+    const plans = entry("col-plans", { title: "Plans" });
+    open({ list: { rows: [...ROWS, plans] } });
+    await pick("Plans");
+    await fillAssignment();
+    await reviewAssignment();
+    let answer: (out: Awaited<ReturnType<typeof assignSource>>) => void = () => {};
+    vi.mocked(assignSource).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    await userEvent.click(saveButton());
+    await waitFor(() => expect(assignSource).toHaveBeenCalledTimes(1));
+    act(() => setList({ rows: [...ROWS, { ...plans, role: "writer" }] }));
+    expect(screen.getByLabelText("Worker subject")).toBeInTheDocument();
+    expect(workerChoice()).toBeChecked();
+    await act(async () => answer({ name: "notes", source_id: "", created: true, changed: true }));
+    await waitFor(() =>
+      expect(onAssigned).toHaveBeenCalledWith("notes", { namespace: "col-plans", title: "Plans" }, true),
+    );
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  // Fails when a save that is refused, or whose answer is lost, after its pick stopped
+  // being administered leaves with the withdrawn form: the person would not learn that
+  // nothing was saved, or that the source may be stored.
+  it.each<[string, unknown, RegExp, boolean]>([
+    [
+      "a refusal",
+      new ApiError({ status: 422, code: "BAD_CONFIG", message: "the document limit is above the deployment's" }),
+      /the document limit is above the deployment's.* Nothing was saved\.$/,
+      false,
+    ],
+    ["a lost answer", new TypeError("Failed to fetch"), /may still have committed|may have been saved/, true],
+  ])(
+    "a save that fails after its pick stopped being administered still says so: %s",
+    async (_case, failure, words, lost) => {
+      grantsAt["col-plans"] = [grant(ME, "admin")];
+      const plans = entry("col-plans", { title: "Plans" });
+      open({ list: { rows: [...ROWS, plans] } });
+      await pick("Plans");
+      await fillAssignment();
+      await reviewAssignment();
+      let fail: (e: unknown) => void = () => {};
+      vi.mocked(assignSource).mockReturnValueOnce(new Promise((_resolve, reject) => (fail = reject)));
+      await userEvent.click(saveButton());
+      await waitFor(() => expect(assignSource).toHaveBeenCalledTimes(1));
+      act(() => setList({ rows: [...ROWS, { ...plans, role: "writer" }] }));
+      await act(async () => fail(failure));
+      // The choice is withdrawn once the save has answered, and what it said stays.
+      expect(
+        await screen.findByText(
+          "Only an admin of Plans assigns a source to a worker subject there: the account is now My connected account.",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByLabelText("Worker subject")).toBeNull();
+      expect(alerts()).toHaveLength(1);
+      expect(alerts()[0]).toMatch(words);
+      if (lost) expect(onAssigned).toHaveBeenCalledWith("notes", { namespace: "col-plans", title: "Plans" }, false);
+      else expect(onAssigned).not.toHaveBeenCalled();
+      expect(onOpenChange).not.toHaveBeenCalledWith(false);
+      expect(screen.getByLabelText(/^Name/)).toHaveValue("notes");
+    },
+  );
+
+  // Fails when a save that found another audience, as its pick stopped being administered,
+  // leaves with the withdrawn form without saying that nothing was saved.
+  it("a save stopped by a changed audience after its pick stopped being administered still says so", async () => {
+    grantsAt["col-plans"] = [grant(ME, "admin")];
+    const plans = entry("col-plans", { title: "Plans" });
+    open({ list: { rows: [...ROWS, plans] } });
+    await pick("Plans");
+    await fillAssignment();
+    await reviewAssignment();
+    let answer: (out: { rows: GrantEntry[]; next_cursor: null }) => void = () => {};
+    api.listGrants.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    await userEvent.click(saveButton());
+    act(() => setList({ rows: [...ROWS, { ...plans, role: "writer" }] }));
+    await act(async () => answer({ rows: [grant(ME, "writer"), grant("mallory")], next_cursor: null }));
+    expect(
+      await screen.findByText(
+        "Only an admin of Plans assigns a source to a worker subject there: the account is now My connected account.",
+      ),
+    ).toBeInTheDocument();
+    expect(alerts()).toEqual(["Who can see Plans changed since the review. Nothing was saved. Review again."]);
+    expect(assignSource).not.toHaveBeenCalled();
+    expect(onAssigned).not.toHaveBeenCalled();
   });
 
   it("says a connected account needs a grant in the person's own name", async () => {
@@ -547,7 +812,9 @@ describe("the add-source dialog's destination", () => {
     await fill();
     await check();
     await userEvent.click(addButton());
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "docs", title: "docs" }, true));
+    await waitFor(() =>
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "docs", title: "docs" }, true, true),
+    );
     expect(sentTo()).toEqual([
       ["docs", true],
       ["docs", false],
@@ -556,7 +823,7 @@ describe("the add-source dialog's destination", () => {
   });
 });
 
-describe("the add-source dialog from a person's own Library", () => {
+describe("the add-source dialog from a person's own My files", () => {
   it("opens with nothing picked and Check off, after one read of the own place's source list", async () => {
     await openOwn();
     expect(sourceReads(OWN)).toBe(1);
@@ -634,7 +901,7 @@ describe("the add-source dialog from a person's own Library", () => {
     expect(addButton()).toBeEnabled();
     await userEvent.click(addButton());
     await waitFor(() =>
-      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-team", title: "Team library" }, true),
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-team", title: "Team library" }, true, true),
     );
     expect(toast).not.toHaveBeenCalled();
   });
@@ -695,7 +962,7 @@ describe("the add-source dialog from a person's own Library", () => {
     expect(screen.getByRole("radio", { name: "Shared credential" })).toBeEnabled();
     await userEvent.click(addButton());
     await waitFor(() =>
-      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-plans", title: "Plans" }, true),
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-plans", title: "Plans" }, true, true),
     );
     expect(sentTo()).toEqual([
       ["col-plans", true],
@@ -820,7 +1087,7 @@ describe("the add-source dialog from a person's own Library", () => {
     await check();
     await userEvent.click(addButton());
     await waitFor(() =>
-      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-plans", title: "Plans" }, true),
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-plans", title: "Plans" }, true, true),
     );
     expect(screen.queryByText(/changed since the check/)).toBeNull();
   });
@@ -863,6 +1130,24 @@ describe("the add-source dialog from a person's own Library", () => {
     expect(staysSaid("Plans")).toBe(1);
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(onAdded).not.toHaveBeenCalled();
+  });
+
+  // Fails when a collection that now holds an assigned source, or may hold one whose
+  // answer was lost, is reported as left with no source.
+  it("a collection made in the dialog that took an assignment is not reported as empty", async () => {
+    grantsAt["col-plans"] = [grant(ME, "admin")];
+    await openOwn();
+    await create("Plans", PLANS);
+    await fillAssignment();
+    await reviewAssignment();
+    vi.mocked(assignSource).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await userEvent.click(saveButton());
+    await waitFor(() =>
+      expect(onAssigned).toHaveBeenCalledWith("notes", { namespace: "col-plans", title: "Plans" }, false),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(staysSaid("Plans")).toBe(0);
   });
 
   it("says the collection stays when a place change closes the dialog", async () => {
@@ -924,13 +1209,13 @@ describe("the add-source dialog from a person's own Library", () => {
     // The server answers with the collection the title names there: found, not made.
     await create("research", { namespace: "col-research", parent: "", created: false, title: "Research" });
     expect(select()).toHaveTextContent("Research");
-    await waitFor(() => expect(described()).toHaveTextContent("You and bob · 2 people here"));
+    await waitFor(() => expect(described()).toHaveTextContent("You and bob · 2 people granted here"));
     expect(described()).not.toHaveTextContent("Only you");
     // The list's row decides the role: a writer there, the person is offered no shared credential.
     expect(screen.getByRole("radio", { name: "Shared credential" })).toBeDisabled();
     // The dialog made nothing, so nothing is said to stay.
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
-    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("stays in the Library"), "info");
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("stays in Documents"), "info");
   });
 });

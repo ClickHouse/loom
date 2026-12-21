@@ -3,7 +3,6 @@ language's islands, or a line-window lane) and the facts that ride its symbols."
 
 from __future__ import annotations
 
-import functools
 import logging
 from typing import Any
 
@@ -27,6 +26,7 @@ from server.code.domain.extract.lang_shell_islands import include_targets
 from server.code.domain.extract.lang_sql import is_sql_path, parse_sql
 from server.code.domain.extract.lang_sql_model import SQL_LANG
 from server.code.domain.extract.treesitter import ParsedFile, lang_for_path, parse_cpp
+from server.core.ttl_cache import memo
 
 logger = logging.getLogger("loom.code_index.ingest")
 
@@ -148,7 +148,7 @@ def detect_lang(path: str, source: bytes) -> str:
         # touch.
         lang = reference_lang_for_path(path)
     if not lang:
-        # A text file no parser claims is still chunked and searchable (Kotlin, PHP,
+        # A text file no parser claims is still chunked and searchable (Dart, Zig,
         # `.txt`, `.conf`, …); binaries and oversized files stay out. Outside every
         # extractor stamp.
         from server.code.domain.extract.lang_text import text_lang_for_path
@@ -221,7 +221,7 @@ def _parse_host(path: str, source: bytes) -> ParsedFile:
     return pf
 
 
-@functools.lru_cache(maxsize=8)
+@memo(maxsize=8)
 def host_units_of(path: str, source: bytes) -> HostUnits | None:
     """`host_units` of a host file's text, kept process-wide for the last 8 host texts,
     so the parse and chunk steps of one ingest usually read its shell once. Callers copy
@@ -314,6 +314,36 @@ def _parse_ruby(path: str, source: bytes) -> ParsedFile:
     pf = parse_ruby(path, source)
     _join_island_symbols(pf, ruby_sql_units(pf).symbols)
     return pf
+
+
+def _parse_csharp(path: str, source: bytes) -> ParsedFile:
+    from server.code.domain.extract.lang_csharp import parse_csharp
+
+    return parse_csharp(path, source)
+
+
+def _parse_kotlin(path: str, source: bytes) -> ParsedFile:
+    from server.code.domain.extract.lang_kotlin import parse_kotlin
+
+    return parse_kotlin(path, source)
+
+
+def _parse_scala(path: str, source: bytes) -> ParsedFile:
+    from server.code.domain.extract.lang_scala import parse_scala
+
+    return parse_scala(path, source)
+
+
+def _parse_swift(path: str, source: bytes) -> ParsedFile:
+    from server.code.domain.extract.lang_swift import parse_swift
+
+    return parse_swift(path, source)
+
+
+def _parse_php(path: str, source: bytes) -> ParsedFile:
+    from server.code.domain.extract.lang_php import parse_php
+
+    return parse_php(path, source)
 
 
 def _parse_thrift(path: str, source: bytes) -> ParsedFile:
@@ -468,6 +498,11 @@ _PARSERS = {
     "go": _parse_go,
     "java": _parse_java,
     "ruby": _parse_ruby,
+    "csharp": _parse_csharp,
+    "kotlin": _parse_kotlin,
+    "swift": _parse_swift,
+    "php": _parse_php,
+    "scala": _parse_scala,
     "vue": _parse_vue,
     "svelte": _parse_svelte,
     "astro": _parse_astro,
@@ -489,45 +524,9 @@ _PARSERS = {
 _LANE_INCLUDE_LANGS: frozenset[str] = frozenset(
     {"tla", "tla_config", "flatbuffers", "cmake", "doc"}
 )
-
-# The lanes cut on their symbol spans and bound by their reference sites (`lane_units`):
-# those without a grammar, and Ruby, which stays out of the stamped chunker and edge walker
-LANE_UNIT_LANGS: frozenset[str] = frozenset(
-    {"proto", "thrift", "gotemplate", "hcl", "k8s", "jsonnet", "lua", "graphql", "ruby"}
-)
-
-
-def _lane_module(lang: str) -> Any:
-    """The lane module of a `LANE_UNIT_LANGS` lane: `parse_*`, `reference_sites`,
-    `SITE_RULES`, `CHUNK_OPTIONS`, `wanted_paths` / `resolve_imports` for a lane with
-    imports, and `facets` for one with facet rows."""
-    from server.code.domain.extract import lang_gotemplate, lang_hcl, lang_k8s, lang_proto
-
-    if lang == "hcl":
-        return lang_hcl
-    if lang == "k8s":
-        return lang_k8s
-    if lang == "jsonnet":
-        from server.code.domain.extract import lang_jsonnet
-
-        return lang_jsonnet
-    if lang == "lua":
-        from server.code.domain.extract import lang_lua
-
-        return lang_lua
-    if lang == "thrift":
-        from server.code.domain.extract import lang_thrift
-
-        return lang_thrift
-    if lang == "graphql":
-        from server.code.domain.extract import lang_graphql
-
-        return lang_graphql
-    if lang == "ruby":
-        from server.code.domain.extract import lang_ruby
-
-        return lang_ruby
-    return lang_proto if lang == "proto" else lang_gotemplate
+# The languages a parser reads, which `code.coverage` reports at the `fast` tier; a lane joins
+# it by joining `_PARSERS`.
+FAST_TIER_LANGS: frozenset[str] = frozenset(_PARSERS)
 
 
 def _shell_islands_on() -> bool:
@@ -558,12 +557,13 @@ def _facets_ride_symbols(
     facets: list[Any] | None = None,
 ) -> bool:
     """Which files carry facet rows: SQL tests, shell files with islands on, host files
-    with host islands on, and any TypeScript / JavaScript or Python file that serves a
-    route or reads the environment; a Python file with a command, a decorator or an
-    async def."""
+    with host islands on, any TypeScript / JavaScript or Python file that serves a route
+    or reads the environment, a C# or PHP file that serves a route, and a Java file that
+    names a route framework's package or whose tree has an error; a Python file with a
+    command, a decorator or an async def."""
     if is_sql or (pf.lang == "shell" and _shell_islands_on()):
         return True
-    if pf.lang in TS_LANGS or pf.lang in ("python", "config"):
+    if pf.lang in TS_LANGS or pf.lang in ("python", "config", "csharp", "php"):
         # A file that serves a route, reads the environment, declares an entry point or
         # is a notebook carries those facts whatever its SQL islands hold
         if any(getattr(f, "kind", "") in _FILE_FACT_KINDS for f in facets or []):
@@ -574,6 +574,12 @@ def _facets_ride_symbols(
         from server.code.domain.extract.go_directives import has_go_facets
 
         if has_go_facets(pf):
+            return True
+    if pf.lang == "java":
+        from server.code.domain.extract.java_routes import may_have_routes
+
+        if may_have_routes(pf):
+            # A file whose routes the reader gives up still rides, so the key-diff tombstones them
             return True
     if (pf.lang == "python" and _py_islands_on()) or (pf.lang in CODE_ISLAND_LANGS):
         # Only a file that runs SQL carries facet rows — the live-facets read per file
@@ -606,3 +612,14 @@ def _statement_records_on() -> bool:
     from server.settings import settings
 
     return bool(settings.code_sql_statement_records)
+
+
+def fast_tier_langs() -> frozenset[str]:
+    """The languages `code.coverage` reports at the `fast` tier: `FAST_TIER_LANGS`, and SQL
+    while statement records are on, since `parse_sql` then reads every SQL file. It does not
+    add `config` while host islands are on: they read only the host files among the config
+    files (Dockerfile, Makefile, Jenkinsfile, CI YAML), so `config` reports `text_search_only`
+    and its row counts their symbols."""
+    if _statement_records_on():
+        return FAST_TIER_LANGS | {SQL_LANG}
+    return FAST_TIER_LANGS

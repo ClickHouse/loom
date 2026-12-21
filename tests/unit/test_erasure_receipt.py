@@ -1,6 +1,6 @@
 """The erasure receipt: the census of a saga's latest run, every substrate with its
 count, carried on the ledger row and returned by erasure.status;
-the purge a saga applies; and the ledger reads that act on a saga's rows. CH-free."""
+the delete every saga records; and the ledger reads that act on a saga's rows. CH-free."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ from typing import Any
 
 import pytest
 
+from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import saga
-from server.erasure.domain.scopes import applied_purge
 from server.erasure.store import ledger, provider_copies
 from server.erasure.store.provider_copies import REBUILD_COPIES, fold_census
 from server.erasure.store.rows import LedgerRow, VerifyColumns
@@ -22,20 +22,32 @@ _AT = datetime(2026, 1, 2, tzinfo=UTC).replace(tzinfo=None)
 
 
 @pytest.mark.parametrize(
-    ("scope_type", "scope_value", "requested", "applied"),
+    ("scope_type", "scope_value", "requested"),
     [
-        ("user_id", "alice", True, True),
-        ("user_id", "alice", False, False),
-        ("namespace", "ns", True, False),  # a single namespace never purges
-        ("namespace_list", '{"namespaces": ["a"], "purge": true}', False, True),
-        ("namespace_list", '{"namespaces": ["a"], "purge": false}', True, False),
-        ("namespace_list", '["a"]', True, True),
+        ("user_id", "alice", False),
+        ("namespace", "ns", False),
+        ("namespace_list", '{"namespaces": ["a"], "purge": false}', False),
+        ("namespace_list", '["a"]', True),
     ],
 )
-def test_the_purge_a_saga_applies(
-    scope_type: str, scope_value: str, requested: bool, applied: bool
+def test_every_saga_records_that_it_deletes(
+    scope_type: Any, scope_value: str, requested: bool
 ) -> None:
-    assert applied_purge(scope_type, scope_value, requested) is applied
+    """Whatever `purge` the request sent: the column tells this build's sagas from an
+    older build's, which may have tombstoned."""
+    input = ErasureRequestInput(
+        org="o", scope_type=scope_type, scope_value=scope_value, requester="r", purge=requested
+    )
+    row = saga.request_row_template(
+        erasure_id="e",
+        input=input,
+        actor="a",
+        requested_at=_AT,
+        attempts=1,
+        reference="",
+        detail="",
+    )
+    assert row["purge"] is True
 
 
 async def test_the_rebuild_copies_fold_into_one_key() -> None:
@@ -160,22 +172,107 @@ async def test_the_status_serves_the_receipt(monkeypatch: pytest.MonkeyPatch) ->
     assert out.census == {"loom.memory": 0} and out.purge is False
 
 
+async def test_the_status_serves_when_storage_was_clear(monkeypatch: pytest.MonkeyPatch) -> None:
+    """NULL until a compaction pass stamps the row; a withheld receipt hides it."""
+    from server.erasure.domain.receipts import codes_only
+
+    assert (await _status(monkeypatch, _status_row(storage_clear_at=None))).storage_clear_at is None
+    out = await _status(monkeypatch, _status_row(storage_clear_at=_AT))
+    assert out.storage_clear_at == _AT
+    assert codes_only(out.model_dump())["storage_clear_at"] is None
+
+
 async def test_a_row_an_older_build_wrote_has_no_receipt(monkeypatch: pytest.MonkeyPatch) -> None:
     """N-1 writes no census; the column's default reads as no receipt."""
     out = await _status(monkeypatch, _status_row(census=""))
     assert out.census is None
 
 
-async def test_an_older_single_namespace_row_that_asked_to_purge_reads_as_not_purged(
+async def test_the_status_answers_the_delete_the_row_records(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An older build stored the requested flag; the saga never purged a single namespace."""
-    out = await _status(monkeypatch, _status_row(purge=True))
-    assert out.purge is False
-    user = await _status(
-        monkeypatch, _status_row(scope_type="user_id", scope_value="a", purge=True)
+    """This build's sagas record it; a row an older build wrote may not."""
+    assert (await _status(monkeypatch, _status_row(purge=True))).purge is True
+    assert (await _status(monkeypatch, _status_row(purge=False))).purge is False
+    # a single namespace an older build completed with no census: it recorded the delete
+    # asked for and tombstoned
+    old = _status_row(purge=True, census="")
+    assert (await _status(monkeypatch, old)).purge is False
+    # a census this build took, or a saga not completed yet, which this build deletes
+    assert (await _status(monkeypatch, {**old, "census": "{}"})).purge is True
+    assert (await _status(monkeypatch, {**old, "status": "in_progress"})).purge is True
+
+
+def _reached() -> str:
+    from server.erasure.domain import receipts
+
+    reach = receipts.copies_reached(
+        {"loom.memory": 0, receipts.NONCURRENT_RESIDUE: 0},
+        [("memory.retire", 4)],
+        {"memory.retire": ("loom.memory",)},
+        completed_at=_AT,
+        bucket=receipts.BucketReach(True, 1, True),
+        cache_ttl_s=60.0,
+        mirrors=0,
     )
-    assert user.purge is True
+    return receipts.with_reach('{"counts": {"turns_removed": 1}}', reach, _AT)
+
+
+async def test_the_status_names_every_store_the_saga_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = await _status(monkeypatch, _status_row(detail=_reached()))
+    assert [(c.store, c.label, c.residue, c.rows) for c in out.copies_reached] == [
+        ("loom.memory", "Memory", 0, 4),
+        ("objects.noncurrent_versions", "Earlier versions of document files", 0, None),
+        ("process_caches", "Server caches", 0, None),
+    ]
+    assert out.copies_reached[1].gone_by == datetime(2026, 1, 4, tzinfo=UTC)
+    assert out.copies_reached[1].note == "noncurrent_days:1"
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"status": "in_progress", "completed_at": None},  # the detail is an earlier run's
+        # Another run ended the saga since: an older build's, which kept the detail.
+        {"status": "completed", "completed_at": _AT.replace(second=7)},
+        {"detail": ""},  # an older build's receipt, or a replayed one
+        {"detail": '{"counts": {"turns_removed": 1}}'},  # a speaker saga's counts alone
+        {"detail": "not json"},
+    ],
+)
+async def test_a_receipt_without_a_readable_record_names_no_store(
+    monkeypatch: pytest.MonkeyPatch, over: dict[str, Any]
+) -> None:
+    row = _status_row(detail=_reached())
+    row.update(over)
+    assert (await _status(monkeypatch, row)).copies_reached is None
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [[{"residue": 0}], 3, [3]],  # an entry without its store, no list, an entry not a record
+)
+async def test_a_malformed_record_names_no_store_and_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, entries: Any
+) -> None:
+    """Stamped with the row's `completed_at`, so the entries themselves are read."""
+    from server.erasure.app import handlers
+    from server.erasure.domain.receipts import COPIES_REACHED, REACHED_AT, reached_stamp
+
+    detail = json.dumps({COPIES_REACHED: entries, REACHED_AT: reached_stamp(_AT)})
+    with caplog.at_level("WARNING", logger=handlers.log.name):
+        out = await _status(monkeypatch, _status_row(detail=detail))
+    assert out.copies_reached is None
+    assert [r.getMessage() for r in caplog.records if r.name == handlers.log.name] == [
+        f"erasure.status: unreadable copies_reached on {out.erasure_id}"
+    ]
+
+
+async def test_a_mirror_receipt_names_no_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    out = await _status(monkeypatch, _status_row(detail=_reached(), mirror_marked=1))
+    assert out.copies_reached == []
 
 
 async def test_the_status_read_stops_at_89_days() -> None:
@@ -190,27 +287,47 @@ async def test_the_status_read_stops_at_89_days() -> None:
     assert "WHERE id = {id:UUID} AND requested_at > now() - INTERVAL 89 DAY" in sent[0]
 
 
-@pytest.mark.parametrize(("stored", "applied"), [(True, True), (False, False)])
-def test_the_re_verify_of_an_older_namespace_list_row_takes_the_purge_it_ran(
-    stored: bool, applied: bool
-) -> None:
-    """A bare-array scope (an older row) names no purge; the column holds the one the saga ran."""
+def test_the_re_verify_reads_an_older_bare_array_namespace_list() -> None:
     from server.cli import hygiene
 
-    row = {"scope_type": "namespace_list", "scope_value": '["a", "b"]', "purge": stored}
-    assert hygiene._re_verify_scope(row) == ("namespace", ["a", "b"], applied, True)
+    row = {"scope_type": "namespace_list", "scope_value": '["a", "b"]', "purge": False}
+    assert hygiene._re_verify_scope(row) == ("namespace", ["a", "b"], True)
+
+
+@pytest.mark.parametrize(
+    ("scope_type", "purge", "census", "completed", "may_have"),
+    [
+        ("user_id", False, "{}", True, True),
+        ("user_id", True, "", True, False),
+        ("namespace_list", True, "", True, False),
+        # an older build recorded the purge asked for, and tombstoned a single namespace;
+        # only it wrote no census
+        ("namespace", True, "", True, True),
+        ("namespace", True, '{"loom.memory": 0}', True, False),
+        # a saga not completed yet, resumed by this build, deletes
+        ("namespace", True, "", False, False),
+    ],
+)
+def test_the_purge_re_verify_takes_the_sagas_an_older_build_may_have_tombstoned(
+    scope_type: str, purge: bool, census: str, completed: bool, may_have: bool
+) -> None:
+    from server.erasure.store.stamped import may_have_tombstoned
+
+    row = {"scope_type": scope_type, "purge": purge, "census": census}
+    assert may_have_tombstoned(row, completed=completed) is may_have
 
 
 def test_the_read_window_ends_a_day_before_the_ledger_ttl() -> None:
-    """LIVE_LEDGER must stop reading before the TTL drops a saga's rows part by part."""
+    """LIVE_LEDGER must stop reading before the TTL drops a saga's rows part by part: every
+    saga's rule (90 days) and a session saga's (7)."""
     import re
     from pathlib import Path
 
     schema = (Path(__file__).resolve().parents[2] / "schemas" / "schema.sql").read_text()
     table = schema[schema.index("CREATE TABLE IF NOT EXISTS loom.erasure_requests") :]
-    (ttl_days,) = re.findall(r"TTL requested_at \+ toIntervalDay\((\d+)\)", table.split(";")[0])
-    (window_days,) = re.findall(r"INTERVAL (\d+) DAY", ledger.LIVE_LEDGER)
-    assert int(window_days) == int(ttl_days) - 1
+    ttl_days = re.findall(r"requested_at \+ toIntervalDay\((\d+)\)", table.split(";")[0])
+    window_days = re.findall(r"INTERVAL (\d+) DAY", ledger.LIVE_LEDGER)
+    assert [int(d) for d in window_days] == [int(d) - 1 for d in ttl_days] == [89, 6]
 
 
 async def test_a_step_checkpoint_carries_no_census(monkeypatch: pytest.MonkeyPatch) -> None:

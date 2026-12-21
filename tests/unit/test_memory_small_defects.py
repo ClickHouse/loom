@@ -278,6 +278,7 @@ def _row(
     now = datetime(2026, 9, 12, tzinfo=UTC)
     return SimpleNamespace(
         memory_id=memory_id,
+        org="o",
         memory_key=key,
         namespace=namespace,
         value={"t": 1} if value is None else value,

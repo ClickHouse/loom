@@ -20,13 +20,14 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
-from server.core import pg
+from server.core import election_fence, leases, pg
 from server.core.schema import pg_migrate
 from server.knowledge.workers import pg_retention_sweep as knowledge_worker
 from server.memory.workers import pg_retention_sweep as memory_worker
@@ -54,6 +55,8 @@ async def _authority(
 
     async with own_database() as dsn:
         monkeypatch.setattr(settings, "storage_authority", "postgres")
+        # A pool an earlier test opened on this loop still points at the shared database.
+        await pg.close_pool()
         monkeypatch.setattr(settings, "pg_dsn", dsn)
         monkeypatch.setattr(pg, "_expected", None)
         for name, value in overrides.items():
@@ -87,17 +90,11 @@ async def _until_idle(worker: Any, cursor: str = "") -> tuple[dict[str, int], st
 
 
 async def _settled_deliveries(admin: Any, n: int, *, fenced: str | None = None) -> None:
-    """`n` revisions and their settled (taken-over) deliveries, leases a day old."""
-    await admin.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, row, audit) SELECT 'o', 'n', g, '-', "
-        "gen_random_uuid(), 1, 'h', 'a', 'user', '{}', '{}' FROM generate_series(1, $1) g",
-        n,
-    )
+    """`n` settled (taken-over) deliveries, leases a day old."""
     await admin.execute(
         "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_token, "
-        "lease_until, fenced_until) SELECT 'o', 'n', g, 0, 2, "
-        "now() - interval '1 day' + g * interval '1 millisecond', $2::timestamptz "
+        "lease_until, fenced_until, committed_at) SELECT 'o', 'n', g, 0, 2, "
+        "now() - interval '1 day' + g * interval '1 millisecond', $2::timestamptz, now() "
         "FROM generate_series(1, $1) g",
         n,
         None if fenced is None else await admin.fetchval(f"SELECT now() + interval '{fenced}'"),
@@ -112,7 +109,20 @@ async def test_expired_rows_go_across_passes_and_live_ones_stay(
         await admin.execute(_KEYS, "live", "-1 day", 10)  # expires tomorrow
         await _settled_deliveries(admin, 2_000)
         deleted, cursor = await _until_idle(memory_worker)
-        assert deleted == {"expired_keys": 20_000, "expired_evidence": 0, "swept_settled": 2_000}
+        assert deleted == {
+            "expired_keys": 20_000,
+            "expired_evidence": 0,
+            "swept_settled": 2_000,
+            "swept_staged": 0,
+            "swept_content": 0,
+            "swept_delete_checks": 0,
+            "expired_delete_checks": 0,
+            "expired_offloads": 0,
+            "swept_conversation_threads_jobs": 0,
+            "swept_conversation_states_jobs": 0,
+            "swept_shared_jobs": 0,
+            "swept_record_jobs": 0,
+        }
         assert await admin.fetchval("SELECT count(*) FROM loom.idempotency") == 10
         assert await admin.fetchval("SELECT count(*) FROM loom.memory_deliveries") == 0
         state = json.loads(cursor)
@@ -171,10 +181,16 @@ async def test_one_sweeper_deletes_well_above_a_cells_key_rate(
 
 
 def _nodes(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """The plan's nodes but the election's probe of a fenced statement, an InitPlan (a CTE
+    is one too, under its own name)."""
     nodes, stack = [], [plan]
     while stack:
         nodes.append(stack.pop())
-        stack.extend(nodes[-1].get("Plans", []))
+        stack.extend(
+            p
+            for p in nodes[-1].get("Plans", [])
+            if not p.get("Subplan Name", "").startswith("InitPlan")
+        )
     return nodes
 
 
@@ -232,6 +248,10 @@ async def test_a_batch_from_the_cursor_walks_no_dead_head_under_a_held_horizon(
     async with _authority(monkeypatch) as (dsn, admin):
         await admin.execute(_KEYS, "x", "3 days", 20_000)
         await admin.execute("VACUUM ANALYZE loom.idempotency")
+        # The passes run in a held term, so each batch is the fenced statement a holder sends.
+        held = await leases.take(election_fence.ELECTION, ttl_s=3600, holder="sweeper")
+        assert held is not None and held.token is not None
+        election_fence.bind(election_fence.Term(held.token))
         seen = _explain_idempotency_reads(monkeypatch, admin)
         holder = await _hold_horizon(dsn)
         try:
@@ -241,7 +261,7 @@ async def test_a_batch_from_the_cursor_walks_no_dead_head_under_a_held_horizon(
             deleted, cursor = await _until_idle(memory_worker, ctx.cursor)
             assert run.deleted["expired_keys"] + deleted["expired_keys"] == 20_000
             await admin.execute(_KEYS, "late", "1 day", 2_000)  # expire after the first ones
-            from_head = await _explain(admin, first[1].sql, 500, None)
+            from_head = await _explain(admin, first[1].sql, 500, None, *first[1].args[2:])
             seen.clear()
             # Pass 2 as a new process's supervisor binds it, with the stored cursor.
             run, _ = await _pass(memory_worker, cursor)
@@ -251,6 +271,7 @@ async def test_a_batch_from_the_cursor_walks_no_dead_head_under_a_held_horizon(
         finally:
             await holder.close()
         assert all(e.indexes == {"idempotency_expiry"} for e in first + second)
+        assert first[1].args[2:] == (False, held.token)
         first_age, *first_batches = first
         assert first_age.args == (None,) and first_batches[0].args[1] is None
         assert age.args[0] is not None and batch.args[1] == age.args[0]
@@ -263,13 +284,38 @@ async def test_a_batch_from_the_cursor_walks_no_dead_head_under_a_held_horizon(
         assert from_head[0] > batch.buffers + 100, (from_head, batch)
 
 
+# The worker's warning for a rescan the statement timeout (SQLSTATE 57014) cut.
+_RESCAN_CUT = "rescan of idempotency failed: PostgresUnavailableError status 503 sqlstate 57014"
+
+
+def _cut_walks_from_the_head(monkeypatch: pytest.MonkeyPatch, admin: Any, holder: Any) -> None:
+    """While `holder` holds the horizon, each `idempotency.sweep_expired` batch from the
+    head waits on a lock `admin` takes on the table until the statement timeout cuts it,
+    as it cuts a walk across a long dead head. How long that walk takes depends on the
+    machine, so the cut does not rest on one."""
+    from server.core import idempotency
+
+    real = idempotency.sweep_expired
+
+    async def sweep_expired(
+        limit: int, after: datetime | None = None
+    ) -> tuple[int, datetime | None]:
+        if after is not None or holder.is_closed():
+            return await real(limit, after)
+        async with admin.transaction():
+            await admin.execute("LOCK TABLE loom.idempotency IN SHARE MODE")
+            return await real(limit, after)
+
+    monkeypatch.setattr(idempotency, "sweep_expired", sweep_expired)
+
+
 async def test_a_rescan_cut_by_the_statement_timeout_is_noted_and_the_sweep_goes_on(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     async with _authority(monkeypatch, pg_statement_timeout_ms=100) as (dsn, admin):
-        await admin.execute(_KEYS, "x", "3 days", 1_000_000)
-        await admin.execute("VACUUM ANALYZE loom.idempotency")
+        await admin.execute(_KEYS, "x", "3 days", 1_000)
         holder = await _hold_horizon(dsn)
+        _cut_walks_from_the_head(monkeypatch, admin, holder)
         try:
             xid_at_hold = int(await admin.fetchval("SELECT txid_current()"))
             # As passes leave it: every row deleted behind the hold, the cursor at the
@@ -287,7 +333,8 @@ async def test_a_rescan_cut_by_the_statement_timeout_is_noted_and_the_sweep_goes
             stale["expired_keys"][2] = now - 3600  # a rescan is due
             run, ctx = await _pass(memory_worker, json.dumps(stale))
             assert run.rescans_failed == 1 and run.deleted["expired_keys"] == 10
-            assert ctx.failures[0][0] == "expired_keys rescan"
+            assert ctx.failures[0][:2] == ("expired_keys rescan", "PostgresUnavailableError")
+            assert caplog.text.count(_RESCAN_CUT) == 1
             rescan_age = time.time() - pg_pipeline._sweep_rescans["idempotency"][0]
             assert rescan_age >= 60
             # Within the interval the next pass does not rescan, and the rescan age grows.
@@ -303,12 +350,12 @@ async def test_a_rescan_cut_by_the_statement_timeout_is_noted_and_the_sweep_goes
             # interval passes.
             run, lost = await _pass(memory_worker, "")
             assert run.rescans_failed == 1 and json.loads(lost.cursor)["expired_keys"][0] is None
+            assert caplog.text.count(_RESCAN_CUT) == 2
             run, after = await _pass(memory_worker, lost.cursor)
             assert run.rescans_failed == 0 and run.deleted["expired_keys"] == 0
         finally:
             await holder.close()
-        # The hold ends: the next rescan completes (VACUUM clears the dead head).
-        await admin.execute("VACUUM loom.idempotency")
+        # The hold ends: the next rescan completes.
         recovered = json.loads(after.cursor)
         recovered["expired_keys"][2] = int(time.time()) - 3600
         run, done = await _pass(memory_worker, json.dumps(recovered))
@@ -322,7 +369,17 @@ async def test_concurrent_sweepers_delete_no_live_row_and_a_skipped_row_goes_at_
 ) -> None:
     import asyncpg
 
-    async with _authority(monkeypatch) as (dsn, admin):
+    from server.knowledge.app import state_retention, thread_retention
+
+    async def no_round(*_: Any, **__: Any) -> thread_retention.Expired:
+        return thread_retention.Expired()
+
+    # The message heads' round reads ClickHouse, whose client this file never connects;
+    # there is no head here to delete.
+    monkeypatch.setattr(state_retention, "walk", no_round)
+    # A connection per gathered pass: under a smaller pool cap the passes would queue and
+    # one could find the table already swept by the others.
+    async with _authority(monkeypatch, pg_pool_max_size=4) as (dsn, admin):
         await admin.execute(_KEYS, "x", "3 days", 20_000)
         await admin.execute(_KEYS, "live", "-1 day", 100)
         await admin.execute(
@@ -453,9 +510,17 @@ async def test_the_statistics_read_against_a_real_database(
         assert row["reltuples"] == 1_000
         assert stats.dead_tuple_ratio == stats.dead_tuples / 1_000
         assert stats.vacuum_age_s is not None and stats.xid_age > 0
-        db = pg_pipeline.database_stats_from(await pg.database_stats())
+        db = pg_pipeline.database_stats_from(await pg.database_stats(), 0.0)
         assert db.xid_age > 0 and db.mxid_age >= 0
         assert set(db.oldest_xmin_age) == {"backend", "replication_slot", "prepared_xact"}
+        assert set(db.snapshot_age_s) == set(db.oldest_xmin_age)
+        # A session that holds a snapshot open is timed from its transaction's start.
+        async with admin.transaction(isolation="repeatable_read"):
+            await admin.fetchval("SELECT count(*) FROM loom.idempotency")
+            await asyncio.sleep(1.2)
+            row = await pg.database_stats()
+        assert pg_pipeline.database_stats_from(row, 0.0).snapshot_age_s["backend"] >= 1.0
+        assert row["replication_xmin"] is None  # no slot, no standby
 
 
 async def _reloptions(admin: Any, table: str, *, toast: bool = False) -> set[str]:
@@ -473,13 +538,20 @@ async def test_the_swept_tables_vacuum_as_queues_with_no_cost_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     queue = {"autovacuum_vacuum_scale_factor=0", "autovacuum_vacuum_threshold=1000"}
+    tables = (
+        "idempotency",
+        "erased_memories",
+        "erased_documents",
+        "knowledge_uploads",
+        "audit_outbox",
+    )
     async with _authority(monkeypatch) as (_, admin):
-        for table in ("idempotency", "erased_memories", "erased_documents", "audit_outbox"):
+        for table in tables:
             assert queue <= await _reloptions(admin, table), table
         assert await _reloptions(admin, "idempotency") == queue | {"fillfactor=90"}
         assert await _reloptions(admin, "idempotency", toast=True) == queue
         assert await _reloptions(admin, "knowledge_jobs") == queue | {"fillfactor=80"}
-        for table in ("idempotency", "erased_memories", "erased_documents", "audit_outbox"):
+        for table in tables:
             for toast in (False, True):
                 options = " ".join(await _reloptions(admin, table, toast=toast))
                 assert "cost_limit" not in options and "cost_delay" not in options

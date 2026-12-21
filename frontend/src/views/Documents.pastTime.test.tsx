@@ -4,7 +4,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Coverage } from "../api";
-import { NOT_ANSWERED } from "../components/PastTimeControl";
+import { NOT_ANSWERED } from "../lib/pastTimeWords";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
@@ -104,7 +104,7 @@ describe("The Library at a record time", () => {
   // document changed or restored since is drawn unmarked, if today's title is not named
   // as today's, or if the panel of then offers a write.
   it("reads the panel at the time, marks the document and takes no write", async () => {
-    const dialog = await openHandbook(`/library?known_as_of=${THEN}`);
+    const dialog = await openHandbook(`/documents?known_as_of=${THEN}`);
     expect(api.getKnowledge).toHaveBeenLastCalledWith(expect.objectContaining({ namespace: "team" }), URI, {
       knownAsOf: THEN,
     });
@@ -136,7 +136,7 @@ describe("The Library at a record time", () => {
     });
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      const dialog = await openHandbook(`/library?known_as_of=${THEN}`);
+      const dialog = await openHandbook(`/documents?known_as_of=${THEN}`);
       const passages = within(dialog).getByRole("list", { name: "Passages recorded then" });
       expect(within(passages).getAllByRole("listitem")).toHaveLength(2);
       expect(within(passages).getByText("Passage 1 · revision 1")).toBeInTheDocument();
@@ -151,7 +151,7 @@ describe("The Library at a record time", () => {
   // Fails if the list is not read for the one document, if a retired ingestion reads as
   // live, or if choosing a row asks for a time instead of that revision.
   it("lists the revisions and opens the one chosen", async () => {
-    const dialog = await openHandbook(`/library?known_as_of=${THEN}`);
+    const dialog = await openHandbook(`/documents?known_as_of=${THEN}`);
     // Read when the list is opened, not with the panel.
     expect(api.documentRevisions).not.toHaveBeenCalled();
     const list = within(dialog).getByRole("region", { name: "Revisions" });
@@ -170,8 +170,10 @@ describe("The Library at a record time", () => {
     });
   });
 
-  // Fails if the search runs on today's passages, searches other places, or draws a hit
-  // of a document changed since without its mark.
+  // Fails if the search runs on today's passages, searches other places, draws a hit of
+  // a document changed since without its mark, or folding Dates hides the time and the
+  // coverage of the hits, or takes the time's field, and the focus in it, away once the
+  // time is cleared.
   it("finds passages at the time and marks the hits", async () => {
     api.searchKnowledge.mockResolvedValue({
       results: [
@@ -186,7 +188,7 @@ describe("The Library at a record time", () => {
       ],
       coverage: COVERAGE,
     });
-    history.replaceState(null, "", `/library?known_as_of=${THEN}`);
+    history.replaceState(null, "", `/documents?known_as_of=${THEN}`);
     render(<Documents />);
     await settle();
     fireEvent.click(screen.getAllByRole("button", { name: "Find a passage" })[0]);
@@ -204,6 +206,14 @@ describe("The Library at a record time", () => {
     expect(within(hits).getByText("changed since")).toBeInTheDocument();
     expect(screen.getByTestId("past-time-coverage")).toHaveTextContent(COVERAGE.summary);
 
+    // Folded, Dates hides the empty date range; the time and its coverage stay.
+    const dates = screen.getAllByRole("button", { name: "Dates, some in force" })[0];
+    fireEvent.click(dates);
+    expect(dates).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("group", { name: "Document dates" })).toBeNull();
+    expect(screen.getByLabelText("As recorded at")).toHaveValue(THEN);
+    expect(screen.getByTestId("past-time-coverage")).toHaveTextContent(COVERAGE.summary);
+
     // Another time whose search fails: the hits of the first time go, and so does the
     // coverage that described them.
     api.searchKnowledge.mockRejectedValue(new Error("down"));
@@ -218,13 +228,24 @@ describe("The Library at a record time", () => {
     );
     expect(screen.queryByRole("list", { name: "Passages found" })).toBeNull();
     expect(screen.queryByTestId("past-time-coverage")).toBeNull();
+
+    // Folded again and the time cleared there: its field stays, with the focus in it.
+    fireEvent.click(screen.getAllByRole("button", { name: "Dates, some in force" })[0]);
+    expect(screen.queryByRole("group", { name: "Document dates" })).toBeNull();
+    const show = screen.getByRole("button", { name: "Show" });
+    fireEvent.change(screen.getByLabelText("As recorded at"), { target: { value: "" } });
+    show.focus();
+    fireEvent.click(show);
+    await settle();
+    expect(screen.getByLabelText("As recorded at")).toHaveValue("");
+    expect(show).toHaveFocus();
   });
 
   // Fails if a list the server did not answer (a failed read, a copy with no history)
   // reads as a document that has no revision.
   it("says when the revisions could not be read", async () => {
     api.documentRevisions.mockResolvedValue(null);
-    const dialog = await openHandbook(`/library?known_as_of=${THEN}`);
+    const dialog = await openHandbook(`/documents?known_as_of=${THEN}`);
     const list = within(dialog).getByRole("region", { name: "Revisions" });
     fireEvent.click(within(list).getByRole("button", { name: "Revisions" }));
     await settle();
@@ -236,7 +257,7 @@ describe("The Library at a record time", () => {
   // the time) is drawn as the document of then.
   it("shows nothing of an answer that carries no coverage", async () => {
     api.getKnowledge.mockResolvedValue({ found: true, source_uri: URI, content: "today's text" });
-    const dialog = await openHandbook(`/library?known_as_of=${THEN}`);
+    const dialog = await openHandbook(`/documents?known_as_of=${THEN}`);
     expect(toastError).toHaveBeenCalledWith("Open failed", expect.objectContaining({ message: NOT_ANSWERED }), {
       read: true,
     });
@@ -247,7 +268,7 @@ describe("The Library at a record time", () => {
   // The control: with no time the panel is today's read and its writes are offered.
   it("reads today's document and offers the writes with no time set", async () => {
     api.getKnowledge.mockResolvedValue({ found: true, source_uri: URI, content: "today's text" });
-    const dialog = await openHandbook("/library");
+    const dialog = await openHandbook("/documents");
     expect(api.getKnowledge).toHaveBeenLastCalledWith(expect.objectContaining({ namespace: "team" }), URI, {});
     expect(api.fetchKnowledgePreview).toHaveBeenCalled();
     expect(within(dialog).getByRole("button", { name: "Edit content" })).not.toHaveAttribute("aria-disabled");

@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import time
 from collections.abc import AsyncIterator
+from datetime import datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -19,7 +20,7 @@ import pytest
 
 from server.auth import tenancy
 from server.auth.jwt import AuthInfo
-from server.core import background, cell, instances, org_registry, pg
+from server.core import background, cell, election_fence, instances, org_registry, pg
 from server.core.errors import (
     BackendUnavailableError,
     OrgNotFoundError,
@@ -46,8 +47,8 @@ def _auth(org: str, *roles: Role) -> AuthInfo:
     )
 
 
-def _row(org: str, state: str, seq: int = 0) -> dict[str, Any]:
-    return {"org": org, "state": state, "change_seq": seq}
+def _row(org: str, state: str, seq: int = 0, legacy: bool = False) -> dict[str, Any]:
+    return {"org": org, "state": state, "legacy_name": legacy, "change_seq": seq}
 
 
 class _Orgs:
@@ -72,9 +73,9 @@ class _Orgs:
         self.before_delta: asyncio.Event | None = None
         self.clock = ManualClock(t=1000.0)  # the early read's
 
-    def write(self, org: str, state: str) -> None:
+    def write(self, org: str, state: str, legacy: bool = False) -> None:
         self.seq += 1
-        self.rows[org] = _row(org, state, self.seq)
+        self.rows[org] = _row(org, state, self.seq, legacy)
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         if sql == org_registry._MAX_SEQ:
@@ -89,7 +90,9 @@ class _Orgs:
             return 1 if args[0] in self.held else None
         raise AssertionError(sql)
 
-    async def fetch(self, sql: str, after: Any, limit: int) -> list[dict[str, Any]]:
+    async def fetch(self, sql: str, after: Any, limit: int = 0) -> list[dict[str, Any]]:
+        if sql == org_registry._CHANGED:
+            return [{"org": o} for o, r in sorted(self.rows.items()) if r["change_seq"] > after]
         if sql == org_registry._LOAD:
             live = sorted(o for o, r in self.rows.items() if r["state"] != "deleted" and o > after)
             page = [dict(self.rows[o]) for o in live[:limit]]
@@ -198,6 +201,54 @@ async def test_the_first_read_loads_the_map_and_acknowledges_the_cursor(orgs: _O
     assert await cell.refresh()
     assert orgs.seqs_acknowledged() == [3, 4, 4]
     assert len({participant for participant, _seq in orgs.acks}) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_pass_judges_orgs_at_its_maps_seq_and_reads_the_rows_changed_past_it(
+    orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when the seq a pass judges orgs by is not its map's, or the orgs whose row
+    # changed are read from another seq: an org suspended while a relink sweep passed
+    # it, then active again, would not be read whole.
+    monkeypatch.setattr(pg, "fetch", orgs.fetch)
+    orgs.write("acme", "active")
+    orgs.write("paused", "suspended")
+    assert await cell.refresh()
+    seq = org_registry.work_seq()
+    assert seq == 2
+    orgs.write("paused", "active")
+    assert await org_registry.changed_since(seq, datetime(2031, 5, 1)) == ["paused"]
+    assert org_registry.work_seq() == seq  # the map has not read the change yet
+    assert await cell.refresh()
+    assert org_registry.work_seq() == 3
+    # A process that holds no map judges by no seq: every row is past it.
+    monkeypatch.setattr(org_registry, "_holds", False)
+    assert org_registry.work_seq() == 0
+
+
+@pytest.mark.asyncio
+async def test_the_load_and_the_delta_carry_the_legacy_mark(orgs: _Orgs) -> None:
+    """An org host is served only for a held org outside the legacy mark; the mark comes
+    with the load and every delta, and the states `lookup` answers do not change."""
+    orgs.write("acme", "active")
+    orgs.write("old", "active", legacy=True)
+    orgs.write("hold", "suspended")
+    assert not org_registry.org_host_org("acme")  # nothing loaded yet
+    assert await cell.refresh()
+    assert [org_registry.org_host_org(o) for o in ("acme", "old", "hold", "none")] == [
+        True,
+        False,
+        True,
+        False,
+    ]
+    orgs.write("acme", "active", legacy=True)
+    orgs.write("old", "active")
+    assert await cell.refresh()
+    assert not org_registry.org_host_org("acme") and org_registry.org_host_org("old")
+    assert [await _state(o) for o in ("acme", "old", "hold")] == ["active", "active", "suspended"]
+    orgs.write("old", "deleted")
+    assert await cell.refresh()
+    assert not org_registry.org_host_org("old")
 
 
 @pytest.mark.asyncio
@@ -875,7 +926,7 @@ async def test_a_cross_org_caller_provisions_nothing_in_a_refused_home_org(
         "server.auth.personal_namespace.ensure_personal_namespace_cached", _provision
     )
     monkeypatch.setattr("server.code.app.member_writes.authorize_op", AsyncMock())
-    monkeypatch.setattr(gates, "_admitted", AsyncMock())
+    monkeypatch.setattr(gates, "admitted", AsyncMock())
     held_cell.required = True
     held_cell.write("acme", "active")
     if home is not None:
@@ -898,7 +949,10 @@ async def test_a_cross_org_caller_provisions_nothing_in_a_refused_home_org(
 async def test_with_loom_cell_unset_the_registry_is_never_asked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Off a cell the registry is asked only where the deployment's own directory suspends
+    orgs: no router under the ClickHouse authority with auth on (test_org_suspension.py)."""
     monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
     monkeypatch.setattr(org_registry, "lookup", AsyncMock(side_effect=AssertionError("asked")))
     await tenancy.ensure_held("acme", _auth("acme"))
     await tenancy.ensure_held("acme", None)
@@ -1061,8 +1115,14 @@ async def test_the_leader_sweeps_reader_rows_on_a_cell_whatever_clickhouse_does(
     """A failed Postgres sweep leaves the ClickHouse sweeps alone, and a failed ClickHouse
     beat leaves the Postgres sweep to run; a failed sweep waits for the next window."""
     swept: list[str] = []
+    fences: list[tuple[Any, ...]] = []
 
     class _Down:
+        async def fetchval(self, sql: str, *args: Any) -> bool:
+            swept.append("fence")
+            fences.append(args)
+            return True
+
         async def execute(self, sql: str) -> str:
             swept.append(sql)
             if sql == org_registry._SWEEP_READERS:
@@ -1079,16 +1139,50 @@ async def test_the_leader_sweeps_reader_rows_on_a_cell_whatever_clickhouse_does(
     monkeypatch.setattr(instances.deployment_config, "publish", AsyncMock())
     instances._reset_for_tests()
     keeper = _Keeper(up=clickhouse_up)
-    await instances.tick(keeper, leader=True)
+    await instances.tick(keeper, term=election_fence.Term(7))
     assert await background.drain_task_sets(timeout_s=1)
-    # The delete commits without waiting for a synchronous standby.
-    sweep = [org_registry.LOCAL_COMMIT, org_registry._SWEEP_READERS]
+    # Fenced by the beat's term first; the delete commits without waiting for a synchronous
+    # standby.
+    sweep = ["fence", org_registry.LOCAL_COMMIT, org_registry._SWEEP_READERS]
     assert swept == (sweep if holds else [])
-    assert keeper.swept == (["loom.instances", "loom.cell_heartbeats"] if clickhouse_up else [])
-    await instances.tick(keeper, leader=True)
-    await instances.tick(keeper, leader=False)
+    assert fences == ([(False, 7)] if holds else [])
+    assert keeper.swept == (["loom.instances"] if clickhouse_up else [])
+    await instances.tick(keeper, term=election_fence.Term(7))
+    await instances.tick(keeper, term=None)
     assert await background.drain_task_sets(timeout_s=1)
-    assert len(swept) == (2 if holds else 0)
+    assert len(swept) == (3 if holds else 0)
+
+
+@pytest.mark.asyncio
+async def test_a_reader_sweep_whose_term_has_ended_deletes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deferred sweep carries the term `tick` was given, that of the beat that decided
+    to sweep: once a later term has taken the election's row, its fence matches nothing and
+    it rolls back before the delete."""
+    sent: list[Any] = []
+
+    class _Taken:
+        async def fetchval(self, sql: str, *args: Any) -> bool:
+            sent.append(args)
+            return False
+
+        async def execute(self, sql: str) -> str:
+            sent.append(sql)
+            return "DELETE 1"
+
+    @contextlib.asynccontextmanager
+    async def _transaction() -> AsyncIterator[_Taken]:
+        yield _Taken()
+
+    monkeypatch.setattr(org_registry, "_holds", True)
+    monkeypatch.setattr(pg, "transaction", _transaction)
+    monkeypatch.setattr(instances.deployment_config, "check", AsyncMock())
+    monkeypatch.setattr(instances.deployment_config, "publish", AsyncMock())
+    instances._reset_for_tests()
+    await instances.tick(_Keeper(up=True), term=election_fence.Term(41))
+    assert await background.drain_task_sets(timeout_s=1)
+    assert sent == [(False, 41)]
 
 
 @pytest.mark.asyncio
@@ -1107,7 +1201,7 @@ async def test_a_stalled_sweep_never_holds_the_beat(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(instances.deployment_config, "check", AsyncMock())
     monkeypatch.setattr(instances.deployment_config, "publish", AsyncMock())
     instances._reset_for_tests()
-    await asyncio.wait_for(instances.tick(_Keeper(up=True), leader=True), timeout=1)
+    await asyncio.wait_for(instances.tick(_Keeper(up=True), term=election_fence.Term(7)), timeout=1)
     stalled.set()
     assert await background.drain_task_sets(timeout_s=1)
 
@@ -1309,6 +1403,7 @@ async def test_takes_work_admits_only_an_active_row_in_a_holding_process(
     serving: _Orgs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert not org_registry.takes_work("acme", [])  # no read landed yet
+    assert org_registry.gate_shut()
     serving.write("acme", "active")
     serving.write("hold", "suspended")
     serving.write("next", "deleting")  # a state this build does not know
@@ -1316,6 +1411,7 @@ async def test_takes_work_admits_only_an_active_row_in_a_holding_process(
     assert org_registry.takes_work("acme", [])
     assert not org_registry.takes_work("hold", [])
     assert not org_registry.takes_work("next", [])
+    assert not org_registry.gate_shut()  # refused for their state, the gate open
     assert org_registry.takes_work("new", [])  # no row, the registry not required yet
     assert not org_registry.takes_work("acme", None)  # the list read with the gate shut
     assert list(org_registry.taken(["acme"], None, str)) == []
@@ -1323,8 +1419,15 @@ async def test_takes_work_admits_only_an_active_row_in_a_holding_process(
     serving.required = True
     assert await cell.refresh()
     assert not org_registry.takes_work("new", [])
+    # Off a cell nothing is refused, but where the deployment's own directory suspends
+    # orgs (test_org_suspension.py).
     monkeypatch.setattr(settings, "cell", "")
-    assert org_registry.takes_work("hold", ["hold"])
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(settings, "pg_dsn", "postgresql:///loom")
+    assert not org_registry.gates_locally()
+    refused = await org_registry.work_refused()
+    assert refused == [] and org_registry.takes_work("hold", refused)
+    assert not org_registry.gate_shut()
 
 
 @pytest.mark.asyncio
@@ -1346,9 +1449,11 @@ async def test_a_view_older_than_the_stale_bound_refuses_every_org(serving: _Org
     assert await cell.refresh()
     serving.clock.advance(settings.jwt_revocation_max_stale_seconds + 1)
     assert not org_registry.takes_work("acme", [])
+    assert org_registry.gate_shut()
     assert await org_registry.work_refused() is None
     assert await cell.refresh()
     assert org_registry.takes_work("acme", [])
+    assert not org_registry.gate_shut()
     assert await org_registry.work_refused() == []
 
 

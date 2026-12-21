@@ -2,8 +2,8 @@
 
 The state is derived, never stored: human/process while the attested hash
 equals the live hash, stale once the content moves, none when never attested.
-The handler writes one full version row (every column carried forward) and
-is a no-op when nothing would change.
+The handler writes one full version row (every column carried forward) for
+every attestation, and nothing for a revoke of a row that has none.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from fastapi import HTTPException
 from server.auth import authz
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.hashing import sha256_value_json
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
@@ -67,6 +68,10 @@ def _token(subject: str, sa: bool = False, allowed: bool = True) -> AuthInfo:
     )
 
 
+def past_expiry(row: MemoryRow) -> bool:
+    return row.expires_at is not None and to_naive_utc(row.expires_at) <= naive_utc_now()
+
+
 class _CH:
     def __init__(self) -> None:
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
@@ -108,7 +113,11 @@ def _wire(monkeypatch: pytest.MonkeyPatch, row: MemoryRow | None) -> _CH:
 
     async def _by_key(identity: Any, key: str, **kw: Any) -> MemoryRow | None:
         assert kw.get("strong")
-        return row if row is not None and key == row.memory_key else None
+        if row is None or key != row.memory_key:
+            return None
+        # As the store's keyed read: a row past its expiry is hidden from a read that
+        # asks for none.
+        return None if not kw.get("include_expired", True) and past_expiry(row) else row
 
     async def _holders(org: str, memory_id: str, *, strong: bool) -> list[str]:
         assert strong  # an attestation acts on the holder it finds
@@ -120,7 +129,8 @@ def _wire(monkeypatch: pytest.MonkeyPatch, row: MemoryRow | None) -> _CH:
     ch = _CH()
 
     async def head_versions(*args: Any, **kw: Any) -> list[dict[str, Any]]:
-        if "PREWHERE" not in args[0]:
+        # The head read is the one PREWHERE read that is not the refusal policy read.
+        if "PREWHERE" not in args[0] or "loom.memory_refusals" in args[0]:
             return []
         return [] if row is None else [memory_repo.build_memory_version_row(row)]
 
@@ -216,6 +226,20 @@ async def test_dev_mode_requires_a_well_formed_actor(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.asyncio
+async def test_no_actor_422_names_process_actor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the refusal an agent gets without sign-in or an actor names a `human:`
+    actor, which a server with no single user records as given."""
+    row = _row()
+    _wire(monkeypatch, row)
+    set_current_auth(None)
+    with pytest.raises(HTTPException) as ei:
+        await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=row.memory_id))
+    message = ei.value.detail["message"]
+    assert ei.value.status_code == 422
+    assert "process:you" in message and "human:" not in message
+
+
+@pytest.mark.asyncio
 async def test_addressing_by_identity_and_key(monkeypatch: pytest.MonkeyPatch) -> None:
     row = _row()
     _wire(monkeypatch, row)
@@ -307,7 +331,11 @@ async def test_a_writer_grant_admits_a_token_that_does_not_name_the_namespace(
 
 
 @pytest.mark.asyncio
-async def test_reverify_is_a_no_op_and_edit_makes_it_stale(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_reverify_writes_a_fresh_attestation_and_edit_makes_it_stale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a repeat verify by the same actor writes nothing: its new `verified_at`
+    is what clears an out-of-date mark from an event after the first attestation."""
     sha = _sha("Tue and Thu only; never Friday.")
     live = _row(
         verified_by="human:alice", verified_sha256=sha, verified_at=_NOW, content_sha256=sha
@@ -315,7 +343,10 @@ async def test_reverify_is_a_no_op_and_edit_makes_it_stale(monkeypatch: pytest.M
     ch = _wire(monkeypatch, live)
     set_current_auth(_token("alice"))
     out = await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=live.memory_id))
-    assert out.found and out.changed is False and out.verification == "human" and ch.inserted == []
+    assert out.found and out.changed and out.verification == "human"
+    ((_, (new,)),) = ch.inserted
+    assert new["verified_by"] == "human:alice" and new["verified_sha256"] == sha
+    assert new["verified_at"] > _NOW
 
     # the same attestation on a row whose content moved reads stale, and a
     # re-verify writes a fresh binding
@@ -431,7 +462,7 @@ async def test_the_live_hash_attests(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.asyncio
 async def test_a_repeat_verify_still_checks_the_hash(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Without the check a repeat verify by the same actor answers `changed=False`."""
+    """A repeat verify by the same actor writes too, so it is refused on a moved hash."""
     sha = _sha("Tue and Thu only; never Friday.")
     attested = _row(verified_by="human:alice", verified_sha256=sha, verified_at=_NOW)
     ch = _wire(monkeypatch, attested)
@@ -491,6 +522,67 @@ async def test_a_missing_row_answers_not_found_whatever_the_hash(
     assert foreign == MemoryVerifyOutput(found=False) and ch.inserted == []
 
 
+# ---------------- a row past its expiry ----------------
+
+
+def _address(row: MemoryRow, by_id: bool) -> dict[str, str]:
+    if by_id:
+        return {"memory_id": row.memory_id}
+    return {"namespace": row.namespace, "agent": row.agent, "memory_key": row.memory_key}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_id", [True, False], ids=["by id", "by key"])
+@pytest.mark.parametrize("revoke", [False, True], ids=["attest", "revoke"])
+@pytest.mark.parametrize("read", ["live", "stale"])
+async def test_a_row_past_its_expiry_reads_as_not_found(
+    monkeypatch: pytest.MonkeyPatch, by_id: bool, revoke: bool, read: str
+) -> None:
+    """Fails when the op attests, revokes or answers 409 on a row `memory.get` no longer
+    finds: nothing is written and no mirror is scheduled, whatever hash is sent."""
+    sha = _sha("Tue and Thu only; never Friday.")
+    row = _row(
+        expires_at=naive_utc_now() - timedelta(seconds=1),
+        verified_by="human:alice",
+        verified_sha256=sha,
+        verified_at=_NOW,
+    )
+    ch = _wire(monkeypatch, row)
+    scheduled = _record_mirrors(monkeypatch)
+    set_current_auth(_token("alice"))
+
+    out = await mv.handle_memory_verify(
+        MemoryVerifyInput(
+            org="o",
+            **_address(row, by_id),
+            revoke=revoke,
+            if_match_sha256=sha if read == "live" else _sha("an earlier text"),
+        )
+    )
+
+    assert out == MemoryVerifyOutput(found=False)
+    assert ch.inserted == [] and scheduled == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_id", [True, False], ids=["by id", "by key"])
+async def test_a_row_with_a_later_expiry_attests(
+    monkeypatch: pytest.MonkeyPatch, by_id: bool
+) -> None:
+    row = _row(expires_at=naive_utc_now() + timedelta(hours=1))
+    ch = _wire(monkeypatch, row)
+    scheduled = _record_mirrors(monkeypatch)
+    set_current_auth(_token("alice"))
+
+    out = await mv.handle_memory_verify(MemoryVerifyInput(org="o", **_address(row, by_id)))
+
+    assert out.found and out.changed and out.verification == "human"
+    ((table, rows),) = ch.inserted
+    assert table == "loom.memory" and len(rows) == 1
+    assert to_naive_utc(rows[0]["expires_at"]) == row.expires_at  # the expiry is carried
+    assert len(scheduled) == 1
+
+
 # ---------------- surfaces ----------------
 
 
@@ -501,7 +593,9 @@ def test_registered_audited_and_callable_by_name_over_mcp() -> None:
 
     op = OPERATIONS_BY_NAME["memory.verify"]
     assert op.required_role.name == "WRITER" and op.audit is True and op.idempotent is True
-    assert op.skip_namespace_authz is True  # memory_id addressing; handler re-checks
+    # A transport may fill `namespace` on a call by id: the handler authorizes, and a
+    # token scoped to namespaces is admitted on its best namespace role.
+    assert op.skip_namespace_authz is True and op.row_scoped is True
     assert "memory.verify" not in toolsets._MCP_HIDDEN_OPS
     assert "memory.verify" not in toolsets._MCP_CORE_OPS  # a human act, not a chat-loop verb
     assert "stale" in mcp_descriptions.TOOL_DESCRIPTIONS["memory.verify"]

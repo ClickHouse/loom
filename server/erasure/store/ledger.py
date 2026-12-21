@@ -4,20 +4,30 @@ and the re-verify CLI read, and the checkpoint every step appends."""
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from datetime import datetime
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
+from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
-from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
+from server.erasure.domain.failure_reason import (
+    ABANDONED_REASON_PREFIX,
+    REPLAY_PENDING_REASON,
+    SPEAKER_HANDED_OFF,
+)
 from server.erasure.domain.ledger_sql import (
+    FENCE_SCOPE_VALUE,
+    LIVE_LEDGER_DAYS,
+    LIVE_SESSION_ROWS,
     UNFINISHED_REACHING,
     UNFINISHED_SINCE,
     unfinished_reaching_params,
 )
 from server.erasure.domain.receipts import receipt_version
+from server.erasure.domain.scopes import census_scope_type
 from server.erasure.store.rows import (
     CheckpointRow,
     LedgerRow,
@@ -26,12 +36,15 @@ from server.erasure.store.rows import (
 )
 
 # The ledger rows a read may act on: the table's TTL drops a saga's rows part by part 90
-# days after `requested_at`, which every checkpoint of the saga repeats, so near the end an
-# older checkpoint can outlive the terminal row and read as the saga's state. The fences
-# (`unfinished_since`, `unfinished_reaching`) do not apply it: a stale unfinished row keeps
-# fencing, which fails closed. `open_namespace_erasures` does, as the recovery worker's
-# `still_open` does: a saga that will never resume again must not refuse source adds.
-LIVE_LEDGER = "requested_at > now() - INTERVAL 89 DAY"
+# days after `requested_at` (a session saga's after 7), which every checkpoint of the saga
+# repeats, so near the end an older checkpoint can outlive the terminal row and read as the
+# saga's state. The fences (`unfinished_since`, `unfinished_reaching`) do not apply it: a
+# stale unfinished row keeps fencing, which fails closed. `open_namespace_erasures` does, as
+# the recovery worker's `still_open` does: a saga that will never resume again must not
+# refuse source adds. Its session bound keeps the recovery worker from resuming a straggler
+# `in_progress` checkpoint of a completed session saga, which would purge turns written to
+# the session after the delete.
+LIVE_LEDGER = f"requested_at > now() - INTERVAL {LIVE_LEDGER_DAYS} DAY AND {LIVE_SESSION_ROWS}"
 
 # A saga that will still run: queued, in progress, or failed and awaiting the recovery
 # worker (not abandoned, not waiting for a replay). Takes `abandoned` and `pending`.
@@ -53,17 +66,22 @@ async def list_stuck_in_progress(
     mid-saga) OR `failed` (a step fail-closed on the last attempt) — past the
     heartbeat threshold and within the attempts budget. Every saga step is
     idempotent, so a `failed` saga re-runs only its incomplete steps next pass;
-    one that exhausts the budget is filtered out here by `attempts < max_attempts`."""
+    one that exhausts the budget is filtered out here by `attempts < max_attempts`. A
+    speaker saga whose run handed off before its budget ran out is returned at once, at
+    any age: its claim and heartbeat keep a live run's row fresh."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         """
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
-               attempts, steps_completed, requested_at, failure_reason, residue
+               reference, detail,
+               attempts, steps_completed, requested_at, failure_reason, residue, completed_at
         FROM loom.erasure_requests FINAL
         WHERE status IN ('in_progress', 'failed') AND """
         + LIVE_LEDGER
         + """
-          AND last_checkpoint_at < now() - INTERVAL {st:UInt32} SECOND
+          AND (last_checkpoint_at < now() - INTERVAL {st:UInt32} SECOND
+               OR (status = 'in_progress' AND scope_type = 'speaker'
+                   AND failure_reason = {handed_off:String}))
           AND attempts < {ma:UInt16}
           AND failure_reason != {pending:String}
         ORDER BY requested_at
@@ -74,9 +92,35 @@ async def list_stuck_in_progress(
             "ma": int(max_attempts),
             "bs": int(batch_size),
             "pending": REPLAY_PENDING_REASON,
+            "handed_off": SPEAKER_HANDED_OFF,
         },
     )
     return cast("list[ResumeRow]", rows)
+
+
+class SagaState(NamedTuple):
+    """How many live sagas of a scope type are in a state, and the oldest one's request."""
+
+    scope_type: str
+    state: str  # failed | in_progress
+    sagas: int
+    oldest: datetime  # UTC
+
+
+async def saga_states(*, ch: _CHClient | None = None) -> list[SagaState]:
+    """The live sagas failed or in progress, by scope type and state: one statement,
+    whose answer has a row per pair. A saga whose held documents wait for a hold's
+    release has completed, so none of these waits on a hold."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT scope_type, toString(status) AS state, count() AS n, "
+        "min(requested_at) AS oldest FROM loom.erasure_requests FINAL "
+        f"WHERE status IN ('failed', 'in_progress') AND {LIVE_LEDGER} "
+        "GROUP BY scope_type, state"
+    )
+    return [
+        SagaState(str(r["scope_type"]), str(r["state"]), int(r["n"]), as_aware_utc(r["oldest"]))
+        for r in rows
+    ]
 
 
 async def list_unabandoned_exhausted(
@@ -95,7 +139,8 @@ async def list_unabandoned_exhausted(
     rows = await ch.query_all(
         """
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
-               attempts, steps_completed, requested_at, failure_reason,
+               reference, detail,
+               attempts, steps_completed, requested_at, failure_reason, completed_at,
                residue_count, residue, verified_at, census
         FROM loom.erasure_requests FINAL
         WHERE status IN ('in_progress', 'failed') AND """
@@ -137,7 +182,8 @@ async def list_failed_requests(
     rows = await ch.query_all(
         f"""
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
-               attempts, steps_completed, requested_at, failure_reason,
+               reference, detail,
+               attempts, steps_completed, requested_at, failure_reason, completed_at,
                residue_count, residue, verified_at, census
         FROM loom.erasure_requests FINAL
         WHERE {where}
@@ -167,7 +213,8 @@ async def list_completed_requests(
     rows = await ch.query_all(
         f"""
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
-               attempts, steps_completed, requested_at, failure_reason,
+               reference, detail,
+               attempts, steps_completed, requested_at, failure_reason, completed_at,
                residue_count, residue, verified_at, census
         FROM loom.erasure_requests FINAL
         WHERE {where}
@@ -191,7 +238,8 @@ async def fetch_request_status(
         """
         SELECT id, org, scope_type, scope_value, requester, status,
                current_step, failure_reason, requested_at, completed_at,
-               residue_count, verified_at, residue, census, purge, mirror_marked
+               residue_count, verified_at, residue, census, purge, mirror_marked,
+               storage_clear_at, reference, detail
         FROM loom.erasure_requests FINAL
         WHERE id = {id:UUID} AND """
         + LIVE_LEDGER
@@ -226,6 +274,28 @@ NOT_ONLY_RESERVED = (
     f" AND NOT (scope_type = 'namespace_list' AND notEmpty({_LIST_NAMESPACES})"
     f" AND arrayAll(x -> {reserved_name_sql('x')}, {_LIST_NAMESPACES}))"
 )
+
+
+async def speaker_requesters(
+    org: str, erasure_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, tuple[str, tuple[str, ...]]]:
+    """Per speaker saga of `erasure_ids` still in the ledger, its requester as stored and
+    the namespaces its scope names. A saga past the ledger's 90 days is absent."""
+    if not erasure_ids:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT toString(id) AS erasure_id, requester,"
+        f" {_LIST_NAMESPACES} AS namespaces"
+        " FROM loom.erasure_requests FINAL"
+        " WHERE id IN {ids:Array(UUID)} AND org = {org:String} AND scope_type = 'speaker'"
+        f" AND {LIVE_LEDGER}"
+        " LIMIT {n:UInt32}",
+        params={"ids": list(erasure_ids), "org": org, "n": len(erasure_ids)},
+    )
+    return {
+        str(r["erasure_id"]): (str(r["requester"]), tuple(str(n) for n in r["namespaces"]))
+        for r in rows
+    }
 
 
 async def list_requests(
@@ -269,18 +339,27 @@ async def list_requests(
             GROUP BY erasure_id
         )
         SELECT e.id AS id, e.scope_type AS scope_type,
-               e.scope_value AS scope_value, e.requester AS requester,
+               e.fence_value AS scope_value, e.requester AS requester,
                e.status AS status, e.requested_at AS requested_at,
                e.completed_at AS completed_at,
                e.failure_reason AS failure_reason,
                length(e.steps_completed) AS steps_completed_count,
                coalesce(r.n, 0) AS reversals_count,
                e.residue_count AS residue_count, e.verified_at AS verified_at,
-               e.mirror_marked AS mirror_marked
+               e.mirror_marked AS mirror_marked, e.reference AS reference,
+               JSONExtract(e.detail, 'counts', 'Map(String, UInt64)') AS speaker_counts,
+               e.speaker_namespaces AS speaker_namespaces, e.n_emails AS n_emails,
+               e.n_slack AS n_slack, e.n_names AS n_names
         FROM (
-            SELECT id, scope_type, scope_value, requester, status,
+            -- A speaker scope is read as its fence form and identifier counts: a page
+            -- never carries a selection map.
+            SELECT id, scope_type, {FENCE_SCOPE_VALUE} AS fence_value, requester, status,
                    requested_at, completed_at, failure_reason, steps_completed,
-                   residue_count, verified_at, mirror_marked
+                   residue_count, verified_at, mirror_marked, reference, detail,
+                   JSONExtract(scope_value, 'namespaces', 'Array(String)') AS speaker_namespaces,
+                   JSONLength(scope_value, 'identifiers', 'emails') AS n_emails,
+                   JSONLength(scope_value, 'identifiers', 'slack_user_ids') AS n_slack,
+                   JSONLength(scope_value, 'identifiers', 'speaker_names') AS n_names
             FROM loom.erasure_requests FINAL
             WHERE {where}
             ORDER BY requested_at DESC, id DESC
@@ -304,17 +383,19 @@ async def unfinished_since(
 ) -> list[dict[str, Any]]:
     """The org's erasures that had not finished by `since_s` (ClickHouse clock, seconds):
     in progress, failed, or completed after `since_s - margin_s`, at most `limit` of
-    them. Each row has `erasure_id`, `scope_type`, `scope_value` and `state`. Read with
-    sequential consistency: a fence on it must see an erasure another replica just
-    registered."""
+    them; never a session saga, which deletes only raw turns that neither caller (the
+    answer cache, originals) reads. Each row has `erasure_id`, `scope_type`, `scope_value`
+    and `state`. Read with sequential consistency: a fence on it must see an erasure
+    another replica just registered."""
     ch = ch or _default_client()
     limit_clause = f"LIMIT {int(limit)}" if limit is not None else ""
     with sequential_reads():
         return await ch.query_all(
             f"""
-            SELECT toString(id) AS erasure_id, scope_type, scope_value, toString(status) AS state
+            SELECT toString(id) AS erasure_id, scope_type, {FENCE_SCOPE_VALUE} AS scope_value,
+                   toString(status) AS state
             FROM loom.erasure_requests FINAL
-            WHERE org = {{org:String}} AND {UNFINISHED_SINCE}
+            WHERE org = {{org:String}} AND {UNFINISHED_SINCE} AND scope_type != 'session'
             {limit_clause}
             """,
             params={"org": org, "since": int(since_s), "margin": int(margin_s)},
@@ -334,13 +415,13 @@ async def unfinished_reaching(
     """The erasures unfinished since `since_s` that may reach a row of `namespace`: its own,
     the user scopes of `user_id` (of every user when None), and every other scope, which
     the caller parses (namespace lists). `skip_abandoned` leaves out a saga the recovery
-    worker gave up on; resumed, it is `in_progress` again. Each row has `scope_type`,
-    `scope_value` and `purge`."""
+    worker gave up on; resumed, it is `in_progress` again. Each row has `erasure_id`,
+    `scope_type` and `scope_value`."""
     ch = ch or _default_client()
     with sequential_reads():
         return await ch.query_all(
             f"""
-            SELECT scope_type, scope_value, purge
+            SELECT toString(id) AS erasure_id, scope_type, {FENCE_SCOPE_VALUE} AS scope_value
             FROM loom.erasure_requests FINAL
             WHERE {UNFINISHED_REACHING}
             """,
@@ -369,9 +450,61 @@ async def open_namespace_erasures(org: str, *, ch: _CHClient | None = None) -> l
         )
 
 
+async def open_user_erasures(org: str, *, ch: _CHClient | None = None) -> list[str]:
+    """The users of the org whose erasure will still run (`WILL_RUN`). Read with
+    sequential consistency: a step that judges what another user's rows hold must see an
+    erasure another replica just registered."""
+    ch = ch or _default_client()
+    with sequential_reads():
+        rows = await ch.query_all(
+            "SELECT DISTINCT scope_value AS user_id FROM loom.erasure_requests FINAL "
+            "WHERE org = {org:String} AND " + LIVE_LEDGER + " "
+            "AND scope_type = 'user_id' AND " + WILL_RUN,
+            params={
+                "org": org,
+                "abandoned": ABANDONED_REASON_PREFIX,
+                "pending": REPLAY_PENDING_REASON,
+            },
+        )
+    return [str(r["user_id"]) for r in rows]
+
+
+async def open_session_sagas(
+    org: str, namespace: str, session_id: str, *, requester: str, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The org's session sagas that will still run (queued, in progress, or failed and not
+    abandoned) of this session or of `requester`, at most 4: enough to see one of the
+    session and 3 of the requester's. Each row has `erasure_id`, `requester`, `state`,
+    `namespace` and `session_id`. A session row older than 6 days is a straggler the TTL
+    left (`LIVE_LEDGER`). Read with sequential consistency: the dedup must see a saga
+    another replica just registered."""
+    ch = ch or _default_client()
+    with sequential_reads():
+        return await ch.query_all(
+            "SELECT toString(id) AS erasure_id, requester, toString(status) AS state, "
+            "JSONExtractString(scope_value, 'namespace') AS namespace, "
+            "JSONExtractString(scope_value, 'session_id') AS session_id "
+            "FROM loom.erasure_requests FINAL "
+            "WHERE org = {org:String} AND scope_type = 'session' AND " + LIVE_LEDGER + " "
+            "AND status IN ('queued', 'in_progress', 'failed') "
+            "AND NOT startsWith(failure_reason, {abandoned:String}) "
+            "AND (requester = {req:String} "
+            "OR (JSONExtractString(scope_value, 'namespace') = {ns:String} "
+            "AND JSONExtractString(scope_value, 'session_id') = {sid:String})) "
+            "LIMIT 4",
+            params={
+                "org": org,
+                "ns": namespace,
+                "sid": session_id,
+                "req": requester,
+                "abandoned": ABANDONED_REASON_PREFIX,
+            },
+        )
+
+
 _LEDGER_ROW = (
     "SELECT id, org, scope_type, scope_value, requester, urgency, purge, mirror_marked, "
-    "requested_at, "
+    "requested_at, reference, detail, "
     "completed_at, steps_completed, attempts FROM loom.erasure_requests FINAL "
 )
 
@@ -405,6 +538,66 @@ async def promote_mirror_mark(org: str, erasure_id: str, *, ch: _CHClient | None
     )
 
 
+async def unstamped_completed(
+    *,
+    before: datetime,
+    refused: list[str],
+    after: str | None,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """A page of up to `limit` completed sagas with no `storage_clear_at` whose terminal row
+    was written before `before` (naive UTC), of no org in `refused`, by id from past
+    `after`: what the compaction pass that started then may stamp, each with that write's
+    Unix second (`written`). A replay after a restore keeps the first run's `completed_at`
+    and deletes again, so the write's own time is read. It keeps whole seconds, so a row
+    written in `before`'s second waits for the next pass."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"before": before.replace(microsecond=0), "limit": limit}
+    since = ""
+    if after is not None:
+        params["after"] = after
+        since = "AND id > {after:UUID} "
+    rows = await ch.query_all(
+        "SELECT id, org, scope_type, purge, census, "
+        "toUnixTimestamp(last_checkpoint_at) AS written "
+        "FROM loom.erasure_requests FINAL "
+        "WHERE status = 'completed' AND storage_clear_at IS NULL "
+        "AND last_checkpoint_at < {before:DateTime} "
+        + since
+        + "AND "
+        + LIVE_LEDGER
+        + org_registry.ch_refused_sql("org", refused, params)
+        + " ORDER BY id LIMIT {limit:UInt32}",
+        params=params,
+    )
+    return [dict(r) for r in rows]
+
+
+async def stamp_storage_clear(
+    ids: list[str], at: datetime, *, before: datetime, ch: _CHClient | None = None
+) -> None:
+    """Record `at` as the `storage_clear_at` of the sagas `ids` whose terminal row was
+    written before `before`, as `unstamped_completed` read them: a run of the saga that
+    completed since keeps its row. The row's version goes up by one, so a checkpoint a run
+    of the saga writes later, which a later clock stamps, still wins and clears it."""
+    if not ids:
+        return
+    ch = ch or _default_client()
+    await ch.execute(
+        "INSERT INTO loom.erasure_requests "
+        "SELECT * REPLACE ({at:DateTime} AS storage_clear_at, version + 1 AS version) FROM ("
+        "SELECT * FROM loom.erasure_requests FINAL WHERE id IN {ids:Array(UUID)} "
+        "AND status = 'completed' AND storage_clear_at IS NULL "
+        "AND last_checkpoint_at < {before:DateTime} AND " + LIVE_LEDGER + ")",
+        params={
+            "ids": ids,
+            "at": at.replace(microsecond=0),
+            "before": before.replace(microsecond=0),
+        },
+    )
+
+
 async def completed_since(point: datetime, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
     """The erasures that completed after `point`, requested within the live ledger's 89
     days (`LIVE_LEDGER`), oldest first: those a Postgres restore to `point` undid
@@ -419,6 +612,28 @@ async def completed_since(point: datetime, *, ch: _CHClient | None = None) -> li
         + " "
         "ORDER BY requested_at, org, id",
         params={"point": point.replace(microsecond=0)},
+    )
+    return [dict(r) for r in rows]
+
+
+async def stopped_since(point: datetime, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
+    """The erasures a Postgres restore's reconcile neither runs again nor requeues whose
+    captures may have recorded refusals after `point`: those abandoned (out of attempts)
+    since the point, and every one a replay left pending (REPLAY_PENDING_REASON), whose
+    row is written before the steps it runs. Oldest first."""
+    ch = ch or _default_client()
+    stopped = (
+        "status = 'failed' AND (failure_reason = {pending:String} OR "
+        "(startsWith(failure_reason, {abandoned:String}) "
+        "AND last_checkpoint_at >= {point:DateTime}))"
+    )
+    rows = await ch.query_all(
+        f"{_LEDGER_ROW}WHERE {stopped} AND {LIVE_LEDGER} ORDER BY requested_at, org, id",
+        params={
+            "point": point.replace(microsecond=0),
+            "abandoned": ABANDONED_REASON_PREFIX,
+            "pending": REPLAY_PENDING_REASON,
+        },
     )
     return [dict(r) for r in rows]
 
@@ -447,8 +662,10 @@ async def trusted_row(
         "argMax(completed_at, version) AS completed_at, "
         "argMax(failure_reason, version) AS failure_reason, "
         "argMax(steps_completed, version) AS steps_completed, "
-        "argMax(residue, version) AS residue, any(scope_type) AS scope_type, "
-        "max(mirror_marked) AS mirror_marked "
+        # Not aliased `scope_type`: LIVE_LEDGER's WHERE reads the column of that name.
+        "argMax(residue, version) AS residue, any(scope_type) AS saga_scope, "
+        "max(mirror_marked) AS mirror_marked, "
+        "argMax(reference, version) AS reference, argMax(detail, version) AS detail "
         "FROM loom.erasure_requests WHERE id = {id:UUID} AND org = {org:String} "
         "AND (last_checkpoint_at < {before:DateTime} OR actor = {actor:String}) AND "
         + LIVE_LEDGER
@@ -466,13 +683,15 @@ async def trusted_row(
     status = str(row["status"])
     if status == "failed" and str(row["failure_reason"]).startswith(ABANDONED_REASON_PREFIX):
         status = "abandoned"
-    scope = "user_id" if row["scope_type"] == "user_id" else "namespace"
+    scope = census_scope_type(str(row["saga_scope"]))
     done = set(row["steps_completed"]) - steps_to_reopen(row["residue"], scope)
     return {
         "status": status,
         "completed_at": row["completed_at"],
         "done": done,
         "mirror_marked": bool(row.get("mirror_marked")),
+        "reference": str(row.get("reference") or ""),
+        "detail": str(row.get("detail") or ""),
     }
 
 

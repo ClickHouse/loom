@@ -8,14 +8,19 @@ through identity's store.
 
 from __future__ import annotations
 
+import logging
 import time
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
 
 from server.core.errors import AuthInsufficientError
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.repo_base import _CHClient
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
+
+logger = logging.getLogger(__name__)
 
 
 async def namespace_row(
@@ -24,6 +29,39 @@ async def namespace_row(
     """The directory row of (org, namespace), every column (a re-insert must carry each
     one forward), active or soft-deleted; None when the name was never registered."""
     return await namespaces_repo.fetch_row(org, namespace, ch=ch)
+
+
+async def put_back(rows: Iterable[dict[str, Any] | None]) -> None:
+    """Write each soft-deleted row of `rows` an add took a name back from again, when the
+    add failed or was cut short after the take-back began: the names are soft-deleted
+    again, so the add can be retried. One insert, run to its end through a cancellation
+    (anyio repeats one at every await) but never past the claims the add holds, so it
+    never lands over a later holder's take-back; each row never behind the first row the
+    add wrote, as on a tie the row inserted last wins. A put-back that fails or is cut off
+    leaves live a name whose take-back landed."""
+    from server.auth import namespace_rows
+    from server.auth.grant_claims import to_its_end_within_claims
+    from server.core.ch import get_client
+    from server.core.datetimes import naive_utc_now_seconds
+    from server.identity.domain.take_back import soft_deleted
+
+    deleted = [row for row in rows if soft_deleted(row)]
+    if not deleted:
+        return
+    now = naive_utc_now_seconds()
+    back = [{**row, "updated_at": max(now, row["updated_at"])} for row in deleted]
+    org = str(deleted[0]["org"])  # one add: one org
+    try:
+        await to_its_end_within_claims(
+            namespace_rows.write(org, back, ch=get_client()), name="namespace.put_back"
+        )
+    except Exception as e:  # noqa: BLE001 — the add's own failure is the answer
+        logger.warning(
+            "%s: %s may stay live after a failed add: %s",
+            org,
+            ", ".join(str(row["namespace"]) for row in deleted),
+            type(e).__name__,
+        )
 
 
 async def classifications(
@@ -67,46 +105,44 @@ async def not_admin_error(org: str, namespace: str, caller: str) -> AuthInsuffic
     from server.auth.authz import Role, scope_refusal
 
     return await scope_refusal(
-        f"{caller!r} is not an admin of {org}/{namespace}; cannot update an existing namespace",
+        f"{quoted_name(caller)} is not an admin of {quoted_scope(org, namespace)}; "
+        "cannot update an existing namespace",
         Role.ADMIN,
         org,
         namespace,
     )
 
 
-async def namespace_claimable(org: str, namespace: str) -> bool:
+async def namespace_claimable(org: str, namespace: str, *, kinds: tuple[str, ...]) -> bool:
     """Whether a domain may register (org, namespace) as new for the caller: no
     directory row and not refused as in use (`refused_as_in_use`), or a soft-deleted
-    row the caller administers. A delegated token's new admin grant goes to its creator
-    (`admin_grantee`), so the gate decides ADMIN for it there, as for any other admin act
-    of the token: its creator's grant within its own claim, and on a restricted row an
-    admin grant of its own and a claim naming the row. Any other caller's own grant
-    decides. A
-    soft-deleted namespace keeps its data and grant rows, so registering it again would
-    make anyone else, a subject whose grant there was revoked included, its admin."""
+    row of one of the domain's `kinds` the gate admits the caller to at ADMIN
+    (`row_reach`), as `namespace.register` does. With auth off the caller's own grant
+    decides. A soft-deleted namespace keeps its data and grant rows, so registering it
+    again would make anyone else, a subject whose grant there was revoked included, its
+    admin; and a row of another kind keeps its data under that kind's rules, which only
+    `namespace.register` changes."""
     from server.auth.authz import Role, grant_role_for, row_reach
     from server.auth.context import current_auth, current_caller
     from server.auth.default_namespace import auth_off_subject
     from server.auth.fail_closed import note_answered_unverified
-    from server.auth.sharing import is_collection
     from server.identity.app.namespace_classification import note_restricted
 
     row = await namespace_row(org, namespace)
     if row is None:
         return not await refused_as_in_use(org, namespace)
     subject = current_caller()[0] or auth_off_subject()
-    if row.get("active") is not False or not subject:
+    if row.get("active") is not False or not subject or str(row.get("kind")) not in kinds:
         return False
-    auth = current_auth()
-    if auth is not None and auth.creator and not is_collection(namespace):
-        if row.get("classification") == "restricted":
-            note_restricted(org, namespace)  # the row may be newer than the gate's snapshot
-        verdict = await row_reach(org, namespace, Role.ADMIN)
-        if verdict is None:
-            note_answered_unverified()
-        return bool(verdict)
-    role = await grant_role_for(org, namespace, subject)
-    return role is not None and role.value >= Role.ADMIN.value
+    if current_auth() is None:
+        role = await grant_role_for(org, namespace, subject)
+        return role is not None and role.value >= Role.ADMIN.value
+    if row.get("classification") == "restricted":
+        note_restricted(org, namespace)  # the row may be newer than the gate's snapshot
+    verdict = await row_reach(org, namespace, Role.ADMIN)
+    if verdict is None:
+        note_answered_unverified()
+    return bool(verdict)
 
 
 def admin_grantee(namespace: str, subject: str) -> str:
@@ -155,5 +191,6 @@ __all__ = [
     "namespace_retention_days",
     "namespace_row",
     "not_admin_error",
+    "put_back",
     "refused_as_in_use",
 ]

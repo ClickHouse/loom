@@ -9,7 +9,6 @@ cache after each test.
 
 from __future__ import annotations
 
-import time
 from datetime import timedelta
 from typing import Any
 
@@ -25,7 +24,7 @@ SOURCE_ID = "5a7c1d9e-3b2f-4c6a-9e8d-0f1a2b3c4d5e"
 def withhold(org: str, namespace: str, document: str = "doc-1") -> str:
     """The address of a copy of a source of `namespace` nobody verified for two days."""
     stamp = copy_freshness.SourceStamp(SOURCE_ID, utc_now() - timedelta(days=2))
-    copy_freshness._cache[(org, namespace)] = (time.monotonic(), (stamp,))
+    copy_freshness._cache.put((org, namespace), (stamp,))
     return assigned_uri(SOURCE_ID, document)
 
 

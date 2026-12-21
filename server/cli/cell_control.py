@@ -14,6 +14,7 @@ from uuid import UUID
 
 from server.cli import cell_attach_pg as apg
 from server.core import pg, retirement
+from server.core.background import retrieve_task
 from server.core.cell_ch import Refusal
 from server.core.cell_ch import Refused as Refused
 from server.router.directory import CONTROL_FIELDS, CONTROL_MAX_S
@@ -143,7 +144,7 @@ class Owner:
         task = asyncio.create_task(admitted())
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        task.add_done_callback(pg.retrieve_task)
+        task.add_done_callback(retrieve_task)
         return task
 
     def _bind(self, conn: Any) -> bool:
@@ -179,7 +180,7 @@ class Owner:
             self._close_task = asyncio.create_task(
                 captured(lambda: pg.close_owned(self.conn, end=cast(float, self.close_end)))
             )
-            self._close_task.add_done_callback(pg.retrieve_task)
+            self._close_task.add_done_callback(retrieve_task)
         interrupted: asyncio.CancelledError | None = None
         try:
             while not self._close_task.done():
@@ -409,13 +410,16 @@ async def backout(owner: Owner, call: Call, row: dict[str, Any]) -> None:
     await owner.transaction(clear_state)
 
     # Once state is open, a migrating boot cannot recreate the org triggers. The same
-    # session still holds ATTACH; a retry repeats the durable state cleanup first.
+    # session still holds ATTACH; a retry repeats the durable state cleanup first. A
+    # partition's clone is left out: Postgres refuses to drop it, and dropping its
+    # parent's trigger drops it.
     async def clear_triggers() -> None:
         await conn.execute("SELECT pg_advisory_xact_lock($1)", pg_migrate.LOCK_KEY)
         triggers = await conn.fetch(
             "SELECT t.tgname, c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
             "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'loom' "
-            "AND t.tgname IN ('tenancy_insert', 'tenancy_update', 'tenancy_record')"
+            "AND t.tgname IN ('tenancy_insert', 'tenancy_update', 'tenancy_record') "
+            "AND t.tgparentid = 0"
         )
         for trigger in triggers:
             name, table = (str(trigger[k]).replace('"', '""') for k in ("tgname", "relname"))

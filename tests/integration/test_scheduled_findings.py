@@ -1,6 +1,7 @@
 """The finding counts of the curator's scheduled pass against a live Loom + ClickHouse:
 a pass stores, for its namespace and UTC day, the counts `namespace.audit`,
-`namespace.validate` and `namespace.worklist` answer an admin at their default inputs;
+`namespace.validate`, `namespace.worklist` and the document check of `knowledge.inspect`
+answer an admin at their default inputs;
 a later pass of the day replaces the day's row; two writers of one day leave one row,
 the later pass's; a pass stopped before it stored leaves none and the next pass stores
 its own; and a tick over twenty namespaces stores twenty rows.
@@ -32,10 +33,11 @@ import pytest
 from server.core.datetimes import naive_utc_now
 from server.identity.api.models_findings_history import NamespaceFindingsHistoryInput
 from server.identity.app.namespace_findings_history import handle_namespace_findings_history
+from server.knowledge.domain import check_rules
 from server.memory.app import curator_gates, finding_counts
 from server.memory.domain import curator as codes
 from server.memory.domain import reminders as reminder_rules
-from server.memory.domain.finding_counts import Counts
+from server.memory.domain.finding_counts import SOURCES, Counts
 from server.memory.domain.worklist import KINDS
 from server.memory.store import finding_counts as counts_store
 from server.memory.workers import curator as worker
@@ -104,22 +106,30 @@ def _day(started_s: int) -> Any:
 
 
 async def _answers(org: _Org, namespace: str) -> dict[str, Any]:
-    """What the three ops answer the org's admin at their default inputs, as a pass
-    stores it."""
+    """What the four reports answer the org's admin at their default inputs, as a pass
+    stores it: the document check is the part of `knowledge.inspect` under its codes."""
     audit = await org.call("namespace.audit", namespace=namespace)
     validate = await org.call("namespace.validate", namespace=namespace)
     worklist = await org.call("namespace.worklist", namespace=namespace)
+    inspect = await org.call("knowledge.inspect", namespace=namespace)
+    knowledge = {
+        "findings": [f for f in inspect["findings"] if f["code"] in check_rules.CODES],
+        "coverage": {
+            key: [code for code in inspect["coverage"][key] if code in check_rules.CODES]
+            for key in ("rules_run", "rules_skipped")
+        },
+    }
     findings = [(f"audit.{f['code']}", f) for f in audit["findings"]]
     findings += [(f"validate.{f['check']}", f) for f in validate["findings"]]
+    findings += [(f"knowledge.{f['code']}", f) for f in knowledge["findings"]]
     kinds = {f"worklist.{k['kind']}": k["total"] for k in worklist["kinds"]}
+    reports = (("audit", audit), ("validate", validate), ("knowledge", knowledge))
     rules = {
-        f"{source}.{name}"
-        for source, report in (("audit", audit), ("validate", validate))
-        for name in report["coverage"]["rules_run"]
+        f"{source}.{name}" for source, report in reports for name in report["coverage"]["rules_run"]
     }
     skipped = [
         f"{source}.{name}"
-        for source, report in (("audit", audit), ("validate", validate))
+        for source, report in reports
         for name in report["coverage"]["rules_skipped"]
     ]
     skipped += [
@@ -203,7 +213,7 @@ async def test_the_stored_counts_equal_the_ops_answers_at_their_default_inputs(
     assert _as_stored(stored) == expected
     # The seeded namespace is not an empty one: each source is there, and what waits is
     # counted.
-    assert {key.split(".")[0] for key in stored["counts"]} == {"audit", "validate", "worklist"}
+    assert {key.split(".")[0] for key in stored["counts"]} == set(SOURCES)
     assert stored["counts"]["worklist.proposal"] == 2
     assert len(stored["counts"]) > 10 and all(v >= 0 for v in stored["counts"].values())
     # The pass row holds none of the counts.
@@ -344,8 +354,8 @@ async def test_twenty_namespaces_in_one_tick_store_twenty_rows(org: _Org, ch_cli
         (stored,) = _rows(ch_client, org, name)
         assert stored["version"] == _started(row)
         # Each report answered inside its bound: none is skipped by its source name.
-        assert not {"audit", "validate", "worklist"} & set(stored["rules_skipped"])
-        assert {key.split(".")[0] for key in stored["counts"]} == {"audit", "validate", "worklist"}
+        assert not set(SOURCES) & set(stored["rules_skipped"])
+        assert {key.split(".")[0] for key in stored["counts"]} == set(SOURCES)
 
 
 # ---------------------------------------------------------------- the stored days read

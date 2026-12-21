@@ -8,6 +8,7 @@ statement the legs issue under a combination is rendered through the stub.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from server.memory.domain.search_types import SearchQuery
@@ -84,6 +85,30 @@ async def _modes(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _bm25_hybrid_codes_first(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """bm25_hybrid's fact read of a search that reads whole a namespace past
+    `memory_search_bm25_codes_min_rows`, codes first: its neighbour test asked of the
+    nearest rows."""
+    from server.core.vectors import codes_state, patch_parts
+    from server.memory.app import scan_ceiling
+    from server.settings import settings
+
+    q = _q(
+        search_mode="bm25_hybrid",
+        agent="*",
+        key_axis=c["key_axis"],
+        bm25_idfs={"deploy": 1.2, "window": 0.7},
+        execution_planes=["lexical"],  # the fact read; the other legs have their cases
+    )
+    scan_ceiling._keep((q.org, q.namespace), int(settings.memory_search_bm25_codes_min_rows) + 1)
+    read = codes_state.coded_columns()
+    codes_state.set_coded({f"{patch_parts.TABLE}.embedding"})  # the column carries codes
+    try:
+        await _vector_search(ch, q)
+    finally:
+        codes_state.set_coded(read)
+
+
 async def _filters(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _vector_search(
         ch,
@@ -95,6 +120,23 @@ async def _filters(ch: RecordingCH, c: dict[str, Any]) -> None:
             session_ids=["s1", "s2"] if c["session_ids"] else [],
             entity_filter=["nate"] if c["entity_filter"] else [],
             tags=["ops", "deploy"] if c["tags"] else [],
+        ),
+    )
+
+
+async def _tag_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every one of the tags and the excluded tags, on the fact leg and the chunk leg's
+    parent semi-join and anti-join, with and without the read's bounds."""
+    await _vector_search(
+        ch,
+        _q(
+            search_mode="semantic",
+            user_id="alice" if c["bounds"] else None,
+            run_id="run-1" if c["bounds"] else None,
+            session_ids=["s1", "s2"] if c["bounds"] else [],
+            tags=["ops", "deploy"] if c["tags"] else [],
+            tags_every=c["tags_every"],
+            exclude_tags=["wip", "draft"] if c["exclude_tags"] else [],
         ),
     )
 
@@ -140,6 +182,18 @@ async def _served_flags(ch: RecordingCH, c: dict[str, Any]) -> None:
             scope=c["scope"],
             include_duplicates=c["include_duplicates"],
             include_superseded=c["include_superseded"],
+        ),
+    )
+
+
+async def _date_window(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.search's `since` and `until` on the fact leg's row date."""
+    await _vector_search(
+        ch,
+        _q(
+            search_mode=c["search_mode"],
+            since=datetime(2026, 11, 2) if c["since"] else None,
+            until=datetime(2026, 11, 9, 23, 59, 59) if c["until"] else None,
         ),
     )
 
@@ -229,6 +283,13 @@ def cases() -> list[Case]:
             rows=_ROWS,
         ),
         Case(
+            "vector_search.bm25_hybrid_codes_first",
+            MODULE,
+            _bm25_hybrid_codes_first,
+            {"key_axis": (None, True, False)},
+            rows=_ROWS,
+        ),
+        Case(
             "vector_search.filters",
             MODULE,
             _filters,
@@ -246,6 +307,18 @@ def cases() -> list[Case]:
             rows=_ROWS,
         ),
         Case(
+            "vector_search.tag_filters",
+            MODULE,
+            _tag_filters,
+            {
+                "tags": (False, True),
+                "tags_every": (False, True),
+                "exclude_tags": (False, True),
+                "bounds": (False, True),
+            },
+            rows=_ROWS,
+        ),
+        Case(
             "vector_search.served_flags",
             MODULE,
             _served_flags,
@@ -253,6 +326,17 @@ def cases() -> list[Case]:
                 "scope": ("private", "shared"),
                 "include_duplicates": (False, True),
                 "include_superseded": (False, True),
+            },
+            rows=_ROWS,
+        ),
+        Case(
+            "vector_search.date_window",
+            MODULE,
+            _date_window,
+            {
+                "since": (False, True),
+                "until": (False, True),
+                "search_mode": ("semantic", "hybrid", "lexical"),
             },
             rows=_ROWS,
         ),
@@ -299,7 +383,7 @@ def cases() -> list[Case]:
             MODULE,
             _fact_leg_codes_first,
             {
-                "memory_search_fact_leg_max_threads": (4, 0),
+                "memory_search_scan_max_threads": (4, 0),
                 "memory_search_key_axis": ("off", "on"),
                 # The deployment flag behind every vector-ranked read; the
                 # corpus renders with it on (corpus.render_all), this case

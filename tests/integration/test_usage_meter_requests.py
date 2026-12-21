@@ -97,7 +97,12 @@ def _in_progress(org: str, client_key: str, send: Any) -> Any:
         await ch.connect()
         try:
             key = idempotency.scope(
-                client_key, org=org, subject="test-suite", operation="memory.set"
+                client_key,
+                org=org,
+                subject="test-suite",
+                operation="memory.set",
+                pinned_user="",
+                filed_under=org,
             ).key
             claim = await leases.take(f"idem:{key}", ttl_s=60, ch=ch, expect_free=True)
             assert claim is not None
@@ -223,6 +228,7 @@ def _handler_refused(c: httpx.Client, mint: Any, calls: _Calls) -> None:
 def _marked(c: httpx.Client, mint: Any, calls: _Calls) -> None:
     """A request marked private (it read a connected source's registration) is billed,
     though its ledger row goes to the private event table and not through the emitter."""
+    from server.knowledge.app import connected_accounts as accounts
     from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
     from server.knowledge.store import sources
 
@@ -236,6 +242,8 @@ def _marked(c: httpx.Client, mint: Any, calls: _Calls) -> None:
         access=MIRRORED_ACCESS,
         credential_mode="connected",
         owner_subject="someone-else",
+        # Minted as an account's is: `loom reconcile` stops on any other connection id.
+        connection_id=accounts._next_connection(),
     )
 
     async def register() -> None:

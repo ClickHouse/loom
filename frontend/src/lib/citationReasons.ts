@@ -1,3 +1,6 @@
+import type { ProposalCitationCheck } from "../api/review";
+import { fmtInt } from "./format";
+
 /** Why a citation's quote was not found in the revision it cites, in words, by the reason
  *  code the quote check gives. The Library's quote check keeps its own sentences, which
  *  speak about the open document. */
@@ -19,3 +22,19 @@ export const citationReason = (code: string): string =>
 
 /** What `found` says, shown wherever a count of found citations is. */
 export const FOUND_NOTE = "Found means the words are in the cited text, not that they support the claim.";
+
+/** The name of the list of accepted keys with a citation not found, in a batch's result. */
+export const CITATIONS_NOT_FOUND = "Citations not found";
+
+/** What an acceptance says of the accepted fact's citations when the server's check after
+ *  the decision did not find some: how many, of all the fact cites. "" for no check, for
+ *  one that did not run and for one with nothing missing. It names no cited document. */
+export function citationsMissed(check: ProposalCitationCheck | null | undefined): string {
+  if (!check?.checked) return "";
+  const counts = check.verdict_counts ?? {};
+  const missed = counts.not_in_cited_revision ?? 0;
+  if (missed <= 0) return "";
+  const cited = (counts.found ?? 0) + missed + (counts.unchecked ?? 0);
+  if (cited === 1) return "Its citation was not found.";
+  return `${fmtInt(missed)} of its ${fmtInt(cited)} citations ${missed === 1 ? "was" : "were"} not found.`;
+}

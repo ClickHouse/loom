@@ -5,6 +5,10 @@ import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { invalidateShared } from "../lib/sharedReads";
 import { MemoryInspector } from "./MemoryInspector";
+// Loaded with the file, so the drawer's lazy import of each section resolves from the
+// module cache and a test's time bound is not spent on that first load.
+import "./DefinitionsOfName";
+import "../flows/ServedRevisions";
 
 // The drawer reads what is open. Opening a card issues memory.get alone; history,
 // related, provenance and lineage are disclosures that read once when opened; the tag
@@ -49,11 +53,34 @@ vi.mock("../api", async (importOriginal) => {
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
     listMine: vi.fn(async () => []),
     setMemory: vi.fn(async () => ({ version: 2 })),
+    getRevisionRuns: vi.fn(async () => ({
+      found: false,
+      kind: "memory",
+      key: "k1",
+      since: "",
+      until: "",
+      revisions: [],
+      revisions_total: 0,
+      truncated: false,
+      statement: "",
+    })),
   };
 });
+vi.mock("../api/definitions", () => ({
+  listDefinitionDisputes: vi.fn(async () => ({
+    disputes: [],
+    compared: 0,
+    skipped: 0,
+    capped: false,
+    unread_names: [],
+  })),
+}));
+import { listDefinitionDisputes } from "../api/definitions";
+import { ApiError } from "../lib/errors";
 import {
   getMemory,
   getProvenance,
+  getRevisionRuns,
   getTaxonomy,
   listMemories,
   memoryHistory,
@@ -93,7 +120,13 @@ describe("MemoryInspector reads what is open", () => {
     } catch {
       /* jsdom */
     }
-    useStore.setState({ authed: true, whoami: viewer, myNamespaces: [row("ns", "viewer")], identity });
+    useStore.setState({
+      authed: true,
+      whoami: viewer,
+      myNamespaces: [row("ns", "viewer")],
+      identity,
+      inspectedSection: undefined,
+    });
   });
   afterEach(() => cleanup());
 
@@ -468,5 +501,206 @@ describe("MemoryInspector reads what is open", () => {
     await act(async () => resolveK1(memory("value of k1")));
     expect(screen.queryByText("value of k1")).not.toBeInTheDocument();
     expect(screen.getByText("value of k2")).toBeInTheDocument();
+  });
+
+  // Fails when the read is made before the disclosure opens, or for another key or namespace.
+  it("reads served revisions when the section opens", async () => {
+    open();
+    await screen.findByText("hello");
+    const served = screen.getByRole("button", { name: /Served revisions/ });
+    expect(served).toHaveAttribute("aria-expanded", "false");
+    expect(getRevisionRuns).not.toHaveBeenCalled();
+    fireEvent.click(served);
+    expect(await screen.findByText("No served read recorded in the last 30 days.")).toBeVisible();
+    expect(getRevisionRuns).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(getRevisionRuns).mock.calls[0][0]).toEqual({ org: "dev", namespace: "ns" });
+    expect(vi.mocked(getRevisionRuns).mock.calls[0][1]).toMatchObject({ kind: "memory", key: "k1" });
+    expect(
+      screen.getByText("Harm labels are counted against the key, not a version, and are not in this table."),
+    ).toBeVisible();
+  });
+
+  // Fails when the section the opener asked for stays folded, or stays asked for on the next memory.
+  it("opens on served revisions when asked to", async () => {
+    useStore.setState({ inspectedSection: "served" });
+    const first = open();
+    await screen.findByText("hello");
+    expect(screen.getByRole("button", { name: /Served revisions/ })).toHaveAttribute("aria-expanded", "true");
+    await waitFor(() => expect(getRevisionRuns).toHaveBeenCalledTimes(1));
+    expect(useStore.getState().inspectedSection).toBeUndefined();
+    first.unmount();
+    open("k9");
+    await screen.findByText("hello");
+    expect(screen.getByRole("button", { name: /Served revisions/ })).toHaveAttribute("aria-expanded", "false");
+    expect(getRevisionRuns).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when the section asked for on the memory the drawer already shows stays folded, or
+  // waits for the next memory and unfolds there.
+  it("opens on served revisions when asked to on the memory it already shows", async () => {
+    const drawer = open();
+    await screen.findByText("hello");
+    expect(screen.getByRole("button", { name: /Served revisions/ })).toHaveAttribute("aria-expanded", "false");
+    act(() => useStore.setState({ inspectedSection: "served" }));
+    expect(screen.getByRole("button", { name: /Served revisions/ })).toHaveAttribute("aria-expanded", "true");
+    expect(useStore.getState().inspectedSection).toBeUndefined();
+    await waitFor(() => expect(getRevisionRuns).toHaveBeenCalledTimes(1));
+    drawer.unmount();
+    open("k9");
+    await screen.findByText("hello");
+    expect(screen.getByRole("button", { name: /Served revisions/ })).toHaveAttribute("aria-expanded", "false");
+    expect(getRevisionRuns).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when a server that does not know the read keeps the heading, or the next memory
+  // opened in the session draws it and asks again.
+  it("draws no served revisions section once the server does not know the read", async () => {
+    vi.mocked(getRevisionRuns).mockRejectedValueOnce(new ApiError({ status: 404, message: "Not Found" }));
+    const first = open();
+    await screen.findByText("hello");
+    fireEvent.click(screen.getByRole("button", { name: /Served revisions/ }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Served revisions/ })).toBeNull());
+    first.unmount();
+    open("k9");
+    await screen.findByText("hello");
+    expect(screen.queryByRole("button", { name: /Served revisions/ })).toBeNull();
+    expect(getRevisionRuns).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("MemoryInspector lists the definitions of a definition's name", () => {
+  const definition = (extra: Partial<MemoryDetail> = {}): MemoryDetail =>
+    ({
+      found: true,
+      memory_key: "definition/active-user",
+      value: { term: "Active user", body: "Signed in within 30 days." },
+      memory_type: "definition",
+      agent: "-",
+      user_id: "-",
+      session_id: "-",
+      pinned: false,
+      tags: [],
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      version: 1,
+      ...extra,
+    }) as MemoryDetail;
+  const claim = (memory_key: string, body: string | null) => ({
+    memory_key,
+    memory_id: `id-${memory_key}`,
+    version: 1,
+    content_sha256: "0".repeat(64),
+    term: "Active user",
+    aliases: [],
+    body,
+    applies_to: memory_key.endsWith("finance") ? { team: "finance" } : {},
+  });
+  const answer = (over: Record<string, unknown> = {}) => ({
+    disputes: [
+      {
+        names: ["active user"],
+        state: "suspected",
+        claims: [
+          claim("definition/active-user", "Signed in within 30 days."),
+          claim("definition/active-user-finance", `Paid in the period. ${"x".repeat(700)}`),
+        ],
+      },
+    ],
+    compared: 2,
+    skipped: 0,
+    capped: false,
+    unread_names: [],
+    ...over,
+  });
+  const section = () => screen.queryByRole("heading", { name: "Definitions of this name" });
+  // The section's chunk, its read and two renders: longer than a query's default wait on a
+  // loaded machine.
+  const WAIT = { timeout: 5000 };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetNamespaceRoleCache();
+    invalidateShared();
+    useStore.setState({ authed: true, whoami: viewer, myNamespaces: [row("ns", "viewer")], identity });
+    vi.mocked(getMemory).mockResolvedValue(definition());
+  });
+  afterEach(() => cleanup());
+
+  it("lists the other definitions of a definition's name", async () => {
+    vi.mocked(listDefinitionDisputes).mockResolvedValueOnce(answer());
+    const inspect = vi.fn();
+    useStore.setState({ inspect });
+    open("definition/active-user");
+    const other = await screen.findByRole("button", { name: "Open definition/active-user-finance" }, WAIT);
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[0]).toEqual([
+      { org: "dev", namespace: "ns" },
+      expect.objectContaining({ term: "Active user" }),
+    ]);
+    expect(section()).toBeInTheDocument();
+    expect(screen.getByText("Disputed")).toBeInTheDocument();
+    expect(screen.getByText("Applies to: team finance")).toBeInTheDocument();
+    // The other definition's text is cut at 600 characters; this row is not listed again.
+    const body = screen.getByText(/^Paid in the period\./);
+    expect(body.textContent).toHaveLength(601);
+    expect(body.textContent?.endsWith("…")).toBe(true);
+    expect(screen.queryByRole("button", { name: "Open definition/active-user" })).not.toBeInTheDocument();
+    fireEvent.click(other);
+    expect(inspect).toHaveBeenCalledWith("definition/active-user-finance", { agent: "-", namespace: "ns" });
+  });
+
+  it("shows a retry when the read fails", async () => {
+    vi.mocked(listDefinitionDisputes)
+      .mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }))
+      .mockResolvedValueOnce(answer());
+    open("definition/active-user");
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }, WAIT));
+    await screen.findByRole("button", { name: "Open definition/active-user-finance" }, WAIT);
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows no section when the read is refused", async () => {
+    for (const status of [403, 404]) {
+      vi.mocked(listDefinitionDisputes).mockRejectedValueOnce(new ApiError({ status }));
+      open("definition/active-user");
+      await screen.findByText("Signed in within 30 days.", { exact: false }, WAIT);
+      await waitFor(() => expect(section()).not.toBeInTheDocument(), WAIT);
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      cleanup();
+    }
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows no section when no other definition holds the name", async () => {
+    open("definition/active-user");
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(1), WAIT);
+    await waitFor(() => expect(section()).not.toBeInTheDocument(), WAIT);
+  });
+
+  it("makes no dispute read for a row that is not a namespace-wide definition", async () => {
+    const rows: Array<[string, MemoryDetail]> = [
+      ["definition/active-user", definition({ memory_type: "semantic" })],
+      ["note/active-user", definition()],
+      ["definition/active-user", definition({ agent: "billing-bot" })],
+      ["definition/active-user", definition({ user_id: "u1" })],
+      ["definition/active-user", definition({ value: "Signed in within 30 days." })],
+    ];
+    for (const [key, detail] of rows) {
+      vi.mocked(getMemory).mockResolvedValueOnce(detail);
+      open(key);
+      await screen.findByText("Signed in within 30 days.", { exact: false }, WAIT);
+      expect(section()).not.toBeInTheDocument();
+      cleanup();
+    }
+    expect(listDefinitionDisputes).not.toHaveBeenCalled();
+  });
+
+  it("says the name was not compared when its text was not read", async () => {
+    vi.mocked(listDefinitionDisputes).mockResolvedValueOnce(answer({ disputes: [], unread_names: ["active user"] }));
+    open("definition/active-user");
+    expect(
+      await screen.findByText("Other definitions hold this name; their text was too long to compare here.", {}, WAIT),
+    ).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "Open in the Review queue" });
+    expect(new URL(link.getAttribute("href") ?? "", "http://x").searchParams.get("term")).toBe("Active user");
   });
 });

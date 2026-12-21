@@ -56,11 +56,27 @@ CODE_SPAN_KEYS: frozenset[str] = frozenset(
         "top_similarity",
         "page_offset",
         "page_fallback",
-        "path_prefix",  # the scope a code.grep ran under
+        "path_prefix",  # the scope a code.grep or a code.read bundle ran under
         "fanout",
         "fanout_dropped",  # namespaces fanned out / dropped
+        "group_members",  # the members of a repository group a read ran on
+        "cross_repo_keys",  # contract keys the cross-repository leg matched on
+        "cross_repo_rows",  # sites it returned
+        "cross_repo_ms",  # how long it ran
         "lead_unread",  # the lead block's legs that did not answer, `leg:why`
         "at_dropped",  # test files a read at an older commit left out
+        # code.rename_plan's stages: candidate files and whether the index chose them,
+        # facts parsed, cached and left to a later call, and what the plan and page hold
+        "candidates",
+        "fallback",
+        "parsed",
+        "cached",
+        "late",
+        "edits",
+        "unresolved",
+        "mentions",
+        "files",
+        "tokens",
     }
 )
 _MAX_STR = 64

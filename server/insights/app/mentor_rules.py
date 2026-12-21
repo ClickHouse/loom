@@ -10,7 +10,9 @@ thresholds each rule compares against, live here with the rules.
 
 from __future__ import annotations
 
+import hashlib
 import re
+import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -29,6 +31,16 @@ PROFILE_MAX_HINTS = 8
 LARGE_VALUE_CHARS = 4000
 HUGE_VALUE_CHARS = 20000
 SET_CHURN_PER_SESSION = 5
+# The keys one session's state counts sets of, each held as a digest (`_set_key_digest`)
+# and never as its text. `set_churn` answers when one key reaches SET_CHURN_PER_SESSION,
+# and a session that churns sets a few keys over and over, so 256 keys are far more than
+# the rule needs.
+# not a setting: bounds memory; a key first set past it only goes without `set_churn`
+SET_KEYS_MAX = 256
+# Keys the digests: drawn once per process and written nowhere, so a digest means nothing
+# outside the process that made it. The state is per process and never stored, so no two
+# processes need to agree on a digest.
+_SET_KEY_SALT = secrets.token_bytes(16)
 # Profile rule thresholds.
 KEY_ONLY_MIN_GETS = 50
 KEY_ONLY_RATIO = 5.0
@@ -76,6 +88,8 @@ SETS = (
     "memory.set_from_messages",
 )
 PACKS = ("context.pack", "loom_activate", "memory.stack", "memory.brief")
+# Every read `writes_never_read` weighs against the writes.
+READS = (*RECALLS, *GETS, *PACKS)
 HISTORY_OPS = ("code.blame_range", "code.history", "code.symbol_history")
 
 # The plane an op belongs to, for `mentor.brief`'s planes table and the
@@ -162,6 +176,27 @@ PLANES: tuple[tuple[str, str, str, bool], ...] = (
         True,
     ),
     (
+        "skill",
+        "skills",
+        "published instructions for a kind of task: skill.list names them, skill.get "
+        "loads the one that fits before you start",
+        False,
+    ),
+    (
+        "task",
+        "tasks",
+        "work queued between agents: inbox.list names the inboxes, task.pull claims your "
+        "next task, task.create posts work into another agent's inbox",
+        False,
+    ),
+    (
+        "inbox",
+        "tasks",
+        "work queued between agents: inbox.list names the inboxes, task.pull claims your "
+        "next task, task.create posts work into another agent's inbox",
+        False,
+    ),
+    (
         "conversation",
         "conversations",
         "the transcript itself, where the owner turned recording on",
@@ -208,8 +243,9 @@ def hint_plane(ops: list[str] | tuple[str, ...]) -> str | None:
 
 
 def plane_mentored(plane: str) -> bool:
-    """Planes the mentor has a rule for. The transcript, the profile, the
-    namespace ops and erasure are not things an agent is nudged toward."""
+    """Planes the mentor has a rule for. Skills, the task inbox, the transcript, the profile,
+    the namespace ops and erasure have none: they are listed and counted, never reported as
+    unused."""
     for _, name, _, mentored in PLANES:
         if name == plane:
             return mentored
@@ -307,8 +343,8 @@ def _duration(seconds: int) -> str:
     return f"{minutes // 60}h {minutes % 60}m"
 
 
-# Room the values a hint echoes take, together: short enough that the clip never
-# cuts a closing quote, and that a hint with typical values keeps all its advice.
+# Room the value a hint echoes takes: short enough that the clip never cuts its
+# closing quote, and that a hint with a typical value keeps all its advice.
 ECHO_CHARS = 40
 
 
@@ -320,20 +356,6 @@ def _quoted(value: object, limit: int = ECHO_CHARS) -> str:
     if len(text) > limit:
         text = text[: limit - 3] + "..."
     return f"'{text}'"
-
-
-# The most echoed values a hint lists by name; the rest are counted.
-ECHO_VALUES = 3
-
-
-def _quoted_list(values: list[Any], total: int | None = None) -> str:
-    """Up to ECHO_VALUES echoed values sharing one ECHO_CHARS budget, then "+K" for the
-    rest of ``total`` (default: the values given)."""
-    shown = values[:ECHO_VALUES]
-    each = ECHO_CHARS // max(1, len(shown))
-    more = (len(values) if total is None else total) - len(shown)
-    parts = [_quoted(v, each) for v in shown] + ([f"+{more}"] if more > 0 else [])
-    return ", ".join(parts)
 
 
 def clip(text: str, limit: int = HINT_CHARS) -> str:
@@ -412,7 +434,7 @@ def _rules_identity(c: _Ctx) -> None:
             "agent_unnamed",
             "info",
             f"{c.sets} writes under the anonymous agent name {_quoted(c.agent or '-')}: name "
-            "the agent (SDK agent=, MCP clientInfo.name, the X-Loom-Agent of a bot) so the "
+            "the agent (the request's agent field: SDK agent=, MCP clientInfo.name) so the "
             "mentor, the cost views and provenance can tell this caller from every other "
             "unnamed one.",
             ("memory.set",),
@@ -433,9 +455,12 @@ def _rules_reading(c: _Ctx) -> None:
             gets=gets,
             recalls=recalls,
         )
-    reads = recalls + gets + packs
+    # The agent's reads across agents are filed outside its rows (`every_agent_reads`):
+    # where they were not read, the agent's reads are not known and the rule stays quiet.
+    reads = recalls + gets + packs + c.fact("every_agent_reads")
     if (
-        sets >= WRITES_NEVER_READ_MIN_SETS
+        "every_agent_reads" in c.facts
+        and sets >= WRITES_NEVER_READ_MIN_SETS
         and c.sessions >= 2
         and reads < WRITES_NEVER_READ_SHARE * sets
     ):
@@ -525,15 +550,14 @@ def _rules_planes(c: _Ctx) -> None:
         and _prefix_count(c.usage, "code") == 0
         and (c.searches >= CODE_UNUSED_MIN_SEARCHES or c.sets >= CODE_UNUSED_MIN_SETS)
     ):
-        shown = list(c.facts.get("repo_names") or [])
-        names = _quoted_list(shown, total=repos)
+        # A count and no name: code.repos lists to each caller the repositories it can read.
         c.add(
             "code_index_unused",
             "warning",
-            f"{repos} indexed {'repo' if repos == 1 else 'repos'} ({names}) and 0 code.* calls: "
-            "code.search for a concept, code.symbol for a definition, code.callers for "
-            "callers, code.grep for a literal.",
-            ("code.search", "code.symbol", "code.callers", "code.grep"),
+            f"{repos} indexed {'repo' if repos == 1 else 'repos'} and 0 code.* calls: "
+            "code.repos lists the ones you can read; code.search for a concept, code.symbol "
+            "for a definition, code.callers for callers, code.grep for a literal.",
+            ("code.search", "code.symbol", "code.callers", "code.grep", "code.repos"),
             repos=repos,
         )
     tracker_sources = c.facts.get("tracker_sources")
@@ -543,12 +567,13 @@ def _rules_planes(c: _Ctx) -> None:
         and c.fact("tracker_tagged_sets") > 0
     ):
         sources = list(tracker_sources)
-        # one source keeps the four tracker ops and the note within HINT_CHARS
-        echo = _quoted_list(sources[:1], total=len(sources))
+        # One source named and the rest counted keeps the four tracker ops and the note
+        # within HINT_CHARS.
+        name, more = _quoted(sources[0]), len(sources) - 1
         answers = (
-            f"the tracker source ({echo}) answers"
-            if len(sources) == 1
-            else f"tracker sources ({echo}) answer"
+            f"tracker sources ({name}, +{more}) answer"
+            if more
+            else f"the tracker source ({name}) answers"
         )
         c.add(
             "tracker_unused",
@@ -631,17 +656,15 @@ def _rules_shapes(c: _Ctx) -> None:
         and int(c.usage.get("memory.record.write", 0)) == 0
     ):
         counts = "" if int(c.usage.get("memory.aggregate", 0)) else "; memory.aggregate counts them"
-        top = c.facts.get("top_prefix")
-        prefix = _quoted(top) if top else "one prefix"
         c.add(
             "records_for_identities",
             "info",
             f"{idk} writes keyed by a number, {c.fact('top_prefix_sets')} of them "
-            f"under {prefix}: facts with identity — "
+            "under one prefix: facts with identity — "
             f"memory_schema.register once, then memory.record.write{counts}.",
             ("memory_schema.register", "memory.record.write", "memory.aggregate"),
             id_keyed_sets=idk,
-            top_prefix=c.facts.get("top_prefix", ""),
+            top_prefix_sets=c.fact("top_prefix_sets"),
         )
     dup, sets = c.fact("dup_sets"), c.sets
     if dup >= DUP_MIN and sets > 0 and dup >= DUP_SHARE * sets:
@@ -669,25 +692,43 @@ def _rules_shapes(c: _Ctx) -> None:
         )
 
 
-def _coordination_sentence(c: _Ctx, hot_set: bool, hot_get: bool) -> tuple[str, str]:
-    """What the hot-key facts say, naming each key with ITS OWN count: the
-    hottest written key and the hottest read key are different rows in
-    different sessions more often than not. Returns (sentence, key)."""
+def _coordination_sentence(c: _Ctx, hot_set: bool, hot_get: bool) -> str:
+    """What the hot-key counts say, each side with ITS OWN count: the hottest
+    written key and the hottest read key are different rows in different
+    sessions more often than not. No key is named."""
     ms, mg = c.fact("max_sets_one_key"), c.fact("max_gets_one_key")
-    set_key = str(c.facts.get("hot_set_key") or "")
-    get_key = str(c.facts.get("hot_get_key") or "")
-    if hot_set and hot_get and set_key == get_key:
-        return (
-            f"key {_quoted(set_key)} was written {ms}× and read {mg}× in one session",
-            set_key,
-        )
-    parts: list[str] = []
-    each = ECHO_CHARS // (2 if hot_set and hot_get else 1)  # the two keys share the budget
+    if hot_set and hot_get:
+        other = "" if c.facts.get("hot_keys_same") else "another was "
+        return f"one key was written {ms}× and {other}read {mg}× in one session"
     if hot_set:
-        parts.append(f"key {_quoted(set_key, each)} was written {ms}×")
-    if hot_get:
-        parts.append(f"key {_quoted(get_key, each)} was read {mg}×")
-    return " and ".join(parts) + " in one session", set_key if hot_set else get_key
+        return f"one key was written {ms}× in one session"
+    return f"one key was read {mg}× in one session"
+
+
+def fired_on_writes(evidence: dict[str, Any]) -> bool:
+    """Whether a `coordination_loop` hint with this evidence fired on writes; one that did
+    not fired on reads alone."""
+    return int(evidence.get("max_sets_one_key") or 0) >= HOT_SET_PER_SESSION
+
+
+def coordination_key(evidence: dict[str, Any], hot: dict[str, Any]) -> str:
+    """The key a brief names for a `coordination_loop` hint: of the side the hint fired
+    on, from the read made for this brief, while that side is still at its count there.
+    A read key is named only while its live value is `coordination_sized` too, a length
+    the caller reads."""
+    if fired_on_writes(evidence):
+        side, least = "set", HOT_SET_PER_SESSION
+    else:
+        side, least = "get", HOT_GET_PER_SESSION
+    if int(hot.get(f"max_{side}s_one_key") or 0) < least:
+        return ""
+    return str(hot.get(f"hot_{side}_key") or "")
+
+
+def coordination_sized(chars: int) -> bool:
+    """Whether a hot read key's live value can be coordination state: short, or of
+    unknown length (0). A long row read in a loop is a memory recalled by key."""
+    return chars == 0 or chars < COORDINATION_VALUE_CHARS
 
 
 def _rules_coordination(c: _Ctx) -> None:
@@ -698,10 +739,10 @@ def _rules_coordination(c: _Ctx) -> None:
     ms, mg = c.fact("max_sets_one_key"), c.fact("max_gets_one_key")
     chars = c.fact("hot_get_key_chars")
     hot_set = ms >= HOT_SET_PER_SESSION
-    hot_get = mg >= HOT_GET_PER_SESSION and (chars == 0 or chars < COORDINATION_VALUE_CHARS)
+    hot_get = mg >= HOT_GET_PER_SESSION and coordination_sized(chars)
     if not (hot_set or hot_get):
         return
-    what, key = _coordination_sentence(c, hot_set, hot_get)
+    what = _coordination_sentence(c, hot_set, hot_get)
     c.add(
         "coordination_loop",
         "warning",
@@ -711,7 +752,6 @@ def _rules_coordination(c: _Ctx) -> None:
         max_sets_one_key=ms,
         max_gets_one_key=mg,
         hot_get_key_chars=chars,
-        key=key,
     )
 
 
@@ -859,14 +899,26 @@ def _value_chars(arguments: dict[str, Any]) -> int:
 _Call = tuple[str, str] | None
 
 
+def _set_key_digest(memory_key: str) -> bytes:
+    """What a session's state counts the sets of `memory_key` under. Two keys of one
+    session that share a digest would share a count: one advisory sentence."""
+    return hashlib.blake2b(
+        memory_key.encode("utf-8", "surrogatepass"), digest_size=8, key=_SET_KEY_SALT
+    ).digest()
+
+
 def _rule_set_churn(
     op: str, args: dict[str, Any], res: dict[str, Any], facts: dict[str, Any], st: dict[str, Any]
 ) -> _Call:
     key = str(args.get("memory_key") or "")
     if op not in SETS or not key:
         return None
-    n = st["set_keys"].get(key, 0) + 1
-    st["set_keys"][key] = n
+    held = st["set_counts"]
+    digest = _set_key_digest(key)
+    if digest not in held and len(held) >= SET_KEYS_MAX:
+        return None
+    n = held.get(digest, 0) + 1
+    held[digest] = n
     if n < SET_CHURN_PER_SESSION:
         return None
     return (
@@ -936,7 +988,8 @@ def _rule_set_issue_reference(
 def _rule_get_miss(
     op: str, args: dict[str, Any], res: dict[str, Any], facts: dict[str, Any], st: dict[str, Any]
 ) -> _Call:
-    if op != "memory.get" or not _get_missed(res):
+    # A miss whose `next` names the user the key is live under says how to read it.
+    if op != "memory.get" or not _get_missed(res) or res.get("next"):
         return None
     return (
         "get_miss",
@@ -1045,7 +1098,13 @@ CALL_RULES: tuple[Callable[..., _Call], ...] = (
     _rule_run_over_budget,
 )
 # Per-call hint codes and the ops that count as following them (the profile
-# codes carry their own `ops`); read by mentor.brief's adoption.
+# codes carry their own `ops`); read by mentor.brief's adoption, and by `call_hint`
+# for a call narrowed to one user or session, which is told a code only when each op of
+# its entry is served to it. Such a call is handed no profile fact, and an entry lists
+# every op the sentence its code tells with no profile fact names, since the caller is
+# asked about each: one the read scope list refuses to a token narrowed to one user or
+# session (`honours_read_scope`), or one the caller's own scope does not complete on,
+# holds the hint back.
 CALL_HINT_OPS: dict[str, tuple[str, ...]] = {
     "get_miss": ("memory.search", "memory.list", "search.query"),
     "search_identifier_query": ("code.symbol", "code.callers", "code.grep", "code.search"),
@@ -1075,17 +1134,32 @@ CALL_HINT_OPS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+# The per-call codes whose advice moves the call's text to where every reader of the
+# namespace reads it. `call_hint` tells one to no call narrowed to one user or session.
+NAMESPACE_WIDE_ADVICE = frozenset({"set_large_value"})
+
+# The hint codes a rule tells only on a repository count above none. `mentor.brief` lists
+# one among the codes shown to the agent only for a caller whose own count is above none.
+REPO_COUNT_CODES = frozenset(
+    {"code_index_unused", "search_abstain_code", "search_identifier_query"}
+)
+
 
 __all__ = [
     "CALL_HINT_OPS",
     "CALL_RULES",
     "HINT_CHARS",
+    "NAMESPACE_WIDE_ADVICE",
     "PLANES",
+    "REPO_COUNT_CODES",
     "Hint",
     "MentorProfile",
     "clip",
     "clip_keeping_note",
+    "coordination_key",
+    "coordination_sized",
     "evaluate_rules",
+    "fired_on_writes",
     "hint_plane",
     "issue_references",
     "known_plane",

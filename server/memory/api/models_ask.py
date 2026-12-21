@@ -4,20 +4,24 @@ the memory keys it cites."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     model_serializer,
     model_validator,
 )
 
-from server.core.past_time import Coverage
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import Coverage
 from server.memory.api.models_common import _Identity
 from server.memory.api.models_search import SEARCH_BODY_BUDGET_MAX, _MemorySearchHit
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 # ============================================================
 # memory.ask — grounded synthesis over recalled memories
@@ -40,7 +44,7 @@ class _RecentMessage(BaseModel):
     timestamp: str = Field(default="", max_length=40)
 
 
-class MemoryAskInput(_Identity):
+class MemoryAskInput(_Identity, ReplyChars, PerItemInput):
     """Ask a question and get a grounded answer synthesized from the caller's
     recalled memories (or, with allow_synthesis=False, just the memories)."""
 
@@ -281,7 +285,13 @@ class MemoryAskOutput(BaseModel):
         data: dict[str, Any] = handler(self)
         if self.coverage is None:
             data.pop("coverage", None)
+        if not self.upstream_changed_keys:
+            data.pop("upstream_changed_keys", None)
         return data
+
+    # Not on the wire: the hits whose passage the knowledge block given to the model
+    # held, for the read receipts (`knowledge_hits` is a count).
+    _knowledge_passages: list[Any] = PrivateAttr(default_factory=list)
 
     # The synthesized answer; empty when the ask abstained or ran retrieval_only.
     answer: str = ""
@@ -303,6 +313,16 @@ class MemoryAskOutput(BaseModel):
     # Citations: the memory_keys the answer drew on (all recalled keys in
     # retrieval_only mode).
     memory_keys: list[str] = Field(default_factory=list)
+    # The version of each key of `memory_keys`, in the same order, as decimal text: the
+    # version this answer's read receipt records for the row, which can differ from the
+    # `version` its hit in `results` prints. "0" when the answer holds no row version
+    # for the key (cited from a passage of the row, or a row of another namespace).
+    # Send it beside the key in run.complete's `used_versions`.
+    memory_key_versions: list[str] = Field(default_factory=list)
+    # The keys of `memory_keys` whose memory rests on another that changed after it was
+    # written or last confirmed (its hit in `results` has `upstream_changed`); the
+    # synthesis read them as such. Left out when there is none.
+    upstream_changed_keys: list[str] = Field(default_factory=list)
     # The raw retrieved memories, so callers still see the sources.
     results: list[_MemorySearchHit] = Field(default_factory=list)
     # The sessions the cited memories were written under: the `session_id` of every hit
@@ -382,11 +402,11 @@ class MemoryAskOutput(BaseModel):
     # scaffold (option block, "reply with the letter", stamped date) that was
     # split off for the synthesizer. Empty when nothing was
     # split — the common case.
-    retrieval_query: str = ""
+    retrieval_query: Annotated[str, CONTENT] = ""
     # Facet completion: on a count question, the attribute
     # facets pulled (`age`, `location`) and how many in-scope memories they
     # added to the synthesis window beyond similarity retrieval.
-    facets: list[str] = Field(default_factory=list)
+    facets: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # In-scope memories the facet pull added to the window beyond
     # similarity retrieval; 0 when it did not run.
     facet_memories_added: int = 0
@@ -399,7 +419,7 @@ class MemoryAskOutput(BaseModel):
     # (1 + P_entail - P_contradict) / 2, 0 to 1; 0 when the check did not run.
     consistency_score: float = 0.0
     # The cited memory and phrase a contradiction turns on; empty otherwise.
-    consistency_note: str = ""
+    consistency_note: Annotated[str, CONTENT] = ""
     # Identifier chase: hops walked from the question's
     # identifiers through the identifiers the reached memories name, and the
     # memories those hops added to the window. 0 / 0 when the question named
@@ -413,10 +433,10 @@ class MemoryAskOutput(BaseModel):
     # that memory and a one-line note ("question presupposes: ...; [key]
     # records: ..."); the synthesizer was told to hold the trusted fact and
     # correct the premise. Empty when no conflict, no trusted rows, or off.
-    premise_conflict: str = ""
+    premise_conflict: Annotated[str, CONTENT] = ""
     # One line naming the presupposition and what the trusted memory records;
     # empty when no conflict was found.
-    premise_note: str = ""
+    premise_note: Annotated[str, CONTENT] = ""
     # The synthesizer's premise verdict (supported / unsupported / "").
     premise_verdict: str = ""
     # "fired" when the computed attribution note rode
@@ -434,7 +454,7 @@ class MemoryAskOutput(BaseModel):
     deep_fired: bool = False
     # The sub-questions retrieved on their own; empty when the
     # question was retrieved whole.
-    decomposed: list[str] = Field(default_factory=list)
+    decomposed: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # How many sub-questions that was (0 = retrieved whole). The list above is
     # text and never reaches the ledger; this count rides it as
     # out_decomposed_parts, so the arm's firing rate is one GROUP BY away.
@@ -446,7 +466,7 @@ class MemoryAskOutput(BaseModel):
     # superseded row.
     stale_sentences_masked: int = 0
     # Bridge entities the second hop followed.
-    entity_followed: list[str] = Field(default_factory=list)
+    entity_followed: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Dated raw turns the second synthesis read (0 = no fallback).
     when_evidence_turns: int = 0
     # Sub-question retrievals that raised and were skipped

@@ -4,7 +4,8 @@ with the reason its index row is written first, and is reached only through
 
 A defect this fails on: a new insert into `loom.chunks`, or a second caller of one of
 the listed statements, that writes a chunk to a namespace whose method is `hnsw` with
-no row in `loom.chunk_vectors`: a live chunk no index search can find.
+no row in `loom.chunk_vectors`: a live chunk no index search can find. A delete of
+supersession rows that makes no chunk live is listed with its one caller too.
 """
 
 from __future__ import annotations
@@ -26,13 +27,29 @@ SITES: dict[tuple[str, str], str] = {
         "a move's copy into another namespace: chunk_writes.copy_revision copies the same "
         "rows into the index first, with one INSERT ... SELECT"
     ),
+    ("server/knowledge/store/chunks.py", "copy_revisions"): (
+        "a tag rewrite's copy of many documents to their new versions in the namespace: "
+        "chunk_writes.copy_revisions copies the same rows into the index first, inside "
+        "ClickHouse"
+    ),
     ("server/knowledge/store/restore.py", "unretire"): (
         "no insert: a restore deletes the supersession rows of retired ingestions, which "
         "makes their chunks live; chunk_writes.unretire fills their index rows first"
     ),
+    ("server/knowledge/store/retired_purge.py", "delete_supersessions"): (
+        "no insert, and no chunk made live: the purge deletes the supersession rows of "
+        "versions whose chunk rows its statement before deleted, so no index row is owed"
+    ),
+    ("server/knowledge/store/document_purge.py", "_purge_slice"): (
+        "no insert, and no chunk made live: a removed document's purge deletes the "
+        "supersession rows of versions whose chunk rows the step before deleted"
+    ),
 }
 # The one caller of each listed function.
-CALLERS = {name: WRITES for _, name in SITES}
+CALLERS = {name: WRITES for _, name in SITES} | {
+    "delete_supersessions": "server/knowledge/workers/retired_purge.py",
+    "_purge_slice": "server/knowledge/store/document_purge.py",
+}
 
 _INSERT = re.compile(r"\bINSERT\s+INTO\s+loom\.chunks\b")
 _UNRETIRE = re.compile(r"\bDELETE\s+FROM\s+(?:loom\.chunk_supersessions|\{SUPERSESSIONS_TABLE\})")

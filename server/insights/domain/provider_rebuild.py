@@ -94,11 +94,12 @@ def unpublishable_refusal(tables: tuple[tuple[str, str], ...]) -> str:
 
 _VECTOR_TYPE = re.compile(r"Array\((?:BFloat16|Float32|Float64)\)|QBit\(")
 
-# These are per-result scalar scores captured for observability, not vectors in
-# the provider's coordinate space. Keep the exclusions explicit and auditable.
+# These are scalar scores, one a result or a transcript turn, not vectors in the
+# provider's coordinate space. Keep the exclusions explicit and auditable.
 NON_VECTOR_ARRAYS = frozenset(
     {
         ("code_search_trace", "returned_scores"),
+        ("discussion_turns", "turn_confidence"),
         ("events", "scores"),
         ("search_trace_log", "returned_scores"),
     }

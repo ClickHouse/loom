@@ -66,15 +66,15 @@ def test_merge_title_reads_the_body_for_a_merge_subject_and_the_subject_for_a_sq
 
 def test_log_records_parse_the_nul_and_rs_separated_format() -> None:
     text = f"{MIRROR_SHA}\x00Merge pull request #74989 from ClickHouse/fix-ssh\x00Fix SSH\n\x1e\n{SHA}\x00Title (#5)\x00\x1e\n"
-    recs = review_brief_sources._parse_log_records(text)
+    recs = review_brief_sources.parse_log_records(text)
     assert [(s, subj) for s, subj, _ in recs] == [
         (MIRROR_SHA, "Merge pull request #74989 from ClickHouse/fix-ssh"),
         (SHA, "Title (#5)"),
     ]
     assert recs[0][2].startswith("Fix SSH")
     assert (
-        review_brief_sources._parse_log_records("") == []
-        and review_brief_sources._parse_log_records("garbage\x00x") == []
+        review_brief_sources.parse_log_records("") == []
+        and review_brief_sources.parse_log_records("garbage\x00x") == []
     )
 
 
@@ -147,7 +147,7 @@ def mirror(tmp_path: Path) -> tuple[str, str]:
 
 @pytest.fixture
 def fresh_mirror_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(review_brief_sources, "_mirror_cache", {})
+    review_brief_sources._mirror_cache.clear()
 
 
 @pytest.mark.asyncio
@@ -220,7 +220,7 @@ async def test_mirror_merge_facts_finds_the_merge_by_subject_not_body_and_caches
 
 
 @pytest.mark.asyncio
-async def test_mirror_cache_is_bounded_and_evicts_the_oldest_entry(
+async def test_mirror_cache_is_bounded_and_evicts_the_least_recently_read_entry(
     monkeypatch: pytest.MonkeyPatch, fresh_mirror_cache: None
 ) -> None:
     from server.code.app.index import gitrepo
@@ -229,14 +229,12 @@ async def test_mirror_cache_is_bounded_and_evicts_the_oldest_entry(
         return ""
 
     monkeypatch.setattr(gitrepo, "run", no_merge)
-    monkeypatch.setattr(review_brief_sources, "_MIRROR_CACHE_MAX", 3)
-    for n in range(1, 5):
+    monkeypatch.setattr(review_brief_sources._mirror_cache, "_maxsize", 3)
+    for n in (1, 2, 3, 1, 4):  # PR 1 read again before PR 4: PR 2 is the least recent
         assert await review_brief_sources.mirror_merge_facts("g", "master", n) is None
-    assert list(review_brief_sources._mirror_cache) == [
-        ("g", "master", 2),
-        ("g", "master", 3),
-        ("g", "master", 4),
-    ]
+    cache = review_brief_sources._mirror_cache
+    assert len(cache) == 3 and ("g", "master", 2) not in cache
+    assert all(("g", "master", n) in cache for n in (1, 3, 4))
 
 
 # ---- handler: ledger miss → mirror -------------------------------------------

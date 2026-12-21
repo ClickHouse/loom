@@ -1,9 +1,17 @@
-# Lower model cost for coding agents
+---
+title: "ClickHouse Loom: coding-agent model cost"
+description: On Loom's own runs, Claude Code's session model bill was 6% to 21% lower with the plugin and code index. That bill excludes Loom's model calls.
+seo:
+  title: "ClickHouse Loom: coding-agent model cost"
+---
 
-With the Loom plugin and code index, Claude Code answered three sets of ClickHouse code
-questions at 6% to 21% lower model cost and no lower answer quality. The cost is the
-Claude Code session's whole model bill. It excludes Loom's server-side model calls, hosting
-and indexing, so the result does not establish lower total cost.
+# ClickHouse Loom: model cost for coding agents
+
+ClickHouse Loom is worth measuring when coding agents keep paying to rediscover the same repository.
+
+## Short answer
+
+On Loom's own runs, Claude Code answered three sets of ClickHouse code questions at 6% to 21% lower session model cost with the plugin and the code index, and judged quality was not lower. The cost is the Claude Code session's whole model bill. It excludes Loom's server-side model calls, hosting and indexing, so the result does not establish lower total cost. A question also takes longer on the clock. [With and without Loom](../benchmarks/results.md#with-and-without-loom).
 
 ## What was measured
 

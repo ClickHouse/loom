@@ -195,3 +195,35 @@ async def test_history_sends_offset_only_past_the_first_page() -> None:
     first, later = (body for _, body in ag.transport.calls)
     assert first == {"name": "", "symbol_id": "", "path": "src/a.cpp", "limit": 50}
     assert later == {**first, "offset": 40}
+
+
+@pytest.mark.asyncio
+async def test_each_group_read_sends_repo_group_only_when_given() -> None:
+    ag = _Agent()
+    c = CodeClient(ag)  # type: ignore[arg-type]
+    calls = {
+        "search": (c.search, ("q",), {}),
+        "grep": (c.grep, ("retry budget",), {"mode": "presence"}),
+        "symbol": (c.symbol, ("get_order",), {"presence": True}),
+        "callers": (c.callers, ("get_order",), {}),
+        "impact": (c.impact, ("get_order",), {}),
+    }
+    for op, (fn, args, kwargs) in calls.items():
+        await fn(*args, **kwargs)
+        await fn(*args, **kwargs, repo_group="checkout")
+        (unset_op, unset), (given_op, given) = ag.transport.calls[-2:]
+        assert unset_op == given_op == f"/v1/code.{op}"
+        assert "repo_group" not in unset
+        assert given == {**unset, "repo_group": "checkout"}
+
+
+@pytest.mark.asyncio
+async def test_symbol_repo_group_asks_for_presence_as_namespaces_does() -> None:
+    ag = _Agent()
+    c = CodeClient(ag)  # type: ignore[arg-type]
+    await c.symbol("get_order", repo_group="checkout")
+    await c.symbol("get_order", namespaces=["code-orders", "code-billing"])
+    group, listed = (body for _, body in ag.transport.calls)
+    assert group["presence"] is True and group["namespaces"] == []
+    assert group["repo_group"] == "checkout"
+    assert listed["presence"] is True and "repo_group" not in listed

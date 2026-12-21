@@ -7,21 +7,24 @@
 // server, or as another principal, keeps its own file.
 //
 // Entry shape: {ts, indexed:false} | {ts, indexed:false, unreadable} |
-// {ts, indexed:false, unresolved:true, by} | {ts, indexed:true, org, namespace,
-// repo, branch, prefixes, asOf, fetchedAt, matchedVia, own, keyed, source,
-// stage, searchable, coverage, status}. `unreadable` is the row of an index
+// {ts, indexed:false, unresolved:true, by, boundMs} | {ts, indexed:true, org, namespace,
+// repo, branch, defaultBranch, remoteName, prefixes, asOf, fetchedAt,
+// matchedVia, own, keyed, source, stage, searchable, coverage, status}. `unreadable` is the row of an index
 // that holds a candidate and that this caller may not read (`refusedRow`);
 // `own` says the hit is the repository at the checkout's `origin`
 // (`ownRepository`).
 // A definite answer is trusted CACHE_TTL_MS; an unresolved one (the server
-// did not answer) UNRESOLVED_TTL_MS, then the next caller retries.
+// did not answer) UNRESOLVED_TTL_MS, then the next caller retries. Within it,
+// an unresolved entry stands only for a caller whose bound is no longer than
+// the lookup's (`boundMs`, `standsFor`).
+//
+// lib/repo-due.mjs reads the cache, without loading this resolver.
 //
 // One process asks at a time (`lookupIndexedRepo`): a session's first hook
 // and its MCP headers helper start in the same instant with nothing cached,
 // and the second takes the first's answer from the cache.
 import fs from "node:fs";
 import os from "node:os";
-import path from "node:path";
 import {
   askedStatePath,
   checkoutStatePath,
@@ -32,36 +35,28 @@ import {
   resolveToken,
   shuntCachePath,
 } from "./loom-client.mjs";
-import { repoSlug } from "./code-shunt.mjs";
-import { readJsonFile, readPrivateFile, removeFile, writeJsonFile } from "./tmp-state.mjs";
+import { identityParts, readReference, repoSlug } from "./code-shunt.mjs";
+import { withoutTrailingSlashes } from "./end-strip.mjs";
+import { resolveTimeoutMs } from "./hook-bounds.mjs";
+import { checkoutDir, readCache } from "./repo-due.mjs";
+import { readJsonFile, removeFile, writeJsonFile } from "./tmp-state.mjs";
 
-export const CACHE_TTL_MS = 10 * 60 * 1000;
-/** The repository lookup (`code.repos` + `code.index_status`)
- *  runs once per cache window, so it gets its own bound — long enough for a
- *  listing the server takes 1–2 s to build plus a remote round trip — where
- *  the per-tool-call hooks keep the 3 s default. `LOOM_SHUNT_RESOLVE_TIMEOUT_MS`. */
-export const DEFAULT_RESOLVE_TIMEOUT_MS = 8000;
-/** How long a cache entry that records "the lookup did not answer" is trusted
- *  before the next tool call retries. Seconds, not the ten minutes a definite
- *  answer gets: a lookup that ran out of time must not be cached as "not
- *  indexed" for ten minutes, or every read passes on a false premise. */
-export const UNRESOLVED_TTL_MS = 60 * 1000;
-
-/** Is a cached repository entry still current at `now`? An `unresolved`
- *  entry ages out after `unresolvedTtlMs`; a definite one after `ttlMs`. */
-export function cacheIsFresh(entry, now, ttlMs, unresolvedTtlMs = UNRESOLVED_TTL_MS) {
-  if (!entry || typeof entry.ts !== "number") return false;
-  return now - entry.ts < (entry.unresolved ? unresolvedTtlMs : ttlMs);
+/** Does the fresh `entry` answer a caller whose lookup would wait
+ *  `timeoutMs`? A definite one does. An unresolved one does only when its own
+ *  lookup had as long (`boundMs`): one cut short by a lower bound, the code
+ *  hook's 2 s or the file context's 1 s, leaves a hook that would wait longer
+ *  to ask for itself. */
+export function standsFor(entry, timeoutMs) {
+  return !entry.unresolved || entry.boundMs >= timeoutMs;
 }
 
-/** A repository's name as `code.repos` matches it on the server (`repo_slug`
- *  in server/code/app/repos.py): its last two segments, lower-cased. An index
- *  of a host other than GitHub is named `host/owner/name`, and the checkout's
- *  `owner/name` finds it. "" for a name of one segment. */
+/** The name a row of a `code.repos` answer and a candidate's slug are compared
+ *  by here: the last two segments of the value split at `:` and `/`,
+ *  lower-cased, without a trailing `/` or `.git`. An index of a host other
+ *  than GitHub is named `host/owner/name`, and the checkout's `owner/name`
+ *  finds it. "" for a name of one segment. */
 export function nameSlug(repo) {
-  const parts = String(repo || "")
-    .trim()
-    .replace(/\/+$/, "")
+  const parts = withoutTrailingSlashes(String(repo || "").trim())
     .replace(/\.git$/, "")
     .split(/[:/]/)
     .filter(Boolean);
@@ -81,11 +76,18 @@ const HOST_ALIASES = {
 
 /** `host/path` of a git remote's URL, lower-cased, without scheme, user, port
  *  or `.git`: `git@host:owner/name.git`, `ssh://git@host:7999/owner/name` and
- *  `https://host/owner/name` give one answer. The host is the one the URL
+ *  `https://host/owner/name` give one answer: the key the server gives the
+ *  repository's index entry (`repo_key` in server/code/domain/index/remote.py)
+ *  without the port that key keeps, which `ownRepository` drops from the key
+ *  before it compares the two. The remote is read by `readReference`, as
+ *  every other field of a candidate is. The host is the one the URL
  *  spells: an alias of the SSH configuration is not resolved. "" for a local
- *  path and for anything that names no host. */
+ *  path, for anything that names no host, for a remote longer than a
+ *  reference may be, and for a path that holds an `@`: a remote that is a
+ *  candidate has none in its path (`identityParts`), so the text before the
+ *  `:` is no host. */
 export function remoteAt(remoteUrl) {
-  const url = String(remoteUrl || "").trim();
+  const url = readReference(remoteUrl);
   // `[user@]host:path`; a host of one letter is a Windows drive.
   const scp = url.includes("://") ? null : url.match(/^(?:[^@/\s]+@)?([^:/@\s]{2,}):([^\s]+)$/);
   let host = scp ? scp[1] : "";
@@ -100,11 +102,10 @@ export function remoteAt(remoteUrl) {
     }
   }
   host = host.toLowerCase().replace(/\.$/, "");
-  at = at
-    .replace(/^\/+|\/+$/g, "")
+  at = withoutTrailingSlashes(at.replace(/^\/+/, ""))
     .replace(/\.git$/i, "")
     .toLowerCase();
-  return host && at ? `${HOST_ALIASES[host] || host}/${at}` : "";
+  return host && at && !at.includes("@") ? `${HOST_ALIASES[host] || host}/${at}` : "";
 }
 
 /** Whether the index entry named `repo` is the repository at `at`
@@ -122,9 +123,7 @@ export function namesRemote(repo, at) {
 /** An index entry's name as written, lower-cased, without a trailing `/` or
  *  `.git`; the host of a name that has one is folded as a remote's is. */
 function plainName(repo) {
-  const name = String(repo || "")
-    .trim()
-    .replace(/\/+$/, "")
+  const name = withoutTrailingSlashes(String(repo || "").trim())
     .replace(/\.git$/i, "")
     .toLowerCase();
   const [host, ...rest] = name.split("/");
@@ -160,12 +159,16 @@ function onAnotherHost(repo, at) {
 /** What a `code.repos` answer says about `slug` (lowercase owner/name):
  *  `{ unresolved: true }` when the call did not answer (null, no `repos`
  *  array) — the caller must not treat that as "not indexed";
- *  `{ hit }` for the first readable entry whose repo is the slug, as the
- *  server matches it (`nameSlug`), and is not on another host than the
- *  candidate's remote (`at`, when it has one); where an entry names that
- *  remote's own repository, only such entries are picked among;
+ *  `{ hit }` for a readable entry whose repo is the slug by the plugins'
+ *  own rule (`nameSlug`), and is not on another host than the candidate's
+ *  remote (`at`, when it has one); where an entry names that remote's own
+ *  repository, only such entries are picked among. Of those, the checkout's
+ *  `branch` picks its own index; a branch with none reads the repository's
+ *  default branch, as the server names it (`default_branch`, its mirror's
+ *  HEAD) or else as the checkout's remote does (`localDefault`), then main,
+ *  then master, then the first readable row.
  *  `{ indexed: false }` when the listing answered and holds no such entry. */
-export function repoLookupOutcome(repos, slug, branch = "", at = "") {
+export function repoLookupOutcome(repos, slug, branch = "", at = "", localDefault = "") {
   if (repos == null || !Array.isArray(repos.repos)) return { unresolved: true };
   const readable = repos.repos.filter((r) => r && r.readable !== false);
   const want = slug.includes("/") ? nameSlug(slug) : slug;
@@ -186,11 +189,19 @@ export function repoLookupOutcome(repos, slug, branch = "", at = "") {
     if (new Set(mine.map((r) => String(r.repo).toLowerCase())).size !== 1) mine = [];
   }
   if (mine.length === 0) return { indexed: false };
-  // The checkout's branch picks the branch's own index; else
-  // the base branch, else the first readable row.
   const b = String(branch || "").toLowerCase();
+  const def = String(mine.find((r) => r.default_branch)?.default_branch || localDefault || "").toLowerCase();
   const byBranch = (name) => mine.find((r) => String(r.branch || "").toLowerCase() === name);
-  return { hit: (b && byBranch(b)) || byBranch("master") || byBranch("main") || mine[0] };
+  return { hit: (b && byBranch(b)) || (def && byBranch(def)) || byBranch("main") || byBranch("master") || mine[0] };
+}
+
+/** The git remote a candidate's `via` names: `origin`, `upstream` or the
+ *  `<name>` of `remote:<name>`; "" for a fork's parent and a configured
+ *  repository, which no one remote names. */
+export function remoteNameOf(via) {
+  const v = String(via || "");
+  if (v === "origin" || v === "upstream") return v;
+  return v.startsWith("remote:") ? v.slice("remote:".length) : "";
 }
 
 /** What a `code.repos` answer to the checkout's candidate
@@ -198,24 +209,27 @@ export function repoLookupOutcome(repos, slug, branch = "", at = "") {
  *  candidate with a readable entry wins (`via` = its remote: origin |
  *  upstream | remote:<name> | override); else a row the server matched as
  *  `fork_of` a candidate names the upstream (`via: "fork_of"`). The hit's
- *  branch is picked exactly as `repoLookupOutcome` does, so
- *  a fork's feature branch reads the upstream's default-branch index.
+ *  branch is picked exactly as `repoLookupOutcome` does, with the default
+ *  branch of the candidate's remote (`localDefaults`, {remote: branch}; the
+ *  upstream's, else origin's, for a fork's parent), so a fork's feature
+ *  branch reads the upstream's default-branch index.
  *  Returns `{ unresolved }`, `{ indexed: false }`, or
  *  `{ hit, via, checkoutSlug, matchedSlug }`. A miss carries `unreadable`
  *  when the answer lists a candidate's index that the caller may not read;
  *  `delegated` says the caller's token acts by the grants of the account that
  *  created it. */
-export function candidateLookupOutcome(repos, remotes, branch = "", delegated = false) {
+export function candidateLookupOutcome(repos, remotes, branch = "", delegated = false, localDefaults = {}) {
   if (repos == null || !Array.isArray(repos.repos)) return { unresolved: true };
   for (const r of remotes || []) {
-    const o = repoLookupOutcome(repos, r.slug, branch, r.at);
+    const o = repoLookupOutcome(repos, r.slug, branch, r.at, localDefaults[remoteNameOf(r.via)]);
     if (o.hit) return { hit: o.hit, via: r.via, checkoutSlug: r.slug, matchedSlug: r.slug };
   }
   const fork = repos.repos.find((r) => r && r.matched_via === "fork_of" && r.readable !== false);
   const up = fork ? String(fork.repo || "").toLowerCase() : "";
   // The parent is the row the server marked, on its own host: GitHub for a name without one.
   const upAt = up.split("/").length > 2 ? plainName(up) : `github.com/${up}`;
-  const o = up ? repoLookupOutcome(repos, up, branch, upAt) : { indexed: false };
+  const upDefault = localDefaults.upstream || localDefaults.origin;
+  const o = up ? repoLookupOutcome(repos, up, branch, upAt, upDefault) : { indexed: false };
   if (o.hit) return { hit: o.hit, via: "fork_of", checkoutSlug: String(fork.checkout_slug || ""), matchedSlug: up };
   // A bare configured name is the last segment of an entry's name.
   const named = (r, c) => (c.slug.includes("/") ? nameSlug(r.repo) : plainName(r.repo).split("/").pop()) === c.slug;
@@ -248,44 +262,32 @@ const MIN_STATUS_MS = 500;
 /** The header the MCP connection carries: `org/namespace`. */
 export const SCOPE_HEADER = "X-Loom-Code-Scope";
 
-export function resolveTimeoutMs(env = process.env) {
-  const n = Number(env.LOOM_SHUNT_RESOLVE_TIMEOUT_MS || DEFAULT_RESOLVE_TIMEOUT_MS);
-  return Math.max(1000, Number.isFinite(n) && n > 0 ? n : DEFAULT_RESOLVE_TIMEOUT_MS);
+/** The parts of the configured repository as it is read (`identityParts`), []
+ *  for one that is no candidate: a value with no repository identity, and a
+ *  name of two parts with an `@` in its first and no `:` before its `/`. The
+ *  key of `code.repos` (`repo_slug` in server/code/app/repos.py) reads such a
+ *  name as a path whose owner holds the `@`, so the two parts after the `@`
+ *  are the key of another repository. */
+function configuredParts(read) {
+  const parts = identityParts(read);
+  return parts.length === 2 && /^[^/:]*@[^/:]*\//.test(read) ? [] : parts;
 }
 
 /** The cache key for a session: the checkout's root, or — outside a checkout
- *  — the named repository (`resolveCodeRepo`), so the hooks and the MCP
- *  headers helper still share one entry. null when neither exists. */
+ *  — the named repository (`resolveCodeRepo`) as it is read (`readReference`),
+ *  so the hooks and the MCP headers helper still share one entry. null when
+ *  neither exists, and for a named value that is no candidate
+ *  (`configuredParts`): nothing is asked or kept for it. */
 export function scopeKey(root, env = process.env) {
   if (root) return root;
-  const named = resolveCodeRepo(env);
-  return named ? `code-repo:${named.toLowerCase()}` : null;
+  const read = readReference(resolveCodeRepo(env));
+  return configuredParts(read).length ? `code-repo:${read.toLowerCase()}` : null;
 }
 
 /** The cache file of `root` for the server and token of `asked`
  *  ({serverUrl, token}; unset, this process's own). */
 export function cachePathFor(root, tmp = os.tmpdir(), asked = {}) {
   return shuntCachePath(root, tmp, asked);
-}
-
-/** The cached entry for `root` when it is still fresh at `now`, else null. */
-export function readCache(root, now = Date.now(), tmp = os.tmpdir(), asked = {}) {
-  try {
-    const c = JSON.parse(readPrivateFile(cachePathFor(root, tmp, asked)));
-    return cacheIsFresh(c, now, CACHE_TTL_MS) ? c : null;
-  } catch {
-    return null;
-  }
-}
-
-/** The nearest directory above `cwd` with a `.git` entry, found without
- *  starting git: the checkout's root for a hook that runs on every shell
- *  command. null outside a checkout. */
-function checkoutDir(cwd) {
-  for (let dir = path.resolve(String(cwd || ".")); ; dir = path.dirname(dir)) {
-    if (fs.existsSync(path.join(dir, ".git"))) return dir;
-    if (dir === path.dirname(dir)) return null;
-  }
 }
 
 /** True when the shared cache holds a fresh, definite answer that the
@@ -296,14 +298,6 @@ export function cachedUnindexed(cwd, { now = Date.now(), tmp = os.tmpdir(), aske
   const dir = checkoutDir(cwd);
   const entry = dir && readCache(dir, now, tmp, asked);
   return Boolean(entry && !entry.indexed && !entry.unresolved);
-}
-
-/** True when the checkout around `cwd` (`checkoutDir`) has no fresh entry in
- *  the shared cache, so its next lookup asks the server. False outside a
- *  checkout, which has nothing to look up. */
-export function lookupDue(cwd, { now = Date.now(), tmp = os.tmpdir() } = {}) {
-  const dir = checkoutDir(cwd);
-  return Boolean(dir) && !readCache(dir, now, tmp);
 }
 
 /** The last lookup's entry for the checkout at `root` (`scopeKey`) at any
@@ -397,15 +391,15 @@ function remoteLines(root) {
   return out;
 }
 
-/** owner/name as the remote spells it (the primer prints it), read from the
- *  shapes `repoSlug` reads; "" if none. */
-function displaySlug(remoteUrl) {
-  const m = String(remoteUrl || "")
-    .trim()
-    .replace(/\/+$/, "")
-    .replace(/\.git$/, "")
-    .match(/[:/]([^/:]+)\/([^/]+)$/);
-  return m ? `${m[1]}/${m[2]}` : "";
+/** `slug` as the remote or the configured value spells it (the primer prints
+ *  it): the end of the reference, without a trailing `/` or `.git`, where it
+ *  is the slug in another letter case, else the slug. The name holds the
+ *  slug's characters alone, so no part of the reference the reduction drops. */
+function spelledSlug(reference, slug) {
+  const spelled = withoutTrailingSlashes(readReference(reference))
+    .replace(/\.git$/i, "")
+    .slice(-slug.length);
+  return spelled.toLowerCase() === slug ? spelled : slug;
 }
 
 /** A remote on github.com whose path is the owner and the name, with or
@@ -420,8 +414,15 @@ const GITHUB_REMOTE =
  *  whether it is a fork; any other is the slug alone, and the server names
  *  that to no code host. */
 function statedCandidate(remoteUrl, slug) {
-  return GITHUB_REMOTE.test(String(remoteUrl || "").trim()) ? `github.com/${slug}` : slug;
+  return GITHUB_REMOTE.test(readReference(remoteUrl)) ? `github.com/${slug}` : slug;
 }
+
+// What one `code.repos` lookup takes (`CodeReposInput` in
+// server/code/api/models_repos.py): the entries of its `repos`, and the
+// characters of one, counted as the server counts them. The server refuses a
+// lookup over either whole, which reads as no answer.
+export const LOOKUP_ENTRIES_MAX = 8;
+export const LOOKUP_ENTRY_CHARS_MAX = 256;
 
 /**
  * The checkout's repository candidates, in match order, as
@@ -430,23 +431,66 @@ function statedCandidate(remoteUrl, slug) {
  * (`resolveCodeRepo`: LOOM_CODE_REPO, the `code_repo` option or config key;
  * via "configured"). The first readable candidate wins, so a checkout's own
  * index comes first and the configured repository serves a session outside
- * any checkout, or one whose checkout has no index. Slugs are lower-case
- * owner/name, or a bare name (`loom`) as configured; `stated` is what the
- * lookup sends for the candidate (`statedCandidate`); `at` is a remote's
- * `host/path` (`remoteAt`), absent for the configured repository;
- * de-duplicated; one bounded git call, none outside a checkout.
+ * any checkout, or one whose checkout has no index. A slug is the last two
+ * parts of the reference's reduction (`repoSlug`), lower-case owner/name, or
+ * the one part of a bare configured name (`loom`); `stated` is what the
+ * lookup sends for the candidate (`statedCandidate`) and `name` the slug as
+ * the reference spells it (`spelledSlug`); `at` is a remote's `host/path`
+ * (`candidateAt`), absent for the configured repository; de-duplicated; one
+ * bounded git call, none outside a checkout. A remote and the configured
+ * repository are read as repository references (`readReference`) and a
+ * candidate's `slug`, `stated` and `name` are taken from the reduction of the
+ * value read (`identityParts`), so none of the three holds a user info or a
+ * login, and one longer than a reference may be is no candidate. Neither is a
+ * remote or a configured repository with no repository identity: a path on
+ * the machine, or an `@`, a `?` or a `#`, written or percent-encoded, or a
+ * `\` in a part of its reduction. Nor is a configured name of two parts with
+ * an `@` in its first and no `:` before its `/` (`configuredParts`).
+ * The answer is what one lookup takes (`withinLookup`), so every caller names
+ * the candidates that are asked about.
  */
 export function checkoutRemotes(root, env = process.env) {
   const out = root ? gitRemotes(root) : [];
-  const configured = resolveCodeRepo(env);
-  if (configured) {
-    const slug = repoSlug(configured) || configured.toLowerCase().replace(/\.git$/, "");
-    if (!out.some((c) => c.slug === slug)) {
-      const stated = statedCandidate(configured, slug);
-      out.push({ slug, stated, via: "configured", name: displaySlug(configured) || configured });
-    }
+  const read = readReference(resolveCodeRepo(env));
+  // The last two parts, or the one part of a bare name; null for no candidate.
+  const slug = configuredParts(read).slice(-2).join("/") || null;
+  if (slug && !out.some((c) => c.slug === slug)) {
+    out.push({ slug, stated: statedCandidate(read, slug), via: "configured", name: spelledSlug(read, slug) });
   }
-  return out;
+  return withinLookup(out, slug);
+}
+
+/** `candidates` as one lookup takes them, in their order: none whose `stated`
+ *  is longer than LOOKUP_ENTRY_CHARS_MAX characters, and at most
+ *  LOOKUP_ENTRIES_MAX. Of more, `origin`, `upstream` and the configured
+ *  repository (`configured`, its slug, null for none: a remote that names it
+ *  is listed once, as the remote) are kept and the other remotes fill the
+ *  rest in their order. */
+function withinLookup(candidates, configured) {
+  // A `stated` is a reduction of a reference: its characters are counted whole.
+  const sendable = candidates.filter((c) => [...c.stated].length <= LOOKUP_ENTRY_CHARS_MAX);
+  if (sendable.length <= LOOKUP_ENTRIES_MAX) return sendable;
+  const kept = (c) => c.via === "origin" || c.via === "upstream" || c.slug === configured;
+  let room = LOOKUP_ENTRIES_MAX - sendable.filter(kept).length;
+  return sendable.filter((c) => kept(c) || room-- > 0);
+}
+
+/** A candidate's `host/path`: its remote's as `remoteAt` reads it, else every
+ *  part of the remote's reduction (`identityParts`), the host folded as
+ *  `remoteAt` folds it. The reduction names a host in forms `remoteAt` reads
+ *  none from, among them: after a login that holds an `@`, after a
+ *  remote-helper prefix, in `login@host/path` written with no `:`, after a
+ *  user info written with no scheme, and in `host/owner/name` written with no
+ *  scheme. A candidate with no host is matched on its name on any host, so
+ *  the rows of such a remote are compared with the host its id is derived
+ *  from. "" for a reduction of two parts whose remote holds no `:` and no
+ *  `@`: an owner and a name written alone name no host. */
+function candidateAt(remoteUrl) {
+  const at = remoteAt(remoteUrl);
+  if (at) return at;
+  const [host, ...path] = identityParts(remoteUrl);
+  const hosted = path.length > 1 || (path.length === 1 && /[:@]/.test(readReference(remoteUrl)));
+  return hosted ? `${HOST_ALIASES[host] || host}/${path.join("/")}` : "";
 }
 
 /** The checkout's own remotes as candidates (see `checkoutRemotes`). */
@@ -459,7 +503,13 @@ function gitRemotes(root) {
     const slug = repoSlug(r.url);
     if (!slug || out.some((c) => c.slug === slug)) continue;
     const via = r.name === "origin" || r.name === "upstream" ? r.name : `remote:${r.name}`;
-    out.push({ slug, stated: statedCandidate(r.url, slug), via, name: displaySlug(r.url), at: remoteAt(r.url) });
+    out.push({
+      slug,
+      stated: statedCandidate(r.url, slug),
+      via,
+      name: spelledSlug(r.url, slug),
+      at: candidateAt(r.url),
+    });
   }
   return out;
 }
@@ -467,6 +517,17 @@ function gitRemotes(root) {
 /** The candidate slugs alone (see `checkoutRemotes`). */
 export function checkoutRepoSlugs(root, env = process.env) {
   return checkoutRemotes(root, env).map((r) => r.slug);
+}
+
+/** Each remote's default branch as the checkout knows it
+ *  (`refs/remotes/<remote>/HEAD`), {remote: branch}: one git call. */
+function remoteDefaults(root) {
+  const out = {};
+  for (const line of git(["for-each-ref", "--format=%(refname) %(symref)", "refs/remotes/*/HEAD"], root).split("\n")) {
+    const m = line.match(/^refs\/remotes\/([^/]+)\/HEAD refs\/remotes\/\1\/(.+)$/);
+    if (m) out[m[1]] = m[2];
+  }
+  return out;
 }
 
 /** The cache entry for a resolved hit, with how it matched. `originAt` is
@@ -480,6 +541,11 @@ function hitEntry(ts, match, st, originAt) {
     namespace: hit.namespace,
     repo: hit.repo || "",
     branch: hit.branch || "",
+    // The repository's default branch as the server names it, and the remote
+    // the hit was matched through: the code hook's unchanged check takes its
+    // base commit from that remote's copy of `branch`.
+    defaultBranch: String(hit.default_branch || ""),
+    remoteName: remoteNameOf(match.via),
     prefixes: st?.path_prefixes || [],
     asOf: st?.git_head || hit.git_head || "",
     fetchedAt: st?.clone_fetched_at || "",
@@ -497,6 +563,16 @@ function hitEntry(ts, match, st, originAt) {
     searchable: hit.searchable !== false,
     coverage: typeof hit.embedding_coverage === "number" ? hit.embedding_coverage : 1,
     primaryNamespace: primaryNamespaceOf(hit),
+    // While the repository's own Markdown files are not documents: what turning
+    // them on does and who can, worded for the person, which `/loom-setup`
+    // relays as it is; "" while they are, and from a server that says nothing.
+    documentsNotice: typeof hit.documents?.notice === "string" ? hit.documents.notice : "",
+    // Whether memories naming the repository's PRs and issues are checked for
+    // being out of date (`code.index_status`'s `event_coverage`), for the
+    // client status check; null from a server that answers none.
+    eventCoverage: st?.event_coverage
+      ? { state: String(st.event_coverage.state || ""), line: String(st.event_coverage.line || "") }
+      : null,
     // What the primer reads of the status answer, kept for a process that
     // takes this entry from the cache; null when the server did not answer it.
     status: st
@@ -505,6 +581,8 @@ function hitEntry(ts, match, st, originAt) {
           git_head: st.git_head || "",
           clone_fetched_at: st.clone_fetched_at || "",
           fetch_overdue: st.fetch_overdue === true,
+          // The repository groups holding the namespace; an older server names none.
+          groups: Array.isArray(st.groups) ? st.groups.filter((g) => typeof g === "string") : [],
         }
       : null,
   };
@@ -635,13 +713,15 @@ export async function lookupIndexedRepo(root, opts = {}) {
   }
   try {
     const timeoutMs = Math.max(MIN_STATUS_MS, since + budget - Date.now());
-    return await askIndexedRepo(root, remotes, bearer, { ...opts, timeoutMs });
+    return await askIndexedRepo(root, remotes, bearer, { ...opts, timeoutMs, boundMs: budget });
   } finally {
     if (mine) removeFile(claimPath(key, tmp, asked));
   }
 }
 
-/** The lookup's requests, and its cache write. */
+/** The lookup's requests, and its cache write. `timeoutMs` bounds the
+ *  requests; `boundMs`, the whole lookup's bound (unset, the requests'), is
+ *  what an unresolved entry keeps. */
 async function askIndexedRepo(
   root,
   remotes,
@@ -654,11 +734,13 @@ async function askIndexedRepo(
     serverUrl = undefined,
     post = postBounded,
     timeoutMs = undefined,
+    boundMs = undefined,
     cache = true,
   } = {},
 ) {
   const slugs = remotes.map((r) => r.slug);
   const branch = root ? git(["rev-parse", "--abbrev-ref", "HEAD"], root) : "";
+  const localDefaults = root ? remoteDefaults(root) : {};
   const started = now();
   let entry = { ts: started, indexed: false };
   if (slugs.length && bearer) {
@@ -676,17 +758,18 @@ async function askIndexedRepo(
     const { sub, creator } = decodeTokenClaims(bearer);
     const delegated = Boolean(creator) && creator !== sub;
     let repos = await post("code.repos", { consumer, repos: full }, { token: bearer, serverUrl, timeoutMs: budget });
-    let match = candidateLookupOutcome(repos, remotes, branch, delegated);
+    let match = candidateLookupOutcome(repos, remotes, branch, delegated, localDefaults);
     if (!match.hit && !match.unresolved && full.length < slugs.length && full.length) {
       // A bare configured name needs the whole readable listing to match on.
       const left = Math.max(MIN_STATUS_MS, deadline - Date.now());
       repos = await post("code.repos", { consumer, repos: [] }, { token: bearer, serverUrl, timeoutMs: left });
-      match = candidateLookupOutcome(repos, remotes, branch, delegated);
+      match = candidateLookupOutcome(repos, remotes, branch, delegated, localDefaults);
     }
     if (match.unresolved) {
       // `by` names the hook whose lookup went unanswered: the prompt hook asks
-      // again after one a session made as it started, and after no other.
-      entry = { ts: now(), indexed: false, unresolved: true, by: consumer };
+      // again after one a session made as it started. `boundMs` is how long
+      // it had: a hook with a longer bound asks again (`standsFor`).
+      entry = { ts: now(), indexed: false, unresolved: true, by: consumer, boundMs: boundMs ?? budget };
     } else if (match.hit) {
       const left = Math.max(MIN_STATUS_MS, deadline - Date.now());
       const status = await post(
@@ -717,7 +800,8 @@ async function askIndexedRepo(
 
 /**
  * Resolve (and cache) the indexed repository for the checkout at `root`:
- * the shared cache, else `lookupIndexedRepo`. Every hook that needs the
+ * the shared cache where its entry stands for this caller's bound
+ * (`standsFor`), else `lookupIndexedRepo`. Every hook that needs the
  * checkout's index (shunt, MCP headers, primer, blast radius, prompt pack,
  * test gate) goes through here, so they agree.
  * `post` and `token` are injectable for tests.
@@ -727,7 +811,7 @@ export async function resolveIndexedRepo(root, opts = {}) {
   if (!key) return { ts: Date.now(), indexed: false };
   const asked = { serverUrl: opts.serverUrl, token: opts.token };
   const cached = readCache(key, (opts.now || Date.now)(), opts.tmp || os.tmpdir(), asked);
-  if (cached) return cached;
+  if (cached && standsFor(cached, opts.timeoutMs ?? resolveTimeoutMs(opts.env || process.env))) return cached;
   return (await lookupIndexedRepo(root, opts)).entry;
 }
 

@@ -1,7 +1,8 @@
 """A document that fails to decode or convert is skipped, not fatal: it is named once on
 stderr, listed in the delta's `skipped_files` and counted in its stats and summary line,
 and the rest of the index converts. `--stop-on-failed-document` (the harness's
-SCIP_STOP_ON_FAILED_DOCUMENT=1) fails the run on it instead. An index whose records
+SCIP_STOP_ON_FAILED_DOCUMENT=1) fails the run on it instead. A document whose path is not
+UTF-8 is dropped with a warning, neither listed nor counted. An index whose records
 cannot be read to the end still fails (test_scip_to_delta_cli.py's
 `test_a_failed_conversion_leaves_no_delta_file`)."""
 
@@ -122,28 +123,60 @@ def test_the_server_logs_the_converters_warning_line() -> None:
     assert _converter().SKIPPED_WARNING == SKIPPED_WARNING
 
 
-def test_a_full_run_names_a_document_whose_path_is_not_utf8_by_its_replace_key(
-    tmp_path: Path,
-) -> None:
-    """A path that is not UTF-8 still has a key: `replace` decoding, the one the store
-    holds. A failed document is listed under it, so the server marks that one file; ""
-    would have collapsed every such path onto one shared key, unnameable even to the
-    skip list."""
-    index = _bad_utf8_index(tmp_path)
-    raw = index.read_bytes()
-    assert raw.count(b"src/bad.cpp") == 1
-    index.write_bytes(raw.replace(b"src/bad.cpp", b"src/\xffad.cpp"))
-    out = tmp_path / "delta.json"
-    proc = _run(index, out)
-    assert proc.returncode == 0, proc.stderr
-    delta = json.loads(out.read_text())
-    assert [f["path"] for f in delta["files"]] == ["src/a.cpp"]
-    assert delta["skipped_files"] == ["src/\ufffdad.cpp"]
-    assert delta["stats"]["skipped_failed"] == 1
-    assert "warning: skipped document 'src/\ufffdad.cpp'" in proc.stderr, proc.stderr
+_ODD = b"src/a\xff.cpp"  # not UTF-8: python-protobuf refuses the path
+_TWIN = "src/a\ufffd.cpp"  # a valid name, and what `replace` decoding makes of _ODD
+
+
+def _odd_index(tmp_path: Path, name: str) -> Path:
+    """`name` and _ODD, each defining one function."""
+    pb = _pb()
+    index = pb.Index()
+    index.metadata.project_root = "file:///nonexistent-checkout"
+    _add_doc(index, name, [(_fn("f", "aa"), 0)], [])
+    _add_doc(index, "src/aZ.cpp", [(_fn("g", "bb"), 0)], [])
+    raw = index.SerializeToString()
+    assert raw.count(b"src/aZ.cpp") == 1
+    out = tmp_path / "index.scip"
+    out.write_bytes(raw.replace(b"src/aZ.cpp", _ODD))  # same length: every length prefix holds
+    return out
+
+
+def test_a_document_whose_path_is_not_utf8_is_dropped_with_a_warning(tmp_path: Path) -> None:
+    """No tier holds a row under a name that is not UTF-8, so the document is dropped as a
+    window list drops such a name: one warning, and no entry in `skipped_files`, which
+    would mark a name no row holds and no later delta clears. It is no failed document,
+    so the switch that stops the run on one does not stop it either."""
+    index = _odd_index(tmp_path, "src/a.cpp")
+    for extra in ((), ("--stop-on-failed-document",)):
+        out = tmp_path / "delta.json"
+        proc = _run(index, out, *extra)
+        assert proc.returncode == 0, proc.stderr
+        delta = json.loads(out.read_text())
+        assert [f["path"] for f in delta["files"]] == ["src/a.cpp"]
+        assert delta["skipped_files"] == [] and delta["stats"]["skipped_failed"] == 0
+        assert delta["delta_version"] == 1
+        # named once, though several passes over the index read it
+        warning = f"scip_to_delta: warning: skipping a path that is not UTF-8: {_ODD!r}"
+        assert proc.stderr.count(warning) == 1, proc.stderr
+        assert "skipped document" not in proc.stderr
     window = _converter().convert(str(index), {"src/a.cpp"}, [], "h" * 40, "b" * 40, source_root="")
     assert [f["path"] for f in window["files"]] == ["src/a.cpp"]
-    assert window["skipped_files"] == [] and window["stats"]["skipped_failed"] == 1
+    assert window["skipped_files"] == [] and window["stats"]["skipped_failed"] == 0
+
+
+@pytest.mark.parametrize("changed", [{_TWIN}, None], ids=["window", "whole run"])
+def test_a_valid_name_holding_u_fffd_converts_beside_a_name_that_is_not_utf8(
+    tmp_path: Path, changed: set[str] | None
+) -> None:
+    """_ODD fails to decode, and `replace` decoding spells it as the valid _TWIN. Listed as
+    skipped under that text, it would drop _TWIN's refresh from the apply and mark _TWIN
+    stale on every pass while both files exist. Dropped, it leaves _TWIN to convert as any
+    other file."""
+    delta = _converter().convert(
+        str(_odd_index(tmp_path, _TWIN)), changed, [], "h" * 40, "b" * 40, source_root=""
+    )
+    assert [f["path"] for f in delta["files"]] == [_TWIN]
+    assert delta["skipped_files"] == [] and delta["stats"]["skipped_failed"] == 0
 
 
 def test_a_full_run_fails_on_a_failed_document_with_no_path_at_all(tmp_path: Path) -> None:
@@ -396,7 +429,7 @@ def test_a_full_run_that_skipped_a_document_does_not_claim_constructor_calls(
     delta = conv.convert(str(index), None, [], "h" * 40, "", source_root=str(root), full=True)
     assert delta["skipped_files"] == ["src/a.cpp"]
     assert delta["stats"]["factory_ctor_edges"] == 0
-    assert "features" not in delta
+    assert delta["features"] == ["full"]
 
 
 def _occurrences(index, path: str, occs: list[tuple[str, list[int], int]]) -> None:
@@ -474,7 +507,36 @@ def test_a_factory_caller_keeps_its_rows_when_the_overload_scan_misses_a_documen
     # a full run lists the caller beside the document that failed
     full = conv.convert(str(index), None, [], "h" * 40, "", source_root=str(root), full=True)
     assert full["skipped_files"] == ["src/a.cpp", "src/foo.h"]
-    assert "features" not in full
+    assert full["features"] == ["full"]
+
+
+def test_the_scans_read_a_document_whose_path_is_not_utf8_as_absent(tmp_path: Path) -> None:
+    """src/foo.h declares Foo's only constructor, under a path that is not UTF-8 here. No
+    pass ever reads that document, so the run reads the index as one without it: the
+    factory caller converts, where counting the drop as a missed document would skip
+    src/a.cpp and mark it stale on every pass while src/foo.h exists."""
+    conv = _converter()
+    index, root = _overload_index(tmp_path, bad=False)
+    parsed = _pb().Index()
+    parsed.ParseFromString(index.read_bytes())
+    raw = parsed.SerializeToString()
+    assert raw.count(b"src/foo.h") == 1
+    odd = tmp_path / "odd.scip"
+    odd.write_bytes(raw.replace(b"src/foo.h", b"src/fo\xff.h"))  # same length
+    (header,) = (i for i, d in enumerate(parsed.documents) if d.relative_path == "src/foo.h")
+    del parsed.documents[header]
+    absent = tmp_path / "absent.scip"
+    absent.write_bytes(parsed.SerializeToString())
+    for changed in ({"src/a.cpp", "src/ok.cpp"}, None):
+        odd_delta, absent_delta = (
+            conv.convert(
+                str(p), changed, [], "h" * 40, "", source_root=str(root), full=changed is None
+            )
+            for p in (odd, absent)
+        )
+        assert odd_delta == absent_delta
+        assert [f["path"] for f in odd_delta["files"]] == ["src/a.cpp", "src/ok.cpp"]
+        assert odd_delta["skipped_files"] == []
 
 
 def test_a_full_run_whose_constructor_scan_skipped_a_document_outside_its_files_makes_no_claim(
@@ -491,13 +553,14 @@ def test_a_full_run_whose_constructor_scan_skipped_a_document_outside_its_files_
     )
     assert [f["path"] for f in delta["files"]] == ["src/ok.cpp"]
     assert delta["skipped_files"] == [] and delta["stats"]["skipped_failed"] == 1
-    assert "features" not in delta
+    # still a full run: the server withdraws a claim an earlier one recorded
+    assert delta["features"] == ["full"]
     # the same window over an index the scan reads whole claims it
     index, root = _overload_index(tmp_path, bad=False)
     whole = conv.convert(
         str(index), {"src/ok.cpp"}, [], "h" * 40, "", source_root=str(root), full=True
     )
-    assert whole["features"] == ["ctor_calls"]
+    assert whole["features"] == ["ctor_calls", "full"]
 
 
 def _hierarchy_index(tmp_path: Path, bad: str) -> tuple[Path, Path]:

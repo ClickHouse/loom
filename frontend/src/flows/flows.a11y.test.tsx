@@ -5,6 +5,7 @@ import { axeViolations, unlabeledControls } from "../test/axe";
 import { useStore } from "../lib/state";
 import { AddMemoryDialog } from "./AddMemoryDialog";
 import { AddDocumentDialog } from "./AddDocumentDialog";
+import { ApplyReview } from "./ApplyReview";
 import { BulkExpireDialog } from "./BulkExpireDialog";
 import { CopyRuleDialog } from "./CopyRuleDialog";
 import { CopyRulePreviewDialog } from "./CopyRulePreviewDialog";
@@ -27,6 +28,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     listMemories: vi.fn(async () => ({ entries: [], truncated: false, total: 0 })),
+    liveRevision: vi.fn(async () => ({ revision: 3, ingested_at: "2026-01-01T00:00:00Z", title: "A", tags: ["x"] })),
     // A bulk expire's preview and its write: one row with every mark, one refused.
     applyMemories: vi.fn(async (_id: unknown, body: { dry_run: boolean }) => ({
       dry_run: body.dry_run,
@@ -98,6 +100,8 @@ vi.mock("../api", async (importOriginal) => {
     })),
   };
 });
+
+import { listMine } from "../api";
 
 const identity = { org: "dev", namespace: "team", agent: "dashboard" };
 
@@ -262,6 +266,7 @@ beforeEach(() => {
   useStore.setState({
     whoami: { authenticated: true, subject: "op@example.com", org: "dev", roles: ["ADMIN"] },
     identity,
+    myNamespaces: null,
   });
 });
 
@@ -295,8 +300,31 @@ describe("dialogs: every control is labelled and axe is clean", () => {
     await expectLabelledAndClean("BulkExpireDialog, after the write");
   });
 
+  // Fails when the review's form, its preview's rows or the outcome of the write has an
+  // unnamed control or an axe violation, or when the totals land outside a status region
+  // that was there first.
+  it("ApplyReview, its form, a preview's rows and the outcome of the write", async () => {
+    const writer = { namespace: "team", agent: "bot", user_id: "-", session_id: "-" };
+    const rows = ["notes/a", "notes/b"].map((memory_key) => ({ id: memory_key, memory_key, writer }));
+    render(<ApplyReview identity={identity} action="expire" rows={rows} unavailable={null} onClose={noop} />);
+    await expectLabelledAndClean("ApplyReview");
+    const status = screen.getByRole("status");
+    expect(status).toBeEmptyDOMElement();
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "old notes" } });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    await screen.findByRole("table", { name: "Selected memories" });
+    expect(status).toHaveTextContent("2 selected: 1 set to expire, 1 refused, 0 unchanged, 0 not found");
+    await expectLabelledAndClean("ApplyReview, preview");
+    await user.click(screen.getByRole("button", { name: "Expire 1 memory" }));
+    await waitFor(() => expect(status).toHaveTextContent("1 set to expire, 1 refused, 0 unchanged, 0 failed"));
+    await expectLabelledAndClean("ApplyReview, after the write");
+  });
+
   it("CopyToNamespaceDialog", async () => {
-    render(<CopyToNamespaceDialog open onOpenChange={noop} source={identity} memoryKey="user_coffee" />);
+    // The destinations come from the stored list_mine rows, as Propose to namespace's do.
+    useStore.setState({ myNamespaces: await listMine("dev") });
+    render(<CopyToNamespaceDialog open onOpenChange={noop} source={identity} memoryKey="user_coffee" searchable />);
     // The destination Select leaves its loading state once the writable namespaces arrive.
     await screen.findByText("Select a namespace…");
     await expectLabelledAndClean("CopyToNamespaceDialog");
@@ -364,7 +392,10 @@ describe("dialogs: every control is labelled and axe is clean", () => {
     };
     render(<CopyRulePreviewDialog rule={rule} consent onClose={noop} onRule={noop} />);
     await screen.findByRole("table", { name: "Memories the rule selects" });
-    expect(screen.getByRole("button", { name: "Schedule daily" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Save schedule" })).toBeEnabled();
+    // The schedule's form is drawn: its number field and its unit select each have a name.
+    expect(screen.getByRole("checkbox", { name: "Run on a schedule" })).toBeChecked();
+    expect(screen.getByRole("group", { name: "Every" })).toBeInTheDocument();
     await expectLabelledAndClean("CopyRulePreviewDialog, consent");
   });
 
@@ -382,7 +413,16 @@ describe("dialogs: every control is labelled and axe is clean", () => {
       chunk_count: 1,
       superseded: false,
     };
-    render(<EditDocumentMetadataDialog open onOpenChange={noop} identity={identity} entry={entry} onSaved={noop} />);
+    render(
+      <EditDocumentMetadataDialog
+        open
+        onOpenChange={noop}
+        identity={identity}
+        entry={entry}
+        onSaved={noop}
+        onReload={noop}
+      />,
+    );
     await expectLabelledAndClean("EditDocumentMetadataDialog");
   });
 

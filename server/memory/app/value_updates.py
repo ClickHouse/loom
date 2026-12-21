@@ -45,8 +45,9 @@ from server.memory.app.auto_resolution import (
     retired_entry,
 )
 from server.memory.app.conflicts import _writer_scope
+from server.memory.domain import fact_scope
 from server.memory.domain.conflicts import values_differ
-from server.memory.domain.memory_types import is_definition
+from server.memory.domain.memory_types import judged_alone
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +108,9 @@ class UpdateLink:
     older_key: str
     newer_key: str
     cosine: float
+    # The older side's stored value as it was judged: a row that holds another by the
+    # time it is retired is left as it is.
+    older_value: str
 
 
 @dataclass
@@ -128,7 +132,8 @@ def decide_links(
 ) -> list[UpdateLink]:
     """Pure half: which peers form a value-update pair with the new row, and
     which side is older. `peers` rows carry memory_id, memory_key, value,
-    valid_at, cos; the side with the later valid_at is the newer one."""
+    valid_at, cos and undecided; the side with the later valid_at is the newer one.
+    An undecided peer is never the newer side: no row retires behind an idea."""
     out: list[UpdateLink] = []
     n_at = _as_dt(new_at)
     for p in peers:
@@ -146,12 +151,18 @@ def decide_links(
         if n_at is None or p_at is None or n_at.date() == p_at.date():
             continue
         new_is_newer = n_at > p_at
-        pid = str(p.get("memory_id") or "")
+        if not new_is_newer and p.get("undecided"):
+            continue
+        pid, pkey, ptext = (
+            str(p.get("memory_id") or ""),
+            str(p.get("memory_key") or ""),
+            str(p.get("value") or ""),
+        )
         cos = float(p.get("cos") or 0.0)
         if new_is_newer:
-            out.append(UpdateLink(pid, new_id, str(p.get("memory_key") or ""), new_key, cos))
+            out.append(UpdateLink(pid, new_id, pkey, new_key, cos, ptext))
         else:
-            out.append(UpdateLink(new_id, pid, new_key, str(p.get("memory_key") or ""), cos))
+            out.append(UpdateLink(new_id, pid, new_key, pkey, cos, new_text))
     return out
 
 
@@ -180,11 +191,17 @@ async def _peers_codes_first(
     min_cosine: float,
     user_id: str = "",
 ) -> list[dict[str, Any]]:
-    """The row's nearest live peers of its type at cosine `min_cosine` or more, inside
-    the write's scope, nearest first, by the conflict check's two-stage read
-    (`conflicts.nearest_peer_rows`): codes-first, falling back to the full-width join
-    only past `_PEER_MAX_K` candidates."""
+    """The row's nearest live everywhere peers of its type at cosine `min_cosine` or
+    more, inside the write's scope, nearest first, by the conflict check's two-stage read
+    (`conflicts.nearest_peer_rows`): one bounded candidate read on the scope's vector
+    method and a keyed read of those candidates, with no widening and no join. Under the
+    Postgres authority the rows are the candidates' heads, as the conflict check reads
+    them: ClickHouse's copy of a key revised since can still hold the value the key no
+    longer states. A scoped row neither retires nor is retired behind ("use port 8081 for
+    now" never supersedes "dev server uses port 8080")."""
+    from server.core import pg
     from server.memory.app.conflicts import nearest_peer_rows
+    from server.memory.domain.fact_scope import EVERYWHERE_KEY
 
     params: dict[str, Any] = {
         "org": org,
@@ -198,13 +215,17 @@ async def _peers_codes_first(
     scope = _writer_scope(user_id)
     if scope is None:
         return []
-    rows = await nearest_peer_rows(ch, params, scope, limit=8)  # as the join's LIMIT 8
+    # 8: the most value-update peers one row is linked against.
+    rows = await nearest_peer_rows(
+        ch, params, scope, write_scope=EVERYWHERE_KEY, limit=8, from_heads=pg.enabled()
+    )
     return [
         {
             "memory_id": str(r["memory_id"]),
             "memory_key": r["memory_key"],
             "value": r["value"],
             "valid_at": r["valid_at"],
+            "undecided": bool(r.get("undecided")),
             "cos": 1.0 - float(r["dist"]),
         }
         for r in rows
@@ -242,8 +263,9 @@ async def link_value_updates(
         # canonical twin in the same batch; the twin does the linking.
         if str(row.get("status") or "") == "duplicate":
             return None
-        # A definition supersedes no row under another key.
-        if is_definition(row):
+        # A row judged alone (a definition, requirement, hypothesis or experiment)
+        # supersedes no row under another key.
+        if judged_alone(row):
             return None
         return emb
 
@@ -290,14 +312,22 @@ async def link_value_updates(
         from server.memory.domain.lock import refuses_cross_key_retirement
 
         # As the other automatic paths: a locked, pinned or no-longer-live older row, or a
-        # definition, is left as it is (the peer query reads neither the lock nor the pin),
+        # row judged alone, is left as it is (the peer query reads neither the lock nor the pin),
         # and so is one whose standing is above the newer row's: that pair goes to review.
         planned = [
             {"memory_id": older_id, "superseded_by": ln.newer_id, "superseded_by_key": ln.newer_key}
             for older_id, ln in by_older.items()
         ]
         behind = await row_standing.behind(org, namespace, planned, ch=ch, known=rows)
-        tracker = RetirementTracker(refuses_cross_key_retirement, behind=behind)
+
+        def _refused(row: Any) -> bool:
+            # Revised or rescoped since it was judged: the peer read can trail the head, and
+            # a revision can commit before the write reads it again.
+            moved = memory_repo.stored_value_text(row) != by_older[str(row.memory_id)].older_value
+            scoped = fact_scope.scope_key(row.tags, row.session_id) != fact_scope.EVERYWHERE_KEY
+            return moved or scoped or refuses_cross_key_retirement(row)
+
+        tracker = RetirementTracker(_refused, behind=behind)
         try:
             for older_id, ln in by_older.items():
                 inv = _as_dt(newer_at.get(ln.newer_id))

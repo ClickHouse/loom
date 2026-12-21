@@ -69,6 +69,15 @@ export function okLine(okCount: number, findings: number): string | null {
   return okCount === 1 ? "1 other object is as declared." : `${okCount} other objects are as declared.`;
 }
 
+// What the check declares and who attached it, under the section's controls.
+export const DECLARES = "Declares";
+export const declaredCount = (n: number) => (n === 1 ? "1 column" : `${n} columns`);
+export const DECLARED_COLUMNS = "Declared columns";
+export const ATTACHED_BY = "Attached by";
+export const ATTACHED = "Attached";
+/** The control that reports the item with a drift's newest result as evidence. */
+export const REPORT_RESULT = "Report this result…";
+
 export const ABSENT = "This server does not serve schema checks.";
 export const NO_CHECK = "No schema check is attached.";
 export const RUN_OUT_OF_DATE =

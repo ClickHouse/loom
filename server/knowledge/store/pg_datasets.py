@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.core import pg
-from server.knowledge.store.pg_documents import ERASED, keep_text, restore_text
+from server.knowledge.store.pg_documents import ERASED
 from server.settings import settings
 
 # The catalog's times, kept to the millisecond as DateTime64(3) stores them
@@ -59,13 +59,14 @@ _HEAD = (
 )
 
 
-def _encode(row: dict[str, Any]) -> dict[str, Any]:
+def encode_row(row: dict[str, Any]) -> dict[str, Any]:
+    """A catalog row as `upsert` stores it in `knowledge_datasets.row`."""
     out: dict[str, Any] = {}
     for k, v in row.items():
         if k in TIME_COLUMNS:
             out[k] = v.isoformat() if isinstance(v, datetime) else None
         else:
-            out[k] = keep_text(v)
+            out[k] = pg.keep_text(v)
     return out
 
 
@@ -73,7 +74,7 @@ def _decode(raw: dict[str, Any]) -> dict[str, Any]:
     return {
         k: (datetime.fromisoformat(v) if v is not None else None)
         if k in TIME_COLUMNS
-        else restore_text(v)
+        else pg.restore_text(v)
         for k, v in raw.items()
     }
 
@@ -88,7 +89,7 @@ def _args(row: dict[str, Any]) -> list[Any]:
         int(row["snapshot_id"]),
         int(row["version"]),
         row["user_id"],
-        _encode(row),
+        encode_row(row),
     ]
 
 

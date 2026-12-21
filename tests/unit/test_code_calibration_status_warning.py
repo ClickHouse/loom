@@ -42,10 +42,8 @@ class CalibrationStatusWarningTests(unittest.IsolatedAsyncioTestCase):
             patch.object(ch, "get_client", return_value=SimpleNamespace(query_one=query)),
             patch.object(embedder_calibration, "settings", settings),
             patch.object(embedder_calibration, "time", SimpleNamespace(monotonic=lambda: 100.0)),
-            patch.object(embedder_calibration, "_ns_overrides", {}),
-            patch.object(embedder_calibration, "_ns_found_at", {}),
-            patch.object(embedder_calibration, "_ns_negative_at", {}),
         ):
+            embedder_calibration.clear_ns_overrides()
             first = await index_status._calibration_warnings("org-one", "repo-one")
             cached = await index_status._calibration_warnings("org-one", "repo-one")
         self.assertEqual(

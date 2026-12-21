@@ -8,32 +8,46 @@ selected, each named by its id, and answers what happened to each."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, Field, model_validator
 
+from server.core.content_tag import CONTENT
+from server.core.input_bounds import ClosedModel
 from server.identity.api.models_findings import FindingEvidence
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyChars
 
 # The settings a proposal can change. Extraction rules are drafted as the per-request
 # instructions, the only place they live per writer: the operator extraction policy
 # overrides every other instruction and turns off extraction's recovery passes, so it is
 # never a draft's target. Documents are cut and routed by deployment settings, the only
-# place either lives: the chunk size and stride (live, set by a platform admin) and the
-# extractor routes (read at startup).
+# place either lives: the window of each content class (`knowledge_window_tokens_<class>`,
+# live, set by a platform admin) and the extractor routes (read at startup). The entity
+# types and relation verbs extraction offers are the namespace's accepted ontology entries.
 TuneTarget = Literal[
     "extraction_instructions.request",
     "namespace.category",
     "namespace.guide",
+    "namespace.ontology",
     "settings.knowledge_chunking",
     "settings.document_extractors_json",
 ]
+# Where `namespace.tune` drafts from.
+TuneSource = Literal["memories", "code"]
 
 
-class NamespaceTuneInput(BaseModel):
-    """Draft changes to a namespace's extraction rules, categories and guide from what
-    its rows and the audit show, and to the chunking and extractor settings from what its
-    documents show. Read-only: nothing is changed, and each draft names the write that
-    would apply it for a person to approve."""
+def _memories() -> list[TuneSource]:
+    return ["memories"]
+
+
+class NamespaceTuneInput(ReplyChars, PerItemInput):
+    """Draft changes to a namespace's rules, categories, guide, ontology and document
+    settings. The rules, categories and guide come from what its rows and the audit show,
+    the ontology from its entity graph, and the chunking and extractor settings from its
+    documents; with `sources` "code", entity types also come from the domain types in
+    the namespace's indexed repositories. Read-only: nothing is changed, and each draft
+    names the write that would apply it for a person to approve."""
 
     org: str
     namespace: str
@@ -42,12 +56,31 @@ class NamespaceTuneInput(BaseModel):
     window_seconds: int = Field(default=7 * 86400, ge=3600, le=90 * 86400)
     # Supporting rows cited per proposal, 1 to 20 (default 5).
     sample_limit: int = Field(default=5, ge=1, le=20)
-    # A tag or key prefix on at least this many live rows is drafted: a tag with no
-    # category of its name as a category, a prefix the guide does not name into the
-    # guide (default 5).
+    # Least support for a draft (default 5): live rows for a tag or key prefix, memories
+    # and distinct facts for a relation verb, members for an entity type. A tag with no
+    # category of its name is drafted as a category, a prefix the guide does not name
+    # into the guide.
     min_rows: int = Field(default=5, ge=2, le=10_000)
     # Category drafts returned, most used tags first, 0 to 20 (default 5).
     max_category_proposals: int = Field(default=5, ge=0, le=20)
+    # Ontology drafts returned of each kind, relation verbs on the most memories first,
+    # 0 to 10 (default 5); at most 8 entity types.
+    max_ontology_proposals: int = Field(default=5, ge=0, le=10)
+    # Also draft entity types: one model call over the entities the namespace's facts are
+    # most about, for the org's admin or an admin of the namespace, under its spend cap
+    # (default false).
+    draft_entity_types: bool = False
+    # Where drafts come from: "memories" (the rows, the audit, the entity graph and the
+    # documents; the default) and "code" (entity types from the domain types in the
+    # namespace's indexed repositories, with code refs; no model call).
+    sources: list[TuneSource] = Field(default_factory=_memories, min_length=1, max_length=2)
+    # Entity types drafted from code, most used first, 0 to 50 (default 20).
+    max_code_proposals: int = Field(default=20, ge=0, le=50)
+    # The repositories to draft from code, at most 8, in any form `--repo` takes; empty:
+    # the namespace's repositories.
+    code_repos: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
+        default_factory=list, max_length=8
+    )
 
 
 class TuneApply(BaseModel):
@@ -61,7 +94,7 @@ class TuneApply(BaseModel):
     # force once each server and worker restarts.
     via: Literal["op", "admin_route", "environment"] = "op"
     # Its arguments as the proposal would send them.
-    args: dict[str, Any]
+    args: Annotated[dict[str, Any], CONTENT]
     # False when `args` is a part to merge into each call the writer makes (the
     # instructions a memory.set_from_messages request adds to its own messages).
     args_complete: bool = True
@@ -72,73 +105,97 @@ class TuneApply(BaseModel):
     guard: str
 
 
+class TuneCodeSymbol(BaseModel):
+    """One definition a draft from code names, which its code refs point at."""
+
+    # The repository, as owner/name.
+    repo: str
+    path: Annotated[str, CONTENT]
+    qualified_name: str
+    # The index's kind: table, view, model, struct, record, class, enum, type, interface.
+    kind: str
+    # The definitions outside tests that use it: live calls, uses_type, inherits, reads
+    # and writes edges into it, one per using definition.
+    uses: int
+
+
 class TuneEvidence(BaseModel):
     """The rows a proposal rests on and the rows it must keep working for."""
 
-    # The audit findings the proposal answers; empty for a category or guide draft, which
-    # comes from the tags and the key layout.
+    # The audit findings the proposal answers; empty for a category, guide or ontology
+    # draft, which comes from the tags, the key layout or the entity graph.
     finding_codes: list[str] = Field(default_factory=list)
     # Rows that show the problem (the sum of the drafted findings' counts, so a row two
-    # checks flag counts twice), or carry the tag the category would name; `supporting`
-    # cites up to `sample_limit` of them, one from each finding in turn, or the newest
-    # tagged rows.
+    # checks flag counts twice), carry the tag the category would name, or state the
+    # relation verb; for an entity type, the sampled entities it groups. `supporting`
+    # cites up to `sample_limit` of the rows, one from each finding in turn, or the newest
+    # tagged rows, or rows that state the verb; none for an entity type.
     supporting_count: int = 0
     supporting: list[FindingEvidence] = Field(default_factory=list)
     # Rows the change must keep working for: at least this many rows of the smallest
     # population the drafted checks read that none of them flagged, or the tagged rows
     # another category already holds; None when that count could not be read, or for a
-    # guide, which changes no stored row.
+    # guide or an ontology draft, which changes no stored row.
     counter_count: int | None = None
     # For a document draft, the source_uri of documents or sources that show the problem,
     # at most `sample_limit`; `supporting_count` counts them all.
     documents: list[str] = Field(default_factory=list)
+    # For a draft from code, the definitions that name it, at most 8; `supporting_count`
+    # counts them.
+    code_symbols: list[TuneCodeSymbol] = Field(default_factory=list)
+    # For a draft from code: its name is one common word, so once accepted a prompt
+    # matches it only when it writes the word as code, until it has an alias of two or
+    # more words.
+    code_only: bool = False
 
 
 class ChunkStats(BaseModel):
-    """What a document sample is cut into at one chunk size and stride, by the chunker each
-    document's write path uses: a text write's on its text, knowledge.ingest's on its
-    stored artifact."""
+    """What a document sample's documents of one content class are cut into at one window,
+    by the chunker each document's write path uses: a text write's on its text,
+    knowledge.ingest's on its stored artifact."""
 
-    size: int
-    # The step between windows the write paths use: the stride, at most the size.
-    stride: int
+    # The content class the documents are cut as (prose, code, tables, chat, transcript,
+    # cjk).
+    content_class: str
+    # The window used, in the serving embedder's tokens.
+    window_tokens: int
+    # The share of a window's length from its start to the next window's start.
+    stride_share: float
     chunks: int
     # Characters per chunk: smallest, median, 90th percentile, largest.
     min_chars: int
     median_chars: int
     p90_chars: int
     max_chars: int
-    # Sections of the sampled documents with text; a document with no heading is one.
+    # Sections of the documents with text; a document with no heading is one.
     sections: int
-    # Of those, the sections this size cuts into more chunks than their structure alone
-    # makes.
+    # Of those, the sections this window cuts into more windows than the largest window
+    # the embedder allows makes.
     sections_cut: int
-    # Tokens of the largest embedding input (the chunk's context, then its text), counted
-    # with cl100k, or as 4 characters each without tiktoken.
+    # Tokens of the largest window (its context lines and text) by the serving embedder's
+    # own count; never above window_tokens.
     max_input_tokens: int
-    # Chunks whose embedding input is over the embedder's input limit; null when the
-    # limit is not known.
-    over_input_limit: int | None = None
 
 
 class ChunkingPreview(BaseModel):
-    """The same document sample cut at the current values and at the proposed ones."""
+    """The same documents cut at the current window and at the proposed one."""
 
     before: ChunkStats
     after: ChunkStats
 
 
 class ChunkingSample(BaseModel):
-    """The namespace's documents re-chunked in process at the current values: no model is
-    called, nothing is written and no text is returned."""
+    """The namespace's documents read and classed in process, those of the class with the
+    most re-chunked at its current window: no model is called, nothing is written and no
+    text is returned."""
 
     # The most documents sampled (namespace_tune_document_sample).
     cap: int
     # Live documents in the namespace; null when the count could not be read.
     population: int | None = None
-    # Documents re-chunked, picked by a hash of their source_uri.
+    # Documents read and classed, picked by a hash of their source_uri.
     documents: int
-    # Picked and not re-chunked: text longer than the sample takes, an ingested document
+    # Picked and not read: text longer than the sample takes, an ingested document
     # whose stored artifact is too large or could not be read, or a document past
     # `load_cap`.
     unread: int
@@ -146,9 +203,12 @@ class ChunkingSample(BaseModel):
     # sample order; a document past it counts as unread.
     load_cap: int
     # The embedding model this server embeds with, and the most tokens one input to it
-    # may hold (null when its provider states none Loom checks).
+    # may hold (null when the deployment states none).
     embedder_model: str
     input_token_limit: int | None = None
+    # Documents sampled per content class.
+    classes: dict[str, int] = Field(default_factory=dict)
+    # The documents of the class with the most of them, cut at its current window.
     current: ChunkStats
 
 
@@ -159,21 +219,23 @@ class TuneProposal(BaseModel):
     # The scope the change takes effect in, e.g. "namespace acme/support".
     scope: str
     # One line on what the proposal changes.
-    title: str
+    title: Annotated[str, CONTENT]
     # Why, from the evidence, and the expected effect.
-    rationale: str
+    rationale: Annotated[str, CONTENT]
     # The setting's current value ("" when none is set or the caller may not read it).
-    current: str
+    current: Annotated[str, CONTENT]
     # The revision `current` is at, when the setting is revisioned (the guide); else None.
     current_revision: int | None = None
     # The value the proposal would set.
-    proposed: str
+    proposed: Annotated[str, CONTENT]
     evidence: TuneEvidence
     # The writers whose future memories the change shapes, most rows first, at most 20
-    # (`affected_agents_total` counts all): for extraction instructions, the agents whose
-    # rows extraction wrote; for a category or the guide, every agent that wrote live rows.
+    # (`affected_agents_total` counts all): for extraction instructions and an ontology
+    # entry, the agents whose rows extraction wrote; for a category or the guide, every
+    # agent that wrote live rows.
     affected_agents: list[str] = Field(default_factory=list)
-    # None when the namespace's writers could not be read.
+    # None when the namespace's writers were not read: their read failed, or `sources` is
+    # "code" alone, which reads no memory row.
     affected_agents_total: int | None = 0
     # Always "future": a setting shapes the memories written after it changes.
     effect: Literal["future"] = "future"
@@ -183,12 +245,38 @@ class TuneProposal(BaseModel):
     apply: TuneApply
     # Further writes the change needs, in order after `apply`.
     apply_also: list[TuneApply] = Field(default_factory=list)
+    # The write that declines the draft, for an ontology draft: the same name registered
+    # as tombstoned with the drafted description and code refs, so a restore brings them
+    # back and no later draft proposes it again; null for other drafts.
+    reject: TuneApply | None = None
     # The deterministic before/after a chunking draft rests on; null for other drafts.
     preview: ChunkingPreview | None = None
     # What the proposal does not account for.
-    limits: str = ""
+    limits: Annotated[str, CONTENT] = ""
     # Each exact name the text above says in words (an op, setting, command, code or field).
     refs: list[str] = Field(default_factory=list)
+
+
+TuneCodeSkipReason = Literal[
+    "rollout_incomplete",
+    "no_repository",
+    "repository_unknown",
+    "not_indexed",
+    "all_taken",
+    "none_qualify",
+]
+
+
+class TuneCodeSkip(BaseModel):
+    # Why drafting from code drafted nothing, or less: `rollout_incomplete` (a replica
+    # cannot store code refs yet), `no_repository` (the namespace has no repository you
+    # can read), `repository_unknown` (a `code_repos` entry names none you can read),
+    # `not_indexed` (a repository has no index yet), `all_taken` (every name the code
+    # suggests is registered) or `none_qualify` (no domain type qualifies).
+    reason: TuneCodeSkipReason
+    # The repository the cause names, as owner/name or as `code_repos` wrote it; "" when
+    # it names none.
+    repo: str = ""
 
 
 class NamespaceTuneOutput(BaseModel):
@@ -196,8 +284,8 @@ class NamespaceTuneOutput(BaseModel):
     namespace: str
     # When the drafts were read (UTC).
     computed_at: datetime
-    # The drafts, extraction instructions first, then categories, the guide, chunking and
-    # extractor routes.
+    # The drafts, extraction instructions first, then categories, the guide, ontology
+    # entries, chunking and extractor routes, then the entity types drafted from code.
     proposals: list[TuneProposal] = Field(default_factory=list)
     # The guide's current revision (0: none written), which a guide draft's
     # `expected_revision` carries; None when the guide could not be read.
@@ -216,16 +304,18 @@ class NamespaceTuneOutput(BaseModel):
     chunking: ChunkingSample | None = None
     # Sections that drafted nothing, as "section: reason": a read that failed, or evidence
     # that rules the draft out. A skipped section is not the same as nothing to draft.
-    skipped: list[str] = Field(default_factory=list)
-    # Proposals use no model: every draft is built from the rows, the documents, the
-    # audit and the current settings.
+    skipped: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    # The causes of the code source drafting nothing or less, one each, beside their
+    # `skipped` lines, for a surface that words them itself.
+    code_skipped: list[TuneCodeSkip] = Field(default_factory=list)
+    # True when `draft_entity_types` called the model. Every other draft is built from
+    # the rows, the documents, the audit and the current settings, with no model.
     model_used: bool = False
 
 
-class TuneApplyProposal(BaseModel):
+class TuneApplyProposal(ClosedModel):
     # One draft a person selected, named as `namespace.tune` answered it. It has no field
     # for a value or an argument: the server applies the draft it computes itself.
-    model_config = ConfigDict(extra="forbid")
 
     # The draft's `target`.
     target: TuneTarget

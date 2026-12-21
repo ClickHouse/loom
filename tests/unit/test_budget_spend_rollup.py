@@ -16,6 +16,8 @@ from server.core.naming import ANONYMOUS_IDS, named
 from server.core.paths import MIGRATIONS_DIR
 from server.erasure.store import steps_memory
 from server.observability import budget, otel_probes
+from server.settings import settings
+from tests.unit.budget_fake import spend_rows
 
 _MIGRATION = MIGRATIONS_DIR / "170_agent_spend_hourly.sql"
 
@@ -35,7 +37,8 @@ def test_every_mark_read_is_a_key_prefix_read() -> None:
     (org, namespace) prefix too."""
     texts = {
         "view": _code(_MIGRATION.read_text()),
-        "spend": budget.spend_sql("org = {org:String}"),
+        "spend": budget.spend_sql(with_users=True),
+        "spend under Postgres": budget._SPEND_SQL,
         "probe": otel_probes._SPEND_MISSED_SQL,
     }
     for name, sql in texts.items():
@@ -44,10 +47,20 @@ def test_every_mark_read_is_a_key_prefix_read() -> None:
         assert flat.count("scope = 'w'") == flat.count(
             "WHERE org = '' AND namespace = '' AND scope = 'w'"
         ), name
-    spend = _flat(budget.spend_sql("org = {org:String} AND namespace = {ns:String}"))
-    assert (
-        "FROM loom.agent_spend_hourly WHERE org = {org:String} AND namespace = {ns:String}" in spend
-    )
+    for spend in (_flat(budget.spend_sql(with_users=True)), _flat(budget._SPEND_SQL)):
+        assert (
+            "FROM loom.agent_spend_hourly WHERE (org, namespace) IN "
+            "{pairs:Array(Tuple(String, String))}" in spend
+        )
+
+
+def test_both_sides_of_the_spend_read_start_at_the_hour_a_day_ago() -> None:
+    """The rollup keeps two days of hours, so its side and the ledger's tail are each
+    bounded to the day's window, from the start of the hour a day ago, in both modes'
+    statements."""
+    for spend in (_flat(budget.spend_sql(with_users=True)), _flat(budget._SPEND_SQL)):
+        assert "toStartOfHour(now() - INTERVAL 1 DAY) AS since" in spend
+        assert "AND hour >= since" in spend and "AND ts >= since" in spend
 
 
 def test_a_user_is_held_to_their_cap_across_operations() -> None:
@@ -67,36 +80,43 @@ class _SnapshotCH:
         self.sql: list[str] = []
         self.params: list[dict[str, Any]] = []
 
-    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         self.sql.append(sql)
         self.params.append(params)
-        if "FROM loom.namespaces" in sql:
-            return {"daily_cost_cap_usd": 5.0, "daily_user_cost_cap_usd": 1.0}
-        return {"spent": 2.0, "own": 0.5, "user_spent": 1.0}
+        policy = {"daily_cost_cap_usd": 5.0, "daily_user_cost_cap_usd": 1.0}
+        ops = {"": 1.5, "worker.curator": 0.5}
+        return spend_rows(("o", "n"), params, policy=policy, ops=ops, users={"alice": 1.0})
 
 
-def test_budget_snapshot_reads_the_rollup() -> None:
+def test_budget_snapshot_reads_the_rollup(monkeypatch: pytest.MonkeyPatch) -> None:
     ch = _SnapshotCH()
-    snap = asyncio.run(budget.budget_snapshot("o", "n", user_id="alice", ch=ch))
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    snap = asyncio.run(
+        budget.budget_snapshot("o", "n", operation="worker.curator", user_id="alice")
+    )
     assert (snap.spent, snap.own, snap.user_spent) == (2.0, 0.5, 1.0)
-    assert len(ch.sql) == 2 and "loom.agent_spend_hourly" in ch.sql[1]
-    assert ch.params[1] == {"org": "o", "ns": "n", "op": "", "uid": "alice"}
+    assert len(ch.sql) == 1 and "loom.agent_spend_hourly" in ch.sql[0]
+    assert ch.params[0] == {"pairs": [("o", "n")], "users": False}
     # An anonymous caller's user figure is never read.
-    asyncio.run(budget.budget_snapshot("o", "n", user_id="-", ch=ch))
-    assert ch.params[-1]["uid"] == ""
+    snap = asyncio.run(budget.budget_snapshot("o", "n", user_id="-", for_status=True))
+    assert snap.user_spent == 0.0 and len(ch.sql) == 1
 
 
 def test_namespaces_over_cap_reads_the_rollup() -> None:
     class CH:
         sql = ""
+        params: dict[str, Any] = {}
 
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            CH.sql = sql
-            return [{"org": "o", "namespace": "n", "spent": 3.0, "own": 0.0, "cap": 2.0}]
+            CH.sql, CH.params = sql, params
+            return spend_rows(("o", "n"), params, policy={"daily_cost_cap_usd": 2.0},
+                              ops={"": 3.0})  # fmt: skip
 
     over = asyncio.run(budget.namespaces_over_cap([("o", "n"), ("o", "m")], ch=CH()))
     assert over == {("o", "m"): False, ("o", "n"): True}
-    assert "loom.agent_spend_hourly" in CH.sql and "LEFT JOIN caps" in CH.sql
+    assert "loom.agent_spend_hourly" in CH.sql and "FROM loom.namespaces FINAL" in CH.sql
+    # It reads no user's spend.
+    assert CH.params == {"pairs": [("o", "m"), ("o", "n")]} and "scope = 'u' AND 0" in CH.sql
 
 
 def test_the_view_and_named_agree_on_who_names_no_user() -> None:
@@ -166,7 +186,31 @@ def test_a_failed_latest_refresh_ends_the_wait_and_other_errors_fail_the_step() 
     ch = _ScrubCH(wait_code=steps_memory._REFRESH_FAILED)
     assert asyncio.run(steps_memory.scrub_events_by_user("o", "alice", ch=ch)) == 3
     assert ch.executed[-1].startswith("ALTER TABLE loom.agent_spend_hourly DELETE")
-    ch = _ScrubCH(wait_code=497)  # ACCESS_DENIED: no SYSTEM REFRESH VIEW grant
-    with pytest.raises(DatabaseError):
+    ch = _ScrubCH(wait_code=241)  # MEMORY_LIMIT_EXCEEDED
+    with pytest.raises(DatabaseError, match="Code: 241"):
         asyncio.run(steps_memory.scrub_events_by_user("o", "alice", ch=ch))
     assert not ch.executed[-1].startswith("ALTER TABLE loom.agent_spend_hourly")
+
+
+def test_a_revoked_refresh_grant_fails_the_step_and_names_the_grant() -> None:
+    """Boot refuses without SYSTEM REFRESH VIEW, so a 497 here means it was revoked
+    since: the error names the GRANT and not the erased user or org, the ledger only
+    the class."""
+    from server.erasure.app.saga import _gives_back_attempt
+    from server.erasure.app.saga_steps import ErasureStepError
+
+    ch = _ScrubCH(wait_code=497)
+    with pytest.raises(steps_memory.RefreshGrantMissing) as e:
+        asyncio.run(steps_memory.scrub_events_by_user("org-7f3", "alice", ch=ch))
+    assert isinstance(e.value.__cause__, DatabaseError)
+    assert not ch.executed[-1].startswith("ALTER TABLE loom.agent_spend_hourly")
+    line = str(e.value)
+    assert f"{settings.ch_user!r} is missing SYSTEM REFRESH VIEW on loom.*" in line
+    assert f"GRANT CURRENT GRANTS ON loom.* TO `{settings.ch_user}`" in line
+    assert "alice" not in line
+    assert "org-7f3" not in line
+    step = ErasureStepError("agent_events.scrub", e.value)
+    # The ledger's failure_reason and the erasure.failed audit row.
+    assert str(step) == "agent_events.scrub: RefreshGrantMissing"
+    # The attempt counts: a saga that keeps meeting it is abandoned for a person.
+    assert not _gives_back_attempt(step)

@@ -8,6 +8,7 @@ import re
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -17,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from server.auth import (
     authz,
+    claims,
     device,
     jit,
     login,
@@ -30,6 +32,7 @@ from server.auth import (
 from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password
 from server.identity.app import password_link
+from tests.unit import org_connection_fake
 from tests.unit.clock_fake import ManualClock
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
 from tests.unit.security_headers import assert_security_headers
@@ -61,7 +64,7 @@ def _world(monkeypatch):
 
     monkeypatch.setattr(revocation, "revoke", revoke)
 
-    async def subjects_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def subjects_revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return any(revocation.is_revoked(s, issued_at=issued_at) for s in subjects)
 
     monkeypatch.setattr(revocation, "subjects_revoked", subjects_revoked)
@@ -73,18 +76,18 @@ def _world(monkeypatch):
 
     monkeypatch.setattr(oauth.audit, "emit", emit)
 
-    async def no_password_accounts(email: str) -> list[dict[str, Any]]:
+    async def no_password_accounts(email: str, **kw: Any) -> list[dict[str, Any]]:
         return []
 
     monkeypatch.setattr(sso_links, "unlinked_accounts", no_password_accounts)
 
-    async def no_links(email: str) -> list[tuple[str, str]]:
+    async def no_links(email: str, **kw: Any) -> list[tuple[str, str]]:
         return []
 
     monkeypatch.setattr(sso_links, "reaching", no_links)
     monkeypatch.setattr(device.audit, "emit", emit)
 
-    async def credentials(identifier: str, password: str, *, address: str = "") -> Any:
+    async def credentials(identifier: str, password: str, *, address: str = "", **kw: Any) -> Any:
         return _USER if (identifier, password) == ("alice@example.com", "pw") else None
 
     monkeypatch.setattr(login, "resolve_user_credentials", credentials)
@@ -191,6 +194,43 @@ def test_device_authorization_is_rate_limited_per_address() -> None:
     assert r.status_code == 429
 
 
+def _device_starts(monkeypatch, *, postgres: bool, admitted: bool) -> list[tuple[str, int, int]]:
+    """Run device.py's branch as under the Postgres authority or ClickHouse-only, with the
+    deployment-wide bound answering `admitted`; returns the takes asked of it."""
+    takes: list[tuple[str, int, int]] = []
+
+    async def admit_new(kind: str, window_s: int, limit: int) -> bool:
+        takes.append((kind, window_s, limit))
+        return admitted
+
+    monkeypatch.setattr(device, "pg", SimpleNamespace(enabled=lambda: postgres))
+    monkeypatch.setattr(device.attempts, "admit_new", admit_new)
+    return takes
+
+
+def test_under_postgres_each_device_start_takes_one_admission(_world, monkeypatch) -> None:
+    takes = _device_starts(monkeypatch, postgres=True, admitted=True)
+    monkeypatch.setattr(device.settings, "oauth_device_starts_per_window", 7)
+    _start(_client())
+    assert takes == [(claims.DEVICE_STARTS, 900, 7)]
+    assert len(_world["store"].records("device")) == 1
+
+
+def test_under_postgres_a_device_start_past_the_bound_writes_nothing(_world, monkeypatch) -> None:
+    takes = _device_starts(monkeypatch, postgres=True, admitted=False)
+    r = _client().post("/oauth/device_authorization", data={"client_id": device.DEVICE_CLIENT_ID})
+    assert (r.status_code, _error(r), r.headers["Retry-After"]) == (429, "slow_down", "900")
+    assert len(takes) == 1
+    assert _world["store"].keeper == {}  # neither the device nor the user code key
+
+
+def test_clickhouse_only_device_starts_take_no_admission(_world, monkeypatch) -> None:
+    takes = _device_starts(monkeypatch, postgres=False, admitted=False)
+    _start(_client())
+    assert takes == []
+    assert len(_world["store"].records("device")) == 1
+
+
 # ── polling ───────────────────────────────────────────────────────────────
 
 
@@ -282,7 +322,7 @@ def test_signing_in_shows_a_confirm_page_that_cannot_be_framed() -> None:
     c = _client()
     grant = _start(c)
     page = _sign_in(c, grant["user_code"].lower().replace("-", " "))
-    assert page.status_code == 200
+    assert page.status_code == 200, page.body.decode()
     assert "alice@example.com" in page.text and grant["user_code"] in page.text
     assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
     assert page.headers["x-frame-options"] == "DENY"
@@ -296,7 +336,7 @@ def test_the_server_headers_leave_the_sign_in_page_its_own_policies() -> None:
     app = oauth_app()
     attach_browser_middleware(app)
     page = TestClient(app, base_url="http://localhost").get("/oauth/device")
-    assert page.status_code == 200
+    assert page.status_code == 200, page.body.decode()
     # CSP is the only page header whose value differs from the middleware default.
     csp = oauth._PAGE_HEADERS["Content-Security-Policy"]
     assert page.headers.get_list("Content-Security-Policy") == [csp]
@@ -321,6 +361,40 @@ def test_a_ticket_approves_once(_world) -> None:
     page = _sign_in(c, grant["user_code"]).text
     assert _approve(c, grant["user_code"], page).status_code == 200
     assert _approve(c, grant["user_code"], page).status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("now", "approved"),
+    [
+        ({}, True),
+        (None, False),  # disabled or deleted since the sign-in
+        ({"issuer": "https://other.example"}, False),
+        ({"connection_id": "7d1d0a51-0000-4000-8000-000000000002"}, False),
+    ],
+)
+def test_a_device_signed_in_through_a_connection_is_approved_only_while_it_serves(
+    _world, monkeypatch, now: dict[str, str] | None, approved: bool
+) -> None:
+    from server.auth import org_connections
+
+    acme = org_connection_fake.connection("acme")
+    c = _client()
+    grant = _start(c)
+    org_connection_fake.serve(monkeypatch, acme)
+    user_code = device.normalize_user_code(grant["user_code"])
+    page = asyncio.run(
+        device.signed_in(user_code, _USER, "", via=org_connections.Via.from_connection(acme))
+    )
+    assert page.status_code == 200
+    changed = () if now is None else (org_connection_fake.connection("acme", **now),)
+    org_connection_fake.serve(monkeypatch, *changed)
+    r = _approve(c, grant["user_code"], page.body.decode())
+    assert r.status_code == 200 and ("<h2>Denied</h2>" in r.text) != approved
+    polled = _poll(c, grant["device_code"])
+    if approved:
+        assert polled.status_code == 200, polled.text
+    else:
+        assert _error(polled) == "access_denied"
 
 
 def test_approved_grant_issues_a_session_and_is_audited(_world) -> None:
@@ -603,6 +677,20 @@ def test_an_end_user_token_revokes_nothing_here(_world, monkeypatch) -> None:
     assert r.status_code == 200 and _world["revoked"] == []
 
 
+def test_an_end_user_issuer_cannot_claim_a_captured_plugin_origin(monkeypatch) -> None:
+    from server.auth.jwt import TokenError, verify_token
+    from server.settings import settings
+    from tests import end_user_issuer
+
+    private, public = end_user_issuer.new_key()
+    monkeypatch.setattr(
+        settings, "jwt_end_user_issuers_json", end_user_issuer.issuers_setting(public)
+    )
+    token = end_user_issuer.mint("acme", "u-1", private_pem=private, capture_origin="claude-code")
+    with pytest.raises(TokenError, match="capture_origin"):
+        verify_token(token)
+
+
 def test_revoking_garbage_is_a_quiet_200(_world) -> None:
     r = _client().post("/oauth/revoke", data={"token": "nonsense", "client_id": "loom-cli"})
     assert r.status_code == 200 and _world["revoked"] == []
@@ -621,7 +709,7 @@ def sso(monkeypatch):
     idp: dict[str, Any] = {"email": "alice@example.com", "upstream": "ok", "refresh": "idp-r1"}
 
     async def build(
-        *, redirect_uri: str, state: str, nonce: str, code_challenge: str, offline: bool
+        *, redirect_uri: str, state: str, nonce: str, code_challenge: str, offline: bool, **kw: Any
     ) -> str:
         return f"https://idp.example/authorize?state={state}"
 
@@ -631,7 +719,7 @@ def sso(monkeypatch):
             out["refresh_token"] = idp["refresh"]
         return out
 
-    async def verify(token: str, *, nonce: str) -> dict[str, Any]:
+    async def verify(token: str, *, nonce: str, **kw: Any) -> dict[str, Any]:
         return {
             "email": idp["email"],
             "email_verified": True,
@@ -640,20 +728,20 @@ def sso(monkeypatch):
             **({"groups": idp["groups"]} if "groups" in idp else {}),
         }
 
-    async def issuer_ok(iss: str) -> bool:
+    async def issuer_ok(iss: str, **kw: Any) -> bool:
         return iss in ("", "https://idp.example")
 
-    async def refresh(token: str) -> oidc.Refreshed:
+    async def refresh(token: str, **kw: Any) -> oidc.Refreshed:
         if idp["upstream"] == "refused":
             raise oidc.UpstreamRefused
         if idp["upstream"] == "down":
             raise oidc.UpstreamUnavailable("ConnectError")
         return oidc.Refreshed(token + "+", "", "")
 
-    async def by_email(email: str) -> Any:
+    async def by_email(email: str, **kw: Any) -> Any:
         return _USER if email == "alice@example.com" else None
 
-    async def no_jit(email: str) -> None:
+    async def no_jit(email: str, **kw: Any) -> None:
         return None
 
     monkeypatch.setattr(oidc, "build_authorize_url", build)
@@ -705,7 +793,7 @@ def test_a_refusal_after_the_idp_rotated_revokes_the_new_idp_token(sso, monkeypa
 
     revoked: list[str] = []
 
-    async def idp_revoke(token: str) -> bool:
+    async def idp_revoke(token: str, **kw: Any) -> bool:
         revoked.append(token)
         return True
 
@@ -727,22 +815,24 @@ def bobs_password_account(sso, monkeypatch):
     bob = ("bob@example.com", "acme", ["bob"], ["writer"])
     links: list[tuple[str, list[tuple[str, str]], str]] = []
 
-    async def by_email(email: str) -> Any:
+    async def by_email(email: str, **kw: Any) -> Any:
         return bob if links else None
 
     stored = hash_password("bobpw")
 
-    async def unlinked(email: str) -> list[dict[str, Any]]:
+    async def unlinked(email: str, **kw: Any) -> list[dict[str, Any]]:
         return [] if links else [{"org": "acme", "namespace": "bob", "password_hash": stored}]
 
-    async def link(email: str, accounts: list[tuple[str, str]], by: str) -> list[tuple[str, str]]:
+    async def link(
+        email: str, accounts: list[tuple[str, str]], by: str, **kw: Any
+    ) -> list[tuple[str, str]]:
         links.append((email, accounts, by))
         return accounts
 
-    async def credentials(identifier: str, password: str, *, address: str = "") -> Any:
+    async def credentials(identifier: str, password: str, *, address: str = "", **kw: Any) -> Any:
         return bob if (identifier, password) == ("bob@example.com", "bobpw") else None
 
-    async def no_jit(email: str) -> None:
+    async def no_jit(email: str, **kw: Any) -> None:
         raise AssertionError("JIT must not make a second account")
 
     monkeypatch.setattr(login, "resolve_identity_for_email", by_email)
@@ -754,7 +844,11 @@ def bobs_password_account(sso, monkeypatch):
 
 
 def _link(c: TestClient, page: str, password: str) -> httpx.Response:
-    return c.post("/oauth/link", data={"ticket": _ticket(page), "password": password})
+    # The page names the org of the account it links, as the browser posts it back.
+    org = re.search(r'name="org" value="([^"]*)"', page)
+    assert org, page
+    form = {"ticket": _ticket(page), "org": org.group(1), "password": password}
+    return c.post("/oauth/link", data=form)
 
 
 def test_sso_reaches_a_password_account_once_its_password_is_proven(
@@ -803,7 +897,7 @@ def test_declining_a_password_account_in_another_org_goes_on_to_ones_own(
 
     own = ("u-bob-1a2b3c4d", "corp", ["u-bob-1a2b3c4d"], ["writer"])
 
-    async def jit_account(email: str) -> Any:
+    async def jit_account(email: str, **kw: Any) -> Any:
         return own
 
     monkeypatch.setattr(settings, "oidc_jit_org", "corp")
@@ -820,7 +914,7 @@ def test_declining_another_orgs_account_with_jit_off_is_denied_and_ends_the_gran
 ) -> None:
     from server.settings import settings
 
-    async def no_jit(email: str) -> None:
+    async def no_jit(email: str, **kw: Any) -> None:
         return None  # JIT off: no account is made
 
     monkeypatch.setattr(settings, "oidc_jit_org", "corp")
@@ -843,7 +937,7 @@ def test_a_link_page_sign_in_gets_the_group_role_only_while_the_group_is_set(
     # The link page finishes from the stored sign-in, after the ID token is gone.
     from server.settings import settings
 
-    async def jit_account(email: str) -> Any:
+    async def jit_account(email: str, **kw: Any) -> Any:
         return ("u-bob-1a2b3c4d", "corp", ["u-bob-1a2b3c4d"], ["writer"])
 
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "loom-admins")
@@ -875,10 +969,10 @@ def test_declining_while_jit_cannot_read_starts_again(bobs_password_account, mon
 
     revoked: list[str] = []
 
-    async def unavailable(email: str) -> None:
+    async def unavailable(email: str, **kw: Any) -> None:
         raise SignInUnavailable
 
-    async def revoke(token: str) -> bool:
+    async def revoke(token: str, **kw: Any) -> bool:
         revoked.append(token)
         return True
 
@@ -897,13 +991,13 @@ def test_linked_accounts_that_disagree_make_no_new_one(sso, monkeypatch) -> None
     # add a third beside them.
     sso["email"] = "carol@example.com"
 
-    async def nobody(email: str) -> None:
+    async def nobody(email: str, **kw: Any) -> None:
         return None
 
-    async def linked(email: str) -> list[tuple[str, str]]:
+    async def linked(email: str, **kw: Any) -> list[tuple[str, str]]:
         return [("acme", "aa-sq")]
 
-    async def no_jit(email: str) -> None:
+    async def no_jit(email: str, **kw: Any) -> None:
         raise AssertionError("JIT must not run")
 
     monkeypatch.setattr(login, "resolve_identity_for_email", nobody)
@@ -926,10 +1020,10 @@ def test_a_link_ticket_finishes_nothing_in_another_browser(bobs_password_account
 def test_a_link_that_fails_once_spent_starts_again(bobs_password_account, monkeypatch) -> None:
     revoked: list[str] = []
 
-    async def down(email: str, accounts: list[tuple[str, str]], by: str) -> None:
+    async def down(email: str, accounts: list[tuple[str, str]], by: str, **kw: Any) -> None:
         raise RuntimeError("ClickHouse away")
 
-    async def revoke(token: str) -> bool:
+    async def revoke(token: str, **kw: Any) -> bool:
         revoked.append(token)
         return True
 
@@ -955,7 +1049,7 @@ def test_a_link_page_open_across_a_deactivation_writes_nothing(
     c = _client()
     page = _sso_round_trip(c, _start(c)["user_code"])
 
-    async def deactivated(email: str) -> bool:
+    async def deactivated(email: str, *, org: str = "") -> bool:
         return email == "bob@example.com"  # SCIM deactivated bob while the page was open
 
     monkeypatch.setattr(scim, "deactivated", deactivated)
@@ -1097,6 +1191,70 @@ def test_a_revoked_person_gets_no_dashboard_token(sso, _world, monkeypatch) -> N
     back = c.get("/oauth/callback", params={"code": "c", "state": state}, follow_redirects=False)
     assert back.status_code == 403 and "revoked" in back.text and "#token=" not in back.text
     assert [n for n, _ in _world["events"]] == ["auth.signin_denied"]
+
+
+# An account an older build let take the login handle `public`, which no token carries now.
+_RESERVED = ("public", "acme", ["public"], ["writer"])
+
+
+def _signs_in_as_public(monkeypatch) -> None:
+    async def credentials(identifier: str, password: str, **kw: Any) -> Any:
+        return _RESERVED
+
+    monkeypatch.setattr(login, "resolve_user_credentials", credentials)
+
+
+def test_a_password_sign_in_of_a_handle_no_token_carries_is_refused(monkeypatch) -> None:
+    """Fails when the account is answered 500 (the mint's error) rather than told why it
+    signs in to nothing."""
+    from fastapi import FastAPI
+
+    _signs_in_as_public(monkeypatch)
+    app = FastAPI()
+    app.include_router(login.router)
+    r = TestClient(app).post(
+        "/v1/auth/login", json={"identifier": "x@example.com", "password": "p"}
+    )
+    assert r.status_code == 403, r.text
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("AUTH_INSUFFICIENT", "public_reserved")
+    assert detail["message"] == login.RESERVED_HANDLE
+
+
+def test_an_sso_or_device_sign_in_of_a_handle_no_token_carries_is_denied(
+    _world, monkeypatch
+) -> None:
+    """Fails when the dashboard's SSO sign-in or a device sign-in of the account fails on
+    the mint, or ends in anything but a denied page that says why and ends the grant."""
+    signed_in = asyncio.run(oauth._dashboard_signed_in(_RESERVED, {"kind": "dashboard"}))
+    assert signed_in.status_code == 403 and "#token=" not in signed_in.headers.get("location", "")
+    assert "signs in to nothing" in bytes(signed_in.body).decode()
+    _signs_in_as_public(monkeypatch)
+    c = _client()
+    grant = _start(c)
+    page = _sign_in(c, grant["user_code"])
+    assert page.status_code == 403 and "signs in to nothing" in page.text
+    assert _error(_poll(c, grant["device_code"])) == "access_denied"
+    assert [n for n, _ in _world["events"]] == ["auth.signin_denied"] * 2
+
+
+def test_no_token_is_issued_on_a_grant_saved_for_a_handle_no_token_carries(_world) -> None:
+    """Fails when a code or a refresh token an older build saved for the account fails on
+    the mint, which the token endpoint answers as its own failure, rather than ending."""
+    grant: Any = {
+        "subject": "public",
+        "org": "acme",
+        "namespaces": ["public"],
+        "roles": ["writer"],
+        "upstream_refresh": "",
+        "family": "fam-public",
+    }
+    with pytest.raises(oauth.OAuthError) as refused:
+        asyncio.run(oauth.issue_tokens(grant, "some-mcp-client", since=0))
+    assert (refused.value.error, refused.value.description) == (
+        "invalid_grant",
+        login.RESERVED_HANDLE,
+    )
 
 
 def test_password_login_is_closed_under_sso(monkeypatch) -> None:
@@ -1272,7 +1430,7 @@ def test_denying_mcp_connect_sends_the_client_an_error(sso, _world) -> None:
 
 
 async def test_logout_survives_an_unreachable_identity_provider(monkeypatch) -> None:
-    async def down() -> dict[str, Any]:
+    async def down(p: Any = None) -> dict[str, Any]:
         raise httpx.ConnectError("down")
 
     monkeypatch.setattr(oidc, "_discover", down)
@@ -1315,7 +1473,7 @@ def test_only_refreshing_sign_ins_ask_for_an_idp_refresh_token(sso, monkeypatch)
     asked: dict[str, bool] = {}
 
     async def build(
-        *, redirect_uri: str, state: str, nonce: str, code_challenge: str, offline: bool
+        *, redirect_uri: str, state: str, nonce: str, code_challenge: str, offline: bool, **kw: Any
     ) -> str:
         asked[state] = offline
         return f"https://idp.example/authorize?state={state}"
@@ -1330,7 +1488,7 @@ def test_only_refreshing_sign_ins_ask_for_an_idp_refresh_token(sso, monkeypatch)
 def test_denying_after_sso_revokes_the_idp_token(sso, monkeypatch) -> None:
     revoked: list[str] = []
 
-    async def revoke(token: str) -> bool:
+    async def revoke(token: str, **kw: Any) -> bool:
         if token:  # as the real one, which does nothing for ''
             revoked.append(token)
         return True
@@ -1444,7 +1602,7 @@ def test_a_refreshed_loom_login_and_the_dashboards_sso_stay_first_party(_world) 
 def test_two_people_on_one_code_end_the_grant_for_both(_world, monkeypatch) -> None:
     mallory = ("mallory@example.com", "acme", ["mallory"], ["writer"])
 
-    async def credentials(identifier: str, password: str, *, address: str = "") -> Any:
+    async def credentials(identifier: str, password: str, *, address: str = "", **kw: Any) -> Any:
         return {"alice@example.com": _USER, "mallory@example.com": mallory}.get(identifier)
 
     monkeypatch.setattr(login, "resolve_user_credentials", credentials)
@@ -1471,7 +1629,7 @@ def test_two_people_on_one_code_end_the_grant_for_both(_world, monkeypatch) -> N
 def test_the_same_name_in_another_org_is_another_person(_world, monkeypatch) -> None:
     other_alice = ("alice@example.com", "globex", ["alice"], ["writer"])
 
-    async def credentials(identifier: str, password: str, *, address: str = "") -> Any:
+    async def credentials(identifier: str, password: str, *, address: str = "", **kw: Any) -> Any:
         return {"acme": _USER, "globex": other_alice}.get(password)
 
     monkeypatch.setattr(login, "resolve_user_credentials", credentials)
@@ -1493,7 +1651,7 @@ def test_the_same_name_in_another_org_is_another_person(_world, monkeypatch) -> 
 def test_a_refused_sso_sign_in_revokes_the_idp_token_it_got(sso, monkeypatch) -> None:
     revoked: list[str] = []
 
-    async def revoke(token: str) -> bool:
+    async def revoke(token: str, **kw: Any) -> bool:
         if token:  # as the real one, which does nothing for ''
             revoked.append(token)
         return True
@@ -1736,7 +1894,7 @@ def test_a_busy_grant_is_a_retry_not_a_refusal(_world, monkeypatch) -> None:
     c = _client()
     tokens = _signed_in_tokens(c)
 
-    async def busy(token: str, client_id: str) -> None:
+    async def busy(token: str, client_id: str, admit: object = None) -> None:
         raise claims.Busy("refresh:x")
 
     monkeypatch.setattr(_world["store"], "take_refresh", busy)
@@ -1786,7 +1944,7 @@ def test_a_refresh_after_logout_is_refused_without_a_replay_verdict(_world) -> N
 def test_a_keeper_outage_at_the_first_step_is_a_retryable_503(_world, monkeypatch) -> None:
     from server.auth import claims
 
-    async def down(d: dict[str, Any]) -> None:
+    async def down(d: dict[str, Any], **kw: Any) -> None:
         raise claims.Busy("Keeper away")
 
     monkeypatch.setattr(_world["store"], "save_device", down)
@@ -1917,7 +2075,7 @@ def test_logging_out_an_ended_session_revokes_the_idp_s_current_token(
 ) -> None:
     revoked: list[str] = []
 
-    async def idp_revoke(token: str) -> bool:
+    async def idp_revoke(token: str, **kw: Any) -> bool:
         revoked.append(token)
         return True
 
@@ -2069,7 +2227,7 @@ def idp_revokes(monkeypatch) -> list[str]:
     """The IdP refresh tokens Loom asks the identity provider to revoke."""
     revoked: list[str] = []
 
-    async def idp_revoke(token: str) -> bool:
+    async def idp_revoke(token: str, **kw: Any) -> bool:
         if token:  # oidc.revoke("") calls nothing
             revoked.append(token)
         return True
@@ -2178,7 +2336,7 @@ def test_an_idp_revocation_that_failed_is_asked_again(_world, sso, monkeypatch) 
     asked: list[str] = []
     accepts = False
 
-    async def idp_revoke(token: str) -> bool:
+    async def idp_revoke(token: str, **kw: Any) -> bool:
         asked.append(token)
         return accepts
 
@@ -2508,7 +2666,7 @@ def test_a_first_issue_past_its_deadline_puts_its_credential_back(
         _approve(c, grant["user_code"], _sign_in(c, grant["user_code"]).text)
     monkeypatch.setattr(oauth, "_REFRESH_DEADLINE_S", 0.05)
 
-    async def slow(subjects: list[str], *, issued_at: int) -> bool:
+    async def slow(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         await asyncio.sleep(1)
         return False
 
@@ -2621,7 +2779,7 @@ def test_a_logout_whose_key_read_lags_still_ends_the_key(_world, token: str) -> 
 
 
 def test_past_its_cap_a_recently_polled_device_is_still_slowed_down(monkeypatch) -> None:
-    monkeypatch.setattr(device._last_polls, "maxsize", 2)
+    monkeypatch.setattr(device._last_polls, "_maxsize", 2)
     device._last_polls.clear()
     assert [device._polled_too_soon(d) for d in ("a", "b", "c")] == [False] * 3
     assert device._polled_too_soon("c") and device._polled_too_soon("b")

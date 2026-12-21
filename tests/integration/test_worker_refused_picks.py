@@ -34,12 +34,6 @@ async def _seed(conn: Any) -> None:
     for age, org in enumerate([ACTIVE, HELD, GONE], start=1):
         due = f"now() - interval '{age} hours'"
         await conn.execute(
-            "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, "
-            "version, content_sha256, actor, source_class, audit) "
-            "VALUES ($1, 'n', 1, '-', gen_random_uuid(), 1, 'x', 'a', 'derived', '{}'::jsonb)",
-            org,
-        )
-        await conn.execute(
             "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until) "
             f"VALUES ($1, 'n', 1, 1, {due})",
             org,
@@ -95,6 +89,9 @@ async def test_the_postgres_claims_take_the_active_orgs_work(taken: Any) -> None
     assert await _claimed(taken, "knowledge_deliveries") == [ACTIVE]
     rows, parked, _ = await pg_memory.claim_outbox(10, refused=[HELD])
     assert [r["org"] for r in rows] == [ACTIVE] and parked == 0
+    # The org_delete job publishes the outbox of the org it deletes, whatever its state.
+    rows, parked, _ = await pg_memory.claim_outbox(10, refused=[], org=GONE)
+    assert [r["org"] for r in rows] == [GONE] and parked == 0
     # A suspended org's work waits in place: claimed once it is active, never a deleted one's.
     await pg_memory.claim_due(10, refused=[])
     assert await _claimed(taken, "memory_deliveries") == [ACTIVE, HELD]
@@ -117,12 +114,10 @@ async def test_the_job_queue_offers_the_active_orgs_job(taken: Any) -> None:
             next_attempt_at=now - timedelta(hours=age),
         )
         await taken.fetchrow(pg_jobs._INSERT, *pg_jobs._args(row))
-    (job,) = await pg_jobs.due(1, stale_after_s=60, refused=[HELD])
-    assert job["org"] == ACTIVE
-    assert {j["org"] for j in await pg_jobs.due(10, stale_after_s=60, refused=[])} == {
-        ACTIVE,
-        HELD,
-    }
+    (job,) = await pg_jobs.due(10, stale_after_s=60, refused=[HELD], after=ACTIVE)
+    assert job["org"] == ACTIVE  # past the active org, back to it: the others are left out
+    (job,) = await pg_jobs.due(10, stale_after_s=60, refused=[], after=ACTIVE)
+    assert job["org"] == HELD  # once active again, its turn comes
 
 
 @pytest.fixture

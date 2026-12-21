@@ -86,16 +86,20 @@ export class LoomError extends Error {
 /**
  * 5xx codes never resent, with their category: a deployment's configuration (the
  * operator's fix is named in the error, /v1/health or loom doctor), a model call that names no
- * customer (a server path to fix, not a passing fault), and a write already committed
- * whose rows are still on their way.
+ * customer (a server path to fix, not a passing fault), a write already committed whose
+ * rows are still on their way, and a model provider past the server's retry share (a
+ * resend adds to the load the share sheds).
  */
 export const NEVER_RETRIED: ReadonlyMap<string, ErrorCategory> = new Map<string, ErrorCategory>([
   ["ANALYSIS_UNAVAILABLE", "configuration"],
   ["ASSISTANT_UNAVAILABLE", "configuration"],
   ["CODED_WIDTH_MISMATCH", "configuration"],
+  ["EGRESS_REFUSED", "configuration"],
   ["GATEWAY_REQUIRED", "configuration"],
   ["MODEL_CALL_UNATTRIBUTED", "internal"],
+  ["MODEL_ENDPOINT_INSECURE", "configuration"],
   ["PUBLICATION_PENDING", "dependency"],
+  ["RETRY_BUDGET_EXHAUSTED", "dependency"],
   ["TENANCY_REFUSED", "configuration"],
 ]);
 
@@ -131,6 +135,12 @@ function fallbackClass(e: LoomError): readonly [ErrorCategory, boolean] {
 
 /** 400 / 422: the request body did not validate. */
 export class ValidationError extends LoomError {}
+/**
+ * 422 with code SECRET_REFUSED: a document write's text holds a credential-shaped value and
+ * the secret policy that applies to it is `refuse`; nothing was stored. `detail.kinds` names
+ * the detector kinds, never the values, and `detail.entry` the refused entry of a bulk write.
+ */
+export class SecretRefused extends ValidationError {}
 /** 401 / 403: no or insufficient authorization for the op / namespace. */
 export class AuthError extends LoomError {}
 /** 404: the memory, document or namespace is not there. */
@@ -153,11 +163,42 @@ export class WrongCell extends PreconditionFailed {
   }
 }
 /**
+ * 423 with code LOCKED: nothing was stored because what the call changes is locked. A
+ * memory under a lock names `refusedAction`; only its user unlocks it. A document a person
+ * protected, or an address under a protected prefix (`reason === "document_protected"`),
+ * names `protectedBy`, `protectedAt`, `refusedAction` and `prefix` (the whole namespace's
+ * is `""`, and `detail.prefix` is null when no prefix covers it): leave it and tell the
+ * user. A document mirrored from a repository file names `repo` and `repoPath`, the file
+ * to edit and commit instead. Each field is the `detail` field of that name, `""` when it
+ * has none.
+ */
+export class Locked extends LoomError {
+  readonly reason: string;
+  readonly protectedBy: string;
+  readonly protectedAt: string;
+  readonly refusedAction: string;
+  readonly prefix: string;
+  readonly repo: string;
+  readonly repoPath: string;
+
+  constructor(message: string, opts: LoomErrorOptions = {}) {
+    super(message, opts);
+    const text = (name: string): string => String(this.detail[name] ?? "");
+    this.reason = text("reason");
+    this.protectedBy = text("protected_by");
+    this.protectedAt = text("protected_at");
+    this.refusedAction = text("refused_action");
+    this.prefix = text("prefix");
+    this.repo = text("repo");
+    this.repoPath = text("repo_path");
+  }
+}
+/**
  * A request asked an op for another time (`known_as_of`, `as_of` or `version`) and the
- * answer carries no coverage block: the server that answered did not read the time
- * field, as an older build during a rolling upgrade does not, and served today's state.
- * The answer is not one for the time asked; send the request again. `fields` names the
- * time fields the request sent. Code `PAST_TIME_NOT_ANSWERED`.
+ * answer carries no coverage block for that time: the server that answered did not read
+ * the time field, as an older build during a rolling upgrade does not, and served today's
+ * state. The answer is not one for the time asked; send the request again. `fields` names
+ * the time fields the request sent. Code `PAST_TIME_NOT_ANSWERED`.
  */
 export class PastTimeNotAnswered extends LoomError {
   readonly fields: readonly string[];
@@ -165,6 +206,38 @@ export class PastTimeNotAnswered extends LoomError {
   constructor(message: string, fields: readonly string[], opts: LoomErrorOptions = {}) {
     super(message, { ...opts, code: "PAST_TIME_NOT_ANSWERED" });
     this.fields = fields;
+  }
+}
+/**
+ * A field the call sent was not applied: the server that answered does not know it, as an
+ * older build does during a rolling upgrade. `fields` names them (`field` the first);
+ * `stored` says whether a write was made without them. Retryable only when nothing was
+ * stored. Code `NOT_APPLIED`.
+ */
+export class NotAppliedError extends LoomError {
+  readonly fields: readonly string[];
+  readonly stored: boolean;
+
+  constructor(message: string, fields: readonly string[], stored: boolean, opts: LoomErrorOptions = {}) {
+    super(message, { code: "NOT_APPLIED", ...opts });
+    this.fields = fields;
+    this.stored = stored;
+    classed(this, "dependency", !stored);
+  }
+
+  get field(): string {
+    return this.fields[0] ?? "";
+  }
+}
+/**
+ * A write sent `expected_revision` and the server that answered did not check it: it
+ * stored the write unguarded (an older replica during a rolling upgrade). Read the
+ * document back and compare its revision and hash with what you meant to write. Code
+ * `GUARD_NOT_APPLIED`.
+ */
+export class OlderReplicaError extends NotAppliedError {
+  constructor(message: string, fields: readonly string[], stored: boolean, opts: LoomErrorOptions = {}) {
+    super(message, fields, stored, { ...opts, code: "GUARD_NOT_APPLIED" });
   }
 }
 /** 429: rate limited past the pacing budget; `retryAfterS` is the server's hint. */
@@ -191,7 +264,8 @@ export class IdempotentInProgress extends BackendUnavailable {
 }
 /**
  * `code` of a `BackendUnavailable` whose request got no complete response. Its message
- * names the base URL: `<op>: cannot reach <baseUrl>: …` (the connection failed),
+ * names the base URL, which holds no `user:password@`, query or fragment:
+ * `<op>: cannot reach <baseUrl>: …` (the connection failed),
  * `no response from <baseUrl>: …` or `response from <baseUrl> cut off: …` (the call may
  * have run); `.retryable` says which. Stable, so a caller can branch on it the way it
  * branches on a server `detail.code`.
@@ -219,14 +293,16 @@ export function errorFromResponse(
   const message = String(detail.message ?? "") || `${op}: HTTP ${status}`;
   const opts: LoomErrorOptions = { status, code, requestId, detail, op };
   if (status === 429) return new RateLimited(message, retryAfterS, opts);
+  if (status === 422 && code === "SECRET_REFUSED") return new SecretRefused(message, opts);
   if (status === 400 || status === 422) return new ValidationError(message, opts);
   if (status === 401 || status === 403) return new AuthError(message, opts);
   if (status === 404) return new NotFound(message, opts);
   if (status === 409 && code === "IDEMPOTENT_CONFLICT") return new IdempotentConflict(message, opts);
   if (status === 409 && code === "WRONG_CELL") return new WrongCell(message, opts);
-  // ClickHouse refused to store an override: no precondition, and not retried.
+  // The store refused an override: no precondition, and not retried.
   if (status === 409 && code === "OVERRIDE_NOT_STORED") return new LoomError(message, opts);
   if (status === 409 || status === 412) return new PreconditionFailed(message, opts);
+  if (status === 423) return new Locked(message, opts);
   if (status === 503 && code === "IDEMPOTENT_IN_PROGRESS") return new IdempotentInProgress(message, retryAfterS, opts);
   if (status >= 500) return new BackendUnavailable(message, opts);
   return new LoomError(message, opts);
@@ -261,7 +337,7 @@ interface ErrorLike {
 }
 
 // How deep connectFailed follows `cause` and `errors` before giving up.
-const CAUSE_DEPTH = 4;
+export const CAUSE_DEPTH = 4;
 
 /**
  * Whether `e`, or an error it wraps, is a failure to connect: the request never left, so

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from server.core.org_names import DISPLAY_NAME_MAX_BYTES, OrgOrigin
+from server.core.org_names import DISPLAY_NAME_MAX_BYTES, OrgOrigin, OrgState
 
 _NAME = "The org's name."
 
@@ -14,8 +14,9 @@ _NAME = "The org's name."
 class Org(BaseModel):
     name: str = Field(description=_NAME)
     state: str = Field(
-        description="`active`. A state a later build writes is refused by the org's cell "
-        "like a suspended org (403 `ORG_SUSPENDED`)."
+        description="`active`, `suspended`, `deleting` or `deleted`: every state but "
+        "`active`, and one a later build writes, refuses every call and worker pass "
+        "(403 `ORG_SUSPENDED`)."
     )
     display_name: str = Field(description="The name shown for the org.")
     legacy_name: bool = Field(
@@ -39,6 +40,19 @@ class Org(BaseModel):
     )
     claimed_at: str | None = Field(
         description="When the last owner claim was redeemed (ISO 8601); null while unclaimed."
+    )
+    suspended_at: str | None = Field(
+        default=None,
+        description="When the org was suspended (ISO 8601); null while it is active.",
+    )
+    deleting_at: str | None = Field(
+        default=None,
+        description="When org.delete started the org's deletion (ISO 8601); null before.",
+    )
+    deleted_at: str | None = Field(
+        default=None,
+        description="When nothing of the org was left and it became `deleted` (ISO 8601); "
+        "null before.",
     )
 
 
@@ -88,12 +102,37 @@ class OrgUpdateInput(BaseModel):
         description="Issue a new owner claim, which replaces any unredeemed one; on a claimed "
         "org its redeem adds one more org admin.",
     )
+    state: OrgState | None = Field(
+        default=None,
+        description="`suspended`, which a token acting in the org cannot set (422), refuses "
+        "every call and worker pass in it, deleting nothing; `active` serves it again.",
+    )
+    add_org_admin: str = Field(
+        default="",
+        max_length=320,
+        description="An account of this org, by its subject, to make org admin: it carries "
+        "org_admin from its next sign-in. Empty makes none.",
+    )
     remove_org_admin: str = Field(
         default="",
         max_length=320,
-        description="A subject an owner claim made org admin: revoked, and its tokens that "
-        "carry org_admin in this org and were issued before now end, so it signs in again "
-        "as a writer. Empty removes none.",
+        description="An org admin's subject: revoked, the org's last one included, and its "
+        "tokens that carry org_admin in this org and were issued before now end, so it signs "
+        "in again as a writer. Empty removes none.",
+    )
+
+
+class OrgDeleteInput(BaseModel):
+    name: str = Field(min_length=1, max_length=2048, description=_NAME)
+    immediate: bool = Field(
+        default=False,
+        description="Delete now, before the grace after the suspension "
+        "(`LOOM_ORG_DELETE_GRACE_DAYS`, 30 days by default) ends; needs a `reason`.",
+    )
+    reason: str = Field(
+        default="",
+        max_length=500,
+        description="Why the org is deleted, kept in the audit rows; needed with `immediate`.",
     )
 
 
@@ -116,3 +155,9 @@ class OrgListInput(BaseModel):
 class OrgListOutput(BaseModel):
     orgs: list[Org] = Field(description="The page, in name order.")
     next_cursor: str = Field(description="Pass as `cursor` for the next page; empty at the end.")
+    unregistered: list[str] = Field(
+        default_factory=list,
+        description="With no router: orgs that hold namespaces and have no directory row, "
+        "since such an org serves as its tokens' claim. On the first page with no filter, in "
+        "name order, at most 500. `org.create` of one registers it and issues its owner claim.",
+    )

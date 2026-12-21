@@ -49,7 +49,7 @@ vi.mock("../api", async (importOriginal) => {
     listMemories: vi.fn(async (_id: unknown, _limit?: number, opts?: { contains?: string }) =>
       opts?.contains
         ? {
-            entries: [entry("newer_azure"), entry("older_azure")],
+            entries: [{ ...entry("newer_azure"), session_id: "s1" }, entry("older_azure")],
             total: 2,
             today: 0,
             truncated: false,
@@ -117,19 +117,38 @@ describe("Recall Lab and the Memories list", () => {
     render(<Recent />);
     await screen.findByText("blob_storage");
     await userEvent.type(screen.getByLabelText("Search memories"), "Azure");
-    await waitFor(() => expect(shownKeys()).toEqual(["newer_azure", "older_azure", "blob_storage"]), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(shownKeys()).toEqual(["newer_azure", "older_azure", "blob_storage"]));
     const memories = shownKeys();
+    await waitFor(() =>
+      expect(vi.mocked(listMemories).mock.calls.some(([, , opts]) => opts?.contains === "Azure")).toBe(true),
+    );
+    const request = vi.mocked(listMemories).mock.calls.find(([, , opts]) => opts?.contains)?.[0];
+    expect(request).toMatchObject({ user_id: "*", session_id: "*" });
+    vi.mocked(listMemories).mockClear();
     cleanup();
 
     useStore.setState({ view: "recall" });
     render(<RecallLab />);
     await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
-    await waitFor(() => expect(shownKeys()).toEqual(memories), { timeout: 3000 });
+    await waitFor(() => expect(shownKeys()).toEqual(memories));
+    expect(vi.mocked(listMemories).mock.calls[0]?.[0]).toEqual(request);
     // The keyword rows say why they lead; the ranked one says what ranked it.
     expect(screen.getAllByText("keyword match")).toHaveLength(2);
     expect(screen.getAllByText("semantic +0.60")).toHaveLength(2);
+  });
+
+  it("keeps both reads in the session a proxy token requires", async () => {
+    useStore.setState({ view: "recall", whoami: { ...admin, read_scope: "own_session", read_user_pinned: true } });
+    render(<RecallLab />);
+    await userEvent.type(screen.getByLabelText("Session id"), "s1{Enter}");
+    await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
+    await waitFor(() => expect(listMemories).toHaveBeenCalled());
+    const keyword = vi.mocked(listMemories).mock.calls[0]?.[0];
+    const ranked = vi.mocked(searchMemory).mock.calls[0]?.[2];
+    expect(keyword?.session_id).toBe("s1");
+    expect(keyword?.user_id).toBeUndefined();
+    expect(ranked?.session_id).toBe("s1");
+    expect(ranked?.user_id).toBeUndefined();
   });
 
   it("shows one row for a memory the keyword read and a legacy ranked hit both hold", async () => {
@@ -145,7 +164,7 @@ describe("Recall Lab and the Memories list", () => {
     useStore.setState({ view: "recall" });
     render(<RecallLab />);
     await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
-    await screen.findByText("keyword match", {}, { timeout: 3000 });
+    await screen.findByText("keyword match");
     await waitFor(() => expect(screen.getAllByText("older_azure")).toHaveLength(1));
     // The merged row keeps the ranked hit's score.
     await waitFor(() => expect(screen.getByText("0.900")).toBeTruthy());
@@ -172,7 +191,7 @@ describe("Recall Lab and the Memories list", () => {
     useStore.setState({ view: "recall" });
     render(<RecallLab />);
     await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
-    await screen.findByText("Azure cache uses provider B", {}, { timeout: 3000 });
+    await screen.findByText("Azure cache uses provider B");
     await waitFor(() => expect(screen.getByText("Azure cache uses provider A")).toBeTruthy());
     expect(screen.getAllByText("older_azure")).toHaveLength(2);
     expect(screen.getAllByText("0.900")).toHaveLength(1); // the score stays on the ranked hit's own row
@@ -195,7 +214,7 @@ describe("Recall Lab and the Memories list", () => {
     useStore.setState({ view: "recall" });
     render(<RecallLab />);
     await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
-    await waitFor(() => expect(screen.getAllByText("older_azure")).toHaveLength(2), { timeout: 3000 });
+    await waitFor(() => expect(screen.getAllByText("older_azure")).toHaveLength(2));
   });
 
   it("does not merge a named-writer hit that holds another revision", async () => {
@@ -215,7 +234,7 @@ describe("Recall Lab and the Memories list", () => {
     useStore.setState({ view: "recall" });
     render(<RecallLab />);
     await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
-    await screen.findByText("Azure cache uses provider B", {}, { timeout: 3000 });
+    await screen.findByText("Azure cache uses provider B");
     expect(screen.getByText("Azure cache uses provider A")).toBeTruthy();
     const keys = screen.getAllByRole("button", { name: "older_azure" }) as HTMLButtonElement[];
     expect(keys).toHaveLength(2);
@@ -236,7 +255,7 @@ describe("Recall Lab and the Memories list", () => {
     useStore.setState({ view: "recall" });
     render(<RecallLab />);
     await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
-    await waitFor(() => expect(screen.getAllByText("older_azure")).toHaveLength(2), { timeout: 3000 });
+    await waitFor(() => expect(screen.getAllByText("older_azure")).toHaveLength(2));
   });
 
   it("keeps a legacy hit as a preview when several keyword rows share its key", async () => {
@@ -255,7 +274,7 @@ describe("Recall Lab and the Memories list", () => {
     useStore.setState({ view: "recall" });
     render(<RecallLab />);
     await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
-    await waitFor(() => expect(screen.getAllByText("older_azure")).toHaveLength(3), { timeout: 3000 });
+    await waitFor(() => expect(screen.getAllByText("older_azure")).toHaveLength(3));
     // the lookup finds two rows at the hit's revision and names no writer
     await waitFor(() => expect(vi.mocked(listMemories)).toHaveBeenCalledTimes(2));
   });
@@ -275,7 +294,7 @@ describe("Recall Lab and the Memories list", () => {
     useStore.setState({ view: "recall" });
     render(<RecallLab />);
     await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
-    await waitFor(() => expect(screen.getAllByText("older_azure")).toHaveLength(2), { timeout: 3000 });
+    await waitFor(() => expect(screen.getAllByText("older_azure")).toHaveLength(2));
     expect(screen.getAllByText("0.900")).toHaveLength(1);
   });
 
@@ -290,7 +309,7 @@ describe("Recall Lab and the Memories list", () => {
     useStore.setState({ view: "recall" });
     render(<RecallLab />);
     await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
-    expect(await screen.findByText("solo_azure", {}, { timeout: 3000 })).toBeTruthy();
+    expect(await screen.findByText("solo_azure")).toBeTruthy();
   });
 
   it("shows a high keyword match as sensitive, not as an empty row", async () => {
@@ -304,7 +323,7 @@ describe("Recall Lab and the Memories list", () => {
     useStore.setState({ view: "recall" });
     render(<RecallLab />);
     await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
-    expect(await screen.findByText("Sensitive: open it to read", {}, { timeout: 3000 })).toBeTruthy();
+    expect(await screen.findByText("Sensitive: open it to read")).toBeTruthy();
   });
 
   it("keep the keyword rows when the ranked search fails", async () => {
@@ -312,7 +331,7 @@ describe("Recall Lab and the Memories list", () => {
     useStore.setState({ view: "recall" });
     render(<RecallLab />);
     await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
-    await waitFor(() => expect(shownKeys()).toEqual(["newer_azure", "older_azure"]), { timeout: 3000 });
+    await waitFor(() => expect(shownKeys()).toEqual(["newer_azure", "older_azure"]));
     expect(screen.getByText(/Ranked search failed .*; showing the keyword matches only\./)).toBeInTheDocument();
   });
 
@@ -322,7 +341,7 @@ describe("Recall Lab and the Memories list", () => {
     fireEvent.change(screen.getByLabelText("Recall query"), {
       target: { value: "  tag:prod  Azure\tblob  agent:ci " },
     });
-    await waitFor(() => expect(searchMemory).toHaveBeenCalled(), { timeout: 3000 });
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled());
     expect(vi.mocked(searchMemory).mock.calls.at(-1)?.[1]).toBe("Azure blob");
     const contains = vi
       .mocked(listMemories)

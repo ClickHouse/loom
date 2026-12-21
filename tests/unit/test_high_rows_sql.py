@@ -15,6 +15,7 @@ from server.memory import store as memory_repo
 from server.memory.store.reads import CONTAINS_PREDICATE
 from server.memory.store.rows import MemoryRow
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.proposal_history import no_text_history
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -240,6 +241,7 @@ async def test_a_proposal_lists_a_high_row_without_its_preview(monkeypatch) -> N
     monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
     monkeypatch.setattr(proposals, "policy_for", _policy)
     monkeypatch.setattr(proposals, "graded_counts", _empty)
+    no_text_history(monkeypatch)
     monkeypatch.setattr(proposals_ops, "_usage_counts", _empty)
     out = await proposals_ops.handle_memory_proposals(MemoryProposalsInput(org="o", namespace="n"))
     previews = {p.memory_key: p.value_preview for p in out.proposals}

@@ -31,9 +31,7 @@ def clean_runtime(monkeypatch: pytest.MonkeyPatch):
     gate = ModelWorkGate()
     monkeypatch.setattr(runtime, "get_model_work_gate", lambda: gate)
     monkeypatch.setattr(runtime, "_refresh_calibration", AsyncMock())
-    install_provider_keys({})
     yield
-    install_provider_keys({})
     runtime.llm_client.reset()
     runtime.embedder.reset()
 
@@ -153,6 +151,75 @@ def test_openai_only_setup_clears_mixed_provider_job_defaults() -> None:
     assert all(value in ("openai", "gpt-test", "") for value in resolved.values())
     assert provider_key("openai") == "one-test-key"
     assert saved_key_presence() == {"openai": True}
+
+
+def test_embedding_only_save_restores_every_startup_llm_setting() -> None:
+    s = runtime.settings
+    s.llm_provider, s.llm_model = "local", "custom:small"
+    s.local_llm_base_url = "http://localhost:8080/v1"
+    s.memory_extract_verify_models = ""
+    s.code_ask_llm_model = "custom:large"
+    before = runtime.environment_settings()
+    assert "local_llm_base_url" not in before
+    runtime.apply_configuration(setup_input())
+    setup = ProviderSetupInput.model_validate(
+        {"embedding": {"provider": "local", "model": "local"}}
+    )
+    runtime.apply_configuration(setup)
+    for name in runtime.llm_setup_settings("", "", {}, []):
+        assert getattr(s, name) == before[name]
+    assert s.llm_provider_source() == before["_llm_provider_source"]
+    assert s.local_llm_base_url == "http://localhost:8080/v1"
+    assert s.embedding_provider == "local"
+
+
+def test_local_llm_uses_the_saved_root_until_replaced_or_reset() -> None:
+    s = runtime.settings
+    before = s.local_llm_base_url
+    root = "http://127.0.0.1:8080/v1"
+    local = ProviderSetupInput.model_validate(
+        {
+            "llm": {"provider": "local", "model": "custom:small", "base_url": root},
+            "embedding": {"provider": "local", "model": "local"},
+        }
+    )
+    runtime.apply_configuration(local)
+    assert (s.llm_provider, s.llm_model, s.local_llm_root()) == ("local", "custom:small", root)
+    assert s.local_llm_base_url == before
+    assert ("Models & keys", root) in s.model_endpoints()
+    runtime.apply_configuration(setup_input())
+    assert s.local_llm_root() == before
+    runtime.apply_configuration(local)
+    s.local_llm_base_url = "http://localhost:9000/v1"
+    assert s.local_llm_root() == root
+    runtime.apply_environment_configuration()
+    assert s.local_llm_root() == "http://localhost:9000/v1"
+
+
+@pytest.mark.parametrize("embedding_only", [False, True])
+def test_drift_recovery_names_the_saved_embedder_while_it_overrides_the_environment(
+    embedding_only: bool,
+) -> None:
+    state = HealthState(config_drift=("LOOM_EMBEDDING_MODEL differs",))
+    setup = setup_input()
+    if embedding_only:
+        setup.llm = None
+    runtime.apply_configuration(setup)
+    saved = {p.code: p for p in collect_problems(runtime.settings, state)}
+    assert "restore the published environment" in saved["config_drift"].fix
+    assert "Models & keys" in saved["config_drift"].fix
+    assert "publish --yes" not in saved["config_drift"].fix
+    assert "loom reembed" not in saved["config_drift"].fix
+
+    mismatch = HealthState(width_mismatches={"loom.memory_embeddings.embedding": (384, 3072)})
+    [width] = [
+        p for p in collect_problems(runtime.settings, mismatch) if p.code == "coded_width_mismatch"
+    ]
+    assert "Models & keys" in width.fix
+
+    runtime.apply_environment_configuration()
+    restored = {p.code: p for p in collect_problems(runtime.settings, state)}
+    assert "loom deployment publish --yes" in restored["config_drift"].fix
 
 
 def test_environment_reset_restores_models_and_removes_saved_credentials(monkeypatch):
@@ -451,6 +518,70 @@ def _behind_the_gateway(settings) -> None:
     settings.anthropic_base_url = "https://gateway.example"
 
 
+def test_live_settings_check_the_dashboard_llm_against_the_gateway(monkeypatch):
+    s = runtime.settings
+    _behind_the_gateway(s)
+    s.local_llm_base_url = "http://localhost:8080/v1"
+    s.model_endpoint_insecure_allowed = '{"gateway.example":"local server"}'
+    setup = ProviderSetupInput.model_validate(
+        {
+            "llm": {
+                "provider": "local",
+                "model": "custom:3b",
+                "base_url": "https://gateway.example/v1",
+            },
+            "embedding": {"provider": "local", "model": "local"},
+        }
+    )
+    runtime.apply_configuration(setup)
+    monkeypatch.setattr(runtime.settings_overrides, "settings", s)
+    assert runtime.settings_overrides.check("memory_ask_recency_weight", 0.5) == 0.5
+
+
+@pytest.mark.asyncio
+async def test_live_host_permission_holds_and_releases_the_same_saved_revision(monkeypatch):
+    setup = ProviderSetupInput.model_validate(
+        {
+            "llm": {"provider": "local", "model": "custom", "base_url": "http://models.example/v1"},
+            "embedding": {"provider": "local", "model": "local"},
+        }
+    )
+    rows = [{"config_id": "saved", "state": "active", "version": 1, "envelope": "sealed"}]
+    monkeypatch.setattr(runtime, "open_configuration", Mock(return_value=setup))
+    allowed = '{"models.example":"model server"}'
+    runtime.settings.model_endpoint_insecure_allowed = allowed
+    await runtime.load_active_configuration(rows)
+    gate = runtime.get_model_work_gate()
+    assert not gate.closed
+    runtime.settings.model_endpoint_insecure_allowed = "{}"
+    await runtime.load_active_configuration(rows)
+    assert gate.closed and "LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED" in gate.refusal
+    runtime.settings.model_endpoint_insecure_allowed = allowed
+    await runtime.load_active_configuration(rows)
+    assert not gate.closed and not runtime.refused_configuration()
+
+
+def test_saved_local_server_must_still_be_allowed_and_on_the_required_gateway():
+    s = runtime.settings
+    _behind_the_gateway(s)
+    root = "https://gateway.example/v1"
+    setup = ProviderSetupInput.model_validate(
+        {
+            "llm": {"provider": "local", "model": "custom:3b", "base_url": root},
+            "embedding": {"provider": "local", "model": "local"},
+        }
+    )
+    s.local_llm_base_url = "http://localhost:8080/v1"
+    s.model_endpoint_insecure_allowed = '{"gateway.example":"local server"}'
+    assert runtime.gateway_refusal(setup) == ""
+    s.model_endpoint_insecure_allowed = "{}"
+    assert "LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED" in runtime.gateway_refusal(setup)
+    s.local_llm_base_url = root
+    assert setup.llm
+    setup.llm.base_url = "http://localhost:8080/v1"
+    assert "saved local LLM base URL" in runtime.gateway_refusal(setup)
+
+
 @pytest.mark.asyncio
 async def test_saved_native_llm_is_refused_when_restart_requires_gateway(monkeypatch):
     saved = ProviderSetupInput.model_validate(
@@ -595,13 +726,14 @@ async def test_a_refused_rebuilt_configuration_with_another_embedding_keeps_mode
         ) == before
         assert runtime._applied_version == ""
     assert "Gemini" in runtime.refused_configuration()
-    codes = {
-        p.code
-        for p in collect_problems(
-            s, HealthState(refused_configuration=runtime.refused_configuration())
-        )
-    }
-    assert "model_configuration_refused" in codes
+    state = HealthState(
+        refused_configuration=runtime.refused_configuration(),
+        config_drift=("LOOM_EMBEDDING_MODEL differs",),
+    )
+    problems = {p.code: p for p in collect_problems(s, state)}
+    assert "model_configuration_refused" in problems
+    assert "Models & keys" in problems["config_drift"].fix
+    assert "publish --yes" not in problems["config_drift"].fix
 
 
 def test_a_reset_to_the_environment_clears_a_refused_configuration(monkeypatch) -> None:
@@ -635,3 +767,61 @@ async def test_a_refresh_pass_reads_the_configurations_once(monkeypatch) -> None
         await runtime.refresh_loop()
     assert reads.await_count == 1
     retire.assert_awaited_once()  # the coordinator's step ran on that one read
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parent_state", ["active", "environment", None])
+async def test_a_discarded_change_reopens_on_the_parent_settings(monkeypatch, parent_state):
+    """The failed id committed again as its parent is the matching commit every
+    process holding it waits for; serving settings follow parent_id to the
+    parent's own rebuild recipe."""
+    from server.insights.domain.provider_setup import discarded_row
+
+    parent = prepared_serving_row() if parent_state else None
+    if parent_state == "environment":
+        space = setup_input().embedding
+        environment = {
+            **runtime.environment_settings(),
+            "embedding_provider": space.provider,
+            "embedding_model": space.model,
+            "embedding_dim": space.dimensions,
+            "embedding_base_url": space.base_url,
+            "embedding_send_dimensions": space.send_dimensions,
+        }
+        monkeypatch.setattr(
+            runtime, "environment_embedding", lambda: runtime._embedding_target(setup_input())
+        )
+        progress = json.loads(parent["progress"])
+        parent = {
+            **parent,
+            "state": "environment",
+            "envelope": "",
+            "progress": json.dumps(
+                {**progress, "action": "environment", "environment": json.dumps(environment)}
+            ),
+        }
+    failed = {
+        "config_id": str(uuid4()),
+        "parent_id": parent["config_id"] if parent else "00000000-0000-0000-0000-000000000000",
+        "state": "failed",
+        "envelope": "new-saved",
+        "progress": json.dumps({"phase": "rebuild", "cursor": 5, "recipe": {"views": "x"}}),
+        "error_code": "rebuild_rebuild_failed",
+        "created_at": "kept",
+        "version": 150,
+    }
+    rows = [failed, *([parent] if parent else [])]
+    monkeypatch.setattr(runtime, "configurations", AsyncMock(side_effect=lambda: rows))
+    monkeypatch.setattr(runtime, "open_configuration", Mock(return_value=setup_input()))
+    runtime.settings.code_search_vector_model_default = "prefix:512:old-model"
+    await runtime.load_active_configuration()
+    assert runtime.get_model_work_gate().closed
+    rows[:] = [discarded_row(failed, parent, 151), *([parent] if parent else [])]
+    await runtime.load_active_configuration()
+    assert not runtime.get_model_work_gate().closed
+    assert runtime._maintenance_config_id is None
+    assert runtime._applied_version == "151"
+    if parent_state:
+        assert runtime.settings.code_search_vector_model_default == "prefix:512:text-embedding-test"
+    if parent_state == "active":
+        runtime.open_configuration.assert_called_with("saved")

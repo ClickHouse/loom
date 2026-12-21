@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from server.core import pg
 from server.core.ch import get_client
 from server.core.naming import SENTINEL
 from server.identity.app.request_scope import request_scope
@@ -17,6 +18,7 @@ from server.memory.api.models_search import SEARCH_BODY_BUDGET_MAX
 from server.memory.app.read_receipts import note_memory, note_row
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.tiers import _reader_user_id
+from server.memory.app.search_tag_filter import RowTags, stamp_row_tags, tags_of_hit
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
 from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.decision_schema import is_whole_row
@@ -25,6 +27,8 @@ from server.memory.domain.memory_kinds import served_by_its_head
 from server.memory.domain.search_types import is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import live_sha256, row_content_sha256
+from server.memory.store import pg_memory
+from server.memory.store.usage import LABEL_KEPT, USAGE_WINDOW, usage_window_params
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -56,20 +60,28 @@ def _resolve_relative_words(hits: list[Any]) -> None:
             continue
 
 
+def _usage_scope(input: Any) -> dict[str, Any]:
+    """The reader's user (`uid`) and session (`sid`), each when the read is bounded to it."""
+    params: dict[str, Any] = {}
+    if getattr(input, "user_id", None) is not None:
+        params["uid"] = str(input.user_id)
+    if getattr(input, "session_id", None) is not None:
+        params["sid"] = str(input.session_id)
+    return params
+
+
 # `include_usage`: the served fact keys' newest live row per key (the row recall credit
 # lands on), its pin and write-time counters, and every live row id of the key so the
 # ledger sums cover the session copies too — the copies the read may see: a user- or
-# session-scoped read sums only its own user's (session's) rows.
-def _usage_rows_sql(input: Any) -> tuple[str, dict[str, Any]]:
+# session-scoped read sums only its own user's (session's) rows. Under Postgres the
+# same rows come from the heads (`pg_memory.usage_rows`).
+def _usage_rows_sql(scope_params: dict[str, Any]) -> str:
     scope = ""
-    params: dict[str, Any] = {}
-    if getattr(input, "user_id", None) is not None:
+    if "uid" in scope_params:
         scope += " AND user_id = {uid:String}"
-        params["uid"] = str(input.user_id)
-    if getattr(input, "session_id", None) is not None:
+    if "sid" in scope_params:
         scope += " AND session_id = {sid:String}"
-        params["sid"] = str(input.session_id)
-    sql = f"""
+    return f"""
     SELECT namespace, memory_key,
            groupArray(toString(memory_id)) AS mids,
            max(pinned) AS pinned,
@@ -80,23 +92,31 @@ def _usage_rows_sql(input: Any) -> tuple[str, dict[str, Any]]:
       AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{scope}
     GROUP BY namespace, memory_key
 """
-    return sql, params
 
 
 # The usage ledger's sums for those ids: a primary-key read on
-# (org, namespace, memory_id); `recall` (the bulk of the table) is not summed.
-_USAGE_COUNTS_SQL = """
-    SELECT namespace, toString(memory_id) AS mid,
-           sumIf(event_count, event_type = 'used') AS used_count,
-           sumIf(event_count, event_type = 'used_cited') AS used_cited_count,
-           sumIf(event_count, event_type = 'harm') AS harm_count,
-           sumIf(event_count, event_type = 'evidence') AS evidence_count,
-           sumIf(event_count, event_type = 'acted') AS acted_count
-    FROM loom.memory_usage_events
-    WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-      AND memory_id IN {ids:Array(UUID)}
-      AND event_type IN ('used', 'used_cited', 'harm', 'evidence', 'acted')
-    GROUP BY namespace, memory_id
+# (org, namespace, memory_id); `recall` (the bulk of the table) is not summed. Each
+# credit counts inside the usage window while it holds its label, and at least zero: a
+# retention change can take an over-cancel's put-back and keep its compensations.
+_USAGE_COUNTS_SQL = f"""
+    SELECT namespace, mid,
+           sumIf(credit, event_type = 'used') AS used_count,
+           sumIf(credit, event_type = 'used_cited') AS used_cited_count,
+           sumIf(credit, event_type = 'harm') AS harm_count,
+           sumIf(credit, event_type = 'evidence') AS evidence_count,
+           sumIf(credit, event_type = 'acted') AS acted_count
+    FROM (
+        SELECT namespace, toString(memory_id) AS mid, event_type,
+               greatest(sum(event_count), 0) AS credit
+        FROM loom.memory_usage_events
+        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+          AND memory_id IN {{ids:Array(UUID)}}
+          AND event_type IN ('used', 'used_cited', 'harm', 'evidence', 'acted')
+          AND {USAGE_WINDOW}
+        GROUP BY namespace, memory_id, event_type, credited_at
+        HAVING {LABEL_KEPT}
+    )
+    GROUP BY namespace, mid
 """
 
 
@@ -142,10 +162,20 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
     folded_by_key: dict[tuple[str, str], int] = {}
     try:
         ch = get_client()
-        rows_sql, scope_params = _usage_rows_sql(input)
-        rows = await ch.query_all(
-            rows_sql, {"org": input.org, "nss": nss, "keys": keys, **scope_params}
-        )
+        scope_params = _usage_scope(input)
+        if pg.enabled():
+            rows = await pg_memory.usage_rows(
+                input.org,
+                nss,
+                keys,
+                user_id=scope_params.get("uid"),
+                session_id=scope_params.get("sid"),
+            )
+        else:
+            rows = await ch.query_all(
+                _usage_rows_sql(scope_params),
+                {"org": input.org, "nss": nss, "keys": keys, **scope_params},
+            )
         key_of_mid: dict[tuple[str, str], tuple[str, str]] = {}
         for r in rows:
             ns, key = str(r["namespace"]), str(r["memory_key"])
@@ -155,7 +185,12 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
         if key_of_mid:
             counts = await ch.query_all(
                 _USAGE_COUNTS_SQL,
-                {"org": input.org, "nss": nss, "ids": [m for _ns, m in key_of_mid]},
+                {
+                    "org": input.org,
+                    "nss": nss,
+                    "ids": [m for _ns, m in key_of_mid],
+                    **usage_window_params(),
+                },
             )
             for c in counts:
                 owner = key_of_mid.get((str(c["namespace"]), str(c["mid"])))
@@ -226,11 +261,14 @@ async def _fill_hit_tags(
     or anchor row (dense, lexical, key-match, anchor, digest descent, tiers) selects the
     row's tags and stamps them on the hit (`_row_tags`). A fact hit without them, a row on
     a page parked without its tags, is point-read here in one statement over the served
-    keys only, and chunk / digest / derived hits read as []. Off (the default) this
-    touches nothing, so a client that never asked sees its payload unchanged. Fail-open:
-    a failed read leaves [] on the gaps rather than failing the search; `work["tags_unread"]`
-    counts the fact hits whose tags were not read (a failed read, or a key it missed);
-    a parked page, which reports no work, passes no `work`."""
+    keys only, and stamped when the read tells its row from another writer's under the key
+    (`tags_of_hit`); chunk / digest / derived hits read as []. Off (the default) this
+    touches nothing, so a client that never asked sees its payload unchanged. Fail-open: a
+    failed read leaves [] on the gaps rather than failing the search, and stamps nothing,
+    so a scope check still sees the tags as unread (`serve_line.drop_out_of_line`);
+    `work["tags_unread"]` counts the fact hits whose tags were not read (a failed read, or
+    a row it missed or could not tell apart); a parked page, which reports no work, passes
+    no `work`."""
     if not bool(getattr(input, "include_tags", False)) or not hits:
         return 0
     # A hit whose leg read the row's tags (`_row_tags`) needs no
@@ -245,7 +283,7 @@ async def _fill_hit_tags(
         # loom.shared holds no tags; a read by a governed hit's key would return other rows'
         and not getattr(h, "governed", None)
     ]
-    by_key: dict[tuple[str, str], list[str]] = {}
+    by_key: RowTags = {}
     if gaps:
         nss = sorted(
             {str(getattr(h, "namespace", "") or input.namespace) for h in gaps}
@@ -257,19 +295,20 @@ async def _fill_hit_tags(
             degradations.partial("memory.search", "tags_unread", e)
             log.warning("memory.search: include_tags read failed: %s", e)
             by_key = {}
+        unread = 0
+        for h in gaps:
+            got = tags_of_hit(h, by_key, input.namespace)
+            if got is None:
+                unread += 1
+            else:
+                stamp_row_tags(h, got)
         if work is not None:
-            work["tags_unread"] = sum(
-                (str(getattr(h, "namespace", "") or input.namespace), str(h.memory_key))
-                not in by_key
-                for h in gaps
-            )
+            work["tags_unread"] = unread
     filled = 0
     for h in hits:
         if getattr(h, "tags", None) is not None:
             continue
-        ns = str(getattr(h, "namespace", "") or input.namespace)
-        stamped = getattr(h, "_row_tags", None)
-        got = list(stamped) if stamped is not None else by_key.get((ns, str(h.memory_key)))
+        got = getattr(h, "_row_tags", None)
         try:
             h.tags = list(got) if got else []
         except Exception:  # noqa: BLE001 — only a foreign hit type refuses the field
@@ -280,17 +319,17 @@ async def _fill_hit_tags(
 
 
 def _get_call(h: Any, input: Any) -> str:
-    """The `memory.get` call that reads `h`'s row, or "" for a shared row, whose copy is in
-    loom.shared, which no client read reaches by key. memory.get reads the addressed
-    namespace as the caller's agent, user '-' and session '-' unless the call names others,
-    and its first read is of that identity (`handlers._point_lookup`); its fallback reads
-    the newest row of the key, which one key's other writers and sessions can hold. So the
-    call names the row's namespace, its agent, and its user and session where they are not
-    '-'. The namespace is named even when it is the addressed one: the client that follows
-    the call (an MCP tool, a hook) fills a missing one with its own default, which need not
-    be the namespace the search addressed. Every MCP toolset lists `agent`, `user_id` and
-    `session_id` on `loom_memory_get` (`mcp_tools._with_identity`), so a model can pass
-    what the call names."""
+    """The `memory.get` call that reads `h`'s row, or "" for a shared row, whose copy no
+    client read reaches by key. memory.get reads the addressed namespace as the caller's
+    agent, user '-' and session '-' unless the call names others, and its first read is of
+    that identity (`handlers._point_lookup`); its fallback reads the newest row of the key,
+    which one key's other writers and sessions can hold. So the call names the row's
+    namespace, its agent, and its user and session where they are not '-'. The namespace is
+    named even when it is the addressed one: the client that follows the call (an MCP tool,
+    a hook) fills a missing one with its own default, which need not be the namespace the
+    search addressed. Every MCP toolset lists `agent`, `user_id` and `session_id` on
+    `loom_memory_get` (`mcp_tools._with_identity`), so a model can pass what the call
+    names."""
     if is_shared_row(h):
         return ""
     who = getattr(h, "_row_identity", None)
@@ -323,7 +362,7 @@ def _call_value(value: str) -> str:
 
 @dataclass(frozen=True)
 class _Copy:
-    """A shared row's copy in loom.shared, as a body read returned it."""
+    """A shared row's copy, as a body read returned it (`shared_repo.shared_values`)."""
 
     namespace: str
     text: str
@@ -339,23 +378,24 @@ _Bodied = list[tuple[Any, str | None, int, Any]]
 async def _expand_unit_bodies(
     hits: list[Any], input: Any, prefer_entities: list[str] | None = None
 ) -> tuple[int, int, int]:
-    """bodies="unit", and "source" before its passages: replace each hit's clip with the STORED
-    VALUE, in the order the hits are served (`kinds_first` included), until `body_budget_tokens`
-    (len/4) is spent; hits past the budget keep the clip, get body_truncated=True and a `next`
-    naming the memory.get that reads that row (`_get_call`). A row of loom.memory is read under
-    the identity its hit names. A shared row is read from its copy in loom.shared by key, since
-    a read of its key in loom.memory answers with another row; a governed hit carries its whole
-    value already. Past the budget a shared row keeps its clip (a governed one is cut to it),
-    and its `next` names no memory.get, which reads no copy (`_spend_bodies` says what it
-    names). A record (a row of loom.memory_records) keeps the text its leg read from its own
-    row, as a chunk / summary / code hit keeps its excerpt. A hit no read answers for keeps its
-    excerpt, marked body_truncated when it is as long as the write-time clip; so does a shared
-    copy whose text reads as high, judged by its text alone, which still takes its room in the
-    budget. One bulk read per distinct (namespace, identity), and one per namespace of shared
-    rows. Fail-open: a read error leaves each hit its clip, marked as one no read returned. A
-    pass merged into its parent (the iterative retry) reads none: the parent reads every row it
-    serves, and spends its budget on them in its own order. Returns (bodies_returned,
-    bodies_elided, tokens_returned)."""
+    """bodies="unit", and "source" before its passages: replace each hit's clip with the
+    STORED VALUE, in the order the hits are served (`kinds_first` included), until
+    `body_budget_tokens` (len/4) is spent; hits past the budget keep the clip, get
+    body_truncated=True and a `next` naming the memory.get that reads that row
+    (`_get_call`). A row of loom.memory is read under the identity its hit names. A shared
+    row is read from its copy by key (loom.shared, or the shared head under the Postgres
+    authority), since a read of its key in loom.memory answers with another row; a governed
+    hit carries its whole value already. Past the budget a shared row keeps its clip (a
+    governed one is cut to it), and its `next` names no memory.get, which reads no copy
+    (`_spend_bodies` says what it names). A record (a row of loom.memory_records) keeps the
+    text its leg read from its own row, as a chunk / summary / code hit keeps its excerpt. A
+    hit no read answers for keeps its excerpt, marked body_truncated when it is as long as
+    the write-time clip; so does a shared copy whose text reads as high, judged by its text
+    alone, which still takes its room in the budget. One bulk read per distinct (namespace,
+    identity), and one per namespace of shared rows. Fail-open: a read error leaves each hit
+    its clip, marked as one no read returned. A pass merged into its parent (the iterative
+    retry) reads none: the parent reads every row it serves, and spends its budget on them
+    in its own order. Returns (bodies_returned, bodies_elided, tokens_returned)."""
     if (
         (getattr(input, "bodies", "full") or "full") not in ("unit", "source")
         or not hits

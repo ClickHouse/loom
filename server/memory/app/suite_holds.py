@@ -26,12 +26,14 @@ async def read_required(
     org: str, namespace: str, pairs: Sequence[tuple[str, str]], *, ch: _CHClient | None
 ) -> SuiteAnswer:
     """What the required suites of `(org, namespace)` say about each `(memory_key,
-    content hash)` of `pairs`, read through `ch` (the process's client when None): every
-    pair is answered, and a pair a required suite covers carries its checks. Both
-    statements are sequentially consistent, so a requirement or a result set another
-    replica just stored is seen. Nothing is cached: a process that remembered "no
-    required suite here" would write unchecked after another replica served the
-    publish."""
+    content hash)` of `pairs`, read from Postgres under the Postgres authority and else
+    through `ch` (the process's client when None): every pair is answered, and a pair a
+    required suite covers carries its checks. A requirement, a pin, a result set or a
+    pinned item another replica just stored is seen: Postgres serves what committed,
+    and under the ClickHouse authority every statement (the selections, the pins, the
+    pinned items and the counts) is sequentially consistent. Nothing is cached: a
+    process that remembered "no required suite here" would write unchecked after
+    another replica served the publish."""
     with sequential_reads():
         read = await suite_checks.for_keys(org, namespace, pairs, required_only=True, ch=ch)
     return SuiteAnswer(
@@ -44,6 +46,7 @@ async def read_required(
                 passed=c.passed,
                 failed=c.failed,
                 unavailable=c.unavailable,
+                drifted=c.drifted,
             )
             for (key, sha), c in read.items()
         },

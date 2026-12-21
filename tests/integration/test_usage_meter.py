@@ -8,6 +8,7 @@ checked on its own client."""
 
 from __future__ import annotations
 
+import asyncio
 import random
 import threading
 import time
@@ -147,37 +148,50 @@ def test_a_restarted_process_adds_to_the_day_it_already_counted() -> None:
         client.close()
 
 
-async def test_the_meters_flush_lands_every_field_under_its_tag(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_the_meters_flush_lands_every_field_under_its_tag() -> None:
+    # A flush loop an earlier test left running on this loop would flush these totals
+    # first and take their versions (`_no_usage_meter_loop` keeps one from starting).
+    assert not [t for t in asyncio.all_tasks() if t.get_name() == "usage-meter-flush"]
     org = unique_org("meter-flush")
     day = usage_meter._today()
     usage_meter.reset()
-    monkeypatch.setattr(usage_meter, "_start_loop", lambda: None)
     usage_meter.add(org, "requests.write", 3)
     usage_meter.add(org, "provider.cost_nano_usd", 1_250)
     ch = CHClient()
-    await ch.connect()
-    try:
-        await usage_meter.drain(ch)
-        usage_meter.add(org, "requests.write", 1)
-        await usage_meter.drain(ch)
-    finally:
-        await ch.disconnect()
     client = ch_client_from_env()
-    try:
+
+    def landed() -> list[tuple[Any, ...]]:
         rows = client.query(
-            "SELECT org, day, meter, toString(process), version, value FROM loom.usage_meter "
-            "WHERE org = {org:String} ORDER BY meter, version",
+            "SELECT org, day, meter, toString(process), version, value "
+            "FROM loom.usage_meter FINAL WHERE org = {org:String} ORDER BY meter",
             parameters={"org": org},
         ).result_rows
+        return [tuple(r) for r in rows]
+
+    try:
+        await ch.connect()
+        try:
+            # Each flush is read before the next one lands: the table is a
+            # ReplacingMergeTree(version), and a background merge may fold a key's older
+            # version away at any time.
+            await usage_meter.drain(ch)
+            first = landed()
+            usage_meter.add(org, "requests.write", 1)
+            await usage_meter.drain(ch)
+            second = landed()
+        finally:
+            await ch.disconnect()
         process = usage_meter._process()
-        assert [tuple(r) for r in rows] == [
+        assert first == [
             (org, day, "provider.cost_nano_usd", process, 1, 1_250),
             (org, day, "requests.write", process, 1, 3),
+        ]
+        # The second flush wrote the changed key alone, at the next version.
+        assert second == [
+            (org, day, "provider.cost_nano_usd", process, 1, 1_250),
             (org, day, "requests.write", process, 2, 4),
         ]
-        client.command("SYSTEM FLUSH LOGS")
+        client.command("SYSTEM FLUSH LOGS query_log")
         # The dev profile may already default async_insert, so query_log's Settings map need
         # not list it; the async queue's own flush row shows the insert took it.
         logged = client.query(
@@ -210,7 +224,7 @@ def test_an_expired_month_leaves_by_a_whole_part_drop() -> None:
         )
         reasons: set[str] = set()
         for _ in range(60):
-            client.command("SYSTEM FLUSH LOGS")
+            client.command("SYSTEM FLUSH LOGS part_log")
             reasons = {
                 r[0]
                 for r in client.query(
@@ -274,12 +288,11 @@ async def _spend_landed(ch: CHClient, org: str) -> int:
 
 
 @pytest.fixture
-async def meter_ch(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """A connected shared client, and a meter with no flush loop of its own."""
+async def meter_ch() -> Any:
+    """A connected shared client."""
     from server.core.ch import get_client
     from server.embedding import embedder
 
-    monkeypatch.setattr(usage_meter, "_start_loop", lambda: None)
     embedder.reset()
     ch = get_client()
     await ch.connect()

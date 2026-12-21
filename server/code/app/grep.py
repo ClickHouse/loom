@@ -57,6 +57,7 @@ from server.code.app.spans import (
     start_stage_wall,
 )
 from server.code.domain import deadline as code_deadline
+from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.index.grep_plan import ascii_lower
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.symbol_body import retained_source_lines
@@ -102,8 +103,13 @@ async def _code_grep(
         raise ValidationError("regex=true and message mode each require one pattern string")
     if input.include_body and input.mode != "matches":
         raise ValidationError("include_body on code.grep requires mode: 'matches'")
-    # Presence on several namespaces: which of them contain the pattern, one row each. Unset:
-    # matches / files on the one namespace.
+    if input.repo_group.strip() and input.mode != "presence":
+        raise ValidationError(
+            "code.grep: repo_group works in mode 'presence' (which repositories contain the "
+            "pattern); for lines, call code.grep with namespace set to one member"
+        )
+    # Presence on several namespaces or a repository group's members: which of them contain
+    # the pattern, one row each. Unset: matches / files on the one namespace.
     if input.mode == "presence":
         from server.code.app import presence as code_presence
 
@@ -1228,10 +1234,6 @@ async def _grep_neighbours(
     return entries, capped, tokens, route + "+neighbours"
 
 
-# server/code/domain/extract/chunker.py::_split_oversized prefixes every
-# window after the first with this marker + the unit's header line.
-_CONTINUED_PREFIXES = ("// … continued from ", "# … continued from ", "/* … continued from ")
-
 # Most chunk text the line step scans per call: 200 chunks of at most
 # LOOM_CODE_CHUNK_MAX_CHARS (6000) is 1.2 MB, so 2 MB leaves room for older, larger
 # chunks and still bounds the work one request can ask of a worker.
@@ -1740,7 +1742,7 @@ async def _unit_spans(
         else:
             spans[key] = (min(prev[0], start) if start else prev[0], max(prev[1], end))
             windowed.add(key)
-        if str(c.get("content") or "").startswith(_CONTINUED_PREFIXES):
+        if str(c.get("content") or "").startswith(continuation_prefixes()):
             windowed.add(key)
         sym_ids.setdefault(key, []).extend(str(s) for s in (c.get("symbol_ids") or []) if s)
     ids = list(dict.fromkeys(s for key in windowed for s in sym_ids.get(key, [])))

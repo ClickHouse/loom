@@ -86,7 +86,9 @@ A brief under `bench/skill_eval/tasks/` has front matter (`task`, `namespace`, `
 will be audited. The same body is a `claude plugin eval` case at
 `integrations/claude-code-plugin/evals/loom-memory/<task>/prompt.md`, byte-identical after
 the front matter. `tests/unit/test_skill_eval.py` checks all three rules and pins the task
-list, so a new task also updates that test. See [skill eval](./skill-eval.md).
+list, so a new task also updates that test. A brief with `grade: calls` is graded by a
+Codex session's calls and reply instead: it names its session and rules in its front
+matter, says nothing of an audit and has no plugin eval case. See [skill eval](./skill-eval.md).
 
 ## Wire in a new dataset
 

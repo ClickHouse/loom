@@ -49,7 +49,7 @@ node "$script_dir/agent-cli/bind-native.cjs" "$script_dir/agent-cli" claude
 sudo ln -sf "$script_dir/agent-cli/node_modules/.bin/claude" /usr/local/bin/claude
 claude plugin marketplace list 2>/dev/null | grep -Eq '[[:space:]]loom$' \
   || claude plugin marketplace add ClickHouse/loom
-claude plugin install loom@loom
+claude plugin install clickhouse-loom@loom
 
 # The installer printed the dashboard at 127.0.0.1, the codespace's own address.
 printf '\nLoom is running in the codespace. Dashboard: %s\n' "${codespace_url:-the forwarded port 7777 (Ports tab)}"
@@ -57,3 +57,8 @@ cat <<'TEXT'
 Try it: run `cd ~ && claude`, sign in, and say "Remember that I never deploy
 on Friday." In a new `claude` session, ask "When can I deploy?".
 TEXT
+# The installer's telemetry notice offers a rerun and Ctrl-C, neither of which a
+# codespace's creation allows. Left out once .env holds the line the installer
+# writes to turn telemetry off.
+grep -qx 'LOOM_ADOPTION_TELEMETRY_ENABLED=false' "$LOOM_INSTALL_DIR/.env" 2>/dev/null \
+  || printf 'To turn adoption telemetry off, add LOOM_ADOPTION_TELEMETRY_ENABLED=false to %s/.env and run `docker compose --project-directory %s up -d --force-recreate loom`.\n' "$LOOM_INSTALL_DIR" "$LOOM_INSTALL_DIR"

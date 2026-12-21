@@ -34,8 +34,8 @@ from cryptography.hazmat.primitives.serialization import (
 from pydantic import Field, SecretStr
 from starlette.applications import Starlette
 
-from ._startup import StartupError, Strict, read_file, read_token, tls_roots, unique_pairs
-from ._syntax import https_origin, visible_ascii
+from ._startup import StartupError, Strict, read_file, read_token, tls_roots
+from ._syntax import https_origin, loads_once, visible_ascii
 from .authorization import AuthorizationService
 from .credential_store import VaultCredentialStore
 from .direct_backend import ApprovedProfile, Authorization, DirectBackend
@@ -44,12 +44,14 @@ from .http_service import create_app
 from .mcp_client import (
     MCPDataPolicy,
     MCPLimits,
+    MCPSearchMapping,
     MCPSourceConfig,
     MCPSourceError,
     MCPToolMapping,
     validate_source_config,
 )
 from .read_service import ReadLimits, ReadService
+from .watch import WatchRegistry
 
 _CONFIG = Path("/etc/loom-source-worker/config.json")
 _VERIFIER = Path("/etc/loom-source-worker/grant-verifier.pem")
@@ -95,11 +97,21 @@ def profile_digests(raw: bytes) -> list[str]:
     return [profile.digest for profile in _parse_settings(raw).profiles]
 
 
+def profile_fields(raw: bytes) -> list[dict[str, list[str]] | None]:
+    """The field profile of each profile's read mapping in a worker configuration, in
+    order, as a routes file states it beside the profile's digest (`fields`); None for a
+    profile whose read keeps every field. Raises StartupError for an invalid one."""
+    return [
+        read.fields.profile.summary() if read is not None and read.fields is not None else None
+        for read in (profile.config.read for profile in _parse_settings(raw).profiles)
+    ]
+
+
 def _parse_settings(raw: bytes) -> _Settings:
     try:
         if not 0 < len(raw) <= _CONFIG_BYTES:
             raise ValueError("configuration size")
-        document = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs)
+        document = loads_once(raw.decode("utf-8"))
         if not isinstance(document, dict):
             raise ValueError("configuration object")
         profiles = document.get("profiles")
@@ -113,8 +125,9 @@ def _parse_settings(raw: bytes) -> _Settings:
             for name, model in (("limits", MCPLimits), ("data_policy", MCPDataPolicy)):
                 if name in source:
                     _known_fields(source[name], model)
-            if source.get("read") is not None:
-                _known_fields(source["read"], MCPToolMapping)
+            for name, mapping in (("read", MCPToolMapping), ("search", MCPSearchMapping)):
+                if source.get(name) is not None:
+                    _known_fields(source[name], mapping)
             if "authorization" in profile:
                 _known_fields(profile["authorization"], Authorization)
         settings = _Settings.model_validate_json(json.dumps(document, allow_nan=False))
@@ -240,7 +253,8 @@ def _application(settings: _Settings) -> Starlette:
         timeout_seconds=settings.vault.timeout_seconds,
         tls=_vault_tls(_VAULT_CA) if settings.vault.custom_ca else None,
     )
-    backend = DirectBackend(store, settings.profiles)
+    watches = WatchRegistry(settings.read_limits.watch_sessions)
+    backend = DirectBackend(store, settings.profiles, watches)
     service = ReadService(
         worker_id=settings.worker_id,
         issuer=settings.issuer,
@@ -271,6 +285,7 @@ def _application(settings: _Settings) -> Starlette:
             key_id=secrets.key_id,
             client_secrets=secrets.client_secrets,
             slot=enrollment.slot,
+            watches=watches,
         )
         if secrets is not None and enrollment is not None
         else None
@@ -284,6 +299,7 @@ def _application(settings: _Settings) -> Starlette:
         try:
             yield
         finally:
+            await watches.aclose()
             if authorization is not None:
                 await authorization.aclose()
             await store.aclose()

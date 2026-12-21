@@ -91,10 +91,11 @@ def _wire(
     monkeypatch.setattr(authz, "_lookup_grant", _lookup)
 
     async def _get(inp: Any) -> Any:
+        held = {"agent": inp.agent, "user_id": inp.user_id, "session_id": inp.session_id}
         if inp.namespace == "library":
-            return NS(value=_source(), content_sha256="h")
+            return NS(value=_source(), content_sha256="h", **held)
         existing = (target_has or {}).get(inp.memory_key)
-        return NS(value=existing if existing else None, content_sha256="h")
+        return NS(value=existing if existing else None, content_sha256="h", **held)
 
     async def _set(inp: Any) -> Any:
         rec["sets"].append(inp)
@@ -199,7 +200,7 @@ def test_fork_source_read_is_authorised_like_cross_promote(monkeypatch: pytest.M
     )
     # legacy token without the source namespace in its claim and no grant
     _wire(monkeypatch, auth=_auth(namespaces=("team",)), grant=None)
-    with pytest.raises(AuthInsufficientError, match="cannot read o/library"):
+    with pytest.raises(AuthInsufficientError, match="cannot read 'o/library'"):
         asyncio.run(handle_procedure_fork(inp))
     # ... but a VIEWER grant on the source is enough
     rec = _wire(monkeypatch, auth=_auth(namespaces=("team",)), grant=Role.VIEWER)

@@ -6,14 +6,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import content_keys, pg
 from server.knowledge.store import pg_documents
+
+KEY = os.urandom(32)
 
 
 class _Conn:
@@ -30,10 +33,24 @@ class _Conn:
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.statements.append(sql)
         self.calls.append((sql, args))
+        if sql == content_keys._READ_KEYS:  # the keys the commit made
+            return [
+                {"org": o, "namespace": n, "key_id": k, "key": KEY}
+                for o, n, k in zip(*args, strict=True)
+            ]
+        if "usage_delta" in sql:
+            # The org usage counter's statement: an org never counted, its change applied.
+            orgs, _shards, deltas, caps, retiring, _unit = args
+            return [
+                {"org": o, "n": 0, "counted_at": None, "cap": cap, "delta": delta}
+                | {"retiring": retiring, "applied": True}
+                for o, delta, cap in zip(orgs, deltas, caps, strict=True)
+            ]
         # The heads of the sources asked for, in the namespace asked for.
         org, namespace, uris = args
         assert (org, namespace) == ("o", "n")
-        return [{"source_uri": u, "version": v} for u, v in sorted(self.held.items()) if u in uris]
+        held = sorted(self.held.items())
+        return [{"source_uri": u, "version": v, "deleted": False} for u, v in held if u in uris]
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         self.statements.append(sql)
@@ -162,3 +179,39 @@ def test_a_commit_that_inserted_chunks_records_them_as_the_heads(
     marker = "INSERT INTO loom.knowledge_heads" if first else "UPDATE loom.knowledge_heads"
     [args] = [a for s, a in c.calls if marker in s]
     assert args[8:] == ((1, 9) if chunked else (None, None))
+
+
+def test_a_commit_makes_its_keys_after_the_head_locks_and_stores_sealed_rows(
+    conn: Any,
+) -> None:
+    """Postgres makes each source's key under the namespace's lock and the heads' locks, and
+    the head and the delivery are stored with their text sealed under it."""
+    from server.core.seal import SEALED
+    from server.knowledge.domain.sealed_documents import open_document, source_key_ref
+
+    conn["conn"] = c = _Conn({"a": 5})
+    _commit([{**_row("a", 9), "description": "said of it"}], {"a": 5})
+    order = [
+        next(i for i, s in enumerate(c.statements) if marker in s)
+        for marker in (
+            "pg_advisory_xact_lock_shared",
+            "FOR UPDATE",
+            "INSERT INTO loom.content_keys",
+            "JOIN loom.content_keys",
+            "UPDATE loom.knowledge_heads",
+        )
+    ]
+    assert order == sorted(order)
+    [made] = [a for s, a in c.calls if s == content_keys._INSERT_KEYS]
+    assert tuple(col[0] for col in made) == source_key_ref("o", "n", "a")
+    stored = [
+        a[7] if "knowledge_heads" in s else a[5]
+        for s, a in c.calls
+        if "UPDATE loom.knowledge_heads" in s or "INSERT INTO loom.knowledge_deliveries" in s
+    ]
+    assert len(stored) == 2
+    for row in stored:
+        assert SEALED in row and "content" not in row and "description" not in row
+        assert row["source_uri"] == "a" and row["version"] == 9  # the rest stays plain
+        opened = open_document(row, KEY)
+        assert (opened["content"], opened["description"]) == ("text", "said of it")

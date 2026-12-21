@@ -1,4 +1,6 @@
-"""Budget notifications are private, retryable, and subordinate to erasure."""
+"""Budget notifications are private, retryable, and subordinate to erasure. A warning is
+delivered as an inbox notice (`server.tasks.app.inbox_notices`), whose event id is the one
+budget warnings have always had."""
 
 from __future__ import annotations
 
@@ -12,16 +14,26 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from server.core import lease_writes, rmt_carry
+from server.core import lease_writes, pg, rmt_carry
 from server.core.errors import BackendUnavailableError
 from server.observability.budget_notifications import BudgetWarning
+from server.settings import settings
 from server.tasks.app import budget_notifications as alerts
-from server.tasks.store import budget_notifications as store
+from server.tasks.app import inbox_notices as notices
+from server.tasks.store import inbox_notices as store
 
 
 @pytest.fixture
 def warning() -> BudgetWarning:
     return BudgetWarning("o", "n", "warnings", "alice", 2, 1.8, 0.8, 1700000000)
+
+
+def _deliver(warning: BudgetWarning) -> Any:
+    return notices.deliver(alerts.notice(warning))
+
+
+def _event_id(warning: BudgetWarning) -> str:
+    return notices.event_id(alerts.notice(warning))
 
 
 @pytest.fixture
@@ -31,8 +43,8 @@ def delivery(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     release = AsyncMock()
     monkeypatch.setattr(lease_writes.leases, "take", take)
     monkeypatch.setattr(lease_writes.leases, "release_shielded", release)
-    monkeypatch.setattr(alerts.machines, "fleet_at", AsyncMock(return_value=True))
-    monkeypatch.setattr(alerts, "get_client", lambda: object())
+    monkeypatch.setattr(notices.machines, "fleet_at", AsyncMock(return_value=True))
+    monkeypatch.setattr(notices, "get_client", lambda: object())
     state = {
         "inbox": AsyncMock(return_value={"owner_namespace": "n"}),
         "erasures": AsyncMock(return_value=[]),
@@ -41,9 +53,9 @@ def delivery(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "remove": AsyncMock(),
     }
     state.update(lease=lease, take=take, release=release)
-    monkeypatch.setattr(alerts.repo, "fetch_inbox_row", state["inbox"])
-    monkeypatch.setattr(alerts.repo, "server_version", AsyncMock(return_value=1700000000000000))
-    monkeypatch.setattr(alerts.ledger_reads, "unfinished_reaching", state["erasures"])
+    monkeypatch.setattr(notices.repo, "fetch_inbox_row", state["inbox"])
+    monkeypatch.setattr(notices.repo, "server_version", AsyncMock(return_value=1700000000000000))
+    monkeypatch.setattr(notices.ledger_reads, "unfinished_reaching", state["erasures"])
     monkeypatch.setattr(store, "event_seqs", state["exists"])
     monkeypatch.setattr(store, "insert_event", state["insert"])
     monkeypatch.setattr(store, "remove_event", state["remove"])
@@ -53,7 +65,7 @@ def delivery(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 async def test_warning_carries_the_user_axis_and_derived_provenance(
     warning: BudgetWarning, delivery: dict[str, Any]
 ) -> None:
-    assert await alerts.deliver(warning)
+    assert await _deliver(warning)
     row = delivery["insert"].call_args.args[0]
     assert (row["org"], row["namespace"], row["user_id"], row["session_id"]) == (
         "o",
@@ -91,7 +103,7 @@ async def test_user_warning_redacts_spend_even_when_an_operator_initiates_delive
     )
     monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
     warning = replace(warning, user_id=user_id)
-    assert await alerts.deliver(warning)
+    assert await _deliver(warning)
     row = delivery["insert"].call_args.args[0]
     assert json.loads(row["patch"]) == {
         "namespace": "n",
@@ -101,7 +113,7 @@ async def test_user_warning_redacts_spend_even_when_an_operator_initiates_delive
         "share": 0.8,
     }
     assert row["note"] == ("User budget warning" if user_id else "Namespace budget warning")
-    assert alerts.event_id(warning) == alerts.event_id(replace(warning, spent=3.87654))
+    assert _event_id(warning) == _event_id(replace(warning, spent=3.87654))
 
 
 @pytest.mark.parametrize("inbox", [None, {"owner_namespace": "other"}])
@@ -109,7 +121,7 @@ async def test_warning_never_uses_a_missing_or_other_namespaces_inbox(
     warning: BudgetWarning, delivery: dict[str, Any], inbox: Any
 ) -> None:
     delivery["inbox"].return_value = inbox
-    assert not await alerts.deliver(warning)
+    assert not await _deliver(warning)
     delivery["insert"].assert_not_awaited()
 
 
@@ -117,8 +129,30 @@ async def test_an_existing_event_deduplicates_repeated_checks(
     warning: BudgetWarning, delivery: dict[str, Any]
 ) -> None:
     delivery["exists"].return_value = {1}
-    assert not await alerts.deliver(warning)
+    assert not await _deliver(warning)
     delivery["insert"].assert_not_awaited()
+
+
+async def test_a_stored_warning_starts_no_further_delivery(
+    warning: BudgetWarning, delivery: dict[str, Any]
+) -> None:
+    """Once its event is stored, written here or found stored, a check that crosses the
+    share again schedules nothing. A warning not stored is tried again."""
+    assert await _deliver(warning)
+    found = replace(warning, user_id="bob")
+    delivery["exists"].return_value = {1}
+    assert not await _deliver(found)
+    before = set(notices._tasks)
+    alerts.schedule(warning)
+    alerts.schedule(found)
+    assert set(notices._tasks) == before
+    fenced = replace(warning, user_id="carol")
+    delivery["take"].return_value = None  # the writer lease is busy
+    delivery["exists"].return_value = set()
+    assert not await _deliver(fenced)
+    alerts.schedule(fenced)
+    assert len(set(notices._tasks) - before) == 1
+    await asyncio.gather(*notices._tasks)
 
 
 @pytest.mark.parametrize(
@@ -132,7 +166,7 @@ async def test_erasure_before_delivery_refuses_the_warning(
     warning: BudgetWarning, delivery: dict[str, Any], erasures: list[dict[str, Any]]
 ) -> None:
     delivery["erasures"].return_value = erasures
-    assert not await alerts.deliver(warning)
+    assert not await _deliver(warning)
     delivery["insert"].assert_not_awaited()
 
 
@@ -140,7 +174,7 @@ async def test_erasure_racing_insert_removes_only_that_delivery(
     warning: BudgetWarning, delivery: dict[str, Any]
 ) -> None:
     delivery["erasures"].side_effect = [[], [{"scope_type": "user_id", "scope_value": "alice"}]]
-    assert not await alerts.deliver(warning)
+    assert not await _deliver(warning)
     delivery["remove"].assert_awaited_once_with(delivery["insert"].call_args.args[0])
 
 
@@ -150,7 +184,7 @@ async def test_an_uncertain_insert_still_performs_erasure_cleanup(
     delivery["insert"].side_effect = RuntimeError("insert reply lost")
     delivery["erasures"].side_effect = [[], [{"scope_type": "namespace", "scope_value": "n"}]]
     with pytest.raises(RuntimeError, match="reply lost"):
-        await alerts.deliver(warning)
+        await _deliver(warning)
     delivery["remove"].assert_awaited_once()
 
 
@@ -158,8 +192,14 @@ async def test_an_unreadable_ledger_fails_closed(
     warning: BudgetWarning, delivery: dict[str, Any]
 ) -> None:
     delivery["erasures"].side_effect = RuntimeError("unavailable")
-    assert not await alerts.deliver(warning)
+    assert not await _deliver(warning)
     delivery["insert"].assert_not_awaited()
+
+
+def test_a_warning_keeps_its_event_id(warning: BudgetWarning) -> None:
+    """The id names the stored event a later check finds: delivered as an inbox notice,
+    a warning keeps the id it had."""
+    assert _event_id(warning) == "d8cdc1a1-c656-53fa-acda-792c248acf43"
 
 
 def test_event_identity_separates_tenants_users_policies_inboxes_and_utc_days(
@@ -176,8 +216,8 @@ def test_event_identity_separates_tenants_users_policies_inboxes_and_utc_days(
         replace(warning, share=0.9),
         replace(warning, observed_at=warning.observed_at + 86400),
     ]
-    assert len({alerts.event_id(item) for item in variants}) == len(variants)
-    assert alerts.event_id(warning) == alerts.event_id(replace(warning, spent=5))
+    assert len({_event_id(item) for item in variants}) == len(variants)
+    assert _event_id(warning) == _event_id(replace(warning, spent=5))
 
 
 async def test_a_suppressed_insert_retries_with_a_fresh_token() -> None:
@@ -194,7 +234,7 @@ async def test_a_suppressed_insert_retries_with_a_fresh_token() -> None:
             return [] if self.reads == 1 else [{"seq": 9}]
 
     ch = CH()
-    row = {"org": "o", "inbox": "i", "task_id": "id", "seq": 9}
+    row = {"org": "o", "inbox": "i", "task_id": "id", "event": "budget.warning", "seq": 9}
     assert await store.insert_event(row, ch=ch)
     assert ch.tokens[0] == "id" and ch.tokens[1].startswith("id:")
     assert ch.tokens[0] != ch.tokens[1]
@@ -206,7 +246,7 @@ async def test_user_warning_waits_for_the_erasure_capable_fleet(
     from server.auth import machines
 
     monkeypatch.setattr(machines, "fleet_at", AsyncMock(return_value=False))
-    assert not await alerts.deliver(warning)
+    assert not await _deliver(warning)
     delivery["insert"].assert_not_awaited()
 
 
@@ -221,7 +261,7 @@ async def test_an_unavailable_writer_lease_suppresses_only_the_warning(
         delivery["take"].return_value = None
     else:
         monkeypatch.setattr(lease_writes.leases, "work_left", lambda *_: 0.0)
-    assert not await alerts.deliver(warning)
+    assert not await _deliver(warning)
     delivery["insert"].assert_not_awaited()
     delivery["lease"].let_expire.assert_not_called()
     if entry == "busy":
@@ -245,7 +285,7 @@ async def test_writer_lease_backend_errors_propagate(
     else:
         monkeypatch.setattr(lease_writes.leases, "work_left", Mock(side_effect=error))
     with pytest.raises(error_type) as caught:
-        await alerts.deliver(warning)
+        await _deliver(warning)
     assert caught.value is error
     delivery["insert"].assert_not_awaited()
     if entry == "take":
@@ -263,7 +303,7 @@ async def test_insert_backend_and_nested_fence_errors_propagate_with_the_holder_
     error = error_type("insert reply unavailable")
     delivery["insert"].side_effect = error
     with pytest.raises(error_type) as caught:
-        await alerts.deliver(warning)
+        await _deliver(warning)
     assert caught.value is error
     delivery["lease"].let_expire.assert_called_once()
     delivery["release"].assert_awaited_once_with(delivery["lease"])
@@ -275,7 +315,7 @@ async def test_uncertain_insert_retains_the_durable_lease(
     for error in [RuntimeError("reply lost"), asyncio.CancelledError()]:
         delivery["insert"].side_effect = error
         with pytest.raises(type(error)):
-            await alerts.deliver(warning)
+            await _deliver(warning)
         delivery["lease"].let_expire.assert_called()
     delivery["take"].assert_awaited_with(
         "budget.warning.writer/o",
@@ -292,7 +332,7 @@ async def test_insert_uses_the_existing_server_side_send_fence(
         return True
 
     delivery["insert"].side_effect = insert
-    assert await alerts.deliver(warning)
+    assert await _deliver(warning)
     assert not rmt_carry.sent_under_lease()
     delivery["lease"].let_expire.assert_not_called()
     delivery["release"].assert_awaited_once()
@@ -336,7 +376,7 @@ async def test_namespace_and_user_warnings_from_one_check_do_not_compete_locally
     peak = 0
     emitted: list[str] = []
 
-    async def deliver(item: BudgetWarning) -> bool:
+    async def deliver(item: notices.InboxNotice) -> bool:
         nonlocal active, peak
         active += 1
         peak = max(peak, active)
@@ -345,10 +385,10 @@ async def test_namespace_and_user_warnings_from_one_check_do_not_compete_locally
         active -= 1
         return True
 
-    monkeypatch.setattr(alerts, "deliver", deliver)
+    monkeypatch.setattr(notices, "deliver", deliver)
     alerts.schedule(replace(warning, user_id=""))
     alerts.schedule(warning)
-    await asyncio.gather(*list(alerts._tasks))
+    await asyncio.gather(*list(notices._tasks))
     assert emitted == ["", "alice"]
     assert peak == 1
 
@@ -356,10 +396,171 @@ async def test_namespace_and_user_warnings_from_one_check_do_not_compete_locally
 async def test_cancel_before_first_turn_cleans_the_delivery_slot(warning: BudgetWarning) -> None:
     import asyncio
 
-    before = set(alerts._tasks)
+    before = set(notices._tasks)
     alerts.schedule(warning)
-    [task] = set(alerts._tasks) - before
+    [task] = set(notices._tasks) - before
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
-    assert alerts.event_id(warning) not in alerts._pending
-    assert warning.org not in alerts._serial
+    assert _event_id(warning) not in notices._pending
+    assert warning.org not in notices._serial
+
+
+class _Claims:
+    """loom.budget_warning_claims in memory: the arguments of each claimed row. A claim
+    and its release pass the same arguments."""
+
+    def __init__(self) -> None:
+        self.rows: set[tuple[Any, ...]] = set()
+
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        assert "INSERT INTO loom.budget_warning_claims" in sql
+        # Every sender in flight reaches its claim before any claim lands.
+        await asyncio.sleep(0)
+        if args in self.rows:
+            return None
+        self.rows.add(args)
+        return 1
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        assert "DELETE FROM loom.budget_warning_claims" in sql
+        self.rows.discard(args)
+        return "DELETE 1"
+
+
+@pytest.fixture
+def claims(monkeypatch: pytest.MonkeyPatch) -> _Claims:
+    fake = _Claims()
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(pg, "fetchval", fake.fetchval)
+    monkeypatch.setattr(pg, "execute", fake.execute)
+    return fake
+
+
+async def test_two_senders_past_an_expired_writer_lease_send_one_warning(
+    warning: BudgetWarning,
+    delivery: dict[str, Any],
+    claims: _Claims,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under Postgres, two processes that both hold the writer lease (one took it over
+    once the other's expired) and both pass the inbox and erasure checks before either
+    claims send one warning: one claim row admits one sender, and only it reads the
+    event."""
+    order: list[str] = []
+
+    async def claim(sql: str, *args: Any) -> Any:
+        order.append("claim")
+        return await claims.fetchval(sql, *args)
+
+    async def insert(row: dict[str, Any]) -> bool:
+        order.append("insert")
+        return True
+
+    monkeypatch.setattr(pg, "fetchval", claim)
+    delivery["insert"].side_effect = insert
+    sent = await asyncio.gather(_deliver(warning), _deliver(warning))
+    assert sorted(sent) == [False, True]
+    assert order == ["claim", "claim", "insert"]
+    delivery["exists"].assert_awaited_once()
+    assert len(claims.rows) == 1
+    # The next day is another window.
+    assert await _deliver(replace(warning, observed_at=warning.observed_at + 86400))
+
+
+@pytest.mark.parametrize("refusal", ["inbox", "erasure"])
+async def test_a_refused_warning_takes_no_claim(
+    warning: BudgetWarning, delivery: dict[str, Any], claims: _Claims, refusal: str
+) -> None:
+    if refusal == "inbox":
+        delivery["inbox"].return_value = None
+    else:
+        delivery["erasures"].return_value = [{"scope_type": "user_id", "scope_value": "x"}]
+    assert not await _deliver(warning)
+    assert not claims.rows
+
+
+async def test_a_send_an_erasure_withdrew_gives_the_claim_back(
+    warning: BudgetWarning, delivery: dict[str, Any], claims: _Claims
+) -> None:
+    erased = [{"scope_type": "user_id", "scope_value": "alice"}]
+    delivery["erasures"].side_effect = [[], erased, [], []]
+    assert not await _deliver(warning)
+    delivery["remove"].assert_awaited_once()
+    assert not claims.rows
+    # Once the erasure has ended, a later check sends the warning.
+    assert await _deliver(warning)
+    assert len(claims.rows) == 1
+
+
+@pytest.mark.parametrize("failing", ["insert", "version"])
+async def test_a_failed_send_gives_the_claim_back(
+    warning: BudgetWarning,
+    delivery: dict[str, Any],
+    claims: _Claims,
+    monkeypatch: pytest.MonkeyPatch,
+    failing: str,
+) -> None:
+    error = RuntimeError("reply lost")
+    if failing == "insert":
+        delivery["insert"].side_effect = error
+    else:
+        monkeypatch.setattr(notices.repo, "server_version", AsyncMock(side_effect=error))
+    with pytest.raises(RuntimeError, match="reply lost"):
+        await _deliver(warning)
+    assert not claims.rows
+
+
+@pytest.mark.parametrize("found_by", ["read", "insert"])
+async def test_an_event_stored_before_the_claim_keeps_it(
+    warning: BudgetWarning, delivery: dict[str, Any], claims: _Claims, found_by: str
+) -> None:
+    """The event read after the claim, or the insert's readback, found another row of
+    the event (an earlier send that landed late): the warning is stored, so the claim
+    stays and no later check sends it."""
+    if found_by == "read":
+        delivery["exists"].return_value = {1}
+    else:
+        delivery["insert"].return_value = False
+    assert not await _deliver(warning)
+    assert len(claims.rows) == 1
+    delivery["exists"].return_value = set()
+    delivery["insert"].return_value = True
+    assert not await _deliver(warning)
+    assert delivery["insert"].await_count == (1 if found_by == "insert" else 0)
+
+
+async def test_a_send_whose_reply_was_lost_is_not_sent_again(
+    warning: BudgetWarning, delivery: dict[str, Any], claims: _Claims
+) -> None:
+    """The insert landed but its reply was lost, so the claim was given back: the next
+    sender to claim the warning reads the stored event and sends nothing."""
+    delivery["insert"].side_effect = RuntimeError("reply lost")
+    with pytest.raises(RuntimeError, match="reply lost"):
+        await _deliver(warning)
+    assert not claims.rows
+    delivery["exists"].return_value = {1700000000000000}
+    assert not await _deliver(warning)
+    delivery["insert"].assert_awaited_once()
+    assert len(claims.rows) == 1
+
+
+async def test_clickhouse_only_reads_the_stored_event_and_never_postgres(
+    warning: BudgetWarning, delivery: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refuse = AsyncMock(side_effect=AssertionError("ClickHouse-only reached Postgres"))
+    monkeypatch.setattr(pg, "fetchval", refuse)
+    monkeypatch.setattr(pg, "execute", refuse)
+    assert await _deliver(warning)
+    delivery["exists"].assert_awaited_once()
+    delivery["exists"].return_value = {1}
+    assert not await _deliver(warning)
+    # A failed send and one an erasure withdrew have no claim to give back.
+    delivery["exists"].return_value = set()
+    delivery["insert"].side_effect = RuntimeError("reply lost")
+    with pytest.raises(RuntimeError, match="reply lost"):
+        await _deliver(warning)
+    delivery["insert"].side_effect = None
+    delivery["erasures"].side_effect = [[], [{"scope_type": "user_id", "scope_value": "x"}]]
+    assert not await _deliver(warning)
+    delivery["remove"].assert_awaited_once()
+    refuse.assert_not_awaited()

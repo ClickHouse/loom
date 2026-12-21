@@ -16,6 +16,7 @@ import pytest
 from server.knowledge.app import lexical_leg
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery, lexical_search
 from server.knowledge.domain import ranked_page
+from server.knowledge.store import lexical
 
 Key = tuple[str, str, int, int]
 Row = tuple[Key, float, float]  # key, score, distance
@@ -42,12 +43,17 @@ class Chunks:
         self.rows = rows
         self.retired = retired or set()
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.settings: list[dict[str, Any]] = []
 
     async def query_all(
-        self, sql: str, params: dict[str, Any] | None = None
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        settings: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         params = dict(params or {})
         sql = " ".join(sql.split())
+        self.settings.append(dict(settings or {}))
         if "{keys:Array(Tuple(" in sql:
             self.calls.append(("rows", sql, params))
             wanted = {tuple(key) for key in params["keys"]}
@@ -140,16 +146,19 @@ async def test_the_ranking_statement_names_neither_embedding_nor_content() -> No
     assert params["idfs"] == [1.5] and params["avgdl"] == 120.0
 
 
-async def test_the_statement_carries_no_text_index_function_and_no_direct_read_setting() -> None:
-    """Fails when the ranking names a text-index function, whose tokens are not the
-    score's, or still sends the setting that only such a function needs."""
-    ch = Chunks([(_key(0), 1.0, 0.5)])
-    await lexical_search(_q(), ch=ch)
-    sql = ch.calls[0][1]
-    for name in ("hasAnyTokens", "hasAllTokens", "hasToken", "searchAny", "searchAll"):
-        assert name not in sql
-    assert "query_plan_direct_read_from_text_index" not in sql and "SETTINGS" not in sql
-    assert "PREWHERE" not in sql
+async def test_the_ranking_and_the_group_carry_the_token_guard_with_direct_read_off() -> None:
+    """Fails when the ranking or the group statement lacks the guard the text indexes
+    skip by, lets the guard decide in place of the score's candidate test, or reads
+    from the text index directly, which can drop rows under `ORDER BY ... LIMIT`."""
+    ch = Chunks([(_key(i), 1.0, 0.5) for i in range(12)])
+    await lexical_search(_q(top_k=3), ch=ch)
+    assert ch.sent() == ["ranking", "group", "rows"]
+    for (_kind, sql, params), settings in zip(ch.calls[:2], ch.settings[:2], strict=True):
+        assert lexical.TOKEN_GUARD in sql and lexical.CANDIDATE in sql
+        assert params["itoks"] == ["deploy"]
+        assert settings == {"query_plan_direct_read_from_text_index": 0}
+        for name in ("hasAllTokens", "hasToken", "searchAny", "searchAll", "PREWHERE"):
+            assert name not in sql
 
 
 def test_the_plan_names_the_tie_group_and_its_places() -> None:
@@ -375,7 +384,7 @@ async def test_every_statement_of_the_leg_carries_its_scope() -> None:
     await lexical_leg.rank(q, ch=ch)
     assert ch.sent() == ["ranking", "group", "rows"]
     where, bound = _common_where(q)
-    assert len(where) == 13
+    assert len(where) == 14 and "hidden = 0" in where  # a default search reads no hidden chunk
     for _kind, sql, params in ch.calls:
         for term in where:
             assert " ".join(term.split()) in sql
@@ -395,16 +404,16 @@ async def test_the_counter_names_how_the_tie_group_was_ordered(
     assert counted == ["none", "rows", "shortlist"]
 
 
-def test_the_counter_is_recorded_under_its_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when the counter's name, unit or attribute differs from the telemetry
+def test_the_counters_are_recorded_under_their_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a counter's name, unit or attribute differs from the telemetry
     reference, or when a meter that raises fails the search."""
     from opentelemetry import metrics
 
     made: list[dict[str, Any]] = []
-    added: list[tuple[int, dict[str, str]]] = []
+    added: list[tuple[int, dict[str, str] | None]] = []
 
     class Counter:
-        def add(self, amount: int, attributes: dict[str, str]) -> None:
+        def add(self, amount: int, attributes: dict[str, str] | None) -> None:
             added.append((amount, attributes))
 
     class Meter:
@@ -412,17 +421,28 @@ def test_the_counter_is_recorded_under_its_name(monkeypatch: pytest.MonkeyPatch)
             made.append(kwargs)
             return Counter()
 
-    monkeypatch.setattr(lexical_leg, "_TIE_GROUPS", None)
+    monkeypatch.setattr(lexical_leg, "_COUNTERS", {})
     monkeypatch.setattr(metrics, "get_meter", lambda name: Meter())
     lexical_leg._count("rows")
     lexical_leg._count("shortlist")
     assert [m["name"] for m in made] == ["loom.knowledge.lexical_tie_group"]
     assert added == [(1, {"resolution": "rows"}), (1, {"resolution": "shortlist"})]
+    # The namespaces each statement ranked, none counted for a statement that ranked
+    # none, and the pages returned short.
+    lexical_leg._count_ranked("postings", 2)
+    lexical_leg._count_ranked("text", 0)
+    lexical_leg._count_ranked("text", 1)
+    lexical_leg._count_short()
+    assert [(m["name"], m["unit"]) for m in made[1:]] == [
+        ("loom.knowledge.lexical_rank", "1"),
+        ("loom.knowledge.lexical_page_short", "1"),
+    ]
+    assert added[2:] == [(2, {"method": "postings"}), (1, {"method": "text"}), (1, None)]
 
     def broken(name: str) -> Any:
         raise RuntimeError("no meter")
 
-    monkeypatch.setattr(lexical_leg, "_TIE_GROUPS", None)
+    monkeypatch.setattr(lexical_leg, "_COUNTERS", {})
     monkeypatch.setattr(metrics, "get_meter", broken)
     lexical_leg._count("none")
-    monkeypatch.setattr(lexical_leg, "_TIE_GROUPS", None)
+    monkeypatch.setattr(lexical_leg, "_COUNTERS", {})

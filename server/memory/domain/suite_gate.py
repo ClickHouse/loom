@@ -12,8 +12,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core.hashing import served_row_value, sha256_value
-from server.memory.domain.proposal_review import row_field, row_identity
+from server.memory.domain.proposal_review import row_field, row_identity, served_sha256
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 # (org, namespace, memory_key, content hash): one content of one key.
@@ -26,7 +25,8 @@ SUITES_UNREAD = "the regression suites of the namespace could not be read; nothi
 @dataclass(frozen=True)
 class Check:
     """What a required suite says about one content of a key it covers: its current
-    revision, the state of the content under it and the deciding set's cases by outcome."""
+    revision, the state of the content under it and the deciding set's cases by outcome,
+    with those whose pinned evidence drifted."""
 
     suite: str
     revision: int
@@ -34,6 +34,7 @@ class Check:
     passed: int = 0
     failed: int = 0
     unavailable: int = 0
+    drifted: int = 0
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,7 @@ class Held:
     content_sha256: str
     high: bool
     identity: tuple[str, ...]
+    drifted: int = 0
 
     def wire(self, *, narrowed: bool, value_carried: bool) -> dict[str, Any]:
         """The served entry. A narrowed request reads no state and no counts; the hash
@@ -83,7 +85,12 @@ class Held:
             "state": "" if narrowed else self.state,
         }
         if not narrowed:
-            out.update(passed=self.passed, failed=self.failed, unavailable=self.unavailable)
+            out.update(
+                passed=self.passed,
+                failed=self.failed,
+                unavailable=self.unavailable,
+                drifted=self.drifted,
+            )
         out["content_sha256"] = "" if self.high and not value_carried else self.content_sha256
         return out
 
@@ -101,7 +108,7 @@ def served(row: Any) -> bool:
 def served_hash(row: Any) -> str:
     """The hash of the value the row serves, the one result sets are recorded under:
     never the stored `content_sha256` column."""
-    return sha256_value(served_row_value(row) if isinstance(row, Mapping) else row.value)
+    return served_sha256(row)
 
 
 def newest(rows: Sequence[Any]) -> list[Any]:
@@ -159,6 +166,7 @@ def hold(pair: Pair, check: Check, *, high: bool, identity: tuple[str, ...]) -> 
         content_sha256=pair[3],
         high=high,
         identity=identity,
+        drifted=check.drifted,
     )
 
 

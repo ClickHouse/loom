@@ -1,17 +1,25 @@
-"""Only an independent human administrator can approve a fact proposal."""
+"""Where a namespace requires independent review, only a human administrator other than the
+proposer approves a fact proposal."""
 
 from __future__ import annotations
+
+from typing import Any
 
 import httpx
 import pytest
 
 from server.settings import settings
-from tests.integration._resources import decides_as_single_user, unique_org
+from tests.integration._resources import (
+    decided_nothing_for_a_writer,
+    decides_as_single_user,
+    require_independent_review,
+    unique_org,
+)
 
 
 @pytest.mark.asyncio
 async def test_proposal_acceptance_requires_an_independent_human_administrator(
-    control_plane_url: str,
+    control_plane_url: str, ch_client: Any
 ) -> None:
     from server.auth.jwt import mint_token
 
@@ -55,9 +63,14 @@ async def test_proposal_acceptance_requires_an_independent_human_administrator(
         if not decides_as_single_user(control_plane_url):
             anonymous = await post("memory.proposal_decide", decision, None)
             assert anonymous.status_code == (401 if settings.auth_required else 403), anonymous.text
+        # A service account and a writer accept nothing: refused whole where the namespace
+        # is not their own, and answered `not_writer` where it is, as every namespace of a
+        # server without sign-in is.
         for bearer in (author, token("reviewer", human=True, role="writer")):
             refused = await post("memory.proposal_decide", decision, bearer)
-            assert refused.status_code == 403, refused.text
+            assert decided_nothing_for_a_writer(refused), refused.text
+        # Where the namespace requires independent review, the proposer accepts nothing.
+        require_independent_review(ch_client, org, ns)
         self_approval = await post(
             "memory.proposal_decide", decision, token("proposer", human=True)
         )

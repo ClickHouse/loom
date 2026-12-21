@@ -3,7 +3,7 @@ import { violations } from "./axe";
 import { codeReposFixture, dockAssistant, installApi } from "./fixtures";
 
 // The pages whose rows are columns of comparable fields are Click UI Tables (Runs, Users,
-// Agents, Audit log, Usage, the review queue, Health's workers); the long ones page with
+// Usage's Clients, Audit log, Usage, the review queue, Health's workers); the long ones page with
 // Click UI's Pagination bar or load more at the bottom. At desktop and phone width each
 // has rows, stays clean under axe, and never scrolls the page sideways (under 769 px Click
 // UI lays a table out as a list of cards).
@@ -83,16 +83,18 @@ const WORKERS = {
       total_runs: 1200,
       rows_written: 44,
       reporting_from: "deploy:workers:green",
+      state: "healthy",
     },
-    dedup_worker: {
+    erasure_recovery: {
       effective: true,
       interval_seconds: 300,
       last_run_at: ago(3),
       last_duration_ms: 12_300,
       consecutive_failures: 3,
       last_error: "ConnectionError: refused",
+      state: "degraded",
     },
-    conflicts_worker: { effective: false, disabled_reason: "disabled_by_setting" },
+    pg_delivery: { effective: false, disabled_reason: "disabled_by_setting", state: "disabled" },
   },
   store: { table: "loom.worker_status", rows: 3, reporters: ["deploy:workers:green"] },
 };
@@ -158,7 +160,7 @@ async function sideways(page: Page): Promise<number> {
 }
 
 const TABLES: [string, string][] = [
-  ["/runs", "Runs"],
+  ["/runs?runs_tab=history", "Runs"],
   ["/admin/users", "Users"],
   ["/admin/activity", "Audit events"],
   ["/admin/review_queue", "Conflicts"],
@@ -170,7 +172,7 @@ for (const width of [1400, 375]) {
   test.describe(`${width} px`, () => {
     test.use({ viewport: { width, height: 900 } });
     // Under 769 px the runs are list rows, not a table: see runs.spec.ts.
-    for (const [path, name] of TABLES.filter(([p]) => width > 768 || p !== "/runs")) {
+    for (const [path, name] of TABLES.filter(([p]) => width > 768 || !p.startsWith("/runs"))) {
       test(`${path} is a table with rows, axe clean and no sideways scroll`, async ({ page }) => {
         await withRows(page);
         await open(page, path);
@@ -213,7 +215,7 @@ test.describe("1280 px with the assistant docked", () => {
 
 test("runs page on the server and count its total", async ({ page }) => {
   await withRows(page);
-  await open(page, "/runs");
+  await open(page, "/runs?runs_tab=history");
   const table = page.getByRole("table", { name: "Runs", exact: true });
   await expect(table.locator("tbody tr")).toHaveCount(50);
   const bar = page.getByRole("search", { name: "Search and filters" });
@@ -373,7 +375,7 @@ async function withAdminRows(page: Page) {
 const ADMIN_COUNTS: [string, "search" | "group", string, string][] = [
   ["/admin/users", "group", "Filters and count", "1–50 of 60"],
   ["/admin/activity", "search", "Filter audit events", "30 events"],
-  ["/admin/agents", "group", "Time window and count", "2 clients"],
+  ["/admin/usage?tab=clients", "group", "Time window and count", "2 clients"],
   ["/admin/usage", "group", "Usage breakdown", "2 rows"],
   ["/admin/health", "group", "Workers status", "2 workers"],
 ];
@@ -407,7 +409,7 @@ for (const width of [1400, 375]) {
       await open(page, "/admin/users");
       await expect(page.getByRole("heading", { name: "Couldn't load users" })).toBeVisible();
       await expect(page.getByText("request id req-e2e-1")).toBeVisible();
-      await expect(page.getByText("No accounts yet")).toHaveCount(0);
+      await expect(page.getByText("No accounts to show")).toHaveCount(0);
       expect(await violations(page)).toEqual([]);
       fail = false;
       await page.getByRole("button", { name: "Retry" }).click();

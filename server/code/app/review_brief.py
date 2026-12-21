@@ -8,16 +8,22 @@ on-demand store is the caller's `store` flag — never for a measurement consume
 A merged PR is briefed only when the namespace's indexed head contains it: the ledger and
 stored-brief reads carry the head bound, and a merge commit the mirror names is asked of
 `history_bound.placement`. One outside the head answers `missing`, as a PR nobody knows. An
-open PR (`open: true`) is by definition outside it and is briefed against it."""
+open PR (`open: true`) is by definition outside it and is briefed against it.
+
+A served brief lists the runs linked to its PR that the caller reads or sees as presence
+(`runs`), read beside the rationale and the reading order, and the rationale adds the
+decisions of those it reads as `run_rows`."""
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import json
 import logging
 import time
-from typing import Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
-from server.code.api.models_conventions import CodeSettingFactsInput
+from server.code.api.models_conventions import CodeConventionsInput, CodeSettingFactsInput
 from server.code.api.models_history import CodeBlameRangeInput, CodeSymbolHistoryInput
 from server.code.api.models_review import CodeReviewBriefOutput
 from server.code.api.models_symbol import CodeImpactInput
@@ -26,6 +32,7 @@ from server.code.api.models_testing import (
     CodeTestGateInput,
     CodeTestHomeInput,
 )
+from server.code.app import run_links
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
@@ -36,6 +43,7 @@ from server.code.app.index import history_bound, review_brief_build, review_brie
 from server.code.app.index import pr_overlay as po
 from server.code.app.index import review_brief as rb
 from server.code.app.index.mirrors import history_dir, present_dir
+from server.code.app.review_brief_reading import ReadingInputs, add_steps, reading_inputs
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
 from server.code.app.symbol.impact import STAGE_READ_TTL_S, placement_held
@@ -48,12 +56,22 @@ from server.core.errors import ValidationError
 from server.core.ttl_cache import TtlCache
 from server.memory.app.recall_credit import is_measurement_label
 from server.observability import degradations
+from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
+from server.tasks.api.models_run import LinkedRun
+
+if TYPE_CHECKING:
+    from server.memory.app.code_plane_reads import DecisionRows
 
 logger = logging.getLogger(__name__)
 
 Source = Literal["precomputed", "built", "built_from_mirror", "missing"]
 Ledger = Literal["", "present", "absent"]
+
+# Linked runs a brief lists at most.
+BRIEF_RUNS = 10
+# Decisions read for each linked run, newest first.
+RUN_DECISIONS = 10
 
 
 class _Served(NamedTuple):
@@ -66,8 +84,12 @@ class _Served(NamedTuple):
 
 async def call_code_op(op: str, body: dict[str, Any]) -> dict[str, Any]:
     """The brief builder's op seam: a code.* op handler invoked in-process as the consumer
-    `review_brief` (its trace rows are attributable and filterable)."""
+    `review_brief` (its trace rows are attributable and filterable). code.impact runs no
+    check for the repository groups not searched: its cause asks for a call with
+    `repo_group`, which no reader of a stored brief can make. code.conventions starts no
+    mirror clone: a stored brief's read serves without the mirror, as `_pr_diff` does."""
     from server.code.app.blame import handle_code_blame_range
+    from server.code.app.conventions import handle_code_conventions
     from server.code.app.coverage import handle_code_coverage_claim, handle_code_test_home
     from server.code.app.settings import handle_code_setting_facts
     from server.code.app.symbol import handle_code_impact
@@ -75,13 +97,20 @@ async def call_code_op(op: str, body: dict[str, Any]) -> dict[str, Any]:
     from server.code.app.symbol_history import handle_code_symbol_history
 
     table: dict[str, tuple[Any, Any]] = {
-        "code.impact": (CodeImpactInput, handle_code_impact),
+        "code.impact": (
+            CodeImpactInput,
+            functools.partial(handle_code_impact, check_unsearched=False),
+        ),
         "code.coverage_claim": (CodeCoverageClaimInput, handle_code_coverage_claim),
         "code.test_home": (CodeTestHomeInput, handle_code_test_home),
         "code.test_gate": (CodeTestGateInput, handle_code_test_gate),
         "code.setting_facts": (CodeSettingFactsInput, handle_code_setting_facts),
         "code.symbol_history": (CodeSymbolHistoryInput, handle_code_symbol_history),
         "code.blame_range": (CodeBlameRangeInput, handle_code_blame_range),
+        "code.conventions": (
+            CodeConventionsInput,
+            functools.partial(handle_code_conventions, clone=False),
+        ),
     }
     model, handler = table[op]
     out = await handler(model(**{**body, "consumer": "review_brief"}))
@@ -137,24 +166,13 @@ async def handle_code_review_brief(input: Any) -> Any:
     sections: dict[str, dict[str, Any]] = {}
     tokens_used, budget = 0, int(input.token_budget)
     decisions: dict[str, bool] = {}
+    order: Literal["stored", "reading"] = "stored"
+    runs: list[LinkedRun] = []
     # (verdict, verdict_causes); '' when no brief was found
     answer: tuple[rb.BriefVerdict | Literal[""], list[str]] = ("", [])
     if payload is not None:
-        served = payload
-        if rb.RATIONALE in rb.tier_sections(tier, list(input.sections)):
-            # Read now and served beside the stored sections, never written into them.
-            with code_span("review_brief.rationale") as sp:
-                rationale = await _rationale_section(
-                    org, ns, payload, pr_number=pr_number, is_open=is_open
-                )
-                span_attrs(sp, results=int(rationale["rows_total"]))
-            stored = dict(payload.get("sections") or {})
-            served = {**payload, "sections": {**stored, rb.RATIONALE: rationale}}
-        sections, tokens_used, budget = rb.serve(
-            served,
-            tier=tier,
-            requested=list(input.sections),
-            budget=int(input.token_budget or 0),
+        sections, tokens_used, budget, served, order, runs = await _serve(
+            repo, org, ns, payload, input, tier=tier, pr_number=pr_number, is_open=is_open
         )
         decisions = dict(payload.get("decisions") or rb.decisions_of(payload.get("sections") or {}))
         # Over every section the brief holds, the tier's or not, and this read's rationale
@@ -232,8 +250,112 @@ async def handle_code_review_brief(input: Any) -> Any:
         and not payload.get(rb.HELD_BACK)
         and not degradations.current(),
         trace_run_id=trace_run_id,
+        order=order,
+        runs=runs,
         **overlay_fields,
     )
+
+
+class _Sections(NamedTuple):
+    """One read of a stored brief: the sections served, their tokens, the budget, the
+    payload whose sections the verdict reads (the stored ones and this read's rationale),
+    the order the symbols section was served in, and the PR's linked runs."""
+
+    sections: dict[str, dict[str, Any]]
+    tokens_used: int
+    budget: int
+    served: dict[str, Any]
+    order: Literal["stored", "reading"]
+    runs: list[LinkedRun]
+
+
+async def _serve(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    payload: dict[str, Any],
+    input: Any,
+    *,
+    tier: str,
+    pr_number: int,
+    is_open: bool,
+) -> _Sections:
+    """The sections `tier` and `input.sections` name, with the rationale read now and served
+    beside the stored sections, never written into them. With `order: reading`, the symbols
+    section adds its steps, which reuse the rationale's one memory read. The PR's linked
+    runs are read beside both, and their decisions join the rationale as `run_rows`."""
+    served = payload
+    requested = list(input.sections)
+    wanted = rb.tier_sections(tier, requested)
+    build = rb.RATIONALE in wanted
+    # a read that named only `merge_sha` has the PR from the brief
+    pr_number = int(payload.get("pr_number") or pr_number)
+    rationale: dict[str, Any] | None = None
+    trunk = ""
+    reading: tuple[RationaleRead, ReadingInputs] | None = None
+    runs_read = _linked_runs(org, ns, pr_number)
+    if input.order == "reading" and "symbols" in wanted:
+        (read, rationale), extras, runs = await asyncio.gather(
+            _rationale(org, ns, payload, build=build, pr_number=pr_number, is_open=is_open),
+            reading_inputs(repo, org, ns, payload, pr_number=pr_number, is_open=is_open),
+            runs_read,
+        )
+        reading, trunk = (read, extras), read.trunk
+    elif build:
+        (read, rationale), runs = await asyncio.gather(
+            _rationale(org, ns, payload, build=True, pr_number=pr_number, is_open=is_open),
+            runs_read,
+        )
+        trunk = read.trunk
+    else:
+        runs = await runs_read
+    if rationale is not None:
+        stored = dict(payload.get("sections") or {})
+        served = {**payload, "sections": {**stored, rb.RATIONALE: rationale}}
+    budget = int(input.token_budget or 0)
+    sections, tokens_used, _ = rb.serve(served, tier=tier, requested=requested, budget=budget)
+    if rationale is not None:
+        # after the budget: a decision it trimmed from `rows` is cited as a run row; the
+        # verdict, which `served` feeds, reads no run row
+        cited = sections[rb.RATIONALE]
+        cited["run_rows"] = _run_rows(runs, cited["rows"], trunk)
+    if reading is None:
+        return _Sections(sections, tokens_used, budget, served, "stored", runs)
+    # the steps take at most what the sections leave of a budget
+    room = budget - tokens_used if budget else None
+    tokens_used += add_steps(sections["symbols"], payload, *reading, room=room)
+    note_budget_shape("reading")
+    return _Sections(sections, tokens_used, budget, served, "reading", runs)
+
+
+async def _linked_runs(org: str, ns: str, pr_number: int) -> list[LinkedRun]:
+    """The runs linked to the briefed PR that the caller sees, each with its requirements'
+    coverage and its checks, and, on a run it reads, its summary and newest decisions.
+    Empty for a narrowed token, a namespace with no repository and a failed read
+    (`run_links.linked_runs_in`)."""
+    views = await run_links.linked_runs_in(
+        org,
+        ns,
+        [pr_number] if pr_number else [],
+        op="code.review_brief",
+        with_checks=True,
+        with_summary=True,
+        decisions_per_run=RUN_DECISIONS,
+        per_pr=BRIEF_RUNS,
+        most=BRIEF_RUNS,
+    )
+    return [LinkedRun.model_validate(r) for r in views.by_pr.get(pr_number, ())]
+
+
+def _run_rows(
+    runs: list[LinkedRun], path_rows: list[dict[str, Any]], trunk: str
+) -> list[dict[str, Any]]:
+    """The decisions of the linked runs (`run_links.run_decision_refs`) a served path row
+    of the trunk code namespace does not already cite, at most
+    `code_review_brief_rationale_rows` of them. The rationale's verdict does not read
+    them: the records plane does not hold a decision's files, so no token check applies."""
+    seen = {(trunk, str(r["memory_key"])) for r in path_rows}
+    return run_links.run_decision_refs(runs, seen, settings.code_review_brief_rationale_rows)
 
 
 def _check_input(pr_number: int, merge_sha: str, is_open: bool, history_at_merge: bool) -> None:
@@ -568,52 +690,110 @@ async def _stored_inside_head(repo: CodeRepo, org: str, ns: str, payload: dict[s
     return await history_bound.holds(repo, org, ns, git_dir, str(payload.get("merge_sha") or ""))
 
 
-async def _rationale_section(
-    org: str, ns: str, payload: dict[str, Any], *, pr_number: int, is_open: bool
-) -> dict[str, Any]:
+class RationaleRead(NamedTuple):
+    """The rationale's one memory read, which the reading order's steps reuse: the trunk
+    code namespace read ('' when no repository is configured for the namespace), the
+    changed paths in read order, and the rows, or the failure that left them unread."""
+
+    trunk: str
+    paths: list[str]
+    rows: DecisionRows | None = None
+    error: Exception | None = None
+
+
+async def _rationale_read(org: str, ns: str, payload: dict[str, Any]) -> RationaleRead:
     """The decisions and constraints the PR's files touch, from the repository's trunk
-    code namespace as they are now, with the token check against the PR's diff (read only
-    when a row has a name to check). Source paths are read first, at most
+    code namespace as they are now. Source paths are read first, at most
     `code_review_brief_rationale_paths` of them; rows with something to check are kept
     ahead of the `code_review_brief_rationale_rows` cut."""
     from server.code.app.memory_links import trunk_namespace
     from server.code.domain.index.verdicts import PATH_CLASS_SRC
     from server.memory.app.code_plane_reads import decisions_for_paths
 
-    most = settings.code_review_brief_rationale_paths
-    paths_sec = (payload.get("sections") or {}).get("paths") or {}
-    rows = paths_sec.get("rows") or []
+    rows = ((payload.get("sections") or {}).get("paths") or {}).get("rows") or []
     paths = [str(r["path"]) for r in sorted(rows, key=lambda r: r.get("class") != PATH_CLASS_SRC)]
+    trunk = ""
     try:
         trunk = trunk_namespace(org, ns)
         if not trunk:
             # no repository is configured for the namespace: no trunk to read decisions from
-            return rb.rationale_section([], None, no_repo=True, budget_tokens=0)
+            return RationaleRead("", paths)
         read = await decisions_for_paths(
             org,
             trunk,
-            paths[:most],
+            paths[: settings.code_review_brief_rationale_paths],
             limit=settings.code_review_brief_rationale_rows,
             first=rb.has_check,
         )
-        diff: str | None = ""
-        cut = False
-        found = read.served
-        if any(rb.row_names(d) for d in found):
-            diff, cut = await _pr_diff(org, ns, payload, pr_number=pr_number, is_open=is_open)
-    except Exception as e:  # noqa: BLE001 — the stored sections serve without this one
+    except Exception as e:  # noqa: BLE001 — the stored sections serve without these rows
         degradations.partial("memory", "rationale_unread", e)
         logger.warning("code.review_brief: rationale read failed: %s", e)
-        return rb.failed_section("decisions_for_paths", e)
+        return RationaleRead(trunk, paths, error=e)
+    return RationaleRead(trunk, paths, read)
+
+
+async def _rationale(
+    org: str,
+    ns: str,
+    payload: dict[str, Any],
+    *,
+    build: bool,
+    pr_number: int,
+    is_open: bool,
+) -> tuple[RationaleRead, dict[str, Any] | None]:
+    """The rationale's one memory read and, when `build`, the section over it, both under
+    the `review_brief.rationale` span; without `build`, the read alone, for the reading
+    order's steps, under `review_brief.rationale_read`."""
+    if not build:
+        with code_span("review_brief.rationale_read") as sp:
+            read = await _rationale_read(org, ns, payload)
+            found = read.rows
+            span_attrs(sp, results=len(found.served) + len(found.left_out) if found else 0)
+        return read, None
+    with code_span("review_brief.rationale") as sp:
+        read = await _rationale_read(org, ns, payload)
+        section = await _rationale_section(
+            org, ns, payload, read, pr_number=pr_number, is_open=is_open
+        )
+        span_attrs(sp, results=int(section["rows_total"]))
+    return read, section
+
+
+async def _rationale_section(
+    org: str,
+    ns: str,
+    payload: dict[str, Any],
+    read: RationaleRead,
+    *,
+    pr_number: int,
+    is_open: bool,
+) -> dict[str, Any]:
+    """The rationale section over `read`, with the token check against the PR's diff (read
+    only when a row has a name to check; `_pr_diff` notes its own failure)."""
+    if read.error is not None:
+        return rb.failed_section("decisions_for_paths", read.error)
+    if read.rows is None:
+        return rb.rationale_section([], None, no_repo=True, budget_tokens=0)
+    if read.rows.narrowed:
+        # no path was read, so the counts of what a read left out say nothing here
+        return rb.rationale_section([], "", narrowed=True, budget_tokens=0)
+    most = settings.code_review_brief_rationale_paths
+    paths_sec = (payload.get("sections") or {}).get("paths") or {}
+    rows = paths_sec.get("rows") or []
+    found = read.rows.served
+    diff: str | None = ""
+    cut = False
+    if any(rb.row_names(d) for d in found):
+        diff, cut = await _pr_diff(org, ns, payload, pr_number=pr_number, is_open=is_open)
     return rb.rationale_section(
         found,
         diff,
         diff_cut=cut,
-        paths_left=max(len(paths) - most, 0),
-        left_out=read.left_out,
-        paths_full=read.paths_full,
-        links_skipped=read.links_skipped,
-        refused=read.refused,
+        paths_left=max(len(read.paths) - most, 0),
+        left_out=read.rows.left_out,
+        paths_full=read.rows.paths_full,
+        links_skipped=read.rows.links_skipped,
+        refused=read.rows.refused,
         # the stored rows are the first `PATHS_ROWS` of `rows_total`; a brief of payload
         # version 1 stored impact's list, which may stop at its seed files
         paths_maybe_cut=len(rows) < int(paths_sec.get("rows_total") or 0)
@@ -711,7 +891,7 @@ async def _build_open(
     img = po.posted(pr_number)
     git_dir, gap = await history_dir(cfg, clone=img is None)
     if img is not None:
-        base, files, diff = img.base_sha, po.diff_paths(img.diff) or list(img.files), img.diff
+        base, files, diff = img.base_sha, img.changed_paths(), img.diff
     else:
         # every miss below is noted, so a rebuild is held, not marked
         try:
@@ -835,6 +1015,18 @@ async def _build_on_miss(
         degradations.partial("code.review_brief", "brief_missing", e)
         return _Served(None, "missing")
     return _Served(payload, source)
+
+
+async def merged_pr_facts(
+    repo: CodeRepo, org: str, ns: str, cfg: Any, *, pr_number: int
+) -> dict[str, Any] | None:
+    """The facts of PR `pr_number` merged inside the indexed head, read as `_build_on_miss`
+    reads them: the PR ledger's row when it names the merge commit, else the mirror's
+    (`_mirror_facts`); None when neither holds it."""
+    facts = await repo.pr_merge_facts(org, ns, pr_number=pr_number, merge_sha="")
+    if facts and sha_text(facts.get("merge_sha")):
+        return facts
+    return await _mirror_facts(repo, org, ns, cfg, pr_number=pr_number, merge_sha="")
 
 
 async def _mirror_facts(

@@ -251,8 +251,8 @@ def test_each_new_agent_and_each_refusal_at_the_cap_is_counted(world, monkeypatc
     with pytest.raises(machines.Refused):
         _ensure(agent="a2")
     assert counter.ticks == [
-        {"loom.org": "acme", "loom.trust": "fleet", "outcome": "made"},
-        {"loom.org": "acme", "loom.trust": "fleet", "outcome": "at_cap"},
+        {"outcome": "made"},
+        {"outcome": "at_cap"},
     ]
 
 
@@ -290,7 +290,7 @@ def test_a_first_exchange_cut_off_before_its_grant_is_finished_by_the_next(
     _ensure()  # and a later one is a repeat
     assert world["granted"] == [("acme", "fleet-a1", "sa:fleet:a1")]
     # It holds a slot from its row on: counted once, by the exchange that finished it.
-    assert counter.ticks == [{"loom.org": "acme", "loom.trust": "fleet", "outcome": "made"}]
+    assert counter.ticks == [{"outcome": "made"}]
 
 
 def test_a_grant_written_since_the_check_is_left_alone_and_not_counted(world, monkeypatch) -> None:
@@ -325,7 +325,7 @@ def test_a_grant_revoked_since_stays_revoked(world, monkeypatch) -> None:
     world["granted"].clear()  # its row, revoked or not, stays in grant_rows
     _ensure()
     assert world["granted"] == []
-    assert counter.ticks == [{"loom.org": "acme", "loom.trust": "fleet", "outcome": "made"}]
+    assert counter.ticks == [{"outcome": "made"}]
 
 
 def test_the_repair_holds_the_grants_claim(world, monkeypatch) -> None:

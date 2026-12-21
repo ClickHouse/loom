@@ -8,7 +8,9 @@ click (`pending`), and which refresh token is each session's current one
 (`family:<id>`). Of two requests spending the same credential exactly one wins.
 The rest is in `loom.oauth_state` (ClickHouse): registered clients, refresh
 tokens' grants (written before the token is handed out, read with sequential
-consistency) and owed revocations.
+consistency) and owed revocations. Under the Postgres authority Keeper's part is
+in Postgres (claims.py) and so is `loom.oauth_state` (`server.auth.pg_oauth_store`),
+copied from ClickHouse at the upgrade's boot (`copy_step`).
 
 Codes, refresh tokens and device codes are bearer secrets, so they are keyed by
 `token_id(token)` (sha256 hex), never the token: a key or row read out of
@@ -26,10 +28,11 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Literal, NamedTuple, NotRequired, Protocol, TypedDict, cast
 
-from server.auth import claims
+from server.auth import claims, pg_oauth_store
+from server.core import mode_steps, pg
 from server.core.secrets_at_rest import seal, unseal
 
 _T = "loom.oauth_state"
@@ -61,6 +64,10 @@ class Grant(TypedDict):
     held: NotRequired[dict[str, str]]
     # A refresh taken over from a process that died mid-spend.
     taken_over: NotRequired[bool]
+    # The org sign-in connection the session signed in through, and its issuer then
+    # (`server.auth.org_connections`); '' for the deployment's own sign-in.
+    connection_id: NotRequired[str]
+    connection_issuer: NotRequired[str]
 
 
 class Device(TypedDict):
@@ -82,6 +89,8 @@ class Device(TypedDict):
     address: str
     ticket: str
     held: NotRequired[dict[str, str]]
+    connection_id: NotRequired[str]
+    connection_issuer: NotRequired[str]
 
 
 class SessionRetired(Exception):
@@ -130,9 +139,11 @@ class OAuthStore(Protocol):
     credential: None when it is unknown, expired or another client's (left
     unspent), CodeReplayed when it was spent; take_refresh raises
     SessionRetired for a token a refusal retired, and SessionEnded for the
-    current token of an ended session. A save that finds the record changed
-    since this request read it raises claims.Changed, and save_refresh raises
-    SessionEnded when the session ended meanwhile."""
+    current token of an ended session. take_code's `accept` and take_refresh's
+    `admit` are checked before the spend, so a credential they refuse is left
+    unspent. A save that finds the record changed since this request read it
+    raises claims.Changed, and save_refresh raises SessionEnded when the
+    session ended meanwhile."""
 
     async def save_client(self, client_id: str, redirect_uris: list[str], name: str) -> None: ...
     async def get_client(self, client_id: str) -> dict[str, Any] | None: ...
@@ -141,7 +152,9 @@ class OAuthStore(Protocol):
         self, code: str, client_id: str, accept: Callable[[Grant], bool]
     ) -> Grant | None: ...
     async def save_refresh(self, token: str, g: Grant) -> None: ...
-    async def take_refresh(self, token: str, client_id: str) -> Grant | None: ...
+    async def take_refresh(
+        self, token: str, client_id: str, admit: Callable[[Grant], Awaitable[None]] | None = None
+    ) -> Grant | None: ...
     async def refresh_grant(self, rid: str) -> Grant | None: ...
     async def retire_refresh(self, g: Grant) -> None: ...
     async def end_family(
@@ -197,6 +210,8 @@ def _record(g: Grant | Device, fields: tuple[str, ...], spent: bool) -> dict[str
     record: dict[str, Any] = {f: g[f] for f in fields}  # type: ignore[literal-required]
     record["verified_email"] = g.get("verified_email", "")
     record["upstream_refresh"] = seal(UPSTREAM_PURPOSE, g["upstream_refresh"])
+    record["connection_id"] = g.get("connection_id", "")
+    record["connection_issuer"] = g.get("connection_issuer", "")
     return record | {"spent": spent, "nonce": claims.nonce()}
 
 
@@ -208,6 +223,8 @@ def _code(r: dict[str, Any]) -> Grant:
         | {
             "verified_email": r.get("verified_email", ""),
             "upstream_refresh": unseal(UPSTREAM_PURPOSE, r["upstream_refresh"]),
+            "connection_id": r.get("connection_id", ""),
+            "connection_issuer": r.get("connection_issuer", ""),
         },
     )
 
@@ -220,6 +237,8 @@ def _device(r: dict[str, Any]) -> Device:
         | {
             "verified_email": r.get("verified_email", ""),
             "upstream_refresh": unseal(UPSTREAM_PURPOSE, r["upstream_refresh"]),
+            "connection_id": r.get("connection_id", ""),
+            "connection_issuer": r.get("connection_issuer", ""),
         },
     )
 
@@ -227,6 +246,8 @@ def _device(r: dict[str, Any]) -> Device:
 # Not `refresh`, the type a build without sign-in sessions keeps its refresh
 # tokens under: that build would find these and take a spent one as live.
 _REFRESH_TYPE = "session_refresh"
+# How long an owed revocation stands in for the revocation, the longest a session's lasts.
+_OWED_S = 30 * 86400  # not a setting: a refresh token's lifetime (oauth._REFRESH_TTL)
 
 
 def _refresh_row(rid: str, g: Grant, version: int) -> dict[str, Any]:
@@ -243,6 +264,8 @@ def _refresh_row(rid: str, g: Grant, version: int) -> dict[str, Any]:
         "generation": g.get("generation", 0),
         "verified_email": g.get("verified_email", ""),
         "upstream_refresh": seal(UPSTREAM_PURPOSE, g["upstream_refresh"]),
+        "connection_id": g.get("connection_id", ""),
+        "connection_issuer": g.get("connection_issuer", ""),
         "version": version,
     }
 
@@ -253,6 +276,8 @@ async def session_families(subject: str) -> dict[str, int]:
     refresh token was written (unix seconds), which a refresh is judged by."""
     from server.core.ch import get_client
 
+    if pg.enabled():
+        return await pg_oauth_store.session_families(subject)
     rows = await get_client().query_all(
         f"SELECT family, toUnixTimestamp(max(created_at)) AS at FROM {_T} FINAL "
         "WHERE record_type = {t:String} AND subject = {s:String} AND family != '' "
@@ -317,9 +342,30 @@ def _held(g: Grant | Device, key: str) -> str | None:
     return g.get("held", {}).get(key)
 
 
+def _grant(row: dict[str, Any]) -> Grant:
+    """A refresh token's grant from its stored row."""
+    return {
+        "client_id": row["client_id"],
+        "redirect_uri": "",
+        "code_challenge": "",
+        "subject": row["subject"],
+        "org": row["org"],
+        "namespaces": list(row["namespaces"]),
+        "roles": list(row["roles"]),
+        "exp": int(row["expires_at"]),
+        "family": row["family"],
+        "generation": int(row["generation"]),
+        "verified_email": row.get("verified_email", ""),
+        "upstream_refresh": unseal(UPSTREAM_PURPOSE, row["upstream_refresh"]),
+        "connection_id": row.get("connection_id", ""),
+        "connection_issuer": row.get("connection_issuer", ""),
+    }
+
+
 class ClickHouseStore:
-    """OAuth state in Keeper and loom.oauth_state: durable across restarts
-    and replicas."""
+    """OAuth state shared by every replica and kept across restarts: in Keeper and
+    ClickHouse's loom.oauth_state under ClickHouse-only, in Postgres (`claims`,
+    `pg_oauth_store`) under the Postgres authority."""
 
     def _ch(self) -> Any:
         from server.core.ch import get_client
@@ -352,6 +398,12 @@ class ClickHouseStore:
         return new
 
     async def save_client(self, client_id: str, redirect_uris: list[str], name: str) -> None:
+        if pg.enabled():
+            from server.settings import settings
+
+            unused_s = int(settings.oauth_unused_client_seconds)
+            await pg_oauth_store.save_client(client_id, redirect_uris, name, unused_s)
+            return
         await self._ch().insert(
             _T,
             [
@@ -368,6 +420,8 @@ class ClickHouseStore:
     async def get_client(self, client_id: str) -> dict[str, Any] | None:
         from server.core.ch import own_write_reads
 
+        if pg.enabled():
+            return await pg_oauth_store.get_client(client_id)
         with own_write_reads():  # /register may have landed on another replica
             row = await self._ch().query_one(
                 f"SELECT redirect_uris, client_name FROM {_T} FINAL "
@@ -379,9 +433,12 @@ class ClickHouseStore:
         return {"redirect_uris": list(row["redirect_uris"]), "client_name": row["client_name"]}
 
     async def save_code(self, code: str, g: Grant) -> None:
-        """A new code, or a spent one put back."""
+        """A new code, or a spent one put back. Under the Postgres authority its client is
+        marked used, so it is kept past `oauth_unused_client_seconds`."""
         key = f"code:{token_id(code)}"
         await self._put(key, _held(g, key), _record(g, _CODE_FIELDS, spent=False))
+        if pg.enabled():
+            await pg_oauth_store.mark_client_used(g["client_id"])
 
     async def take_code(
         self, code: str, client_id: str, accept: Callable[[Grant], bool]
@@ -424,6 +481,9 @@ class ClickHouseStore:
     async def _save_refresh_grant(self, rid: str, g: Grant) -> None:
         from server.core.ch import own_write_reads
 
+        if pg.enabled():  # in place, under its key
+            await pg_oauth_store.save_refresh_grant(rid, _refresh_row(rid, g, 0))
+            return
         # Past the stored row, whichever replica's clock wrote it: a grant put
         # back with the IdP token it rotated must win under FINAL.
         with own_write_reads():
@@ -438,36 +498,31 @@ class ClickHouseStore:
     async def refresh_grant(self, rid: str) -> Grant | None:
         from server.core.ch import own_write_reads
 
+        if pg.enabled():
+            found = await pg_oauth_store.refresh_grant(rid)
+            return None if found is None else _grant(found)
         with own_write_reads():  # handed out a moment ago, maybe through another replica
             row = await self._ch().query_one(
                 f"""SELECT client_id, subject, org, namespaces, roles, expires_at, family,
-                           generation, upstream_refresh, verified_email
+                           generation, upstream_refresh, verified_email, connection_id,
+                           connection_issuer
                     FROM {_T} FINAL
                     WHERE record_type = {{t:String}} AND id = {{id:String}} LIMIT 1""",
                 params={"t": _REFRESH_TYPE, "id": rid},
             )
-        if not row:
-            return None
-        return {
-            "client_id": row["client_id"],
-            "redirect_uri": "",
-            "code_challenge": "",
-            "subject": row["subject"],
-            "org": row["org"],
-            "namespaces": list(row["namespaces"]),
-            "roles": list(row["roles"]),
-            "exp": int(row["expires_at"]),
-            "family": row["family"],
-            "generation": int(row["generation"]),
-            "verified_email": row.get("verified_email", ""),
-            "upstream_refresh": unseal(UPSTREAM_PURPOSE, row["upstream_refresh"]),
-        }
+        return _grant(row) if row else None
 
-    async def take_refresh(self, token: str, client_id: str) -> Grant | None:
+    async def take_refresh(
+        self, token: str, client_id: str, admit: Callable[[Grant], Awaitable[None]] | None = None
+    ) -> Grant | None:
+        """`admit` is awaited after the grant read and its exp and client checks and before
+        the spend; what it raises goes on and the session key is left as it was."""
         rid = token_id(token)
         grant = await self.refresh_grant(rid)
         if grant is None or grant["exp"] < int(time.time()) or grant["client_id"] != client_id:
             return None
+        if admit is not None:
+            await admit(grant)
         key = f"family:{grant['family']}"
         generation = grant.get("generation", 0)
         spending = f"{generation}:spending:{int(time.time())}:{claims.nonce()}"
@@ -579,6 +634,9 @@ class ClickHouseStore:
     async def owe_revocation(self, family: str, reason: str) -> None:
         """Record that the session must be revoked: the revocation itself did
         not land. revocation.refresh() counts the family as revoked from it."""
+        if pg.enabled():
+            await pg_oauth_store.owe_revocation(family, reason, int(time.time()) + _OWED_S)
+            return
         await self._ch().insert(
             _T,
             [
@@ -586,7 +644,7 @@ class ClickHouseStore:
                     "record_type": "revocation_owed",
                     "id": family,
                     "client_name": reason,  # a revocation_owed row's reason
-                    "expires_at": int(time.time()) + 30 * 86400,
+                    "expires_at": int(time.time()) + _OWED_S,
                     "version": time.time_ns(),
                 }
             ],
@@ -658,3 +716,71 @@ class ClickHouseStore:
         loaded = await self._load(key)
         if loaded is not None and loaded[0]["spent"]:
             raise CodeReplayed(grant)
+
+
+# -- the one-time step of the upgrade's boot (`boot.MODE_STEPS`) ---------------------------
+
+STEP = "table_copied:oauth_state"
+_COPY_PAGE = 5000  # not a setting: one read and one transaction of a step run once
+
+# Each record type the copy moves, and what of it is live: a client registered within the
+# last 90 days (ClickHouse's TTL), a refresh grant or an owed revocation not yet expired.
+_LIVE = (
+    "(record_type = 'client' AND consumed = 0 AND created_at > now() - toIntervalDay(90)) "
+    "OR (record_type IN {expiring:Array(String)} AND expires_at > toUInt32(now()))"
+)
+
+
+def copy_step(ch: Any) -> mode_steps.Step:
+    """The one-time step that copies the live clients, refresh grants and owed revocations
+    from ClickHouse into Postgres, a page of (record_type, id) keys at a time from the last
+    key copied, then drops ClickHouse's partition of refresh grants. No erasure reaches a
+    row, which holds no memory content, so it leaves no saga's scope out; an org's deletion,
+    which runs after the boot, deletes the copied grants of its sessions."""
+
+    async def page(after: list[str] | None) -> mode_steps.Page:
+        key = None if after is None else mode_steps.key_of(after)
+        rows = await _copy_page(ch, key, _COPY_PAGE)
+        if not rows:
+            return mode_steps.Page(None, None)
+        last = rows[-1]
+        cursor = None
+        if len(rows) == _COPY_PAGE:
+            # As hex, so a NUL in a ClickHouse key cannot fail the cursor's jsonb write.
+            cursor = mode_steps.cursor([last["record_type"], last["id"]])
+        return mode_steps.Page(lambda conn: pg_oauth_store.copy_rows(conn, rows), cursor)
+
+    return mode_steps.Step(page, clear=lambda: _drop_refresh_partition(ch))
+
+
+async def _copy_page(ch: Any, after: Sequence[str] | None, limit: int) -> list[dict[str, Any]]:
+    """The next `limit` live rows after the key (record_type, id) `after`, in key order."""
+    record_type, rid = after or ("", "")
+    rows: list[dict[str, Any]] = await ch.query_all(
+        "SELECT record_type, id, client_id, redirect_uris, client_name, subject, org, "
+        "namespaces, roles, created_at, expires_at, family, generation, upstream_refresh, "
+        f"verified_email, connection_id, connection_issuer FROM {_T} FINAL "
+        "WHERE (record_type > {rt:String} OR (record_type = {rt:String} AND id > {id:String})) "
+        f"AND ({_LIVE}) ORDER BY record_type, id LIMIT {{limit:UInt32}}",
+        params={
+            "rt": record_type,
+            "id": rid,
+            "expiring": [_REFRESH_TYPE, "revocation_owed"],
+            "limit": limit,
+        },
+    )
+    return rows
+
+
+# Spelled out, so the mutation inventory test sees it.
+DROP_REFRESH_PARTITION = (
+    "ALTER TABLE loom.oauth_state DROP PARTITION 'session_refresh' "
+    "SETTINGS max_partition_size_to_drop = 0"
+)
+
+
+async def _drop_refresh_partition(ch: Any) -> None:
+    """Drop ClickHouse's refresh grants once copied, so no identity provider token sealed
+    under a root a reseal retires stays there; metadata only, and a second run finds no
+    partition. Nothing reads them there under the Postgres authority."""
+    await ch.execute(DROP_REFRESH_PARTITION)

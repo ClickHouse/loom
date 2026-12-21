@@ -2,7 +2,7 @@
 
 memory.set flags semantically-close-but-different rows `status='conflicted'`
 and cross-links them via `conflict_with`. `resolve` decisions:
-  - revise:   chosen memory wins; peer(s) contracted
+  - revise:   chosen memory wins; peer(s) superseded behind it
   - contract: chosen memory is wrong; tombstone it, restore peer(s)
   - allow:    both legitimate; reactivate both + allowlist the pair
 
@@ -16,27 +16,31 @@ write and is listed as no exception.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
+from server.core.content_tag import CONTENT
+from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.read_projection import ProjectedRow
+from server.operations.read_projection import ProjectedRow, project
+from server.operations.reply_shape import ReplyChars
 
 # What settles a marked conflict; `conflicts.propose_revision` suggests only these.
 SettleDecision = Literal["revise", "contract", "allow"]
 ResolveDecision = Literal["revise", "contract", "allow", "confirm"]
 
 
-class ConflictsListInput(BaseModel):
+class ConflictsListInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     # At most this many rows, 1-500, newest version first.
     limit: int = Field(default=50, ge=1, le=500)
     # Keyset cursor — pass previous response's earliest version to paginate.
     before_version: int | None = None
-    # A badge needs the numbers, not the rows. With count_only the answer is `total` and
-    # `proposals` and no row (no value column read).
+    # A badge needs the numbers, not the rows. With count_only the answer is `total`,
+    # `open_conflicts` and `proposals` and no row (no value column read).
     count_only: bool = False
     # With count_only, count now instead of reading the minute-long cache; default off.
     fresh: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
@@ -47,10 +51,14 @@ class ConflictsListInput(BaseModel):
     # The output fields the caller reads (a whitelist resolved against the row model; an
     # unknown name is a 422); unset, every field. Every row keeps `memory_key` and
     # `sensitivity`. Every list operation is projectable.
-    fields: list[str] | None = None
+    fields: list[str] | None = Field(default=None, fail_fast=True)
 
 
-class _ConflictRow(ProjectedRow):
+class _ConflictRow(ProjectedRow, DecisionTrustOptional):
+    @model_serializer(mode="wrap")
+    def _project_trust(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return project(without_unset_trust(handler(self), self), self._projection)
+
     memory_id: str
     memory_key: str
     memory_type: str
@@ -60,21 +68,58 @@ class _ConflictRow(ProjectedRow):
     pinned: bool
     created_at: datetime
     conflict_with: list[str]
+    # True when the caller's read scope left out a peer this row names: `conflict_with`
+    # then lists only the peers in that scope, and a resolve without `peer_id` still
+    # writes the others flagged against the row.
+    conflict_with_hidden: bool = False
     content_sha256: str = ""  # "" for a high row
     # Sensitivity tier ('' | low | medium | high); a high row comes without its value.
     sensitivity: str = ""
+    # Server-stamped capture provenance; blank means caller-written or legacy/unknown.
+    capture_origin: str = ""
+
+
+class ConflictSourceCounts(BaseModel):
+    """Conflicted row counts for one resolver state, not pair counts."""
+
+    # Rows a coding plugin captured (`capture_origin` claude-code or codex).
+    plugin_captured: int = 0
+    # Rows a person wrote with their own token (`human:` actor, `asserted`).
+    caller_written: int = 0
+    # Rows an agent or a service wrote: a service account's token or one of Loom's own
+    # jobs (`process:` actor).
+    agent_written: int = 0
+    # Rows whose source none of the above shows.
+    unknown: int = 0
+
+
+class ConflictBacklog(BaseModel):
+    """Conflicted rows split by resolver state and conservative provenance."""
+
+    pending_judgement: ConflictSourceCounts = Field(default_factory=ConflictSourceCounts)
+    resolver_judged: ConflictSourceCounts = Field(default_factory=ConflictSourceCounts)
+    cosine_only: ConflictSourceCounts = Field(default_factory=ConflictSourceCounts)
 
 
 class ConflictsListOutput(BaseModel):
-    # Conflicted memories, newest version first; empty on a `count_only` or `keys_only`
-    # call.
+    # Conflicted memories, newest version first, without a row whose listed version was
+    # gone before its value was read; empty on a `count_only` or `keys_only` call. Such a
+    # row's key was written again, or erased, while the page was read, so a page can hold
+    # fewer rows than `limit`.
     rows: list[_ConflictRow]
-    # Pass as `before_version` for the next page; null on the last page.
+    # The version of the last row the page listed, in `rows` or left out: pass it as
+    # `before_version` for the next page; null on the last page.
     next_before_version: int | None = None
-    # The live conflicted count for the namespace; set on a count_only call.
+    # The live conflicted rows of the namespace; set on a count_only call.
     total: int | None = None
+    # The open conflicts in the same scope, as a person decides them: two conflicted rows
+    # that name each other count once, and a conflicted row no other names back counts
+    # once; set on a count_only call.
+    open_conflicts: int | None = None
     # The pending proposals in the same scope, from the same read; set on a count_only call.
     proposals: int | None = None
+    # Row-based backlog split, present on `count_only`; reciprocal links are not pairs.
+    backlog: ConflictBacklog | None = None
     # The conflicted memory keys of the namespace; set on a keys_only call.
     keys: list[str] | None = None
 
@@ -85,15 +130,18 @@ class ConflictsResolveInput(BaseModel):
     # The conflicted memory the decision is about (an org-wide id); it must live in
     # `namespace`.
     memory_id: str
-    # `revise` keeps it and tombstones the peers; `contract` tombstones it and reactivates
-    # the peers; `allow` reactivates all and allowlists each key pair for the two texts it
-    # read; `confirm` records that two definitions disagree. A later edit of either
-    # memory of an allowed pair is checked again, and a `confirm` settles no conflict: it
-    # takes the two definitions `memory_id` and `peer_id` name as they read now.
+    # `revise` keeps it and supersedes the peers flagged against it, whose `superseded_by`
+    # then names it; `contract` tombstones it and reactivates them; `allow` reactivates it
+    # and them and allowlists each key pair for the two texts it read; `confirm` records
+    # that two definitions disagree. An `allow` records no pair for a peer that was
+    # superseded or is a duplicate. A later edit of either memory of an allowed pair is
+    # checked again, and a `confirm` settles no conflict: it takes the two definitions
+    # `memory_id` and `peer_id` name as they read now.
     decision: ResolveDecision
-    # Optional: scope the resolve to one specific peer (revise against
-    # just that one), which must be flagged too. If unset, the resolve fans
-    # out across the flagged peers in conflict_with. An `allow` whose `peer_id` the
+    # Optional: scope the resolve to one specific peer (revise against just that one),
+    # which must be flagged against it too: conflicted and naming it in its own
+    # conflict_with. If unset, the resolve fans out across the peers flagged against it; a
+    # peer flagged only against other rows is left as it is. An `allow` whose `peer_id` the
     # memory does not list in conflict_with settles no conflict: it is a decision that
     # two definitions both apply. The two must be live definitions saved for the whole
     # namespace under a `definition/` key that share a name and differ in text (the
@@ -102,16 +150,18 @@ class ConflictsResolveInput(BaseModel):
     # allowlists the pair with both content hashes, so the dispute reads `allowed` until
     # either definition is edited. A `confirm` requires `peer_id` and takes the same two
     # definitions on the same terms. It refuses a peer the memory lists in conflict_with
-    # and two definitions that declare different values of one `applies_to` key, and
-    # records the pair with both hashes as a confirmed disagreement: the dispute reads
-    # `confirmed` until either definition is edited, and no write is exempted.
+    # and two definitions whose `applies_to` tells them apart (different teams or
+    # products, or periods that share no day), and records the pair with both hashes as
+    # a confirmed disagreement: the dispute reads `confirmed` until either definition is
+    # edited, and no write is exempted.
     peer_id: str | None = None
-    # Why; appended to tombstoned rows' `source_trace` and stored on allowlist rows
-    # (first 512 characters). Required for an allow of two definitions and for a confirm.
+    # Why; appended to the `source_trace` of the rows it supersedes or tombstones and
+    # stored on allowlist rows (first 512 characters). Required for an allow of two
+    # definitions and for a confirm.
     reason: str = ""
-    # Who resolved it, recorded beside `reason` on a tombstoned row (first 128
-    # characters); not checked against the token. Unused by `allow` and `confirm`, which
-    # record the token's actor, and then named in `ignored_args`.
+    # Who resolved it, recorded beside `reason` on a superseded or tombstoned row (first
+    # 128 characters); not checked against the token. Unused by `allow` and `confirm`,
+    # which record the token's actor, and then named in `ignored_args`.
     resolved_by: str = ""
     # For an allow of two definitions and for a confirm: the `content_sha256` of the
     # definition `memory_id` names, as `memory.definitions.disputes` served it. When it
@@ -136,22 +186,56 @@ class ConflictsResolveOutput(BaseModel):
     resolved: bool
     # The decision, echoed.
     decision: ResolveDecision
-    # Every memory id this call tombstoned or reactivated; empty for an allow of two
-    # definitions and for a confirm, which change no memory.
+    # Every memory id this call superseded, tombstoned or reactivated; empty for an allow
+    # of two definitions and for a confirm, which change no memory.
     affected_memory_ids: list[str]
     # When the resolve ran (UTC); null when nothing was resolved.
     resolved_at: datetime | None = None
-    # The namespace's conflicted count under the caller's read scope, counted after the
+    # The namespace's conflicted rows under the caller's read scope, counted after the
     # writes; null when nothing was resolved or the count failed, and for an allow of two
     # definitions or a confirm.
     total: int | None = None
+    # The open conflicts as `conflicts.list` counts them in `open_conflicts`, from the
+    # same count; null when `total` is.
+    open_conflicts: int | None = None
     # The request fields this call did not use: `resolved_by` on an `allow` or a
     # `confirm`, and the two approved hashes on a resolve that is neither an allow of two
     # definitions nor a confirm.
     ignored_args: list[str] = Field(default_factory=list)
 
 
-class ConflictsProposeRevisionInput(BaseModel):
+class ConflictsResolverAcceptItem(BaseModel):
+    # The row that stays (the resolver's suggested winner) and the row it supersedes.
+    memory_id: str
+    peer_id: str
+    # The content hash of each as the person reviewed them; a row changed since is stale.
+    memory_sha256: str = Field(min_length=64, max_length=64)
+    peer_sha256: str = Field(min_length=64, max_length=64)
+
+
+class ConflictsBulkAcceptInput(BaseModel):
+    org: str
+    namespace: str
+    # Bounded so a request cannot monopolize the resolver or audit store.
+    items: list[ConflictsResolverAcceptItem] = Field(min_length=1, max_length=100)
+
+
+class _ConflictBulkResult(BaseModel):
+    memory_id: str
+    peer_id: str
+    status: Literal["resolved", "stale", "failed"]
+    reason: str = ""
+
+
+class ConflictsBulkAcceptOutput(BaseModel):
+    results: list[_ConflictBulkResult]
+    requested: int
+    resolved: int
+    stale: int
+    failed: int
+
+
+class ConflictsProposeRevisionInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     # The conflicted memory to advise on (an org-wide id).
@@ -174,7 +258,7 @@ class _ConflictRevisionSuggestion(BaseModel):
     decision: SettleDecision
     target_local_id: int
     peer_local_ids: list[int]
-    rationale: str
+    rationale: Annotated[str, CONTENT]
     apply_operation: str = "conflicts.resolve"
 
 
@@ -190,7 +274,7 @@ class ConflictsProposeRevisionOutput(BaseModel):
     note: str = "No changes were applied."
 
 
-class ConflictsAllowlistListInput(BaseModel):
+class ConflictsAllowlistListInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     # At most this many pairs, 1-1000, newest first.
@@ -202,7 +286,7 @@ class _AllowlistRow(BaseModel):
     memory_key_b: str
     allowed_at: datetime
     allowed_by: str
-    reason: str
+    reason: Annotated[str, CONTENT]
     # True when the pair exempts only the two texts it was allowed for; false for an
     # exception by key, which applies to any text under its two keys until removed.
     bound: bool = False
@@ -224,9 +308,10 @@ class ConflictsAllowlistRemoveInput(BaseModel):
     memory_key_a: str
     # The other key of the pair.
     memory_key_b: str
-    # Who revoked it; appended with `reason` to the pair's stored reason.
+    # Who revoked it, kept only under the ClickHouse authority: appended with `reason` to
+    # the removed row's reason, which no read serves. Under Postgres the row is deleted.
     removed_by: str = ""
-    # Why; appended to the pair's stored reason.
+    # Why, kept only under the ClickHouse authority, as `removed_by` is.
     reason: str = ""
 
 

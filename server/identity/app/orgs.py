@@ -1,10 +1,10 @@
 """Handlers of the `org.*` operations: a platform admin's org administration. The first cell
 of a router serves them from the router's org directory with its own router credential
 (docs/architecture/cells.md, "The org directory"), and an org's own cell serves
-`remove_org_admin` for it; with the router unreachable they answer 503 and the cell keeps
-serving from its loom.orgs. With no router under the ClickHouse authority, the
-ClickHouse-only default, every process serves them from the deployment's own directory in
-ClickHouse (`server.auth.local_orgs`). A Postgres deployment with no router has no
+`add_org_admin` and `remove_org_admin` for it; with the router unreachable they answer 503
+and the cell keeps serving from its loom.orgs. With no router under the ClickHouse
+authority, the ClickHouse-only default, every process serves them from the deployment's own
+directory in ClickHouse (`server.auth.local_orgs`). A Postgres deployment with no router has no
 directory: every org op answers 503 `ORG_REGISTRY_UNAVAILABLE`."""
 
 from __future__ import annotations
@@ -13,45 +13,42 @@ import contextlib
 from datetime import datetime
 from typing import Any
 
-from server.auth import authz, org_claims, revocation, subject_revocation
-from server.auth.context import current_auth
+from server.auth import authz, local_orgs, org_claims
+from server.auth.context import current_caller
 from server.core import cell, org_admins, org_names
 from server.core.errors import (
-    AuthInsufficientError,
     BackendUnavailableError,
-    NotFoundError,
+    OrgRegistryRequiredError,
     OrgRegistryUnavailableError,
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.listed_names import quoted_name
 from server.identity.api.models_org import (
     Org,
     OrgClaimed,
     OrgCreateInput,
+    OrgDeleteInput,
     OrgGetInput,
     OrgListInput,
     OrgListOutput,
     OrgUpdateInput,
 )
+from server.identity.app import org_admin_changes
+from server.identity.store import org_replica
 from server.memory.app.provenance import writer_actor
-from server.operations.base import Role
 from server.settings import settings
 
 
 def _admin(*, any_cell: bool = False) -> str:
     """The calling platform admin's actor: a token that wields `platform_admin`; refused for
     anyone else, with auth off, and on a cell that is not a router's first (unless
-    `any_cell`: `remove_org_admin`, which the org's own cell serves) or a Postgres
-    deployment with no router (503, retryable while this cell has not read its cell
-    state)."""
-    auth = current_auth()
-    if (
-        not settings.auth_actually_required()
-        or auth is None
-        or not auth.has_role(Role.PLATFORM_ADMIN)
-    ):
-        refused = "the org ops need a token that wields platform_admin, on a server with auth on"
-        raise AuthInsufficientError(authz.unwielded_note(refused, authz.wielding_admits(auth)))
+    `any_cell`: `add_org_admin` and `remove_org_admin`, which the org's own cell serves) or a
+    Postgres deployment with no router (503, retryable while this cell has not read its
+    cell state)."""
+    authz.require_platform_admin(
+        "the org ops need a token that wields platform_admin, on a server with auth on"
+    )
     if org_admins.local():
         return writer_actor()
     if not settings.cell:
@@ -74,7 +71,8 @@ def _admin(*, any_cell: bool = False) -> str:
 
 
 def _org(row: dict[str, Any]) -> Org:
-    return Org(name=row["org"], **{k: row[k] for k in Org.model_fields if k != "name"})
+    # A router of the build before suspension answers no `suspended_at`.
+    return Org(name=row["org"], **{k: row[k] for k in Org.model_fields if k in row})
 
 
 def _claim_url(row: dict[str, Any]) -> str:
@@ -97,7 +95,8 @@ async def handle_create(inp: OrgCreateInput) -> OrgClaimed:
     no row gets one. The placement rule is docs/architecture/cells.md, "Where new orgs go"."""
     actor = _admin()
     shown = inp.display_name or inp.name
-    if reason := org_names.label_refusal(inp.name) or org_names.display_name_refusal(shown):
+    reason = org_names.chosen_refusal(inp.name, frozenset())
+    if reason := reason or org_names.display_name_refusal(shown):
         raise ValidationError(reason)
     return _with_claim(*await org_claims.create(inp.name, shown, "admin", actor))
 
@@ -108,17 +107,45 @@ async def handle_get(inp: OrgGetInput) -> Org:
 
 
 async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
-    """At its version: rename an org's display name, reissue its owner claim, or revoke an
-    org admin a claim made, ending its org admin tokens in the org. One change a call."""
-    actor = _admin(any_cell=bool(inp.remove_org_admin))
-    changes = [inp.display_name is not None, inp.reissue_owner_claim, bool(inp.remove_org_admin)]
+    """At its version: rename an org's display name, reissue its owner claim, make an
+    account of the org an org admin, revoke an org admin, ending its org admin tokens in the
+    org, or suspend or reactivate the org. One change a call."""
+    admin_change = bool(inp.add_org_admin or inp.remove_org_admin)
+    actor = _admin(any_cell=admin_change)
+    changes = [
+        inp.display_name is not None,
+        inp.reissue_owner_claim,
+        bool(inp.add_org_admin),
+        bool(inp.remove_org_admin),
+        inp.state is not None,
+    ]
     if sum(changes) != 1:
         raise ValidationError(
-            "an update makes one change: display_name, reissue_owner_claim or remove_org_admin"
+            "an update makes one change: display_name, reissue_owner_claim, add_org_admin, "
+            "remove_org_admin or state"
         )
-    if inp.remove_org_admin:
-        removed = await _remove_admin(inp.name, inp.version, inp.remove_org_admin, actor)
-        return _with_claim(removed, "")
+    if inp.state is not None:
+        _, token_org = current_caller()
+        if inp.state == "suspended" and token_org == inp.name:
+            raise ValidationError(
+                f"this token acts in org {quoted_name(inp.name)}, so it could not reactivate it: "
+                "suspend it with a token of another org"
+            )
+        changed = await org_claims.update_row(inp.name, inp.version, actor, state=inp.state)
+        return _with_claim(changed, "")
+    if admin_change:
+        row = await org_admin_changes.org_here(inp.name)
+        if row["version"] != inp.version:
+            raise PreconditionFailedError(
+                f"org {quoted_name(inp.name)} is at version {row['version']}, not {inp.version}: "
+                "read it again",
+                reason="version",
+            )
+        if inp.add_org_admin:
+            await org_admin_changes.add(inp.name, inp.add_org_admin, actor)
+        else:
+            await org_admin_changes.remove(inp.name, inp.remove_org_admin, actor, keep_one=False)
+        return _with_claim(row, "")
     if inp.reissue_owner_claim:
         return _with_claim(*await org_claims.reissue(inp.name, inp.version, actor))
     shown = inp.display_name or ""
@@ -128,39 +155,28 @@ async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
     return _with_claim(answer, "")
 
 
-async def _remove_admin(name: str, version: int, subject: str, actor: str) -> dict[str, Any]:
-    """Revoke `subject`'s org admin row of org `name`, which only the org's own cell holds,
-    and end the tokens carrying org_admin in `name` that were issued to the subject before
-    it. A repeat answers the same."""
-    row = await org_claims.directory_row(name)
-    if row["version"] != version:
-        raise PreconditionFailedError(
-            f"org {name!r} is at version {row['version']}, not {version}: read it again",
-            reason="version",
+async def handle_delete(inp: OrgDeleteInput) -> Org:
+    """Start the deletion of a suspended org: it moves to `deleting`, and the org_delete
+    job of its cell (with no router, of the deployment) erases its rows and moves it to
+    `deleted` (docs/architecture/cells.md, "Deleting an org"). A resend answers the
+    deletion under way."""
+    actor = _admin()
+    reason = inp.reason.strip()
+    if inp.immediate and not reason:
+        raise ValidationError("an immediate delete states its reason")
+    # On a cell a deleted org has no live registry row, which only a required registry
+    # refuses.
+    if not org_admins.local() and (await org_replica.registry_state()).required_at is None:
+        raise OrgRegistryRequiredError(
+            f"cell {settings.cell!r}'s org registry is not required yet, so it would serve a "
+            "deleted org: make it required first"
         )
-    if row["cell"] != settings.cell:
-        at = f" at {row['host']}" if row.get("host") else ""
-        raise PreconditionFailedError(
-            f"org {name!r} is placed on cell {row['cell']!r}, which holds its org admins: "
-            f"send the update to that cell{at}",
-            reason="cell",
-        )
-    revoked_at = await org_admins.revoke(name, subject)
-    if revoked_at is None:
-        raise NotFoundError(f"{subject!r} is not an org admin of org {name!r}")
-    # Sign-in writes org_admin into the token, and a password sign-in's token lives a year
-    # and never refreshes. A cutoff on the (org, subject) key ends only the tokens that
-    # carry org_admin in this org: one subject name in another org is another account.
-    cutoff, _ = await revocation.record_cutoff(
-        revocation.org_admin_key(name, subject),
-        issued_before=subject_revocation.cutoff(revoked_at),
-        reason="org admin removed",
-        revoked_by=actor,
+    grace_s = settings.org_delete_grace_days * 86400
+    # The directory writes the audit row with the state, so a resend writes none.
+    row = await org_claims.org_directory().delete(
+        inp.name, actor, grace_s=grace_s, immediate=inp.immediate, reason=reason
     )
-    await subject_revocation.audit_revocation(
-        cutoff, token_id=subject, kind="org_admin", by=actor, org=name
-    )
-    return row
+    return _org(row)
 
 
 async def handle_list(inp: OrgListInput) -> OrgListOutput:
@@ -180,4 +196,10 @@ async def handle_list(inp: OrgListInput) -> OrgListOutput:
         unclaimed_before=at,
     )
     rows = [_org(r) for r in found]
-    return OrgListOutput(orgs=rows, next_cursor=rows[-1].name if len(rows) == inp.limit else "")
+    # With a router its backfill registers every org a cell held before the directory.
+    first = not (inp.cursor or inp.state or inp.cell or inp.origin or inp.unclaimed_before)
+    return OrgListOutput(
+        orgs=rows,
+        next_cursor=rows[-1].name if len(rows) == inp.limit else "",
+        unregistered=await local_orgs.unregistered() if first and org_admins.local() else [],
+    )

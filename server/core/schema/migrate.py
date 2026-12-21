@@ -7,7 +7,7 @@ Usage:
     loom migrate --dry-run           # what would apply, with SHA-256 and ledger drift
     loom migrate --dry-run --strict  # as above; exit 1 on ledger-only rows or drift
     loom migrate --target N          # apply through migration N only
-    python -m server.core.schema.migrate   # the same, from Make and CI
+    python -m server.cli migrate     # the same, from Make and CI
 
 Invariants:
 - A file is recorded (filename + SHA-256) only after every statement ran and
@@ -24,6 +24,15 @@ Invariants:
   ledger that holds file N, and `stranded` (refused) for one that holds only
   some of the files it replaces.
 - The non-dry apply runs under the cross-container lock (`migrate_lease`).
+- Under the Postgres authority a non-dry run that has nothing to apply, or applied its
+  files, ends by dropping the code-link queue's view once the link worker's first pass
+  has run (`link_queue_view`), outside the lock and with no ledger record; a boot with
+  nothing pending runs that step alone (`drop_link_queue_view`).
+- A non-dry run that applied its files, or had none pending, ends by adding or
+  removing `loom.chunks`' two text indexes in its merge exclusion, from
+  `knowledge_text_index_merges` (`chunks_text_index_merges`); a dry run prints the
+  statement it would send. A boot with nothing pending runs no migration and leaves the
+  setting to `loom migrate`.
 
 Connection: the `LOOM_CH_*` settings, read through `server.settings` so `.env`
 applies; port 8443 or `LOOM_CH_SECURE=true` opens TLS.
@@ -38,6 +47,7 @@ import re
 import socket
 import sys
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC
 from pathlib import Path
@@ -48,7 +58,17 @@ from server.core.ch_names import NamedClient
 from server.core.hashing import sha256_text as _checksum
 from server.core.leases import LOCK_TABLE
 from server.core.paths import MIGRATIONS_DIR
-from server.core.schema import table_rebuild, vector_index_ddl, view_cutover
+from server.core.schema import (
+    block_columns,
+    chunks_text_index_merges,
+    link_queue_view,
+    mode_views,
+    partition_layout,
+    preflight,
+    table_rebuild,
+    vector_index_ddl,
+    view_cutover,
+)
 from server.core.schema.journal import (
     baseline_map,
     classify_ledger,
@@ -66,6 +86,11 @@ from server.core.schema.migrate_lease import (
 )
 from server.core.schema.migrate_mutations import FileMutations
 from server.core.schema.prechecks import PRECHECKS
+from server.core.schema.replicated_mergetree import (
+    LedgerEngineError,
+    ledger_uses_replicated_mergetree,
+    replicated_mergetree_rewrite,
+)
 from server.core.schema.vector_codec_ddl import CODEC_SETTINGS_SQL, NO_CODEC, CodecSettings
 
 if TYPE_CHECKING:
@@ -105,8 +130,7 @@ def client(
         **connection_kwargs(),
         # A statement waits for its mutation on every replica; the read
         # timeout must outlast that wait, which the runner bounds itself.
-        send_receive_timeout=receive_timeout_s
-        or max(300, int(settings.migrate_mutation_wait_s) + 60),
+        send_receive_timeout=receive_timeout_s or max(300, settings.migrate_mutation_wait_s + 60),
         connect_timeout=connect_timeout_s,
         query_retries=2 if retries else 0,
         autogenerate_session_id=session,
@@ -390,7 +414,9 @@ def ledger_report(applied: dict[str, str], files: list[Path]) -> LedgerReport:
 
 def pending_names(mig_dir: str | Path | None = None) -> list[str]:
     """The repo's migration files the service's ledger lacks — what a process that skips the
-    boot step is serving without. One read of `loom._migrations`, no DDL. Fail-open: a
+    boot step is serving without. One read of `loom._migrations`, no DDL. Under Postgres,
+    also `view:<name>` for a `mode_views` view that does not hold its variant (one read of
+    `system.tables`), so a boot runs the runner that installs it. Fail-open: a
     missing directory, an unreachable service or an unreadable ledger yields [] and a
     WARNING, so the caller's boot never depends on this check."""
     try:
@@ -398,9 +424,25 @@ def pending_names(mig_dir: str | Path | None = None) -> list[str]:
         files = sorted_migrations(d.glob("*.sql"))
         if not files:
             return []
-        return list(ledger_report(applied_migrations(client()), files).pending)
+        ch = client()
+        report = ledger_report(applied_migrations(ch), files)
     except Exception as e:  # noqa: BLE001 — a diagnostic, never a boot failure
         logging.getLogger(__name__).warning("pending-migration check skipped: %s", e)
+        return []
+    return list(report.pending) + [f"view:{name}" for name in _stale_views(ch, report)]
+
+
+def _stale_views(ch: Client, report: LedgerReport) -> list[str]:
+    """Under Postgres, the `mode_views` views to put the variant in, none when the ledger
+    holds a file this build lacks: a newer build's view stays. CH-only sends nothing."""
+    from server.core import pg
+
+    if not pg.enabled() or report.ledger_only:
+        return []
+    try:
+        return mode_views.stale(ch)
+    except Exception as e:  # noqa: BLE001 — a diagnostic, never a boot failure
+        logging.getLogger(__name__).warning("mode view check skipped: %s", e)
         return []
 
 
@@ -596,6 +638,15 @@ def definer_rewrite(stmt: str) -> str:
     return _DEFINER_RE.sub("DEFINER = CURRENT_USER", stmt)
 
 
+def _rewrite_ddl(stmt: str, *, replicated: bool, dims: bool, unpartitioned: bool) -> str:
+    stmt = definer_rewrite(stmt)
+    if replicated:
+        stmt = replicated_mergetree_rewrite(stmt)
+    if unpartitioned:
+        stmt = partition_layout.drop_partition_key(stmt)
+    return dimensions_rewrite(stmt) if dims else stmt
+
+
 def _apply_file(
     ch: Client,
     path: Path,
@@ -608,9 +659,12 @@ def _apply_file(
     sync: SyncPolicy = NO_SYNC,
     dims: bool = False,
     mutations: FileMutations | None = None,
+    replicated: bool = False,
+    unpartitioned: bool = False,
 ) -> None:
     """Run the file's statements in order. With `mutations`, a statement that
-    mutates a loom table is issued and waited on there."""
+    mutates a loom table is issued and waited on there. With `unpartitioned`, the tables
+    of `partition_layout.UNPARTITIONED` are created with no partition key."""
     sql = path.read_text()
     stmts = split_statements(sql)
     tolerated = _tolerated_errors(sql)
@@ -618,7 +672,8 @@ def _apply_file(
     cutover = view_cutover.targets_in(sql, stmts)
     first_cutover = next(iter(cutover), None)
     if rebuilds:
-        table_rebuild.preflight(ch, sql)  # fails before any change when a table holds rows
+        # Fails before any change when a table holds rows, except on chDB, which copies them.
+        stmts = table_rebuild.statements_to_run(stmts, rebuilds, table_rebuild.preflight(ch, sql))
     if dry:
         print(f"    {len(stmts)} statement(s) — dry-run, not executed")
         return
@@ -626,7 +681,8 @@ def _apply_file(
         head = " ".join(stmt.split()[:5])
         print(f"    [{i}/{len(stmts)}] {head} …")
         if stmt in rebuilds:
-            table_rebuild.apply(ch, rebuilds[stmt], stmt)
+            rebuild_stmt = replicated_mergetree_rewrite(stmt) if replicated else stmt
+            table_rebuild.apply(ch, rebuilds[stmt], rebuild_stmt)
             continue
         if stmt in cutover:
             # The cutover runs every statement it claims at the first of them, once.
@@ -654,9 +710,7 @@ def _apply_file(
             width = codec_dim or _configured_vector_width()
             stmt = vector_index_ddl.rewrite_statement(stmt, width)
             print(f"    ~ vector index declared for {width}-wide vectors")
-        stmt = definer_rewrite(stmt)
-        if dims:
-            stmt = dimensions_rewrite(stmt)
+        stmt = _rewrite_ddl(stmt, replicated=replicated, dims=dims, unpartitioned=unpartitioned)
         table = polled_table(stmt) if mutations is not None else None
         settings = _stmt_experimental_settings(stmt) or {}
         settings.update(_consistency_settings(stmt))
@@ -666,11 +720,40 @@ def _apply_file(
             # The server forbids enabling NLP functions (ClickHouse Cloud),
             # and there it accepts stem() without the flag.
             settings.pop("allow_experimental_nlp_functions", None)
-        issue = functools.partial(_command, ch, stmt, settings or None, tolerated)
+        issue = _issue(ch, stmt, settings or None, tolerated, nlp_ok, codec)
         if mutations is not None and table is not None:
             mutations.run(i, stmt, table, issue)
         else:
             issue()
+
+
+def _issue(
+    ch: Client,
+    stmt: str,
+    settings: dict[str, int] | None,
+    tolerated: set[int],
+    nlp_ok: bool,
+    codec: CodecSettings,
+) -> Callable[[], None]:
+    """What sends one statement. One that sets the block-number columns is sent as it
+    is too; `block_columns.send` answers a server that takes them only at creation."""
+    issue = functools.partial(_command, ch, stmt, settings, tolerated)
+    table = block_columns.statement_table(stmt)
+    if table is None:
+        return issue
+    twin_settings = functools.partial(_twin_settings, nlp_ok, codec)
+    return functools.partial(block_columns.send, ch, table, issue, twin_settings)
+
+
+def _twin_settings(nlp_ok: bool, codec: CodecSettings, create: str) -> dict[str, int]:
+    """The settings a twin's CREATE is sent with: those a file's own CREATE of the
+    table gets."""
+    from server.core.schema.vector_codec_ddl import statement_settings
+
+    settings = _stmt_experimental_settings(create) or {}
+    if not nlp_ok:
+        settings.pop(_NLP_SETTING, None)
+    return {**settings, **statement_settings(create, codec)}
 
 
 def _command(ch: Client, stmt: str, settings: dict[str, int] | None, tolerated: set[int]) -> None:
@@ -716,7 +799,9 @@ def _nlp_available(ch: Client) -> bool:
         return False
 
 
-LEASE_MIGRATION = "000_migrations.sql"
+# The file the last `main` stopped on, empty when it stopped on none: the boot,
+# which sees only the exit code, names it in its refusal.
+FAILED_MIGRATION = ""
 
 
 def _lease_config() -> LeaseConfig:
@@ -779,6 +864,8 @@ def _run_file(
     dims: bool = False,
     codec_dim: int = 0,
     codec: CodecSettings = NO_CODEC,
+    replicated: bool = False,
+    unpartitioned: bool = False,
 ) -> None:
     """Apply one file; each statement waits for the mutations it started."""
     from server.settings import settings as _s
@@ -786,8 +873,8 @@ def _run_file(
     mutations = FileMutations(
         ch,
         level=sync.level,
-        wait_s=float(_s.migrate_mutation_wait_s),
-        cluster=str(_s.ch_cluster or ""),
+        wait_s=_s.migrate_mutation_wait_s,
+        cluster=_s.ch_cluster,
     )
     _apply_file(
         ch,
@@ -800,8 +887,49 @@ def _run_file(
         sync=sync,
         dims=dims,
         mutations=mutations,
+        replicated=replicated,
+        unpartitioned=unpartitioned,
     )
     mutations.finish()
+
+
+def _install_views(ch: Client, names: list[str]) -> None:
+    for name in names:
+        print(f"  ↻ loom.{name}: the Postgres-mode view")
+        ch.command(mode_views.statement(name))
+
+
+def _finish_views(ch: Client, report: LedgerReport) -> int:
+    """The end of a run under the migration lease: the variant of each `mode_views` view
+    that lacks it, so a file that redefined the view before its tables existed, or a
+    switch to Postgres with nothing pending, leaves the variant live. 1 when a replace
+    fails: the boot then refuses to serve."""
+    global FAILED_MIGRATION
+    from server.core import pg
+
+    if not pg.enabled() or report.ledger_only:
+        return 0
+    try:
+        _install_views(ch, mode_views.stale(ch))
+    except Exception as e:  # noqa: BLE001 — report a failed replace and fail the run
+        FAILED_MIGRATION = "view:" + ", ".join(mode_views.MODE_VIEWS)
+        # Logged: the text can carry the statement, and the log reaches the operator.
+        logging.getLogger(__name__).error("  ✗ %s: %s: %s", FAILED_MIGRATION, type(e).__name__, e)
+        return 1
+    return 0
+
+
+def _run_step(f: Path, step: Callable[[Path], None]) -> bool:
+    """Run `step` on `f`. False when it raised, after printing the file's failure and
+    keeping `f` as the file this run stopped on."""
+    global FAILED_MIGRATION
+    try:
+        step(f)
+    except Exception as e:  # noqa: BLE001 — report any migration failure and stop
+        FAILED_MIGRATION = f.name
+        print(f"  ✗ {f.name}: {type(e).__name__}: {e}", file=sys.stderr)
+        return False
+    return True
 
 
 def _apply_pending(
@@ -810,12 +938,14 @@ def _apply_pending(
     *,
     dry: bool,
     lease: Lease | None,
+    replicated: bool = False,
     baselined: frozenset[str] = frozenset(),
     renamed: frozenset[str] = frozenset(),
 ) -> int:
     """Apply `to_apply` in order, recording each; 1 on the first failure. A
     file in `baselined` or `renamed` (its text already ran under an older
     name) is recorded without running."""
+    from server.core import pg
     from server.core.schema.vector_codec_ddl import creates_coded_table
 
     # Probe NLP support once: it decides whether the NLP experimental flag is
@@ -833,43 +963,59 @@ def _apply_pending(
         print(f"  · {layout}")
     if dims:
         print(f"  · aggregating tables are created with {DIMENSIONS_SETTING} = 1")
+    unpartitioned = pg.enabled()
+    if unpartitioned:
+        print(
+            "  · a memory or tenant table this run creates gets no partition key"
+            " (Postgres authority)"
+        )
+
+    def record(f: Path) -> None:
+        _record(ch, f.name, _checksum(f.read_text()))
+
+    def apply(f: Path) -> None:
+        if precheck := PRECHECKS.get(_unnumbered(f.name)):
+            precheck(ch)
+        if dry:
+            _apply_file(
+                ch, f, dry=True, nlp_ok=nlp_ok, coded=coded, codec_dim=codec_dim, codec=codec
+            )
+            return
+        _run_file(
+            ch,
+            f,
+            nlp_ok=nlp_ok,
+            coded=coded,
+            sync=sync,
+            dims=dims,
+            codec_dim=codec_dim,
+            codec=codec,
+            replicated=replicated,
+            unpartitioned=unpartitioned,
+        )
+        if unpartitioned and (views := mode_views.redefined(f.read_text())):
+            # Under Postgres a view the file redefined takes its variant back before the
+            # file is recorded; its tables may not exist yet, and then the run's end does.
+            _install_views(ch, [name for name in mode_views.stale(ch) if name in views])
+        record(f)
+        print(f"  ✓ {f.name}")
+
     for f in to_apply:
         if f.name in baselined:
             print(f"  ≡ {f.name}: baseline of a schema this database already has — recorded")
-            if not dry:
-                _record(ch, f.name, _checksum(f.read_text()))
+            if not dry and not _run_step(f, record):
+                return 1
             continue
         if f.name in renamed:
             print(f"  ≡ {f.name}: already ran under an older name (same SHA-256) — recorded")
-            if not dry:
-                _record(ch, f.name, _checksum(f.read_text()))
+            if not dry and not _run_step(f, record):
+                return 1
             continue
         if dry:
             print(f"  → {f.name}  sha256 {_checksum(f.read_text())[:12]}…  pending")
         else:
             print(f"  → {f.name}")
-        try:
-            if precheck := PRECHECKS.get(_unnumbered(f.name)):
-                precheck(ch)
-            if dry:
-                _apply_file(
-                    ch, f, dry=True, nlp_ok=nlp_ok, coded=coded, codec_dim=codec_dim, codec=codec
-                )
-            else:
-                _run_file(
-                    ch,
-                    f,
-                    nlp_ok=nlp_ok,
-                    coded=coded,
-                    sync=sync,
-                    dims=dims,
-                    codec_dim=codec_dim,
-                    codec=codec,
-                )
-                _record(ch, f.name, _checksum(f.read_text()))
-                print(f"  ✓ {f.name}")
-        except Exception as e:  # noqa: BLE001 — report any migration failure and stop
-            print(f"  ✗ {f.name}: {type(e).__name__}: {e}", file=sys.stderr)
+        if not _run_step(f, apply):
             return 1
         if lease is not None:
             lease.renew_if_due()
@@ -879,17 +1025,19 @@ def _apply_pending(
     return 0
 
 
+def _migration_uses_replicated_mergetree(ch: Client) -> bool:
+    from server.settings import settings
+
+    replicated = ledger_uses_replicated_mergetree(ch, settings.ch_replicated_mergetree)
+    if replicated:
+        preflight.require_replicated_databases(ch)
+    return replicated
+
+
 def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> int:
     """The non-dry apply path: take the lease, re-read the ledger under it —
     a sibling container may have applied the same files while this process
     waited — then apply what is still pending and release."""
-    for f in to_apply:
-        if f.name == LEASE_MIGRATION:
-            # On a fresh database the ledger does not exist yet. Its CREATE IF
-            # NOT EXISTS depends on nothing: run it first, unrecorded; it is
-            # applied again in order below (a no-op) and recorded then.
-            print(f"  · {f.name} is pending: creating the migrator's tables first")
-            _apply_file(ch, f, dry=False)
     lease = _acquire_lease(ch)
     if lease.outcome == "timeout":
         print(
@@ -900,6 +1048,12 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
         lease.release()
         return 1
     try:
+        # A sibling may have created the ledger while we waited for the lease.
+        try:
+            replicated = _migration_uses_replicated_mergetree(ch)
+        except (LedgerEngineError, preflight.PreflightError) as e:
+            print("  ✗", e.reason, file=sys.stderr)
+            return 1
         applied = applied_migrations(ch)
         if lease.held:
             still = [f for f in to_apply if f.name not in applied]
@@ -914,7 +1068,7 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
                 from server.core.schema.status import reset_cache
 
                 reset_cache()
-                return 0
+                return _finish_views(ch, ledger_report(applied, files))
             to_apply = still
         report = ledger_report(applied, files)
         rc = _apply_pending(
@@ -922,6 +1076,7 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
             to_apply,
             dry=False,
             lease=lease,
+            replicated=replicated,
             baselined=frozenset(report.baselined),
             renamed=frozenset(new for _old, new in report.renamed),
         )
@@ -934,15 +1089,32 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
 
             reset_cache()
             print(f"  done — {len(to_apply)} applied")
+            rc = _finish_views(ch, report)
         return rc
+    finally:
+        lease.release()
+
+
+def _views_under_lease(ch: Client, files: list[Path]) -> int:
+    """A run with nothing pending whose view lacks its variant takes the lease for it. The
+    ledger is read again under the lease: a newer build may have applied a file while
+    this process waited, and its view then stays."""
+    lease = _acquire_lease(ch)
+    try:
+        if lease.outcome == "timeout":
+            print(
+                f"  ✗ migration lease still held by another process after "
+                f"{lease.waited_s:.0f} s; giving up so the boot retries",
+                file=sys.stderr,
+            )
+            return 1
+        return _finish_views(ch, ledger_report(applied_migrations(ch), files))
     finally:
         lease.release()
 
 
 def _check_server(args: argparse.Namespace) -> None:
     """The preflight for what this run does; what a passing check still warns of goes to stderr."""
-    from server.core.schema import preflight
-
     need: preflight.Need = "read" if args.status or args.dry_run else "server"
     server = preflight.require_ready(need=need, journal=Path(args.migrations_dir))
     # A read-only run changes nothing the warnings are about.
@@ -950,9 +1122,24 @@ def _check_server(args: argparse.Namespace) -> None:
         print(f"  ! {warning}", file=sys.stderr)
 
 
-def main(argv: list[str] | None = None, *, check_server: bool = True) -> int:
-    """The `loom migrate` command. `check_server=False` for the server's boot,
-    which ran the ClickHouse preflight before its first connect."""
+def _print_status(files: list[Path], applied: dict[str, str], report: LedgerReport) -> None:
+    """`--status`: each file applied or not, then the ledger report."""
+    print(f"  applied: {len(applied)} / total: {len(files)}")
+    for f in files:
+        mark = "✓" if f.name in applied else " "
+        note = ""
+        if f.name in report.drift:
+            note = "  (CHECKSUM DRIFT — file was edited after apply)"
+        print(f"    [{mark}] {f.name}{note}")
+    print_ledger_report(report, applied_count=len(applied), file_count=len(files))
+
+
+def _unfenced(apply: Callable[[], int]) -> int:
+    return apply()
+
+
+def _parser() -> argparse.ArgumentParser:
+    """`loom migrate`'s flags."""
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -982,7 +1169,25 @@ def main(argv: list[str] | None = None, *, check_server: bool = True) -> int:
         default=str(MIGRATIONS_DIR),
         help="Directory containing NNN_*.sql files (default: this checkout's journal)",
     )
-    args = p.parse_args(argv)
+    return p
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    check_server: bool = True,
+    fence: Callable[[Callable[[], int]], int] = _unfenced,
+    prepare: Callable[[], int] | None = None,
+) -> int:
+    """The `loom migrate` command. `check_server=False` for the server's boot,
+    which ran the ClickHouse preflight before its first connect. `fence` runs the
+    apply of pending files (`loom migrate`'s provider fence; a boot fences before).
+    `prepare` runs after the preflight and the ledger checks, on a run that applies,
+    whether or not a file is pending; its nonzero code ends the run (`loom migrate`'s
+    Postgres files under Postgres)."""
+    global FAILED_MIGRATION
+    FAILED_MIGRATION = ""
+    args = _parser().parse_args(argv)
 
     mig_dir = Path(args.migrations_dir)
     if not mig_dir.is_dir():
@@ -993,8 +1198,6 @@ def main(argv: list[str] | None = None, *, check_server: bool = True) -> int:
     if not files:
         print("  ✗ no migration files found", file=sys.stderr)
         return 2
-
-    from server.core.schema import preflight
 
     try:
         if check_server:
@@ -1011,14 +1214,7 @@ def main(argv: list[str] | None = None, *, check_server: bool = True) -> int:
     report = ledger_report(applied, files)
 
     if args.status:
-        print(f"  applied: {len(applied)} / total: {len(files)}")
-        for f in files:
-            mark = "✓" if f.name in applied else " "
-            note = ""
-            if f.name in report.drift:
-                note = "  (CHECKSUM DRIFT — file was edited after apply)"
-            print(f"    [{mark}] {f.name}{note}")
-        print_ledger_report(report, applied_count=len(applied), file_count=len(files))
+        _print_status(files, applied, report)
         return 0 if (report.clean or not args.strict) else 1
 
     if args.dry_run or report.stranded:
@@ -1030,13 +1226,14 @@ def main(argv: list[str] | None = None, *, check_server: bool = True) -> int:
 
     if _plain_install_refused(ch):
         return 1
+    if prepare is not None and not args.dry_run and (rc := prepare()) != 0:
+        return rc
 
     # The ledger is classified against every file; the target limits only what runs.
     runnable = files if args.target is None else through_target(files, args.target)
     to_apply = [f for f in runnable if f.name not in applied]
     if not to_apply:
-        print(f"  ✓ no pending migrations ({len(applied)} already applied)")
-        return 0 if (report.clean or not args.strict or not args.dry_run) else 1
+        return _nothing_pending(ch, args, files, len(applied), report)
 
     print(f"  {len(to_apply)} migration(s) to apply" + ("  [dry-run]" if args.dry_run else ""))
     if args.dry_run:
@@ -1048,18 +1245,106 @@ def main(argv: list[str] | None = None, *, check_server: bool = True) -> int:
             baselined=frozenset(report.baselined),
             renamed=frozenset(new for _old, new in report.renamed),
         )
-        if rc != 0:
+        if rc != 0 or (rc := _text_index_merges(ch, dry=True)) != 0:
             return rc
         print(f"  dry-run — {len(to_apply)} pending, nothing applied")
         return 0 if (report.clean or not args.strict) else 1
     # The apply path is serialised across containers by the KeeperMap lock; the file lock in
     # server/main.py stays the intra-container fast path.
     try:
-        return _apply_under_lease(ch, files, to_apply)
+        rc = fence(lambda: _apply_under_lease(ch, files, to_apply))
     except KeeperRequired as e:
         print(f"  ✗ {e}", file=sys.stderr)
         return 1
+    if rc == 0:
+        # after the files: one of them may create the view
+        _drop_link_queue_view(ch, dry=False)
+        rc = _text_index_merges(ch, dry=False)
+    return rc
+
+
+def _nothing_pending(
+    ch: Client, args: argparse.Namespace, files: list[Path], applied: int, report: LedgerReport
+) -> int:
+    """A run with no file to apply: the ledger engine check of a run that applies, the
+    view steps, and the text-index merge step."""
+    if not args.dry_run:
+        try:
+            _migration_uses_replicated_mergetree(ch)
+        except (LedgerEngineError, preflight.PreflightError) as e:
+            print("  ✗", e.reason, file=sys.stderr)
+            return 1
+    # nothing pending after a ClickHouse restore, which can bring the view back
+    _drop_link_queue_view(ch, dry=args.dry_run)
+    print(f"  ✓ no pending migrations ({applied} already applied)")
+    if args.dry_run:
+        rc = _text_index_merges(ch, dry=True)
+        return rc or (0 if (report.clean or not args.strict) else 1)
+    if _stale_views(ch, report) and (rc := _views_under_lease(ch, files)) != 0:
+        return rc
+    return _text_index_merges(ch, dry=False)
+
+
+def _text_index_merges(ch: Client, *, dry: bool) -> int:
+    """The text-index merge step after the files (`chunks_text_index_merges`), outside
+    the lease: a `MODIFY SETTING` changes metadata only and a rerun sends nothing. A
+    failure names the setting where a boot names the file it stopped on."""
+    global FAILED_MIGRATION
+    rc = chunks_text_index_merges.apply(
+        ch, lambda stmt: sync_policy(ch).settings_for(stmt), dry=dry
+    )
+    if rc:
+        FAILED_MIGRATION = "setting:knowledge_text_index_merges"
+    return rc
+
+
+def drop_link_queue_view() -> None:
+    """The step alone, for a boot with nothing pending (`server.boot`), which runs no
+    migration: a view a ClickHouse restore brought back, or the worker failed to drop,
+    goes at the next boot. Two reads, and the drop when it is due, which waits for the
+    replicas no longer than `link_queue_view.STEP_WAIT_S`."""
+    try:
+        ch = client()
+    except Exception as e:  # noqa: BLE001 — a view left in place only costs parts; the next boot drops it
+        logging.getLogger(__name__).warning("loom.%s not dropped: %s", link_queue_view.VIEW, e)
+        return
+    try:
+        _drop_link_queue_view(ch, dry=False)
+    finally:
+        ch.close()
+
+
+def _drop_link_queue_view(ch: Client, *, dry: bool) -> None:
+    """Under the Postgres authority, drop the code-link queue's view once the worker's first
+    pass has run (`link_queue_view`), outside the migration lease: one idempotent statement.
+    A dry run says it would. A failure is reported, and a later run drops a view still
+    there, since the view costs a part per insert and changes no answer."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return
+    view = f"loom.{link_queue_view.VIEW}"
+    try:
+        if dry:
+            if link_queue_view.due(ch):
+                print(
+                    f"  → {view}: dropped by a run that applies (the link worker's first pass ran)"
+                )
+            return
+        if link_queue_view.drop(ch):
+            print(f"  ✓ dropped {view}: the code-link worker reads revisions by seq")
+    except Exception as e:  # noqa: BLE001 — a view left in place only costs parts; the next run drops it
+        # on a timeout the DROP stays queued, and a replica behind drops the view itself
+        logging.getLogger(__name__).warning("%s: the drop step did not finish: %s", view, e)
+        print(
+            f"  ! {view}: the drop step did not finish ({type(e).__name__}); a later run"
+            " drops it if it is still there",
+            file=sys.stderr,
+        )
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(
+        "run `loom migrate` (`python -m server.cli migrate`): it applies the files under "
+        "the provider fence"
+    )

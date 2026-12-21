@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+import json
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from server.core import lease_writes, pg
 from server.core.ch import sequential_reads, set_query_tag, write_limit_s
 from server.core.ch_params import chunks
+from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.consent import current_policy
 from server.erasure.store.predicates import (
@@ -47,6 +49,14 @@ _SORT_KEYS = {
     ),
     "loom.memory_extraction_queue": (*_IDENTITY, ("queue_id", "String")),
     "loom.entity_summaries": (*_IDENTITY[:3], ("entity", "String"), ("embedding_model", "String")),
+    "loom.memory_refusals": (
+        ("scope_kind", "String"),
+        ("scope_value", "String"),
+        ("user_id", "String"),
+        ("kind", "String"),
+        ("units", "UInt32"),
+        ("digest", "FixedString(64)"),
+    ),
 }
 _PAGE = 1000
 
@@ -158,18 +168,30 @@ async def _predicates(
     return [(UID, {})]
 
 
-# The tables a delivery's send writes: memory rows (through `memory_versions_mv`) and
-# search documents.
-_DELIVERED = ("loom.memory_versions", "loom.memory_embeddings")
+# The tables a memory delivery's or a content delivery's send writes: memory rows (through
+# `memory_versions_mv`), search documents, verified session digests (`summary_sources`),
+# evidence and chunks. Under Postgres the two captures split the tables: the second reads
+# these once nothing a removed delivery or a content send in flight sent can still land
+# (`steps_pg._erase`), the first reads the rest, with no drain.
+_DELIVERED = (
+    "loom.memory_versions",
+    "loom.memory_embeddings",
+    "loom.session_summaries",
+    "loom.memory_evidence",
+    "loom.memory_chunks",
+)
 
 
 async def _drain(org: str, kind: str, value: str) -> None:
-    """Wait out the sends admitted under the scope's Keeper fences; the ledger already
-    blocks new intake, and a capture can outlast a send lease."""
-    refusals = current_policy()
+    """With ClickHouse alone, wait out the sends admitted under the scope's fences; the
+    ledger already blocks new intake, and a capture can outlast a send lease. Under Postgres
+    no send takes these fences (`refusals.fence_slots` raises), so no capture drains."""
+    policy = current_policy()
+    fence = policy.fence(org, kind, value)
     async with lease_writes.fenced_many(
-        refusals.fence_names(org, kind, value),
-        ch=refusals.lease_client(_default_client()),
+        list(fence.names),
+        gates=fence.gates,
+        ch=policy.lease_client(_default_client()),
         wait_s=write_limit_s(),
     ):
         pass
@@ -188,13 +210,95 @@ async def _record_sources(
 
 
 async def _capture(org: str, kind: str, value: str) -> int:
-    await _drain(org, kind, value)
-    return await _record_sources(org, kind, value, _sources(), "erasure.memory_refusals")
+    if not pg.enabled():
+        await _drain(org, kind, value)
+        return await _record_sources(org, kind, value, _sources(), "erasure.memory_refusals")
+    sources = [s for s in _sources() if s[0] not in _DELIVERED]
+    count = await _record_sources(org, kind, value, sources, "erasure.memory_refusals")
+    return count + await _record_jobs(org, kind, value)
+
+
+# Under the Postgres authority a deferred extraction request is a job of `loom.jobs`: its
+# request until a run that completes it clears it, and its last error, read as the queue
+# table's rows are read above, a page at a time in (created_at, id) order. A namespace's
+# by `jobs_by_namespace_kind`, a user's through `job_users`.
+_JOBS_BY = {
+    "namespace": ("", "j.namespace = $2"),
+    "user_id": (
+        " JOIN loom.job_users u ON u.org = j.org AND u.job_id = j.id",
+        "u.user_id = $2",
+    ),
+}
+_JOB_PAGE = """
+SELECT j.org, j.namespace, j.agent, j.user_id, j.session_id, j.id, j.created_at,
+    j.payload #> ARRAY['users', j.user_id] AS request, j.last_error
+FROM loom.jobs j{join}
+WHERE j.org = $1 AND {scope} AND j.kind = 'extraction'
+  AND ($3::timestamptz IS NULL OR (j.created_at, j.id) > ($3, $4::uuid))
+ORDER BY j.created_at, j.id LIMIT $5
+"""
+
+
+def _job_rows(found: Sequence[Any]) -> list[dict[str, Any]]:
+    """Each job's request and last error as the queue table's capture reads a row's
+    payload and error."""
+    rows = []
+    for job in found:
+        base = {
+            **{c: job[c] for c in ("org", "namespace", "agent", "user_id", "session_id")},
+            "actor": "process:erasure",
+            "version": 0,
+            "value_json": "{}",
+        }
+        if job["request"]:
+            rows.append(
+                {
+                    **base,
+                    "memory_key": f"queue:{job['id'].hex}",
+                    "value": json.dumps(job["request"], ensure_ascii=False),
+                    "capture_kind": "payload",
+                }
+            )
+        if job["last_error"]:
+            rows.append(
+                {
+                    **base,
+                    "memory_key": f"queue-error:{job['id'].hex}",
+                    "value": json.dumps(job["last_error"], ensure_ascii=False),
+                }
+            )
+    return rows
+
+
+async def _record_jobs(org: str, kind: str, value: str) -> int:
+    """Record refusals from the scope's extraction jobs, a page a transaction, each page's
+    twin inserted after its commit as `_capture_source` inserts it."""
+    if pg.unstorable((org, value)):
+        return 0  # no job holds what Postgres cannot store
+    refusals = current_policy()
+    join, scope = _JOBS_BY[kind]
+    sql = _JOB_PAGE.format(join=join, scope=scope)
+    ch = _default_client()
+    count = 0
+    after: tuple[Any, Any] = (None, None)
+    while True:
+        found = await pg.fetch(sql, org, value, *after, _PAGE)
+        rows = _job_rows(found)
+        if rows:
+            async with pg.transaction() as conn:
+                recorded = await refusals.record_postgres(
+                    conn, rows, scope_kind=kind, scope_value=value
+                )
+            await refusals.insert_clickhouse(ch, recorded)
+            count += len(rows)
+        if len(found) < _PAGE:
+            return count
+        after = (found[-1]["created_at"], found[-1]["id"])
 
 
 async def _capture_delivered(org: str, kind: str, value: str) -> int:
-    """Run once nothing the removed deliveries sent can still land: no drain, and only
-    the tables a delivery writes."""
+    """Run once nothing the removed deliveries or the content sends in flight sent can
+    still land: no drain, and only the tables they write."""
     sources = [s for s in _sources() if s[0] in _DELIVERED]
     return await _record_sources(org, kind, value, sources, "erasure.memory_refusals_delivered")
 
@@ -220,7 +324,13 @@ async def _capture_source(
         async for rows in _pages(ch, table, projection, where, {**params, **bound}, tag):
             if pg.enabled():
                 async with pg.transaction() as conn:
-                    await refusals.record_postgres(conn, rows, scope_kind=kind, scope_value=value)
+                    recorded = await refusals.record_postgres(
+                        conn, rows, scope_kind=kind, scope_value=value
+                    )
+                # The twin, after the page's commit and before the step's checkpoint: a
+                # Postgres restore copies it back (`copy_twin`). The page's sources stay
+                # until a later step, so a rerun records a failed insert's rows again.
+                await refusals.insert_clickhouse(ch, recorded)
             else:
                 await refusals.record_clickhouse(ch, rows, scope_kind=kind, scope_value=value)
             count += len(rows)
@@ -272,6 +382,67 @@ def _after(keys: Sequence[tuple[str, str]]) -> str:
     return clause
 
 
+_TWIN = "loom.memory_refusals"
+_TWIN_COLUMNS = (
+    "org, namespace, agent, user_id, session_id, scope_kind, scope_value, actor, "
+    "source_class, kind, units, digest, created_at"
+)
+# A user erasure records a row of another identity under the user's scope and again under
+# that identity's namespace (`erased_identity`), with the same fingerprint.
+_THEIRS_IN = (
+    "scope_kind = 'erased_identity' AND (scope_value, user_id, kind, units, digest) "
+    "IN {rows:Array(Tuple(String, String, String, UInt32, FixedString(64)))}"
+)
+
+
+async def copy_twin(org: str, scope_kind: str, value: str) -> int:
+    """Copy into Postgres the refusal rows ClickHouse's twin holds for the erasure scope
+    `scope_kind` = `value` (a user or one namespace), whatever their time: a Postgres
+    restore undid those committed after its point, and a page built before the point may
+    have committed after it. A row Postgres holds is kept. Returns the rows read."""
+    ch = _default_client()
+    tag = "erasure.refusal_twin"
+    params: dict[str, Any] = {"org": org, "scope_kind": scope_kind, "scope": value}
+    scope = "org={org:String} AND scope_kind={scope_kind:String} AND scope_value={scope:String}"
+    theirs = f"org={{org:String}} AND {_THEIRS_IN}"
+    keys: set[tuple[Any, ...]] = set()
+    count = 0
+    with sequential_reads():
+        async for page in _pages(ch, _TWIN, _TWIN_COLUMNS, scope, params, tag):
+            rows = await _copy(page)
+            count += len(rows)
+            if scope_kind == "user_id":
+                keys.update(
+                    (r["namespace"], r["user_id"], r["kind"], r["units"], r["digest"])
+                    for r in rows
+                    if r["user_id"] != value
+                )
+        for part in chunks(sorted(keys)):
+            async for page in _pages(
+                ch, _TWIN, _TWIN_COLUMNS, theirs, {**params, "rows": part}, tag
+            ):
+                count += len(await _copy(page))
+    return count
+
+
+async def _copy(page: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Twin rows into Postgres, in one transaction; returns them as Postgres holds them."""
+    rows = [_as_postgres(row) for row in page]
+    async with pg.transaction() as conn:
+        await current_policy().insert_postgres(conn, rows)
+    return rows
+
+
+def _as_postgres(row: dict[str, Any]) -> dict[str, Any]:
+    """A twin row as Postgres stores it: the digest as text, the time as aware UTC."""
+    digest = row["digest"]
+    return {
+        **row,
+        "digest": digest.decode() if isinstance(digest, bytes) else digest,
+        "created_at": as_aware_utc(row["created_at"]),
+    }
+
+
 async def _by_namespace(
     capture: Callable[[str, str, str], Awaitable[int]], org: str, namespace: str | Sequence[str]
 ) -> int:
@@ -282,16 +453,21 @@ async def _by_namespace(
 
 
 async def capture_user(org: str, user_id: str) -> int:
+    """Refusals from the user's rows: with ClickHouse alone once the sends admitted under
+    the scope's fences have ended (`_drain`); under Postgres with no drain, and not from
+    the tables a memory delivery or a content send writes (`_DELIVERED`)."""
     return await _capture(org, "user_id", user_id)
 
 
 async def capture_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """As `capture_user`, for each namespace."""
     return await _by_namespace(_capture, org, namespace)
 
 
 async def capture_delivered_by_user(org: str, user_id: str) -> int:
-    """Refusals from the user's memory rows and search documents, read again once
-    `pg_memory.delete` has waited out the publishers of the deliveries it removed."""
+    """Refusals from the user's memory rows, search documents, session digests, evidence
+    and chunks, read once `pg_memory.delete` has waited out the publishers of the
+    deliveries it removed and the content sends in flight."""
     return await _capture_delivered(org, "user_id", user_id)
 
 
@@ -309,7 +485,11 @@ async def capture_native_chunks(conn: Any, sources: list[dict[str, Any]], user_i
             for r in sources
         }
     )
+    # A statement before each part: the page's transaction then sends Postgres nothing
+    # across at most a part's two reads and the twin insert of a page they found.
+    idle_ms = pg.idle_across_ch_ms(reads=2, writes=1)
     for part in chunks(keys, limit=16 * 1024):
+        await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = {idle_ms}")
         await _capture_native_chunk_keys(conn, part, user_id)
 
 
@@ -347,7 +527,6 @@ async def _capture_native_dependents(
     ch: _CHClient,
 ) -> None:
     projection = dict(_sources())[table]
-    refusals = current_policy()
     where = (
         f"org={{org:String}} AND ((namespace, agent, user_id, {parent}) "
         "IN {identities:Array(Tuple(String,String,String,String))} OR "
@@ -357,4 +536,22 @@ async def _capture_native_dependents(
     params = {"org": org, "identities": identities, "legacy": legacy, "empty_text": '""'}
     with sequential_reads():
         async for rows in _pages(ch, table, projection, where, params, "erasure.memory_refusals"):
-            await refusals.record_postgres(conn, rows, scope_kind="user_id", scope_value=user_id)
+            await record_with_twin(conn, rows, scope_kind="user_id", scope_value=user_id)
+
+
+async def record_with_twin(
+    conn: Any,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    scope_kind: str,
+    scope_value: str | None,
+) -> None:
+    """Record `rows`' refusals on `conn`, a page of `pg_memory.delete`, and in the twin
+    before that page commits: the commit removes the history they come from, so a twin
+    insert that failed after it could not be made again. One that fails here rolls the
+    page back, and the step's rerun records it again."""
+    refusals = current_policy()
+    recorded = await refusals.record_postgres(
+        conn, rows, scope_kind=scope_kind, scope_value=scope_value
+    )
+    await refusals.insert_clickhouse(_default_client(), recorded)

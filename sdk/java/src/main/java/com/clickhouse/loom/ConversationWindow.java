@@ -47,6 +47,14 @@ import java.util.UUID;
  *
  * <p>A read returns only the turns this class wrote under the thread's current log; other turns
  * in the thread are left alone.
+ *
+ * <p>On a client built with a session protection store, the two calls that write ({@code
+ * conversation.append} and {@code conversation.create}) go through {@link
+ * LoomClient#withAutomaticCapture()}: a chat framework sends them on its own. Once the store
+ * reads anything but clean, neither write is sent: {@link #replace} reads the thread and then
+ * throws {@link AutomaticCaptureSuppressedException}, under either {@link NotStored} setting,
+ * while {@link #read}, {@link #threadIds} and {@link #delete} go on. A window on a client
+ * without a store writes through the client as given.
  */
 public final class ConversationWindow {
   /** The metadata key of the window pointer: the window holds every turn from this log position on. */
@@ -84,10 +92,13 @@ public final class ConversationWindow {
   }
 
   private final LoomClient client;
+  /** Sends the session-content ops: the automatic client of a client that holds a store. */
+  private final LoomClient writer;
   private final NotStored onNotStored;
 
   public ConversationWindow(LoomClient client, NotStored onNotStored) {
     this.client = Objects.requireNonNull(client, "client");
+    this.writer = client.holdsSessionProtection() ? client.withAutomaticCapture() : client;
     this.onNotStored = Objects.requireNonNull(onNotStored, "onNotStored");
   }
 
@@ -157,9 +168,20 @@ public final class ConversationWindow {
     return -1;
   }
 
-  /** Soft-delete the thread with {@code conversation.delete}, which needs the {@code admin} role. */
+  /**
+   * Delete the thread for good with {@code conversation.delete}: an admin of the namespace may, and
+   * so may the writer of every turn in it. Clearing a thread that holds nothing is not an error.
+   * The server answers 404 both for that and for a thread none of which this token wrote, so a
+   * 404 counts as done only when the thread reads as not found; otherwise it is thrown.
+   */
   public void delete(String threadId) {
-    client.conversationDelete(requireId(threadId));
+    try {
+      client.conversationDelete(requireId(threadId));
+    } catch (LoomException e) {
+      if (e.status() != 404 || client.conversationGet(threadId, 1, 0).found()) {
+        throw e;
+      }
+    }
   }
 
   /**
@@ -169,8 +191,13 @@ public final class ConversationWindow {
   public List<String> threadIds() {
     Set<String> ids = new LinkedHashSet<>();
     for (int offset = 0; offset <= THREADS_MAX_OFFSET; offset += THREADS_PAGE) {
-      List<ConversationThread> page =
-          client.conversationThreads(THREADS_WINDOW_DAYS, THREADS_PAGE, offset).threads();
+      Map<String, Object> asked =
+          Map.of(
+              "window_days", THREADS_WINDOW_DAYS,
+              "limit", THREADS_PAGE,
+              "offset", offset,
+              "agent", client.agent());
+      List<ConversationThread> page = client.conversationThreads(asked).threads();
       for (ConversationThread t : page) {
         ids.add(t.threadId());
       }
@@ -190,7 +217,7 @@ public final class ConversationWindow {
         extra.put("metadata", t.metadata());
       }
       Results.ConversationAppendResult r =
-          client.conversationAppend(threadId, t.role(), t.content(), extra);
+          writer.conversationAppend(threadId, t.role(), t.content(), extra);
       if (onNotStored == NotStored.FAIL) {
         r.requireStored();
       }
@@ -212,7 +239,7 @@ public final class ConversationWindow {
     extra.put("title", state.title);
     extra.put("run_id", state.runId);
     extra.put("user_id", state.userId);
-    client.conversationCreate(threadId, extra);
+    writer.conversationCreate(threadId, extra);
   }
 
   private State load(String threadId) {

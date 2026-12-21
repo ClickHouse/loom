@@ -971,6 +971,7 @@ LATER_FIELDS = {
     "bucket_prefix": "eu-2",
     "bearer_issuers": ["https://eu-2.example"],
     "configured_orgs": ["jit-org", "code-org"],
+    # What the build before this one listed; this one places none of it.
     "end_user_orgs": ["partner", "tenant-*"],
 }
 
@@ -1009,18 +1010,18 @@ def _later_begun(client: TestClient) -> None:
 
 def test_a_later_cells_attach_places_its_pair_and_serves(client: TestClient, later: _Store) -> None:
     """With the first cell serving, a later cell's attach calls are accepted: its
-    configured orgs and its end-user issuers' exact orgs are placed, each with a directory
-    row, and `attach/serving` routes its issuers. A rerun places nothing more."""
+    configured orgs are placed, each with a directory row, and `attach/serving` routes its
+    issuers. A rerun places nothing more."""
     _later_begun(client)
-    batch = {"deployment_id": "dep-2", "orgs": ["code-org", "jit-org", "partner"]}
+    batch = {"deployment_id": "dep-2", "orgs": ["code-org", "jit-org"]}
     r = _later(client, "attach/place", batch)
-    assert r.status_code == 200 and r.json() == {"cell": "eu-2", "placed": 3, "placed_orgs": 3}
-    assert later.placements == {"code-org": "eu-2", "jit-org": "eu-2", "partner": "eu-2"}
-    assert later.org_directory == dict.fromkeys(["code-org", "jit-org", "partner"], "config")
+    assert r.status_code == 200 and r.json() == {"cell": "eu-2", "placed": 2, "placed_orgs": 2}
+    assert later.placements == {"code-org": "eu-2", "jit-org": "eu-2"}
+    assert later.org_directory == dict.fromkeys(["code-org", "jit-org"], "config")
     # The name and placement locks of the batch, before the directory lock and the row's.
-    assert later.locks[-3:] == [["code-org", "jit-org", "partner"], "directory", "row eu-2"]
+    assert later.locks[-3:] == [["code-org", "jit-org"], "directory", "row eu-2"]
     again = _later(client, "attach/place", batch)
-    assert again.json() == {"cell": "eu-2", "placed": 0, "placed_orgs": 3}
+    assert again.json() == {"cell": "eu-2", "placed": 0, "placed_orgs": 2}
     serving = {"deployment_id": "dep-2", "nonces": dict(NONCES)}
     r = _later(client, "attach/serving", serving)
     assert r.status_code == 200 and r.json()["state"] == "serving"
@@ -1038,61 +1039,19 @@ def test_a_later_cell_places_its_configured_orgs_past_a_closed_mark_and_a_quota(
     client: TestClient, later: _Store
 ) -> None:
     """`loom cell update` refuses a serving cell that does not hold every configured org,
-    so attach places them whatever the limits; an end-user org waits for room."""
+    so attach places them whatever the limits."""
     _later_begun(client)
     later.cells["eu-2"].update(closed=True, placements_max=1)
-    batch = {"deployment_id": "dep-2", "orgs": ["code-org", "jit-org", "partner"]}
+    batch = {"deployment_id": "dep-2", "orgs": ["code-org", "jit-org"]}
     r = _later(client, "attach/place", batch)
     assert r.status_code == 200 and r.json()["placed_orgs"] == 2
     assert later.placements == {"code-org": "eu-2", "jit-org": "eu-2"}
-    assert "partner" not in later.org_directory
-
-
-def test_a_later_cell_skips_an_end_user_org_another_spelling_of_which_is_placed(
-    client: TestClient, later: _Store
-) -> None:
-    later.placements["Partner"] = "eu-1"
-    _later_begun(client)
-    r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["jit-org", "partner"]})
-    assert r.status_code == 200 and r.json()["placed"] == 1
-    assert later.placements == {"Partner": "eu-1", "jit-org": "eu-2"}
-
-
-def test_a_later_cell_judges_an_end_user_org_against_its_whole_pair(
-    client: TestClient, later: _Store
-) -> None:
-    """Where `batches()` splits the pair does not change what is placed: an end-user org
-    is judged against every unplaced configured org, not only its own batch's."""
-    fields = {**LATER_FIELDS, "configured_orgs": ["acme", "jit-org"], "end_user_orgs": ["Acme"]}
-    later.cells["eu-2"]["current_fp"] = cell.as_value(fields)
-    body = _begin(deployment_id="dep-2", current_fp=cell.as_value(fields))
-    assert _later(client, "attach/begin", body).status_code == 200
-    # Another spelling of the configured 'acme', which a later batch places.
-    r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["Acme"]})
-    assert r.status_code == 200 and r.json()["placed"] == 0
-    # The configured orgs are placed; 'Acme' stays unplaced as another spelling of 'acme'.
-    r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["acme", "jit-org"]})
-    assert r.status_code == 200 and r.json()["placed"] == 2
-    assert later.placements == {"acme": "eu-2", "jit-org": "eu-2"}
-
-
-def test_a_later_cell_waits_for_quota_its_later_batches_take(
-    client: TestClient, later: _Store
-) -> None:
-    _later_begun(client)
-    later.cells["eu-2"]["placements_max"] = 2
-    r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["partner"]})
-    assert r.status_code == 200 and r.json()["placed"] == 0
-    r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["code-org", "jit-org"]})
-    assert r.status_code == 200 and r.json()["placed_orgs"] == 2
-    assert "partner" not in later.placements
 
 
 @pytest.mark.parametrize(
     "placed,why",
     [
         ({"jit-org": "eu-1"}, "org 'jit-org' is placed in cell 'eu-1'"),
-        ({"partner": "eu-1"}, "org 'partner' is placed in cell 'eu-1'"),
         ({"JIT-org": "eu-1"}, "configured org 'jit-org' is another spelling of org 'JIT-org'"),
     ],
 )
@@ -1102,7 +1061,7 @@ def test_a_later_cell_refuses_an_org_another_cell_holds_and_writes_nothing(
     later.placements.update(placed)
     _later_begun(client)
     audited = len(later.audit)
-    batch = {"deployment_id": "dep-2", "orgs": ["code-org", "jit-org", "partner"]}
+    batch = {"deployment_id": "dep-2", "orgs": ["code-org", "jit-org"]}
     r = _later(client, "attach/place", batch)
     assert r.status_code == 409 and why in r.json()["error"]
     assert later.placements == placed and later.org_directory == {}
@@ -1125,9 +1084,9 @@ def test_a_later_cell_places_no_org_its_pair_does_not_reserve(
     client: TestClient, later: _Store
 ) -> None:
     _later_begun(client)
-    for org in ("acme", "tenant-1"):  # a pattern's orgs cannot be listed
+    for org in ("acme", "partner", "tenant-1"):  # an end-user org is placed at sign-in
         r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["jit-org", org]})
-        assert r.status_code == 409 and f"org {org!r} is neither" in r.json()["error"]
+        assert r.status_code == 409 and f"org {org!r} is not a configured" in r.json()["error"]
     assert later.placements == {}
 
 
@@ -1145,7 +1104,7 @@ def test_a_later_batchs_bound_counts_the_statements_it_sends(
 ) -> None:
     _later_begun(client)
     before = later.statements
-    r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["jit-org", "partner"]})
+    r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["jit-org", "code-org"]})
     assert r.status_code == 200
     assert later.statements - before == directory.LATER_PLACE_STATEMENTS
     assert directory.CONTROL_MAX_S == directory._bound_s(directory.LATER_PLACE_STATEMENTS)

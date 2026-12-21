@@ -82,6 +82,7 @@ async def get(
 ) -> CheckedDocument | None:
     """Admit metadata before text, then retain only an unchanged, freshly admitted copy.
     `copy`, a (mirror, source URI) pair, reads that copy alone."""
+    # served: hidden_text.served
     pairs = sorted(
         (mirror, source_uri + "#" + source)
         for (mirror, source), original in plan.discovery_sources.items()
@@ -157,7 +158,7 @@ async def admitted_copies(
 async def _chunk_batch(plan: ReadPlan, batch: list[dict[str, Any]], model: str) -> list[Hydrated]:
     admitted = await plan.check(batch, chunks=True)
     hydrated = await source_search.hydrate(
-        plan, {"semantic": admitted}, model=model, embedded_only=False
+        plan, {"semantic": admitted}, model=model, discovery=False, embedded_only=False
     )
     return hydrated.get("semantic", [])
 
@@ -190,7 +191,7 @@ async def chunks(plan: ReadPlan, document: CheckedDocument, *, model: str) -> li
                     for item in await _chunk_batch(plan, batch, model):
                         retained.setdefault(int(item.admitted.candidate["chunk_idx"]), item)
             refreshed = await source_search.recheck(
-                plan, {"semantic": [item.admitted for item in retained.values()]}
+                plan, {"semantic": [item.admitted for item in retained.values()]}, discovery=False
             )
             proof = {chunk_key(item.candidate): item for item in refreshed.get("semantic", [])}
             if await refresh(plan, document) is None:

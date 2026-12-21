@@ -1,5 +1,6 @@
 """Full-row process registrations, heartbeats and explicit transition acknowledgements."""
 
+from datetime import datetime
 from time import time_ns
 from typing import Any
 from uuid import UUID
@@ -46,6 +47,19 @@ ONE_SQL = (
 )
 OWN_VERSION_SQL = f"SELECT max(version) AS v FROM {TABLE} WHERE participant_id = {{id:UUID}}"
 SEQUENTIAL = {"select_sequential_consistency": 1}
+# The participants not retired whose last beat plus `window` reaches past `since` (a
+# DateTime64(3) text on the server's clock) or past now, and with `since` those retired
+# after it, judged on the server's clock. A retired row's `heartbeat_at` is its retirement,
+# or for a death another process proved, the dead participant's last beat.
+_RECENT_SQL = (
+    "SELECT participant_id, host_proof, toString(heartbeat_at) AS last_beat, "
+    "state != 'retired' AND heartbeat_at > now64(3) - toIntervalMillisecond({live:UInt32}) "
+    f"AS live FROM {TABLE} FINAL "
+    "WHERE (state != 'retired' OR {since:String} != '') "
+    "AND if(state = 'retired', heartbeat_at, "
+    "heartbeat_at + toIntervalMillisecond({window:UInt32})) "
+    "> if({since:String} = '', now64(3), toDateTime64({since:String}, 3))"
+)
 
 # Queries still running for one participant, on every node of `ch_cluster`.
 _RUNNING = (
@@ -125,6 +139,21 @@ async def participants(
     ]
 
 
+async def recent(
+    ch: _CHClient, *, window_s: float, live_s: float, since: str = ""
+) -> list[dict[str, Any]]:
+    """Each participant not retired whose last beat plus `window_s` reaches past `since`
+    (a `DateTime64(3)` text on the server's clock), or past now without one, and with
+    `since` each retired after it: its id, its `host_proof`, its last beat as text and
+    whether it is not retired and that beat is younger than `live_s`."""
+    with sequential_reads():
+        rows = await ch.query_all(
+            _RECENT_SQL,
+            {"window": int(window_s * 1000), "live": int(live_s * 1000), "since": since},
+        )
+    return [dict(r) for r in rows]
+
+
 async def record_participant(
     identity: UUID,
     transition: UUID,
@@ -158,22 +187,33 @@ async def record_participant(
     )
 
 
-async def record_retirement(proof: RetirementProof, *, ch: _CHClient | None = None) -> None:
-    """The sole retired-row writer, passed evidence from the guarded lifecycle."""
+async def record_retirement(
+    proof: RetirementProof, *, ch: _CHClient | None = None, last_beat: datetime | None = None
+) -> None:
+    """The sole retired-row writer, passed evidence from the guarded lifecycle. A death
+    another process proved passes the dead participant's `last_beat`, which the row keeps as
+    its `heartbeat_at`, so the row of a participant long dead does not read as one that ran
+    until now; a process retiring itself takes the server's clock."""
     if not isinstance(proof, RetirementProof) or not has_certificate(proof.host_proof):
         raise ValueError("Retirement requires verified process evidence")
+    row: dict[str, Any] = {
+        "participant_id": proof.participant,
+        "transition_id": UUID(int=0),
+        "state": "retired",
+        "version": max(time_ns(), proof.after + 1, proof.version or 0),
+        "stale_after_s": 0,
+        "host_proof": proof.host_proof,
+    }
+    if last_beat is not None:
+        row["heartbeat_at"] = last_beat
+    if not proof.evidence:
+        # Every other retirement writes the row it always wrote, so a schema without
+        # migration 218 still takes it.
+        await (ch or _default_client()).insert(TABLE, [row])
+        return
+    # The census is the whole proof of this retirement: never insert the row without it.
     await (ch or _default_client()).insert(
-        TABLE,
-        [
-            {
-                "participant_id": proof.participant,
-                "transition_id": UUID(int=0),
-                "state": "retired",
-                "version": max(time_ns(), proof.after + 1, proof.version or 0),
-                "stale_after_s": 0,
-                "host_proof": proof.host_proof,
-            }
-        ],
+        TABLE, [{**row, "exit_evidence": proof.evidence}], required_columns={"exit_evidence"}
     )
 
 
@@ -225,31 +265,3 @@ async def running_queries(
             return None
         return int(row["running"]) if row is not None and type(row.get("running")) is int else None
     return None
-
-
-def running_queries_sync(ch: Any, identity: UUID | str) -> int | None:
-    """`running_queries` on a clickhouse-connect sync client (the Keeper lock's)."""
-    sqls, params = _statements(identity)
-    if not sqls:
-        return 0
-    for sql in sqls:
-        try:
-            rows = ch.query(sql, parameters=params).result_rows
-        except Exception as e:  # noqa: BLE001 — only a missing cluster asks the local server
-            if error_code(e) == CLUSTER_DOESNT_EXIST:
-                continue
-            return None
-        return int(rows[0][0]) if len(rows) == 1 and type(rows[0][0]) is int else None
-    return None
-
-
-def participant_sync(ch: Any, identity: UUID | str) -> dict[str, Any] | None:
-    rows = ch.query(ONE_SQL, parameters={"id": str(identity)}, settings=SEQUENTIAL).result_rows
-    if not rows:
-        return None
-    state, version, expired = rows[0]
-    return {
-        "state": str(state),
-        "version": int(version),
-        "expired": bool(expired),
-    }

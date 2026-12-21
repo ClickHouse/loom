@@ -413,8 +413,9 @@ def moved_target(item: Mapping[str, Any], head: Mapping[str, Any] | None) -> str
     for a `procedure` it holds `graph_digest`, the digest of the graph the procedure
     serves, and is None when the key holds no procedure. A `revise` needs the row at
     the item's version and hash (`target_changed`); an `add` needs the key free
-    (`key_holds_row`); a `procedure` needs the procedure (`target_not_found`) serving
-    the graph of the item's digest (`target_changed`)."""
+    (`key_holds_row`) and no empty user or session in its target (`target_changed`); a
+    `procedure` needs the procedure (`target_not_found`) serving the graph of the item's
+    digest (`target_changed`)."""
     target = item["target"]
     if item["value"] is None:
         # A redacted item holds no text to publish.
@@ -424,6 +425,9 @@ def moved_target(item: Mapping[str, Any], head: Mapping[str, Any] | None) -> str
             return "target_not_found"
         return "" if head["graph_digest"] == target["graph_digest"] else "target_changed"
     if item["action"] == "add":
+        # Stored with an empty user or session: checked as one user's row, written under `-`.
+        if "" in (target["user_id"], target["session_id"]):
+            return "target_changed"
         return "" if head is None else "key_holds_row"
     at = None if head is None else (int(head["version"]), head["content_sha256"])
     return "" if at == (int(target["version"]), target["content_sha256"]) else "target_changed"

@@ -8,7 +8,11 @@ vi.mock("./api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./api")>();
   return { ...actual, isProxyMode: () => mode.proxy, isAuthDisabled: () => mode.authOff };
 });
-vi.mock("./views/registry", () => ({ preloadView: vi.fn(), VIEW_LOADERS: {} }));
+// The views load through the registry's loaders (App.tsx), so the mock keeps them.
+vi.mock("./views/registry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./views/registry")>()),
+  preloadView: vi.fn(),
+}));
 vi.mock("./lib/navigation", () => ({ goToSso: vi.fn(), reloadPage: vi.fn() }));
 
 import App from "./App";
@@ -27,7 +31,7 @@ describe("a link token where the page sends none", () => {
     Element.prototype.scrollTo = vi.fn();
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => new Response(JSON.stringify({ authenticated: false }), { status: 200 })),
+      vi.fn(async () => new Response(JSON.stringify({ authenticated: false, rows: [] }), { status: 200 })),
     );
   });
   afterEach(() => {
@@ -104,7 +108,7 @@ describe("a link whose namespace is a collection, with auth off", () => {
   });
 
   it("opens the Library at that collection, its document kept", async () => {
-    window.history.replaceState(null, "", "/library?namespace=col-r&doc=notes.md");
+    window.history.replaceState(null, "", "/documents?namespace=col-r&doc=notes.md");
     render(<App />);
     await waitFor(() => expect(useStore.getState().view).toBe("knowledge"));
     const params = new URLSearchParams(window.location.search);
@@ -113,8 +117,21 @@ describe("a link whose namespace is a collection, with auth off", () => {
     expect(useStore.getState().identity?.namespace).not.toBe("col-r");
   });
 
+  // Fails when a source worker account's `connect_url` (`/library?namespace=<collection>&sources=open`)
+  // stops opening that collection's Sources at /documents.
+  it("opens a connect link's collection at /documents with its Sources open", async () => {
+    window.history.replaceState(null, "", "/library?namespace=col-r&sources=open");
+    render(<App />);
+    await waitFor(() => expect(useStore.getState().view).toBe("knowledge"));
+    const params = new URLSearchParams(window.location.search);
+    expect(window.location.pathname).toBe("/documents");
+    expect(params.get("collection")).toBe("col-r");
+    expect(params.get("sources")).toBe("open");
+    expect(useStore.getState().identity?.namespace).not.toBe("col-r");
+  });
+
   it("drops the root's view key when it rewrites the link for the Library", async () => {
-    window.history.replaceState(null, "", "/?view=library&namespace=col-r&doc=notes.md");
+    window.history.replaceState(null, "", "/?view=documents&namespace=col-r&doc=notes.md");
     render(<App />);
     await waitFor(() => expect(useStore.getState().view).toBe("knowledge"));
     const params = new URLSearchParams(window.location.search);

@@ -31,12 +31,20 @@ state table's migration (`verified_states`), kept as long. The beat is the
 deployment's, so one read of it serves every org. Fail closed here too: a search that
 cannot read them reads no index.
 
-`request_reset` and `request_reset_every_index` are the writers of the `reset` slot,
-`request_purge` of the `purge` slot and `write_size` of the `size` slot.
+`request_reset`, `request_reset_every_index` and `request_restore_reset` are the writers
+of the `reset` slot, `request_purge` of the `purge` slot and `request_purge_within` of the
+`purge_due` slot.
 
-With the spec's cap setting at 0 the index is turned off for the deployment: every org
-reads as having no indexed namespace (`disabled`), and no state statement is sent for
-a write or a search.
+With the vector index memory budget at 0 every index is turned off for the deployment:
+every org reads as having no indexed namespace (`budget.switched_off`), and no state
+statement is sent for a write or a search.
+
+Under the Postgres authority the state of a spec that says `state_in_postgres` (the
+document index's) is Postgres's alone: each function here sends `pg_state`'s statement
+in place of ClickHouse's, and Postgres decides each write under the held row's lock, so
+the order above holds on every cluster shape. An org's state read there holds each row's
+namespace, slot and value alone, which is all its callers read. The memory index's state
+stays in ClickHouse in both modes.
 """
 
 from __future__ import annotations
@@ -47,33 +55,43 @@ import logging
 import time
 from collections.abc import Sequence
 from contextlib import nullcontext
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import instances
+from server.core import instances, pg
 from server.core.ch import own_write_reads
+from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema import vector_index_ddl
+from server.core.vectors.index import pg_state
+from server.core.vectors.index.budget import switched_off
 from server.core.vectors.index.domain import (
     BUILD,
     BUILD_TIMES,
     DROP_PENDING,
     FILL_STARTED_AT,
     FILL_TIME_LIMIT_SECONDS,
+    GRAPH_BYTES,
     HNSW,
     METHOD,
     PURGE,
+    PURGE_DUE,
+    PURGE_WINDOW_SECONDS,
     READY,
     READY_AT,
     RESET,
     RESET_ERASURE,
-    SIZE,
+    RESET_RESTORE,
     STATE_CACHE_SECONDS,
+    HeldBytes,
     IndexSpec,
     IndexState,
     build_targets,
     index_state,
+    slot_value,
 )
 from server.core.vectors.index.domain import (
     indexed_namespaces as indexed_in,
@@ -92,18 +110,58 @@ _PENDING_DETAIL = (
 )
 # A reset whose newest row is an erasure's with its partition drop to come.
 _DROP_PENDING = f"slot = '{RESET}' AND {_PENDING_DETAIL}"
+# The close of a purge window opened now.
+_WINDOW_END = "now64(3, 'UTC') + toIntervalSecond({window:UInt32})"
 # A reset's version, never older than the slot's newest row: `newest` is that row's
 # time, and the epoch for a namespace that holds no reset. A reset run on a replica
 # whose clock is behind the one that wrote the row before it still replaces that row.
-_NEXT_VERSION = "greatest(now64(3), newest + toIntervalMillisecond(1))"
-_LIMIT_MS = FILL_TIME_LIMIT_SECONDS * 1000
+NEXT_VERSION = "greatest(now64(3), newest + toIntervalMillisecond(1))"
 
 
-def _age_ms(key: str) -> str:
-    """Milliseconds since the time a `build` row's `detail` holds under `key`."""
+def age_ms_sql(key: str) -> str:
+    """Milliseconds since the time a row's `detail` holds under `key`, on ClickHouse's
+    clock."""
     return (
         "dateDiff('millisecond', parseDateTime64BestEffortOrNull("
         f"JSONExtractString(detail, '{key}'), 3, 'UTC'), now64(3, 'UTC'))"
+    )
+
+
+def write_layered_sql(t: str, slot: str) -> str:
+    """The namespace's `slot` row in the state table `t`, newer than the one it holds.
+    Its `detail` is three layers, the later over the earlier: the times named in `keep`
+    as the row it replaces holds them, the writer's `detail`, and ClickHouse's own clock
+    under each key of `stamp`. So the start of a fill statement is the time of the
+    replica that runs the insert, and no writer loses a time another writer stamped: the
+    statement reads the held row itself, with sequential consistency."""
+    return (
+        f"INSERT INTO {t} {_STATE_COLUMNS} "
+        f"SELECT {{org:String}}, {{ns:String}}, '{slot}', {{value:String}}, "
+        "JSONMergePatch(toJSONString(mapFilter((k, v) -> v != '', mapFromArrays("
+        "{keep:Array(String)}, arrayMap(k -> JSONExtractString(held, k), "
+        "{keep:Array(String)})))), "
+        "{detail:String}, toJSONString(mapFromArrays({stamp:Array(String)}, "
+        "arrayMap(k -> toString(now64(3, 'UTC')), {stamp:Array(String)})))), "
+        f"{{actor:String}}, {NEXT_VERSION} "
+        "FROM (SELECT max(written_at) AS newest, argMax(detail, written_at) AS held "
+        f"FROM {t} FINAL "
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{slot}')"
+    )
+
+
+def fill_wait_sql(table: str, *, slot: str, limit_s: int) -> str:
+    """What is left of `limit_s` since the newest fill start the `slot` rows of an org
+    hold under `FILL_STARTED_AT`, in milliseconds, on ClickHouse's clock; `<of>` stands
+    for a narrower scope. A row with no fill start waits nothing, and a fill start that
+    cannot be read waits the whole limit."""
+    limit_ms = limit_s * 1000
+    return (
+        "WITH parseDateTime64BestEffortOrNull("
+        f"JSONExtractString(detail, '{FILL_STARTED_AT}'), 3, 'UTC') AS started "
+        f"SELECT max(multiIf(NOT JSONHas(detail, '{FILL_STARTED_AT}'), 0, "
+        f"started IS NULL, {limit_ms}, least({limit_ms}, greatest(0, {limit_ms} - "
+        "dateDiff('millisecond', assumeNotNull(started), now64(3, 'UTC')))))) AS wait_ms "
+        f"FROM {table} FINAL WHERE org = {{org:String}}<of> AND slot = '{slot}'"
     )
 
 
@@ -139,38 +197,28 @@ class StateSql(NamedTuple):
     build_states: str
     build_state: str
     org_build_states: str
-    # A `build` row. Its `detail` is three layers, the later over the earlier: the
-    # times named in `keep` as the row it replaces holds them, the writer's `detail`,
-    # and ClickHouse's own clock under each key of `stamp`. So the start of a fill
-    # statement is the time of the replica that runs the insert, and no writer loses a
-    # time another writer stamped: the statement reads the held row itself, with
-    # sequential consistency.
+    # The graph bytes the builds recorded for the indexes a search may load (of a
+    # namespace whose method is `hnsw`, ready, or ready once and catching up), summed
+    # over the deployment, over the org `{org}` and over its namespace `{ns}`: a caller
+    # that weighs the memory budget reads three sums and no namespace's row.
+    graph_bytes_held: str
+    # A `build` row, in the layers of `write_layered_sql`.
     write_build: str
-    # The graph bytes the builds recorded for every other namespace of the deployment
-    # whose method is `hnsw` and whose index is ready, or has been and is catching up:
-    # the room they take in ClickHouse's index cache. One sum, so no caller reads
-    # another namespace.
-    other_graph_bytes: str
-    # The same over every namespace, for the index of another table.
-    graph_bytes: str
-    # A `purge` or a `size` row of the namespace, newer than the one it holds: each slot
-    # has one row a namespace, so the request or the count is the newest one.
+    # A `purge` row of the namespace, newer than the one it holds: the slot has one row
+    # a namespace, so the request is the newest one.
     write_purge: str
-    write_size: str
+    # A `purge_due` row of the namespace, newer than the one it holds, whose `detail`
+    # holds `due_at`: the window's length from now, or `due_by` or the held row's
+    # `due_at` still to come when sooner, on ClickHouse's clock, so a writer that read
+    # the state before another wrote a sooner close never pushes that window later.
+    write_purge_due: str
 
 
 @functools.cache
 def sql(spec: IndexSpec) -> StateSql:
     """The statements on the spec's state table."""
     t = spec.state_table
-    fill_wait = (
-        "WITH parseDateTime64BestEffortOrNull("
-        f"JSONExtractString(detail, '{FILL_STARTED_AT}'), 3, 'UTC') AS started "
-        f"SELECT max(multiIf(NOT JSONHas(detail, '{FILL_STARTED_AT}'), 0, "
-        f"started IS NULL, {_LIMIT_MS}, least({_LIMIT_MS}, greatest(0, {_LIMIT_MS} - "
-        "dateDiff('millisecond', assumeNotNull(started), now64(3, 'UTC')))))) AS wait_ms "
-        f"FROM {t} FINAL WHERE org = {{org:String}}<of> AND slot = '{BUILD}'"
-    )
+    fill_wait = fill_wait_sql(t, slot=BUILD, limit_s=FILL_TIME_LIMIT_SECONDS)
     build_state = (
         "SELECT org, namespace, "
         f"anyIf(value, slot = '{METHOD}') AS method, "
@@ -184,8 +232,11 @@ def sql(spec: IndexSpec) -> StateSql:
         f"anyIf(JSONExtractString(detail, 'reason'), slot = '{RESET}') AS reset_reason, "
         f"if(countIf(slot = '{PURGE}') > 0, anyIf(age_ms, slot = '{PURGE}'), NULL) "
         "AS purge_age_ms, "
+        f"if(countIf(slot = '{PURGE_DUE}') > 0, anyIf(age_ms, slot = '{PURGE_DUE}'), NULL) "
+        "AS purge_due_age_ms, "
+        f"anyIf({age_ms_sql('due_at')}, slot = '{PURGE_DUE}') AS purge_due_past_ms, "
         + ", ".join(
-            f"anyIf({_age_ms(key)}, slot = '{BUILD}') AS {key}_age_ms" for key in BUILD_TIMES
+            f"anyIf({age_ms_sql(key)}, slot = '{BUILD}') AS {key}_age_ms" for key in BUILD_TIMES
         )
         + " FROM (SELECT org, namespace, slot, value, detail, written_at, "
         "dateDiff('millisecond', written_at, now64(3)) AS age_ms "
@@ -203,14 +254,14 @@ def sql(spec: IndexSpec) -> StateSql:
         write_method=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
             f"SELECT {{org:String}}, {{ns:String}}, '{METHOD}', {{value:String}}, '{{}}', "
-            f"{{actor:String}}, {_NEXT_VERSION} "
+            f"{{actor:String}}, {NEXT_VERSION} "
             f"FROM (SELECT max(written_at) AS newest FROM {t} FINAL "
             f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{METHOD}')"
         ),
         write_reset=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
             f"SELECT {{org:String}}, ns, '{RESET}', '', {{detail:String}}, {{actor:String}}, "
-            f"{_NEXT_VERSION} "
+            f"{NEXT_VERSION} "
             "FROM (SELECT arrayJoin({ns:Array(String)}) AS ns) AS asked LEFT JOIN ("
             f"SELECT namespace, written_at AS newest, {_PENDING_DETAIL} AS pending "
             f"FROM {t} FINAL "
@@ -221,7 +272,7 @@ def sql(spec: IndexSpec) -> StateSql:
         write_reset_every_index=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
             f"SELECT indexed.org, indexed.namespace, '{RESET}', '', {{detail:String}}, "
-            f"{{actor:String}}, {_NEXT_VERSION} "
+            f"{{actor:String}}, {NEXT_VERSION} "
             f"FROM (SELECT org, namespace FROM {t} FINAL "
             f"WHERE slot = '{METHOD}' AND value = '{HNSW}') AS indexed LEFT JOIN ("
             f"SELECT org, namespace, written_at AS newest, {_PENDING_DETAIL} AS pending "
@@ -240,52 +291,40 @@ def sql(spec: IndexSpec) -> StateSql:
             "<where>", " WHERE org = {org:String} AND namespace = {ns:String}"
         ),
         org_build_states=build_state.replace("<where>", " WHERE org = {org:String}"),
-        write_build=(
-            f"INSERT INTO {t} {_STATE_COLUMNS} "
-            f"SELECT {{org:String}}, {{ns:String}}, '{BUILD}', {{value:String}}, "
-            "JSONMergePatch(toJSONString(mapFilter((k, v) -> v != '', mapFromArrays("
-            "{keep:Array(String)}, arrayMap(k -> JSONExtractString(held, k), "
-            "{keep:Array(String)})))), "
-            "{detail:String}, toJSONString(mapFromArrays({stamp:Array(String)}, "
-            "arrayMap(k -> toString(now64(3, 'UTC')), {stamp:Array(String)})))), "
-            f"{{actor:String}}, {_NEXT_VERSION} "
-            "FROM (SELECT max(written_at) AS newest, argMax(detail, written_at) AS held "
-            f"FROM {t} FINAL "
-            f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{BUILD}')"
-        ),
-        other_graph_bytes=(
-            "SELECT sum(JSONExtractUInt(detail, 'graph_bytes')) AS bytes "
-            f"FROM {t} FINAL "
-            f"WHERE slot = '{BUILD}' AND (value = '{READY}' OR JSONHas(detail, '{READY_AT}')) "
-            "AND (org, namespace) != ({org:String}, {ns:String}) AND (org, namespace) IN ("
-            f"SELECT org, namespace FROM {t} FINAL "
-            f"WHERE slot = '{METHOD}' AND value = '{HNSW}')"
-        ),
-        graph_bytes=(
-            "SELECT sum(JSONExtractUInt(detail, 'graph_bytes')) AS bytes "
+        graph_bytes_held=(
+            "SELECT sum(bytes) AS deployment, sumIf(bytes, org = {org:String}) AS org_bytes, "
+            "sumIf(bytes, org = {org:String} AND namespace = {ns:String}) AS namespace_bytes "
+            f"FROM (SELECT org, namespace, JSONExtractUInt(detail, '{GRAPH_BYTES}') AS bytes "
             f"FROM {t} FINAL "
             f"WHERE slot = '{BUILD}' AND (value = '{READY}' OR JSONHas(detail, '{READY_AT}')) "
             f"AND (org, namespace) IN (SELECT org, namespace FROM {t} FINAL "
-            f"WHERE slot = '{METHOD}' AND value = '{HNSW}')"
+            f"WHERE slot = '{METHOD}' AND value = '{HNSW}'))"
         ),
+        write_build=write_layered_sql(t, BUILD),
         write_purge=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
             f"SELECT {{org:String}}, {{ns:String}}, '{PURGE}', '', {{detail:String}}, "
-            f"{{actor:String}}, {_NEXT_VERSION} " + newest.replace("<slot>", PURGE)
+            f"{{actor:String}}, {NEXT_VERSION} " + newest.replace("<slot>", PURGE)
         ),
-        write_size=(
+        write_purge_due=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
-            f"SELECT {{org:String}}, {{ns:String}}, '{SIZE}', '', {{detail:String}}, "
-            f"{{actor:String}}, {_NEXT_VERSION} " + newest.replace("<slot>", SIZE)
+            f"SELECT {{org:String}}, {{ns:String}}, '{PURGE_DUE}', '', "
+            f"toJSONString(map('due_at', toString(least({_WINDOW_END}, "
+            f"ifNull({{due_by:Nullable(DateTime64(3, 'UTC'))}}, {_WINDOW_END}), "
+            f"if(held_due > now64(3, 'UTC'), assumeNotNull(held_due), {_WINDOW_END}))))), "
+            f"{{actor:String}}, {NEXT_VERSION} "
+            "FROM (SELECT max(written_at) AS newest, parseDateTime64BestEffortOrNull("
+            "JSONExtractString(argMax(detail, written_at), 'due_at'), 3, 'UTC') AS held_due "
+            f"FROM {t} FINAL "
+            f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{PURGE_DUE}')"
         ),
     )
 
 
-def disabled(spec: IndexSpec) -> bool:
-    """Whether the index is turned off for the deployment (the spec's cap is 0). No
-    writer then writes an index row and no search reads an index, whatever a `method`
-    row says, and the index build drops every partition."""
-    return spec.cap() == 0
+def in_postgres(spec: IndexSpec) -> bool:
+    """Whether the spec's state is Postgres's: the document index's under the Postgres
+    authority. Decided in the process, before any statement."""
+    return spec.state_in_postgres and pg.enabled()
 
 
 # --- The statements ---
@@ -294,7 +333,10 @@ def disabled(spec: IndexSpec) -> bool:
 async def read_state(
     spec: IndexSpec, org: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The newest row of every slot of the org's namespaces."""
+    """The newest row of every slot of the org's namespaces; from Postgres, each one's
+    namespace, slot and value alone."""
+    if in_postgres(spec):
+        return await pg_state.read_state(org)
     return await (ch or _default_client()).query_all(sql(spec).state, params={"org": org})
 
 
@@ -320,6 +362,9 @@ async def write_reset(
     """One `reset` row for each namespace, newer than the reset the namespace holds."""
     if not namespaces:
         return
+    if in_postgres(spec):
+        await pg_state.write_reset(org, namespaces, detail=detail, actor=actor)
+        return
     await (ch or _default_client()).execute(
         sql(spec).write_reset,
         params={"org": org, "ns": list(namespaces), "detail": detail, "actor": actor},
@@ -331,6 +376,9 @@ async def write_reset_every_index(
     spec: IndexSpec, *, detail: str, actor: str, ch: _CHClient | None = None
 ) -> None:
     """One `reset` row for every namespace of the deployment whose method is `hnsw`."""
+    if in_postgres(spec):
+        await pg_state.write_reset_every_index(detail=detail, actor=actor)
+        return
     await (ch or _default_client()).execute(
         sql(spec).write_reset_every_index,
         params={"detail": detail, "actor": actor},
@@ -342,6 +390,8 @@ async def read_pending_drops(
     spec: IndexSpec, org: str, *, ch: _CHClient | None = None
 ) -> list[str]:
     """The org's namespaces whose newest reset is an erasure's with its drop to come."""
+    if in_postgres(spec):
+        return await pg_state.pending_drops(org)
     rows = await (ch or _default_client()).query_all(sql(spec).pending_drops, params={"org": org})
     return [str(r["namespace"]) for r in rows]
 
@@ -352,6 +402,10 @@ async def read_fill_wait(
     """How long until no fill statement of these namespaces' builds can still commit,
     or of every namespace of the org for None; 0.0 with no `build` row or none that
     filled inside the limit."""
+    if in_postgres(spec):
+        return await pg_state.fill_wait_seconds(
+            org, namespaces, slot=BUILD, limit_s=FILL_TIME_LIMIT_SECONDS
+        )
     client = ch or _default_client()
     if namespaces is None:
         row = await client.query_one(sql(spec).fill_wait_org, params={"org": org})
@@ -365,7 +419,11 @@ async def read_fill_wait(
 
 
 async def build_states(spec: IndexSpec, *, ch: _CHClient | None = None) -> list[IndexState]:
-    """What the state table holds for every namespace of the deployment."""
+    """What the state table holds for every namespace of the deployment. Postgres
+    gives no state for a namespace that holds only postings rows, where ClickHouse gives
+    one with every slot empty: nothing acts on such a state."""
+    if in_postgres(spec):
+        return await pg_state.build_states()
     rows = await (ch or _default_client()).query_all(sql(spec).build_states)
     return [index_state(row) for row in rows]
 
@@ -375,6 +433,8 @@ async def build_state(
 ) -> IndexState:
     """What the state table holds for one namespace now; every slot empty when it
     holds no row of it."""
+    if in_postgres(spec):
+        return await pg_state.build_state(org, namespace)
     rows = await (ch or _default_client()).query_all(
         sql(spec).build_state, params={"org": org, "ns": namespace}
     )
@@ -385,10 +445,34 @@ async def org_build_states(
     spec: IndexSpec, org: str, *, ch: _CHClient | None = None
 ) -> list[IndexState]:
     """What the state table holds for every namespace of the org."""
+    if in_postgres(spec):
+        return await pg_state.org_build_states(org)
     rows = await (ch or _default_client()).query_all(
         sql(spec).org_build_states, params={"org": org}
     )
     return [index_state(row) for row in rows]
+
+
+async def graph_bytes_held(
+    spec: IndexSpec, org: str, namespace: str, *, ch: _CHClient | None = None
+) -> HeldBytes:
+    """The graph bytes the builds recorded for the spec's indexes that a search may
+    load (of a namespace whose method is `hnsw`, ready, or ready once and catching up):
+    of the deployment, whose graphs of every org share ClickHouse's index cache, of
+    `org`, and of its `namespace`."""
+    if in_postgres(spec):
+        return await pg_state.graph_bytes_held(org, namespace)
+    row = (
+        await (ch or _default_client()).query_one(
+            sql(spec).graph_bytes_held, {"org": org, "ns": namespace}
+        )
+        or {}
+    )
+    return HeldBytes(
+        int(row.get("deployment") or 0),
+        int(row.get("org_bytes") or 0),
+        int(row.get("namespace_bytes") or 0),
+    )
 
 
 async def write_build(
@@ -406,6 +490,11 @@ async def write_build(
     """The namespace's `build` row, newer than the one it holds: `detail`, over the
     times of the held row named in `keep`, with ClickHouse's clock under each key of
     `stamp`."""
+    if in_postgres(spec):
+        await pg_state.write_build(
+            org, namespace, value, detail=detail, keep=keep, stamp=stamp, actor=actor
+        )
+        return
     await (ch or _default_client()).execute(
         sql(spec).write_build,
         params={
@@ -431,6 +520,9 @@ async def write_method(
     ch: _CHClient | None = None,
 ) -> None:
     """The namespace's `method` row, newer than the one it holds."""
+    if in_postgres(spec):
+        await pg_state.write_method(org, namespace, value, actor=actor)
+        return
     await (ch or _default_client()).execute(
         sql(spec).write_method,
         params={"org": org, "ns": namespace, "value": value, "actor": actor},
@@ -438,54 +530,26 @@ async def write_method(
     )
 
 
-async def other_graph_bytes(
-    specs: Sequence[IndexSpec],
-    spec: IndexSpec,
-    org: str,
-    namespace: str,
-    *,
-    ch: _CHClient | None = None,
-) -> int:
-    """The graph bytes of the deployment's ready indexes, the index of `spec` for this
-    namespace left out: the graphs of every index table in `specs` share ClickHouse's
-    index cache. A spec whose index is turned off for the deployment is not read."""
-    client = ch or _default_client()
-    total = 0
-    for each in specs:
-        if disabled(each):
-            continue
-        statement = sql(each).other_graph_bytes if each == spec else sql(each).graph_bytes
-        row = await client.query_one(statement, {"org": org, "ns": namespace})
-        total += int((row or {}).get("bytes") or 0)
-    return total
-
-
-async def write_size(
-    spec: IndexSpec,
-    org: str,
-    namespace: str,
-    *,
-    detail: str,
-    actor: str,
-    ch: _CHClient | None = None,
-) -> None:
-    """The namespace's `size` row, newer than the one it holds."""
-    await (ch or _default_client()).execute(
-        sql(spec).write_size,
-        params={"org": org, "ns": namespace, "detail": detail, "actor": actor},
-        settings=STATE_WRITE_SETTINGS,
-    )
-
-
 # --- The cached state of an org ---
 
 
-class _State(NamedTuple):
+@dataclass(frozen=True)
+class _State:
     """What one read of an org's state holds."""
 
     rows: list[dict[str, Any]]
     indexed: frozenset[str]  # the namespaces whose method is `hnsw`
     width: int  # the declared index's vector width; 0 with no such namespace or index
+
+    @functools.cached_property
+    def values(self) -> dict[tuple[str, str], str]:
+        """The value of each `(namespace, slot)` as this release reads it
+        (`slot_value`), built at the first lookup of this read: a caller on a request's
+        path asks for its own namespaces and walks no row of the org."""
+        return {
+            (str(r.get("namespace") or ""), str(r.get("slot") or "")): slot_value(r)
+            for r in self.rows
+        }
 
 
 class Verified(NamedTuple):
@@ -514,6 +578,9 @@ class Verified(NamedTuple):
 
 
 _cache: dict[tuple[IndexSpec, str], tuple[float, _State]] = {}
+# How many times this process forgot each org's state. A read begun before a `forget`
+# keeps nothing, so it cannot cache rows from before a method set over newer ones.
+_forgets: dict[tuple[IndexSpec, str], int] = {}
 # The fleet's newest beat below each spec's migration, with when this process read it,
 # and the state of each org read beside it.
 _fleet: dict[IndexSpec, tuple[float, int]] = {}
@@ -523,6 +590,7 @@ _verified: dict[tuple[IndexSpec, str], Verified] = {}
 def reset_cache() -> None:
     """Tests only."""
     _cache.clear()
+    _forgets.clear()
     _fleet.clear()
     _verified.clear()
 
@@ -531,6 +599,7 @@ def forget(spec: IndexSpec, org: str) -> None:
     """Drop what this process holds of the org's state: the process that changed a
     namespace's method reads the change at its next write and search, every other one
     within the cache period."""
+    _forgets[(spec, org)] = _forgets.get((spec, org), 0) + 1
     _cache.pop((spec, org), None)
     _verified.pop((spec, org), None)
 
@@ -541,6 +610,7 @@ async def _state(spec: IndexSpec, org: str, *, fresh: bool = False) -> _State | 
     hit = _cache.get((spec, org))
     if not fresh and hit is not None and hit[0] > now:
         return hit[1]
+    forgets = _forgets.get((spec, org))
     from server.core.ch import get_client
 
     if getattr(get_client(), "_client", "absent") is None:
@@ -559,7 +629,8 @@ async def _state(spec: IndexSpec, org: str, *, fresh: bool = False) -> _State | 
         )
         return None
     state = _State(rows, indexed, width)
-    _cache[(spec, org)] = (now + STATE_CACHE_SECONDS, state)
+    if _forgets.get((spec, org)) == forgets:
+        _cache[(spec, org)] = (now + STATE_CACHE_SECONDS, state)
     return state
 
 
@@ -573,10 +644,18 @@ async def state_rows(
     return None if state is None else state.rows
 
 
+async def slot_values(spec: IndexSpec, org: str) -> dict[tuple[str, str], str] | None:
+    """The value of each `(namespace, slot)` of `org`'s state, built once for the read
+    that is kept; None when the state cannot be read, which no caller may take for a
+    state that turns anything on."""
+    state = await _state(spec, org)
+    return None if state is None else state.values
+
+
 async def indexed_namespaces(spec: IndexSpec, org: str) -> frozenset[str]:
     """The namespaces of `org` whose method is `hnsw`; none when the state is
     unreadable or the index is turned off for the deployment."""
-    if disabled(spec):
+    if switched_off():
         return frozenset()
     state = await _state(spec, org)
     return frozenset() if state is None else state.indexed
@@ -586,7 +665,7 @@ async def index_targets(spec: IndexSpec, org: str) -> dict[str, tuple[str, int]]
     """The model and width each namespace of `org` takes index rows of, from its build
     row (`build_targets`); none when the state is unreadable or the index is turned off
     for the deployment, and no statement at all in that last case."""
-    if disabled(spec):
+    if switched_off():
         return {}
     state = await _state(spec, org)
     return {} if state is None else build_targets(state.rows)
@@ -597,7 +676,7 @@ async def index_width(spec: IndexSpec, org: str) -> int:
     is declared for. 0, which no vector has, when the state is unreadable, the table
     holds no index, no namespace of the org has one or the index is turned off for the
     deployment."""
-    if disabled(spec):
+    if switched_off():
         return 0
     state = await _state(spec, org)
     return 0 if state is None else state.width
@@ -627,7 +706,7 @@ async def verified_states(spec: IndexSpec, org: str) -> Verified | None:
         hit = _verified.get((spec, org))
         if hit is not None:
             return hit
-        now = time.monotonic()
+        now, forgets = time.monotonic(), _forgets.get((spec, org))
         with own_write_reads():
             states = await org_build_states(spec, org)
     except Exception as e:  # noqa: BLE001 — an unreadable state or fleet is "no index to read", never an error
@@ -638,7 +717,8 @@ async def verified_states(spec: IndexSpec, org: str) -> Verified | None:
         )
         return None
     found = Verified({s.namespace: s for s in states}, fleet[1], now)
-    if _fleet.get(spec) is fleet:  # a search that read the fleet again meanwhile keeps its own
+    # A search that read the fleet again meanwhile keeps its own; a forget meanwhile, none.
+    if _fleet.get(spec) is fleet and _forgets.get((spec, org)) == forgets:
         _verified[(spec, org)] = found
     return found
 
@@ -687,6 +767,29 @@ async def request_reset_every_index(
     await write_reset_every_index(spec, detail=json.dumps({"reason": reason}), actor=actor, ch=ch)
 
 
+async def _has_method(spec: IndexSpec, org: str, namespace: str) -> bool:
+    """Whether a purge request of the namespace is written: the index is on for the
+    deployment and the org's state gives the namespace a `method` row, or cannot be
+    read. A namespace with no method row has no writer copying a row into an index, and
+    a method set later comes with a reset, whose build drops the partitions once every
+    writer reads that method."""
+    if switched_off():
+        return False
+    state = await _state(spec, org)
+    return state is None or any(
+        r.get("namespace") == namespace and r.get("slot") == METHOD for r in state.rows
+    )
+
+
+async def request_restore_reset(spec: IndexSpec, *, actor: str) -> None:
+    """Ask for every index of the deployment to be built again after a restore, over an
+    erasure's pending drop too (`pg_state.WRITE_RESTORE_RESET`). Only a state Postgres holds
+    is reset so: a ClickHouse-only restore rewinds the state with the partitions."""
+    if not in_postgres(spec):
+        raise ValueError("only a state Postgres holds is reset after a restore")
+    await pg_state.write_restore_reset(detail=json.dumps({"reason": RESET_RESTORE}), actor=actor)
+
+
 async def request_purge(
     spec: IndexSpec, org: str, namespace: str, *, actor: str, ch: _CHClient | None = None
 ) -> None:
@@ -697,15 +800,72 @@ async def request_purge(
     it, and a method set later comes with a reset, whose build drops the partitions
     once every writer reads that method. An unreadable state writes the request. A
     failed write raises, so the caller's delete is not answered as done."""
-    if disabled(spec):
+    if not await _has_method(spec, org, namespace):
         return
-    state = await _state(spec, org)
-    if state is not None and not any(
-        r.get("namespace") == namespace and r.get("slot") == METHOD for r in state.rows
-    ):
+    await _write_purge(spec, org, namespace, actor=actor, ch=ch)
+
+
+async def _write_purge(
+    spec: IndexSpec, org: str, namespace: str, *, actor: str, ch: _CHClient | None
+) -> None:
+    if in_postgres(spec):
+        await pg_state.write_purge(org, namespace, actor=actor)
         return
     await (ch or _default_client()).execute(
         sql(spec).write_purge,
         params={"org": org, "ns": namespace, "detail": "{}", "actor": actor},
+        settings=STATE_WRITE_SETTINGS,
+    )
+
+
+async def request_purge_within(
+    spec: IndexSpec,
+    org: str,
+    namespace: str,
+    *,
+    actor: str,
+    due_by: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> None:
+    """Join the namespace's purge window: the next audit after the window closes builds
+    the index again, once for every automatic purge of the window. Nothing where
+    `request_purge` writes nothing; nothing when a `purge` request newer than the build's
+    start is pending, or a `purge_due` one newer than it closes no later than `due_by` (any,
+    with None). Else one `purge_due` row whose window closes `PURGE_WINDOW_SECONDS` from
+    now, or at `due_by` or the pending row's close when that is sooner: a window is only
+    ever pulled in. `due_by` may be naive UTC, as a ClickHouse time reads. A state that
+    cannot be read writes a `purge` row, which the next audit answers: a window it could
+    not read may have closed with its rebuild still owed. A failed write raises."""
+    if not await _has_method(spec, org, namespace):
+        return
+    try:
+        with own_write_reads():
+            held = await build_state(spec, org, namespace, ch=ch)
+    except Exception as e:  # noqa: BLE001 — an unread state asks for the rebuild now
+        log.warning("purge window of %s/%s not read: %s", log_value(org), log_value(namespace), e)
+        await _write_purge(spec, org, namespace, actor=actor, ch=ch)
+        return
+    if due_by is None:
+        if held.purge_pending():
+            return
+    elif held.purged_since_start() or held.purge_due_by(
+        # a time read from ClickHouse is naive UTC
+        int((as_aware_utc(due_by) - utc_now()).total_seconds() * 1000)
+    ):
+        return
+    if in_postgres(spec):
+        await pg_state.write_purge_due(
+            org, namespace, window_s=PURGE_WINDOW_SECONDS, due_by=due_by, actor=actor
+        )
+        return
+    await (ch or _default_client()).execute(
+        sql(spec).write_purge_due,
+        params={
+            "org": org,
+            "ns": namespace,
+            "window": PURGE_WINDOW_SECONDS,
+            "due_by": due_by,
+            "actor": actor,
+        },
         settings=STATE_WRITE_SETTINGS,
     )

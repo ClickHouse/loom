@@ -229,37 +229,70 @@ function isSearched(prompt: string): boolean {
 
 // ---- what is sent ------------------------------------------------------------
 
-// Best effort, not a guarantee: common credential shapes only. Every open-ended run is
-// bounded, so a long text is scanned in linear time.
+// Best effort, not a guarantee: common credential shapes only. A long text is scanned in
+// linear time: every open-ended run is bounded, or ends its pattern, where once entered it
+// reads to its end and the next search starts past it.
 const PRIVATE_KEY_RE = /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
 const TOKEN_SHAPES_RE =
-  /\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-(?:ant|proj)-[\w-]{20,}|glpat-[\w-]{20,})\b/g;
+  /\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|github_pat_\w{20,}|(?:xox[abeoprs]-|xapp-|xoxe\.xox[bp]-)[A-Za-z0-9-]{10,}|sk-(?:ant|proj)-[\w-]{20,}|glpat-[\w-]{20,})\b/g;
 // `password=…`, `"api_key": "…"`, `AWS_SECRET_ACCESS_KEY=…`: the name stays, the value goes.
 const SECRET_ASSIGNMENT_RE =
   /\b([\w.-]{0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key|access[_-]?key|private[_-]?key)\b["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"'\\,;}]+)/gi;
+// A database client's password on its command line (`mysql -p…`, `mongosh -p …`,
+// `redis-cli -a …`) or in its environment (`PGPASSWORD=…`): the flag or name and a quote
+// stay, the value goes, to its end.
+const PASSWORD_ARGUMENT_RE =
+  /((?:\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]{0,256}?[ \t](?:-p|--pass(?:word)?=)|\b(?:clickhouse-client|mongosh)\b[^\n]{0,256}?[ \t]--password(?:=|[ \t]{1,8})|\bmongosh\b[^\n]{0,256}?[ \t]-p[ \t]{0,8}|\bredis-cli\b[^\n]{0,256}?[ \t](?:-a|--pass)[ \t]{1,8}|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=)["']?)(?![$<{%[-])[^\s"']{6,}/g;
+// A link's signature (`&sig=…`, `?X-…-Signature=…`) or the token that grants access by
+// itself (`?token=…`, `&key=…`), a value with a digit and a letter, to its end: the
+// parameter stays, the value goes.
+const SIGNED_LINK_RE =
+  /([?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)=)(?=[A-Za-z0-9%/+=_.-]{0,511}?\d)(?=[A-Za-z0-9%/+=_.-]{0,511}?[A-Za-z])[A-Za-z0-9%/+=_.-]{16,}/gi;
+const CAPABILITY_URL_RE =
+  /([?&](?:access_token|private_token|token|api_key|apikey|key|auth)=)(?=[A-Za-z0-9%_.~-]{0,255}?\d)(?=[A-Za-z0-9%_.~-]{0,255}?[A-Za-z])[A-Za-z0-9%_.~-]{20,}/gi;
+// A webhook URL (a `hooks.` or `webhook(s).` host, or a `/hooks/` or `/webhook(s)/` path) up
+// to a segment that is a token of 16 or more characters with a digit and a letter, to its
+// end: the scheme and host stay, the path goes. A name that a `.`, `~` or `@` goes on from
+// (`check-v2.sh`, a file in a `hooks/` directory) is not a token.
+const WEBHOOK_TOKEN = String.raw`(?![\w-]{0,128}[.~@])(?=[\w-]{0,127}\d)(?=[\w-]{0,127}[A-Za-z])[\w-]{16,}`;
+const WEBHOOK_URL_RE = new RegExp(
+  String.raw`(https://(?:[A-Za-z0-9-]{1,63}\.){0,3}(?:hooks|webhooks?)\.[A-Za-z0-9.-]{1,200}/)(?:[\w.~@-]{1,64}/){0,4}${WEBHOOK_TOKEN}` +
+    String.raw`|(https://[A-Za-z0-9.-]{1,253}/)(?:[\w.~-]{1,64}/){0,4}(?:webhooks?|hooks)/(?:[\w.~@-]{1,64}/){0,4}${WEBHOOK_TOKEN}`,
+  "gi",
+);
 const JWT_RE = /\beyJ[\w-]{0,512}\.[\w-]{1,8192}\.[\w-]{0,1024}/g;
 const BEARER_RE = /\b(Bearer)\s+[^\s"'\\]+/gi;
 const BASIC_AUTH_RE = /(\bAuthorization["']?\s*[:=]\s*["']?Basic)\s+[^\s"'\\]+/gi;
-// `https://user:pass@host`: the scheme and host stay, the credentials go.
-const URL_CREDENTIALS_RE = /\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/@"']{1,256}:[^\s/@"']{0,256}@/gi;
+// `https://user:pass@host` or `redis://:pass@host`, its slashes escaped or not
+// (`https:\/\/` in JSON text): the scheme and host stay, the credentials go.
+const URL_CREDENTIALS_RE = /\b([a-z][a-z0-9+.-]{0,31}:(?:\\?\/){2})[^\s/@"':]{0,256}:[^\s/@"']{0,256}@/gi;
 // Room past a cut for the longest bounded pattern, so a credential that straddles the
 // cut is still matched whole.
 const REDACT_MARGIN = 16 * 1024;
 
-/** `text` with private keys, cloud, code-host and chat tokens, secret assignments,
- *  signed tokens, bearer and basic credentials and URL passwords replaced. */
+/** `text` with private keys, cloud, code-host, chat and model-provider tokens, secret
+ *  assignments, database client passwords, signed, capability and webhook links, signed
+ *  tokens, bearer and basic credentials and URL passwords replaced, as the coding-agent
+ *  plugins' `redactSecrets` does. sdk/testdata/secret_vectors.json holds the cases. */
 export function redactSecrets(text: string): string {
-  return text
-    .replace(PRIVATE_KEY_RE, "[redacted private key]")
-    .replace(TOKEN_SHAPES_RE, "[redacted]")
-    .replace(SECRET_ASSIGNMENT_RE, (_match, name: string, value: string) => {
-      const quote = value[0] === '"' || value[0] === "'" ? value[0] : "";
-      return `${name}${quote}[redacted]${quote}`;
-    })
-    .replace(JWT_RE, "[redacted]")
-    .replace(BEARER_RE, "$1 [redacted]")
-    .replace(BASIC_AUTH_RE, "$1 [redacted]")
-    .replace(URL_CREDENTIALS_RE, "$1[redacted]@");
+  return (
+    text
+      .replace(PRIVATE_KEY_RE, "[redacted private key]")
+      .replace(TOKEN_SHAPES_RE, "[redacted]")
+      .replace(SECRET_ASSIGNMENT_RE, (_match, name: string, value: string) => {
+        const quote = value[0] === '"' || value[0] === "'" ? value[0] : "";
+        return `${name}${quote}[redacted]${quote}`;
+      })
+      // before the link rules, so a JWT in a link's query goes whole
+      .replace(JWT_RE, "[redacted]")
+      .replace(PASSWORD_ARGUMENT_RE, "$1[redacted]")
+      .replace(SIGNED_LINK_RE, "$1[redacted]")
+      .replace(CAPABILITY_URL_RE, "$1[redacted]")
+      .replace(WEBHOOK_URL_RE, (_match, host?: string, other?: string) => `${host ?? other}[redacted]`)
+      .replace(BEARER_RE, "$1 [redacted]")
+      .replace(BASIC_AUTH_RE, "$1 [redacted]")
+      .replace(URL_CREDENTIALS_RE, "$1[redacted]@")
+  );
 }
 
 /** `redactSecrets` over the head of `text` its caller keeps (`max` characters, plus a
@@ -317,11 +350,17 @@ export function searchRequest(
 // Source held to definitions: the general-purpose languages whose functions and classes
 // the index chunks one by one. There a `function`, a `class_skeleton` and the `symbol` an
 // exact-name search returns name a place to edit; a file's leading comments and imports
-// and its module-level code do not. A unit of any other file is that file's content and
-// counts whatever its kind.
+// and its module-level code do not. A unit of any other file but the C#, PHP, Kotlin,
+// Swift and Scala source below is that file's content and counts whatever its kind.
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
+// C#, PHP, Kotlin, Swift and Scala source: the `file_header` (leading comments, imports
+// and usings, a package or namespace line) is no place, and every other unit is. These
+// languages' lanes write a `function` per bodied member and no `class_skeleton`, so the
+// lines between members (a class's head, its fields, constants and properties) are
+// `other`, as top-level code is. A file indexed as text is line windows, all `other`.
+const LANE_SOURCE_RE = /\.(?:cs|php|kt|kts|swift|scala|sc)$/i;
 // A test path: a test, tests, __tests__, spec, specs or test data directory, or a
 // test-named file.
 const TEST_PATH_RE =
@@ -457,7 +496,9 @@ function namesFile(text: string, path: string): boolean {
  *  asks for tests, whatever it is, or when `text` names its file; a document when the
  *  query asks for documentation or `text` names it; any other file a fix is not made in
  *  only when `text` names it. In source held to definitions a place is a definition: not
- *  a file's preamble and, unless the query asks for tests, not its module-level code. */
+ *  a file's preamble and, unless the query asks for tests, not its module-level code. In
+ *  C#, PHP, Kotlin, Swift and Scala source a place is any unit but the file's preamble
+ *  (`LANE_SOURCE_RE`). */
 function isPlace(unit: PointerUnit, asks: { tests: boolean; docs: boolean }, text: string): boolean {
   const path = String(unit.path || "");
   if (!path) return false;
@@ -467,7 +508,9 @@ function isPlace(unit: PointerUnit, asks: { tests: boolean; docs: boolean }, tex
     if (asks.tests) return true;
     if (!named) return false;
   } else if (!named && ((matches(DOCUMENT_RES) && !asks.docs) || matches(NOT_SOURCE_RES))) return false;
-  if (DEFINITION_KINDS.has(unit.kind ?? "") || !DEFINITION_SOURCE_RE.test(path)) return true;
+  if (DEFINITION_KINDS.has(unit.kind ?? "")) return true;
+  if (LANE_SOURCE_RE.test(path)) return unit.kind !== "file_header";
+  if (!DEFINITION_SOURCE_RE.test(path)) return true;
   return asks.tests && unit.kind === "other";
 }
 

@@ -23,6 +23,8 @@ from typing import Any
 
 import httpx
 
+from server.core.errors import ProviderRefusedError
+
 _MAX_DETAIL_CHARS = 160
 
 
@@ -69,6 +71,68 @@ def provider_error_code(exc: BaseException) -> str:
     return code[:64]
 
 
+def status_text(exc: httpx.HTTPStatusError) -> str:
+    """`HTTP <status>` and the body's error code, left out when it only repeats the
+    status, as Gemini's and Vertex's `error.code` does."""
+    status = exc.response.status_code
+    code = provider_error_code(exc)
+    return f"HTTP {status}" + (f" {code}" if code and code != str(status) else "")
+
+
+# Gemini's ErrorInfo reason for a refused key; `refused_credentials` labels a refusal
+# from either endpoint with it.
+REFUSED_KEY_CODE = "API_KEY_INVALID"
+_KEY_MESSAGES = ("api key", "please pass a valid api key")
+
+
+def _google_refused_key(resp: httpx.Response) -> bool:
+    """Gemini's 400 for a key it does not accept: the ErrorInfo reason its own API sends, or
+    the compatible endpoint's `INVALID_ARGUMENT` with a message about the key, matched at
+    its start and ignoring case so a message quoting an input is not read as one."""
+    try:
+        err = resp.json()["error"]
+        reasons = {d.get("reason") for d in err.get("details") or () if isinstance(d, dict)}
+        message = str(err.get("message", "")).lower()
+        return REFUSED_KEY_CODE in reasons or (
+            err.get("status") == "INVALID_ARGUMENT" and message.startswith(_KEY_MESSAGES)
+        )
+    except Exception:  # noqa: BLE001 — any other body names no key
+        return False
+
+
+def refused_credentials(exc: BaseException) -> str:
+    """`HTTP <status> <error code>` when the provider refused the deployment's
+    credentials, which every later call gets too until an operator fixes them; ''
+    otherwise. A 403, a 401 outside the bearer mode, where a 401 makes the next
+    call read the workload token file again, or Gemini's 400 for a key it does not
+    accept, from its own API or its OpenAI-compatible endpoint. Never the body's
+    message, which can quote part of the key."""
+    from server.llm import gateway
+
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return ""
+    status = exc.response.status_code
+    if status == 400 and _google_refused_key(exc.response):
+        return f"HTTP 400 {REFUSED_KEY_CODE}"
+    if status == 403 or (status == 401 and not gateway.bearing()):
+        return status_text(exc)
+    return ""
+
+
+class CredentialsRefused(Exception):
+    """The provider refused the key of an embed call (`refused_key`): it is not
+    accepted, for the deployment or, behind a metering gateway, for one org. A
+    background job leaves that work with no attempt spent. Carries the status and
+    error code, never the provider's message, which can quote part of the key."""
+
+
+def refused_key(exc: BaseException) -> str:
+    """`refused_credentials` but for a 403, the answers that name the key itself: a
+    proxy in front of the provider can answer one text's content 403."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return "" if status == 403 else refused_credentials(exc)
+
+
 def raise_for_status_with_detail(response: httpx.Response, provider: str) -> None:
     """`response.raise_for_status()` whose error's first line carries the
     provider's own reason. A body without one raises the original."""
@@ -82,3 +146,62 @@ def raise_for_status_with_detail(response: httpx.Response, provider: str) -> Non
         raise httpx.HTTPStatusError(
             f"{first}\n{exc}", request=exc.request, response=exc.response
         ) from None
+
+
+# The statuses that say the deployment's configuration is wrong: its key is refused (401,
+# 403) or the provider does not serve its model (404).
+CONFIGURATION_STATUS: frozenset[int] = frozenset({401, 403, 404})
+
+
+def permanent_refusal(exc: httpx.HTTPStatusError) -> bool:
+    """Whether every later call gets `exc` too until an operator acts: a 403, a 404, or a
+    401 for a key the deployment holds. Not a 401 for the bearer mode's workload token,
+    which makes the next call read the token file again: the platform rotated the file,
+    and the same call then succeeds. The request's own credential decides, not the mode:
+    a client that sends a key of its own in the bearer mode gets that key's 401 on every
+    call."""
+    from server.llm import gateway
+
+    status = exc.response.status_code
+    if status == 401:
+        return not gateway.presented_workload_token(exc.request)
+    return status in CONFIGURATION_STATUS
+
+
+class ConfigurationRefused(httpx.HTTPStatusError):
+    """The provider's `httpx.HTTPStatusError` for a refused key or an unknown model, tagged
+    with the call that met it. Still the client's own error, with the same request and
+    response, so every reader of its status keeps working; the transports answer it as
+    PROVIDER_REFUSED (`provider_refusal`)."""
+
+    provider: str
+    model: str
+
+
+def configuration_refusal(
+    exc: httpx.HTTPStatusError, provider: str, model: str
+) -> ConfigurationRefused:
+    """`exc` as a `ConfigurationRefused` of `provider`'s `model`."""
+    tagged = ConfigurationRefused(str(exc), request=exc.request, response=exc.response)
+    tagged.provider, tagged.model = provider, model
+    return tagged
+
+
+def provider_refusal(exc: ConfigurationRefused) -> ProviderRefusedError:
+    """The coded error a handler's `exc` is answered as. Names the provider, the model, the
+    status and the body's error code, never the body's message, which can quote part of
+    the key."""
+    status = exc.response.status_code
+    code = provider_error_code(exc)
+    extra: dict[str, object] = {
+        "provider": exc.provider,
+        "model": exc.model,
+        "provider_status": status,
+    }
+    if code and code != str(status):
+        extra["provider_code"] = code
+    return ProviderRefusedError(
+        f"the {exc.provider} model {exc.model} refused the call ({status_text(exc)}); "
+        "an operator must fix the provider's key or the model name",
+        **extra,
+    )

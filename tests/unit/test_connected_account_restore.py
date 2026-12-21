@@ -10,12 +10,20 @@ import pytest
 
 from server.cli import restore as cli_restore
 from server.code.app.index import repo_registry
+from server.core import leases, mode_steps, pg_code_repos, pg_mirrors, pg_registry
 from server.erasure.app import replay
 from server.knowledge.app import connected_accounts as accounts
+from server.knowledge.app import latch_boot, source_states_boot, sources_boot
 from server.knowledge.app import restore_reconcile as knowledge_restore
+from server.memory.app import code_link_cursors, records_boot
 from server.memory.app import restore_reconcile as memory_restore
+from server.memory.store import restore_backlog
 from tests.unit.test_connected_source_authority import _KEY
 from tests.unit.test_connected_source_operations import _World
+
+
+def _worker_marked(row):
+    return row.kind == "mcp" or row.credential_mode == "worker"
 
 
 class _RestoreWorld(_World):
@@ -30,8 +38,23 @@ class _RestoreWorld(_World):
         self.source_history = [self.source]
         monkeypatch.setattr(accounts.store, "_default_client", lambda: self)
         from server.knowledge.app import crawl_restore
+        from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+        from server.knowledge.store import pg_source_retirements
+
+        async def no_worker_owners(**kwargs):
+            return []  # Postgres holds no worker row in this connection-only world.
+
+        async def not_pending(item):
+            return False
+
+        async def queue(item, **kwargs):
+            # Under Postgres the retirement queue is a Postgres table.
+            self.retirement_rows.append({"state_key": item.key, "namespace": item.home})
 
         monkeypatch.setattr(crawl_restore, "get_client", lambda: self)
+        monkeypatch.setattr(worker_accounts, "owner_identities", no_worker_owners)
+        monkeypatch.setattr(pg_source_retirements, "pending", not_pending)
+        monkeypatch.setattr(pg_source_retirements, "put", queue)
 
     async def put(self, row, **kwargs):
         await super().put(row, **kwargs)
@@ -56,9 +79,19 @@ class _RestoreWorld(_World):
                 {key: asdict(row)[key] for key in ("org", "subject", "kind", "connection_id")}
                 for row in self.account_history
             ]
+        if "FROM loom.knowledge_sources" in query and "GROUP BY org, connection_id" in query:
+            # The worker inventory: every worker-marked row but an assignment.
+            assert "FINAL" not in query
+            return [
+                {"org": row.org, "connection_id": row.connection_id, "unreadable": 0}
+                for row in self.source_history
+                if _worker_marked(row)
+                and not (row.credential_mode == "worker" and not row.owner_subject)
+            ]
         if "FROM loom.knowledge_sources" in query and "DISTINCT" in query:
             assert "FINAL" not in query
-            rows = self.source_history
+            # The native listings leave a worker-marked row out.
+            rows = [row for row in self.source_history if not _worker_marked(row)]
             if "namespace" not in query.split("FROM", 1)[0]:
                 return [{"namespace": row.namespace} for row in rows]
             return [
@@ -78,13 +111,6 @@ class _RestoreWorld(_World):
     async def query_one(self, query, params=None, **kwargs):
         if "FROM loom.worker_status" in query:
             return {"n": 0}
-        if query.startswith("SELECT 1 AS present FROM loom.knowledge_sources"):
-            assert "FINAL" not in query and "LIMIT 1" in query
-            if any(
-                row.kind == "mcp" or row.credential_mode == "worker" for row in self.source_history
-            ):
-                return {"present": 1}
-            return None
         if "SELECT count() AS n FROM loom.connected_accounts" in query:
             if params is None:
                 return {"n": len(self.account_history)}
@@ -114,8 +140,9 @@ class _RestoreWorld(_World):
                 ]
             return {"n": len(rows)}
         if "SELECT count() AS n FROM loom.knowledge_sources" in query:
-            assert "FINAL" not in query
-            return {"n": len(self.source_history)}
+            # The native censuses: a worker-marked row is the worker step's.
+            assert "FINAL" not in query and "credential_mode = 'connected' AND " in query
+            return {"n": sum(1 for row in self.source_history if not _worker_marked(row))}
         return await super().query_one(query, params, **kwargs)
 
     async def execute(self, query, *, params, **kwargs):
@@ -136,7 +163,10 @@ class _RestoreWorld(_World):
 
     async def handle(self, request):
         if request.url.host == "oauth2.googleapis.com" and request.url.path == "/revoke":
-            assert not self.rows and not self.source_history
+            # Every native row is gone before the provider is asked; a worker row is
+            # not this cleanup's.
+            assert not self.rows
+            assert all(_worker_marked(row) for row in self.source_history)
             assert not any(self.holders.values())
             self.revokes.append(request)
             return httpx.Response(200)
@@ -155,22 +185,49 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     async def readable(*args, **kwargs):
         return True
 
+    async def no_live_mirror(*args, **kwargs):
+        return False
+
     async def publish():
         before_publish()
         return 0
 
+    async def republish(after, ch):
+        before_publish()
+        return restore_backlog.Republished(0, 0)
+
+    async def none_owed(table):
+        return pg_mirrors.Backlog(0, 0, None)
+
+    async def no_records(*args, **kwargs):
+        return 0, 0
+
     monkeypatch.setattr(repo_registry, "read_registry", readable)
+    monkeypatch.setattr(mode_steps, "run_once", zero)
+    monkeypatch.setattr(mode_steps, "open_steps", empty)
+    monkeypatch.setattr(pg_registry, "rebuild_mirror", zero)
+    monkeypatch.setattr(pg_mirrors, "backlog", none_owed)
+    monkeypatch.setattr(pg_code_repos, "rebuild_mirror", zero)
+    monkeypatch.setattr(leases, "forget_rows_after_restore", zero)
+    monkeypatch.setattr(latch_boot, "reassert_after_restore", no_live_mirror)
+    monkeypatch.setattr(code_link_cursors, "rewind_after_restore", zero)
     monkeypatch.setattr(replay, "completed_since", empty)
     monkeypatch.setattr(replay, "still_open", empty)
+    monkeypatch.setattr(replay, "copy_refusals", zero)
     monkeypatch.setattr(memory_restore, "redactions_lost_by", empty)
-    monkeypatch.setattr(memory_restore, "hold", zero)
-    monkeypatch.setattr(memory_restore, "hold_heads_behind", zero)
-    monkeypatch.setattr(memory_restore, "publish_held", publish)
+    monkeypatch.setattr(memory_restore, "covers", readable)
+    monkeypatch.setattr(memory_restore, "republish", republish)
+    monkeypatch.setattr(records_boot, "reconcile_after_restore", no_records)
     monkeypatch.setattr(knowledge_restore, "hold", zero)
     monkeypatch.setattr(knowledge_restore, "hold_documents_behind", zero)
     monkeypatch.setattr(knowledge_restore, "held_sources", empty)
     monkeypatch.setattr(knowledge_restore, "dataset_sources_lost", empty)
+    monkeypatch.setattr(knowledge_restore, "count_document_indexes", zero)
+    monkeypatch.setattr(knowledge_restore, "reset_document_indexes", zero)
     monkeypatch.setattr(knowledge_restore, "publish_held", publish)
+    monkeypatch.setattr(source_states_boot, "copy_at_boot", zero)
+    monkeypatch.setattr(sources_boot, "copy_after_restore", zero)
+    monkeypatch.setattr(knowledge_restore, "request_full_listings", zero)
 
 
 @pytest.mark.parametrize("restored", ("clickhouse", "postgres"))
@@ -187,7 +244,9 @@ async def test_reconcile_ends_connected_owners_before_any_publication(monkeypatc
             published.append(True)
 
         _unrelated_restore_participants(monkeypatch, before_publish)
-        result = await cli_restore.reconcile(restored, datetime.now(UTC), apply=True, ch=state)
+        result = await cli_restore.reconcile(
+            restored, datetime.now(UTC), apply=True, ch=state, steps=[]
+        )
         assert result == 0
         assert not state.rows and not state.source_history
         assert state.retirement_rows

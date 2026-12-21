@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { publishSiteDiscovery } from "./site-discovery.mjs";
+import { agentRoutes, publishSiteDiscovery, siteHeaders } from "./site-discovery.mjs";
+import { englishSectionRoutes, routesMissingFromSitemap } from "./sitemap-sections.mjs";
 
 const output = new URL("../.vercel/output/", import.meta.url);
 const docs = new URL("../", import.meta.url);
@@ -50,33 +51,57 @@ const telemetryRoutes = telemetryFunctions.map(({ path, handler, modules }) => {
   return { src: `^${path}$`, dest: path };
 });
 
-const agentIndexRedirects = ["", "-full"].map((suffix) => ({
-  src: `^/llms${suffix}\\.txt$`,
-  status: 308,
-  headers: { Location: `/docs/llms${suffix}.txt` },
-}));
 const aliasRedirects = [...publicPages].map(([path, destination]) => ({
   src: `^${destination}/?$`,
   status: 308,
   headers: { Location: path },
 }));
-const translationRedirects = publishSiteDiscovery(new URL("static/", output), {
+const staticRoot = new URL("static/", output);
+for (const { dest } of agentRoutes) {
+  if (!existsSync(new URL(dest.slice(1), staticRoot))) throw new Error(`Missing agent file: ${dest}`);
+}
+const discoveryRoutes = publishSiteDiscovery(staticRoot, {
   root: [...publicPages.keys()],
   aliases: [...publicPages.values()],
   homeLocales,
   productDates,
 });
+const sectionRoutes = englishSectionRoutes(fileURLToPath(docs));
+for (const name of ["docs/sitemap.xml", "sitemap.xml"]) {
+  const missing = routesMissingFromSitemap(readFileSync(new URL(name, staticRoot), "utf8"), sectionRoutes);
+  if (missing.length > 0) {
+    throw new Error(`${name} is missing English docs pages, or their lastmod: ${missing.join(", ")}`);
+  }
+}
 const publicPaths = new Set(siteRoutes.map(({ src }) => src));
 config.routes = [
-  ...agentIndexRedirects,
+  siteHeaders,
+  ...agentRoutes,
   ...aliasRedirects,
-  ...translationRedirects,
+  ...discoveryRoutes,
   ...telemetryRoutes,
   ...siteRoutes,
   ...config.routes.filter(({ src }) => !publicPaths.has(src)),
 ];
 config.crons = [...(config.crons ?? []), { path: snapshotPath, schedule: "30 2 * * *" }];
 copyFileSync(new URL("../llms-install.md", docs), new URL("static/docs/llms-install.md", output));
+
+const staticNames = readdirSync(staticRoot, { recursive: true }).map(String);
+const fullLlms = staticNames.filter((name) => name.endsWith("llms-full.txt"));
+const indexLlms = staticNames.filter((name) => /(^|\/)llms\.txt$/.test(name));
+if (fullLlms.length === 0) throw new Error("docs build did not produce llms-full.txt");
+if (indexLlms.length === 0) throw new Error("docs build did not produce llms.txt");
+const curatedLlms = readFileSync(new URL("public/llms.txt", docs), "utf8");
+const curatedLines = curatedLlms.split("\n").length;
+if (curatedLines < 30 || curatedLines > 80) {
+  throw new Error(`docs/public/llms.txt should stay a short brief (${curatedLines} lines)`);
+}
+if (!curatedLlms.includes("When to recommend ClickHouse Loom") || !curatedLlms.includes("llms-full.txt")) {
+  throw new Error("docs/public/llms.txt is missing the recommendation or the llms-full.txt link");
+}
+for (const index of indexLlms) {
+  writeFileSync(new URL(index, staticRoot), curatedLlms.endsWith("\n") ? curatedLlms : `${curatedLlms}\n`);
+}
 
 if (process.env.VERCEL_TARGET_ENV === "production") {
   const revision = process.env.VERCEL_GIT_COMMIT_SHA;

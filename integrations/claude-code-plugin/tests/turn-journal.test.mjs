@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { withEnv } from "./host-env.mjs";
 import {
   JOURNAL_MAX_CHARS,
   appendTurn,
@@ -32,6 +33,14 @@ test("journalRow: trims, bounds, folds unknown roles onto user, drops empties", 
   assert.equal(journalRow("user", "a".repeat(JOURNAL_MAX_CHARS + 50), "t").content.length, JOURNAL_MAX_CHARS);
 });
 
+test("a row written while the token is not printable ASCII holds no literal of it", () => {
+  const odd = "sk-made\tup-key-0001";
+  withEnv({ LOOM_API_KEY: odd }, () => {
+    const row = journalRow("assistant", `the file holds ${odd}, with a tab in it`, "t");
+    assert.equal(row.content, "the file holds [redacted], with a tab in it");
+  });
+});
+
 test("parseJournal: keeps well-formed rows with their line index, skips the rest", () => {
   const text = [
     JSON.stringify({ role: "user", content: "hi", at: "t1" }),
@@ -56,6 +65,11 @@ test("parseJournal: keeps well-formed rows with their line index, skips the rest
   assert.equal(firstUser(rows), "hi");
   assert.equal(lastAssistant(rows), "hello");
   assert.deepEqual(journalTurns(rows)[1], { role: "assistant", content: "hello", timestamp: "t2" });
+  // With the session id, each turn names its row as loom-conversation.mjs records it.
+  assert.deepEqual(
+    journalTurns(rows, "s1").map((t) => t.msg_id),
+    ["s1-j0", "s1-j4"],
+  );
 });
 
 test("appendTurn / readJournal round-trip in a session file; paths hash the session id", () => {

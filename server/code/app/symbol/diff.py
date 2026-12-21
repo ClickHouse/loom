@@ -8,7 +8,7 @@ from __future__ import annotations
 import posixpath
 import re
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable
 from typing import Any, Literal, NamedTuple
 
 from server.code.domain.extract.registration import is_registration_caller
@@ -839,14 +839,14 @@ def touched_by_diff(
     placing: bool = True,
     held: Collection[str] = (),
     signatures: dict[str, str] | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, list[tuple[int, int, Side]]]]:
     """(the definitions a diff touches, which seed code.impact's walk and are the subjects
     of its claims; the ones code.test_gate reads, every class a changed line of a body
-    sits in included, as code.test_gate reads them itself; whether a changed line is
-    placed on no definition). A function is touched by a line it holds
-    (`_touched_rows_for_diff`), a class or a function by a member line or a C++
-    prototype placed on it (`place_lines`); a class that holds only lines that stay
-    changes in no definition is the test gate's alone. A `struct` row is read by
+    sits in included, as code.test_gate reads them itself; the changed lines placed on no
+    definition, `Placement.unmapped`, empty when every line is placed). A function is
+    touched by a line it holds (`_touched_rows_for_diff`), a class or a function by a
+    member line or a C++ prototype placed on it (`place_lines`); a class that holds only
+    lines that stay changes in no definition is the test gate's alone. A `struct` row is read by
     `place_lines` alone, and so are the functions an open PR adds (`added`). With
     `placing` off (the rows of the diff's files were not all read) no line is placed; no
     line of a file in `held` is placed, and no line is placed on a held file's rows.
@@ -874,7 +874,7 @@ def touched_by_diff(
         for r in placement.rows
         if (str(r["path"]), str(r["symbol_id"])) not in in_gate
     ]
-    return sorted(seeds, key=_touched_rank), gate, bool(placement.unmapped)
+    return sorted(seeds, key=_touched_rank), gate, placement.unmapped
 
 
 class Placement(NamedTuple):
@@ -1055,6 +1055,113 @@ def place_lines(
         if missed:
             out[p] = missed
     return Placement(out, list(placed.values()))
+
+
+class _Run(NamedTuple):
+    """A run of changed lines with a line `place_lines` placed on no definition."""
+
+    # the line it is named by: its first old line, or its first new line for a run that
+    # only adds lines
+    line: int
+    # the old lines it replaces, None for a run that only adds lines
+    old: cr.Range | None
+    # the old line it follows
+    after: int
+    # the lines it adds as the hunk shows them, none for a hunk sent without its lines
+    added: tuple[str, ...] = ()
+
+
+def unplaced_runs(
+    unmapped: dict[str, list[tuple[int, int, Side]]],
+    changes: dict[str, list[Hunk]],
+    *,
+    definitions: Iterable[dict[str, Any]] = (),
+    touched: Iterable[dict[str, Any]] = (),
+    new_side: Collection[str] = (),
+) -> list[tuple[str, int]]:
+    """`(path, line)` of each run of changed lines that holds a line `place_lines` placed
+    on no definition (`unmapped`), once, in path and line order: a run that replaces lines
+    by its first old line, one that only adds lines by its first new line. A file not in
+    `new_side` has none of its added lines placed, so there a run is listed only when no
+    `touched` definition of `definitions` holds it (`_held`)."""
+    touched_ids = {(str(r["path"]), str(r["symbol_id"])) for r in touched}
+    touched_by_path: dict[str, list[dict[str, Any]]] = {}
+    for r in definitions:
+        if (str(r["path"]), str(r["symbol_id"])) in touched_ids:
+            touched_by_path.setdefault(str(r["path"]), []).append(r)
+    out: list[tuple[str, int]] = []
+    for p, lines in unmapped.items():
+        hunks = changes.get(p, [])
+        runs = _unmapped_runs(hunks, lines)
+        if p not in new_side:
+            lang = lang_for_path(p)
+            covered = _FileSpans(
+                touched_by_path.get(p, []), hunks, indented=lang == "python"
+            ).covered
+            shown = {n: t for h in hunks for n, t in h.old_lines}
+            runs = [r for r in runs if not _held(r, covered, shown, lang)]
+        out += [(p, r.line) for r in runs]
+    return sorted(out)
+
+
+def _unmapped_runs(hunks: list[Hunk], lines: list[tuple[int, int, Side]]) -> list[_Run]:
+    """The runs of one file's `hunks` that hold a line of `lines`, its `place_lines`
+    ranges, which never cross a run."""
+    old = cr.merge_ranges((a, b) for a, b, side in lines if side == "removed")
+    new = cr.merge_ranges((a, b) for a, b, side in lines if side == "added")
+    after = {a for a, _, side in lines if side == "inserted"}
+    out: list[_Run] = []
+    for h in hunks:
+        if not h.blocks:  # one run: the old range it replaces or the line it follows
+            first, count = h.new
+            span = h.removed[0] if h.removed else None
+            above = span[0] - 1 if span else h.inserted[0].after
+            if (_meets(old, *span) if span else above in after) or (
+                count > 0 and _meets(new, first, first + count - 1)
+            ):
+                out.append(_Run(span[0] if span else first, span, above))
+            continue
+        for b in h.blocks:
+            span = (b.after + 1, b.after + len(b.removed)) if b.removed else None
+            if (span and _meets(old, *span)) or (
+                b.added and _meets(new, b.new, b.new + len(b.added) - 1)
+            ):
+                out.append(_Run(span[0] if span else b.new, span, b.after, b.added))
+    return out
+
+
+def _meets(marked: list[cr.Range], a: int, b: int) -> bool:
+    """Whether `marked` (sorted, disjoint) holds a line of `a` to `b`."""
+    i = bisect_left(marked, a, key=lambda r: r[1])
+    return i < len(marked) and marked[i][0] <= b
+
+
+def _held(run: _Run, covered: list[cr.Range], shown: dict[int, str], lang: str) -> bool:
+    """Whether a touched definition's old extent (`covered`) holds `run`, read with no new
+    side: its first old line for a run that replaces lines, else the old line it follows or
+    the last one above it past blank lines (`shown`), unless it is a new top-level
+    statement (`_new_statement`). `    return 1` added after a touched function's last line
+    is held, `X = 1` there is not."""
+    if run.old is not None:
+        return _meets(covered, run.old[0], run.old[0])
+    if _new_statement(run.added, lang):
+        return False
+    top = run.after
+    while top in shown and is_blank(shown[top]):
+        top -= 1
+    return _meets(covered, top, run.after)
+
+
+def _new_statement(added: tuple[str, ...], lang: str) -> bool:
+    """Whether the first of `added` that is neither blank nor a comment starts at column 0
+    and is no closing bracket: `X = 1` is a new top-level statement, `    return 1` and a
+    C++ `}` are not."""
+    comment = ("//", "/*", "*") if lang == "cpp" else ("#",)
+    for t in added:
+        s = t.strip(_ASCII_SPACE)
+        if s and not s.startswith(comment):
+            return t[0] not in _ASCII_SPACE and s[0] not in ")]}"
+    return False
 
 
 def _outside_structs(

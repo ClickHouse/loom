@@ -59,13 +59,18 @@ _CHILD = Path(parse_child.__file__)
 # Every grammar a parse may use, as the child loads it (`module:function`).
 _LOADERS = (
     "tree_sitter_bash:language",
+    "tree_sitter_c_sharp:language",
     "tree_sitter_cpp:language",
     "tree_sitter_go:language",
     "tree_sitter_java:language",
     "tree_sitter_javascript:language",
+    "tree_sitter_kotlin:language",
+    "tree_sitter_php:language_php",
     "tree_sitter_python:language",
     "tree_sitter_ruby:language",
     "tree_sitter_rust:language",
+    "tree_sitter_scala:language",
+    "tree_sitter_swift:language",
     "tree_sitter_tlaplus:language",
     "tree_sitter_typescript:language_typescript",
     "tree_sitter_typescript:language_tsx",
@@ -158,6 +163,8 @@ def _grammar(language: Any) -> str:
 def _check_in_child(grammar: str, source: bytes, budget: float, memory: int) -> None:
     """Return when the child parsed `source` in full within the limits; raise otherwise."""
     global _idle
+    if sys.platform == "win32":
+        raise _not_ran(OSError("bounded code parsing requires POSIX resource limits"))
     child, _idle = _idle, None
     # A fresh child once for each: one that had ended before the request was written, one
     # the kernel killed (out of memory; a limit hit ends by another signal).
@@ -236,7 +243,9 @@ def _wall_bound(budget: float) -> float:
 
 # Signals sent to a child from outside (a shutdown, a closed session, an interrupt): its
 # end is the machine's, not the source's. A limit hit ends it by another.
-_SENT = frozenset({signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
+_SENT = frozenset({signal.SIGTERM, signal.SIGINT})
+if sys.platform != "win32":
+    _SENT |= {signal.SIGHUP}
 
 
 class _Outcome(enum.Enum):

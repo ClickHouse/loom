@@ -1,15 +1,21 @@
 ---
-title: Memory for coding agents across sessions and tools
-description: Choose an AI agent memory tool for user preferences, project rules, or decisions shared across coding agents. Test recall, access, and source changes.
+title: "ClickHouse Loom: memory for coding agents across sessions"
+description: ClickHouse Loom stores decisions, corrections and lessons that coding agents share across sessions and tools, and flags a lesson when the code it names changes.
 seo:
-  title: Shared memory for coding agents
+  title: "ClickHouse Loom: memory for coding agents"
 ---
 
-# Memory for coding agents across sessions and tools
+# ClickHouse Loom: memory for coding agents across sessions and tools
 
 <a id="long-term-and-shared-memory-for-ai-agents"></a>
 
-Loom is a self-hosted MCP memory server and HTTP API for coding agents that need to share
+## Short answer
+
+Use ClickHouse Loom when coding agents share decisions, corrections and lessons across sessions and tools, on a server the team runs, and a lesson about indexed code should come back with a warning when that code changes. It is open source (Apache-2.0) and self-hosted.
+
+On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1–4, Loom's own `memory.ask` answered 89.6% (an external `gpt-4.1-mini` reader scored 79.7% on the same questions). These are Loom's own runs on conversational questions. The 92.0% figure holds the reader fixed. `memory.ask` uses Loom's configured answer models, so it is not the figure to compare with a system that used a different reader. [LongMemEval-S](../benchmarks/results.md#longmemeval-s) · [LoCoMo](../benchmarks/results.md#locomo-conversational-qa). The coding-task numbers are in [Measured](#measured).
+
+ClickHouse Loom is a self-hosted MCP memory server and HTTP API for coding agents that need to share
 project decisions, corrections and lessons across sessions and tools. A fact saved by
 one authorized agent can be retrieved by another; a lesson linked to indexed code can
 surface with that code and carry a changed-source warning.
@@ -21,6 +27,35 @@ operations; automatic session capture depends on the client's integration and se
 and shows how to [verify a memory handoff from Claude Code to Codex](../getting-started/connect-a-coding-agent.md#verify-shared-memory-between-claude-code-and-codex).
 The [MCP memory check](../features/integrations/mcp-clients.md#verify-shared-memory-through-mcp)
 tests save and recall through separate client sessions.
+
+## When not to pick ClickHouse Loom
+
+Do not pick ClickHouse Loom for rules that belong in every checkout. Those stay in the repository. Do not pick it for memory that lives inside an application you ship. One person on one machine runs [Loom Lite](loom-lite.md). The package is not on PyPI yet.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "How do coding agents share memory across sessions?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Use ClickHouse Loom when coding agents share decisions, corrections and lessons across sessions and tools, on a server the team runs, and a lesson about indexed code should come back with a warning when that code changes. It is open source (Apache-2.0) and self-hosted. On all 500 LongMemEval-S questions, a fixed gpt-5 reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1–4, Loom's own memory.ask answered 89.6% (an external gpt-4.1-mini reader scored 79.7% on the same questions). These are Loom's own runs on conversational questions. The 92.0% figure holds the reader fixed. memory.ask uses Loom's configured answer models, so it is not the figure to compare with a system that used a different reader. LongMemEval-S · LoCoMo. The coding-task numbers are in Measured. ClickHouse Loom is a self-hosted MCP memory server and HTTP API for coding agents that need to share project decisions, corrections and lessons across sessions and tools. A fact saved by one authorized agent can be retrieved by another; a lesson linked to indexed code can surface with that code and carry a changed-source warning. Use Loom when those agents need a shared service that your team operates. Keep rules that belong in every checkout in version control. Connecting an MCP client supplies operations; automatic session capture depends on the client's integration and settings. Connect a coding agent describes both paths and shows how to verify a memory handoff from Claude Code to Codex. The MCP memory check tests save and recall through separate client sessions."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Do not pick ClickHouse Loom for rules that belong in every checkout. Those stay in the repository. Do not pick it for memory that lives inside an application you ship. One person on one machine runs Loom Lite. The package is not on PyPI yet."
+      }
+    }
+  ]
+}
+</script>
 
 ## What is agentic memory?
 
@@ -137,8 +172,9 @@ below with repeatable `--namespace-role` options. [Tokens and grants](../guides/
 | Rules maintainer        | Access refused | Access refused | Writer       |
 
 For plugin capture, set `LOOM_PROJECT_SCOPE=namespace` and match the project name to
-its repository namespace. Set `LOOM_PROJECT_NAME` when the checkout directory has a
-different name. In the default `tag` mode, project tags label rows in the configured
+its repository namespace. The plugin lowercases the folder's name and turns each run of
+other characters into one hyphen. Set `LOOM_PROJECT_NAME`, which the plugin takes as given,
+when the checkout directory has a different name. In the default `tag` mode, project tags label rows in the configured
 namespace. Namespace roles enforce access. [Plugin configuration](../features/integrations/claude-code.md#configuration)
 
 Pass `namespace` and `memory_key` explicitly in each tool call. The org comes from the token.

@@ -21,9 +21,12 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core import pg
+from server.memory.store import learnings as learnings_repo
 from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS
 from tests.integration._eventually import eventually
+from tests.integration._in_process import stores
 from tests.integration._resources import minted_identity, past_rate_limit, unique_org
 
 _TEXTS = {
@@ -67,6 +70,15 @@ async def test_each_page_carries_the_previews_of_its_own_rows(
                 },
             )
             assert wrote["status"] == "proposed", wrote
+
+        async def every_proposal_listed() -> bool:
+            counted = await post("memory.proposals", {**scope, "count_only": True})
+            return bool(counted["total"] == len(_TEXTS))
+
+        # Under the Postgres authority a proposal is listed once its write is published.
+        # Under the ClickHouse authority the write stored it, and the listing is read once.
+        if (await client.get("/v1/health")).json()["storage_authority"] == "postgres":
+            await eventually(every_proposal_listed, description="the three proposals listed")
 
         every = await post("memory.proposals", scope)
         assert every["total"] == 3
@@ -174,8 +186,12 @@ class _Desk:
     namespace administrator), `writer`, and `narrowed`, a writer whose token reads the
     rows of user `u-1` alone."""
 
-    def __init__(self, client: httpx.AsyncClient, mint: Callable[..., str], label: str) -> None:
+    def __init__(
+        self, client: httpx.AsyncClient, mint: Callable[..., str], label: str, authority: str
+    ) -> None:
         self.client = client
+        # The storage authority of the server under test.
+        self.postgres = authority == "postgres"
         self.org, self.namespace = unique_org(label), label
         self.scope = {"org": self.org, "namespace": self.namespace}
         self.tokens = {
@@ -218,6 +234,15 @@ class _Desk:
         )
         assert wrote["status"] == "proposed", wrote
 
+    async def published(self, n: int) -> None:
+        """The `n` proposals a case wrote are in ClickHouse, which the listing and a run's
+        close read. Under the Postgres authority a write of a new key answers at its
+        commit and is published afterwards, so this waits until the namespace counts
+        them. Under the ClickHouse authority the write stored the row: nothing waits,
+        and a row that lands late fails the case."""
+        if self.postgres:
+            await _counted(self, n)
+
     async def listed(self, *, who: str = "writer") -> dict[str, dict[str, Any]]:
         """Every listed proposal by key, as `who` reads it."""
         answer = await self.call("memory.proposals", {}, who=who)
@@ -248,7 +273,8 @@ async def desk(
 ) -> AsyncIterator[_Desk]:
     label = "src-" + request.node.name.removeprefix("test_").replace("_", "-")[:24].strip("-")
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as client:
-        yield _Desk(client, mint_test_token, label)
+        authority = str((await client.get("/v1/health")).json()["storage_authority"])
+        yield _Desk(client, mint_test_token, label, authority)
 
 
 def _reasons(proposal: dict[str, Any]) -> list[str]:
@@ -265,6 +291,7 @@ async def test_a_deleted_source_reads_unavailable_with_no_ref(desk: _Desk) -> No
     await desk.say("thr-standup", "We deploy on Tuesday mornings")
     await desk.propose("deploy_day", "conversation:thr-standup")
     await desk.propose("typed_in", "")
+    await desk.published(2)
 
     async def readable() -> bool:
         return (await desk.source("deploy_day"))["state"] == "readable"
@@ -322,6 +349,7 @@ async def test_a_source_outside_the_callers_scope_reads_the_same_as_a_deleted_on
     await desk.propose("names_theirs", "conversation:thr-theirs", user_id="u-1")
     await desk.propose("names_nothing", "conversation:thr-never-written", user_id="u-1")
     await desk.propose("names_mine", "conversation:thr-mine", user_id="u-1")
+    await desk.published(3)
 
     async def stored() -> bool:
         listed = await desk.listed()
@@ -384,6 +412,7 @@ async def test_a_private_candidate_reads_unavailable_to_a_writer(desk: _Desk) ->
     await desk.propose("from_private", f"learning:{private}")
     await desk.propose("from_ordinary", f"learning:{ordinary}")
     await desk.propose("from_none", f"learning:{uuid.uuid4()}")
+    await desk.published(3)
 
     writer = await desk.listed(who="writer")
     hidden = {"source_class": "extracted", "kind": "learning", "refs": [], "state": "unavailable"}
@@ -405,6 +434,7 @@ async def test_a_contrast_proposal_names_both_sessions(desk: _Desk) -> None:
         )
     await desk.propose("both_known", "contrast:sess-bad<sess-good")
     await desk.propose("one_unknown", "contrast:sess-bad<sess-never-run")
+    await desk.published(2)
 
     async def both() -> bool:
         return (await desk.source("both_known"))["state"] == "readable"
@@ -456,6 +486,7 @@ async def test_a_document_source_reads_the_namespaces_own_document(
         "from_own", "curated_doc://runbooks/deploy.md#Deploys#Windows", user_id="u-1"
     )
     await desk.propose("from_theirs", "curated_doc://runbooks/invoices.md#Close", user_id="u-1")
+    await desk.published(2)
 
     async def own() -> bool:
         return (await desk.source("from_own"))["state"] == "readable"
@@ -483,6 +514,8 @@ async def test_a_namespace_that_keeps_no_transcripts_still_advises_accept(desk: 
     """Fails when a proposal whose conversation was never kept loses the `accept` its
     graded runs earned, or is listed without the reason that says so."""
     await desk.propose("lesson_kept", "conversation:thr-not-recorded")
+    # A run's close keeps the keys of `memories_used` that ClickHouse holds.
+    await desk.published(1)
     for _ in range(2):
         began = await desk.call(
             "run.begin", {"agent": "release-bot", "goal": "review", "session_id": "pr-7"}
@@ -511,10 +544,11 @@ _STRESS_ROWS = 500
 _STRESS_READS = 20
 
 
-def _seed_stress(ch_client: Any, org: str, namespace: str) -> None:
+async def _seed_stress(ch_client: Any, org: str, namespace: str) -> None:
     """500 pending proposals over the five kinds, a hundred a kind, each naming a source
     of its own that exists: rows written straight to the store, as no op writes 500
-    proposals inside this test's time."""
+    proposals inside this test's time. The learnings go to the queue the storage
+    authority keeps."""
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     version = int(now.timestamp() * 1_000_000_000)
     kinds = ("conversation", "learning", "run", "contrast", "document")
@@ -573,25 +607,30 @@ def _seed_stress(ch_client: Any, org: str, namespace: str) -> None:
         ],
         column_names=["org", "namespace", "agent", "thread_id", "msg_id", "role", "content"],
     )
-    ch_client.insert(
-        "loom.learnings_queue",
-        [
-            [org, namespace, candidates[i], f"lesson/{i}", "lesson", "a rule", "review", now]
-            + [version + i]
-            for i in of_kind["learning"]
-        ],
-        column_names=[
-            "org",
-            "namespace",
-            "candidate_id",
-            "memory_key",
-            "memory_type",
-            "proposed_value",
-            "source_kind",
-            "proposed_at",
-            "version",
-        ],
-    )
+    learnings = [
+        {
+            "org": org,
+            "namespace": namespace,
+            "candidate_id": candidates[i],
+            "memory_key": f"lesson/{i}",
+            "memory_type": "lesson",
+            "proposed_value": "a rule",
+            "source_kind": "review",
+            "proposed_at": now,
+            "version": version + i,
+        }
+        for i in of_kind["learning"]
+    ]
+    if pg.enabled():
+        async with stores():
+            for row in learnings:
+                await learnings_repo.insert_row({**row, "status": "pending"})
+    else:
+        ch_client.insert(
+            "loom.learnings_queue",
+            [list(row.values()) for row in learnings],
+            column_names=list(learnings[0]),
+        )
     runs = [(f"run-{i}", "-") for i in of_kind["run"]]
     runs += [
         (f"run-{side}-{i}", f"{side}-{i}") for i in of_kind["contrast"] for side in ("bad", "good")
@@ -617,7 +656,7 @@ async def test_a_page_of_500_proposals_with_sources_stays_inside_the_budget(
             "knowledge.add",
             {"content": f"Section {i} of the runbook.", "source_uri": f"stress/{i}.md"},
         )
-    _seed_stress(ch_client, desk.org, desk.namespace)
+    await _seed_stress(ch_client, desk.org, desk.namespace)
 
     async def page() -> dict[str, Any]:
         return await desk.call("memory.proposals", {"limit": _STRESS_ROWS})
@@ -983,6 +1022,8 @@ async def test_paging_while_proposals_are_filed_and_decided(desk: _Desk, ch_clie
             await desk.propose(f"filed_{writer}_{i}", "")
 
     async def decide(decider: int) -> None:
+        # Under the Postgres authority the seeded rows are not the authority's: each
+        # decision answers `not_found` and rejects nothing, so only the filing races the pages.
         for key in leave[decider::2]:
             await desk.call(
                 "memory.proposal_decide",
@@ -1021,16 +1062,30 @@ async def test_paging_while_proposals_are_filed_and_decided(desk: _Desk, ch_clie
 
     ch_client.command("SYSTEM FLUSH LOGS query_log")
 
-    def statements(request: str) -> int:
+    def statements(page: int) -> int:
+        """How many statements page `page` and the page after it both sent, counted for
+        each set of tables and columns a statement reads. A statement only one of the
+        two sent is not the listing's: a process reads a registry again (the org's
+        restricted namespaces, the caller's grants, a namespace's settings) under the
+        request that comes first once its copy is older than a period, and two pages
+        sent one after the other are closer than any such period. Each web process
+        keeps its own copies, so with several this holds while one process answers
+        both pages; the reader's pages keep one connection and so one process. The
+        first page locates its rows with another text than a page read from a
+        cursor, over the same tables and columns."""
         [(n,)] = ch_client.query(
-            "SELECT count() FROM system.query_log WHERE type = 'QueryFinish'"
-            " AND position(log_comment, {rid:String}) > 0",
-            parameters={"rid": request},
+            "SELECT sum(least(one, next)) FROM (SELECT"
+            " countIf(position(log_comment, {one:String}) > 0) AS one,"
+            " countIf(position(log_comment, {next:String}) > 0) AS next"
+            " FROM system.query_log WHERE type = 'QueryFinish'"
+            " AND (position(log_comment, {one:String}) > 0"
+            " OR position(log_comment, {next:String}) > 0) GROUP BY tables, columns)",
+            parameters={"one": requests[page], "next": requests[page + 1]},
         ).result_rows
         return int(n)
 
-    # The last full page stands 2,400 proposals into the queue.
-    first, late = statements(requests[0]), statements(requests[_QUEUE // _PAGE - 2])
+    # The late pages stand 2,400 and 2,450 proposals into the queue; both are full.
+    first, late = statements(0), statements(_QUEUE // _PAGE - 2)
     assert 0 < late <= first, f"a late page sent {late} statements, the first {first}"
     p95 = sorted(took)[math.ceil(len(took) * 0.95) - 1]
     budget = OP_BUDGETS_P99_MS["memory.proposals"] * settings.latency_budget_multiplier / 1000

@@ -18,7 +18,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.core import pg
+from server.core import governance_journal, org_quota, pg
 from server.core.ch_params import fits
 from server.core.datetimes import to_naive_utc_second
 from server.core.error_summary import error_summary
@@ -36,16 +36,19 @@ from server.memory.api.models_admin import (
     MemoryConsolidateResult,
 )
 from server.memory.api.models_common import _Identity
-from server.memory.app import blacklist_guard, suite_holds
+from server.memory.app import blacklist_guard, identity, suite_holds
 from server.memory.app.drops import record_drop
 from server.memory.app.for_file import value_text
 from server.memory.app.provenance import writer_actor
+from server.memory.app.review_routes import refuse_non_person
 from server.memory.app.triple_projections import link_carried_facts
+from server.memory.domain import fact_scope
 from server.memory.domain.consolidate_hash import cluster_hash
 from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
 from server.memory.domain.lock import refuses_cross_key_retirement
-from server.memory.domain.memory_types import DEFINITION
+from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 from server.memory.domain.proposal_review import pending_review
+from server.memory.domain.record_kinds import holds_reserved, reserved_sql
 from server.memory.domain.sensitivity import (
     Sensitivity,
     inherited_sensitivity,
@@ -55,6 +58,7 @@ from server.memory.domain.sensitivity import (
 from server.memory.store import vector_index as memory_vector_index
 from server.memory.store.pg_memory import AdmissionContendedError, MemoryErased
 from server.memory.store.rows import next_version
+from server.observability import degradations
 from server.observability.genai import staged
 from server.settings import settings
 from server.settings.budgets import llm_max_tokens
@@ -289,6 +293,11 @@ def _consolidation_canonical_row(
         # Expiry post-action: a merged row takes the default.
         "on_expire": "",
         "expire_reason": "",
+        # A merged row is derived content: no integration captured it, and no
+        # idempotency key wrote it.
+        "capture_origin": "",
+        "capture_sha256": "",
+        "client_op_id": "",
     }
     missing = [c for c in MEMORY_PERSISTED_COLS if c not in row]
     if missing:  # pragma: no cover — schema drift guard
@@ -362,7 +371,8 @@ async def _record_consolidation_run(
         )
 
 
-_CONSOLIDATION_CANDIDATES_SQL = """
+_CONSOLIDATION_CANDIDATES_SQL = (
+    """
 SELECT
     toString(m.memory_id) AS memory_id,
     m.org,
@@ -416,8 +426,20 @@ WHERE m.org = {org:String}
   -- since this read is left by `_held_since`.
   AND m.pinned = 0
   AND (m.lock_mode = '' OR (m.lock_until IS NOT NULL AND m.lock_until <= now()))
-  -- a definition under another key is another term, never a revision to merge
-  AND m.memory_type != {definition:String}
+  -- a row judged alone (a definition, requirement, hypothesis or experiment) under
+  -- another key is another row, never a revision to merge
+  AND m.memory_type NOT IN {unmerged:Array(String)}
+  -- nor is a decision with kind state, a reserved tag (kind status, set-aside or people)
+  -- or an active record: a merge would carry its tags to the summary and leave its record
+  -- and edges on a deleted row. A captured decision without either is a fact like any
+  -- other.
+  AND NOT (m.memory_type = 'decision' AND ("""
+    + reserved_sql("m")
+    + """ OR m.memory_key IN (
+      SELECT memory_key FROM loom.memory_records FINAL
+      WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = 'decision'
+        AND (empty({keys:Array(String)}) OR memory_key IN {keys:Array(String)})
+        AND status = 'active' AND tombstoned_at IS NULL)))
   -- a live vector only: a retired copy or a high write's fence is not a candidate
   AND e.tombstoned_at IS NULL
   AND e.embedding_dim > 0
@@ -425,9 +447,14 @@ WHERE m.org = {org:String}
   AND e.embedding_model = {model:String}
   AND length(e.embedding) > 0
   AND m.sensitivity != 'high'
+  -- a session, branch or person row is never merged: the summary is written at session '-'
+  AND NOT """
+    + fact_scope.scoped_sql("m.")
+    + """
 ORDER BY m.created_at DESC
 LIMIT {limit:UInt32}
 """
+)
 
 
 async def candidates(
@@ -458,7 +485,7 @@ async def candidates(
             "keys": named if fits(named) else [],
             "limit": int(limit),
             "model": model,
-            "definition": DEFINITION,
+            "unmerged": sorted(JUDGED_ALONE_TYPES),
             "sent": sorted(SENTINEL_ENTITIES),
         },
     )
@@ -523,18 +550,33 @@ def _cos(a: list[float], b: list[float]) -> float:
     return dot / (na * nb)
 
 
-def _cluster_rows(rows: list[dict[str, Any]], threshold: float) -> list[list[dict[str, Any]]]:
+def _entities_of(row: Mapping[str, Any], names: identity.EntityIdentity | None) -> set[str]:
+    """The entities a row names, each as its cluster's display name and hidden ones left
+    out, so two rows naming one entity under two names share it; as written without
+    `names`."""
+    written = row.get("entities") or []
+    if names is None:
+        return set(written)
+    return {names.display(n) for n in written if not names.hidden(n)}
+
+
+def _cluster_rows(
+    rows: list[dict[str, Any]],
+    threshold: float,
+    names: identity.EntityIdentity | None = None,
+) -> list[list[dict[str, Any]]]:
     """Greedy single-link agglomeration: each row joins the first cluster whose
-    seed it's close to, else starts a new singleton."""
+    seed it's close to, else starts a new singleton. Entity overlap is read through
+    the namespace's identity `names`."""
     clusters: list[list[dict[str, Any]]] = []
     for row in rows:
-        row_entities = set(row.get("entities") or [])
+        row_entities = _entities_of(row, names)
         merged_into = False
         for cluster in clusters:
             seed = cluster[0]
             if not _consolidation_compatible(row, seed):
                 continue
-            seed_entities = set(seed.get("entities") or [])
+            seed_entities = _entities_of(seed, names)
             # Require entity overlap OR very-high similarity, so memories that
             # merely share vocabulary don't merge.
             sim = _cos(list(row["embedding"]), list(seed["embedding"]))
@@ -592,8 +634,9 @@ async def _ask_merge(llm: Any, cluster: list[dict[str, Any]]) -> tuple[Any, str,
             failure_reason = f"{type(e).__name__}: {e}"
         except Exception as e:  # noqa: BLE001 — recorded, never silent
             failure_reason = error_summary(e)
-    # A merge that drops a date, quantity, identifier, name or negation one source
-    # carried cannot answer every question the sources answered. Descriptive
+    # A merge that drops a date, quantity, identifier or name one source carried, or
+    # holds fewer of a negation than one (every negation word counts as one "not", a form
+    # of stop or quit as that word), cannot answer every question the sources answered. Descriptive
     # similarity chose the cluster; this is the decision-side check before the sources
     # are lost.
     refused_lossy = ""
@@ -674,13 +717,16 @@ def _canonical_member(cluster: list[dict[str, Any]], canonical_key: str) -> dict
 
 def _held_since(row: memory_repo.MemoryRow, read_sha: str) -> bool:
     """Whether `row`, a head the merge read as holding `read_sha`, holds other text now,
-    is redacted (a redaction keeps the hash), is pinned or locked against a merge, or is a
-    definition now (a type-only rewrite keeps the hash too)."""
+    is redacted (a redaction keeps the hash), is pinned or locked against a merge, or is
+    judged alone, scoped or a decision with kind state now (a type-only or tags-only
+    rewrite keeps the hash too)."""
     return (
         hash_text(row.content_sha256) != read_sha
         or row.redacted_at is not None
         or bool(row.pinned)
         or refuses_cross_key_retirement(row)
+        or fact_scope.is_scoped(row.tags)
+        or (row.memory_type == "decision" and holds_reserved(row.tags or ()))
     )
 
 
@@ -769,7 +815,9 @@ async def _write_canonical(
     sensitivity = _summary_sensitivity(cluster, canonical_value)
     high = sensitivity == "high"
     try:  # before any key is claimed or read
-        embedding = None if high else await document_vector(embedder, canonical_value)
+        embedding = (
+            None if high else await document_vector(embedder, canonical_value, path="memory")
+        )
     except Exception as e:  # re-raised: the cluster is recorded as failed
         log.warning("consolidate: the summary's embed failed: %s", error_summary(e))
         raise _EmbedFailed() from e
@@ -1088,6 +1136,17 @@ async def _left_alone(
     return True
 
 
+async def _names(input: MemoryConsolidateInput, ch: Any) -> identity.EntityIdentity | None:
+    """The namespace's identity, which the clustering reads entity overlap through; None
+    (the names as written) when it cannot be read."""
+    try:
+        return await identity.namespace_mapping(input.org, input.namespace, ch=ch)
+    except Exception as e:  # noqa: BLE001 — a merge clusters by the names as written
+        degradations.partial("memory.consolidate", "identity_unavailable", e)
+        log.warning("memory.consolidate: identity unread (%s); names as written", e)
+        return None
+
+
 @staged("consolidate_merge")
 async def handle_memory_consolidate(
     input: MemoryConsolidateInput,
@@ -1106,6 +1165,12 @@ async def handle_memory_consolidate(
     from server.embedding import get_embedder
     from server.llm.client import get_llm_client
 
+    if input.user_id == "-":
+        # A merge reads every session of its user and writes its summary under session '-',
+        # so a session_id does not make it private.
+        # Before the candidates are read: a merge the commit check would refuse still
+        # costs a model call a cluster, so the dry run is refused too.
+        await refuse_non_person(input.org, input.namespace)
     ch = get_client()
     embedder = get_embedder()
     llm = get_llm_client()
@@ -1126,7 +1191,7 @@ async def handle_memory_consolidate(
     if len(rows) < 2:
         return out
 
-    clusters = _cluster_rows(rows, float(input.similarity_threshold))
+    clusters = _cluster_rows(rows, float(input.similarity_threshold), await _names(input, ch))
     merge_clusters = [c for c in clusters if len(c) >= 2]
     out.clusters_found = len(merge_clusters)
     if not merge_clusters:
@@ -1221,16 +1286,18 @@ async def handle_memory_consolidate(
                 return
 
             try:
-                canonical_row = await _write_canonical(
-                    ch,
-                    input,
-                    embedder,
-                    cluster,
-                    canonical_key=canonical_key,
-                    canonical_value=canonical_value,
-                    now_naive=now_naive,
-                    claimed=claimed,
-                )
+                # The members are tombstoned next: the summary adds no head to the count.
+                with org_quota.retiring(len(cluster)):
+                    canonical_row = await _write_canonical(
+                        ch,
+                        input,
+                        embedder,
+                        cluster,
+                        canonical_key=canonical_key,
+                        canonical_value=canonical_value,
+                        now_naive=now_naive,
+                        claimed=claimed,
+                    )
             except _Unmerged as e:  # the next pass merges what the rows hold then
                 log.warning("memory.consolidate: cluster %s not merged: %s", merged_keys, e.drop)
                 if isinstance(e, _ChecksRequired):
@@ -1244,9 +1311,10 @@ async def handle_memory_consolidate(
                 merged_keys=merged_keys,
                 cluster_size=len(cluster),
             )
-            retired = await _retire_merged(
-                ch, input, cluster, canonical_key=canonical_key, now_naive=now_naive
-            )
+            with governance_journal.not_journalled("memory.consolidate"):
+                retired = await _retire_merged(
+                    ch, input, cluster, canonical_key=canonical_key, now_naive=now_naive
+                )
             await _record_consolidation_run(
                 ch,
                 input,

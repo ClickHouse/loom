@@ -2,15 +2,36 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from collections import Counter
 from pathlib import Path
+
+from server.erasure.store.mutations import LIGHTWEIGHT_PURGE_TABLES
+from tests.unit.schema_ddl import ddl, tables
+from tests.unit.sql_strings import literals
 
 _MUTATION_RE = re.compile(
     r"ALTER\s+TABLE\s+loom\.(?P<table>[A-Za-z_]+)\s+"
     r"(?P<operation>UPDATE|DELETE|DROP\s+PARTITION)\b",
     re.MULTILINE,
 )
+_LIGHTWEIGHT_DELETE_RE = re.compile(
+    r"DELETE\s+FROM\s+(?:loom\.(?P<table>[A-Za-z_]+)\b|\{(?P<name>\w+)\})"
+)
+_TABLE_NAME_RE = re.compile(r'^(?P<name>\w+) = "loom\.(?P<table>\w+)"$', re.MULTILINE)
+_PROJECTION_RE = re.compile(r"^\s+PROJECTION \w+$", re.MULTILINE)
+
+
+def _lightweight_delete_tables(text: str) -> set[str]:
+    """The table of each `DELETE FROM` in a module's text: named in the statement, or
+    through a constant the module assigns a `loom.<table>` string. A name the module
+    assigns no such string (a parameter, another module's constant) reads as `""`."""
+    named = {match["name"]: match["table"] for match in _TABLE_NAME_RE.finditer(text)}
+    return {
+        match["table"] or named.get(match["name"], "")
+        for match in _LIGHTWEIGHT_DELETE_RE.finditer(text)
+    }
 
 
 # Every statically visible ALTER UPDATE/DELETE/DROP PARTITION in server/*.py must be
@@ -35,11 +56,26 @@ _EXPECTED_MUTATIONS = Counter(
         ("server/memory/app/projections.py", "entity_triples", "UPDATE"): 3,
         # In-place retries and refusal termination never copy an erased transcript.
         ("server/memory/app/extraction_queue.py", "memory_extraction_queue", "UPDATE"): 2,
+        # The first boot under the Postgres authority empties the queue once its open
+        # requests are jobs, not waited for: no path of that authority reads it.
+        ("server/memory/app/extraction_queue.py", "memory_extraction_queue", "DELETE"): 1,
         ("server/memory/store/blacklist.py", "blacklist", "UPDATE"): 1,
+        # conflicts.allowlist_remove's tombstone, under the ClickHouse authority alone: under
+        # the Postgres authority the remove deletes the Postgres row and sends no mutation.
         ("server/memory/store/conflicts.py", "conflict_allowlist", "UPDATE"): 1,
-        ("server/knowledge/store/conversations.py", "conversation_threads", "UPDATE"): 1,
-        # tombstone_thread and conversation.compact's tombstone_messages.
-        ("server/knowledge/store/conversations.py", "conversations", "UPDATE"): 2,
+        # ClickHouse-only: conversation.compact's tombstone_messages. Under the Postgres
+        # authority a tombstone is a head, and a save or an unsave of an embedding row a
+        # version row (mark_message_saved and unsave_message name their table through a
+        # variable, which this inventory does not match).
+        ("server/knowledge/store/conversations.py", "conversations", "UPDATE"): 1,
+        # ClickHouse-only: conversation.undo_import tombstones one page of an import batch per
+        # call (<=10 threads, keys in one bound parameter) and waits, so the next page's read
+        # does not return it again.
+        ("server/knowledge/store/conversation_batches.py", "conversations", "UPDATE"): 1,
+        # The first boot under the Postgres authority empties the uploads table once
+        # its unexpired rows are in Postgres, not waited for: no path of that authority
+        # reads it.
+        ("server/knowledge/store/ingestions.py", "knowledge_uploads", "DELETE"): 1,
         # tombstone_by_id writes a versioned row + embeddings cascade, not an
         # ALTER UPDATE.
         # Task inbox plane: the lease table is KeeperMap, so
@@ -60,18 +96,23 @@ _EXPECTED_MUTATIONS = Counter(
         ("server/memory/store/graph_projections.py", "graph_projections", "UPDATE"): 1,
         # The leader's hourly sweep of the slot keys of projections that died.
         ("server/core/leases.py", "graph_projections", "DELETE"): 1,
+        # Control state's KeeperMap compare-and-set (`UPDATE`) and delete (`DELETE`): KeeperMap
+        # keys, never a MergeTree part.
+        ("server/core/control_state.py", "control_state", "UPDATE"): 1,
+        ("server/core/control_state.py", "control_state", "DELETE"): 1,
         # The leader's sweep, every ten minutes, of the heartbeat keys of processes gone an hour:
         # KeeperMap keys, not a MergeTree part.
         ("server/core/instances.py", "instances", "DELETE"): 1,
-        ("server/core/instances.py", "cell_heartbeats", "DELETE"): 1,
-        # Sign-in state, a KeeperMap key per pending login: a compare-and-swap
-        # on the key's value under strict mode, its drop when the login ends,
-        # and the sweep of expired keys.
+        # Sign-in state, a KeeperMap key per pending login: a compare-and-swap on the key's
+        # value under strict mode, its drop when the login ends, the sweep of expired keys,
+        # and the drop of the keys the copy into Postgres moved.
         ("server/auth/claims.py", "oauth_signin_state", "UPDATE"): 1,
-        ("server/auth/claims.py", "oauth_signin_state", "DELETE"): 2,
+        ("server/auth/claims.py", "oauth_signin_state", "DELETE"): 3,
+        # An upstream budget, a KeeperMap key under the ClickHouse authority: a strict-mode
+        # compare-and-set on the fencing token the writer read, a Keeper write and no part.
+        ("server/core/upstream_budget.py", "upstream_budgets_km", "UPDATE"): 1,
         # Conditional Keeper key recovery, only after a kernel death proof and
         # a server-side quiescence check; not a MergeTree data mutation.
-        ("server/insights/store/provider_lock.py", "_migration_lock", "DELETE"): 1,
         # memory.redact scrubs the named historical version and the profile
         # versions built from it in one statement per table, on loom.memory and
         # on the append-only mirror (ALTER UPDATE does not flow through
@@ -85,9 +126,20 @@ _EXPECTED_MUTATIONS = Counter(
         # ... and the same version in the history of shared copies, which the view
         # fills from inserts alone
         ("server/memory/store/redaction.py", "shared_versions", "UPDATE"): 1,
+        # memory.redact deletes the older suggestion versions that hold a redacted row's
+        # text, waited for: a decided suggestion's earlier pending versions keep it.
+        ("server/memory/store/link_suggestions.py", "memory_suggestions", "DELETE"): 1,
         # Historical definition redaction scrubs every private candidate version,
         # including status copies; a replacement row leaves the copied text in history.
         ("server/memory/store/learnings.py", "learnings_queue", "UPDATE"): 1,
+        # Under the Postgres authority a speaker erasure's finish replaces the note of a
+        # removal request the first boot copied in its frozen versions too, before its head:
+        # no later version is written there to take their place. Rare, waited for.
+        ("server/knowledge/store/reports.py", "knowledge_reports", "UPDATE"): 1,
+        # Under the Postgres authority a redaction of a correction the first boot copied
+        # rewrites its frozen versions too, before its head, for the same reason. Rare,
+        # waited for.
+        ("server/knowledge/store/corrections.py", "corrections", "UPDATE"): 1,
         # Expiry sweep `demote`: clears expires_at and lowers
         # confidence on the key's embedding rows in place — the same mirror
         # memory.touch performs; the memory-table side is a version row.
@@ -97,6 +149,38 @@ _EXPECTED_MUTATIONS = Counter(
         # The repair's operator queue, narrow by failure id: one UPDATE resolves, one
         # abandons a failure no retry can repair, one carries a failed replay's closes.
         ("server/memory/app/projection_failures.py", "memory_projection_failures", "UPDATE"): 3,
+        # The first boot under the Postgres authority deletes the table's rows once its
+        # active and abandoned failures are jobs, but for those of an unfinished erasure,
+        # which its step deletes; not waited for: no path of that authority reads them.
+        ("server/memory/app/projection_failures.py", "memory_projection_failures", "DELETE"): 1,
+        # The first boot under the Postgres authority empties the outbox and its attempts
+        # once the events not delivered are jobs, not waited for: no path of that
+        # authority reads either.
+        ("server/memory/store/webhooks.py", "memory_webhook_outbox", "DELETE"): 1,
+        ("server/memory/store/webhooks.py", "memory_webhook_attempts", "DELETE"): 1,
+        # The first boot under the Postgres authority empties the watch table once its
+        # undelivered watches are in Postgres, not waited for: no path of that authority
+        # reads it.
+        ("server/code/store/coverage_watches.py", "code_coverage_watches", "DELETE"): 1,
+        # A row's edge links, by link and by the values of rows with the entities each
+        # keeps: after the write's response, in the sensitivity sweep and in the replay
+        # of an owed drop, where `ops.projection_failures.retry` waits for it in its
+        # request. The table carries the `by_fact` projection, so the delete is a
+        # mutation and not a lightweight delete
+        # (test_no_lightweight_delete_names_a_table_that_carries_a_projection).
+        ("server/memory/store/edge_row_links.py", "entity_edge_rows", "DELETE"): 2,
+        # The one-time identity pass deletes the link rows it re-derived under another
+        # name, once their replacements are inserted: a full mutation, waited for on every
+        # replica, at most one per table per pass and none while one is unfinished.
+        ("server/memory/store/entity_repair.py", "entity_edge_rows", "DELETE"): 1,
+        ("server/memory/store/entity_repair.py", "entity_triple_rows", "DELETE"): 1,
+        # The decision purge (server/memory/app/decision_purge.py) deletes a group's rows of
+        # the tables that carry a projection: each sent once per group of 500 keys, only
+        # when the table holds a row of the group and runs no mutation, never waited on;
+        # the history's only once no entity row of the keys' ids is left.
+        ("server/memory/store/decision_purge.py", "memory_versions", "DELETE"): 1,
+        ("server/memory/store/decision_purge.py", "entity_edge_rows", "DELETE"): 1,
+        ("server/memory/store/decision_purge.py", "entity_triple_rows", "DELETE"): 1,
         # skill.delete removes text an administrator asked to remove; not waited on.
         ("server/identity/store/skills.py", "skills", "DELETE"): 1,
         # Not a mutation: an erasure drops whole partitions of the index table, because
@@ -105,8 +189,100 @@ _EXPECTED_MUTATIONS = Counter(
         ("server/erasure/store/steps_index_vectors.py", "chunk_vectors", "DROP PARTITION"): 1,
         # The same for the memory index table.
         ("server/erasure/store/steps_index_vectors.py", "memory_vectors", "DROP PARTITION"): 1,
+        # Not a mutation: under the Postgres authority the upgrade's copy drops the refresh
+        # grants' partition once Postgres holds them, metadata only.
+        ("server/auth/oauth_store.py", "oauth_state", "DROP PARTITION"): 1,
     }
 )
+
+
+# A ClickHouse lightweight update: `UPDATE <table> SET` with no ALTER. A statement is
+# Postgres's when it carries a Postgres placeholder, or when its module is a Postgres
+# store (a pg_ or _pg file, or one that imports the Postgres client `server.core.pg`)
+# and it carries no ClickHouse placeholder; every other match is ClickHouse's.
+_LIGHTWEIGHT_UPDATE_RE = re.compile(r"(?<![\w.])UPDATE\s+(?:loom\.\w+|\{[^{}]*\})\s+SET\b")
+_PG_PLACEHOLDER = re.compile(r"\$\d|\$\{")
+_CH_PLACEHOLDER = re.compile(r"\{\w+:[A-Z][\w()]*\}")
+_PG_MODULE = re.compile(
+    r"^\s*(?:from server\.core(?:\.pg\b| import [^\n]*\bpg\b)|import asyncpg)", re.M
+)
+
+# Every ClickHouse lightweight UPDATE in server/*.py, with its reason. None goes on a
+# governance or sync path: a change there writes a new version row or a tombstone.
+_EXPECTED_LIGHTWEIGHT_UPDATES = Counter(
+    {
+        # The retention restamp rewrites the retention stamp columns of rows already
+        # stored, partition by partition; no request waits on it, and it touches no
+        # content or vector.
+        ("server/erasure/store/retention_restamp.py", "lightweight_update"): 1,
+    }
+)
+_LIGHTWEIGHT_UPDATE_HELPER = "server/erasure/store/retention_restamp.py"
+_LIGHTWEIGHT_UPDATE_CALLERS = {"server/erasure/workers/retention_restamp.py"}
+
+
+def lightweight_updates(path: Path, text: str) -> Counter[tuple[str, str]]:
+    """(path, enclosing function) of each ClickHouse lightweight UPDATE string in the
+    module, docstrings left out."""
+    if "UPDATE" not in text:
+        return Counter()  # every match spells the word out
+    pg_module = (
+        path.name.startswith("pg_") or path.stem.endswith("_pg") or bool(_PG_MODULE.search(text))
+    )
+    out: Counter[tuple[str, str]] = Counter()
+    for literal in literals(ast.parse(text)):
+        sql = literal.text
+        if not _LIGHTWEIGHT_UPDATE_RE.search(sql) or _PG_PLACEHOLDER.search(sql):
+            continue
+        if pg_module and not _CH_PLACEHOLDER.search(sql):
+            continue
+        out[(path.as_posix(), literal.function)] += 1
+    return out
+
+
+def test_clickhouse_lightweight_updates_are_classified() -> None:
+    """Fails on a ClickHouse lightweight UPDATE under server/ that is not listed in
+    `_EXPECTED_LIGHTWEIGHT_UPDATES`, or on a listed one that is gone."""
+    observed: Counter[tuple[str, str]] = Counter()
+    for path in sorted(Path("server").rglob("*.py")):
+        observed += lightweight_updates(path, path.read_text())
+    assert observed == _EXPECTED_LIGHTWEIGHT_UPDATES
+
+
+def test_only_the_retention_restamp_calls_the_lightweight_update_helper() -> None:
+    callers = {
+        path.as_posix()
+        for path in Path("server").rglob("*.py")
+        if re.search(r"\blightweight_update\(", path.read_text())
+        and path.as_posix() != _LIGHTWEIGHT_UPDATE_HELPER
+    }
+    assert callers == _LIGHTWEIGHT_UPDATE_CALLERS
+
+
+def test_the_update_scan_tells_the_two_stores_apart() -> None:
+    """Fails when a ClickHouse UPDATE goes unseen or a Postgres one is counted. A
+    ClickHouse UPDATE with no placeholder in a Postgres module is read as Postgres's; a
+    module that imports another `pg_` helper than the client is no Postgres store."""
+    ch = 'await ch.execute(f"UPDATE {table} SET x = 1 WHERE org = {{org:String}}")'
+    pg_param = 'await conn.execute("UPDATE loom.t SET x = $1 WHERE org = $2", a, b)'
+    pg_module = 'from server.core import pg\nawait conn.execute("UPDATE loom.t SET x = now()")'
+    helper = 'from server.core import pg_registry\nawait ch.execute(f"UPDATE {t} SET {s} WHERE 1")'
+    mixed = (
+        "from server.core import pg\n"
+        'await ch.execute("UPDATE loom.t SET x = 1 WHERE org = {org:String}")'
+    )
+    alter = 'await ch.execute("ALTER TABLE loom.t UPDATE x = 1 WHERE 1")'
+    documented = 'def f():\n    """Sends UPDATE loom.t SET x = 1."""\n'
+    assert lightweight_updates(Path("a.py"), f"async def f():\n    {ch}\n") == Counter(
+        {("a.py", "f"): 1}
+    )
+    assert not lightweight_updates(Path("b.py"), f"async def f():\n    {pg_param}\n")
+    assert not lightweight_updates(Path("c.py"), pg_module)
+    assert len(lightweight_updates(Path("g.py"), helper)) == 1
+    assert not lightweight_updates(Path("pg_c.py"), 'q = "UPDATE loom.t SET x = now()"')
+    assert len(lightweight_updates(Path("d.py"), mixed)) == 1
+    assert not lightweight_updates(Path("e.py"), alter)
+    assert not lightweight_updates(Path("f.py"), documented)
 
 
 def test_clickhouse_mutation_inventory_is_classified() -> None:
@@ -121,3 +297,92 @@ def test_clickhouse_mutation_inventory_is_classified() -> None:
             observed[(rel, match.group("table"), match.group("operation"))] += 1
 
     assert observed == _EXPECTED_MUTATIONS
+
+
+def test_no_lightweight_delete_names_a_table_that_carries_a_projection() -> None:
+    # A lightweight delete keeps the rows in their part behind a mask, and ClickHouse
+    # 26.4 builds the projection of a masked part with the masked rows in it: a read
+    # ClickHouse answers from the projection then returns deleted rows. Fails when a
+    # statement under server/ sends `DELETE FROM` to a table whose dump declares a
+    # projection, named in the statement or through a constant of the same module, or
+    # when `LIGHTWEIGHT_PURGE_TABLES` names one; a table passed in by a caller or named
+    # by another module's constant is not seen. Such a table is deleted from with
+    # `ALTER TABLE … DELETE`, which rewrites the part and its projection without the
+    # rows.
+    projected = {table for table in tables() if _PROJECTION_RE.search(ddl(table))}
+    assert {"entity_edge_rows", "entity_triple_rows"} <= projected
+    lightweight = {
+        (path.as_posix(), table)
+        for path in Path("server").rglob("*.py")
+        for table in _lightweight_delete_tables(path.read_text())
+    }
+    assert lightweight, "the scan found no lightweight delete"
+    assert sorted(hit for hit in lightweight if hit[1] in projected) == []
+    assert sorted(projected & {t.removeprefix("loom.") for t in LIGHTWEIGHT_PURGE_TABLES}) == []
+
+
+def test_the_scan_reads_a_table_named_through_a_module_constant() -> None:
+    # Most store modules name their table in a constant. Fails when the scan sees only
+    # a table written in the statement: a projection added to such a table would pass.
+    module = (
+        'TABLE = "loom.entity_edge_rows"\n\n\n'
+        "async def drop(ch):\n"
+        '    await ch.execute(f"DELETE FROM {TABLE} WHERE org = {{org:String}}")\n'
+        '    await ch.execute("DELETE FROM loom.skills WHERE org = {org:String}")\n'
+    )
+    assert _lightweight_delete_tables(module) == {"entity_edge_rows", "skills"}
+    # A table the module does not name is read as no table.
+    assert _lightweight_delete_tables('f"DELETE FROM {table} WHERE {where}"') == {""}
+
+
+# The modules that erase, remove, retain or redact what a writer stored: a change there
+# deletes a row or writes a new version, never rewrites a row in place.
+GOVERNANCE_PATHS = (
+    "server/erasure/",
+    "server/knowledge/app/source_governance.py",
+    "server/knowledge/app/document_removals.py",
+    "server/knowledge/store/document_removals.py",
+    "server/storage/retention_overrides.py",
+    "server/memory/store/redaction.py",
+)
+
+
+def test_governance_adds_no_in_place_path() -> None:
+    """Fails on a lightweight UPDATE or an ALTER mutation added on a governance path: the
+    retention restamp's stamp rewrite, the redaction's scrubs and the index partitions an
+    erasure drops are the only ones."""
+    paths = sorted(
+        path
+        for path in Path("server").rglob("*.py")
+        if path.as_posix().startswith(GOVERNANCE_PATHS)
+    )
+    assert {p.as_posix() for p in paths} >= set(GOVERNANCE_PATHS[1:])
+    updates: Counter[tuple[str, str]] = Counter()
+    mutations: Counter[tuple[str, str, str]] = Counter()
+    for path in paths:
+        text = path.read_text()
+        updates += lightweight_updates(path, text)
+        for match in _MUTATION_RE.finditer(text):
+            mutations[(path.as_posix(), match["table"], match["operation"])] += 1
+    assert updates == Counter(
+        {("server/erasure/store/retention_restamp.py", "lightweight_update"): 1}
+    )
+    assert mutations == Counter(
+        {
+            **dict.fromkeys(
+                (
+                    ("server/memory/store/redaction.py", table, "UPDATE")
+                    for table in (
+                        "memory",
+                        "memory_versions",
+                        "memory_code_links",
+                        "shared",
+                        "shared_versions",
+                    )
+                ),
+                1,
+            ),
+            ("server/erasure/store/steps_index_vectors.py", "chunk_vectors", "DROP PARTITION"): 1,
+            ("server/erasure/store/steps_index_vectors.py", "memory_vectors", "DROP PARTITION"): 1,
+        }
+    )

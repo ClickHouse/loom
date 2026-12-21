@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from server import embedding
-from server.knowledge.app import pg_serving, search
+from server.knowledge.app import hit_documents, pg_serving, search, source_search
 from server.knowledge.app.knowledge_search import not_noise
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery
 from server.knowledge.app.search_legs import LegPools
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
+from server.knowledge.app.source_ranking import ordinary_families
 from server.knowledge.app.source_search_passes import SearchPasses
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.memory.app.agent_rules import request_rule_agent, served_hits
@@ -24,6 +25,9 @@ class StackKnowledge:
     _ordinary: list[ChunkHit]
     proofs: SearchProofs | None
     lost: bool = False
+    # Whether the source of each hit that may be a worker's copy is syncing, by the
+    # `(namespace, source_uri)` that stores it (`hit_documents.source_states`).
+    source_states: dict[tuple[str, str], str] = field(default_factory=dict)
 
     def ordinary(self) -> list[ChunkHit]:
         if self.proofs is not None:
@@ -65,7 +69,10 @@ async def _select(
 async def collect(
     org: str, namespace: str, agent: str, seed: str, top_k: int, plan: ReadPlan
 ) -> StackKnowledge:
-    """Keep semantic widths distinct; marked readers collect each width once."""
+    """Keep semantic widths distinct; marked readers collect each width once. Under a
+    plan whose sources the request's per-item scope leaves out, the first width counts
+    the copies of theirs its pass would have served (`source_search.count_left_out`); the
+    caller wraps the whole read in `ReadPlan.counting`."""
     if plan.org != org:
         raise ValueError("document read scope changed")
     embedder = embedding.get_embedder()
@@ -95,10 +102,18 @@ async def collect(
 
     first = await ordinary(top_k)
     if not plan.marked:
+        if plan.left_out_sources:
+            legs = captured[0]
+            # A served pass is shadowed only by the ordinary heads it reads beside the copies.
+            serving, _ = await legs.serving(first)
+            await source_search.count_left_out(
+                plan, legs.query, legs=("semantic",), ordinary=ordinary_families(serving)
+            )
         selected = await served_hits(
             first, ordinary, lambda hit: hit.tags, agent, top_k, keep=not_noise()
         )
-        return StackKnowledge(selected, selected, None)
+        states = await hit_documents.source_states(org, selected)
+        return StackKnowledge(selected, selected, None, source_states=states)
     passes = SearchPasses(plan)
     await collect_pass(top_k, first)
     width = hits_to_ask(top_k)
@@ -118,6 +133,12 @@ async def collect(
     output, used_wide = await _select(mixed[0], mixed_wide, agent, top_k)
     passes.restrict_proofs(pools[:2] if used_wide else pools[:1])
     baseline, _ = await _select(fallback[0], ordinary_wide, agent, top_k)
-    result = StackKnowledge(output, baseline, passes.proofs if passes.proofs.mirrored else None)
+    result = StackKnowledge(
+        output,
+        baseline,
+        passes.proofs if passes.proofs.mirrored else None,
+        # One read for both selections: the ordinary one is served after a lost proof.
+        source_states=await hit_documents.source_states(org, [*output, *baseline]),
+    )
     await result.current()
     return result

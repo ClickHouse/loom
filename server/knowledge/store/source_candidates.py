@@ -9,11 +9,14 @@ from datetime import datetime
 from typing import Any, Literal, Protocol
 
 from server.core.ch import CHClient, get_client, set_query_tag
+from server.knowledge.domain.assigned_source import counted_columns
+from server.knowledge.domain.docset import HOLDS_NEEDLE
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.store import lexical
 
-# `recent` is the lexical leg of a search ordered by date (`recent_statement`).
-Leg = Literal["semantic", "lexical", "keys", "recent"]
+# `recent` is the lexical leg of a search ordered by date (`recent_statement`); `literal`
+# ranks as `semantic` does, under its own filter (`search.literal_scan`).
+Leg = Literal["semantic", "lexical", "keys", "recent", "literal"]
 ChunkKey = tuple[str, str, int, int, int]
 _CHUNK_KEY_FIELDS = 5
 # A chunk's key without its revision, as a ranking statement returns it.
@@ -21,7 +24,7 @@ VersionKey = tuple[str, str, int, int]
 # The columns of a hit, beside its key.
 HIT_FIELDS = (
     "content, context, tags, chunk_metadata, ingested_at, agent, session_id, "
-    "toString(source_class) AS source_class"
+    "toString(source_class) AS source_class, toString(hidden_reason) AS hidden_reason, hidden"
 )
 
 
@@ -38,7 +41,11 @@ def chunk_key(row: dict[str, Any]) -> ChunkKey:
 
 class _Reader(Protocol):
     async def query_all(
-        self, sql: str, params: dict[str, Any] | None = ...
+        self,
+        sql: str,
+        params: dict[str, Any] | None = ...,
+        *,
+        settings: dict[str, Any] | None = ...,
     ) -> list[dict[str, Any]]: ...
 
 
@@ -126,6 +133,7 @@ async def chunks_at(
         + cut
         + "LIMIT {limit:UInt32}",
         params={**params, "keys": wanted, "limit": limit},
+        **lexical.text_index_settings(where),
     )
 
 
@@ -134,6 +142,22 @@ _TOKEN_MATCH = (
     "(hasAnyTokens(content_lc, {toks:Array(String)}) "
     "OR hasAnyTokens(context_lc, {toks:Array(String)})) AND content_lc != ''"
 )
+
+
+def _text_match(params: dict[str, Any]) -> str:
+    """The text term of a search ordered by date: a query word in the chunk's text or
+    context, or, for a request whose query holds no word, the literal it names
+    (`contains`), which its filters bind as `needle`."""
+    return _TOKEN_MATCH if params.get("toks") else HOLDS_NEEDLE
+
+
+def _named(params: dict[str, Any]) -> dict[str, Any]:
+    """`params` without what a statement ordered by date does not name: the query's
+    vector, a ranked leg's page size, and the words of a query that holds none."""
+    unnamed = ("q", "top_k") if params.get("toks") else ("q", "top_k", "toks")
+    return {name: value for name, value in params.items() if name not in unnamed}
+
+
 # A row's place in a search ordered by date, and the bound position of a cursor: the
 # columns the order statement sorts by first and keeps one row of. The document version
 # is one of them, so a position between two live versions of one document and one date
@@ -152,15 +176,19 @@ def recent_statement(
     *,
     page_k: int | None,
     after: tuple[datetime, str, str, int] | None = None,
+    held: tuple[str, str] | None = None,
+    stream_k: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The order statement of a search by date: the chunks under `where` whose text or
-    context holds one of `params["toks"]`, newest document first by `dated_at`, one row
+    context holds one of `params["toks"]`, or with no word whose text holds the literal
+    `where` binds (`_text_match`), newest document first by `dated_at`, one row
     per document version (its first matching chunk). The order, the one-per-version cut
     and the page limit are the statement's. It reads the two lower-case text columns,
     the key columns, the chunk's revision and `dated_at`, plus what `where` filters on:
     no vector and no `content`, which the keyed read (`chunks`) fetches for the rows
-    kept. `page_k` rows for the ordinary pass; None streams every row, with the constant
-    columns a mirrored candidate carries, for the pass over a mirror's copies.
+    kept. `page_k` rows for the ordinary pass; None streams every row, or the first
+    `stream_k`, with the constant columns a mirrored candidate carries, for the pass
+    over a mirror's copies.
 
     `after` is the position a later page continues from: one row of this statement, as
     its date, namespace, address and document version. The ordinary pass keeps the rows
@@ -171,13 +199,19 @@ def recent_statement(
     position: a deeper page reads fewer bytes, not more. A copy is served under its
     original namespace and address, which its row does not hold, so the pass over a
     mirror's copies keeps the rows dated at or before the position's second, and its
-    caller compares the copies of that second once they are admitted."""
-    params = {name: value for name, value in params.items() if name not in ("q", "top_k")}
+    caller compares the copies of that second once they are admitted.
+
+    `held` makes the ordinary pass a statement that counts its withheld copies
+    (`assigned_source.counted_columns`)."""
+    params = _named(params)
     position = ""
-    constants, limit, tail = "", "LIMIT {page_k:UInt32}", ""
+    columns, rows = counted_columns(held)
+    constants, limit, tail = columns, "LIMIT {page_k:UInt32}" + rows, ""
     if page_k is None:
         constants = ", 1.0 AS distance, 0.0 AS lexical, [] AS matched"
         limit, tail = "", "FORMAT JSONEachRow"
+        if stream_k is not None:
+            limit, params["stream_k"] = "LIMIT {stream_k:UInt32}", int(stream_k)
     else:
         params["page_k"] = int(page_k)
     if after is not None and page_k is None:
@@ -193,7 +227,7 @@ def recent_statement(
         SELECT namespace, source_uri, chunk_idx, doc_version,
             JSONExtractUInt(chunk_metadata, 'revision') AS revision, dated_at{constants}
         FROM loom.chunks
-        PREWHERE {position}{_TOKEN_MATCH}
+        PREWHERE {position}{_text_match(params)}
         WHERE {" AND ".join(where)}
         ORDER BY dated_at DESC, namespace DESC, source_uri DESC, doc_version DESC, chunk_idx ASC
         LIMIT 1 BY namespace, source_uri, doc_version
@@ -233,7 +267,7 @@ def answered_statement(
     before the position, it returns some and not the others, and a document whose
     served version is cut answers again on this page; a cut never leaves a document
     out."""
-    params = {name: value for name, value in params.items() if name not in ("q", "top_k")}
+    params = _named(params)
     addresses = sorted(set(addresses))
     params.update(
         c_at=after[0],
@@ -249,7 +283,7 @@ def answered_statement(
             JSONExtractUInt(chunk_metadata, 'revision') AS revision
         FROM loom.chunks
         PREWHERE (namespace, source_uri) IN {{addresses:Array(Tuple(String, String))}}
-            AND {_POSITION} >= {_AFTER} AND {_TOKEN_MATCH}
+            AND {_POSITION} >= {_AFTER} AND {_text_match(params)}
         WHERE {" AND ".join(where)}
         LIMIT 1 BY namespace, source_uri, doc_version, revision
         LIMIT {{limit:UInt32}}
@@ -265,9 +299,12 @@ def statement(
     leg: Leg,
     access_keys: list[str] | None,
     after: tuple[datetime, str, str, int] | None = None,
+    limit: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Use trusted shared chunk filters; a Postgres head never depends on CH ACL keys.
-    `after` is the position a later page of the `recent` leg continues from."""
+    `after` is the position a later page of the `recent` leg continues from. `limit`
+    ends the stream at that many rows, which ClickHouse then sorts as a top N; None
+    streams every candidate."""
     where, params = list(where), dict(params)
     if access_keys is not None:
         params["acl_keys"] = access_keys
@@ -278,7 +315,10 @@ def statement(
             "AND hasAny(access_keys, {acl_keys:Array(String)}))"
         )
     if leg == "recent":
-        return recent_statement(where, params, page_k=None, after=after)
+        return recent_statement(where, params, page_k=None, after=after, stream_k=limit)
+    cut = ""
+    if limit is not None:
+        cut, params["stream_k"] = " LIMIT {stream_k:UInt32}", int(limit)
     prelude, score, matched = "", "0.0", "[]"
     order = "distance ASC"
     if leg == "lexical":
@@ -293,7 +333,7 @@ def statement(
         where.append("hasAny(keys, {keys:Array(String)})")
         matched = "arrayIntersect(keys, {keys:Array(String)})"
         order = "length(matched) DESC, distance ASC"
-    elif leg != "semantic":
+    elif leg not in ("semantic", "literal"):
         raise ValueError("unknown candidate leg")
     return (
         f"""{prelude}
@@ -302,7 +342,7 @@ def statement(
             cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
             {score} AS lexical, {matched} AS matched
         FROM loom.chunks WHERE {" AND ".join(where)}
-        ORDER BY {order}, namespace, source_uri, chunk_idx, doc_version DESC
+        ORDER BY {order}, namespace, source_uri, chunk_idx, doc_version DESC{cut}
         SETTINGS query_plan_direct_read_from_text_index = 0
         FORMAT JSONEachRow""",
         params,

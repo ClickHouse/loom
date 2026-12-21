@@ -22,11 +22,7 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import MEMORY_INDEX
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
-_DELETES_DOCUMENTS = {
-    "memory_embeddings.tombstone",
-    "consolidated.tombstone",
-    "shared_embeddings.tombstone",
-}
+_DELETES_DOCUMENTS = {"memory_embeddings.tombstone", "consolidated.tombstone", "shared.tombstone"}
 
 
 def _order(saga: tuple[tuple[str, object], ...]) -> list[str]:
@@ -38,7 +34,6 @@ def test_the_user_drop_runs_after_every_document_step_and_before_the_retire() ->
     drop = order.index("memory_vectors.drop")
     assert all(order.index(name) < drop for name in _DELETES_DOCUMENTS)
     assert drop < order.index("memory.retire")
-    assert drop < order.index("shared.tombstone")
 
 
 def test_the_namespace_drop_runs_after_the_documents_step() -> None:

@@ -56,7 +56,7 @@ class _World:
             "source_id": str(uuid.uuid4()),
         }
         self.memory: dict[tuple[str, str], Head] = {("-", KEY): Head(content_sha256=SHA, version=7)}
-        self.documents: dict[str, tuple[int, str, str]] = {URI: (3, SHA, "-")}
+        self.documents: dict[str, tuple[int, str, str, int]] = {URI: (3, SHA, "-", 1)}
         self.trailing = False
 
     def seed(
@@ -150,7 +150,7 @@ class _World:
 
     async def document_heads(
         self, org: str, ns: str, uris: list[str]
-    ) -> dict[str, tuple[int, str, str]]:
+    ) -> dict[str, tuple[int, str, str, int]]:
         self.calls.append("document heads")
         return {u: self.documents[u] for u in uris if u in self.documents}
 
@@ -210,8 +210,8 @@ async def test_a_deleted_target_is_missing(world: _World) -> None:
     world.memory[("-", "oversize")] = Head(unavailable="size")
     for uri, head in (
         ("wiki://gone", None),
-        ("wiki://hers", (3, SHA, "u1")),
-        ("wiki://bare", (3, "", "-")),
+        ("wiki://hers", (3, SHA, "u1", 1)),
+        ("wiki://bare", (3, "", "-", 1)),
     ):
         world.seed(uri, kind="document")
         if head is not None:

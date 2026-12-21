@@ -20,6 +20,8 @@ USAGE = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_crea
 PRICE_BASIS = (
     "Frozen standard list prices including prompt caching; not an invoice or infrastructure cost"
 )
+# A provider request id as the journal keeps it.
+REQUEST_ID = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 
 
 class Spending:
@@ -107,7 +109,7 @@ class Spending:
         usage, model = response["usage"], response.get("model")
         if (
             not isinstance(request_id, str)
-            or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", request_id)
+            or not REQUEST_ID.fullmatch(request_id)
             or request_id in self.request_ids
             or not isinstance(model, str)
             or not re.fullmatch(re.escape(reservation["request_model"]) + r"(?:-\d{8})?", model)
@@ -205,7 +207,7 @@ class Spending:
             ):
                 raise PermissionError("Reservation exceeds its frozen allowance")
             self.pending[ticket] = row
-        elif event in {"settled", "unknown"}:
+        elif event in {"settled", "unknown", "failed"}:
             reservation = self.pending.get(row["ticket"])
             if (
                 type(row["ticket"]) is not int
@@ -216,7 +218,18 @@ class Spending:
                 )
             ):
                 raise PermissionError("Receipt has no matching pending dispatch")
-            if event == "unknown":
+            if event == "failed":
+                request_id = row.get("request_id")
+                if (
+                    row["ticket"] in self.unknowns
+                    or type(row.get("status")) is not int
+                    or not 400 <= row["status"] <= 599
+                    or not isinstance(request_id, str)
+                    or (request_id and not REQUEST_ID.fullmatch(request_id))
+                ):
+                    raise PermissionError("Failed receipt has no matching error status")
+                del self.pending[row["ticket"]]
+            elif event == "unknown":
                 if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}", row["error_type"]):
                     raise PermissionError("Unknown outcome must not contain exception text")
                 self.unknowns.add(row["ticket"])
@@ -367,9 +380,32 @@ class Spending:
                 attribution=reservation["attribution"],
             )
 
+    def failed(self, ticket: int, status: int, request_id: str):
+        """Settle a request the provider answered with an HTTP error status at $0. The
+        answer carries no usage, and the journal prices reported usage only, so nothing
+        is left to reconcile: the reservation closes and the gateway stays open. A
+        request id that is not a plain provider id is kept as ""."""
+        with self.lock:
+            if self.closed or ticket not in self.pending or ticket in self.unknowns:
+                raise PermissionError("Failed outcome has no open reservation")
+            reservation = self.pending[ticket]
+            if not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id):
+                request_id = ""
+            self._append(
+                "failed",
+                ticket=ticket,
+                status=status,
+                request_id=request_id,
+                role=reservation["role"],
+                phase=reservation["phase"],
+                request_model=reservation["request_model"],
+                attribution=reservation["attribution"],
+            )
+
     def summary(self):
         with self.lock:
             settled = {row["ticket"]: row for row in self.rows if row["event"] == "settled"}
+            failed = {row["ticket"] for row in self.rows if row["event"] == "failed"}
             groups = {name: defaultdict(list) for name in ("by_phase", "by_role", "by_model")}
             reservations = [row for row in self.rows if row["event"] == "reserved"]
 
@@ -379,6 +415,7 @@ class Spending:
                 return dict(
                     requests=len(rows),
                     known_requests=len(receipts),
+                    failed_requests=sum(row["ticket"] in failed for row in rows),
                     pending_requests=len(pending),
                     spent_usd=float(
                         sum((Decimal(row["cost_usd"]) for row in receipts), Decimal(0))

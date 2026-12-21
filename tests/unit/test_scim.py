@@ -4,6 +4,7 @@ the deactivate / reactivate state machine with its retries."""
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import random
 import time
@@ -11,6 +12,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -41,11 +43,12 @@ from server.core.errors import GrantBusyError
 from server.identity.app import me_service_accounts, scim_groups
 from server.observability import audit
 from server.settings import settings
+from tests.unit import clickhouse_local
 from tests.unit.revocation_fakes import revocation_read
 from tests.unit.schema_ddl import column_names
 
 # The real read; the suite's conftest stands a stub in for it.
-_DEACTIVATED = scim.deactivated
+_DEACTIVATED = functools.partial(scim.deactivated, org="")  # the cell's check
 _TOKEN = "scim-test-token-" + "x" * 32
 
 
@@ -414,7 +417,7 @@ class _World:
         """Whether a token of `subject` issued at `issued_at` (now) is dead, by
         the combined rule the token list and the token check read."""
         when = int(time.time()) if issued_at is None else issued_at
-        revoked = await revocation.cutoffs([subject])
+        revoked = await revocation.cutoffs([subject], org="")
         return subject in revoked and (revoked[subject] is None or when < revoked[subject])
 
 
@@ -1225,10 +1228,10 @@ async def test_deleting_an_inactive_user_is_audited_too(world) -> None:
 
 
 async def test_a_deactivated_email_is_refused_where_every_sso_sign_in_ends(monkeypatch) -> None:
-    async def no_account(email: str) -> None:
+    async def no_account(email: str, *, org: str = "", platform_org: str = "") -> None:
         return None
 
-    async def deactivated(email: str) -> bool:
+    async def deactivated(email: str, *, org: str = "") -> bool:
         return email == "lee@example.com"
 
     async def emit(event: str, **kw: Any) -> str:
@@ -1389,7 +1392,7 @@ def test_a_delete_erases_the_users_worker_sources(
     async def own_spelling(_org: str, subject: str) -> list[str]:
         return [subject]
 
-    monkeypatch.setattr(connected_accounts, "_erase_worker_sources", erase_worker_sources)
+    monkeypatch.setattr(connected_accounts, "erase_worker_sources", erase_worker_sources)
     monkeypatch.setattr(connected_accounts.aliases, "verified_spellings", own_spelling)
     world.accounts["lee@example.com"] = ["lee"]
     world.table.worker_owners = [{"org": "acme", "owner_subject": "lee"}]
@@ -2533,12 +2536,12 @@ async def test_the_transition_is_audited_even_when_the_re_read_fails(world, monk
     reads = scim._subjects
     calls = 0
 
-    async def second_read_fails(email: str) -> dict[str, str]:
+    async def second_read_fails(email: str, org: str = "") -> dict[str, str]:
         nonlocal calls
         calls += 1
         if calls == 2:  # the re-read after the row landed
             raise RuntimeError("ClickHouse is away")
-        return await reads(email)
+        return await reads(email, org)
 
     monkeypatch.setattr(scim, "_subjects", second_read_fails)
     with pytest.raises(RuntimeError):
@@ -3237,7 +3240,7 @@ async def test_a_held_owner_erasure_still_revokes_service_accounts(monkeypatch):
     async def refuse(*_args, **_kw):
         raise PreconditionFailedError("an owner has worker source history")
 
-    async def revoke_created_by(subjects, *, revoked_by):
+    async def revoke_created_by(subjects, *, revoked_by, org=""):
         revoked.append(list(subjects))
 
     monkeypatch.setattr(account_lifecycle, "stop_connections", refuse)
@@ -3262,7 +3265,7 @@ async def test_a_large_batch_reads_in_bounded_statements(monkeypatch: pytest.Mon
             return {"x": 1} if self.deactivated & set(params["ids"]) else None
 
     monkeypatch.setattr(scim, "get_client", lambda: _Reads(set()))
-    assert await scim.any_deactivated(emails) is False
+    assert await scim.any_deactivated(emails, org="") is False
     assert [len(batch) for batch in sent] == [scim._IDS_PER_READ, scim._IDS_PER_READ, 1]
     assert [i for batch in sent for i in batch] == ids, "every id once, in order"
 
@@ -3271,13 +3274,36 @@ async def test_a_large_batch_reads_in_bounded_statements(monkeypatch: pytest.Mon
     for index, reads in ((0, 1), (len(ids) - 1, 3)):
         sent.clear()
         monkeypatch.setattr(scim, "get_client", lambda index=index: _Reads({ids[index]}))
-        assert await scim.any_deactivated(emails) is True
+        assert await scim.any_deactivated(emails, org="") is True
         assert len(sent) == reads
 
 
 async def test_no_addresses_read_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(scim, "get_client", lambda: pytest.fail("no read for no addresses"))
-    assert await scim.any_deactivated([]) is False
+    assert await scim.any_deactivated([], org="") is False
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_deleted_subjects_read_names_only_a_deleted_users_subjects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deactivated user's subject, a subject no row names and a deleted user's subject
+    that was not asked for are not answered: a restore deletes again only for these."""
+    kept = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("scim_users"))
+    for uid, deleted, subjects in (
+        ("gone", 1, ["erased", "erased@example.test"]),
+        ("off", 0, ["deactivated"]),
+    ):
+        row = {"id": uid, "active": 0, "deleted": deleted, "subjects": subjects, "version": 1}
+        await kept.insert("loom.scim_users", [row])
+    monkeypatch.setattr(scim, "get_client", lambda: kept)
+    asked = ["erased@example.test", "deactivated", "unknown"]
+    assert await scim.deleted_subjects(asked, org="") == {"erased@example.test"}
+
+
+async def test_no_subjects_read_no_deleted_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(scim, "get_client", lambda: pytest.fail("no read for no subjects"))
+    assert await scim.deleted_subjects([], org="") == set()
 
 
 async def test_a_failed_worker_row_erasure_still_revokes_service_accounts(
@@ -3290,7 +3316,7 @@ async def test_a_failed_worker_row_erasure_still_revokes_service_accounts(
     async def fail(*_args: object, **_kw: object) -> None:
         raise RuntimeError("source_worker_owner_bound")
 
-    async def revoke_created_by(subjects: list[str], *, revoked_by: str) -> None:
+    async def revoke_created_by(subjects: list[str], *, revoked_by: str, org: str = "") -> None:
         revoked.append(list(subjects))
 
     monkeypatch.setattr(account_lifecycle, "stop_connections", fail)
@@ -3309,7 +3335,7 @@ async def test_a_repair_leaves_the_stop_and_owner_erasure_their_own_bounds(
 
     finished: list[list[str]] = []
 
-    async def subjects(email: str) -> dict[str, set[str]]:
+    async def subjects(email: str, org: str = "") -> dict[str, set[str]]:
         return {"alias": set()}
 
     async def stop(subjects: list[str], **kwargs: Any) -> None:
@@ -3330,7 +3356,7 @@ async def test_a_repair_whose_directory_lookup_hangs_ends_in_one_window(
 
     stopped: list[list[str]] = []
 
-    async def hanging(email: str) -> dict[str, set[str]]:
+    async def hanging(email: str, org: str = "") -> dict[str, set[str]]:
         await asyncio.Event().wait()
         return {}
 

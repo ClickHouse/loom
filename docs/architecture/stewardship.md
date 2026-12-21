@@ -21,14 +21,15 @@ served and ranked exactly as a `current` one.
 `(org, namespace, target_kind, target_key, agent, at)`. Each row is one event of one
 target:
 
-| Column                               | Holds                                                                  |
-| ------------------------------------ | ---------------------------------------------------------------------- |
-| `target_kind`, `target_key`, `agent` | The target: a shared memory, a document, or the namespace itself.      |
-| `at`                                 | When the row was written, to the millisecond.                          |
-| `event`                              | `assign` or `review`.                                                  |
-| `steward`, `review_every_days`       | An `assign` row: who answers, and the review interval in days.         |
-| `result`, `sha256`, `target_version` | A `review` row: the verdict, and the content hash and version it read. |
-| `actor`                              | Who wrote the row, as the server labels every writer.                  |
+| Column                               | Holds                                                                                                 |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `target_kind`, `target_key`, `agent` | The target: a shared memory, a document, or the namespace itself.                                     |
+| `at`                                 | When the row was written, to the millisecond.                                                         |
+| `event`                              | `assign` or `review`.                                                                                 |
+| `steward`, `review_every_days`       | An `assign` row: who answers, and the review interval in days.                                        |
+| `result`, `sha256`, `target_version` | A `review` row: the verdict, and the content hash and version it read.                                |
+| `target_revision`                    | A `review` row of a document: the revision of the document that held the text. -1 on every other row. |
+| `actor`                              | Who wrote the row, as the server labels every writer.                                                 |
 
 A memory target is the row `(agent, target_key)` whose `user_id` and `session_id` are
 `-`: only a row the whole namespace reads takes a steward. A document target is the
@@ -77,16 +78,18 @@ retry, never `missing`.
 
 A document's head comes from `document_heads` in `server/knowledge/store/documents.py`,
 one statement for every document item of the call. It reads the row's version, its
-stored `content_sha256` and its `user_id`, and never the title or the text. The hash is
-the one the write path stored for the title and the text in their canonical form
-(`sha256_document_text`), the value `knowledge.get` returns and `knowledge.dedup_list`
-groups by; stewardship computes no hash of a document. A head is reviewable when the
+stored `content_sha256`, its `user_id` and its `revision`, and never the title or the
+text. The hash is the one the write path stored for the title and the text in their
+canonical form (`sha256_document_text`), the value `knowledge.get` returns and
+`knowledge.dedup_list` groups by; stewardship computes no hash of a document. A head is
+reviewable when the
 document is live, belongs to the namespace itself and stores a hash. Under the Postgres
 authority the newer of the committed head and the ClickHouse row answers, so a document
 committed and not yet delivered reads as it was committed and the call has nothing to
 wait for. A head keeps the whole document row, text included, in one value, and Postgres
 reads all of it to answer one key. The statement is therefore sent the version
 ClickHouse holds of each document and reads the hash only of a head newer than that.
+The revision of such a head is the committed head's own.
 
 The first rule that holds is the state:
 
@@ -117,6 +120,61 @@ A problem says why the named steward cannot act, apart from the state:
 `responsible` is the account that should act: the steward when it is a person with no
 problem, else the namespace's fallback steward when that one has none, else empty. An
 item whose stewardship ended names nobody: its steward's standing is not read.
+
+### Text stored again since the review
+
+A document's hash is taken over its title and text with spacing collapsed, so a write
+that only indents a block keeps the hash and the review stays the review of the live
+content. The stored text is still not the text the reviewer read. A document's review
+therefore stores the revision it read (`target_revision`), and every write of a
+document's text numbers a new revision. An item carries `rewritten_since_review: true`
+when it is a document under stewardship with a reviewable head, its newest review read
+the live hash and stored a revision, and the live revision is later than that one
+(`rewritten_since` in `server/memory/domain/stewardship.py`).
+
+The flag changes nothing else. The state is the one the rules above give (`current`,
+`due`, `overdue`, `correction_requested` or `needs_evidence`), `next_review_at` is the
+same date, and the review is not reopened. It is derived on the read like a state, and
+no read, rank, expiry, pin or authorization path reads it. The next review of the
+document clears it: the answer of `stewardship.review` is built from the head whose
+revision the review stored.
+
+| A write whose text has the reviewed hash                                                                 | Effect                                           |
+| -------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add`                                                | The flag is set.                                 |
+| An ingest's publish                                                                                      | The flag is set.                                 |
+| A source worker's upload at another source revision whose title, text or tags are not exactly the copy's | The flag is set.                                 |
+| A source worker's upload at another source revision of the copy's exact title, text and tags             | Neither: a new row version at the same revision. |
+| `knowledge.update_metadata` with `reindex: true`                                                         | The flag is set: it stores the same text again.  |
+| An edit of the description or the tags without a reindex                                                 | Neither: a new row version at the same revision. |
+| A refresh of the permission lists, a restore                                                             | Neither: a new row version at the same revision. |
+
+An edit of the title, or of a word of the text, changes the hash: the item reads
+`out_of_date` and carries no flag. Two writes store nothing and set no flag, and each is
+answered `unchanged`: a source worker's upload at the source revision the stored copy
+names, with text that has the stored hash, and an entry of `knowledge.bulk_add` with
+`replace: true` whose live document already holds its title, description, text, tags
+and metadata and whose live chunks are that document version's alone. A source worker's
+upload at another source revision of the copy's exact title, text and tags is answered
+`unchanged` too, writes the document row alone at the same revision and sets no flag.
+Both worker cases need a copy with live chunks: one whose chunks never landed is written
+again whole, which sets the flag. Every other byte-identical write of the text sets the
+flag: revisions are compared, not texts. Row versions and write times are not compared,
+because a tag edit, a refresh of the permission lists and a restore write a new row
+version with the text untouched.
+
+A review of a memory never carries the flag and stores no revision: a memory's hash is
+exact, and a confirming review itself writes the memory.
+
+Three limits:
+
+- A review stored without a revision holds -1 and never carries the flag until the item
+  is reviewed again.
+- Under the ClickHouse storage authority two writes of one document's text at the same
+  moment can number one revision. A rewrite that loses that race is not flagged.
+- A review stores the revision that is live when it is recorded. A write of the same
+  words between the reviewer's read and the review is taken as read: the review stores
+  the later revision and the item carries no flag.
 
 ## Assigning
 
@@ -270,16 +328,22 @@ and `counts.nobody_to_act`): the list and the pass share one derivation.
 Work that waits for a decision is counted beside the items, in the brief's `waiting`
 map, zeros included:
 
-| Key                     | Counts                                                                       | Posts a reminder    |
-| ----------------------- | ---------------------------------------------------------------------------- | ------------------- |
-| `proposals_pending`     | The namespace's pending proposals, as `curator.status` counts them.          | Never by itself.    |
-| `proposals_oldest_days` | The whole days the oldest pending proposal has waited, by the store's clock. | At 14 days or more. |
-| `reports_open`          | The open [problem reports](../features/knowledge.md) of the three kinds.     | At one or more.     |
-| `drafts_pending`        | The pending definition drafts and the curator's drafted answers.             | At one or more.     |
+| Key                           | Counts                                                                                                                    | Posts a reminder    |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| `proposals_pending`           | The namespace's pending proposals, as `curator.status` counts them.                                                       | Never by itself.    |
+| `proposals_oldest_days`       | The whole days the oldest pending proposal has waited, by the store's clock.                                              | At 14 days or more. |
+| `reports_open`                | The open [problem reports](../features/knowledge.md) of the three kinds.                                                  | At one or more.     |
+| `drafts_pending`              | The pending definition drafts and the curator's drafted answers.                                                          | At one or more.     |
+| `stale_sections`              | The open marks on the namespace's document sections ([stale documents](../features/living-documents.md#the-stale-list)).  | Never by itself.    |
+| `stale_sections_oldest_days`  | The whole days since the oldest of them opened a part that is not back to the text the section was written against, or 0. | At 14 days or more. |
+| `document_drafts_pending`     | The agents' [document drafts](../features/living-documents.md#reviewing-drafts) that wait for a person.                   | At one or more.     |
+| `document_drafts_oldest_days` | The whole days the oldest of them has waited; absent under one day.                                                       | Never by itself.    |
 
 A queue in daily use always holds some proposal, so the number of pending proposals
 is shown and causes no post; the oldest one causes a post once it has waited the 14
-days a review is due in.
+days a review is due in. Open marks are counted the same way: the number holds moved
+code and labelled body changes too, so the objective words it as "3 document sections to
+recheck (oldest 15 days)", and only the age of the oldest mark that alarms causes a post.
 
 Three more keys come from the newest row of
 [the finding counts](curator.md#the-finding-counts) the curator's scheduled pass stored
@@ -432,8 +496,10 @@ while the namespace owns the inbox, a link to its task.
 
 On the Tasks page a reminder's panel shows the objective, the counts above zero under
 **When posted** with the time the task was posted, the accounts that should act with
-their number of items, and a link to the Stewardship tab. The counts are those of the
-moment the task was posted and are not refreshed. While it is blocked a reminder offers
+their number of items, and a link to the Stewardship tab. Each count the objective has
+words for is labelled in words, in the objective's order, and `findings_not_stored` is a
+sentence under the counts, not a number. The counts are those of the moment the task was
+posted and are not refreshed. While it is blocked a reminder offers
 two moves: **Dismiss**, which is `task.wont_do` with the reason `dismissed` and asks
 for none, and **Cancel task**. A drag onto Closed dismisses it. The page offers no
 Unblock and no Reopen, which would move the task to To do where an agent's `task.pull`
@@ -473,7 +539,8 @@ transition, and no brief.
 **Erasure.** A namespace erasure deletes a reminder with the namespace's other tasks
 (`tasks.delete`). A user erasure deletes every row version of each reminder whose
 `brief.accounts` lists the user under any spelling the directory ties to them
-(`tasks.reminder_delete`), in every namespace of the org, as one mutation under the
+(`tasks.person_delete`, which also deletes the questions addressed to the user or
+posted by their token), in every namespace of the org, as one mutation under the
 lease the namespace step holds. The reminder is deleted whole, with the other accounts
 it names. Its events stay: they hold no brief. An event of a transition a person made
 holds that person's principal, reason and note, as any task's event does. A transition
@@ -521,6 +588,11 @@ under a memory's name; the same rule says what an operator sees meanwhile. After
 rollback, an erasure the older build runs leaves the rows; the
 [rollback note](../operations/upgrades.md#rollback) says what to run again.
 
+A build without the `target_revision` column writes a review that stores no revision
+and serves an item without `rewritten_since_review`; such a review never carries the
+flag on any build (rule 196). No write is held for it: the older reader ignores the
+column and the older writer's default is the value that flags nothing.
+
 A build without the `reminder_inbox` column resets a namespace's inbox to none on a
 `namespace.register` it serves, does not reserve the reminder's kind and has no
 user-erasure step for it, so the reminder pass posts nothing until every live replica
@@ -547,7 +619,7 @@ holds for a build without the `sources_withheld` key and a source with withheld 
 - `server/memory/store/stewardship.py` — every statement on the table.
 - `server/identity/app/direct_roles.py` — the direct grant of each subject.
 - `server/erasure/store/steps_ledgers.py` — `delete_stewardship_by_namespace`,
-  `scrub_stewardship_by_user`, `delete_reminder_tasks_by_user`.
+  `scrub_stewardship_by_user`, `delete_person_tasks_by_user`.
 - `server/tasks/domain/reminders.py` — the reminder's kind, poster and migration.
 - `server/memory/workers/namespace_reminder.py`, `server/memory/app/reminders.py` — the
   worker and its pass; `server/memory/domain/reminders.py` — the week, what waits and

@@ -16,9 +16,11 @@ re-applying the same delta converges to the same live set.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from collections.abc import Callable, Generator
+from contextlib import AbstractAsyncContextManager
 from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
@@ -30,9 +32,18 @@ from server.code.store.index import CodeRepo, build_row
 from server.workers import pass_context
 
 DELTA_VERSION = 1
-# The delta versions this build applies. A version-2 delta lists skipped files, whose
-# stale marks a build that applies version 1 only does not write, so that build refuses it.
+# The delta versions this build applies from a harness's delta file, which the worker
+# or CLI reading it applies as its own tier. A version-2 delta lists skipped files,
+# whose stale marks a build that applies version 1 only does not write, so that build
+# refuses it.
 DELTA_VERSIONS = (1, 2)
+# An upload's versions add the JVM tier's (`scip_commit_jvm`, skipped files or not): a
+# build that applies versions 1 and 2 only would apply it as the C++ tier's
+# (`watermark_key_for` reads an unknown producer as scip-clang), so it refuses it. Only
+# an upload, whose producer names its tier, carries it.
+UPLOAD_DELTA_VERSIONS = (*DELTA_VERSIONS, 3)
+# not a setting: the last second a ClickHouse DateTime holds (2106-02-07 06:28:15 UTC).
+INDEXED_AT_MAX = 2**32 - 1
 
 
 class ScipSymbol(BaseModel):
@@ -76,10 +87,14 @@ class ScipFile(BaseModel):
 
 
 # Producer capabilities a delta may declare. `ctor_calls`: a FULL index converted with
-# its source, so every file's constructor calls through factories are in the delta; the
-# apply records it in code_index_state (`scip_ctor_calls`) and the read side stops
-# labelling a constructor's empty answer `ctor_edges_absent` for scip-covered seeds.
+# its source, so every file's constructor calls through factories are in the delta; a
+# `clang`-tier apply records it in code_index_state (`scip_ctor_calls`) and the read side
+# stops labelling a constructor's empty answer `ctor_edges_absent` for scip-covered seeds.
+# `full`: a C++ index converted whole. Such a delta speaks for the namespace's
+# constructor calls whether it claims them or not: without `ctor_calls` its `clang`-tier
+# apply records "0", which withdraws an earlier claim.
 FEATURE_CTOR_CALLS = "ctor_calls"
+FEATURE_FULL = "full"
 STATE_SCIP_CTOR_CALLS = "scip_ctor_calls"
 
 
@@ -91,6 +106,14 @@ class ScipDelta(BaseModel):
     delta_version: int = DELTA_VERSION
     # a commit is a sha (40 or 64 hex); the header stays small for the whole apply
     commit: str = Field(max_length=64)
+    # Unix seconds when the fast tier reached `commit`, on the clock of the server
+    # process that wrote the fast tier's rows, the one that also stamps
+    # `code_files.created_at` (the JVM harness reads it with git_head); 0 for none.
+    # The apply writes it as the watermark's time: a fast-tier file rewritten for a
+    # later commit while the build ran reads as stale against it (`scip_stale_paths`).
+    # Bounded by the DateTime column that holds it, so a value it cannot hold fails
+    # the parse, before a row.
+    indexed_at: int = Field(default=0, ge=0, le=INDEXED_AT_MAX)
     base: str = Field(default="", max_length=64)
     files: list[ScipFile] = Field(default_factory=list)
     deleted_files: list[str] = Field(default_factory=list)
@@ -124,6 +147,7 @@ class ScipApplyStats(BaseModel):
     symbols_new: int = 0
     symbols_tombstoned: int = 0
     ctor_calls_recorded: bool = False
+    ctor_calls_withdrawn: bool = False
     edges_new: int = 0
     edges_tombstoned: int = 0
     edges_dropped_declarations: int = 0
@@ -242,11 +266,19 @@ def _has_round_reads(repo: Any) -> bool:
 
 
 async def apply_delta(
-    repo: CodeRepo, org: str, ns: str, delta: _Delta, *, tier: str
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    delta: _Delta,
+    *,
+    tier: str,
+    leased: Callable[[], AbstractAsyncContextManager[Any]] = contextlib.nullcontext,
 ) -> ScipApplyStats:
     """Apply `delta` a round of files at a time, each round read off the event loop;
     its deleted paths go last. `tier` is the compiler tier the delta comes from: its
-    skipped files are marked stale under it (`_mark_stale`)."""
+    skipped files are marked stale under it (`_mark_stale`). Each write phase (a round,
+    the stale marks, each constructor-call record) runs in `leased()`: a caller that
+    holds a job renews it there and bounds the phase's inserts by the renewed lease."""
     stats = ScipApplyStats()
     skipped_paths = set(delta.skipped_files)
     prefixes = _indexable_prefixes(org, ns)
@@ -273,6 +305,17 @@ async def apply_delta(
         # defined, so a key diff against it would tombstone those rows. They stay.
         return path not in skipped_paths
 
+    cxx = tier == "clang"  # only scip-clang's converter speaks for constructor calls
+    claims = cxx and FEATURE_CTOR_CALLS in delta.features
+    if cxx and FEATURE_FULL in delta.features and not claims:
+        # A full run that withholds the claim, for any reason, withdraws it. No source, or a
+        # document the scan missed outside its files, leaves no stale mark to stand in; a
+        # skipped document leaves marks, but the claim waits, as the converter's does, for a
+        # full run that skips none. Before the rounds, as a claim is recorded after them: a
+        # run without the claim that stops partway leaves no claim over what it wrote.
+        async with leased():
+            await _record_ctor_calls(repo, org, ns, delta.commit, "0")
+        stats.ctor_calls_withdrawn = True
     rounds = delta.rounds(APPLY_ROUND_FILES, keep)
     reading = False
     refreshed: set[str] = set()
@@ -293,7 +336,8 @@ async def apply_delta(
             if not batch:
                 continue
             refreshed.update(f.path for f in batch)
-            await _apply_files(repo, org, ns, delta.commit, batch, stats)
+            async with leased():
+                await _apply_files(repo, org, ns, delta.commit, batch, stats)
             del batch  # freed before the next round is read
     finally:
         # a failed apply releases the read's file now; a read cancelled while it runs in
@@ -305,28 +349,35 @@ async def apply_delta(
     # file would come to clear it
     skipped = {p for p in delta.skipped_files if not out_of_scope(p) and not refused(p)}
     refreshed |= {p for p in marked if out_of_scope(p) or refused(p)}
-    await _mark_stale(repo, org, ns, tier, delta.commit, skipped, refreshed, marked)
-    if FEATURE_CTOR_CALLS in delta.features:
-        check_held()
-        await repo.set_state(
-            org,
-            ns,
-            STATE_SCIP_CTOR_CALLS,
-            "1",
-            detail=json.dumps({"commit": delta.commit, "at": int(time.time())}),
-        )
+    async with leased():
+        await _mark_stale(repo, org, ns, tier, delta.commit, skipped, refreshed, marked)
+    if claims:
+        async with leased():
+            await _record_ctor_calls(repo, org, ns, delta.commit, "1")
         stats.ctor_calls_recorded = True
     return stats
+
+
+async def _record_ctor_calls(repo: Any, org: str, ns: str, commit: str, value: str) -> None:
+    """`scip_ctor_calls` at `commit`: "1" records the claim, "0" withdraws it."""
+    check_held()
+    await repo.set_state(
+        org,
+        ns,
+        STATE_SCIP_CTOR_CALLS,
+        value,
+        detail=json.dumps({"commit": commit, "at": int(time.time())}),
+    )
 
 
 async def _gone_at(org: str, ns: str, commit: str, paths: set[str]) -> set[str]:
     """The marked `paths` with no file at `commit` in the entry's mirror. Empty when the
     mirror cannot say (no entry, no mirror, a commit it lacks, a failed or short read),
-    so a failed read keeps every mark. A mark is keyed by the `replace` decoding of its
-    path, which no byte-exact lookup can match when the name is not UTF-8, so a path
-    `cat-file` does not find is asked of the tree, whose names decode to the same keys.
-    The tree answers its blobs only: a path holding a gitlink is not a source file, and a
-    mark kept there outlives every read that could answer it."""
+    so a failed read keeps every mark. A path holding a line break, which `cat-file`
+    cannot take, is asked of the tree, and the tree answers its blobs only: a path holding
+    a gitlink is not a source file, and a mark kept there outlives every read that could
+    answer it. The tree's names decode with `replace`, so such a path also reads as
+    present while the tree holds a name that is not UTF-8 and decodes to it."""
     if not paths or not commit:
         return set()
     try:
@@ -337,10 +388,10 @@ async def _gone_at(org: str, ns: str, commit: str, paths: set[str]) -> set[str]:
         if cfg is None or not cfg.git_dir or not await gitrepo.has_commit(cfg.git_dir, commit):
             return set()
         asked = {p for p in paths if "\n" not in p and "\r" not in p}
-        missing = set(paths) - await gitrepo.blob_paths_at(cfg.git_dir, commit, asked)
-        if not missing:
-            return set()
-        return missing - set(await gitrepo.ls_tree(cfg.git_dir, commit))
+        gone = asked - await gitrepo.blob_paths_at(cfg.git_dir, commit, asked)
+        if unasked := set(paths) - asked:
+            gone |= unasked - set(await gitrepo.ls_tree(cfg.git_dir, commit))
+        return gone
     except Exception:  # noqa: BLE001 — a failed read can only keep a mark
         return set()
 

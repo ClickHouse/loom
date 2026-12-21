@@ -5,10 +5,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.core.tag_sql import tag_predicate
-from server.memory.app.search_tag_filter import request_hard_tags as _request_hard_tags
+from server.core.vectors.search_settings import vector_search_settings
 from server.memory.app.served_superseded import served_flags as _served
-from server.memory.domain.search_sql import agent_filter, agent_or_shared_predicate
+from server.memory.domain.search_sql import (
+    agent_filter,
+    agent_or_shared_predicate,
+    attested_copy_sql,
+    hard_tag_where,
+)
 from server.memory.domain.temporal_sql import served_status_sql
 
 # A memory key's parts as the key-match arm stems them: split at `_` and at the six ASCII
@@ -49,6 +53,14 @@ def _live_window_where(input: Any, alias: str = "e") -> list[str]:
     ]
 
 
+def _attested_where(input: Any, alias: str = "e") -> list[str]:
+    """The fact leg's `reviewed_only` narrowing (`memory/domain/search_sql._build_where`),
+    on an additive arm: none without the field."""
+    if not getattr(input, "reviewed_only", False):
+        return []
+    return [attested_copy_sql(alias)]
+
+
 def _anchor_pool_where(input: Any, params: dict[str, Any]) -> list[str]:
     """Identity predicates of the entity/temporal anchor pool: the fact leg's identity, the
     query's embedding model, the served statuses, the agent (own rows plus shared), the run and
@@ -74,18 +86,31 @@ def _anchor_pool_where(input: Any, params: dict[str, Any]) -> list[str]:
         parts.append("e.run_id = {run_id:String}")
         params["run_id"] = run_id
     # The hard tag filter the fact leg carries, on this leg too.
-    hard_tags = _request_hard_tags(input)
-    if hard_tags:
-        parts.append(tag_predicate("e"))
-        params["tags"] = hard_tags
-    return parts + _live_window_where(input) + _read_scope_where(input, params)
+    parts += hard_tag_where(input, params)
+    return (
+        parts
+        + _attested_where(input)
+        + _live_window_where(input)
+        + _read_scope_where(input, params)
+    )
 
 
-def anchor_pool_sql(where_sql: str) -> str:
+def anchor_pool_sql(where_sql: str, limit: int) -> str:
     """The entity / temporal anchor pool's statement: tags selected, plus the row's identity
     and scope so the post-fusion belt can judge the row in process. `where_sql` is
-    `_anchor_pool_where` plus the anchor terms."""
-    return f"""
+    `_anchor_pool_where` plus the anchor terms; `limit` is the pool's size, the value the
+    caller binds to `{limit}`, which sets the shortlist a codes-first read rescores.
+
+    Exact, one sort takes the pool: by distance, then in row order, so rows that hold one
+    value, which tie on distance, are taken in row order, and the sort keeps no more rows
+    than the pool has. A second sort key is a shape the codes-first read does not serve
+    (`vector_search_settings`), so where the codes apply the inner read ranks by the bare
+    distance alone and the outer one puts the rows it took in row order where they tie. It
+    returns the rows its codes kept: of rows that hold one value any number can be missing,
+    wherever they rank, as on every codes-first read."""
+    codes_sql = vector_search_settings(limit=limit, table="loom.memory_embeddings")
+    if not codes_sql:
+        return f"""
                 SELECT e.memory_key AS memory_key,
                        e.memory_type AS memory_type,
                        e.content_excerpt AS content_excerpt,
@@ -108,6 +133,35 @@ def anchor_pool_sql(where_sql: str) -> str:
                 ORDER BY cosineDistance(e.embedding, {{qv:Array(Float32)}}) ASC,
                          e.agent, e.user_id, e.session_id, e.memory_key
                 LIMIT {{limit:UInt32}}
+            """
+    return f"""
+                SELECT * EXCEPT (distance)
+                FROM (
+                    SELECT e.memory_key AS memory_key,
+                           e.memory_type AS memory_type,
+                           e.content_excerpt AS content_excerpt,
+                           cosineDistance(e.embedding, {{qv:Array(Float32)}}) AS distance,
+                           1.0 - distance AS similarity,
+                           toString(coalesce(e.temporal_anchor, toDateTime(0))) AS temporal_anchor,
+                           e.temporal_confidence AS temporal_confidence,
+                           toString(coalesce(e.valid_at, toDateTime(0))) AS valid_at,
+                           e.session_id AS session_id,
+                           ifNull(e.source_resource_id, '') AS source_resource_id,
+                           e.tags AS tags,
+                           e.agent AS agent,
+                           e.user_id AS user_id,
+                           e.version AS version,
+                           e.status AS status,
+                           e.content_sha256 AS content_sha256,
+                           e.scope AS scope
+                    FROM loom.memory_embeddings AS e FINAL
+                    WHERE {where_sql}
+                    ORDER BY distance ASC
+                    LIMIT {{limit:UInt32}}
+                )
+                -- the rows the codes kept: those that tie on distance go in row order
+                ORDER BY distance ASC, agent, user_id, session_id, memory_key
+                {codes_sql}
             """
 
 
@@ -235,6 +289,8 @@ def key_match_component_sql(where_sql: str) -> str:
                    user_id, session_id, created_at, valid_at, temporal_anchor, invalid_at,
                    -- liveness window (`_live_window_where`)
                    expires_at, valid_to,
+                   -- `reviewed_only` narrowing (`_attested_where`)
+                   verified,
                    arrayMap(t -> stem(t, 'en'),
                             {KEY_PARTS}) AS key_stems,
                    arrayCount(t -> has({{stems:Array(String)}}, t), key_stems) AS matched,
@@ -272,11 +328,13 @@ def _key_match_where(input: Any, params: dict[str, Any]) -> list[str]:
         # without it the key-match arm would read past the run
         where.append("e.run_id = {run_id:String}")
         params["run_id"] = str(input.run_id)
-    hard_tags = _request_hard_tags(input)
-    if hard_tags:
-        where.append(tag_predicate("e"))
-        params["tags"] = hard_tags
-    return where + _live_window_where(input) + _read_scope_where(input, params)
+    where += hard_tag_where(input, params)
+    return (
+        where
+        + _attested_where(input)
+        + _live_window_where(input)
+        + _read_scope_where(input, params)
+    )
 
 
 def _digest_descent_where(input: Any, params: dict[str, Any]) -> list[str]:
@@ -304,11 +362,13 @@ def _digest_descent_where(input: Any, params: dict[str, Any]) -> list[str]:
         # descent reads only its own
         where.append("run_id = {run_id:String}")
         params["run_id"] = str(input.run_id)
-    hard_tags = _request_hard_tags(input)
-    if hard_tags:
-        where.append(tag_predicate(""))
-        params["tags"] = hard_tags
-    return where + _live_window_where(input, alias="") + _read_scope_where(input, params, alias="")
+    where += hard_tag_where(input, params, alias="")
+    return (
+        where
+        + _attested_where(input, alias="")
+        + _live_window_where(input, alias="")
+        + _read_scope_where(input, params, alias="")
+    )
 
 
 def digest_descent_sql(where_sql: str) -> str:

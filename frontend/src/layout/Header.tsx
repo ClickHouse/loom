@@ -22,10 +22,13 @@ const HeaderSearch = lazy(() => loadHeaderSearch().then((m) => ({ default: m.Hea
 import { PendingApprovalsBell } from "../components/PendingApprovalsBell";
 import { TaskInboxBell } from "../components/TaskInboxBell";
 import { IconButton } from "../components/IconButton";
-import { Unavailable } from "../components/ui";
+import { Unavailable } from "../components/ui/Unavailable";
 import { Tip } from "../components/ui/Tooltip";
 import { useMedia } from "../lib/useMedia";
+import { adminRoleLabel } from "../lib/role";
+import { openOrg, openedOrg } from "../lib/openedOrg";
 import { NO_NAMESPACE_PICKED, canWrite, needsRole, useNamespaceRole } from "../lib/namespaceRole";
+import { isMemoryNamespace } from "../lib/namespace";
 import { MenuTrigger } from "../components/ui/Menu";
 import { forgetAssistantConversations } from "../lib/assistantStorage";
 import { openNewDialog, useNewDialogs } from "../lib/newDialogs";
@@ -47,7 +50,8 @@ import { AssistantLauncher } from "./AssistantLauncher";
  * (layout/AssistantLauncher.tsx). "New" shows its word from lg and below it its icon with a
  * tooltip; below md it is in the More sheet instead (layout/MobileMore.tsx), whose dialogs
  * the header still mounts. It is disabled with a tooltip when the caller's role on the
- * namespace is viewer, or when no namespace is picked.
+ * namespace is viewer, or when no namespace is picked, and not drawn on a code or tracker
+ * namespace.
  */
 export function Header() {
   const whoami = useStore((s) => s.whoami);
@@ -65,11 +69,16 @@ export function Header() {
   useEffect(() => {
     if (libraryElsewhere) useNewDialogs.setState({ document: false });
   }, [libraryElsewhere]);
-  // Both dialogs add to the picked namespace: a Back to no pick closes them.
+  // Both dialogs add to the picked namespace, and only a memory namespace takes them: no code
+  // or tracker namespace takes a memory from the dashboard, a repository adds its documents
+  // from its card, and a tracker namespace holds none. New is not drawn on one; a Back to
+  // one, or to no pick, closes them.
+  const myNamespaces = useStore((s) => s.myNamespaces);
   const namespace = identity?.namespace;
+  const takesNew = isMemoryNamespace(namespace ?? "", myNamespaces);
   useEffect(() => {
-    if (!namespace) useNewDialogs.setState({ memory: false, document: false });
-  }, [namespace]);
+    if (!takesNew) useNewDialogs.setState({ memory: false, document: false });
+  }, [takesNew]);
   const [mobileSearch, setMobileSearch] = useState(false);
   const role = useNamespaceRole(identity?.namespace);
   // New adds to the picked namespace: with none picked there is nowhere to add.
@@ -77,11 +86,15 @@ export function Header() {
     ? NO_NAMESPACE_PICKED
     : canWrite(role)
       ? null
-      : needsRole("writer", identity.namespace);
+      : needsRole("writer", identity.namespace, whoami, role);
 
   const authOff = isAuthDisabled();
   // With auth off nobody signs in: the page acts as the server's single user.
   const who = authOff ? "Sign-in is off. Acting as" : "Signed in as";
+  const adminRole = authOff ? null : adminRoleLabel(whoami);
+  // The org the page reads: a platform admin's opened org, else the token's own.
+  const opened = openedOrg(whoami);
+  const shownOrg = opened ?? whoami?.org;
 
   const onLogout = () => {
     const out = signOut();
@@ -137,6 +150,7 @@ export function Header() {
 
         {identity &&
           newShown &&
+          (takesNew || !namespace) &&
           (newReason ? (
             <DisabledNew reason={newReason} />
           ) : (
@@ -197,7 +211,7 @@ export function Header() {
 
         {whoami && (
           <Menu
-            label={`${who} ${whoami.subject}, org ${whoami.org}`}
+            label={`${who} ${whoami.subject}, org ${shownOrg}${adminRole ? `, ${adminRole}` : ""}`}
             trigger={
               <button
                 type="button"
@@ -207,7 +221,7 @@ export function Header() {
                 <Avatar text={(whoami.subject || "?").charAt(0)} aria-hidden="true" />
                 <span className="hidden xl:grid min-w-0 max-w-32 text-left" aria-hidden="true">
                   <span className="truncate text-xs font-medium text-text">{whoami.subject}</span>
-                  <span className="truncate text-xs text-text-muted">{whoami.org}</span>
+                  <span className="truncate text-xs text-text-muted">{shownOrg}</span>
                 </span>
               </button>
             }
@@ -217,9 +231,15 @@ export function Header() {
               <div className="px-4 py-2">
                 <div className="text-xs text-text-muted">{who}</div>
                 <div className="text-sm font-medium text-text truncate">{whoami.subject}</div>
-                <div className="text-xs text-text-muted mt-0.5 truncate">{whoami.org}</div>
+                <div className="text-xs text-text-muted mt-0.5 truncate">{shownOrg}</div>
+                {adminRole && <div className="text-xs font-medium text-text mt-0.5">{adminRole}</div>}
               </div>
             </Dropdown.Group>
+            {opened && (
+              <Dropdown.Item onSelect={() => openOrg(null)}>
+                <ItemLabel icon="arrow-left">Back to org {whoami.org}</ItemLabel>
+              </Dropdown.Item>
+            )}
             <Dropdown.Item onSelect={() => useStore.getState().setView("setup")}>
               <ItemLabel icon="gear">Settings</ItemLabel>
             </Dropdown.Item>

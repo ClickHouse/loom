@@ -513,6 +513,37 @@ async def test_another_rows_demote_retires_its_vector_first_above_its_row(
     assert all(v >= ahead + 2 for _, v in steps) and store["claims"] == []
 
 
+async def test_a_demote_records_before_its_first_write_and_a_missing_key_records_nothing(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restore to a point before the demote would share the memory again: the record of
+    its removal is written before the vector or the row goes."""
+    from server.core.store import governance_outbox
+    from server.memory.api.models_lifecycle import MemoryDemoteInput
+
+    store["heads"] = {"arr_note": _shared_row("arr_note", "semantic", 5)}
+    steps: list[Any] = []
+
+    async def record(rows: list[dict[str, Any]], **_k: Any) -> None:
+        steps.extend((r["kind"], json.loads(r["body"])) for r in rows)
+
+    async def retire(*_a: Any, **_k: Any) -> None:
+        steps.append("vector")
+
+    async def tombstone(_row: dict[str, Any]) -> None:
+        steps.append("row")
+
+    monkeypatch.setattr(settings, "document_object_store", "s3")  # a journal store
+    monkeypatch.setattr(governance_outbox, "insert_ch", record)
+    monkeypatch.setattr(shared, "tombstone_shared_embedding", retire)
+    monkeypatch.setattr(shared, "insert_shared_row", tombstone)
+    for key in ("arr_note", "never_promoted"):
+        await promote.handle_memory_demote(
+            MemoryDemoteInput(org="o", namespace="n", memory_key=key)
+        )
+    assert steps == [("memory.demote", {"memory_keys": ["arr_note"]}), "vector", "row"]
+
+
 async def test_another_rows_vector_shares_its_rows_version(
     store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -703,6 +734,7 @@ async def test_lineage_matches_no_candidate_by_time_for_a_definition(
 ) -> None:
     from server.memory.api.models_graph import MemoryLineageInput
     from server.memory.app import dedup
+    from server.memory.store import learnings as learnings_repo
 
     async def fetch(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {
@@ -722,7 +754,7 @@ async def test_lineage_matches_no_candidate_by_time_for_a_definition(
         raise AssertionError("a definition records no candidate to match by time")
 
     monkeypatch.setattr(shared, "fetch_shared", fetch)
-    monkeypatch.setattr(shared, "find_candidate_for_promotion", by_time)
+    monkeypatch.setattr(learnings_repo, "find_candidate_for_promotion", by_time)
     out = await dedup.handle_memory_lineage(
         MemoryLineageInput(org="o", namespace="n", agent="-", memory_key=KEY)
     )

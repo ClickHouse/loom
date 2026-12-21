@@ -5,7 +5,7 @@ seo:
 
 # Issue duplicate checks and regression candidates for agents
 
-With `LOOM_TRACKER_ORG` set and a registered source, Loom lets agents check whether a bug is already reported and rank changes that may
+With a registered source, Loom lets agents check whether a bug is already reported and rank changes that may
 have introduced a regression, using tracker records and indexed PR history.
 For a repository
 with indexed PR history and no tracker, use
@@ -47,7 +47,7 @@ so the source's own tables and columns do not need those names.
 Optional structured records enable more operations: incidents, support cases, chat
 threads, component-risk snapshots, releases and release health, version history, CI
 checks, cloud instances and their relationships. These are typed table records, not file
-attachments. PDFs, Office files and arbitrary documents belong in the Library plane;
+attachments. PDFs, Office files and arbitrary documents belong in the knowledge plane;
 link their URLs from tracker rows when an issue needs to cite them.
 
 A repository may link several tracker namespaces in order. Number lookups use the first
@@ -61,10 +61,10 @@ A tracker is read through **tracker namespaces** (directory rows of `kind = trac
 Each names its source and the `repos` (`Org/repo` prefixes of `source_id`) it may read; a
 repository not listed is never read.
 
-| Kind       | Reads                                                                                                         | Join policy                    |
-| ---------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| standard   | adds `is_private = 0` to every statement; refuses `core_incidents`, `support_cases`, `slack_threads` outright | `open` (default) or `approval` |
-| restricted | private rows too; every read needs a token that names the namespace plus a live direct grant                  | `approval`                     |
+| Kind       | Reads                                                                                                                                               | Join policy                    |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| standard   | the public rows of its `repos`; refuses the [restricted-only tables](record-contract.md#public-and-private)                                         | `open` (default) or `approval` |
+| restricted | the private rows its declared audience reaches, and nothing without one; every read needs a token that names the namespace plus a live direct grant | `approval`                     |
 
 Readers join with `namespace.join` (`role: "viewer"`): an open namespace admits at once,
 service accounts included. A restricted one takes no join from a reader with no grant or
@@ -76,8 +76,9 @@ access model is in
 
 ## The operations
 
-All tracker ops take `org` (default `LOOM_TRACKER_ORG`) and a required `namespace`: a
-tracker namespace, or a code namespace bound to one. Over MCP each op is a `loom_<op>` tool
+All tracker ops take `org` (default: the caller's) and a required `namespace`: a
+tracker namespace, or a code namespace bound to one. Each org has its own tracker
+sources and namespaces, and a call reads only its own org's. Over MCP each op is a `loom_<op>` tool
 (`loom_tracker_duplicate_check`). The `tracker` toolset lists the question ops;
 `tracker.contract` and `tracker.source.*` are callable by name.
 
@@ -153,8 +154,8 @@ stored logistic fit:
 
 `none` means "no calibrated evidence of a duplicate", not "not reported"; read the
 `related` list anyway. Addressed to a code namespace, the check reads every tracker the
-caller may read, the bound one first, up to `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES`
-(default 4), and names each item's namespace.
+caller may read, the bound one first and no other soft-deleted one, up to
+`LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES` (default 4), and names each item's namespace.
 
 ### Bisect
 
@@ -300,11 +301,58 @@ reads no tracker until an admin of the tracker links it with `code.repo.set_sour
 Links are never guessed from names, and a link belongs to one org: two orgs can hold the
 same code namespace name, and a link set in one never applies in the other. The gate runs
 again for the caller on the bound namespace, so a restricted tracker bound to a public
-repository stays closed to anyone the gate refuses. `tracker.binding` reports what a
-namespace resolves to; unbound, refused and "no tracker" are the same answer
-(`kind: "none"`), so a refusal reveals nothing.
+repository stays closed to anyone the gate refuses, and a search or an answer that read
+it is kept out of the caches the repository's readers share
+([restricted namespaces](../../architecture/security.md#restricted-namespaces)).
+`tracker.binding` reports what a namespace resolves to; unbound, refused and "no tracker"
+are the same answer (`kind: "none"`), so a refusal reveals nothing.
+
+## What fills a tracker
+
+Loom reads a tracker's database and never writes it. Something else writes the issues
+and pull requests:
+
+- the tracker feed, `loom tracker-feed sync`, run on a schedule on a host, for
+  [GitHub](github-feed.md) or [Linear](linear-feed.md);
+- or a job of the team's own, which writes rows of the [record contract](record-contract.md).
+
+After each `sync` the feed records how the run ended, and `tracker.source.list` answers
+it as `feed` on the source's row:
+
+| Key           | Value                                                                    |
+| ------------- | ------------------------------------------------------------------------ |
+| `provider`    | `github` or `linear`; empty when the run could not read it               |
+| `last_run_at` | When the run ended, as the feed host's clock read it, in UTC             |
+| `ok`          | Whether the run ended without an error                                   |
+| `error`       | Empty for a run that ended without an error, else one of the codes below |
+
+| `error`      | The run ended because                                                                                                            |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| `credential` | the provider refused the feed's credential: GitHub answered that the token expired or was revoked, or Linear refused the API key |
+| `provider`   | the provider did not answer, or answered with a status or in a form the feed refuses                                             |
+| `capacity`   | the run reached its page limit before it could move on                                                                           |
+| `refused`    | one of the feed's own checks refused its settings, a credential or the record                                                    |
+| `timeout`    | the run passed its time limit                                                                                                    |
+| `internal`   | of any other error, a busy writer lease included; the job's output names it                                                      |
+
+The report holds a provider name, a time and a code. It never holds the error's text, a
+repository, a host or a token. There is one report per source: the last run of any of
+its repositories replaces it. `feed` is `null` when no run was reported, which is also
+what a source filled by the team's own job answers, and the key is absent when the
+report could not be read. `init`, `configure`, `documents` and `ignore` report nothing,
+and a `sync` refused before its source is known to be registered reports nothing either.
+
+On the Repositories page a tracker read through Loom's views that has no reported run,
+and whose counts show no issue and no pull request, is marked _Nothing fills it yet_, in
+the Trackers list and on the repository's card. The counts come from a standard
+namespace's view, so a tracker with only restricted namespaces is never marked. A
+maintainer's Settings on the card show the provider, the last run and the last error.
+Retiring the source clears the report.
 
 ## Adding a tracker from the dashboard
+
+Adding a tracker registers a database for Loom to read;
+[what fills a tracker](#what-fills-a-tracker) says what writes its rows.
 
 Any signed-in org member can add a tracker from the Trackers list on the Repositories
 page, while `LOOM_TRACKER_SELF_SERVICE_ENABLED` is on (default) and the org holds fewer
@@ -320,7 +368,6 @@ operator's form are in [adding a tracker source](record-contract.md#adding-a-tra
 
 | Setting                                                      | Default  | Effect                                                                                                                                                                           |
 | ------------------------------------------------------------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_TRACKER_ORG`                                           | `""`     | the org tracker namespaces belong to; empty = no tracker namespace serves                                                                                                        |
 | `LOOM_TRACKER_LIVE_SERVE`                                    | on       | kill switch: off = every tracker read answers `tracker_unavailable`                                                                                                              |
 | `LOOM_TRACKER_LIVE_BUDGET_MS`, `LOOM_TRACKER_LIVE_TIMEOUT_S` | 300, 1.5 | caller-side budget of a read that names none, and its remote `max_execution_time` ([across a WAN](../../guides/performance-tuning.md#tracker-and-enrichment-reads-across-a-wan)) |
 | `LOOM_TRACKER_CIRCUIT_FAILURE_THRESHOLD`, `_COOLDOWN_S`      | 3, 120   | consecutive failures that open a source's breaker, and how long it stays open                                                                                                    |
@@ -344,13 +391,20 @@ Thresholds, legs, judge, rerank, bisect scope and test-signal settings are in th
   namespace borrows the org's standard fit.
 - **The vector leg lags by at most one pass**, and a query-time catch-up embeds items
   changed since the pass within `LOOM_TRACKER_SIMILAR_CATCH_UP_BUDGET_MS`.
-- **Absent tables answer `not_provided`.** Incidents, releases, CI checks and the other
-  optional tables are read only when the source provides them.
+- **A template answers `not_provided` for what a source lacks.** A `tracker.answer`
+  template answers `not_provided`, never `empty`, naming each input it decides on that
+  the source lacks or fills with a default, such as the file list `prs_touching` reads. A
+  part of an answer is left out and named under `parts_not_provided`: on a source without
+  `github_issues.has_test` the bug board's `untested` is null in every cell, never a
+  count. `tracker.source.check` and `tracker.contract` with `source` report each
+  template's readiness ([optional tables](record-contract.md#optional-tables)).
 
 ## Related
 
 - [GitHub feed](github-feed.md): maintain a team-owned record with a scheduled CLI job
 - [Linear feed](linear-feed.md): copy a Linear team into the same kind of record
+- [Post task results to GitHub or Linear](../../guides/post-task-results.md): results go
+  back through the team's own receiver; Loom reads trackers only
 - [Record contract](record-contract.md): tables, columns, aliases, mapping mode, sources
 - [History and PRs](../code-index/history-and-prs.md): the code-plane ops that read a tracker
 - [Adding repositories](../code-index/repositories.md)

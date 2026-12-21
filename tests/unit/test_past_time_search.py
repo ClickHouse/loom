@@ -25,6 +25,17 @@ from tests.unit.test_past_time_read import INSTANTS, KEY, NOW, _bounds, _head, _
 A, B, C = (("a", "-", "-", key) for key in ("alpha", "beta", "gamma"))
 
 
+@pytest.fixture(autouse=True)
+def _every_head_has_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scopes these tests stub hold a history row of every head. A test of a head
+    the history holds no row of sets its own heads."""
+
+    async def _none(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(reads.store, "heads_behind", _none)
+
+
 def test_fuse_orders_by_reciprocal_rank() -> None:
     """A key both legs return outranks a key one leg returns; a missing leg adds 0; a
     key only the words leg returned has no distance; ties break by key."""
@@ -68,7 +79,7 @@ def _one_key_held(monkeypatch: pytest.MonkeyPatch, embedder: _Embedder) -> list[
         sent.append(measure)
         return [Candidate(KEY, "abc", 0.2 if measure == "value_distance" else 2.0)]
 
-    async def _no_codes() -> str:
+    async def _no_codes(_limit: int) -> str:
         return ""
 
     async def _shares_nothing(*_a: Any) -> reads.SharedSet:
@@ -104,6 +115,53 @@ async def test_embedder_down_words_leg_answers(monkeypatch: pytest.MonkeyPatch) 
     assert sent == ["value_distance", "score"]
     assert [h.matched_on for h in out.results] == ["vector"] and out.degraded == []
     assert out.coverage is not None and out.coverage.complete is True
+
+
+@pytest.mark.parametrize(("agent", "noted"), [("*", False), ("-", False), ("cc", True)])
+async def test_a_past_time_search_narrowed_to_an_agent_says_so_when_it_abstains(
+    monkeypatch: pytest.MonkeyPatch, agent: str, noted: bool
+) -> None:
+    from tests.unit.test_search_abstain_score_contract import AGENT_NOTE
+
+    _one_key_held(monkeypatch, _Embedder(fails=False))
+
+    async def _nothing(sql: str, params: dict[str, Any], measure: str) -> list[Candidate]:
+        return []
+
+    monkeypatch.setattr(store, "candidates", _nothing)
+    with degradations.unit():
+        out = await past_time.search_at(_input(agent=agent), INSTANTS)
+    base = "nothing recorded at the time asked matches the query"
+    assert (out.abstain, out.abstain_code) == (True, "no_match")
+    assert out.abstain_reason == (base + AGENT_NOTE if noted else base)
+
+
+async def test_a_search_counts_a_head_the_history_holds_no_row_of(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The legs rank rows of the history, so a key whose first write was cut off before
+    its history row is no candidate. The search reads the heads with no history in its
+    scope and lists `pending` with their number; an answer that says it is complete
+    while it cannot return the key fails."""
+    asked = MemorySearchInput(org="o", namespace="ns", agent="a", query="when does it ship")
+    _one_key_held(monkeypatch, _Embedder(fails=False))
+    scopes: list[ScopeQuery] = []
+
+    async def _heads(query: ScopeQuery, _record_ns: int, **_k: Any) -> Any:
+        scopes.append(query)
+        return {("a", "-", "-", "cut"): _head(INSTANTS.record_ns - 1)}
+
+    async def _no_fence(*_a: Any, **_k: Any) -> reads.Fence:
+        return reads.Fence()
+
+    monkeypatch.setattr(reads.store, "heads_behind", _heads)
+    monkeypatch.setattr(reads, "_fence", _no_fence)
+    with degradations.unit():
+        out = await past_time.search_at(asked, INSTANTS)
+    assert [h.memory_key for h in out.results] == ["k"]
+    assert out.coverage is not None and out.coverage.complete is False
+    assert [(g.kind, g.reason, g.count) for g in out.coverage.gaps] == [("memory", "pending", 1)]
+    assert [(q.namespace, q.agent, q.user_id) for q in scopes] == [("ns", "a", "*")]
 
 
 async def test_the_two_legs_are_in_flight_together(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -180,17 +238,19 @@ async def test_search_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -> 
     embedder = _Embedder(fails=False)
     sent = _one_key_held(monkeypatch, embedder)
     asked = MemorySearchInput(org="o", namespace="ns", agent="a", query="when does it ship")
-    waited: list[tuple[str, list[str], int]] = []
+    waited: list[tuple[str, list[str], int, str]] = []
 
-    async def _behind(org: str, namespaces: list[str], *, owed: int, stamps: bool) -> bool:
-        waited.append((org, namespaces, owed))
+    async def _behind(org: str, namespaces: list[str], *, owed: int, parked: str) -> bool:
+        waited.append((org, namespaces, owed, parked))
         raise ProjectionBehindError("the namespace's rows are not in ClickHouse yet")
 
     monkeypatch.setattr(pg_validation, "admit", _behind)
     with pytest.raises(ProjectionBehindError) as refused:
         await past_time.search_at(asked, INSTANTS)
     assert (refused.value.status_code, refused.value.code) == (503, "PROJECTION_BEHIND")
-    assert waited == [("o", ["ns"], pg_memory.MEMORY_ROW)]
+    # The same statement looks for a parked revision of any version, which the answer
+    # would name: the history holds every version.
+    assert waited == [("o", ["ns"], pg_memory.MEMORY_ROW, "history")]
     assert embedder.calls == 0 and sent == []
 
 
@@ -218,7 +278,7 @@ def _as_of(**fields: Any) -> store.AsOfSet:
         served=fields.pop("served", ("active", "conflicted")),
         memory_type=None,
         excluded_types=("episodic",),
-        tags=(),
+        tag_filter=fields.pop("tag_filter", None),
         run_id=None,
         session_ids=(),
         exclude_keys=(),
@@ -1018,3 +1078,60 @@ async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
     assert (out.unseen_private, out.unseen_shared) == (1.0 / (60 + 64), 1.0 / (60 + 61))
     out = await ranked(below, copies[:3], code)
     assert (out.unseen_private, out.unseen_shared) == (1.0 / (60 + 121), 1.0 / (60 + 61))
+
+
+def test_the_as_of_set_tests_every_tag_and_the_excluded_ones_on_the_head() -> None:
+    from server.core.tag_sql import TagFilter
+
+    as_of = _as_of(tag_filter=TagFilter(("a", "b"), "exact_all", ("wip",)))
+    assert (
+        "(hasAll(tags, {tags:Array(String)}) AND NOT hasAny(tags, {exclude_tags:Array(String)}))"
+        in as_of.sql
+    )
+    assert as_of.params["tags"] == ["a", "b"] and as_of.params["exclude_tags"] == ["wip"]
+    assert "tags" not in _as_of().params
+
+
+def test_a_search_at_another_time_reads_the_hard_tag_filter_of_its_request() -> None:
+    from server.core.tag_sql import TagFilter
+
+    def tags_of(**fields: Any) -> TagFilter | None:
+        search, _ = past_time._search_set(_input(**fields), INSTANTS)
+        return search.tag_filter
+
+    assert tags_of() is None
+    assert tags_of(tags=["a", "b"], tags_every=True, exclude_tags=["wip"]) == TagFilter(
+        ("a", "b"), "exact_all", ("wip",)
+    )
+    assert tags_of(tags=["a"], tags_soft=True, exclude_tags=["wip"]) == TagFilter(
+        (), "exact_any", ("wip",)
+    )
+    search, _ = past_time._search_set(_input(tags=["a", "b"], exclude_tags=["wip"]), INSTANTS)
+    matches = past_time._matches(search)
+    assert matches(_row(1, tags=["a"]))
+    assert not matches(_row(1, tags=["a", "wip"]))
+    assert not matches(_row(1, tags=["c"]))
+    every, _ = past_time._search_set(_input(tags=["a", "b"], tags_every=True), INSTANTS)
+    assert past_time._matches(every)(_row(1, tags=["b", "a"]))
+    assert not past_time._matches(every)(_row(1, tags=["a"]))
+
+
+async def test_a_shared_copy_carries_no_tag_so_an_exclusion_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    held = reads.SharedSet({"s": reads.SharedCopy("s", 300, "current", None)}, oldest=100)
+
+    async def _shared_at(*_a: Any) -> reads.SharedSet:
+        return held
+
+    monkeypatch.setattr(reads, "shared_at", _shared_at)
+
+    async def shared(**fields: Any) -> reads.SharedSet:
+        input = _input(**fields)
+        search, _ = past_time._search_set(input, INSTANTS)
+        return await past_time._shared_set(input, search, INSTANTS)
+
+    assert await shared(exclude_tags=["wip"]) is held
+    assert await shared(tags=["a"], tags_soft=True) is held
+    assert not (await shared(tags=["a"])).copies
+    assert not (await shared(tags=["a"], exclude_tags=["wip"])).copies

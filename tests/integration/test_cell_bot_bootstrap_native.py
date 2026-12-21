@@ -16,9 +16,10 @@ from uuid import UUID, uuid4
 import pytest
 
 from server import boot
-from server.auth import machines
-from server.core import cell, ch_names, namespace_write_marks, pg, provider_process
+from server.auth import machines, oauth_store, revocation, service_accounts
+from server.core import cell, ch_names, mode_steps, namespace_write_marks, pg, provider_process
 from server.core import ch as ch_core
+from server.erasure.domain.scopes import Unfinished
 from server.insights.store import provider_participants
 from server.observability import audit
 from server.settings import settings
@@ -28,10 +29,14 @@ from tests.integration.test_cell_attach import (
     cell_clickhouse_databases as cell_clickhouse_databases,
 )
 
-# Its refresh writes an empty watermark row every minute even on an empty store, and
-# merges drop them, so its count never holds still. It folds only request rows of
-# loom.agent_events, which the counts require to stay empty.
-_UNCOUNTED = "loom_telemetry.sli_minute"
+# Each of these refreshes writes its marks every minute even on an empty store (a
+# migration seeds the cost rollup's first two), and merges fold them, so their count
+# never holds still. Keyed by the column and value of a mark; every other row counts.
+_MARKS = {
+    "loom.agent_cost_rollup_daily": ("org", ""),
+    "loom.agent_spend_hourly": ("scope", "w"),
+    "loom_telemetry.sli_minute": ("slo_class", ""),
+}
 
 
 async def _catalog(ch, conn):
@@ -46,12 +51,12 @@ async def _catalog(ch, conn):
     counts = {}
     for row in tables:
         name = ch_names.logical(row["database"]) + "." + row["name"]
-        if name == _UNCOUNTED:
-            continue
-        count = await ch.query_one(
-            "SELECT count() AS n FROM {db:Identifier}.{table:Identifier}",
-            {"db": row["database"], "table": row["name"]},
-        )
+        query = "SELECT count() AS n FROM {db:Identifier}.{table:Identifier}"
+        params = {"db": row["database"], "table": row["name"]}
+        if name in _MARKS:
+            query += " WHERE {column:Identifier} != {mark:String}"
+            params["column"], params["mark"] = _MARKS[name]
+        count = await ch.query_one(query, params)
         counts[name] = int(count["n"])
     relations = await conn.fetch(
         "SELECT n.nspname, c.relname FROM pg_class c "
@@ -79,6 +84,10 @@ async def _fixed_records(ch, conn):
             "SELECT * FROM loom._migrations ORDER BY filename, applied_at, applied_by, checksum"
         ),
         "ch_authority": await ch.query_all("SELECT * FROM loom.storage_authority"),
+        "ch_term_df": await ch.query_all("SELECT * FROM loom.code_term_df LIMIT 2"),
+        "ch_retention": await ch.query_all(
+            "SELECT * FROM loom.retention_tables ORDER BY table_name LIMIT 2"
+        ),
         "pg_migrations": [
             dict(row)
             for row in await conn.fetch("SELECT * FROM loom.pg_migrations ORDER BY filename")
@@ -135,7 +144,8 @@ async def _create_bot(env, name, public_key):
 async def test_two_public_key_bots_bootstrap_without_tenancy_and_retire(
     cell_clickhouse_databases, monkeypatch, tmp_path
 ):
-    async with own_database() as dsn:
+    # A database no server has booted: no copy is recorded as ended.
+    async with own_database(threads_copied=False, saved_copied=False) as dsn:
         await _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn)
 
 
@@ -144,8 +154,12 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
 
     conn = None
     previous_deployment = cell.deployment_id()
-    fixed_ch = {"loom._migrations", "loom.storage_authority"}
-    fixed_pg = {"loom.pg_migrations", "loom.authority"}
+    # A migration seeds loom.retention_tables with the usage events' default window.
+    initial_ch = {"loom._migrations", "loom.code_term_df", "loom.retention_tables"}
+    fixed_ch = initial_ch | {"loom.storage_authority"}
+    # The boot's one-time steps for the tokens and bots, with nothing to copy, record that
+    # they passed.
+    fixed_pg = {"loom.pg_migrations", "loom.authority", "loom.mode_step_passes"}
     keys = tmp_path / "native-bootstrap"
     keys.mkdir(mode=0o700)
     env = {
@@ -192,14 +206,35 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         pg.expect_deployment(None)
         await ch.connect()
         conn = await asyncpg.connect(dsn)
+        # The term refresh writes a watermark even when both source tables are empty.
+        await ch.execute("SYSTEM REFRESH VIEW loom.code_term_df_refresh")
+        await ch.execute("SYSTEM WAIT VIEW loom.code_term_df_refresh")
         before_ch, before_pg = await _catalog(ch, conn)
-        _only_counts(before_ch, {"loom._migrations"})
+        _only_counts(before_ch, initial_ch)
+        assert before_ch["loom.code_term_df"] == before_ch["loom.retention_tables"] == 1
         _only_counts(before_pg, {"loom.pg_migrations"})
         assert before_pg["loom.pg_migrations"] > 0
-        # This is the ordinary initializer, not hand-inserted authority or cell state.
+        # This is the ordinary initializer, not hand-inserted authority or cell state: a
+        # server's boot, up to the one-time steps a bot command waits for.
+        await boot.start_postgres(ch)
         await boot.require_storage_authority(ch)
+        for step in (service_accounts.STEP, machines.STEP, revocation.STEP, oauth_store.STEP):
+            await mode_steps.run_once(step, boot.MODE_STEPS[step](ch, Unfinished()))
         fixed = await _fixed_records(ch, conn)
         assert len(fixed["ch_authority"]) == len(fixed["pg_authority"]) == 1
+        (watermark,) = fixed["ch_term_df"]
+        assert (watermark["org"], watermark["namespace"], watermark["df"], watermark["avgdl"]) == (
+            "",
+            "",
+            0,
+            0.0,
+        )
+        assert watermark["term"].isascii() and watermark["term"].isdecimal()
+        (retention,) = fixed["ch_retention"]
+        assert (retention["table_name"], retention["default_days"]) == (
+            "loom.memory_usage_events",
+            65535,
+        )
         authority = {
             key: fixed["ch_authority"][0][key] for key in ("authority", "epoch", "deployment_id")
         }
@@ -223,21 +258,21 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         assert len(set(proofs)) == len(bots) == 2
         final_ch, final_pg = await _catalog(ch, conn)
         assert final_ch.keys() == baseline_ch.keys() and final_pg.keys() == baseline_pg.keys()
-        _only_counts(
-            final_ch,
-            fixed_ch | {"loom.machine_identities", "loom.audit_log", "loom._provider_participants"},
-        )
-        _only_counts(final_pg, fixed_pg)
+        # Under the Postgres authority the bots, and the governance record each one's
+        # creation writes, are rows of Postgres.
+        _only_counts(final_ch, fixed_ch | {"loom.audit_log", "loom._provider_participants"})
+        _only_counts(final_pg, fixed_pg | {"loom.machine_identities", "loom.governance_outbox"})
         assert await _fixed_records(ch, conn) == fixed
-        assert final_ch["loom.machine_identities"] == final_ch["loom.audit_log"] == 2
+        assert final_pg["loom.machine_identities"] == final_ch["loom.audit_log"] == 2
+        records = await conn.fetch("SELECT kind, effect FROM loom.governance_outbox LIMIT 3")
+        assert [tuple(r) for r in records] == [("machine_identities", "widening")] * 2
         actor = "cli:" + getpass.getuser()
-        stored_bots = await ch.query_all(
-            "SELECT name, active, updated_by, version FROM loom.machine_identities LIMIT 3"
+        stored_bots = await conn.fetch(
+            "SELECT name, active, updated_by FROM loom.machine_identities LIMIT 3"
         )
         assert {row["name"] for row in stored_bots} == set(bots)
         for row in stored_bots:
-            assert row["active"] == 1 and row["updated_by"] == actor
-            assert row["version"] > 0
+            assert row["active"] is True and row["updated_by"] == actor
         for bot, jwks in bots.items():
             row = await machines.get(bot, ch=ch)
             assert row == {

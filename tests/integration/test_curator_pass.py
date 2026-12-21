@@ -14,14 +14,26 @@ counted as `draftable`, one that only a user's own document answers is not, and 
 definition draft claims is left to it; no pass writes a fact for any of them. A stored
 request for opinions on chosen proposals is served by the next tick, before its passes:
 its row holds the opinions and the spend, `curator.status` reports its state, and
-`run.list` and `run.get` leave the row out.
+`run.list` and `run.get` leave the row out. `curator.opinions_request` answers the plan
+for chosen proposals and stores nothing, files the request the next tick serves, and
+leaves one row when two are filed at once. An open missing-knowledge report is a
+question too, with gap recording off: one a shared document answers gets one private
+draft that names the report and holds none of its words, one no document answers gets
+none, a pass stopped after its write and two passes at once leave one draft, and fifty
+open reports cost a pass ten questions and its limit of calls. Accepting a report's
+draft answers the report's id and leaves the report open; the resolve that names the
+accepted fact closes it. A person's acceptance of a proposal the pass said does not fit
+is counted by `curator.status` as one decision against the model's opinion, and the
+review policy's rejection of one it said fits as none.
 
 The tick runs in-process, as the supervisor would call it, on the store the server
 under test writes to. It reads every namespace of the store that set a mode, so each
 test asserts on its own org. The mode is set over HTTP; a dead pass's row is planted
 through `ch_client`, since no op writes one. An `assist` tick asks a scripted model in
 place of the deployment's, so no test calls a provider. A request's row is written
-in-process, as its filer writes it: no op of this build files one.
+in-process, by its filer's helpers or by the handler of `curator.opinions_request`: the
+server under test runs without the curator's switch and without a provider, so over
+HTTP the op refuses before it reads a proposal.
 
 The state depends on the deployment's switch, which a server reads at start and CI's
 runs without. `curator.status` is therefore read twice: in-process with the switch on,
@@ -33,30 +45,37 @@ for every namespace that is on without it.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import math
 import time
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 
+from server.core import pg
+from server.core.errors import OverloadedError, PreconditionFailedError
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.domain.gaps import gap_id, normalize_query
 from server.knowledge.workers import knowledge_gaps
-from server.memory.api.models_curator import CuratorStatusInput
+from server.memory.api.models_curator import CuratorOpinionsRequestInput, CuratorStatusInput
 from server.memory.app import (
     curator_draft_review,
+    curator_drafts,
     curator_gates,
     curator_opinions,
     curator_questions,
+    curator_requests,
     curator_status,
     definition_drafts,
 )
 from server.memory.domain import curator as codes
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.store import curator as curator_store
 from server.memory.workers import curator as worker
 from server.observability import cost_accumulator
@@ -68,70 +87,26 @@ from server.tasks.domain.session_runs import (
     PASS_AGENT,
     PASS_GOAL,
     PASS_VERSION_BASE,
-    is_pass_run_id,
     pass_run_id,
     pass_started_s,
 )
-from tests.integration._resources import unique_org
+from tests.integration._curator import OWNER, _asks, _Model, _opinion_counts, _Org, _propose
+from tests.integration._eventually import eventually
+from tests.integration._resources import past_rate_limit
 
 pytestmark = pytest.mark.asyncio
 
-OWNER = "owner@example.com"
 # What `last_pass` says of the model work and the repeated questions of a pass that
-# called no model and decided no question.
-NO_MODEL_WORK = {"model": "not_called", "llm_calls": 0, "spend_usd": 0.0, "questions": []}
+# called no model, decided no question and took up no reported fact.
+NO_MODEL_WORK = {
+    "model": "not_called",
+    "llm_calls": 0,
+    "spend_usd": 0.0,
+    "questions": [],
+    "corrections": [],
+}
 # The `opinions` section of a namespace where no verdict is served and none is withheld.
 NO_OPINIONS: dict[str, Any] = {"items": [], "withheld": [], "unavailable": "", "request": None}
-
-
-class _Org:
-    """A fresh org, its admin's token, and the calls a test makes in it."""
-
-    def __init__(self, client: httpx.AsyncClient, mint_test_token: Any) -> None:
-        self.client = client
-        self.org = unique_org("curator-tick")
-        self.token = mint_test_token(
-            org=self.org, namespaces=["*"], roles=["org_admin", "admin"], subject="tick-admin"
-        )
-        # Reads the deployment's settings, which an org's admin does not.
-        self.operator = mint_test_token(org="*", roles=["platform_admin"], subject="tick-operator")
-
-    async def call(self, op: str, **body: Any) -> Any:
-        r = await self.client.post(
-            f"/v1/{op}",
-            json={"org": self.org, **body},
-            headers={"Authorization": f"Bearer {self.token}"},
-        )
-        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
-        return r.json()
-
-    async def namespace(self, mode: str) -> str:
-        """A new memory namespace of the org, registered with `mode`."""
-        name = f"team-{uuid.uuid4().hex[:8]}"
-        await self.call("namespace.register", namespace=name, owner_email=OWNER, curator_mode=mode)
-        return name
-
-    async def switch_on(self) -> bool:
-        """Whether the server under test runs with the deployment's curator switch."""
-        r = await self.client.post(
-            "/v1/admin/settings.list",
-            json={"prefix": "curator_enabled"},
-            headers={"Authorization": f"Bearer {self.operator}"},
-        )
-        assert r.status_code == 200, r.text[:400]
-        (row,) = [s for s in r.json()["settings"] if s["name"] == "curator_enabled"]
-        return bool(row["value"])
-
-    async def status(self, namespace: str) -> dict[str, Any]:
-        """What the server under test answers for the namespace, with the queue's
-        counts as its one section."""
-        return await self.call("curator.status", namespace=namespace, sections=["proposals"])
-
-    async def passes(self, namespace: str, **filters: Any) -> list[dict[str, Any]]:
-        """The pass rows `run.list` serves of the namespace, oldest first."""
-        listed = await self.call("run.list", namespace=namespace, agent=PASS_AGENT, **filters)
-        rows = [r for r in listed["runs"] if is_pass_run_id(r["run_id"])]
-        return sorted(rows, key=lambda r: r["run_id"])
 
 
 @pytest.fixture
@@ -251,6 +226,23 @@ async def test_an_opted_in_namespace_gets_one_pass_per_cadence(org: _Org) -> Non
     assert [r["run_id"] for r in await org.passes(team, memory_activity="without")] == [
         row["run_id"]
     ]
+
+
+async def test_the_selection_leaves_out_a_refused_orgs_namespaces(
+    org: _Org, mint_test_token: Any
+) -> None:
+    """A suspended org's namespaces left in the read would take slots under its limit
+    and be dropped after it. The limit is above any the suite reaches, so other tests'
+    namespaces cannot push these two out."""
+    other = _Org(org.client, mint_test_token)
+    kept, waiting = await org.namespace("assist"), await other.namespace("assist")
+
+    async def selected(refused: list[str]) -> set[tuple[str, str]]:
+        rows = await curator_store.opted_in(limit=1_000_000, refused=refused)
+        return {(r["org"], r["namespace"]) for r in rows if r["org"] in (org.org, other.org)}
+
+    assert await selected([other.org]) == {(org.org, kept)}
+    assert await selected([]) == {(org.org, kept), (other.org, waiting)}
 
 
 async def test_a_namespace_set_to_off_gets_none(org: _Org) -> None:
@@ -407,44 +399,6 @@ async def test_a_failed_pass_is_reported_with_its_outcome(
 GUIDE = "GUIDE-MARK This namespace holds how the team deploys."
 
 
-class _Model:
-    """A model in place of the deployment's: it answers every call with one object,
-    charges `cost_usd` for it under the name `charged_as` and keeps each prompt it was
-    sent."""
-
-    def __init__(self, answer: str, cost_usd: float = 0.0, charged_as: str = "scripted-1") -> None:
-        self.answer = answer
-        self.cost_usd = cost_usd
-        self.charged_as = charged_as
-        self.prompts: list[str] = []
-
-    async def complete(self, system: str, user: str, **kw: Any) -> Any:
-        self.prompts.append(user)
-        if self.cost_usd:
-            cost_accumulator.report_charge(self.charged_as, self.cost_usd)
-        return SimpleNamespace(text=self.answer)
-
-
-def _asks(monkeypatch: pytest.MonkeyPatch, model: _Model) -> None:
-    """The tick asks `model`, as a deployment with a provider asks its own."""
-    monkeypatch.setattr(curator_gates, "no_model_error", lambda: "")
-    monkeypatch.setattr(curator_opinions.llm_client, "get_llm_client", lambda: model)
-
-
-async def _propose(org: _Org, namespace: str, key: str, value: Any, **more: Any) -> dict[str, Any]:
-    filed = await org.call(
-        "memory.set",
-        namespace=namespace,
-        agent="bot",
-        memory_key=key,
-        value=value,
-        proposed=True,
-        **more,
-    )
-    assert filed["status"] == "proposed", filed
-    return filed
-
-
 async def _advice(org: _Org, namespace: str) -> dict[str, Any]:
     """What `memory.proposals` advises for each pending proposal, by key."""
     listed = await org.call("memory.proposals", namespace=namespace)
@@ -562,9 +516,90 @@ def _withheld(answer: dict[str, Any]) -> dict[str, str]:
     return {w["memory_key"]: w["reason"] for w in answer["opinions"]["withheld"]}
 
 
-def _opinion_counts(answer: dict[str, Any]) -> tuple[int, int]:
-    """The served verdicts and the withheld opinions the queue's section counts."""
-    return answer["proposals"]["with_opinion"], answer["proposals"]["opinion_withheld"]
+class _ByMark(_Model):
+    """A model that says a proposal fits when its prompt holds `FITS-MARK`, and answers
+    as scripted otherwise."""
+
+    async def complete(self, system: str, user: str, **kw: Any) -> Any:
+        self.prompts.append(user)
+        return SimpleNamespace(text=FITS if "FITS-MARK" in user else self.answer)
+
+
+async def test_a_person_who_accepts_a_does_not_fit_proposal_is_counted_once(
+    org: _Org, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a person's acceptance of a proposal the model said does not fit is
+    not counted as one decision against its opinion, on every read, or when the review
+    policy's rejection of a proposal the model said fits is counted as one."""
+    model = _ByMark('{"verdict": "does_not_fit", "reason": "not_durable"}')
+    _asks(monkeypatch, model)
+    team = await org.namespace("assist")
+    await org.call("namespace.guide_set", namespace=team, content=GUIDE, expected_revision=0)
+    doubted = await _propose(org, team, "lunch-order", "The team orders lunch at noon.")
+    await _propose(org, team, "deploy-window", "FITS-MARK Deploys wait for a second review.")
+    assert (await worker.run_pass())["failed"] == 0
+    (row,) = await org.passes(team)
+    assert sorted(o["verdict"] for o in row["metadata"]["opinions"]) == ["does_not_fit", "fits"]
+    before = (await org.status(team))["proposals"]
+    # No decision yet, and the stored opinions reach back to the pass.
+    assert (before["overridden_30d"], before["overridden_unavailable"]) == (0, "")
+    assert before["overridden_since"] == _at(pass_started_s(row["run_id"]))
+
+    async def decided(accepted: int, rejected: int) -> dict[str, Any] | None:
+        # The audit row lands after the decision's write.
+        section = (await org.status(team))["proposals"]
+        counted = (section["accepted_30d"], section["rejected_30d"])
+        return section if counted == (accepted, rejected) else None
+
+    # The namespace's review policy rejects the proposal the model said fits, on the
+    # first failed run that used it.
+    policy = {"mode": "auto", "min_passes": 2, "max_fails": 0, "reject_after_fails": 1}
+    await org.call(
+        "namespace.register",
+        namespace=team,
+        owner_email=OWNER,
+        curator_mode="assist",
+        proposal_policy=policy,
+    )
+    begun = await org.call(
+        "run.begin", namespace=team, agent="bot", goal="a graded run", session_id="graded-1"
+    )
+    await org.call(
+        "run.complete",
+        namespace=team,
+        run_id=begun["run_id"],
+        status="completed",
+        memories_used=["deploy-window"],
+    )
+    graded = await org.call(
+        "run.grade", namespace=team, run_id=begun["run_id"], grade="fail", source="reviewer"
+    )
+    assert [(d["memory_key"], d["decision"]) for d in graded["proposals_decided"]] == [
+        ("deploy-window", "reject")
+    ]
+    by_policy = await eventually(lambda: decided(0, 1), description="the policy's rejection")
+    assert by_policy["overridden_30d"] == 0
+
+    # A person who administers the namespace and proposed neither.
+    alice = mint_test_token(
+        org=org.org, namespaces=[team], roles=["admin"], subject="alice", is_service_account=False
+    )
+    accepted = await org.client.post(
+        "/v1/memory.proposal_decide",
+        json={
+            "org": org.org,
+            "namespace": team,
+            "decision": "accept",
+            "memory_keys": ["lunch-order"],
+            "approved_sha256": {"lunch-order": doubted["content_sha256"]},
+        },
+        headers={"Authorization": f"Bearer {alice}"},
+    )
+    assert accepted.status_code == 200 and accepted.json()["decided"] == 1, accepted.text
+    by_person = await eventually(lambda: decided(1, 1), description="the person's acceptance")
+    assert by_person["overridden_30d"] == 1
+    again = (await org.status(team))["proposals"]
+    assert (again["overridden_30d"], again["overridden_since"]) == (1, before["overridden_since"])
 
 
 async def test_editing_a_proposal_withholds_its_opinion_with_the_reason(
@@ -777,14 +812,15 @@ async def test_setup_says_why_no_opinion_was_given(
     model = _Model('{"verdict": "fits", "reason": "in_scope"}')
     _asks(monkeypatch, model)
     team = await org.namespace("assist")
-    await _propose(org, team, "deploy-window", "Deploys wait for a second review.")
+    await _proposed(org, team, "deploy-window", 1)
 
     assert (await worker.run_pass())["failed"] == 0
     (row,) = await org.passes(team)
     meta = row["metadata"]
     assert (row["status"], meta["mode"], meta["outcome"]) == ("completed", "assist", "ok")
     assert (meta["model"], meta["llm_calls"], meta["opinions"]) == ("not_called", 0, [])
-    assert model.prompts == []
+    # The tick also asks about the proposals other namespaces of the store hold.
+    assert _sent(model, team) == []
 
     served = await org.call("curator.status", namespace=team, sections=["opinions", "budget"])
     assert served["last_pass"]["model"] == "not_called"
@@ -1011,6 +1047,14 @@ async def test_a_namespace_erasure_during_a_request_empties_its_opinions(
     assert served["items"] == []
 
 
+def _untimed(answer: dict[str, Any]) -> dict[str, Any]:
+    """An answer without the time its call was read at, which no two calls share."""
+    coverage = answer.get("coverage")
+    if not coverage:
+        return answer
+    return {**answer, "coverage": {**coverage, "known_as_of": None}}
+
+
 async def test_run_list_and_run_get_leave_a_request_row_out(org: _Org, ch_client: Any) -> None:
     """Fails when a reader of the namespace's runs is served a request's row, which
     holds the ids of proposals its role may not read, or when an op tells the request's
@@ -1028,7 +1072,8 @@ async def test_run_list_and_run_get_leave_a_request_row_out(org: _Org, ch_client
     for op in ("run.get", "run.reliance"):
         answered = await org.call(op, namespace=team, run_id=request_id)
         assert answered["found"] is False, op
-        assert answered == await org.call(op, namespace=team, run_id=missing), op
+        unheld = await org.call(op, namespace=team, run_id=missing)
+        assert _untimed(answered) == _untimed(unheld), op
     assert (await org.call("run.get", namespace=team, run_id=a_pass))["found"] is True
     # The row is there, and `curator.status` is where its state is read.
     ((stored_id, status, _),) = await _requests(org, team)
@@ -1191,6 +1236,153 @@ async def test_a_worker_stopped_mid_request_stores_no_partial_opinion(
     assert _named(after["items"]) == sorted(ids)
 
 
+async def _ask(
+    org: _Org, namespace: str, ids: list[str], monkeypatch: pytest.MonkeyPatch, *, dry_run: bool
+) -> Any:
+    """`curator.opinions_request` as a replica of a deployment with the curator's switch
+    on and a model provider answers it: the handler in-process, on the store the server
+    under test writes to. `_asks` stands in for the provider."""
+    monkeypatch.setattr(settings, "curator_enabled", True)
+    return await curator_requests.handle_curator_opinions_request(
+        CuratorOpinionsRequestInput(
+            org=org.org, namespace=namespace, memory_ids=ids, dry_run=dry_run
+        )
+    )
+
+
+def _request_audits(ch_client: Any, org: _Org, namespace: str) -> list[dict[str, Any]]:
+    """The subject of each audit row a filed request left in the namespace."""
+    rows = ch_client.query(
+        "SELECT subject FROM loom.audit_log WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND event_type = 'curator.opinions_request' ORDER BY ts",
+        parameters={"org": org.org, "ns": namespace},
+    ).result_rows
+    return [json.loads(subject) for (subject,) in rows]
+
+
+async def test_three_chosen_proposals_get_opinions_within_one_tick(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the plan writes a row or an audit row, names another cost than the
+    prompts' at the model's price, or takes longer than the op's budget for 20 ids;
+    when the filed request does not read `queued`; or when the next tick leaves the
+    three proposals without an opinion or the request row without its calls and spend."""
+    per_call = 0.04
+    model = _Model(FITS, cost_usd=per_call, charged_as=PRICED)
+    _asks(monkeypatch, model)
+    monkeypatch.setattr(settings, "llm_model", PRICED)
+    team = await _assist(org)
+    ids = await _proposed(org, team, "rule", 3)
+    # Twenty ids, the most a request names: the three proposals and ids that name none.
+    absent = [str(uuid.uuid4()) for _ in range(17)]
+
+    began = time.monotonic()
+    plan = await _ask(org, team, [*ids, *absent], monkeypatch, dry_run=True)
+    elapsed = time.monotonic() - began
+    budget = OP_BUDGETS_P99_MS["curator.opinions_request"] * settings.latency_budget_multiplier
+    print(f"\ncurator.opinions_request, a plan of 20 ids: {elapsed * 1000:.0f} ms")
+    assert elapsed * 1000 < budget, f"the plan took {elapsed:.3f} s"
+    assert [a.memory_id for a in plan.asked] == ids
+    assert [(p.memory_id, p.memory_key, p.code) for p in plan.passed_over] == [
+        (i, "", "not_pending") for i in absent
+    ]
+    assert (plan.estimate.calls, plan.estimate.priced) == (3, True)
+    assert plan.estimate.usd is not None and plan.estimate.usd > 0
+    assert (plan.request_id, plan.state, plan.starts_within_s) == ("", "", 300)
+    # The plan stored nothing: no request row and no audit row.
+    assert await _requests(org, team) == []
+    assert _request_audits(ch_client, org, team) == []
+
+    sent = await _ask(org, team, ids, monkeypatch, dry_run=False)
+    assert (sent.state, [a.memory_id for a in sent.asked]) == ("queued", ids)
+    queued = await _opinions(org, team)
+    assert (queued["request"]["request_id"], queued["request"]["state"]) == (
+        sent.request_id,
+        "queued",
+    )
+    assert (queued["request"]["asked"], queued["items"]) == (3, [])
+    ((filed_id, status, meta),) = await _requests(org, team)
+    assert (filed_id, status, meta["asked"]) == (sent.request_id, "active", 3)
+    assert [i["memory_id"] for i in meta["ids"]] == ids
+    assert _request_audits(ch_client, org, team) == [
+        {
+            "request_id": sent.request_id,
+            "asked": 3,
+            "passed_over": 0,
+            "estimate_calls": 3,
+            "estimate_usd": sent.estimate.usd,
+            "priced": True,
+        }
+    ]
+    # A second request while the first is open is refused with the first one's id.
+    with pytest.raises(PreconditionFailedError) as refused:
+        await _ask(org, team, ids, monkeypatch, dry_run=True)
+    assert (refused.value.extra["request_id"], refused.value.extra["state"]) == (
+        sent.request_id,
+        "queued",
+    )
+
+    await get_emitter().start()
+    try:
+        tick = await worker.run_pass()
+    finally:
+        await get_emitter().flush_now()
+    assert tick["failed"] == 0 and tick["requests"] >= 1, tick
+    done = await _opinions(org, team)
+    assert _named(done["items"]) == sorted(ids)
+    assert (done["request"]["state"], done["request"]["answered"]) == ("done", 3)
+    assert (done["request"]["calls"], done["request"]["usd"]) == (3, pytest.approx(3 * per_call))
+    ((_, status, meta),) = await _requests(org, team)
+    assert (status, meta["llm_calls"]) == ("completed", 3)
+    assert meta["spend_usd"] == pytest.approx(3 * per_call)
+    assert len(_sent(model, team)) == 3
+    # Each proposal has its opinion now: a plan for the same ids asks about none.
+    again = await _ask(org, team, ids, monkeypatch, dry_run=True)
+    assert (again.asked, [p.code for p in again.passed_over]) == ([], ["has_opinion"] * 3)
+
+
+async def test_two_requests_at_once_write_one_row(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two filings of one namespace sent together. Fails when both are answered
+    `queued`: without the read of the newest request under the namespace's lease the
+    second would write over the first one's row, or beside it."""
+    _asks(monkeypatch, _Model(FITS))
+    monkeypatch.setattr(settings, "llm_model", PRICED)
+    team = await _assist(org)
+    ids = await _proposed(org, team, "rule", 2)
+
+    answers = await asyncio.gather(
+        _ask(org, team, ids[:1], monkeypatch, dry_run=False),
+        _ask(org, team, ids[1:], monkeypatch, dry_run=False),
+        return_exceptions=True,
+    )
+    filed = [a for a in answers if not isinstance(a, Exception)]
+    refused = [a for a in answers if isinstance(a, Exception)]
+    assert len(filed) == 1 and len(refused) == 1, answers
+    (sent,), (other,) = filed, refused
+    assert sent.state == "queued"
+    ((row_id, status, meta),) = await _requests(org, team)
+    assert (row_id, status) == (sent.request_id, "active")
+    assert [i["memory_id"] for i in meta["ids"]] == [a.memory_id for a in sent.asked]
+    assert len(_request_audits(ch_client, org, team)) == 1
+    # The other met the open request, or the lease while the first held it.
+    if isinstance(other, PreconditionFailedError):
+        assert other.extra["request_id"] == sent.request_id
+    else:
+        assert isinstance(other, OverloadedError), other
+        assert other.extra["retry_after_s"] == 5
+    # A retry of it meets the open request.
+    asked_by_other = ids[1:] if [a.memory_id for a in sent.asked] == ids[:1] else ids[:1]
+    with pytest.raises(PreconditionFailedError) as retried:
+        await _ask(org, team, asked_by_other, monkeypatch, dry_run=False)
+    assert (retried.value.extra["request_id"], retried.value.extra["state"]) == (
+        sent.request_id,
+        "queued",
+    )
+    assert len(await _requests(org, team)) == 1
+
+
 QUESTION = "what is the refund window for annual plans"
 ANSWERS = (
     "What is the refund window for annual plans? The refund window for annual plans is "
@@ -1300,7 +1492,10 @@ async def test_a_repeated_question_with_a_shared_document_is_draftable(
         "met": True,
         "changed_by": "namespace_admin",
     }
-    assert setup["no_mirrored_source"]["met"] is True
+    # A mirrored source is no prerequisite, and this namespace has none: the answer
+    # sends no note.
+    assert "no_mirrored_source" not in setup
+    assert (served["mirrored_source"], served["mirrored_source_note"]) == (False, "")
 
 
 async def test_a_question_answered_only_by_a_users_own_document_has_no_evidence(
@@ -1460,3 +1655,448 @@ async def test_a_restricted_namespace_that_is_not_served_stores_no_counts(
     monkeypatch.setattr(settings, "restricted_serve", True)
     assert (await worker.run_pass())["failed"] == 0
     assert (pass_rows(secret), _finding_counts_rows(ch_client, org, secret)) == (1, 1)
+
+
+# --- an open missing-knowledge report as a question ---
+
+# Twelve reports, each with the one document of its namespace and the answer a model
+# gives when shown both: six the document answers and six it does not.
+CASES: list[dict[str, Any]] = json.loads(
+    (
+        Path(__file__).resolve().parents[1] / "fixtures" / "curator" / "missing_reports.json"
+    ).read_text()
+)["cases"]
+NO_ANSWER = json.dumps({"answer": "none", "value": "", "quotes": []})
+_DRAFTS = (
+    "SELECT toString(candidate_id), status, source_kind, source_resource_id, agent, "
+    "memory_key, proposed_value, rationale, evidence "
+    "FROM loom.learnings_queue FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+    "ORDER BY candidate_id"
+)
+
+
+class _ByReport(_Model):
+    """A model that answers a draft call by the report its prompt shows: `answers` maps a
+    report's text to the answer, and a call that shows none of them is answered that the
+    passages state no answer."""
+
+    def __init__(self, answers: dict[str, str]) -> None:
+        super().__init__(NO_ANSWER)
+        self.answers = answers
+
+    async def complete(self, system: str, user: str, **kw: Any) -> Any:
+        self.prompts.append(user)
+        for problem, answer in self.answers.items():
+            if problem in user:
+                return SimpleNamespace(text=answer)
+        return SimpleNamespace(text=self.answer)
+
+    def asked(self, problem: str) -> int:
+        """How many calls showed the report's text."""
+        return sum(problem in prompt for prompt in self.prompts)
+
+
+def _drafting(monkeypatch: pytest.MonkeyPatch, model: _Model) -> None:
+    """The pass asks `model` for its opinions and its drafts, on a deployment that
+    records no knowledge gap and keeps no query text: a report is the one source of a
+    question."""
+    _asks(monkeypatch, model)
+    monkeypatch.setattr(curator_drafts.llm_client, "get_llm_client", lambda: model)
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", False)
+    monkeypatch.setattr(settings, "langfuse_capture_io_level", "off")
+
+
+def _scripted(case: dict[str, Any]) -> str:
+    return json.dumps(case["scripted"])
+
+
+async def _report(org: _Org, namespace: str, problem: str, token: str = "") -> str:
+    """File a missing-knowledge report in the namespace over HTTP, as the org's admin
+    or as the holder of `token`. Returns the report's id."""
+    r = await past_rate_limit(
+        lambda: org.client.post(
+            "/v1/knowledge.reports.submit",
+            json={"org": org.org, "namespace": namespace, "kind": "missing", "problem": problem},
+            headers={"Authorization": f"Bearer {token or org.token}"},
+        )
+    )
+    assert r.status_code == 200 and r.json()["state"] == "open", r.text[:400]
+    return str(r.json()["report_id"])
+
+
+async def _reported(org: _Org, case: dict[str, Any]) -> tuple[str, str]:
+    """A namespace in `assist` that holds the case's document and its report. Returns
+    the namespace and the report's id."""
+    team = await org.namespace("assist")
+    document = case["document"]
+    r = await org.client.post(
+        "/v1/knowledge.add",
+        json={"org": org.org, "namespace": team, **document},
+        headers={"Authorization": f"Bearer {org.token}"},
+    )
+    assert r.status_code == 200 and r.json()["chunks_created"] >= 1, r.text[:400]
+    return team, await _report(org, team, case["problem"])
+
+
+def _report_drafts(ch_client: Any, org: _Org, namespace: str) -> list[tuple[Any, ...]]:
+    scope = {"org": org.org, "ns": namespace}
+    return [tuple(r) for r in ch_client.query(_DRAFTS, parameters=scope).result_rows]
+
+
+# `_DRAFTS` of the Postgres authority's queue.
+_PG_DRAFTS = (
+    "SELECT candidate_id::text, status, source_kind, source_resource_id, agent, memory_key, "
+    "proposed_value, rationale, evidence FROM loom.learning_candidates "
+    "WHERE org = $1 AND namespace = $2 ORDER BY candidate_id"
+)
+
+
+async def _held_drafts(ch_client: Any, org: _Org, namespace: str) -> list[tuple[Any, ...]]:
+    """`_report_drafts` of the queue the storage authority keeps."""
+    if pg.enabled():
+        return [tuple(r) for r in await pg.fetch(_PG_DRAFTS, org.org, namespace)]
+    return _report_drafts(ch_client, org, namespace)
+
+
+def _draft_id(org: _Org, namespace: str, report: str) -> str:
+    """The id of the one candidate a report's draft is stored under."""
+    return curator_drafts.candidate_id(
+        org.org, namespace, CURATOR_DRAFT_KIND, codes.report_source(report)
+    )
+
+
+async def _next_pass(org: _Org, namespace: str) -> dict[str, Any]:
+    """Run the namespace's next `assist` pass, a second later than its newest, as the
+    tick of a later cadence would. Returns the questions its row holds."""
+    newest = (await org.passes(namespace))[-1]
+    started_s = pass_started_s(newest["run_id"]) + 1
+    await worker._recorded_pass(org.org, namespace, "assist", started_s, True)
+    row = (await org.passes(namespace))[-1]
+    assert row["run_id"] == pass_run_id(started_s)
+    return dict(row["metadata"]["questions"])
+
+
+async def test_a_missing_report_a_shared_document_answers_gets_a_private_draft(
+    org: _Org, ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an open missing-knowledge report gets no draft in a namespace that
+    records no gap, when the candidate does not name the report and cite the document,
+    when a column of it or the pass row holds a word of the report or its id, or when a
+    viewer of the namespace is served the draft."""
+    case = CASES[0]
+    model = _ByReport({case["problem"]: _scripted(case)})
+    _drafting(monkeypatch, model)
+    team, report = await _reported(org, case)
+
+    assert (await worker.run_pass())["failed"] == 0
+
+    (row,) = _report_drafts(ch_client, org, team)
+    cid, status, kind, source, agent, key, value, rationale, evidence = row
+    assert cid == _draft_id(org, team, report)
+    assert (status, kind, agent) == ("pending", CURATOR_DRAFT_KIND, PASS_AGENT)
+    assert source == f"report:{report}"
+    assert key == curator_questions.report_draft_key(report) and key.startswith("curator/report/")
+    assert json.loads(value) == case["scripted"]["value"]
+    assert rationale == "Drafted from a shared document; requires admin review."
+    pointer = json.loads(evidence)
+    assert (pointer["kind"], pointer["key"]) == ("document", case["document"]["source_uri"])
+    assert pointer["namespace"] == team and len(pointer["recheck"]) == 1
+    # The reporter's words stay in the report: no column of the candidate holds them.
+    stored = " ".join(str(column) for column in row)
+    assert case["problem"] not in stored and "Nothing says" not in stored
+    # One call, which was shown the report's text and the document's passage.
+    assert model.asked(case["problem"]) == 1
+    (prompt,) = [p for p in model.prompts if case["problem"] in p]
+    assert case["scripted"]["quotes"][0]["text"] in prompt
+
+    (passed,) = await org.passes(team)
+    questions = passed["metadata"]["questions"]
+    question = curator_questions.report_question_hash(report)
+    assert questions["counts"] == {"draftable": 0, "drafted": 1}
+    assert questions["by_hash"] == {question: "drafted"}
+    # The row every viewer reads names no report, question, document or draft key.
+    row_text = json.dumps(passed["metadata"])
+    for private in (report, "report:", "refund", key, case["document"]["source_uri"]):
+        assert private not in row_text
+
+    # An administrator's status names the report beside the draft, and says that only a
+    # draft from a repeated question needs gap recording.
+    served = await org.call("curator.status", namespace=team, sections=["drafts"])
+    (draft,) = served["drafts"]["items"]
+    assert (draft["candidate_id"], draft["report_id"]) == (cid, report)
+    assert (draft["memory_key"], draft["question"]) == (key, None)
+    setup = {entry["code"]: entry for entry in served["setup"]}
+    assert setup["gaps_on"]["needed_for"] == "repeated_questions"
+    assert setup["capture_on"]["needed_for"] == "repeated_questions"
+    listed = await org.call("learnings.list", namespace=team)
+    (entry,) = [r for r in listed["rows"] if r["source_kind"] == CURATOR_DRAFT_KIND]
+    assert (entry["candidate_id"], entry["source_resource_id"]) == (cid, f"report:{report}")
+    # A viewer finds it nowhere: it is no fact, and the queue hides it from them.
+    vik = mint_test_token(
+        org=org.org, namespaces=[team], roles=["viewer"], subject="vik", is_service_account=False
+    )
+    headers = {"Authorization": f"Bearer {vik}"}
+    hidden = await org.client.post(
+        "/v1/learnings.list", json={"org": org.org, "namespace": team}, headers=headers
+    )
+    assert hidden.status_code == 200 and hidden.json()["rows"] == [], hidden.text[:400]
+    found = await org.client.post(
+        "/v1/memory.search",
+        json={"org": org.org, "namespace": team, "query": case["problem"], "agent": "*"},
+        headers=headers,
+    )
+    assert found.status_code == 200 and found.json()["results"] == [], found.text[:400]
+
+
+async def test_a_missing_report_no_shared_document_answers_gets_no_draft(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a report gets a draft in a namespace whose one shared document is
+    about something else, or in a namespace with no document at all, or when the pass
+    row does not say why."""
+    case = CASES[6]
+    model = _ByReport({})
+    _drafting(monkeypatch, model)
+    team, report = await _reported(org, case)
+    bare = await org.namespace("assist")
+    unread = await _report(org, bare, case["problem"])
+
+    assert (await worker.run_pass())["failed"] == 0
+
+    assert _report_drafts(ch_client, org, team) == []
+    assert _report_drafts(ch_client, org, bare) == []
+    (passed,) = await org.passes(team)
+    decided = passed["metadata"]["questions"]["by_hash"]
+    assert list(decided) == [curator_questions.report_question_hash(report)]
+    # No passage of the document is near the report: no call was made for it.
+    assert list(decided.values()) == ["no_evidence"] and model.asked(case["problem"]) == 0
+    # Without a shared document no search is made either.
+    (other,) = await org.passes(bare)
+    assert other["metadata"]["questions"]["by_hash"] == {
+        curator_questions.report_question_hash(unread): "no_evidence"
+    }
+
+
+async def test_the_missing_report_cases_pass_with_the_scripted_model(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a report its document answers gets no draft, or another draft than
+    the one the model wrote from that document, or when a report no document answers
+    gets a draft: twelve namespaces, one tick."""
+    assert [c["expect"] for c in CASES] == ["drafted"] * 6 + ["no_draft"] * 6
+    assert all(c["answerable"] == (c["expect"] == "drafted") for c in CASES)
+    model = _ByReport({case["problem"]: _scripted(case) for case in CASES})
+    _drafting(monkeypatch, model)
+    filed = [await _reported(org, case) for case in CASES]
+
+    assert (await worker.run_pass())["failed"] == 0
+
+    for case, (team, report) in zip(CASES, filed, strict=True):
+        drafts = _report_drafts(ch_client, org, team)
+        (passed,) = await org.passes(team)
+        (code,) = passed["metadata"]["questions"]["by_hash"].values()
+        if case["expect"] == "no_draft":
+            assert drafts == [] and code in ("no_evidence", "answer_none"), (case["name"], code)
+            continue
+        assert code == "drafted", (case["name"], code)
+        (row,) = drafts
+        assert (row[0], row[1], row[3]) == (
+            _draft_id(org, team, report),
+            "pending",
+            f"report:{report}",
+        ), case["name"]
+        assert json.loads(row[6]) == case["scripted"]["value"], case["name"]
+        assert json.loads(row[8])["key"] == case["document"]["source_uri"], case["name"]
+        assert model.asked(case["problem"]) == 1, case["name"]
+
+
+async def test_a_pass_stopped_after_the_model_call_drafts_the_report_once(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tick is cancelled after the model answered and the candidate was stored, before
+    the pass row says so, as the supervisor stops a worker. Fails when the next pass
+    asks the model again or stores a second candidate: it finds the one the stopped
+    pass left, by the id a report's draft always has."""
+    case = CASES[1]
+    model = _ByReport({case["problem"]: _scripted(case)})
+    _drafting(monkeypatch, model)
+    team, report = await _reported(org, case)
+    stored = asyncio.Event()
+    write = curator_drafts.write
+
+    async def stopped_after(row: dict[str, Any], began: float) -> str:
+        answer = await write(row, began)
+        if row["namespace"] == team:
+            stored.set()
+            await asyncio.Event().wait()
+        return answer
+
+    monkeypatch.setattr(curator_drafts, "write", stopped_after)
+    tick = asyncio.create_task(worker.run_pass())
+    await asyncio.wait_for(stored.wait(), timeout=60)
+    tick.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await tick
+    monkeypatch.setattr(curator_drafts, "write", write)
+
+    # The stopped pass left its row open, with no word of what it decided.
+    (left,) = await org.passes(team)
+    assert left["status"] == "active" and not left["metadata"].get("questions")
+    ((cid, status, *_),) = _report_drafts(ch_client, org, team)
+    assert (cid, status) == (_draft_id(org, team, report), "pending")
+
+    questions = await _next_pass(org, team)
+    assert questions["by_hash"] == {
+        curator_questions.report_question_hash(report): "already_drafted"
+    }
+    assert model.asked(case["problem"]) == 1
+    assert [(r[0], r[1]) for r in _report_drafts(ch_client, org, team)] == [(cid, "pending")]
+
+
+async def test_two_passes_at_once_draft_a_report_once(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two passes of one namespace run at once, as two replicas whose lease did not
+    hold them apart. Fails when they leave two candidates for one report, or when
+    neither says it drafted it."""
+    case = CASES[2]
+    model = _ByReport({case["problem"]: _scripted(case)})
+    _drafting(monkeypatch, model)
+    team, report = await _reported(org, case)
+    started_s = int(time.time())
+
+    await asyncio.gather(
+        worker._recorded_pass(org.org, team, "assist", started_s, True),
+        worker._recorded_pass(org.org, team, "assist", started_s + 1, True),
+    )
+
+    ((cid, status, *_),) = _report_drafts(ch_client, org, team)
+    assert (cid, status) == (_draft_id(org, team, report), "pending")
+    first, second = await org.passes(team)
+    question = curator_questions.report_question_hash(report)
+    codes_of = sorted(row["metadata"]["questions"]["by_hash"][question] for row in (first, second))
+    assert codes_of == ["already_drafted", "drafted"]
+    assert 1 <= model.asked(case["problem"]) <= 2
+
+
+async def test_fifty_missing_reports_cost_the_pass_its_call_limit(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fifty open reports that one document is near. Fails when a pass decides more than
+    ten of them or makes more draft calls than its limit, when a second pass of the
+    same day reads other reports, or when it asks again about a report it decided on
+    the same passages."""
+    case = CASES[0]
+    model = _ByReport({})
+    _drafting(monkeypatch, model)
+    team, _ = await _reported(org, case)
+    problems = [f"{case['problem']} Asked a {n}th time." for n in range(49)]
+    for problem in problems:
+        await _report(org, team, problem)
+    day = datetime.now(UTC).date()
+    monkeypatch.setattr(
+        worker.curator_questions, "walk", functools.partial(curator_questions.walk, day=day)
+    )
+
+    def calls() -> int:
+        return model.asked(case["problem"])
+
+    assert (await worker.run_pass())["failed"] == 0
+    (passed,) = await org.passes(team)
+    first = passed["metadata"]["questions"]
+    assert len(first["by_hash"]) == codes.REPORT_QUESTIONS_A_PASS
+    assert first["counts"] == {"draftable": 5, "answer_none": codes.DRAFT_CALLS_A_PASS}
+    assert calls() == codes.DRAFT_CALLS_A_PASS
+
+    # The same day's window holds the same ten: the five the model answered are not
+    # asked again on the passages it read, and the other five are.
+    second = await _next_pass(org, team)
+    assert list(second["by_hash"]) == list(first["by_hash"])
+    assert second["counts"] == {"draftable": 0, "unchanged": 5, "answer_none": 5}
+    assert calls() == 2 * codes.DRAFT_CALLS_A_PASS
+    third = await _next_pass(org, team)
+    assert third["counts"] == {"draftable": 0, "unchanged": 10}
+    assert calls() == 2 * codes.DRAFT_CALLS_A_PASS
+    # No call showed one report twice, and no draft was stored.
+    shown = [p for p in model.prompts if case["problem"] in p]
+    assert len(set(shown)) == len(shown) == 10
+    assert _report_drafts(ch_client, org, team) == []
+
+
+async def test_accepting_a_report_s_draft_then_resolving_closes_the_report(
+    org: _Org, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person accepts the draft of a report, then resolves the report with the fact,
+    as the review's answer says. Fails when the acceptance alone closes the report or
+    names another one, when the reference the list serves for the draft (its key and
+    agent) is refused, or when the resolved report does not hold that reference with
+    the fact's revision."""
+    case = CASES[3]
+    model = _ByReport({case["problem"]: _scripted(case)})
+    _drafting(monkeypatch, model)
+    team, report = await _reported(org, case)
+    assert (await worker.run_pass())["failed"] == 0
+
+    alice = mint_test_token(
+        org=org.org, namespaces=[team], roles=["admin"], subject="alice", is_service_account=False
+    )
+
+    async def as_alice(op: str, **body: Any) -> dict[str, Any]:
+        r = await org.client.post(
+            f"/v1/{op}",
+            json={"org": org.org, "namespace": team, **body},
+            headers={"Authorization": f"Bearer {alice}"},
+        )
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
+        return dict(r.json())
+
+    (draft,) = (await as_alice("learnings.list"))["rows"]
+    assert draft["source_resource_id"] == f"report:{report}"
+    assert (draft["memory_key"], draft["agent"]) == (
+        curator_questions.report_draft_key(report),
+        PASS_AGENT,
+    )
+    reviewed = await as_alice(
+        "learnings.review",
+        candidate_id=draft["candidate_id"],
+        decision="promote",
+        approved_sha256=draft["content_sha256"],
+    )
+    assert (reviewed["new_status"], reviewed["report_id"]) == ("promoted", report)
+    # The acceptance wrote the fact and left the report as it was.
+    fact = await org.call(
+        "memory.get", namespace=team, agent=draft["agent"], memory_key=draft["memory_key"]
+    )
+    assert fact["value"] == case["scripted"]["value"]
+    read = (await as_alice("knowledge.reports.get", report_id=report))["report"]
+    assert (read["state"], read["resolution_kind"]) == ("open", "")
+
+    # The second call, with the reference the list served and no revision.
+    resolved = await as_alice(
+        "knowledge.reports.update",
+        report_id=reviewed["report_id"],
+        action="resolve",
+        resolution_kind="memory",
+        resolution_key=draft["memory_key"],
+        resolution_agent=draft["agent"],
+        expected_version=read["version"],
+    )
+    assert resolved["state"] == "resolved"
+    closed = (await as_alice("knowledge.reports.get", report_id=report))["report"]
+    assert closed["state"] == "resolved"
+    assert (closed["resolution_kind"], closed["resolution_key"], closed["resolution_agent"]) == (
+        "memory",
+        draft["memory_key"],
+        PASS_AGENT,
+    )
+    assert closed["resolution_revision"] == fact["version_text"]
+    # A repeat of the review names the report again and changes nothing of it.
+    again = await as_alice(
+        "learnings.review",
+        candidate_id=draft["candidate_id"],
+        decision="promote",
+        approved_sha256=draft["content_sha256"],
+    )
+    assert (again["new_status"], again["report_id"]) == ("promoted", report)
+    after = (await as_alice("knowledge.reports.get", report_id=report))["report"]
+    assert (after["state"], after["version"]) == ("resolved", closed["version"])

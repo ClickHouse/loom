@@ -15,6 +15,7 @@ import inspect
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -26,18 +27,20 @@ from fastapi import HTTPException
 from server.auth import authz, context, delegation, fail_closed, sharing, tenancy
 from server.auth import directory as directory_module
 from server.auth.jwt import AuthInfo
-from server.code.app import coverage_watch, repo_admin, search_fanout
+from server.code.app import coverage_watch, groups, repo_admin, repo_groups, search_fanout
 from server.code.domain.index import repos
+from server.code.domain.repo_groups import GroupRecord
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.grant_cache import GrantMap
 from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
 from server.erasure.app import handlers as erasure
-from server.identity.app import instance_transfers
+from server.identity.app import conversation_logging, instance_transfers
 from server.identity.app import namespace as namespace_app
 from server.identity.app import namespace_classification as classification
 from server.identity.app import orgs as org_admin
-from server.insights.app import admin_routes
-from server.knowledge.app import sources
+from server.insights.api.models_usage import UsageMonthInput
+from server.insights.app import admin_routes, usage
+from server.knowledge.app import catalog_admin, conversations, sources
 from server.memory.api.models_copy_rules import (
     MemoryCopyRuleDeleteInput,
     MemoryCopyRuleRunInput,
@@ -152,8 +155,8 @@ SITES: dict[str, Callable[[AuthInfo], Awaitable[bool | None]]] = {
     "org-wide rollup": lambda a: _ok(context.reads_every_namespace(a, OTHER)),
     "collection gate": lambda a: _passes(sharing.check(a, Role.ADMIN, OTHER, "col-team")),
     "collection filter": _no_collection_filter,
-    "erasure org-wide view": lambda a: _ok(erasure._org_wide_admin(a, OTHER)),
-    "erasure of a mirror": lambda a: _ok(erasure._is_platform_admin(a)),
+    "erasure org-wide view": lambda a: _ok(authz.org_wide_admin(a, OTHER)),
+    "erasure of a mirror": lambda a: _ok(authz.is_platform_admin(a)),
     "global blacklist pattern": lambda a: _admits_as(
         a, lambda: blacklist._require_scope_authority("global", "add")
     ),
@@ -363,8 +366,8 @@ def test_the_note_is_one_rule(repository: None) -> None:
     narrow = replace(session, write_namespaces=("personal",))
     assert not admits(narrow, Role.WRITER, HOME, "team", known=True)
     assert admits(narrow, Role.VIEWER, HOME, "team", known=True)
-    assert authz.unwielded_note("refused.", True) == f"refused. {authz.UNWIELDED_NOTE}"
-    assert authz.unwielded_note("refused.", False) == "refused."
+    assert authz.unwielded_note("refused.", True, None) == f"refused. {authz.UNWIELDED_NOTE}"
+    assert authz.unwielded_note("refused.", False, None) == "refused."
 
 
 async def test_a_write_on_a_repository_it_reads_gets_no_note_on_either_transport(
@@ -588,11 +591,60 @@ def _cross_promote(from_namespace: str) -> Awaitable[Any]:
     return copy_ops.handle_memory_cross_promote(asked)
 
 
+async def _set_logging(namespace: str) -> None:
+    """conversation.set_logging's check on `namespace`, registered to someone else, on a
+    server with sign-in on."""
+    row = {"active": True, "owner_email": "someone-else@example.com"}
+    with patch.object(
+        conversation_logging.namespaces_repo, "fetch_row", AsyncMock(return_value=row)
+    ):
+        await _auth_on(lambda: conversation_logging.check_may_set_logging(HOME, namespace))
+
+
+async def _delete_session(namespace: str) -> None:
+    """conversation.delete's check on a session of `namespace` the caller wrote part of."""
+    writers = AsyncMock(return_value={(namespace, "s"): {"me", ""}})
+    with (
+        patch.object(conversations.session_lexical, "session_writers", writers),
+        patch.object(conversations, "my_writer_list", AsyncMock(return_value=("me",))),
+    ):
+        await conversations._authorize_session_delete(HOME, namespace, "s", "me")
+
+
 def _copy(from_namespace: str, to_namespace: str) -> Awaitable[Any]:
     asked = MemoryCopyToInput(
         from_org=HOME, from_namespace=from_namespace, memory_key="k", to_namespace=to_namespace
     )
     return copy_ops.handle_memory_copy_to(asked)
+
+
+# A repository group of a namespace the caller reads and one it may only request.
+_GROUP = GroupRecord(
+    org=HOME,
+    repo_group="checkout",
+    members=("personal", "team"),
+    description="",
+    created_at=datetime(2026, 1, 1),
+    updated_at=datetime(2026, 1, 1),
+    is_deleted=False,
+    version=1,
+)
+
+
+async def _group_read() -> Any:
+    gates = {"personal": True, "team": False}
+    with (
+        patch.object(groups, "resolve", AsyncMock(return_value=_GROUP)),
+        patch("server.code.app.repos.listing_gates", AsyncMock(return_value=gates)),
+    ):
+        return await groups.authorize(HOME, "checkout", op="code.search")
+
+
+async def _group_edit(namespace: str) -> Any:
+    with patch.object(repo_groups, "listing_gates", AsyncMock(return_value={namespace: True})):
+        return await repo_groups._require_admin(
+            "code.repo_group.set", HOME, "checkout", [namespace]
+        )
 
 
 # The copy rule every read of `copy_rules.repo` finds, someone else's, reading "team".
@@ -615,6 +667,7 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     "self-service repository rule": lambda a: repo_admin._require_platform_admin(),
     "coverage watch": lambda a: coverage_watch._authorize(HOME, "team", "inbox-1"),
     "code search fan-out": lambda a: search_fanout.authorize(HOME, ["personal", "team"]),
+    "repository group read": lambda a: _group_read(),
     "procedure fork": lambda a: procedure_evolve._assert_can_read_namespace(HOME, "team"),
     "git proxy identity": lambda a: repo_admin._require_git_proxy_admin(
         "proxy-1", repo_admin._NAMES_GIT_PROXY_IDENTITY
@@ -634,6 +687,9 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     ),
     "instance transfer": lambda a: _auth_on(instance_transfers._admin),
     "org administration": lambda a: _auth_on(org_admin._admin),
+    "usage month": lambda a: _auth_on(
+        lambda: usage.handle_usage_month(UsageMonthInput(month="2026-03"))
+    ),
     "memory copy, the source": lambda a: _copy("team", "personal"),
     "copy rule save": lambda a: copy_rules.handle_copy_rule_set(
         MemoryCopyRuleSetInput(
@@ -678,6 +734,10 @@ NOTED_WHERE_READ: dict[str, Callable[[AuthInfo, str], Any]] = {
     # An inbox is named for its owner namespace here (`off_gate`).
     "coverage watch, the owner": lambda a, ns: coverage_watch._authorize(HOME, "personal", ns),
     "inbox watch": lambda a, ns: watch_routes._resolve_key(HOME, ns, False, "", a),
+    "recording switch": lambda a, ns: _set_logging(ns),
+    "repository group edit": lambda a, ns: _group_edit(ns),
+    "part-written session delete": lambda a, ns: _delete_session(ns),
+    "source card update": lambda a, ns: catalog_admin._require_card_admin(HOME, ns),
 }
 # A caller that cannot read an inbox's owner namespace is told no inbox is there.
 _INBOX_UNSEEN = frozenset({"inbox poster", "coverage watch, the owner", "inbox watch"})
@@ -707,7 +767,8 @@ def off_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         registry_sources, "find", lambda org, name: SimpleNamespace(namespaces={name: {}})
     )
-    monkeypatch.setattr("server.tracker.domain.sources.source_origin", lambda name: "db")
+    monkeypatch.setattr("server.tracker.domain.sources.key_for", lambda org, name: f"{org}/{name}")
+    monkeypatch.setattr("server.tracker.domain.sources.source_origin", lambda key: "registry")
     # Every replica serves copy rules, a claim is always free and every rule read finds
     # `_RULE`; an inbox's owner namespace is its name.
     monkeypatch.setattr(copy_rules, "fleet_at", AsyncMock(return_value=True))
@@ -838,6 +899,11 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     "server/auth/authz.py:_claims_refusal": ("gate, a namespace", "gate, a repository"),
     "server/auth/authz.py:_refusal": ("gate, another org", "gate, a role no namespace binds"),
     "server/auth/authz.py:_refused": ("gate, a namespace", "gate, a repository"),
+    "server/auth/authz.py:require_platform_admin": (
+        "instance transfer",
+        "org administration",
+        "usage month",
+    ),
     "server/auth/authz.py:scope_refusal": ("coverage watch", "memory copy, the target"),
     "server/auth/authz.py:wielding_admits_read": ("memory verify", "owner report"),
     "server/auth/sharing.py:check": ("collection gate",),
@@ -846,8 +912,10 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
         "coverage watch",
         "coverage watch, the owner",
     ),
+    "server/code/app/groups.py:authorize": ("repository group read",),
     "server/code/app/repo_admin.py:_require_git_proxy_admin": ("git proxy identity",),
     "server/code/app/repo_admin.py:_require_platform_admin": ("self-service repository rule",),
+    "server/code/app/repo_groups.py:_require_admin": ("repository group edit",),
     "server/code/app/search_fanout.py:authorize": ("code search fan-out",),
     "server/erasure/app/handlers.py:handle_erasure_export": (
         "export of a user",
@@ -857,8 +925,13 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
         "erasure of a mirror",
         "erasure of a namespace list",
     ),
+    "server/identity/app/conversation_logging.py:check_may_set_logging": ("recording switch",),
+    "server/knowledge/app/conversations.py:_authorize_session_delete": (
+        "part-written session delete",
+    ),
     "server/identity/app/instance_transfers.py:_admin": ("instance transfer",),
     "server/identity/app/orgs.py:_admin": ("org administration",),
+    "server/insights/app/usage.py:handle_usage_month": ("usage month",),
     "server/identity/app/namespace.py:require_admin_of_existing": (
         "namespace update",
         "restricted namespace update",
@@ -869,6 +942,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
         "admin route in another org",
         "admin route acting in another org",
     ),
+    "server/knowledge/app/catalog_admin.py:_require_card_admin": ("source card update",),
     "server/knowledge/app/sources.py:_require_registrant_or_operator": ("assigned source removal",),
     "server/knowledge/app/sources.py:_require_source_admin": ("shared source sync",),
     "server/memory/app/blacklist.py:_require_scope_authority": ("global blacklist pattern",),
@@ -905,6 +979,7 @@ _NOTE_CALLS = frozenset(
         "wielding_admits",
         "wielding_admits_read",
         "scope_refusal",
+        "require_platform_admin",
         "restricted_refusal",
         "_role_refused",
     }

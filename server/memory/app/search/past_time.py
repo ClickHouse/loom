@@ -44,7 +44,9 @@ from server.core.ch import caller_shaped, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.naming import named
 from server.core.past_time import Instants, Kind
+from server.core.tag_sql import tags_match
 from server.embedding import get_embedder
+from server.embedding.bound import bounded_embed
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app import past_time
@@ -58,7 +60,7 @@ from server.memory.app.past_time import (
 )
 from server.memory.app.retrieval.fusion import _rrf_lexical_weight
 from server.memory.app.retrieval.lexical import _lexical_score_expr
-from server.memory.app.search.embed import _bounded_embed
+from server.memory.app.search import pg_validation
 from server.memory.app.search.payload import _apply_bodies
 from server.memory.app.search.request import _apply_top_k_ceiling
 from server.memory.app.search.scoring import rows_per_key
@@ -67,12 +69,13 @@ from server.memory.domain.context_block import cap_rows_per_key
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.query_intent import parse_query_intent
-from server.memory.domain.search_sql import hard_tag_filter
+from server.memory.domain.search_sql import agent_filter_note, hard_tag_filter
 from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.store import past_time_search as store
 from server.memory.store.past_time import KeyId, ScopeQuery
 from server.memory.store.past_time_search import Candidate, SearchSet
+from server.memory.store.pg_memory import MEMORY_ROW
 from server.memory.store.rows import MemoryRow, version_time
 from server.observability import degradations
 
@@ -112,6 +115,9 @@ def asked(op: str, input: Any) -> Instants | None:
             "min_similarity": getattr(input, "min_similarity", None) is not None,
             "min_body_chars": getattr(input, "min_body_chars", 0),
             "source_span_chars": input.source_span_chars,
+            # A window dates today's rows; a search at another time reads versions.
+            "since": getattr(input, "since", None) is not None,
+            "until": getattr(input, "until", None) is not None,
         },
     )
 
@@ -178,7 +184,7 @@ def _search_set(input: MemorySearchInput, instants: Instants) -> tuple[SearchSet
         served=served if instants.world is None else None,
         memory_type=input.memory_type,
         excluded_types=tuple(excluded_from_unfiltered_search()),
-        tags=tuple(hard_tag_filter(input.tags, input.tags_soft)),
+        tag_filter=hard_tag_filter(input),
         run_id=input.run_id,
         session_ids=tuple(str(s) for s in input.session_ids),
         exclude_keys=tuple(str(k) for k in input.exclude_keys),
@@ -194,7 +200,7 @@ async def _query_vector(input: MemorySearchInput, embedder: Any) -> list[float] 
     if input.search_mode == "lexical":
         return None
     try:
-        return await _bounded_embed(embedder, input.query)
+        return await bounded_embed(embedder, input.query)
     except Exception as e:  # noqa: BLE001 — the words leg answers when the embedder cannot
         log.warning("past-time search: query embed failed, words leg only: %s", type(e).__name__)
         degradations.partial("embedder", "words_leg_only", e)
@@ -249,7 +255,7 @@ async def _legs(
         if vector is None:
             return []
         sql, params = store.vector_leg(as_of, input.org, input.namespace, model, vector, limit)
-        codes_clause = await store.codes_settings()
+        codes_clause = await store.codes_settings(limit)
         with tenant_slots.vector_scan(input.org):
             return await store.candidates(sql + codes_clause, params, "value_distance")
 
@@ -380,7 +386,7 @@ def _matches(search: SearchSet) -> Any:
                 return False
         elif row.memory_type in search.excluded_types:
             return False
-        if search.tags and not set(search.tags) & set(row.tags):
+        if search.tag_filter is not None and not tags_match(search.tag_filter, row.tags):
             return False
         return search.run_id is None or row.run_id == search.run_id
 
@@ -398,11 +404,12 @@ def _is_shared(key: KeyId) -> bool:
 async def _shared_set(input: MemorySearchInput, search: SearchSet, instants: Instants) -> SharedSet:
     """The namespace's shared copies at the record time asked, less the keys the
     request excludes. A shared copy carries no tag, run, user or session: a request
-    that filters by one reads none. A world time does not narrow them: a shared copy has
-    no validity columns and is judged by the record time alone."""
+    that filters by one reads none, and `exclude_tags` leaves every one. A world time does
+    not narrow them: a shared copy has no validity columns and is judged by the record time
+    alone."""
     query = search.query
     if (
-        search.tags
+        (search.tag_filter is not None and search.tag_filter.tags)
         or search.run_id is not None
         or search.session_ids
         or query.user_id not in ("*", "-")
@@ -439,7 +446,7 @@ async def _shared_legs(
         if vector is None:
             return []
         sql, params = store.shared_vector_leg(org, namespace, model, vector, limit, *types)
-        sql += await store.codes_settings()
+        sql += await store.codes_settings(limit)
         # The scan of the shared vectors runs on the request's slot, as the private one.
         with tenant_slots.vector_scan(org):
             return await store.shared_candidates(sql, params, pairs, "value_distance")
@@ -617,9 +624,12 @@ async def _private_hits(
     search: SearchSet,
     rule: ReadRule,
     ranked: _Ranked,
+    started_s: int,
 ) -> tuple[RankedRead, list[_Served]]:
     """The private candidates of `ranked` the guards serve (`past_time.read_ranked`),
-    as hits in rank order."""
+    as hits in rank order. The legs rank rows of the history, so a key whose head the
+    history holds no row of is no candidate: the read counts each such key of the
+    search's scope among those left out (`past_time.heads_behind`)."""
     scores = {c.key: c.score for c in ranked.judged}
     # The cap of a search with no time field: none for a query that reads every row of
     # a key. It runs on the candidates the rule kept, before any text is read.
@@ -642,6 +652,10 @@ async def _private_hits(
         matches=_matches(search),
         choose=choose,
     )
+    behind = await past_time.heads_behind(
+        search.query, instants, window=read.window, started_s=started_s, narrow=NARROW_SEARCH
+    )
+    read = replace(read, left_out=read.left_out + behind)
     served: list[_Served] = []
     for key, answer in read.served.items():
         row = answer.row
@@ -697,16 +711,17 @@ async def search_at(
     fusion, and are then served under their own guards (`past_time.serve_shared`).
 
     Under the Postgres authority the search first waits until ClickHouse holds the
-    namespace's committed revisions, or answers 503 PROJECTION_BEHIND. A store or a
-    ledger that fails fails the request: there is no partial answer. A scope past a
-    ceiling of one request is refused, never read in part."""
+    namespace's committed revisions, or answers 503 PROJECTION_BEHIND; a parked revision
+    is not waited for and is named in `degraded`. A store or a ledger that fails fails
+    the request: there is no partial answer. A scope past a ceiling of one request is
+    refused, never read in part."""
     from server.memory.app.read_receipts import note_row
     from server.observability.budget_shape import note_budget_shape
 
     note_budget_shape("past_time")
     started_s = int(time.time())
     input, ceiling = _settled(input)
-    await past_time._admit(input.org, input.namespace)
+    await pg_validation.admit(input.org, [input.namespace], owed=MEMORY_ROW, parked="history")
     if input.search_mode != "lexical":  # a words-only search scans no vector
         # The org's scan share is checked before the query is embedded.
         tenant_slots.check_vector_scan(input.org)
@@ -720,7 +735,7 @@ async def search_at(
     read: RankedRead | None = None
     served: list[_Served] = []
     if input.scope != "shared":
-        read, served = await _private_hits(input, instants, search, rule, ranked)
+        read, served = await _private_hits(input, instants, search, rule, ranked, started_s)
     shared, shared_served, shared_pool = await _shared_hits(input, shared, ranked, started_s)
     # The private hits and the shared copies, each in rank order, as one order.
     served = sorted(served + shared_served, key=lambda pair: -pair[0].rank_score)
@@ -761,7 +776,10 @@ async def search_at(
         top_k_ceiling=ceiling,
         degraded=degradations.current(),
         abstain=not hits,
-        abstain_reason="" if hits else "nothing recorded at the time asked matches the query",
+        abstain_reason=""
+        if hits
+        else "nothing recorded at the time asked matches the query"
+        + agent_filter_note(input.agent, input.scope),
         abstain_code="" if hits else "no_match",
         retrieval_plan="past_time",
     )

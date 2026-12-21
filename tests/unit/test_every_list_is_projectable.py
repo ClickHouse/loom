@@ -38,7 +38,15 @@ UNPROJECTED: dict[str, str] = {
     "HelpSearchInput": "at most ten short hits of the shipped docs, read whole",
     "CollectionListInput": "four short fields per collection; a page is read whole",
     "BlacklistListInput": "a short admin list; no page reads it in part",
+    "EntityHistoryInput": (
+        "several lists of short decision and join entries in one answer, read whole; "
+        "`only` narrows it to one list"
+    ),
     "KnowledgeGapsListInput": "a short admin list of at most 200 gaps; the tile reads it whole",
+    "KnowledgeLegalHoldListInput": (
+        "an admin list of at most 200 holds a page, which the Holds and erasures page and"
+        " `loom holds list` read whole"
+    ),
     "KnowledgeReportsListInput": "a queue of at most 200 short rows that carry no text",
     "TransferListInput": "a platform admin's at most 200 short rows, without maps or results",
     "OrgListInput": (
@@ -51,6 +59,9 @@ UNPROJECTED: dict[str, str] = {
     "ConflictsAllowlistListInput": "a short admin list",
     "ConversationListInput": "messages carry content; a caller reads them whole",
     "ErasureListInput": "an admin history list read whole",
+    "ErasureSuppressionsListInput": (
+        "an admin list of short count entries, one per erased person, read whole"
+    ),
     "FactsListInput": "graph rows read whole by the explorer",
     "GrantsListInvitesInput": "seven short fields per open invitation, none of them text",
     "KnowledgeDedupListInput": "an admin list read whole",
@@ -64,6 +75,9 @@ UNPROJECTED: dict[str, str] = {
     "ProjectionFailureListInput": "an ops list read whole",
     "SearchTraceLogInput": "a diagnostic list read whole",
     "SkillListInput": "four short fields per skill; a page is read whole",
+    "UserCorrectionsListInput": (
+        "at most 200 events of short fields, the longest an excerpt of at most 400 characters"
+    ),
 }
 
 PROJECTED = {
@@ -81,7 +95,8 @@ def _list_inputs() -> dict[str, str]:
     """{class name: body} for every list-shaped input model on the wire."""
     out: dict[str, str] = {}
     pat = re.compile(
-        r"^class (\w*(?:List|Threads|Repos|History|Search)\w*Input)\((?:BaseModel|_CodeIdentity)\):\n"
+        r"^class (\w*(?:List|Threads|Repos|History|Search)\w*Input)"
+        r"\((?:BaseModel|ReplyChars|_CodeIdentity(?:, ReplyChars)?)\):\n"
         r"((?:    .*\n|\n)*?)(?=^class |^[a-z_]+ = |\Z)",
         re.M,
     )

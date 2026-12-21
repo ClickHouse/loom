@@ -15,6 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 ALLOWED: dict[str, str] = {
+    "server/__init__.py": "ONNX Runtime's ORT_DISABLE_TELEMETRY, set before the library loads",
     "server/core/env_file.py": "which dotenv and settings files to load, before settings exist",
     "server/core/provider_keys.py": "provider credentials under their vendors' variable names",
     "server/core/llm_provider.py": "the LLM provider implied by which vendor key is set",
@@ -32,8 +33,10 @@ ALLOWED: dict[str, str] = {
     "runs, and the environment handed to xcode-select without it",
     "server/code/app/index/compiler_tier.py": "code_tier_env_passthrough's variables",
     "server/tracker/app/patch_history.py": "the environment handed to git",
+    "server/core/key_rewrite.py": "the environment handed to pg_repack",
     "server/code/workers/scip_go_delta.py": "the environment handed to the indexer",
     "server/code/workers/scip_py_delta.py": "the environment handed to the indexer",
+    "server/code/workers/scip_jvm_delta.py": "the PATH the build's tools are found on",
     "server/code/workers/scip_ts_delta.py": "the environment handed to the indexer",
 }
 # The CLI runs on operators' and users' machines: client config, flag defaults and the

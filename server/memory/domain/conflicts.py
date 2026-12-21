@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
-from server.memory.domain.memory_types import DEFINITION
+from server.core.datetimes import to_naive_utc
+from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
+from server.memory.domain.merge_guard import negations
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,26 @@ class ConflictPeer:
     # retires the peer only if this is not later than the new row's own valid_at —
     # arrival order is the clock only when the calendar cannot tell.
     valid_at: datetime | None = None
+    # The peer reads undecided (`memory_stage`): an idea nobody decided is no rule to
+    # contradict, so a write's verdict and its resolver mark leave it out.
+    undecided: bool = False
+
+
+def conflict_peer(row: Any) -> ConflictPeer:
+    """A stored row as the peer a retirement names (`conflicts.apply_refines`): its id,
+    key, embedding identity and pin. A peer named by a decision, not by a similarity
+    search, so its similarity is 1."""
+    return ConflictPeer(
+        memory_id=str(row.memory_id),
+        memory_key=str(row.memory_key),
+        similarity=1.0,
+        pinned=bool(row.pinned),
+        canonical="",
+        agent=str(row.agent),
+        user_id=str(row.user_id),
+        session_id=str(row.session_id),
+        run_id=str(getattr(row, "run_id", "-") or "-"),
+    )
 
 
 @dataclass(frozen=True)
@@ -64,6 +86,10 @@ class ConflictResult:
     # The conflict resolver owes this write a judgement: a `conflict`, or a `clear`
     # with a peer between the resolver floor and the conflict threshold.
     review: bool = False
+    # The memory ids of the rows of the write's scope the verdict was reached on: a
+    # batch's commit sends a gap that changed one back to its verdicts
+    # (`pg_admission.batch_gap_check`).
+    read_ids: frozenset[str] = frozenset()
 
 
 # The namespace conflict policy under which the gate never reaches a verdict against a
@@ -120,6 +146,10 @@ _CONTENT_STOP = frozenset(
 _PARENTHETICAL_RE = re.compile(r"(?<!\s)\s*\([^()]*\)")
 
 
+# The old value an update names in an aside: "(updated from X)".
+_HISTORY_ASIDE_RE = re.compile(r"\s*\(updated from\b[^()]*\)", re.I)
+
+
 def strip_parentheticals(text: str) -> str:
     """ "Basketball was created in the country of Soviet Union (updated from
     United States of America)" → the statement without its aside. The
@@ -173,30 +203,29 @@ def values_differ(a: str, b: str) -> bool:
 
 def same_content_words(a: str, b: str) -> bool:
     """True when two values carry the same content words, one side possibly
-    adding to the other (canonical form, function words dropped,
-    singular/plural and -ing/-ed tails ignored).
+    adding to the other (`_content_word_sets`: canonical form, function words
+    dropped, a word's plural and tenses read as the word).
     Cosine above the duplicate gate says "about the same thing"; this says
     "saying the same thing" — the difference between a restatement and a
     one-word update, which the duplicate step must not swallow. Two values that
     differ make an update however the words around them changed ("my PB is 27:10" /
-    "beat my PB, 26:30")."""
-    a, b = strip_parentheticals(a), strip_parentheticals(b)
-    if values_differ(a, b):
+    "beat my PB, 26:30"). Two values whose `negations` differ say different things,
+    though one side's words hold all of the other's ("supports X" / "does not support X",
+    "The Stop hook runs" / "The Stop hook does not run"), wherever the words stand, so a
+    restatement that adds a negated clause goes to the conflict check too; one negation
+    in other words ("does not skip" / "never skips") is the same. Negations are counted,
+    not placed: one moved to another clause reads as the same ("never retries uploads but
+    retries downloads" / "retries uploads but does not retry downloads"). Each negation
+    word counts as one "not", so "None of the tests pass" / "Not all of the tests pass"
+    read as the same."""
+    # an aside counts ("resumable (not in Safari)"), not the old value an update names
+    if negations(_HISTORY_ASIDE_RE.sub("", a)) != negations(_HISTORY_ASIDE_RE.sub("", b)):
         return False
-
-    def words(t: str) -> set[str]:
-        out: set[str] = set()
-        for w in canonical(t or "").split():
-            if (len(w) < 3 and not w.isdigit()) or w in _CONTENT_STOP:
-                continue  # a number of any length is a content word ("26" vs "27")
-            for suf in ("ing", "ed", "es", "s"):
-                if len(w) > 4 and w.endswith(suf):
-                    w = w[: -len(suf)]
-                    break
-            out.add(w)
-        return out
-
-    wa, wb = words(a), words(b)
+    a, b = strip_parentheticals(a), strip_parentheticals(b)
+    # the main clauses must agree too: "resumable (not in Safari)" / "not resumable"
+    if values_differ(a, b) or negations(a) != negations(b):
+        return False
+    wa, wb = _content_word_sets(a, b, negation_as_not=True)
     if not wa or not wb:
         return canonical(a or "") == canonical(b or "")
     # A restatement may add or drop words ("PR 1 has a bug" / "PR 1 has a bug:
@@ -214,17 +243,121 @@ def same_content_words(a: str, b: str) -> bool:
     return jaccard < 0.5
 
 
-def _content_word_set(text: str) -> set[str]:
-    out: set[str] = set()
-    for w in canonical(text or "").split():
-        if (len(w) < 3 and not w.isdigit()) or w in _CONTENT_STOP:
-            continue
-        for suf in ("ing", "ed", "es", "s"):
-            if len(w) > 4 and w.endswith(suf):
-                w = w[: -len(suf)]
-                break
-        out.add(w)
-    return out
+# The fold below takes only the Porter stemmer's inflection steps and its short-word test:
+# its later steps join derived words ("operation" / "operator"), which a duplicate check
+# must keep apart.
+_VOWELS = frozenset("aeiouy")
+
+# Words the fold keeps whole: singulars that end in "s" ("news", "status"), protocols
+# whose "s" makes another protocol ("https" beside "http"), and "embed", whose "-ed" is
+# its own.
+_WHOLE = frozenset(
+    "news status alias bias canvas corpus focus bonus virus campus bus gas lens embed "
+    "https ftps smtps imaps ldaps pop3s sips ircs".split()
+)
+
+
+def _singular(word: str) -> str:
+    """`word` without its plural or third-person "s": "jobs" / "job", "menus" / "menu",
+    "policies" / "policy", "batches" / "batch", "PDFs" / "PDF". A word of three letters
+    or fewer, one ending in "ss" and one in `_WHOLE` keep it; the "-es" plural of one in
+    `_WHOLE` reads as it ("statuses", "buses")."""
+    if len(word) <= 3 or not word.endswith("s") or word.endswith("ss") or word in _WHOLE:
+        return word
+    if word.endswith("es") and word[:-2] in _WHOLE:
+        return word[:-2]
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    if word.endswith(("sses", "ches", "shes", "xes", "zzes")):
+        return word[:-2]
+    return word[:-1]
+
+
+# The consonants an "-ed" or "-ing" form doubles ("stopped", "committed", "planned"); not
+# "f", "l", "s" or "z", which end words of their own ("staff", "fill", "pass").
+_DOUBLED = frozenset("bdgmnprt")
+
+
+def _r1(word: str) -> int:
+    """Where the Porter stemmer's R1 region of `word` starts: after the first consonant
+    that follows a vowel."""
+    for i in range(1, len(word)):
+        if word[i] not in _VOWELS and word[i - 1] in _VOWELS:
+            return i + 1
+    return len(word)
+
+
+def _ends_short_syllable(w: str) -> bool:
+    """Whether `w` ends in a short syllable: consonant, vowel, consonant ("sav", "stat")
+    or, as the whole word, vowel, consonant ("us"); the last not "w", "x" or "y"."""
+    if len(w) < 2 or w[-1] in "aeiouwxy" or w[-2] not in _VOWELS:
+        return False
+    return len(w) == 2 or w[-3] not in _VOWELS
+
+
+def _without_tail(word: str) -> str:
+    """`word` without an "-ing" or "-ed" tail, cut once and only where a vowel is left
+    ("bring" and "shed" keep theirs), a doubled consonant undone ("stopped" to "stop") and
+    the "e" a short word, a "-ue" or a "-ie" lost put back ("saved" to "save", "stated" to
+    "state", "queued" to "queue", "tied" to "tie"), and "-ied" read as "-y" ("tried" to
+    "try")."""
+    for tail in ("ing", "ed"):
+        stem = word[: -len(tail)]
+        if word.endswith(tail) and len(stem) >= 2 and not _VOWELS.isdisjoint(stem):
+            if len(stem) >= 4 and stem[-1] == stem[-2] and stem[-1] in _DOUBLED:
+                return stem[:-1]
+            if tail == "ed" and len(stem) > 2 and stem.endswith("i"):
+                return stem[:-1] + "y"
+            short = _ends_short_syllable(stem) and _r1(stem) == len(stem)
+            lost_e = short or stem.endswith("u") or (len(stem) == 2 and stem[1] == "i")
+            return stem + "e" if lost_e else stem
+    return word
+
+
+def _word_stem(word: str) -> tuple[str, bool]:
+    """The form the inflections of `word` meet at, and whether a tail was cut ("-ing",
+    "-ed", or the "es" of "caches"): its singular, without an "-ing" or "-ed" tail
+    ("-eed" is read as "-ee": "agreed", "exceed").
+    "save", "saves" and "saved" read "save"; "try", "tries" and "tried" read "try";
+    "meeting" and "meetings" read "meet"; "created" reads "creat", which
+    `_content_word_sets` lets "create" meet. A final "y" stays ("Katy" / "Katie"); a name
+    ending in "s" meets the same name without it ("Jens" / "Jen")."""
+    w = _singular(word)
+    if w in _WHOLE:
+        return w, False
+    stem = w if w.endswith("eed") else _without_tail(w)
+    if stem.endswith("eed") and len(stem) >= 6:
+        stem = stem[:-1]
+    # a doubled consonant ("planned" to "plan") never stands for a word ending in "e"
+    doubled = len(stem) < len(w) and w[len(stem)] == stem[-1]
+    return stem, (stem != w and not doubled) or w + "es" == word
+
+
+def _content_word_sets(
+    a: str, b: str, *, negation_as_not: bool = False
+) -> tuple[set[str], set[str]]:
+    """The content words of `a` and of `b`, each as its `_word_stem`: canonical form,
+    function words and words under three letters dropped (a number of any length is a
+    content word: "26" vs "27"). A word ending in "e" meets the stem a cut tail left in
+    either value ("create" / "created" read "creat", "cache" / "caches" read "cach");
+    otherwise a word and the same word plus "e" stay apart ("Simon" / "Simone", "plan" /
+    "plane"). With `negation_as_not` every negation word reads as "not", for the
+    duplicate test once the `negations` agree ("never skips" / "does not skip"); a
+    templated substitution keeps each word, so "Without … is None" / "Without … is 30"
+    holds two fills."""
+    stems = [
+        [
+            ("not", False) if negation_as_not and "not" in negations(w) else _word_stem(w)
+            for w in canonical(t or "").split()
+            if (len(w) >= 3 or w.isdigit()) and w not in _CONTENT_STOP
+        ]
+        for t in (a, b)
+    ]
+    cut = {s for side in stems for s, was_cut in side if was_cut}
+    wa, wb = (
+        {s[:-1] if s.endswith("e") and s[:-1] in cut else s for s, _ in side} for side in stems
+    )
+    return wa, wb
 
 
 def templated_substitution(a: str, b: str) -> bool:
@@ -237,8 +370,7 @@ def templated_substitution(a: str, b: str) -> bool:
     it needs no judge: the row being written is the newer statement (the
     judge calls the Soviet Union statement a restatement, which would file
     the update as a duplicate of the original)."""
-    wa = _content_word_set(strip_parentheticals(a))
-    wb = _content_word_set(strip_parentheticals(b))
+    wa, wb = _content_word_sets(strip_parentheticals(a), strip_parentheticals(b))
     if not wa or not wb or wa <= wb or wb <= wa:
         return False
     shared = len(wa & wb)
@@ -281,8 +413,8 @@ def intra_batch_supersessions(
     n = len(values)
     for j in range(n):
         vj = values[j] or ""
-        if not vj or (types and j < len(types) and types[j] == DEFINITION):
-            continue  # two definitions are two terms
+        if not vj or (types and j < len(types) and types[j] in JUDGED_ALONE_TYPES):
+            continue  # judged alone: two definitions are two terms, two hypotheses two claims
         for i in range(j):
             if types and i < len(types) and j < len(types) and types[i] != types[j]:
                 continue
@@ -363,17 +495,26 @@ def query_max_distance(threshold: float) -> float:
 
 
 def _as_datetime(v: Any) -> datetime | None:
-    if isinstance(v, datetime):
-        return v.replace(tzinfo=None) if v.tzinfo is not None else v
-    return None
+    """`v` as naive UTC, the form stored peers' dates come in; None when not a datetime."""
+    return to_naive_utc(v) if isinstance(v, datetime) else None
+
+
+def conflict_date(valid_at: datetime | None, valid_to: datetime | None) -> datetime | None:
+    """The date a new fact is ordered against its peers by: its start; else, for a fact
+    with an end and no start, a second before that end, so a peer that starts at or after
+    the end (the fact that replaced it, or a later plan) is later: `later_valid_peers`
+    lists it, and the substitution check keeps it as a conflict."""
+    if valid_at is not None or valid_to is None:
+        return valid_at
+    return valid_to - timedelta(seconds=1)
 
 
 def later_valid_peers(
     peers: list[ConflictPeer], new_valid_at: datetime | None
 ) -> list[ConflictPeer]:
-    """The contradicted peers whose fact is dated AFTER the new row's.
-    Both dates must be known; a peer or a new row without a `valid_at` falls back to
-    arrival order and is never in this list."""
+    """The contradicted peers whose fact is dated AFTER the new row's (`conflict_date`).
+    Both dates must be known; a peer without a `valid_at`, or a new row with no date,
+    falls back to arrival order and is never in this list."""
     if new_valid_at is None:
         return []
     ref = _as_datetime(new_valid_at)

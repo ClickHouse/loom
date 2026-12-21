@@ -13,9 +13,14 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 import server.auth.bearer as bearer_mod
+
+# The app builds its op routes from the registry when it is first imported, so it is
+# imported with this module, before `serve_probe` replaces the op list.
+import server.main  # noqa: F401
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
 from server.auth.jwt import AuthInfo, TokenError
+from server.core import ratelimit
 from server.core.errors import NotFoundError
 from server.operations.base import Operation, Role
 from server.settings import settings
@@ -93,11 +98,14 @@ def serve_probe(
 
     monkeypatch.setattr(settings, "code_org", "acme")
     monkeypatch.setattr(settings, "code_namespace", "code-acme")
-    monkeypatch.setattr(settings, "tracker_org", "")
     monkeypatch.setattr(member_writes, "authorize_op", _authorize_op)
-    monkeypatch.setattr("server.transport.gates._admitted", _noop)
+    monkeypatch.setattr("server.transport.gates.admitted", _noop)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)
     monkeypatch.setattr("server.transport.gates.rate_limit", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "server.transport.gates.charge_call",
+        lambda op_name, *a: ratelimit.CallerCharge(None, None, op_name, "", None),
+    )
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [op, flat])

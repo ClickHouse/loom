@@ -30,6 +30,7 @@ from tests.unit.principals import acting_as, principal
 
 pytestmark = [
     pytest.mark.slow,
+    pytest.mark.oldest_clickhouse,
     pytest.mark.lite_differs(
         "signs in as another ClickHouse account; chDB runs every statement as one user"
     ),
@@ -101,6 +102,9 @@ VIEW_COLUMNS = (
     ("each_row", "yyyymm", "toYYYYMM(ts)", "UInt"),
     ("each_row", "date_diff", "dateDiff('day', ts, now())", "Int"),
 )
+
+# ClickHouse's default from 26.12; multiIf over string constants then reads LowCardinality(String).
+LOW_CARDINALITY_IFS = "optimize_if_transform_const_strings_to_lowcardinality"
 
 _REFUSED = {"a": "not_granted", "b": "not_granted"}
 
@@ -400,7 +404,14 @@ async def test_view_column_types_under_the_family_comparison(
         "columns": columns,
         "wrong_drift": sum(c["finding"] == "type_changed" for c in columns.values()),
     }
-    assert observed == MEASURED["view_columns"]
+    measured = MEASURED["view_columns"]
+    if ch_client.query(
+        "SELECT 1 FROM system.settings WHERE name = {name:String} AND value = '1'",
+        parameters={"name": LOW_CARDINALITY_IFS},
+    ).result_rows:
+        multi_if = {"live_type": "LowCardinality(String)", "finding": None}
+        measured = {**measured, "columns": {**measured["columns"], "multi_if": multi_if}}
+    assert observed == measured
 
 
 def _tables(section: str) -> list[dict[str, list[str]]]:

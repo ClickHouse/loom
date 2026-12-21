@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
-import { boxOf, installApi, MIN_TARGET_PX } from "./fixtures";
+import { violations } from "./axe";
+import { boxOf, installApi, knowledgeSourcesFixture, MIN_TARGET_PX } from "./fixtures";
 
 // The Library's cards and rows: a phone-width card keeps its parts inside it, and the row's
 // More menu shows before a hover and on a touch screen.
@@ -21,7 +22,7 @@ test("a library row's More menu shows without a hover, with a pointer or a touch
       viewport: { width: 1400, height: 900 },
     });
     const page = await context.newPage();
-    await open(page, "/library");
+    await open(page, "/documents");
     const row = page.locator("main [data-doc-row]").first();
     await expect(row.getByRole("button", { name: /^Actions for / })).toBeVisible();
     await context.close();
@@ -32,7 +33,7 @@ test.describe("375 px", () => {
   test.use({ viewport: { width: 375, height: 812 } });
 
   test("a library card keeps its metadata and tags inside the card", async ({ page }) => {
-    await open(page, "/library");
+    await open(page, "/documents");
     const cards = page.locator("main [data-doc-row]");
     await expect(cards.first()).toBeVisible();
     const outside = await page.evaluate(() =>
@@ -62,12 +63,150 @@ test("a sort over a partly loaded library says it covers the loaded documents", 
     has_blob: false,
   }));
   await page.route("**/v1/knowledge.list", (route) => route.fulfill({ json: { rows, next_cursor: "more" } }));
-  await page.goto("/library");
+  await page.goto("/documents");
   const bar = page.getByRole("search", { name: "Search and filters" });
   await expect(bar).toContainText("3 shown");
   await page.getByLabel("Sort documents").first().click();
   await page.getByRole("dialog", { name: "Options" }).getByText("Title (A–Z)").click();
   await expect(bar).toContainText("The first 3, sorted");
+});
+
+// The passage panel's two answers that are not only a list of hits: a search that found
+// nothing offers a report of what is missing, and an answer that left something out says
+// what, under its count, and does not read as matching nothing.
+test("a passage search that found nothing offers a report, and a partial answer says what is missing", async ({
+  page,
+}) => {
+  await installApi(page, { knowledgeRows: 4 });
+  const note = "knowledge: lexical_leg_dropped (TimeoutError)";
+  const hit = {
+    source_uri: "docs/retention.md",
+    chunk_idx: 0,
+    content: "Raw events are kept for 30 days and then dropped.",
+    section: "Events",
+    score: 0.8,
+    revision: 2,
+  };
+  await page.route("**/v1/knowledge.search", (route) =>
+    route.fulfill({
+      headers: { "X-Request-Id": "req-e2e-passages" },
+      json:
+        route.request().postDataJSON().query === "retention period"
+          ? { results: [hit], degraded: [note] }
+          : { results: [] },
+    }),
+  );
+  await page.goto("/documents");
+  await expect(page.locator("main [data-doc-row]").first()).toBeVisible();
+  await page.getByRole("button", { name: "Find a passage" }).click();
+  const panel = page.getByRole("region", { name: "Find a passage" });
+  const field = panel.getByRole("textbox", { name: "Passage to find" });
+  await field.fill("archive tier");
+  await field.press("Enter");
+  await expect(panel.getByText("No passage matches.")).toBeVisible();
+  const entry = panel.getByRole("button", { name: "Report missing knowledge…" });
+  await expect(entry).toBeVisible();
+  await expect(entry).toBeEnabled();
+  await expect(entry).not.toHaveAttribute("aria-disabled", "true");
+  expect(await violations(page)).toEqual([]);
+
+  await field.fill("retention period");
+  await field.press("Enter");
+  const notes = panel.getByRole("status").filter({ hasText: "Part of this answer is missing:" });
+  await expect(notes).toContainText(note);
+  await expect(panel.getByRole("list", { name: "Passages found" }).getByRole("listitem")).toHaveCount(1);
+  await expect(panel.getByText("No passage matches.")).toHaveCount(0);
+  await expect(entry).toBeVisible();
+  expect(await violations(page)).toEqual([]);
+});
+
+// A document's preview: its report control, and in its Schema check section the columns
+// the check declares, who attached it and the report of a drift's newest result.
+test("an opened document offers a report, and its schema check shows what it declares and who attached it", async ({
+  page,
+}) => {
+  await installApi(page, { knowledgeRows: 4 });
+  const uri = "docs/runbooks/handbook-000.md";
+  const title = "Runbook 0: lane 0 recovery";
+  const resultId = "7d0e1c7a-3b52-4f0e-9a6d-2c8f4b1e5a90";
+  await page.route("**/v1/knowledge.get", (route) =>
+    route.fulfill({
+      json: {
+        found: true,
+        source_uri: uri,
+        title,
+        doc_id: "doc-handbook-000",
+        revision: 3,
+        content: "Drain the lane, re-point the consumer group, replay from the last committed offset.",
+        content_sha256: "c".repeat(64),
+      },
+    }),
+  );
+  await page.route("**/v1/knowledge.schema_checks.get", (route) =>
+    route.fulfill({
+      json: {
+        found: true,
+        item: {
+          target_kind: "document",
+          target_key: uri,
+          agent: "-",
+          source: "warehouse",
+          objects: [
+            { database: "ops", table: "lanes", column: "lag_seconds", type: "UInt32" },
+            { database: "ops", table: "lanes", column: "id", type: "" },
+          ],
+          definition_id: "def-1",
+          defined_by: "human:ana@example.com",
+          defined_at: "2026-03-01T10:00:00Z",
+          of_current_content: true,
+          state: "drift",
+          last_result: { result_id: resultId },
+        },
+        results: [
+          {
+            result_id: resultId,
+            outcome: "drift",
+            reason: null,
+            checked_at: "2026-03-02T10:00:00Z",
+            checked_by: "human:ana@example.com",
+            of_current_content: true,
+            of_current_definition: true,
+            ok_count: 1,
+            findings: [
+              { database: "ops", table: "lanes", column: "lag_seconds", finding: "column_missing", expected: "UInt32" },
+            ],
+          },
+        ],
+        next_before: null,
+      },
+    }),
+  );
+  await page.goto(`/documents?doc=${encodeURIComponent(uri)}`);
+  const preview = page.getByRole("dialog", { name: title });
+  const report = preview.getByRole("button", { name: /^Report a problem…/ });
+  await expect(report).toBeVisible();
+  await expect(report).toBeEnabled();
+  await expect(report).not.toHaveAttribute("aria-disabled", "true");
+
+  await preview.getByRole("button", { name: "Schema check" }).click();
+  await preview.getByRole("button", { name: "2 columns" }).click();
+  await expect(preview.getByRole("list", { name: "Declared columns" }).getByRole("listitem")).toHaveText([
+    "ops.lanes.lag_seconds: UInt32",
+    "ops.lanes.id",
+  ]);
+  await expect(preview.locator("dt", { hasText: /^Attached by$/ }).locator("+ dd")).toHaveText("ana@example.com");
+  await expect(preview.getByRole("button", { name: /^Report this result…/ })).toBeVisible();
+  expect(await violations(page)).toEqual([]);
+
+  await report.click();
+  const dialog = page.getByRole("dialog", { name: `Report a problem · ${title}` });
+  await expect(dialog).toBeVisible();
+  expect(await violations(page)).toEqual([]);
+  // The case files no report: Escape closes the dialog and the focus is back on the button.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(preview).toBeVisible();
+  await expect(report).toBeFocused();
 });
 
 // A collection deep in the tree, with collections inside it: on a phone the path is one
@@ -94,7 +233,7 @@ test.describe("a collection's path on a phone with a touch pointer", () => {
       ...Array.from({ length: 8 }, (_, i) => entry(`col-notes-${i}`, "col-notes", `Session ${i + 1} notes`)),
     ];
     await page.route("**/v1/collection.list", (r) => r.fulfill({ json: { collections, next_cursor: null } }));
-    await page.goto("/library?collection=col-notes");
+    await page.goto("/documents?collection=col-notes");
     const back = page.getByRole("button", { name: "Back to Customer interviews" });
     await expect(back).toBeVisible();
     const box = await boxOf(back);
@@ -109,7 +248,7 @@ test.describe("a collection's path on a phone with a touch pointer", () => {
     await expect(page).toHaveURL(/collection=col-interviews/);
   });
 
-  test("goes back to the namespace when the parent is one the person cannot read", async ({ page }) => {
+  test("says what a parent the person cannot read is, with no way back to the namespace", async ({ page }) => {
     await installApi(page, { knowledgeRows: 4 });
     const collections = [
       {
@@ -122,13 +261,15 @@ test.describe("a collection's path on a phone with a touch pointer", () => {
       },
     ];
     await page.route("**/v1/collection.list", (r) => r.fulfill({ json: { collections, next_cursor: null } }));
-    await page.goto("/library?collection=col-shared");
-    const back = page.getByRole("button", { name: /^Back to Namespace / });
+    await page.goto("/documents?collection=col-shared");
+    // A collection sits in no namespace: the namespace picked at the top is no place above it.
+    const back = page.getByRole("button", { name: "Back: a collection you can't open" });
     await expect(back).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Back to Namespace / })).toHaveCount(0);
     const box = await boxOf(back);
     expect(box.height).toBeGreaterThanOrEqual(MIN_TARGET_PX);
     await back.tap();
-    await expect(page).not.toHaveURL(/collection=/);
+    await expect(page.getByText(/^col-hidden: a collection you can't open/)).toBeVisible();
   });
 });
 
@@ -157,7 +298,7 @@ test.describe("a collection's path at 1400 px", () => {
       ...Array.from({ length: 8 }, (_, i) => entry(`col-notes-${i}`, "col-notes", `Session ${i + 1} notes`)),
     ];
     await page.route("**/v1/collection.list", (r) => r.fulfill({ json: { collections, next_cursor: null } }));
-    await page.goto("/library?collection=col-notes");
+    await page.goto("/documents?collection=col-notes");
     const path = page.getByRole("navigation", { name: "Collection path" });
     await expect(path).toBeVisible();
     // The path and the chips share one line; the tree stands in for the select.
@@ -175,7 +316,7 @@ test.describe("a collection's path at 1400 px", () => {
       "Customer interviews from the third quarter's discovery round",
     );
     await page.keyboard.press("Escape");
-    await path.getByRole("link", { name: /^Namespace / }).focus();
+    await chips.getByRole("link", { name: "Session 1 notes" }).focus();
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     const first = page.locator("main [data-doc-row]").first();
     await expect(first).toBeVisible();
@@ -189,4 +330,104 @@ test.describe("a collection's path at 1400 px", () => {
     await expect(page).toHaveURL(/collection=col-interviews/);
     await expect(page.getByRole("tooltip")).toHaveCount(0);
   });
+});
+
+// The keyboard alone reaches the Library's Sources panel from the rail and moves between
+// its tabs with the arrow keys, each tab in the address.
+test("the rail's Document sources opens the Sources panel, whose tabs the arrow keys move", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await installApi(page, { knowledgeRows: 4, knowledgeSources: knowledgeSourcesFixture() });
+  await page.goto("/memories");
+  await expect(page.locator("main h1").first()).toBeVisible();
+  const entry = page.getByRole("link", { name: "Document sources" });
+  await entry.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/[?&]sources=open/);
+  await expect(entry).toHaveAttribute("aria-current", "page");
+  const sources = page.getByRole("tab", { name: "Sources", exact: true });
+  await expect(sources).toHaveAttribute("aria-selected", "true");
+  // Tab from the page's heading until the panel's selected tab has the focus.
+  for (let i = 0; i < 80 && !(await sources.evaluate((el) => el === document.activeElement)); i++) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(sources).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  const catalogue = page.getByRole("tab", { name: "Catalogue" });
+  await expect(catalogue).toBeFocused();
+  await expect(catalogue).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(/sources_tab=catalogue/);
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "Live" })).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(/sources_tab=live/);
+  // Radix moves the focus on a timer: a second press before it lands moves from the old tab.
+  await page.keyboard.press("ArrowLeft");
+  await expect(catalogue).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(sources).toHaveAttribute("aria-selected", "true");
+  await expect(page).not.toHaveURL(/sources_tab=/);
+});
+
+// A namespace admin sets a source's archive date in its details; a passage of the source
+// found afterwards carries the Archived badge, and its name says the date.
+test("a source archived in its details labels its passages Archived", async ({ page }) => {
+  await installApi(page, { knowledgeRows: 4, knowledgeSources: knowledgeSourcesFixture() });
+  const [source] = knowledgeSourcesFixture();
+  const name = String(source.name);
+  const sent: Record<string, unknown>[] = [];
+  let archivedOn: string | null = null;
+  const lifecycle = () =>
+    archivedOn ? { status: "archived", archived_on: archivedOn, preferred: [] } : { status: "current" };
+  await page.route(/\/v1\/knowledge\.source\.(inspect|update)$/, async (route) => {
+    if (route.request().url().endsWith(".inspect")) {
+      return route.fulfill({ json: { ...source, documents: [], card: { lifecycle: null } } });
+    }
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    sent.push(body);
+    archivedOn = typeof body.archived_on === "string" && body.archived_on ? body.archived_on : null;
+    const card = { lifecycle: archivedOn ? lifecycle() : null };
+    return route.fulfill({ json: { name, card } });
+  });
+  await page.route("**/v1/knowledge.search", (route) =>
+    route.fulfill({
+      json: {
+        results: [
+          {
+            source_uri: "docs/design/overview.md",
+            chunk_idx: 0,
+            content: "The design overview the team kept in the old drive.",
+            score: 0.8,
+            tags: [`source:${name}`],
+            use_guidance: {
+              next_step: archivedOn ? "recheck_source" : "use",
+              reasons: archivedOn ? ["source_archived"] : [],
+              lifecycle: lifecycle(),
+            },
+          },
+        ],
+      },
+    }),
+  );
+  await page.goto("/documents?sources=open");
+  await page.getByRole("list", { name: "Document sources" }).getByRole("button", { name, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name, exact: true });
+  await dialog.getByLabel("Archived on").fill("2026-01-31");
+  await dialog.getByRole("button", { name: "Save archive", exact: true }).click();
+  // The Access section's explanation is a second live region in the same dialog.
+  await expect(dialog.getByRole("status").filter({ hasText: "Archive saved." })).toHaveText("Archive saved.");
+  expect(sent).toEqual([expect.objectContaining({ name, archived_on: "2026-01-31" })]);
+  expect(sent[0]).not.toHaveProperty("preferred_sources");
+  expect(await violations(page)).toEqual([]);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Find a passage" }).click();
+  const panel = page.getByRole("region", { name: "Find a passage" });
+  const field = panel.getByRole("textbox", { name: "Passage to find" });
+  await field.fill("design overview");
+  await field.press("Enter");
+  const hits = panel.getByRole("list", { name: "Passages found" }).getByRole("listitem");
+  await expect(hits).toHaveCount(1);
+  const hit = hits.first();
+  await expect(hit.getByText("Archived", { exact: true })).toBeVisible();
+  await expect(hit.getByRole("button", { name: /, Archived on 2026-01-31\.$/ })).toBeVisible();
 });

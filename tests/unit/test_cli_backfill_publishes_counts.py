@@ -110,7 +110,16 @@ class _Namespace(CodeRepo):
         if not self.pages:
             return []
         self.pages -= 1
-        return [{"org": "acme", "namespace": "code-a", "content": "def f(): pass"}]
+        # A stub row as the queue reads it: its (path, chunk_id) key, a new one each page.
+        return [
+            {
+                "org": "acme",
+                "namespace": "code-a",
+                "path": "f.py",
+                "chunk_id": f"c{self.pages}",
+                "content": "def f(): pass",
+            }
+        ]
 
     @staticmethod
     def tombstone_of(table: str, live_row: dict[str, Any]) -> dict[str, Any]:
@@ -160,7 +169,6 @@ def declared(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(code_backfill, "_record_manual_pass", nothing)
     monkeypatch.setattr(code_backfill, "_compact_after_bulk", nothing)
     monkeypatch.setattr(code_backfill, "connect_code_plane", declare)
-    monkeypatch.setattr("server.code.store.index.status._COUNTS_CACHE", {})
     return out
 
 
@@ -325,8 +333,10 @@ def _index(
     async def head(*_a: Any) -> str:
         return commit
 
-    async def paths(*_a: Any) -> tuple[list[str], list[str] | None]:
-        return ["a.py"], None if paths_file else ["a.py"]
+    async def paths(
+        _cfg: Any, args: argparse.Namespace, _head: str
+    ) -> tuple[list[str], list[str] | None]:
+        return ["a.py"], None if args.paths_file else ["a.py"]
 
     async def batch(*_a: Any, **_k: Any) -> str:
         return held
@@ -338,6 +348,7 @@ def _index(
         org="acme", namespace="code-a", git_dir=git_dir, git_branch="main", path_prefixes=("",)
     )
     cfg.embed_reuse_from = ""
+    cfg.source = "config"  # an operator entry, as RepoConfig defaults
     from server.code.store import index as code_index
 
     monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)

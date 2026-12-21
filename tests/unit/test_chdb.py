@@ -14,6 +14,7 @@ import types
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 import clickhouse_connect
 import pytest
@@ -23,6 +24,7 @@ from pydantic import ValidationError
 
 from server.core import ch, chdb
 from server.core.ch_errors import is_throw_if_refusal
+from server.observability.problems import COMPILER_TIER_SWITCHES
 from server.settings import Settings
 
 
@@ -35,6 +37,8 @@ from server.settings import Settings
         ),
         ({"cell": "c1"}, "LOOM_CELL"),
         ({"replica_count": 2}, "LOOM_REPLICA_COUNT"),
+        # chDB has no second compute for insights.query.
+        ({"ch_analyst_host": "analyst.example.com"}, "LOOM_CH_ANALYST_HOST"),
         ({"web_workers": 2}, "set LOOM_WEB_WORKERS=1"),
         # auto workers in the deployment run in a child process by default (Lite's
         # default, on, runs them in the server's)
@@ -66,6 +70,44 @@ def test_chdb_takes_one_user_with_or_without_sign_in(
     assert s.effective_identity_provider() == identity
 
 
+def test_lite_keeps_the_copy_rule_schedule_at_its_interval() -> None:
+    """A pass with due rules left comes back after the worker's 900 seconds under chDB,
+    where requests and workers share one process; the variable still wins."""
+
+    def behind(**over: Any) -> int:
+        return Settings(_env_file=None, **over).copy_rule_runs_behind_interval_seconds  # type: ignore[call-arg]
+
+    assert behind() == 60
+    assert behind(storage="chdb") == 900
+    assert behind(storage="chdb", copy_rule_runs_behind_interval_seconds=120) == 120
+    # Above the worker's interval a behind mark would lengthen the wait.
+    with pytest.raises(ValidationError):
+        behind(copy_rule_runs_behind_interval_seconds=901)
+
+
+def test_lite_runs_no_compiler_tier() -> None:
+    s = Settings(_env_file=None, storage="chdb")  # type: ignore[call-arg]
+    assert not any(getattr(s, switch) for switch in COMPILER_TIER_SWITCHES)
+    assert s.code_ingest_enabled and s.code_crossref_enabled  # no indexer binary needed
+
+
+@pytest.mark.parametrize("overrides", [{}, {"storage_authority": "postgres"}])
+def test_a_server_keeps_every_compiler_tier_default(overrides: dict[str, Any]) -> None:
+    s = Settings(_env_file=None, **overrides)  # type: ignore[call-arg]
+    assert all(getattr(s, switch) for switch in COMPILER_TIER_SWITCHES)
+
+
+def test_a_lite_user_turns_one_compiler_tier_back_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    def on(**over: Any) -> list[str]:
+        s = Settings(_env_file=None, storage="chdb", **over)  # type: ignore[call-arg]
+        return [switch for switch in COMPILER_TIER_SWITCHES if getattr(s, switch)]
+
+    monkeypatch.setenv("LOOM_CODE_SCIP_PY_DELTA_ENABLED", "true")
+    assert on() == ["code_scip_py_delta_enabled"]
+    monkeypatch.delenv("LOOM_CODE_SCIP_PY_DELTA_ENABLED")
+    assert on(code_scip_delta_enabled=True) == ["code_scip_delta_enabled"]
+
+
 def test_prepare_persists_the_system_database_once(tmp_path: Path) -> None:
     options = chdb.prepare(tmp_path)
     system_sql = tmp_path / "metadata" / "system.sql"
@@ -75,6 +117,12 @@ def test_prepare_persists_the_system_database_once(tmp_path: Path) -> None:
     assert "<query_log>" in Path(options["config-file"]).read_text()
     chdb.prepare(tmp_path)
     assert system_sql.read_text() == first
+
+
+def test_lite_sets_the_merge_and_schedule_pools_to_16(tmp_path: Path) -> None:
+    config = ElementTree.parse(chdb.prepare(tmp_path)["config-file"]).getroot()
+    assert config.findtext("background_pool_size") == "16"
+    assert config.findtext("background_schedule_pool_size") == "16"
 
 
 class _Engine:
@@ -133,6 +181,14 @@ def test_a_failed_start_of_another_kind_is_left_to_its_own_error(tmp_path: Path)
     assert chdb._start_refusal(RuntimeError("Code: 241. Memory limit exceeded"), tmp_path) is None
 
 
+def test_an_engine_error_with_keeper_in_the_url_keeps_its_own_cause(tmp_path: Path) -> None:
+    failure = ProgrammingError(
+        f"Unable to open the chdb engine at '{tmp_path}?embedded_keeper=1': "
+        "Code: 241. Memory limit exceeded"
+    )
+    assert chdb._start_refusal(failure, tmp_path) is None
+
+
 def test_a_failed_start_keeps_its_own_error_unless_the_engine_names_a_known_cause(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -157,6 +213,7 @@ def test_a_failed_start_keeps_its_own_error_unless_the_engine_names_a_known_caus
     ("method", "kwargs"),
     [
         ("query", {}),
+        ("query", {"external_data": ExternalData(data=b"1", file_name="x", structure="k UInt8")}),
         ("raw_query", {}),
         ("command", {}),
         ("command", {"external_data": ExternalData(data=b"1", file_name="x", structure="k UInt8")}),
@@ -195,6 +252,42 @@ async def test_a_guarded_insert_carries_its_callers_query_id(
     )
     assert seen["statement"].query_id == "loom-carry/p1/q1"
     assert seen["settings"][chdb.QUERY_ID] == "loom-carry/p1/q1"
+
+
+async def test_a_query_reads_its_external_data_as_temporary_tables() -> None:
+    # chDB takes no external data: each file is a temporary table of the connection while
+    # the statement runs, dropped after it, and the connection goes back to the pool.
+    class Conn:
+        def __init__(self) -> None:
+            self.sent: list[tuple[str, bytes | None]] = []
+
+        def command(self, sql: str, data: bytes | None = None, **_: Any) -> str:
+            self.sent.append((sql, data))
+            return ""
+
+        def query(self, sql: str, **_: Any) -> str:
+            self.sent.append((sql, None))
+            return "rows"
+
+    client = chdb.AsyncChdbClient(size=1)
+    conn = Conn()
+    client._client = lambda: conn  # type: ignore[method-assign]
+    tables = ExternalData(
+        file_name="listed", data=b'{"u": "a"}', fmt="JSONEachRow", structure=["u String"]
+    )
+    tables.add_file(file_name="wanted", data=b'{"s": "b"}', fmt="JSONEachRow", structure="s String")
+    got = await client.query("SELECT 1 FROM listed, wanted", external_data=tables)
+    assert got == "rows"
+    assert conn.sent == [
+        ("CREATE TEMPORARY TABLE `listed` (u String)", None),
+        ("INSERT INTO `listed` FORMAT JSONEachRow", b'{"u": "a"}'),
+        ("CREATE TEMPORARY TABLE `wanted` (s String)", None),
+        ("INSERT INTO `wanted` FORMAT JSONEachRow", b'{"s": "b"}'),
+        ("SELECT 1 FROM listed, wanted", None),
+        ("DROP TEMPORARY TABLE IF EXISTS `listed`", None),
+        ("DROP TEMPORARY TABLE IF EXISTS `wanted`", None),
+    ]
+    assert list(client._idle) == [conn]
 
 
 class _Recording:
@@ -527,6 +620,19 @@ async def _running(client: chdb.AsyncChdbClient, marker: str) -> list[tuple[Any,
 
 
 @_REAL_ENGINE
+def test_the_engine_runs_the_pools_its_config_sets(engine: Path) -> None:
+    rows = (
+        chdb.sync_client()
+        .query(
+            "SELECT name, value FROM system.server_settings "
+            "WHERE name IN ('background_pool_size', 'background_schedule_pool_size')"
+        )
+        .result_rows
+    )
+    assert dict(rows) == {"background_pool_size": "16", "background_schedule_pool_size": "16"}
+
+
+@_REAL_ENGINE
 async def test_async_client_round_trips_through_the_engine(engine: Path) -> None:
     client = chdb.AsyncChdbClient(size=2, client_settings={"session_timezone": "UTC"})
     try:
@@ -556,6 +662,22 @@ async def test_async_client_round_trips_through_the_engine(engine: Path) -> None
             )
         result = await client.query("SELECT k, s FROM u ORDER BY s")
         assert result.result_rows == [(2, "x"), (2, "y")]
+        # A read of external data, as a source's keyed copy read sends it, read-only as a
+        # read cut by its caller is sent: the connection's next write is not refused.
+        for text in ("y", "z"):
+            listed = ExternalData(
+                file_name="listed",
+                data=f'{{"s": "{text}"}}'.encode(),
+                fmt="JSONEachRow",
+                structure=["s String"],
+            )
+            result = await client.query(
+                "SELECT k FROM u WHERE s IN (SELECT s FROM listed)",
+                settings={"readonly": 2},
+                external_data=listed,
+            )
+            assert result.result_rows == ([(2,)] if text == "y" else [])
+            await client.command("INSERT INTO u VALUES (3, 'w')")
         # A guarded batch lands only while its guard holds, judged as its statement
         # starts; twice each, so the staged rows never outlive their statement.
         for k in (10, 11):
@@ -744,35 +866,51 @@ async def test_a_statement_cancelled_before_it_starts_is_killed_once_it_shows(
         await client.close()
 
 
+class _QueryOne:
+    """The `query_one` that `running_queries` calls, over the chDB client."""
+
+    def __init__(self, client: chdb.AsyncChdbClient) -> None:
+        self.client = client
+
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
+        result = await self.client.query(sql, parameters=params)
+        rows = result.result_rows
+        return dict(zip(result.column_names, rows[0], strict=True)) if rows else None
+
+
+async def _counted(client: chdb.AsyncChdbClient) -> int | None:
+    """This process's running statements as the provider-switch drain counts them on chDB."""
+    from server.core.provider_process import process_identity
+    from server.insights.store import provider_participants as pp
+
+    return await pp.running_queries(process_identity(), ch=_QueryOne(client))  # type: ignore[arg-type]
+
+
 @_REAL_ENGINE
 async def test_a_cancelled_callers_statement_is_killed(
     engine: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """It runs under the caller's query id, counts as this process's running statement
     for the provider-switch drain, and stops when its caller stops waiting."""
-    from server.core.provider_process import process_identity
-    from server.insights.store import provider_participants as pp
 
     monkeypatch.setattr(chdb.settings, "storage", "chdb")
     client = chdb.AsyncChdbClient(size=2)
     marker = "sleepEachRow(0.2)"
     sql = f"SELECT {marker} FROM numbers(300) SETTINGS max_block_size = 1"
     task = asyncio.create_task(client.query(sql, settings={"query_id": "req-1:1:abc"}))
-    own = chdb.sync_client()
     try:
         for _ in range(100):
             if running := await _running(client, marker):
                 break
             await asyncio.sleep(0.05)
         assert running == [("'req-1:1:abc'",)]
-        assert pp.running_queries_sync(own, process_identity()) == 1
+        assert await _counted(client) == 1
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         assert await _until_none_running(client, marker) == []
-        assert pp.running_queries_sync(own, process_identity()) == 0
+        assert await _counted(client) == 0
     finally:
-        own.close()
         await client.close()
 
 
@@ -1035,3 +1173,125 @@ async def test_the_repair_walk_reaches_every_old_key_on_the_engine(
         await client.execute("DROP TABLE IF EXISTS loom.memory_embeddings SYNC")
         await client.execute("DROP TABLE IF EXISTS loom.memory SYNC")
         client.client.close()
+
+
+@_REAL_ENGINE
+async def test_the_sign_in_state_sweep_deletes_expired_keys_on_the_embedded_keeper(
+    engine: Path,
+) -> None:
+    """Loom Lite keeps sign-in state in the engine's own Keeper: the sweep's read and its
+    strict IN-list DELETEs work there, deleting the expired keys and keeping a fresh one."""
+    from server.auth import claims
+
+    chdb.sync_client().command("CREATE DATABASE IF NOT EXISTS loom")
+    client = _LiteReads(chdb.sync_client())
+    await client.execute(
+        "CREATE TABLE loom.signin_sweep (claim_key String, value String, expires_at UInt32) "
+        "ENGINE = KeeperMap('/loom/tests/signin_sweep', 1000) PRIMARY KEY claim_key"
+    )
+
+    class _OwnTable(_LiteReads):
+        async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+            await super().execute(
+                sql.replace("loom.oauth_signin_state", "loom.signin_sweep"), params
+            )
+
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+            sql = sql.replace("loom.oauth_signin_state", "loom.signin_sweep")
+            return await super().query_all(sql, params)
+
+    try:
+        now = int(time.time())
+        await client.execute(
+            "INSERT INTO loom.signin_sweep SELECT concat('old:', toString(number)), 'x', "
+            f"{now - 60} FROM numbers(600)"
+        )
+        await client.execute(f"INSERT INTO loom.signin_sweep VALUES ('new:0', 'y', {now + 600})")
+        done = await claims.sweep_keys(_OwnTable(client.client), stop_at=time.monotonic() + 450)
+        assert done == claims.Swept(
+            expired_seen=600, batches_deleted=2, batches_voided=0, reads=1, stopped_short=0
+        )
+        rows = await client.query_all("SELECT claim_key FROM loom.signin_sweep")
+        assert [r["claim_key"] for r in rows] == ["new:0"]
+    finally:
+        await client.execute("DROP TABLE IF EXISTS loom.signin_sweep SYNC")
+        client.client.close()
+
+
+_KEY = "org String, namespace String, agent String, user_id String, session_id String"
+# The columns of each table the integrity census reads, in the tables' own sort order.
+_CENSUS_TABLES = {
+    "memory": f"{_KEY}, memory_key String, value String, version UInt64, "
+    "created_at DateTime DEFAULT now(), tombstoned_at Nullable(DateTime64(3)), "
+    "status String DEFAULT 'active', valid_to Nullable(DateTime64(3)), "
+    "sensitivity String DEFAULT '', entities Array(String), "
+    "memory_type String DEFAULT 'semantic') ENGINE = ReplacingMergeTree(version) "
+    "ORDER BY (org, namespace, agent, user_id, session_id, memory_key",
+    "memory_embeddings": f"{_KEY}, scope String DEFAULT 'private', embedding_model String, "
+    "memory_key String, embedding_dim UInt16, embedding Array(Float32), "
+    "entities Array(String), tombstoned_at Nullable(DateTime64(3)), version UInt64) "
+    "ENGINE = ReplacingMergeTree(version) ORDER BY (org, namespace, agent, user_id, "
+    "session_id, scope, embedding_model, memory_key",
+    "entity_edges": "org String, namespace String, entity_a String, entity_b String) "
+    "ENGINE = MergeTree ORDER BY (org, namespace, entity_a, entity_b",
+    "namespaces": "org String, namespace String, updated_at DateTime DEFAULT now()) "
+    "ENGINE = ReplacingMergeTree(updated_at) ORDER BY (org, namespace",
+    "chunks": "org String, namespace String, embedding_model String, source_uri String, "
+    "doc_version UInt32, doc_superseded_at Nullable(DateTime64(3))) "
+    "ENGINE = MergeTree ORDER BY (org, namespace, embedding_model, source_uri",
+    "chunk_supersessions": "org String, namespace String, embedding_model String, "
+    "source_uri String, doc_version UInt32) ENGINE = MergeTree ORDER BY (org, namespace",
+    "worker_status": "pass_id UUID, worker String, instance_label String, process String, "
+    "build_commit String, pass_started DateTime64(3), pass_finished DateTime64(3), "
+    "status String, interval_s Float32, detail String, version UInt64) "
+    "ENGINE = ReplacingMergeTree(version) ORDER BY (worker, instance_label, pass_started",
+}
+
+
+@_REAL_ENGINE
+def test_the_integrity_census_walks_every_org_on_the_engine(
+    engine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Loom Lite runs the integrity census's walk with the engine's client: a breach in
+    each of two orgs, an org holding only entity edges, and the walk's state rows."""
+    from server.observability import integrity_census
+
+    client = chdb.sync_client()
+    client.command("CREATE DATABASE IF NOT EXISTS loom")
+    try:
+        for table, columns in _CENSUS_TABLES.items():
+            client.command(f"CREATE TABLE loom.{table} ({columns})")
+        client.command(
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "value, version) VALUES ('o1', 'n', 'a', '-', '-', 'k1', 'v', 1), "
+            "('o1', 'n', 'a', '-', '-', 'k2', 'v', 1), ('o2', 'm', 'a', '-', '-', 'k', 'v', 1)"
+        )
+        client.command(
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
+            "memory_key, embedding_model, embedding_dim, version) VALUES "
+            "('o1', 'n', 'a', '-', '-', 'gone', 'm1', 3, 1), "
+            "('o2', 'm', 'a', '-', '-', 'k', 'm1', 3, 1)"
+        )
+        client.command(
+            "INSERT INTO loom.entity_edges (org, namespace, entity_a, entity_b) "
+            "VALUES ('o3', 'g', 'x', 'y')"
+        )
+        client.command("INSERT INTO loom.namespaces (org, namespace) VALUES ('o2', 'm')")
+        monkeypatch.setattr(integrity_census.settings, "repair_slice_rows", 1)
+        integrity_census.forget()
+        walk = integrity_census.step(client)
+        for _ in range(30):
+            if walk is None or walk.org is None:
+                break
+            integrity_census.forget()  # every step from the stored row
+            walk = integrity_census.step(client)
+        assert walk is not None and walk.last is not None
+        assert walk.last["orphan_vectors"] == 1  # o1's vector of a gone key
+        assert walk.last["live_ns_unregistered"] == 1  # o1's namespace n
+        assert walk.last["live_rows_unregistered"] == 2
+        assert walk.last["orphan_graph_namespaces"] == 1  # o3's g
+        assert walk.last["embed_pending"] == 2  # o1's two keys
+    finally:
+        for table in _CENSUS_TABLES:
+            client.command(f"DROP TABLE IF EXISTS loom.{table} SYNC")
+        client.close()

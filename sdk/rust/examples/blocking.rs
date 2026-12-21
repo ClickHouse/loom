@@ -49,8 +49,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let value = format!("The example task {key} uses concise answers.");
     let mut memory_created = false;
     let mut knowledge_attempted = false;
+    let mut run = client.start_run("Read memory and document evidence for an example task")?;
+    let bound = run.client().clone();
     let outcome: Result<(), Box<dyn Error>> = (|| {
-        let saved = client.set_with_options(
+        let saved = bound.set_with_options(
             SetRequest::new(&key, value.as_str())
                 .memory_type("semantic")
                 .ttl_seconds(300),
@@ -64,11 +66,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             "set: version={} request={} attempts={}",
             saved.data.version, saved.metadata.request_id, saved.metadata.attempts
         );
-        let memory = client.get(&key)?;
+        let memory = bound.get(&key)?;
         if !memory.found || memory.value != value {
             return Err("memory read did not match the write".into());
         }
-        let recall = client.search(
+        let recall = bound.search(
             SearchRequest::new(&key)
                 .search_mode("lexical")
                 .namespace_scope("this")
@@ -81,7 +83,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             recall.degraded
         );
         knowledge_attempted = true;
-        let doc = client.knowledge_add(
+        let doc = bound.knowledge_add(
             KnowledgeAddInput::new(&uri, &value)
                 .title("Example task guide")
                 .tags(["example"]),
@@ -90,11 +92,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             "knowledge add: doc={} chunks={}",
             doc.doc_id, doc.chunks_created
         );
-        let fetched = client.knowledge_get(KnowledgeGetInput::new(&uri))?;
+        let fetched = bound.knowledge_get(KnowledgeGetInput::new(&uri))?;
         if !fetched.found || fetched.content.as_deref() != Some(value.as_str()) {
             return Err("knowledge read did not match the write".into());
         }
-        let documents = client.knowledge_search(
+        let documents = bound.knowledge_search(
             KnowledgeSearchInput::new(&key)
                 .namespace_scope(KnowledgeSearchInputNamespaceScope::This)
                 .search_mode(KnowledgeSearchInputSearchMode::Lexical),
@@ -104,7 +106,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             documents.results.len(),
             documents.namespaces_skipped
         );
-        let context = client.context_pack_with_options(
+        let context = bound.context_pack_with_options(
             ContextPackInput::new()
                 .query(&key)
                 .include_knowledge(true)
@@ -115,8 +117,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             "context: truncated={} request={}\n{}",
             context.data.truncated, context.metadata.request_id, context.data.rendered
         );
+        run.delivered([key.as_str()])?;
+        run.used([key.as_str()])?;
+        run.complete("The stored task preference and document match")?;
         Ok(())
     })();
+    if outcome.is_err() && run.state() == clickhouse_loom::RunState::Active {
+        if let Err(error) = run.fail() {
+            eprintln!("run completion: {error}");
+        }
+    }
     // Attempt both exact-resource cleanups even if the flow fails.
     let memory_cleanup = if memory_created {
         Some(client.delete(&key))

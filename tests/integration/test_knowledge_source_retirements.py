@@ -91,6 +91,7 @@ async def test_queue_roundtrip_cursor_tenant_isolation_and_erasure() -> None:
             first.org,
             first.home,
             first.source_id,
+            source_id=first.source_id,
             state_value="",
             detail={"error": "Private turn error", "changed": 47},
         )
@@ -125,7 +126,7 @@ async def test_queue_roundtrip_cursor_tenant_isolation_and_erasure() -> None:
         )
         await queue.write(first, pending=False)
         assert not await queue.pending(first) and await queue.pending(other)
-        state = await sources.read_states(first.org, first.home, [first.source_id])
+        state = await sources.read_states(first.org, first.home, {first.source_id: first.source_id})
         assert state[first.source_id]["detail"] == '{"changed": 47, "error": "Private turn error"}'
         await _step_purge_code_index_by_ns(other.org, other.home)
         assert not await queue.pending(other)

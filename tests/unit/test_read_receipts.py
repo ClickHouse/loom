@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import dataclasses
 import json
 import re
+import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,16 +18,19 @@ import pytest
 
 from server.core import background, instances, request_work
 from server.core.diagnostics import private_work
-from server.memory.app import after_write, served_reads
+from server.core.read_envelope import ReplyBudget, bind_budget
+from server.memory.app import after_write, read_batch, served_reads
 from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import (
     DOCUMENT,
+    LIST_ENTRY,
     MEMORY,
     NOT_RECORDED,
     SKILL,
     Item,
     Noted,
     Notes,
+    ReceiptedDocument,
     add_note,
     every_noted,
     receipts,
@@ -32,6 +38,8 @@ from server.memory.domain.read_receipts import (
 )
 from server.memory.store import read_receipts as store
 from server.settings import settings
+from tests.unit._search_plan import SEARCHED
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.clock_fake import ManualClock, idle_time
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -57,6 +65,8 @@ RECEIPTED = {
     "procedure.match",
     "knowledge.search",
     "knowledge.get",
+    "knowledge.list",
+    "memory.list",
     "skill.get",
 }
 
@@ -187,11 +197,11 @@ def test_a_key_lookups_answer_is_every_noted_revision() -> None:
 # ------------------------------------------------------------------------ the row
 
 
-def _table_columns() -> set[str]:
-    """The table's columns as schema.sql has them: the creating migration and every
+def _table_columns(table: str = store.TABLE) -> set[str]:
+    """A receipt table's columns as schema.sql has them: the creating migration and every
     migration that adds one."""
     schema = (ROOT / "schemas" / "schema.sql").read_text()
-    ddl = schema.split(f"CREATE TABLE IF NOT EXISTS {store.TABLE}\n", 1)[1].split(";", 1)[0]
+    ddl = schema.split(f"CREATE TABLE IF NOT EXISTS {table}\n", 1)[1].split(";", 1)[0]
     return set(re.findall(r"^\s+`(\w+)` ", ddl, flags=re.M))
 
 
@@ -199,6 +209,77 @@ def test_the_migration_constant_names_the_file_that_creates_the_table() -> None:
     [path] = (ROOT / "schemas" / "migrations").glob("*_read_receipts.sql")
     assert int(path.name.split("_")[0]) == store.MIGRATION
     assert f"CREATE TABLE IF NOT EXISTS {store.TABLE}" in path.read_text()
+
+
+def test_the_v2_constant_names_the_file_that_adds_the_private_store() -> None:
+    [path] = (ROOT / "schemas" / "migrations").glob("*_read_receipts_private.sql")
+    assert int(path.name.split("_")[0]) == store.MIGRATION_V2 == rr.MIGRATION_V2
+    assert f"CREATE TABLE IF NOT EXISTS {store.PRIVATE_TABLE}" in path.read_text()
+
+
+def test_the_private_store_takes_reserved_names() -> None:
+    """It holds the receipts of mirrored and code store items, which the ordinary table's
+    check refuses."""
+    from server.core import naming
+
+    schema = (ROOT / "schemas" / "schema.sql").read_text()
+    ddl = schema.split(f"CREATE TABLE IF NOT EXISTS {store.PRIVATE_TABLE}\n", 1)[1]
+    assert naming.not_reserved_sql() not in ddl.split(";", 1)[0]
+
+
+def test_a_private_row_holds_no_content_hash() -> None:
+    reader = store.Reader(org="o", operation="memory.search", request_id="r")
+    [row] = store.build_rows(reader, [(Item(MEMORY, "n", "k", 3), Noted(3, SHA))], private=True)
+    assert row["content_sha256"] == "" and row["version"] == 3
+
+
+def test_a_row_carries_its_items_source_leg_and_digest_and_the_readers_person() -> None:
+    reader = store.Reader(
+        org="o",
+        operation="knowledge.search",
+        bot="sa:helper",
+        person="unmapped:U0ACME42",
+        audience=("user:ana@acme.com",),
+    )
+    item = Item(
+        DOCUMENT,
+        "n",
+        "doc://a",
+        2,
+        source_id="src-1",
+        leg="live",
+        credential_mode="obo",
+        op_digest="d" * 64,
+        rows=7,
+        bytes=512,
+    )
+    [row] = store.build_rows(reader, [(item, Noted(2))])
+    assert {c: row[c] for c in ("bot", "person", "audience")} == {
+        "bot": "sa:helper",
+        "person": "unmapped:U0ACME42",
+        "audience": ["user:ana@acme.com"],
+    }
+    assert [row[c] for c in ("source_id", "leg", "credential_mode", "op_digest")] == [
+        "src-1",
+        "live",
+        "obo",
+        "d" * 64,
+    ]
+    assert (row["rows"], row["bytes"]) == (7, 512)
+
+
+def test_one_item_read_by_two_operations_keeps_a_row_for_each() -> None:
+    first = Item(MEMORY, "n", "k", 3, op_digest="a" * 64)
+    second = Item(MEMORY, "n", "k", 3, op_digest="b" * 64)
+    served = receipts([first, second, first], {})
+    assert [item.op_digest for item, _ in served] == ["a" * 64, "b" * 64]
+
+
+def test_an_item_with_version_0_and_no_note_is_kept() -> None:
+    """A live leg or a list entry has no note: its version 0 records "not recorded",
+    never the "nobody noted this row" an item without a version reads as."""
+    leg = Item(MEMORY, "n", "op:query", 0, leg="live", op_digest="c" * 64, rows=3, bytes=120)
+    assert receipts([leg, Item(MEMORY, "n", "unnoted")], {}) == [(leg, Noted())]
 
 
 def test_the_table_refuses_the_names_the_check_before_the_queue_leaves_out() -> None:
@@ -218,9 +299,12 @@ def test_a_row_holds_the_tables_columns_and_no_content() -> None:
         ],
     )
     assert set(memory) == set(document) == _table_columns()
+    assert _table_columns(store.PRIVATE_TABLE) == _table_columns()
     assert not {"value", "content", "content_excerpt", "query", "prompt"} & set(memory)
     assert memory["ts"].microsecond == 0 and memory["ts"].tzinfo is None
-    assert {k: v for k, v in memory.items() if k != "ts"} == {
+    assert isinstance(memory["receipt_id"], uuid.UUID)
+    assert memory["receipt_id"] != document["receipt_id"]
+    assert {k: v for k, v in memory.items() if k not in ("ts", "receipt_id")} == {
         "org": "o",
         "namespace": "n",
         "kind": MEMORY,
@@ -238,6 +322,16 @@ def test_a_row_holds_the_tables_columns_and_no_content() -> None:
         "user_id": "-",
         "session_id": "-",
         "consumer": "",
+        "as_of_ns": 0,
+        "bot": "",
+        "person": "",
+        "audience": [],
+        "source_id": "",
+        "leg": "indexed",
+        "credential_mode": "",
+        "op_digest": "",
+        "rows": 0,
+        "bytes": 0,
     }
     # a document is filed under the namespace that holds it, by revision and chunk
     assert [document[c] for c in ("namespace", "item_key", "version", "doc_version")] == [
@@ -260,17 +354,25 @@ def test_a_read_that_names_no_agent_stores_the_sentinel(agent: str, stored: str)
     assert row["agent"] == stored
 
 
-def test_the_insert_is_a_background_async_insert() -> None:
+@pytest.mark.parametrize(
+    ("batch", "expected"),
+    [(rr.RECEIPTS, "loom.read_receipts"), (rr.PRIVATE, "loom.read_receipts_private")],
+)
+def test_the_insert_is_a_background_async_insert(
+    monkeypatch: pytest.MonkeyPatch, batch: Any, expected: str
+) -> None:
+    """Each batch writes to its own table, in the background window."""
     calls: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
 
     class _Ch:
         async def insert(self, table: str, rows: list[dict[str, Any]], *, settings: Any) -> None:
             calls.append((table, rows, settings))
 
+    monkeypatch.setattr("server.core.repo_base._default_client", _Ch)
     rows = [{"org": "o"}]
-    asyncio.run(store.insert(rows, ch=_Ch()))
+    asyncio.run(batch.insert(rows))
     [(table, sent, sent_settings)] = calls
-    assert (table, sent) == ("loom.read_receipts", rows)
+    assert (table, sent) == (expected, rows)
     assert sent_settings["async_insert"] == 1
     assert sent_settings["async_insert_busy_timeout_max_ms"] == int(
         settings.ch_batched_insert_background_wait_max_ms
@@ -290,13 +392,29 @@ def written(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any
     async def _insert(rows: list[dict[str, Any]], **_kw: Any) -> None:
         batches.append(rows)
 
-    monkeypatch.setattr(store, "insert", _insert)
-    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION}])
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _insert)
+    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2}])
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
-    monkeypatch.setattr(rr, "_SEND_INTERVAL_S", 0)  # the sender sends at its next turn
+    monkeypatch.setattr(read_batch, "_SEND_INTERVAL_S", 0)  # the sender sends at its next turn
     rr._reset_for_tests()
+    read_batch._reset_for_tests()
     yield batches
     rr._reset_for_tests()
+    read_batch._reset_for_tests()
+
+
+@pytest.fixture
+def private_written(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> list[list[dict[str, Any]]]:
+    """The rows of each insert into the private store, beside `written`'s."""
+    batches: list[list[dict[str, Any]]] = []
+
+    async def _insert(rows: list[dict[str, Any]], **_kw: Any) -> None:
+        batches.append(rows)
+
+    monkeypatch.setattr(rr.PRIVATE, "insert", _insert)
+    return batches
 
 
 def _run(handler: Any, input: Any = _INPUT) -> Any:
@@ -440,11 +558,64 @@ def test_a_document_read_names_the_reader_the_request_named(
     from server.observability import genai
 
     named = {"agent": "planner", "user_id": "carol", "session_id": "s1"}
-    monkeypatch.setattr(genai, "request_identity", lambda: named)
+    monkeypatch.setattr(genai, "admitted_identity", lambda: named)
     input = SimpleNamespace(org="o", namespace="n")  # a document op's input names no reader
     _run(_op(lambda: rr.note_document("n", "doc://a", revision=1)), input)
     [[row]] = written
     assert (row["agent"], row["user_id"], row["session_id"]) == ("planner", "carol", "s1")
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_a_receipt_made_under_private_work_takes_nothing_from_the_transports_identity(
+    written: list[list[dict[str, Any]]],
+    private_written: list[list[dict[str, Any]]],
+    private: bool,
+) -> None:
+    """A receipt held under a reply budget is written at the flush, once the private work
+    has ended, as the row a direct answer writes: it names no one from the transport's
+    identity either, and goes to the same store."""
+    from server.core.logging_config import request_id_var
+    from server.observability import genai
+
+    stored = private_written if private else written
+    op = _op(lambda: rr.note_document("n", "doc://a", revision=1))
+
+    async def _go(held: bool) -> int:
+        """Answer once, held or not: the inserts made before the flush."""
+        before = len(stored)
+        request_id_var.set("req-1")
+        genai.set_identity(
+            org="o",
+            namespace="n",
+            agent="planner",
+            user_id="carol",
+            session_id="s1",
+            operation="knowledge.get",
+        )
+        with contextlib.ExitStack() as budgeted:
+            if held:
+                budgeted.enter_context(bind_budget(ReplyBudget(1_000, "call")))
+                budgeted.enter_context(rr.deferring())
+            with private_work() if private else contextlib.nullcontext():
+                await op(SimpleNamespace(org="o", namespace="n"))  # its input names no reader
+            await after_write.drain()
+            at_once = len(stored) - before
+            rr.flush_deferred({})
+        await after_write.drain()
+        return at_once
+
+    # The identity is set in each run's own context: nothing leaks between them.
+    assert asyncio.run(_go(held=False)) == 1
+    assert asyncio.run(_go(held=True)) == 0, "a held answer is written at the flush"
+    assert (written if private else private_written) == []
+    [direct], [held] = stored
+    reader = ("operation", "request_id", "agent", "user_id", "session_id")
+    named = ("-", "-", "-") if private else ("planner", "carol", "s1")
+    assert tuple(direct[c] for c in reader) == ("knowledge.get", "req-1", *named)
+    own = {"receipt_id", "ts"}  # each row's id, and the second it was built in
+    assert {c: v for c, v in held.items() if c not in own} == {
+        c: v for c, v in direct.items() if c not in own
+    }
 
 
 def test_a_read_that_names_no_user_is_not_filed_under_the_tokens_subject(
@@ -461,7 +632,7 @@ def test_a_read_that_names_no_user_is_not_filed_under_the_tokens_subject(
     token = SimpleNamespace(subject="svc-reader", token_id="tok-1")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     traced = {"agent": "planner", "user_id": "svc-reader"}
-    monkeypatch.setattr(genai, "request_identity", lambda: traced)
+    monkeypatch.setattr(genai, "admitted_identity", lambda: traced)
     input = SimpleNamespace(org="o", namespace="n")
     _run(_op(lambda: rr.note_document("n", "doc://a", revision=1)), input)
     [[row]] = written
@@ -482,7 +653,7 @@ def _scope_raises(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     monkeypatch.setattr(scope_mod, "request_scope", refused)
     traced = {"agent": "planner", "user_id": "u-17", "session_id": "s-4"}
-    monkeypatch.setattr(genai, "request_identity", lambda: traced)
+    monkeypatch.setattr(genai, "admitted_identity", lambda: traced)
 
 
 def _unresolved_scopes() -> list[Any]:
@@ -529,7 +700,7 @@ def test_a_scope_that_could_not_be_checked_writes_no_receipt(
     _scope_raises(monkeypatch, RuntimeError("the auth context is gone"))
     out = object()
     assert _run(_op(lambda: rr.note_document("n", "doc://a", revision=1), out)) is out
-    assert written == [] and (rr._raised, rr._queued) == (1, [])
+    assert written == [] and (rr._raised, rr.RECEIPTS.queued) == (1, [])
 
 
 @pytest.mark.parametrize("refusal", _unresolved_scopes())
@@ -542,12 +713,14 @@ def test_no_such_receipt_while_a_replica_cannot_erase_receipts(
     """The replica gate is asked before the reader is built: a read under a scope that
     does not resolve is counted by the gate's line, like any answer it refuses."""
     _scope_raises(monkeypatch, refusal)
-    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION - 1}])
+    monkeypatch.setattr(
+        instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2 - 1}]
+    )
     with caplog.at_level("WARNING", logger=rr.__name__):
         _run(_op(lambda: rr.note_document("n", "doc://a", revision=1)))
-    assert written == [] and (rr._unrecorded, rr._raised, rr._queued) == (1, 0, [])
+    assert written == [] and (rr._unrecorded, rr._raised, rr.RECEIPTS.queued) == (1, 0, [])
     assert _said(caplog, "read receipts") == [
-        f"read receipts not written: a live replica is older than migration {store.MIGRATION} "
+        f"read receipts not written: a live replica is older than migration {store.MIGRATION_V2} "
         "(answers not recorded since the process started: 1)"
     ]
 
@@ -653,7 +826,7 @@ def test_the_served_fragment_names_every_inspecting_consumer() -> None:
     assert receipt_reads.SERVED == "consumer NOT IN {inspectors:Array(String)}"
 
 
-def test_the_receipted_ops_without_a_user_or_session_field_are_the_six_the_page_names() -> None:
+def test_the_receipted_ops_without_a_user_or_session_field_are_the_seven_the_page_names() -> None:
     """Their receipts name the user and session the request named to the transport: the
     design page lists these ops, and that all but `search.query` have no agent field."""
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -665,6 +838,7 @@ def test_the_receipted_ops_without_a_user_or_session_field_are_the_six_the_page_
     assert unnamed == {
         "knowledge.search",
         "knowledge.get",
+        "knowledge.list",
         "search.query",
         "memory.get_by_id",
         "memory.for_file",
@@ -676,9 +850,10 @@ def test_the_receipted_ops_without_a_user_or_session_field_are_the_six_the_page_
 def test_a_reader_string_utf8_cannot_hold_costs_no_answer_its_receipt(
     monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
 ) -> None:
-    """A request's JSON can carry a lone surrogate in the run, agent, user and session it
-    names, and an insert cannot encode one. Each is stored with `?` in its place: the
-    answer keeps its row, and so do the answers that share its insert."""
+    """A token's claim can carry a lone surrogate into the run, agent, user and session a
+    receipt names (the transports refuse a request that names one), and an insert cannot
+    encode one. Each is stored with `?` in its place: the answer keeps its row, and so do
+    the answers that share its insert."""
     from server.observability import genai
 
     async def _encoding(rows: list[dict[str, Any]], **_kw: Any) -> None:
@@ -688,10 +863,10 @@ def test_a_reader_string_utf8_cannot_hold_costs_no_answer_its_receipt(
                     value.encode("utf-8")  # the client encodes every string it sends
         written.append(rows)
 
-    monkeypatch.setattr(store, "insert", _encoding)
-    monkeypatch.setattr(rr, "_SEND_INTERVAL_S", 0.5)
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _encoding)
+    monkeypatch.setattr(read_batch, "_SEND_INTERVAL_S", 0.5)
     to_transport: dict[str, str] = {}
-    monkeypatch.setattr(genai, "request_identity", lambda: to_transport)
+    monkeypatch.setattr(genai, "admitted_identity", lambda: to_transport)
     lone = "\ud800"
     in_body = SimpleNamespace(
         org="o",
@@ -715,7 +890,7 @@ def test_a_reader_string_utf8_cannot_hold_costs_no_answer_its_receipt(
     with asyncio.Runner() as runner, idle_time(runner.get_loop(), ManualClock()):
         runner.run(_go())
     [rows] = written
-    assert rr._failed == 0
+    assert rr.RECEIPTS.failed == 0
     reader = ("agent", "user_id", "session_id", "run_id")
     assert [[row[c] for c in reader] for row in rows] == [
         ["codex", "-", "-", "-"],
@@ -826,8 +1001,8 @@ def test_no_receipt_while_the_setting_is_off(
     "live",
     [
         [],  # no heartbeat read: unknown counts as no
-        [{"schema_version": store.MIGRATION - 1}],
-        [{"schema_version": store.MIGRATION}, {"schema_version": store.MIGRATION - 1}],
+        [{"schema_version": store.MIGRATION_V2 - 1}],
+        [{"schema_version": store.MIGRATION_V2}, {"schema_version": store.MIGRATION_V2 - 1}],
         [{"schema_version": None}],
     ],
 )
@@ -835,10 +1010,10 @@ def test_no_receipt_while_a_live_replica_cannot_erase_it(
     monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], live: list[Any]
 ) -> None:
     monkeypatch.setattr(instances, "live_rows", lambda: live)
-    assert not instances.every_live_replica_at(store.MIGRATION)
+    assert not instances.every_live_replica_at(store.MIGRATION_V2)
     _run(_op(_note_k))
     # the answer had a row to write: it is counted, and nothing is built or queued
-    assert written == [] and (rr._unrecorded, rr._queued) == (1, [])
+    assert written == [] and (rr._unrecorded, rr.RECEIPTS.queued) == (1, [])
 
 
 def _said(caplog: pytest.LogCaptureFixture, what: str) -> list[str]:
@@ -855,7 +1030,7 @@ def test_a_closed_replica_gate_is_counted_and_logged_at_most_once_a_minute(
     when the gate is found closed a minute later, however long ago the process first
     logged it."""
     clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(rr.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(read_batch.time, "monotonic", clock.monotonic)
     live: list[dict[str, Any]] = []
     monkeypatch.setattr(instances, "live_rows", lambda: live)
     not_written = "read receipts not written"
@@ -865,17 +1040,17 @@ def test_a_closed_replica_gate_is_counted_and_logged_at_most_once_a_minute(
         _run(_op(_note_k))  # inside the minute: counted, not logged
         _run(_op(lambda: None))  # an answer with nothing to record is no loss
         assert len(_said(caplog, not_written)) == 1
-        live.append({"schema_version": store.MIGRATION})  # the gate opens
+        live.append({"schema_version": store.MIGRATION_V2})  # the gate opens
         clock.advance(1)
         _run(_op(_note_k))
         assert len(_said(caplog, not_written)) == 1 and len(written) == 1
         # an older replica joins, a minute after the line: closed for the other cause
-        live.append({"schema_version": store.MIGRATION - 1})
+        live.append({"schema_version": store.MIGRATION_V2 - 1})
         _run(_op(_note_k))
     assert _said(caplog, not_written) == [
         "read receipts not written: no recent read of the replica list "
         "(answers not recorded since the process started: 1)",
-        f"read receipts not written: a live replica is older than migration {store.MIGRATION} "
+        f"read receipts not written: a live replica is older than migration {store.MIGRATION_V2} "
         "(answers not recorded since the process started: 3)",
     ]
     assert rr._unrecorded == 3 and len(written) == 1
@@ -884,7 +1059,7 @@ def test_a_closed_replica_gate_is_counted_and_logged_at_most_once_a_minute(
 def test_receipts_are_written_once_every_live_replica_is_at_the_migration(
     monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
 ) -> None:
-    live = [{"schema_version": store.MIGRATION}, {"schema_version": store.MIGRATION + 3}]
+    live = [{"schema_version": store.MIGRATION_V2}, {"schema_version": store.MIGRATION_V2 + 3}]
     monkeypatch.setattr(instances, "live_rows", lambda: live)
     _run(_op(_note_k))
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 3, SHA)]
@@ -908,7 +1083,12 @@ def test_a_request_that_read_a_mirrored_source_writes_nothing(
     assert written == []
 
 
-def test_a_note_made_under_private_work_is_dropped(written: list[list[dict[str, Any]]]) -> None:
+def test_a_note_made_under_private_work_is_kept_and_routes_the_answer_private(
+    written: list[list[dict[str, Any]]], private_written: list[list[dict[str, Any]]]
+) -> None:
+    """What private work held decides what the answer carries, so its notes are the
+    answer's: every row of it goes to the private store, the ordinary row with them."""
+
     def note() -> None:
         rr.note_memory("n", "public", version=1, sha256=SHA)
         with private_work():
@@ -917,13 +1097,56 @@ def test_a_note_made_under_private_work_is_dropped(written: list[list[dict[str, 
             rr.note_selected("n", [{"memory_key": "selected", "version": 4}])
 
     _run(_op(note))
-    assert _receipts(written) == [_receipt(MEMORY, "n", "public", 1, SHA)]
+    assert written == []
+    assert sorted(_receipts(private_written)) == sorted(
+        [
+            _receipt(MEMORY, "n", "public", 1),
+            _receipt(MEMORY, "n", "private", 2),
+            _receipt(DOCUMENT, "n", "doc://private", 1),
+            _receipt(MEMORY, "n", "selected", 4),
+        ]
+    )
 
 
-def test_an_answer_made_under_private_work_writes_nothing(
+@pytest.mark.parametrize("revisions", [(4,), (4, 3)])
+def test_a_note_made_outside_private_work_names_a_revision_over_one_made_under_it(
     written: list[list[dict[str, Any]]],
+    private_written: list[list[dict[str, Any]]],
+    revisions: tuple[int, ...],
 ) -> None:
-    """A hit carries its own version, so the answer is refused as well as each note."""
+    """Private work's notes fill only what no other note names: a render it dropped can
+    have noted the address the answer serves at another stored version. Revision 4's
+    stored version is the ordinary note's; revision 3, which only private work noted,
+    takes that note's."""
+
+    def note() -> None:
+        rr.note_document("n", "doc://a", revision=4, doc_version=11)
+        with private_work():
+            rr.note_document("n", "doc://a", revision=4, doc_version=10)
+            rr.note_document("n", "doc://a", revision=3, doc_version=9)
+
+    answer = [Item(DOCUMENT, "n", "doc://a", revision) for revision in revisions]
+    _run(_op(note, items_of=lambda _i, _o: answer))
+    assert written == []
+    assert _receipts(private_written) == [
+        _receipt(DOCUMENT, "n", "doc://a", revision, doc_version={4: 11, 3: 9}[revision])
+        for revision in revisions
+    ]
+
+
+def test_a_note_under_private_work_outside_a_receipted_op_is_kept_nowhere(
+    written: list[list[dict[str, Any]]], private_written: list[list[dict[str, Any]]]
+) -> None:
+    with private_work():
+        _note_k()
+    _run(_op(lambda: None))
+    assert written == private_written == []
+
+
+def test_an_answer_made_under_private_work_goes_to_the_private_store(
+    written: list[list[dict[str, Any]]], private_written: list[list[dict[str, Any]]]
+) -> None:
+    """A hit carries its own version, so the answer has its rows, without a hash."""
     from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 
     async def handler(_input: Any) -> Any:
@@ -938,11 +1161,15 @@ def test_an_answer_made_under_private_work_writes_nothing(
 
     asyncio.run(_go())
     assert written == []
+    assert _receipts(private_written) == [_receipt(MEMORY, "n", "k", 7)]
 
 
-def test_an_item_of_a_mirror_or_a_code_store_gets_no_row(
-    written: list[list[dict[str, Any]]],
+def test_an_answer_with_an_item_of_a_mirror_or_a_code_store_goes_whole_to_the_private_store(
+    written: list[list[dict[str, Any]]], private_written: list[list[dict[str, Any]]]
 ) -> None:
+    """The ordinary table refuses a reserved name with every row of its insert, and one
+    answer's rows are never split between the stores."""
+
     def note() -> None:
         rr.note_memory(MIRROR, "k", version=1, sha256=SHA)
         rr.note_document(MIRROR, "doc://a", revision=1)
@@ -950,7 +1177,45 @@ def test_an_item_of_a_mirror_or_a_code_store_gets_no_row(
         _note_k()
 
     _run(_op(note))
-    assert _receipts(written) == [_receipt(MEMORY, "n", "k", 3, SHA)]
+    assert written == []
+    assert sorted(_receipts(private_written)) == sorted(
+        [
+            _receipt(MEMORY, MIRROR, "k", 1),
+            _receipt(DOCUMENT, MIRROR, "doc://a", 1),
+            _receipt(MEMORY, STORE, "k", 1),
+            _receipt(MEMORY, "n", "k", 3),
+        ]
+    )
+
+
+def test_an_answer_of_a_request_that_read_a_mirror_goes_to_the_private_store(
+    written: list[list[dict[str, Any]]], private_written: list[list[dict[str, Any]]]
+) -> None:
+    from server.core import request_work
+
+    def note() -> None:
+        _note_k()
+        assert request_work.mark_mirrored()
+
+    async def _go() -> None:
+        with request_work.bind(request_work.begin()):
+            await _op(note)(_INPUT)
+        await after_write.drain()
+
+    asyncio.run(_go())
+    assert written == []
+    assert _receipts(private_written) == [_receipt(MEMORY, "n", "k", 3)]
+
+
+def test_an_unmapped_person_a_trusted_caller_named_is_the_rows_person(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import unmapped_person
+
+    monkeypatch.setattr(unmapped_person, "person", lambda: "unmapped:U0ACME42")
+    _run(_op(_note_k))
+    [[row]] = written
+    assert row["person"] == "unmapped:U0ACME42"
 
 
 # ------------------------------------------------ a receipt never fails the read
@@ -994,7 +1259,7 @@ def test_a_cancelled_handler_writes_nothing(written: list[list[dict[str, Any]]])
         await after_write.drain()
 
     asyncio.run(_go())
-    assert written == [] and rr._queued == []
+    assert written == [] and rr.RECEIPTS.queued == []
 
 
 def test_a_failing_item_read_never_fails_the_answer(written: list[list[dict[str, Any]]]) -> None:
@@ -1025,12 +1290,12 @@ def test_a_failing_insert_leaves_the_read_answered(
     async def _down(_rows: list[dict[str, Any]], **_kw: Any) -> None:
         raise RuntimeError("store down")
 
-    monkeypatch.setattr(store, "insert", _down)
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _down)
     out = object()
     assert _run(_op(_note_k, out)) is out
     # the rows are lost, not sent again: a store that is down gets no backlog
-    assert (rr._failed, rr._queued) == (1, [])
-    monkeypatch.setattr(store, "insert", _collect(written))
+    assert (rr.RECEIPTS.failed, rr.RECEIPTS.queued) == (1, [])
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _collect(written))
     _run(_op(_note_k))  # the next answer starts a new sender
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 3, SHA)]
 
@@ -1045,7 +1310,7 @@ def _collect(batches: list[list[dict[str, Any]]]) -> Any:
 def test_past_the_queue_bound_an_answers_rows_are_dropped_and_counted(
     monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
 ) -> None:
-    monkeypatch.setattr(rr, "_MAX_QUEUED_ROWS", 1)
+    monkeypatch.setattr(read_batch, "_MAX_QUEUED_ROWS", 1)
 
     def two() -> None:
         rr.note_memory("n", "a", version=1, sha256=SHA)
@@ -1053,7 +1318,7 @@ def test_past_the_queue_bound_an_answers_rows_are_dropped_and_counted(
 
     out = object()
     assert _run(_op(two, out)) is out
-    assert written == [] and rr._dropped == 2
+    assert written == [] and rr.RECEIPTS.dropped == 2
     _run(_op(_note_k))  # an answer that fits is written
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 3, SHA)]
 
@@ -1074,7 +1339,7 @@ def test_one_sender_carries_the_rows_that_queue_during_its_insert(
         sent.append(len(rows))
         out_at_once.pop()
 
-    monkeypatch.setattr(store, "insert", _slow)
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _slow)
     op = _op(_note_k)
 
     async def _go() -> None:
@@ -1100,7 +1365,7 @@ def test_the_answers_of_one_interval_share_an_insert(
 ) -> None:
     """An insert costs the same whatever it carries, so the sender waits an interval
     before each: reads that arrive one after another do not each pay for one."""
-    monkeypatch.setattr(rr, "_SEND_INTERVAL_S", 0.5)
+    monkeypatch.setattr(read_batch, "_SEND_INTERVAL_S", 0.5)
     op = _op(_note_k)
 
     async def _go() -> None:
@@ -1119,7 +1384,7 @@ def test_the_answers_of_one_interval_share_an_insert(
 def test_an_answer_after_the_interval_goes_in_the_next_insert(
     monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
 ) -> None:
-    monkeypatch.setattr(rr, "_SEND_INTERVAL_S", 0.5)
+    monkeypatch.setattr(read_batch, "_SEND_INTERVAL_S", 0.5)
     op = _op(_note_k)
 
     async def _go() -> None:
@@ -1146,7 +1411,7 @@ def test_a_sender_left_on_a_closed_loop_is_replaced(
     # The first sender is never done, so the process's registry of deferred tasks would
     # keep it and every later drain would report work on another loop.
     monkeypatch.setattr(background, "_registered_tasks", set())
-    monkeypatch.setattr(store, "insert", _hang)
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _hang)
     op = _op(_note_k)
 
     async def _first() -> None:
@@ -1157,10 +1422,10 @@ def test_a_sender_left_on_a_closed_loop_is_replaced(
     loop = asyncio.new_event_loop()
     loop.run_until_complete(_first())
     loop.close()
-    assert rr._sender is not None and not rr._sender.done()
+    assert read_batch._sender is not None and not read_batch._sender.done()
     # asyncio logs a pending task when it is collected, which would be inside a later test.
-    rr._sender._log_destroy_pending = False
-    monkeypatch.setattr(store, "insert", _collect(written))
+    read_batch._sender._log_destroy_pending = False
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _collect(written))
     _run(op)
     # the row the first sender took is lost with it; the queued one and the new one land
     assert [len(rows) for rows in written] == [2]
@@ -1177,7 +1442,7 @@ def test_the_sender_carries_nothing_of_the_request_that_started_it(
     async def _insert(_rows: list[dict[str, Any]], **_kw: Any) -> None:
         seen.append((request_id_var.get(), current_query_tag()))
 
-    monkeypatch.setattr(store, "insert", _insert)
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _insert)
 
     async def _go() -> None:
         request_id_var.set("req-1")
@@ -1185,7 +1450,7 @@ def test_the_sender_carries_nothing_of_the_request_that_started_it(
         await after_write.drain()
 
     asyncio.run(_go())
-    assert seen == [(None, rr.SEND_QUERY_TAG)]
+    assert seen == [(None, read_batch.SEND_QUERY_TAG)]
 
 
 def test_each_kind_of_loss_is_logged_at_most_once_a_minute_with_its_total(
@@ -1197,7 +1462,7 @@ def test_each_kind_of_loss_is_logged_at_most_once_a_minute_with_its_total(
     process lost before it, and a long one does not fill the log. Each line carries the
     total since the process started, so two lines subtract to the loss between them."""
     clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(rr.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(read_batch.time, "monotonic", clock.monotonic)
 
     async def _down(_rows: list[dict[str, Any]], **_kw: Any) -> None:
         raise RuntimeError("store down")
@@ -1206,29 +1471,31 @@ def test_each_kind_of_loss_is_logged_at_most_once_a_minute_with_its_total(
         rr.note_memory("n", "a", version=1, sha256=SHA)
         rr.note_memory("n", "b", version=2, sha256=SHA)
 
-    monkeypatch.setattr(store, "insert", _down)
-    monkeypatch.setattr(rr, "_MAX_QUEUED_ROWS", 1)
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _down)
+    monkeypatch.setattr(read_batch, "_MAX_QUEUED_ROWS", 1)
     fits, too_many = _op(_note_k), _op(two)
 
     def lose() -> None:
         _run(fits)  # its insert fails
         _run(too_many)  # its rows are past the queue bound
 
-    with caplog.at_level("WARNING", logger=rr.__name__):
+    with caplog.at_level("WARNING", logger=read_batch.__name__):
         lose()  # each kind is logged
         clock.advance(59)
         lose()  # inside the minute: counted, not logged
         clock.advance(1)
         lose()  # a minute after the first line: logged again, with the total
-    assert _said(caplog, "write failed") == [
-        "read-receipt write failed (non-fatal; inserts failed since the process started: 1, "
-        "rows lost now: 1): store down",
-        "read-receipt write failed (non-fatal; inserts failed since the process started: 3, "
-        "rows lost now: 1): store down",
+    assert _said(caplog, "insert failed") == [
+        "loom.read_receipts insert failed (non-fatal; inserts failed since the process "
+        "started: 1, rows lost now: 1): store down",
+        "loom.read_receipts insert failed (non-fatal; inserts failed since the process "
+        "started: 3, rows lost now: 1): store down",
     ]
     assert _said(caplog, "queue bound") == [
-        "read receipts dropped past the queue bound (rows dropped since the process started: 2)",
-        "read receipts dropped past the queue bound (rows dropped since the process started: 6)",
+        "loom.read_receipts rows dropped past the queue bound (rows dropped since the process "
+        "started: 2)",
+        "loom.read_receipts rows dropped past the queue bound (rows dropped since the process "
+        "started: 6)",
     ]
     assert written == []
 
@@ -1242,7 +1509,7 @@ def test_a_minute_of_lost_receipts_is_one_line_with_a_count(
     logged at most once a minute for every handler together, with the total since the
     process started and the handler of the answer the line is written for."""
     clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(rr.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(read_batch.time, "monotonic", clock.monotonic)
 
     def broken(_input: Any, _out: Any) -> list[Item]:
         raise RuntimeError("boom")
@@ -1283,28 +1550,28 @@ def test_receipt_inserts_failing_for_a_minute_log_once_and_serve_every_read(
     and one line of the log: each read answers, each failed insert is counted, and the
     next line waits out the minute."""
     clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(rr.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(read_batch.time, "monotonic", clock.monotonic)
 
     async def _down(_rows: list[dict[str, Any]], **_kw: Any) -> None:
         raise RuntimeError("store down")
 
-    monkeypatch.setattr(store, "insert", _down)
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _down)
     out = object()
     op = _op(_note_k, out)
-    with caplog.at_level("WARNING", logger=rr.__name__):
+    with caplog.at_level("WARNING", logger=read_batch.__name__):
         for _ in range(60):  # a read a second, each with its own failed insert
             assert _run(op) is out
             clock.advance(0.99)
-        assert len(_said(caplog, "write failed")) == 1
+        assert len(_said(caplog, "insert failed")) == 1
         clock.advance(1)
         assert _run(op) is out
-    assert _said(caplog, "write failed") == [
-        "read-receipt write failed (non-fatal; inserts failed since the process started: 1, "
-        "rows lost now: 1): store down",
-        "read-receipt write failed (non-fatal; inserts failed since the process started: 61, "
-        "rows lost now: 1): store down",
+    assert _said(caplog, "insert failed") == [
+        "loom.read_receipts insert failed (non-fatal; inserts failed since the process "
+        "started: 1, rows lost now: 1): store down",
+        "loom.read_receipts insert failed (non-fatal; inserts failed since the process "
+        "started: 61, rows lost now: 1): store down",
     ]
-    assert (rr._failed, rr._raised, rr._queued) == (61, 0, []) and written == []
+    assert (rr.RECEIPTS.failed, rr._raised, rr.RECEIPTS.queued) == (61, 0, []) and written == []
 
 
 # ------------------------------------------------------------------------- the hash
@@ -1495,7 +1762,9 @@ def test_a_governed_definition_is_receipted_at_the_shared_copy_it_served(
     # the source row was edited after the promotion: the answer carried the copy's text
     assert _receipts(written) == [_receipt(MEMORY, "n", key, 12, SHA)]
     # search.query serves the hit dumped, without its stored version, and keeps the model
-    wire = SearchOutput.model_validate({"memory": out.model_dump(mode="json")})
+    wire = SearchOutput.model_validate(
+        {"memory": out.model_dump(mode="json"), "coverage": SEARCHED}
+    )
     wire._memory_hits = out.results
     _run(_op(note, wire, rr.search_query_items), SearchInput(**ident, query="q"))
     assert _receipts(written)[1:] == [_receipt(MEMORY, "n", key, 12, SHA)]
@@ -1516,11 +1785,45 @@ def test_search_query_receipts_the_row_a_whole_body_came_from(
     hits = [_hit("body", version=8, row_version=9)]
     dumped = MemorySearchOutput(results=hits, embedding_model="e").model_dump(mode="json")
     assert dumped["results"][0]["version"] == 8 and "_row_version" not in dumped["results"][0]
-    out = SearchOutput.model_validate({"memory": dumped})
+    out = SearchOutput.model_validate({"memory": dumped, "coverage": SEARCHED})
     out._memory_hits = hits
     _run(_op(note, out, rr.search_query_items), SearchInput(org="o", namespace="n", query="q"))
     assert _receipts(written) == [_receipt(MEMORY, "n", "body", 9, OTHER_SHA)]
     assert "_memory_hits" not in out.model_dump()
+
+
+def test_a_cited_keys_version_is_the_one_its_receipt_records() -> None:
+    """`memory.ask` answers, for each cited key, the version its receipt holds: a client
+    that reports it names a revision the run's record lists."""
+    hits = [
+        # a row written again with the same content: the hit prints the search
+        # document's version, the receipt records the stored row's
+        _hit("body", version=8, row_version=9),
+        _hit("fact", version=7),
+        _hit("chunk:s1:3", parent_memory_key="long", source="chunk"),
+        _hit("far", version=5, namespace="m"),
+        _hit("summary", version=1, source="summary"),
+        # a passage first, then the row itself: the row's version is the key's
+        _hit("chunk:s1:4", parent_memory_key="both", source="chunk"),
+        _hit("both", version=2),
+    ]
+    keys = ["fact", "body", "long", "far", "summary", "both", "not-a-hit"]
+
+    versions = rr.cited_versions(keys, hits, "n")
+
+    assert versions == ["7", "9", "0", "0", "0", "2", "0"]
+    assert len(versions) == len(keys)
+    # Each version is the one `hit_item` gives the receipt of the same hit.
+    recorded = {
+        item.key: item.version
+        for hit in hits
+        if (item := rr.hit_item(hit, "n")) is not None and item.namespace == "n" and item.version
+    }
+    assert recorded == {"body": 9, "fact": 7, "both": 2}
+    assert [int(v) for v in versions] == [recorded.get(key, 0) for key in keys]
+    assert rr.cited_versions([], hits, "n") == []
+    # A wire hit has lost the private version: the function reads the search's models.
+    assert rr.cited_versions(["body"], [hits[0].model_dump()], "n") == ["8"]
 
 
 def _serve_whole_bodies(
@@ -1680,7 +1983,7 @@ def test_a_later_pages_hit_is_receipted_at_the_version_the_page_kept(
     from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
     from server.memory.app import search_pages
 
-    back = search_pages.unparked(search_pages._parked(_own("fact", version=7)))
+    back = search_pages.unparked(search_pages.parked_row(_own("fact", version=7)))
     assert back is not None
     out = MemorySearchOutput(results=[back], embedding_model="e")
     _run(
@@ -1946,12 +2249,19 @@ def test_a_matched_procedure_records_the_stored_revision_of_its_body(
 
 def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, ...]]]]:
     """Per receipted op: a real input, a real answer that carries memory `k` (and, where
-    the op serves documents, a chunk of `doc://a`), the notes its read makes, and the
-    receipts it must write."""
-    from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
+    the op serves documents, a chunk of `doc://a`: a hit of a document search, or a
+    passage a packed answer shows), the notes its read makes, and the receipts it must
+    write."""
+    from server.knowledge.api.models_knowledge import (
+        KnowledgeListInput,
+        KnowledgeListOutput,
+        KnowledgeSearchInput,
+        KnowledgeSearchOutput,
+    )
     from server.memory.api.models_ask import MemoryAskInput, MemoryAskOutput
     from server.memory.api.models_brief import MemoryBriefInput, MemoryBriefOutput
     from server.memory.api.models_context import ContextPackInput, ContextPackOutput
+    from server.memory.api.models_crud import MemoryListInput, MemoryListOutput
     from server.memory.api.models_for_file import MemoryForFileInput, MemoryForFileOutput
     from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput
     from server.memory.api.models_loom_search import SearchInput, SearchOutput
@@ -1979,10 +2289,14 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
     lookup = SimpleNamespace(**ident)
     search = MemorySearchOutput(results=[_hit("k", version=7)], embedding_model="e")
     documents = KnowledgeSearchOutput(results=[_document_hit()], embedding_model="e")
+    passage = Item(DOCUMENT, "n", "doc://a", 3, 2)
+    ask = MemoryAskOutput(answer="", results=[_hit("k", version=7)])
+    ask._knowledge_passages = [_document_hit()]
     brief = MemoryBriefOutput()
     brief._evidence_hits = [_hit("k", version=7)]
+    brief._knowledge_passages = [_document_hit()]
     pack = ContextPackOutput(rendered="", sections={}, section_count=0, token_budget=1)
-    pack._served_items = [Item(MEMORY, "n", "k", 7)]
+    pack._served_items = [Item(MEMORY, "n", "k", 7), passage]
     for_file = MemoryForFileOutput(
         path="a.py",
         total=1,
@@ -1991,13 +2305,17 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
     )
     stack = MemoryStackOutput.model_validate(
         {
-            "entries": [{"section": "pinned", "memory_key": "k", "tokens": 1}],
-            "tokens_used": 1,
+            "entries": [
+                {"section": "pinned", "memory_key": "k", "tokens": 1},
+                {"section": "knowledge", "memory_key": "doc://a", "tokens": 1},
+            ],
+            "tokens_used": 2,
             "tokens_budget": 10,
             "truncated": False,
             "section_counts": {},
         }
     )
+    stack.entries[1]._document = passage
     match = ProcedureMatchOutput.model_validate(
         {
             "matches": [
@@ -2016,24 +2334,50 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
         {
             "memory": search.model_dump(mode="json"),
             "knowledge": documents.model_dump(mode="json"),
+            "coverage": SEARCHED,
         }
     )
     both._memory_hits = search.results
+    listed = KnowledgeListOutput.model_validate(
+        {
+            "rows": [
+                {
+                    "namespace": "n",
+                    "source_uri": "doc://a",
+                    "title": "a",
+                    "tags": [],
+                    "ingested_at": _REDACTED_AT,
+                    "chunk_count": 1,
+                    "superseded": False,
+                }
+            ]
+        }
+    )
+    listed.rows[0]._receipt = ReceiptedDocument("n", "doc://a", 3)
+    entries = MemoryListOutput.model_validate(
+        {
+            "entries": [
+                {
+                    "memory_key": "k",
+                    "memory_type": "semantic",
+                    "confidence": 1.0,
+                    "version": 7,
+                    "created_at": _REDACTED_AT,
+                }
+            ],
+            "truncated": False,
+        }
+    )
     return {
         "memory.search": (MemorySearchInput(**ident, query="q"), search, note_row, row),
-        "memory.ask": (
-            MemoryAskInput(**ident, query="q"),
-            MemoryAskOutput(answer="", results=[_hit("k", version=7)]),
-            note_row,
-            row,
-        ),
-        "memory.brief": (MemoryBriefInput(**ident, query="q"), brief, note_row, row),
+        "memory.ask": (MemoryAskInput(**ident, query="q"), ask, note_both, row + chunk),
+        "memory.brief": (MemoryBriefInput(**ident, query="q"), brief, note_both, row + chunk),
         "search.query": (SearchInput(**ident, query="q"), both, note_both, row + chunk),
         "memory.get": (lookup, object(), note_row, row),
         "memory.get_by_id": (lookup, object(), note_row, row),
         "memory.bulk_get": (lookup, object(), note_row, row),
-        "context.pack": (ContextPackInput(**ident, query="q"), pack, note_row, row),
-        "memory.stack": (MemoryStackInput(**ident), stack, note_row, row),
+        "context.pack": (ContextPackInput(**ident, query="q"), pack, note_both, row + chunk),
+        "memory.stack": (MemoryStackInput(**ident), stack, note_both, row + chunk),
         "memory.for_file": (
             MemoryForFileInput(org="o", namespace="n", path="a.py"),
             for_file,
@@ -2047,7 +2391,20 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
             note_document,
             chunk,
         ),
-        "knowledge.get": (lookup, object(), note_document, document),
+        "knowledge.get": (lookup, SimpleNamespace(_source_copy=None), note_document, document),
+        # A list's entry pairs with no note of a recalled row: it is a list read's own kind.
+        "knowledge.list": (
+            KnowledgeListInput(org="o", namespace="n"),
+            listed,
+            note_document,
+            [_receipt(LIST_ENTRY, "n", "doc://a", 3)],
+        ),
+        "memory.list": (
+            MemoryListInput(**ident),
+            entries,
+            note_row,
+            [_receipt(LIST_ENTRY, "n", "k", 7)],
+        ),
         "skill.get": (lookup, object(), note_skill, [_receipt(SKILL, "n", "deploy-notes", 2, SHA)]),
     }
 
@@ -2063,9 +2420,9 @@ def _receipts_wrapper(handler: Any) -> Any:
     return None
 
 
-def test_exactly_the_recall_ops_are_receipted() -> None:
-    """A read that lists or inspects (memory.list, memory.keys, an export) and a search
-    an op runs for its own use carry no wrapper; neither does a write."""
+def test_exactly_the_recall_and_list_ops_are_receipted() -> None:
+    """A read that inspects (memory.keys, an export) and a search an op runs for its own
+    use carry no wrapper; neither does a write."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     receipted = {
@@ -2094,6 +2451,7 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
             "search.query",
             "knowledge.search",
             "knowledge.get",
+            "knowledge.list",
             "memory.get_by_id",
             "memory.for_file",
             "procedure.match",
@@ -2105,13 +2463,9 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
     assert {name for name in _LABELLED_READS if not ops[name].read_only} == set()
 
 
-@pytest.mark.parametrize("name", sorted(RECEIPTED))
-def test_each_receipted_op_writes_what_its_answer_carried(
-    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], name: str
-) -> None:
-    """Through the registered op's own handler, its read stood in: the op pairs the
-    answer's real wire model with the notes and writes the revision the read held. A
-    renamed field would make an extractor find nothing, with every stand-in test green."""
+def _serve(monkeypatch: pytest.MonkeyPatch, name: str) -> list[tuple[Any, ...]]:
+    """Run the registered op `name` with its read stood in by its answer of `_answers`,
+    check that the op returns that answer, and return the receipts it must write."""
     from server.memory.store import served
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -2138,7 +2492,85 @@ def test_each_receipted_op_writes_what_its_answer_carried(
     handler = OPERATIONS_BY_NAME[name].handler
     monkeypatch.setattr(_receipts_wrapper(handler), "__wrapped__", _read)
     assert _run(handler, input) is answer
+    return expected
+
+
+@pytest.mark.parametrize("name", sorted(RECEIPTED))
+def test_each_receipted_op_writes_what_its_answer_carried(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], name: str
+) -> None:
+    """Through the registered op's own handler, its read stood in: the op pairs the
+    answer's real wire model with the notes and writes the revision the read held. A
+    renamed field would make an extractor find nothing, with every stand-in test green."""
+    expected = _serve(monkeypatch, name)
     assert _receipts(written) == expected
+
+
+# The packed answers: each shows document passages beside its memory rows.
+_PACKED = ["context.pack", "memory.stack", "memory.ask", "memory.brief"]
+
+
+@pytest.mark.parametrize("name", _PACKED[:2])
+def test_no_passage_receipt_while_a_replica_cannot_erase_receipts(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], name: str
+) -> None:
+    """A live replica without the table's erasure step closes the write for a passage
+    as for a memory row: the answer is served, counted once, and nothing is queued."""
+    monkeypatch.setattr(
+        instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2 - 1}]
+    )
+    _serve(monkeypatch, name)
+    assert written == [] and (rr._unrecorded, rr.RECEIPTS.queued) == (1, [])
+
+
+def _insert_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _down(_rows: list[dict[str, Any]], **_kw: Any) -> None:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _down)
+
+
+@pytest.mark.parametrize("name", _PACKED[:2])
+def test_a_failed_receipt_insert_does_not_fail_the_pack(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], name: str
+) -> None:
+    """The store raises on the insert that carries the answer's memory and passage
+    rows: the pack and the stack are answered, and the loss is counted."""
+    _insert_fails(monkeypatch)
+    _serve(monkeypatch, name)
+    assert written == [] and (rr.RECEIPTS.failed, rr.RECEIPTS.queued) == (1, [])
+
+
+@pytest.mark.parametrize("name", _PACKED[2:])
+def test_a_failed_receipt_insert_does_not_fail_the_ask(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], name: str
+) -> None:
+    _insert_fails(monkeypatch)
+    _serve(monkeypatch, name)
+    assert written == [] and (rr.RECEIPTS.failed, rr.RECEIPTS.queued) == (1, [])
+
+
+def test_a_passage_item_names_the_namespace_that_holds_its_document() -> None:
+    """The item of one hit: a hit that names a namespace is filed there, one that names
+    none under the request's, and a hit with no address is no item."""
+    hit = _document_hit(namespace="hr")
+    assert rr.document_item(hit, "n") == Item(DOCUMENT, "hr", "doc://a", 3, 2)
+    assert rr.document_item(_document_hit(), "n") == Item(DOCUMENT, "n", "doc://a", 3, 2)
+    assert rr.document_item(hit.model_dump(), "n") == Item(DOCUMENT, "hr", "doc://a", 3, 2)
+    assert rr.document_item(SimpleNamespace(source_uri="", chunk_idx=0), "n") is None
+    assert rr.document_item(SimpleNamespace(source_uri="doc://a"), "") is None
+    assert rr.document_item(SimpleNamespace(source_uri="doc://a"), "n") == Item(
+        DOCUMENT, "n", "doc://a", 0, -1
+    )
+
+
+def test_an_answer_no_model_made_names_no_passage() -> None:
+    """An ask that ended before synthesis carries no passage: its items are its hits."""
+    from server.memory.api.models_ask import MemoryAskOutput
+
+    out = MemoryAskOutput(answer="", results=[_hit("k", version=7)])
+    assert rr.ask_items(SimpleNamespace(namespace="n"), out) == [Item(MEMORY, "n", "k", 7)]
+    assert "_knowledge_passages" not in out.model_dump()
 
 
 def test_the_served_reads_log_and_the_receipts_name_the_same_rows() -> None:
@@ -2147,3 +2579,395 @@ def test_the_served_reads_log_and_the_receipts_name_the_same_rows() -> None:
     out = SimpleNamespace(matches=[SimpleNamespace(memory_key="p", namespace="")])
     input = SimpleNamespace(namespace="n")
     assert rr.memory_rows(served_reads.procedure_keys)(input, out) == [Item(MEMORY, "n", "p")]
+
+
+# ------------------------------------------------- the match of a request's items
+
+
+class _Statements:
+    """A client that keeps each statement it is sent and answers no row."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+        self.sent.append((" ".join(sql.split()), params))
+        return []
+
+
+def test_the_request_match_is_scoped_and_bounded() -> None:
+    """The statement reads only the items asked for, in the org and namespace, of the
+    last day, under the request id and the actor, compares no version and carries a
+    limit; it takes at most `MATCH_ITEMS` distinct pairs and is not sent for none."""
+    ch = _Statements()
+    items = [(MEMORY, "k"), (DOCUMENT, "doc://a"), (MEMORY, "k")]
+    asyncio.run(store.request_items("o", "n", "req-1", "alice", items, ch=ch))
+    [(sql, params)] = ch.sent
+    for predicate in (
+        "FROM loom.read_receipts WHERE",
+        "org = {org:String}",
+        "namespace = {ns:String}",
+        "(kind, item_key) IN {items:Array(Tuple(String, String))}",
+        "ts >= now() - INTERVAL 1 DAY",
+        "request_id = {rid:String}",
+        "actor = {actor:String}",
+        "LIMIT 1 BY kind, item_key LIMIT {n:UInt32}",
+    ):
+        assert predicate in sql, predicate
+    assert " OR " not in sql and "version" not in sql
+    assert params == {
+        "org": "o",
+        "ns": "n",
+        "items": [(MEMORY, "k"), (DOCUMENT, "doc://a")],
+        "rid": "req-1",
+        "actor": "alice",
+        "n": 20,
+    }
+    assert store.MATCH_ITEMS == 20
+    many = [(MEMORY, f"k{i}") for i in range(25)]
+    asyncio.run(store.request_items("o", "n", "req-1", "alice", many, ch=ch))
+    assert ch.sent[1][1]["items"] == many[:20]
+    assert asyncio.run(store.request_items("o", "n", "req-1", "alice", [], ch=ch)) == set()
+    assert len(ch.sent) == 2
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_request_match_finds_only_the_caller_s_receipts_of_the_request() -> None:
+    """Run against the table: a receipt matches only under the same org, namespace, item,
+    request id and actor and within a day, whatever version it holds."""
+
+    def receipt(key: str, **other: Any) -> str:
+        row = {
+            "ts": "now() - INTERVAL 1 HOUR",
+            "org": "'o'",
+            "namespace": "'n'",
+            "kind": f"'{MEMORY}'",
+            "item_key": f"'{key}'",
+            "version": "7",
+            "operation": "'memory.search'",
+            "request_id": "'req-1'",
+            "actor": "'alice'",
+            **other,
+        }
+        return (
+            f"INSERT INTO loom.read_receipts ({', '.join(row)}) VALUES ({', '.join(row.values())})"
+        )
+
+    ch = LocalCH(
+        ddl("read_receipts"),
+        receipt("held"),
+        # The same passage recorded for two chunks is one item.
+        receipt("held", chunk_idx="2"),
+        receipt("other-version", version="9"),
+        receipt("as-document", kind=f"'{DOCUMENT}'"),
+        receipt("other-org", org="'o2'"),
+        receipt("other-namespace", namespace="'n2'"),
+        receipt("other-request", request_id="'req-2'"),
+        receipt("other-actor", actor="'bob'"),
+        receipt("no-actor", actor="''"),
+        receipt("too-old", ts="now() - INTERVAL 25 HOUR"),
+    )
+    keys = (
+        "held",
+        "other-version",
+        "as-document",
+        "other-org",
+        "other-namespace",
+        "other-request",
+        "other-actor",
+        "no-actor",
+        "too-old",
+        "never-served",
+    )
+    items = [(MEMORY, key) for key in keys]
+    found = asyncio.run(store.request_items("o", "n", "req-1", "alice", items, ch=ch))
+    assert found == {(MEMORY, "held"), (MEMORY, "other-version")}
+    # With authentication off every caller is the empty actor.
+    found = asyncio.run(store.request_items("o", "n", "req-1", "", items, ch=ch))
+    assert found == {(MEMORY, "no-actor")}
+
+
+def test_the_match_and_the_receipt_name_one_subject(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`recorded` asks for the subject a receipt of the same token is written under, and
+    reads nothing while receipts are off or for no item."""
+    from server.auth import context as auth_context
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def request_items(*args: Any, **_: Any) -> set[tuple[str, str]]:
+        asked.append(args)
+        return {(MEMORY, "k")}
+
+    monkeypatch.setattr(store, "request_items", request_items)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    token = SimpleNamespace(subject="Alice@Example.com", token_id="tok-1")
+    monkeypatch.setattr(auth_context, "current_auth", lambda: token)
+    items = [(MEMORY, "k"), (DOCUMENT, "doc://a")]
+    assert asyncio.run(rr.recorded("o", "n", "req-1", items)) == {(MEMORY, "k")}
+    assert asked == [("o", "n", "req-1", "Alice@Example.com", items)]
+    assert rr._request_reader(SimpleNamespace(org="o")).actor == "Alice@Example.com"
+    # No token (authentication off) is the empty subject on both sides.
+    monkeypatch.setattr(auth_context, "current_auth", lambda: None)
+    asyncio.run(rr.recorded("o", "n", "req-1", items))
+    assert asked[1][3] == "" == rr._request_reader(SimpleNamespace(org="o")).actor
+    assert asyncio.run(rr.recorded("o", "n", "req-1", [])) == set()
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    assert asyncio.run(rr.recorded("o", "n", "req-1", items)) == set()
+    assert len(asked) == 2
+
+
+# ------------------------------------------------------------------- under a reply budget
+
+
+def _memory_op(*keys: str) -> Any:
+    """A receipted op that notes and answers the memory rows `keys`."""
+
+    def note() -> None:
+        for i, key in enumerate(keys, start=1):
+            rr.note_memory("n", key, version=i, sha256=SHA)
+
+    out = SimpleNamespace(rows=[("n", key) for key in keys])
+    return _op(note, out, rr.memory_rows(lambda _i, o: o.rows))
+
+
+def _budgeted(go: Callable[[], Any]) -> None:
+    """`go` under a reply budget and the receipts it holds, then the writes it queued."""
+
+    async def _run_it() -> None:
+        with bind_budget(ReplyBudget(1_000, "call")), rr.deferring():
+            await go()
+        await after_write.drain()
+
+    asyncio.run(_run_it())
+
+
+def test_under_a_budget_an_item_the_cut_left_out_has_no_receipt(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    op = _memory_op("a", "b", "c")
+
+    async def go() -> None:
+        await op(_INPUT)
+        await after_write.drain()
+        assert written == [], "the receipts wait for the fitted reply"
+        rr.flush_deferred(
+            {"results": [{"memory_key": "a"}], "truncated": True},
+            dropped=[{"memory_key": "b"}, {"memory_key": "c"}],
+        )
+
+    _budgeted(go)
+    assert _receipts(written) == [_receipt(MEMORY, "n", "a", 1, SHA)]
+
+
+def test_a_reply_that_is_not_cut_keeps_every_receipt(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    op = _memory_op("a", "b")
+
+    async def go() -> None:
+        await op(_INPUT)
+        rr.flush_deferred({"results": [{"memory_key": "a"}, {"memory_key": "b"}]})
+
+    _budgeted(go)
+    assert sorted(_receipts(written)) == [
+        _receipt(MEMORY, "n", "a", 1, SHA),
+        _receipt(MEMORY, "n", "b", 2, SHA),
+    ]
+
+
+def test_a_document_passage_left_out_loses_its_receipt_and_its_neighbour_keeps_it() -> None:
+    kept = {"results": [{"source_uri": "doc/a", "chunk_idx": 0}]}
+    dropped = [{"source_uri": "doc/a", "chunk_idx": 1}, {"source_uri": "doc/b", "chunk_idx": 0}]
+    keep = rr._not_left_out(dropped, kept)
+    assert keep(Item(DOCUMENT, "n", "doc/a", 1, 0))
+    assert not keep(Item(DOCUMENT, "n", "doc/a", 1, 1))
+    assert not keep(Item(DOCUMENT, "n", "doc/b", 1, 0))
+    assert keep(Item(DOCUMENT, "n", "doc/c", 1, 0)), "an item no dropped entry names"
+
+
+def _knowledge_hit(uri: str, chunk: int) -> dict[str, Any]:
+    return {"source_uri": uri, "chunk_idx": chunk, "revision": 2, "content": "passage"}
+
+
+def test_a_passage_the_mcp_lean_shape_left_out_loses_its_receipt(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    """The lean shape drops `chunk_idx`: a dropped passage is matched by its address."""
+    from server.transport.lean_results import lean
+
+    hits = [_knowledge_hit("doc://a", 3), _knowledge_hit("doc://b", 5)]
+
+    def note() -> None:
+        rr.note_document("n", "doc://a", revision=2, doc_version=11)
+        rr.note_document("n", "doc://b", revision=2, doc_version=12)
+
+    op = _op(note, SimpleNamespace(results=hits), rr.knowledge_items)
+    leaned = [lean(hit) for hit in hits]
+    assert all("chunk_idx" not in hit for hit in leaned)
+
+    async def go() -> None:
+        await op(_INPUT)
+        rr.flush_deferred({"results": leaned[:1], "truncated": True}, dropped=leaned[1:])
+
+    _budgeted(go)
+    assert _receipts(written) == [_receipt(DOCUMENT, "n", "doc://a", 2, "", 11, 3)]
+
+
+def test_a_refused_reply_records_no_receipt(written: list[list[dict[str, Any]]]) -> None:
+    op = _memory_op("a")
+
+    async def go() -> None:
+        await op(_INPUT)  # the reply is refused: nothing is flushed
+
+    _budgeted(go)
+    assert written == []
+
+
+def test_without_a_budget_an_answer_records_at_once(written: list[list[dict[str, Any]]]) -> None:
+    op = _memory_op("a")
+
+    async def go() -> None:
+        with rr.deferring():
+            await op(_INPUT)
+        await after_write.drain()
+
+    asyncio.run(go())
+    assert _receipts(written) == [_receipt(MEMORY, "n", "a", 1, SHA)]
+
+
+def test_a_note_made_after_a_held_answer_is_not_the_answers(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    late: list[asyncio.Task[None]] = []
+
+    async def _later() -> None:
+        await asyncio.sleep(0)
+        rr.note_memory("n", "late", version=2, sha256=SHA)
+
+    async def handler(_input: Any) -> None:
+        _note_k()
+        late.append(asyncio.get_running_loop().create_task(_later()))
+
+    op = rr.records_receipts()(handler)
+
+    async def go() -> None:
+        await op(_INPUT)
+        await asyncio.gather(*late)
+        rr.flush_deferred({})
+
+    _budgeted(go)
+    assert _receipts(written) == [_receipt(MEMORY, "n", "k", 3, SHA)]
+
+
+def _listed(*uris: str) -> Any:
+    """A knowledge.list page of `uris`, the second a source's copy stored elsewhere."""
+    from server.knowledge.api.models_knowledge import KnowledgeListOutput
+
+    rows = [
+        {
+            "namespace": "n",
+            "source_uri": uri,
+            "title": f"title of {uri}",
+            "tags": [],
+            "ingested_at": _REDACTED_AT,
+            "chunk_count": 1,
+            "superseded": False,
+        }
+        for uri in uris
+    ]
+    listed = KnowledgeListOutput.model_validate({"rows": rows})
+    for row, uri in zip(listed.rows, uris, strict=True):
+        row._receipt = ReceiptedDocument("n", uri, 3)
+    listed.rows[1]._receipt = ReceiptedDocument("mirror", "stored://copy-of-b", 4, "src-1")
+    return listed
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [None, ["title"]],
+    ids=["whole rows", "rows projected without their address"],
+)
+def test_a_cut_list_page_receipts_the_rows_it_kept_by_position(
+    written: list[list[dict[str, Any]]], fields: list[str] | None
+) -> None:
+    """A source's copy is receipted where it is stored, not at the address the row lists,
+    and a projected row may carry no address: the rows a cut kept are found by position."""
+    listed = _listed("doc://a", "doc://b", "doc://c")
+    op = _op(lambda: None, listed, rr.knowledge_list_items)
+    wire = [
+        {k: v for k, v in row.items() if fields is None or k in fields}
+        for row in listed.model_dump(mode="json")["rows"]
+    ]
+
+    async def go() -> None:
+        await op(_INPUT)
+        rr.flush_deferred({"rows": wire[:1]}, dropped=wire[1:], kept={"rows": (1, 3)})
+
+    _budgeted(go)
+    assert _receipts(written) == [_receipt(LIST_ENTRY, "n", "doc://a", 3)]
+
+
+def test_an_answer_that_cannot_be_cut_to_the_reply_records_nothing_and_does_not_raise(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    """A receipt must not fail a read the transport already fitted: an answer whose list
+    cannot be replaced (a frozen model) records no receipt rather than one for every row."""
+
+    @dataclasses.dataclass(frozen=True)
+    class _Frozen:
+        rows: list[tuple[str, str]]
+
+    def note() -> None:
+        for i, key in enumerate(("a", "b"), start=1):
+            rr.note_memory("n", key, version=i, sha256=SHA)
+
+    op = _op(note, _Frozen(rows=[("n", "a"), ("n", "b")]), rr.memory_rows(lambda _i, o: o.rows))
+
+    async def go() -> None:
+        await op(_INPUT)
+        rr.flush_deferred({"rows": [{"memory_key": "a"}]}, kept={"rows": (1, 2)})
+
+    _budgeted(go)
+    assert written == []
+
+
+def test_a_list_the_reply_reshaped_is_not_cut_by_position() -> None:
+    """A reply list of another length than the answer's is no view of it: the answer's list
+    is left whole, and the dropped entries' addresses decide."""
+    out = SimpleNamespace(rows=["a", "b", "c"], other=["x"])
+    assert rr._kept_view(out, {"rows": (1, 3)}).rows == ["a"]
+    assert rr._kept_view(out, {"rows": (1, 4)}) is out
+    nested = {"memory": {"results": [1, 2, 3]}, "knowledge": {"results": [4]}}
+    view = rr._kept_view(nested, {"memory.results": (2, 3), "knowledge.results": (0, 1)})
+    assert view == {"memory": {"results": [1, 2]}, "knowledge": {"results": []}}
+    assert nested["memory"]["results"] == [1, 2, 3], "the answer itself is unchanged"
+
+
+def test_a_cut_search_receipts_the_memory_hits_its_reply_kept(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    """search.query's receipts are the search's models of the section's rows: a reply cut
+    to its first hit receipts that hit alone, whatever fields the reply carries."""
+    from server.memory.api.models_loom_search import SearchInput, SearchOutput
+    from server.memory.api.models_search import MemorySearchOutput
+
+    def note() -> None:
+        for i, key in enumerate(("a", "b", "c"), start=1):
+            rr.note_memory("n", key, version=i, sha256=SHA)
+
+    hits = [_hit(key, version=i) for i, key in enumerate(("a", "b", "c"), start=1)]
+    dumped = MemorySearchOutput(results=hits, embedding_model="e").model_dump(mode="json")
+    out = SearchOutput.model_validate({"memory": dumped, "coverage": SEARCHED})
+    out._memory_hits = hits
+    op = _op(note, out, rr.search_query_items)
+
+    async def go() -> None:
+        await op(SearchInput(org="o", namespace="n", query="q"))
+        rr.flush_deferred(
+            {"memory": {"results": [{"content_excerpt": "x"}]}},
+            dropped=[{"content_excerpt": "x"}] * 2,
+            kept={"memory.results": (1, 3)},
+        )
+
+    _budgeted(go)
+    assert _receipts(written) == [_receipt(MEMORY, "n", "a", 1, SHA)]

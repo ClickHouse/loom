@@ -28,15 +28,18 @@ def row_identity(row: Any) -> tuple[str, ...]:
     )
 
 
+def served_sha256(row: Any) -> str:
+    """The hash of the value the row serves, never the stored `content_sha256` column."""
+    return sha256_value(served_row_value(row) if isinstance(row, Mapping) else row.value)
+
+
 def _stamp(row: Any) -> tuple[Any, ...]:
     return (
         *row_identity(row),
         str(row_field(row, "memory_id")),
         int(row_field(row, "version") or 0),
         str(row_field(row, "content_sha256") or ""),
-        sha256_value(served_row_value(row))
-        if isinstance(row, Mapping)
-        else sha256_value(row.value),
+        served_sha256(row),
     )
 
 
@@ -62,6 +65,11 @@ def reviewed_changes(heads: Sequence[Any], rows: Sequence[Mapping[str, Any]]) ->
         _permits.reset(token)
 
 
+def permitted(head: Any, row: Any) -> bool:
+    """Whether the review handler granted this exact write of `row` over `head`."""
+    return head is not None and (_stamp(head), _stamp(row)) in _permits.get()
+
+
 def enforce_review(rows: Sequence[Mapping[str, Any]], current: Mapping[Any, Any]) -> None:
     """No ordinary writer can activate pending content or discard its review state."""
     heads = {row_identity(head): head for head in current.values() if head is not None}
@@ -74,9 +82,7 @@ def enforce_review(rows: Sequence[Mapping[str, Any]], current: Mapping[Any, Any]
             and row_field(row, "status") in _SERVED
             and row_field(row, "tombstoned_at") is None
         )
-        if (clears or serves) and (
-            head is None or (_stamp(head), _stamp(row)) not in _permits.get()
-        ):
+        if (clears or serves) and not permitted(head, row):
             raise AuthInsufficientError(
                 "An independent human administrator must approve this proposal "
                 "before it can be served."

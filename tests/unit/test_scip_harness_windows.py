@@ -73,6 +73,14 @@ def _commit_rename(repo: Path, old: str, new: str) -> str:
     return _commit(repo, f"rename {old} to {new}")
 
 
+@pytest.fixture(autouse=True)
+def _typescript_compiler(request: pytest.FixtureRequest) -> None:
+    """The TypeScript harness reads its project file lists with the compiler."""
+    callspec = getattr(request.node, "callspec", None)
+    if callspec is not None and callspec.params.get("tier") == "typescript":
+        request.getfixturevalue("ts_compiler")
+
+
 class _Window:
     def __init__(self, tmp_path: Path, tier: str) -> None:
         script, indexer_env, ext = _TIERS[tier]
@@ -150,8 +158,9 @@ def test_with_the_stop_switch_a_failed_document_fails_the_run(tmp_path: Path, ti
     head = _commit(w.repo, "edit a")
     _write_index(w.index, [w.path("a")])
     raw = w.index.read_bytes()
-    # same length, so every length prefix holds; python-protobuf refuses the path
-    w.index.write_bytes(raw.replace(b"src/a.", b"src/\xff."))
+    assert raw.count(b"m/f0(") == 1
+    # same length, so every length prefix holds; python-protobuf refuses the symbol
+    w.index.write_bytes(raw.replace(b"m/f0(", b"m/\xff0("))
     proc = subprocess.run(
         ["bash", str(w.script), str(w.repo), w.base, head],
         env={**w.env, "SCIP_STOP_ON_FAILED_DOCUMENT": "1"},

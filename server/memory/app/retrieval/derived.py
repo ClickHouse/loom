@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core import tenant_slots
+from server.core.tag_sql import TagFilter, tag_where
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.domain.search_parsing import _iso_date, expand_predicate_class
 from server.memory.domain.search_types import SearchHit
@@ -45,6 +46,31 @@ _GENERIC_CATEGORY_TOKENS: frozenset[str] = frozenset(
         "expenses",
     }
 )
+
+
+def _add_object_filter(
+    where: list[str],
+    params: dict[str, Any],
+    object_like: str | None,
+    expanded: list[str] | None,
+) -> None:
+    """Keep substring matching when expansion only adds spellings of the object."""
+    from server.memory.domain.graph_quality import entity_spellings
+
+    if expanded and len(expanded) > 1:
+        params["objects_expanded"] = expanded
+        own = set(entity_spellings(object_like)) if object_like else set()
+        if set(expanded) <= own:
+            where.append(
+                "(positionCaseInsensitive(object, {obj:String}) > 0"
+                " OR object IN {objects_expanded:Array(String)})"
+            )
+            params["obj"] = object_like
+        else:
+            where.append("object IN {objects_expanded:Array(String)}")
+    elif object_like:
+        where.append("positionCaseInsensitive(object, {obj:String}) > 0")
+        params["obj"] = object_like
 
 
 async def fetch_derived_aggregate(
@@ -83,12 +109,13 @@ async def fetch_derived_aggregate(
     (org, namespace, subject, predicate, category); any of
     subject/predicate/category/object_like/date-window may be omitted.
 
-    `*_canonical_expanded` are the query mention run through
-    `lookup_canonical_entities` (self-canonical floor + namespace-local
-    aliases); when supplied they replace equality with a canonical `IN (...)`
-    so "bike" matches stored "bike gear". The object IN-list fires only when
-    the map contributed a REAL alias (len>1) — the self-form floor alone would
-    silently narrow the substring match to exact and drop multi-token objects.
+    `*_canonical_expanded` are the query mention's names as the search legs bind
+    them (`identity.search_names`: its canonical form first, then its cluster in the
+    namespace's identity); when supplied they replace equality with a canonical `IN (...)`
+    so "bike" matches stored "bike gear". The object IN-list replaces the
+    substring match only when the map contributed a REAL alias — the self-form
+    floor alone would silently narrow the substring match to exact and drop
+    multi-token objects, so the term's own spellings join the substring match.
 
     `agent` / `user_id` / `session_id` / `session_ids` bound the rows the way
     the fact leg's `_build_where` bounds its own: `*` / `-` read across
@@ -158,12 +185,7 @@ async def fetch_derived_aggregate(
             _cat_clauses.append("hasAny(splitByChar(' ', category), {cat_tokens:Array(String)})")
             params["cat_tokens"] = _cat_tokens
         where.append("(" + " OR ".join(_cat_clauses) + ")")
-    if object_canonical_expanded and len(object_canonical_expanded) > 1:
-        where.append("object IN {objects_expanded:Array(String)}")
-        params["objects_expanded"] = object_canonical_expanded
-    elif object_like:
-        where.append("positionCaseInsensitive(object, {obj:String}) > 0")
-        params["obj"] = object_like
+    _add_object_filter(where, params, object_like, object_canonical_expanded)
     if since is not None:
         where.append("occurred_at IS NOT NULL AND occurred_at >= {since:DateTime}")
         params["since"] = since
@@ -260,6 +282,7 @@ async def _resolve_operand_event_date(
     embedding_model: str,
     min_similarity: float = _TEMPORAL_DIFF_MIN_SIMILARITY,
     run_id: str = "",
+    tag_filter: TagFilter | None = None,
 ) -> dict[str, Any] | None:
     """Best dated fact for one operand probe, with its resolved EVENT date.
 
@@ -270,8 +293,19 @@ async def _resolve_operand_event_date(
     date precedence. Returns ``{event_date (date), similarity, excerpt}`` or
     ``None`` when nothing dated clears the similarity floor (fail-open).
     """
-    # Under a run, the date seed comes from the run's own facts.
+    params: dict[str, Any] = {
+        "q": operand_vec,
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        **({"run_id": run_id} if run_id else {}),
+        "uid": user_id or "-",
+        "model": embedding_model,
+    }
+    # Under a run, the date seed comes from the run's own facts; under the search's hard
+    # tag filter, from the rows it keeps.
     run_sql = "AND run_id = {run_id:String}" if run_id else ""
+    tag_sql = f"AND {tag_where(tag_filter, params)}" if tag_filter is not None else ""
     sql = f"""
         SELECT toDate(coalesce(temporal_anchor, valid_at)) AS event_date,
                cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
@@ -294,19 +328,11 @@ async def _resolve_operand_event_date(
           AND (valid_to IS NULL OR valid_to > now())
           AND coalesce(temporal_anchor, valid_at) IS NOT NULL
           {run_sql}
+          {tag_sql}
         ORDER BY distance ASC
         LIMIT 3
-        {vector_search_settings(table="loom.memory_embeddings")}
+        {vector_search_settings(limit=3, table="loom.memory_embeddings")}
     """
-    params = {
-        "q": operand_vec,
-        "org": org,
-        "ns": namespace,
-        "agent": agent,
-        **({"run_id": run_id} if run_id else {}),
-        "uid": user_id or "-",
-        "model": embedding_model,
-    }
     try:
         # On the request's vector-scan slot; a refusal means no date answer, as any error.
         with tenant_slots.vector_scan(org):
@@ -355,6 +381,7 @@ async def fetch_current_state_observation(
     query_vec: list[float],
     embedding_model: str,
     entity_filter: list[str],
+    tag_filter: TagFilter | None = None,
 ) -> list[SearchHit]:
     """The LATEST-dated value of one single-valued attribute.
 
@@ -368,6 +395,7 @@ async def fetch_current_state_observation(
     Fail-open ``[]`` on any error or when no dated, entity-matching row exists.
     The caller gates this on ``parsed_intent.stated_value_update``; an empty
     ``entity_filter`` also yields ``[]`` (no entity to scope the attribute).
+    ``tag_filter`` is the search's hard tag filter: the value comes from a row it keeps.
     """
     ents = [e for e in (entity_filter or []) if e]
     if not ents:
@@ -399,6 +427,8 @@ async def fetch_current_state_observation(
     if agent and agent not in ("*", "-"):
         where.append("agent = {agent:String}")
         params["agent"] = agent
+    if tag_filter is not None:
+        where.append(tag_where(tag_filter, params))
     where_sql = " AND ".join(where)
     sql = f"""
         SELECT memory_key, content_excerpt, event_date, distance FROM (
@@ -419,7 +449,7 @@ async def fetch_current_state_observation(
         -- plane, so that trade stands.
         ORDER BY distance ASC
         LIMIT 1
-        {vector_search_settings(table="loom.memory_embeddings")}
+        {vector_search_settings(limit=1, table="loom.memory_embeddings")}
     """
     try:
         # On the request's vector-scan slot; a refusal fails the leg open, as any error.
@@ -467,6 +497,7 @@ async def fetch_temporal_diff(
     observation_date: str | None = None,
     to_observation: bool = False,
     run_id: str = "",
+    tag_filter: TagFilter | None = None,
 ) -> dict[str, Any] | None:
     """Deterministic interval between two event dates, computed server-side.
 
@@ -511,6 +542,7 @@ async def fetch_temporal_diff(
                 operand_vec=v,
                 embedding_model=embedding_model,
                 run_id=run_id,
+                tag_filter=tag_filter,
             )
             for v in operand_vecs
         ]

@@ -17,9 +17,11 @@ from server.core import pg
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
-from server.memory.app import suite_holds, webhooks
+from server.memory.app import graph_write_marks, suite_holds, webhooks
 from server.memory.domain import rollback as svc
 from server.memory.domain import suite_gate
+from server.memory.domain.delete_marks import carried_trace, set_aside_trace
+from server.memory.domain.record_kinds import state_value
 from server.memory.domain.suite_gate import Held
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import pg_memory
@@ -39,7 +41,7 @@ async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
     from server.memory.app.search import pg_validation
 
     owed = pg_memory.SEARCHED if documents else pg_memory.MEMORY_ROW
-    await pg_validation.admit(org, [namespace], owed=owed, stamps=False)
+    await pg_validation.admit(org, [namespace], owed=owed)
 
 
 async def earliest_version(
@@ -141,17 +143,18 @@ def _reinstate_row(
     now, a delete included: one whose writer's clock runs ahead does not outrank the
     reinstated version. The suite check and the apply pass both build it here, so the
     check hashes what the apply writes."""
-    return store.build_memory_version_row(
-        historical,
-        version=store.version_over(head),
-        updated_at=updated_at,
+    kept: dict[str, Any] = {}
+    if historical.tombstoned_at:
         # A tombstone as it was at T, a sweep's or a delete_version's marker too
         # (the builder drops them from every other version).
-        **(
-            {"expire_reason": historical.expire_reason, "source_trace": historical.source_trace}
-            if historical.tombstoned_at
-            else {}
-        ),
+        kept = {"expire_reason": historical.expire_reason, "source_trace": historical.source_trace}
+    elif historical.memory_type == "decision" and state_value(
+        historical.memory_type, historical.tags
+    ) != state_value(head.memory_type, head.tags):
+        # A decision's set-aside state changes only on a version that says so.
+        kept = {"source_trace": set_aside_trace(carried_trace(historical.source_trace))}
+    return store.build_memory_version_row(
+        historical, version=store.version_over(head), updated_at=updated_at, **kept
     )
 
 
@@ -357,7 +360,7 @@ async def _write(
     stubs = [p.stub for p in batch if p.stub is not None]
     documents: list[dict[str, Any]] = []
     if pg.enabled():
-        # A live key's stub goes after its row, in the flush that settles the document the
+        # A live key's stub goes after its row, in the send that settles the document the
         # row owes: inserted before, the embedding worker would judge it by ClickHouse's
         # old head. A tombstone's owes none, and goes in with the follow-ups.
         documents = [s for s in live if s is not None]
@@ -393,7 +396,11 @@ async def _write(
             sources=[p.source for p in batch if p.source is not None],
             policy=policy,
             on_commit=answer.mark_committed,
+            # A hypothesis row brought back holds its old version's status tags.
+            reinstates=True,
         )
+        # Each row holds the pairs of the value it went back to.
+        graph_write_marks.note_rows(p.row for p in batch)
 
 
 async def _reinstated(

@@ -12,17 +12,30 @@ from __future__ import annotations
 
 from server.assistant.api import ops as assistant
 from server.code.api import ops as code
+from server.code.api import ops_agent_use as code_agent_use
 from server.code.api import ops_coverage_watch as code_watch
+from server.code.api import ops_diagram as code_diagram
+from server.code.api import ops_draft_doc as code_draft_doc
+from server.code.api import ops_rename as code_rename
+from server.code.api import ops_repo_groups as code_repo_groups
+from server.core.admission import Criticality
 from server.erasure.api import ops as erasure
 from server.help.api import ops as help_docs
 from server.identity.api import ops_admin_users as admin_users
+from server.identity.api import ops_aliases as person_aliases
 from server.identity.api import ops_collections as collections
 from server.identity.api import ops_grants as grants
 from server.identity.api import ops_instance as instance
 from server.identity.api import ops_model_calls as model_calls
 from server.identity.api import ops_namespace as namespace
+from server.identity.api import ops_ontology as ontology
 from server.identity.api import ops_org as org_admin
+from server.identity.api import ops_org_admins as org_admins
+from server.identity.api import ops_org_domains as org_domains
+from server.identity.api import ops_org_issuers as org_issuers
 from server.identity.api import ops_org_retention as org_retention
+from server.identity.api import ops_org_scim as org_scim
+from server.identity.api import ops_org_sso as org_sso
 from server.identity.api import ops_policy as policy
 from server.identity.api import ops_skills as skills
 from server.insights.api import ops_agents as agents
@@ -31,16 +44,27 @@ from server.insights.api import ops_audit as audit
 from server.insights.api import ops_cost as cost
 from server.insights.api import ops_mentor as mentor
 from server.insights.api import ops_ops as ops
+from server.insights.api import ops_sql_access as sql_access
 from server.insights.api import ops_ui as ui
+from server.insights.api import ops_usage as usage
+from server.knowledge.api import ops_access_explain as knowledge_access_explain
+from server.knowledge.api import ops_archive_import as knowledge_archive_import
+from server.knowledge.api import ops_catalog as knowledge_catalog
 from server.knowledge.api import ops_citations as knowledge_citations
 from server.knowledge.api import ops_connections as connections
 from server.knowledge.api import ops_conversations as conversations
 from server.knowledge.api import ops_corrections as knowledge_corrections
+from server.knowledge.api import ops_covering as knowledge_covering
+from server.knowledge.api import ops_drafts as knowledge_drafts
 from server.knowledge.api import ops_gaps as knowledge_gaps
+from server.knowledge.api import ops_grep as knowledge_grep
+from server.knowledge.api import ops_held as knowledge_held
 from server.knowledge.api import ops_knowledge as knowledge
+from server.knowledge.api import ops_legal_holds as knowledge_legal_holds
 from server.knowledge.api import ops_query_history as query_history
 from server.knowledge.api import ops_reports as knowledge_reports
 from server.knowledge.api import ops_schema_checks as schema_checks
+from server.knowledge.api import ops_source_health as knowledge_source_health
 from server.knowledge.api import ops_source_live as knowledge_source_live
 from server.knowledge.api import ops_source_push as knowledge_source_push
 from server.knowledge.api import ops_source_worker as knowledge_source_worker
@@ -48,6 +72,8 @@ from server.knowledge.api import ops_sources as knowledge_sources
 from server.knowledge.api import ops_suites as knowledge_suites
 from server.knowledge.api import ops_vector_search as knowledge_vector_search
 from server.knowledge.api import ops_worker_setup as knowledge_worker_setup
+from server.live.api import ops as live
+from server.live.api import ops_sources as live_sources
 from server.memory.api import ops_blacklist as blacklist
 from server.memory.api import ops_brief as memory_brief
 from server.memory.api import ops_calibration as calibration
@@ -58,8 +84,10 @@ from server.memory.api import ops_copy_rules as copy_rules
 from server.memory.api import ops_curator as curator
 from server.memory.api import ops_decision as decision
 from server.memory.api import ops_demonstrate as demonstrate
+from server.memory.api import ops_entity as entity
 from server.memory.api import ops_extraction_policy as extraction_policy
 from server.memory.api import ops_facts as facts
+from server.memory.api import ops_kinds as kinds
 from server.memory.api import ops_learnings as learnings
 from server.memory.api import ops_loom_search as search
 from server.memory.api import ops_memory as memory
@@ -69,9 +97,11 @@ from server.memory.api import ops_profile as profile
 from server.memory.api import ops_records as memory_records
 from server.memory.api import ops_session_brief as session_brief
 from server.memory.api import ops_stewardship as stewardship
+from server.memory.api import ops_user_corrections as user_corrections
 from server.memory.api import ops_webhook as webhook
 from server.memory.api import ops_working_memory as working_memory
 from server.operations.base import Operation
+from server.tasks.api import ops_question as question
 from server.tasks.api import ops_revision as run_revision
 from server.tasks.api import ops_run as run
 from server.tasks.api import ops_task as task
@@ -85,6 +115,12 @@ _OPERATION_MODULES = (
     knowledge,
     knowledge_source_worker,
     knowledge_sources,
+    knowledge_source_health,
+    knowledge_catalog,
+    knowledge_access_explain,
+    knowledge_archive_import,
+    knowledge_legal_holds,
+    knowledge_held,
     knowledge_source_live,
     knowledge_worker_setup,
     connections,
@@ -95,6 +131,8 @@ _OPERATION_MODULES = (
     knowledge_citations,
     query_history,
     schema_checks,
+    live_sources,
+    live,
     help_docs,
     conversations,
     context,
@@ -107,12 +145,16 @@ _OPERATION_MODULES = (
     conflicts,
     erasure,
     cost,
+    usage,
     analysis,
+    sql_access,
     assistant,
     decision,
+    kinds,
     demonstrate,
     audit,
     namespace,
+    ontology,
     mentor,
     ops,
     grants,
@@ -121,8 +163,14 @@ _OPERATION_MODULES = (
     admin_users,
     instance,
     org_admin,
+    org_admins,
     model_calls,
     org_retention,
+    org_scim,
+    org_sso,
+    org_issuers,
+    org_domains,
+    person_aliases,
     facts,
     profile,
     working_memory,
@@ -135,15 +183,26 @@ _OPERATION_MODULES = (
     calibration,
     code,
     code_watch,
+    code_repo_groups,
+    code_diagram,
+    code_agent_use,
+    code_rename,
+    code_draft_doc,
     policy,
     tracker,
     task,
+    question,
     ui,
     curator,
     skills,
     stewardship,
     knowledge_suites,
     knowledge_vector_search,
+    knowledge_grep,
+    knowledge_covering,
+    knowledge_drafts,
+    user_corrections,
+    entity,
 )
 
 
@@ -179,4 +238,17 @@ def retains_no_payload(name: str) -> bool:
     return op is not None and op.retains_no_payload
 
 
-__all__ = ["ALL_OPERATIONS", "OPERATIONS_BY_NAME", "index_by_name", "retains_no_payload"]
+def criticality(name: str) -> Criticality:
+    """`Operation.criticality` for a caller holding only the op's name; interactive for
+    a name no op has."""
+    op = OPERATIONS_BY_NAME.get(name)
+    return op.criticality if op is not None else "interactive"
+
+
+__all__ = [
+    "ALL_OPERATIONS",
+    "OPERATIONS_BY_NAME",
+    "criticality",
+    "index_by_name",
+    "retains_no_payload",
+]

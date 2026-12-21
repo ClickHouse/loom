@@ -173,7 +173,10 @@ async def _gap_draft(
     monkeypatch.setattr(
         gap_drafts.repo, "gap_for_draft", AsyncMock(return_value={"head": question, "samples": []})
     )
-    monkeypatch.setattr(gap_drafts.repo, "draft_queries", AsyncMock(return_value=[question]))
+    # Three askers, none with a marked miss: the op counts every asker.
+    monkeypatch.setattr(
+        gap_drafts.repo, "draft_queries", AsyncMock(return_value=[(question, 3, 0)])
+    )
     result = await gap_drafts.handle_gap_draft(
         KnowledgeGapsDraftInput(org="o", namespace="n", gap_id=gap_id)
     )

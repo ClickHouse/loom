@@ -35,7 +35,7 @@ def env(monkeypatch):
     monkeypatch.setattr(bl.settings, "blacklist_version_check_interval_seconds", 2.0)
     monkeypatch.setattr(bl.settings, "blacklist_cache_ttl_seconds", 300)
     monkeypatch.setattr(bl, "_dirty", True)
-    monkeypatch.setattr(bl, "_cache", [])
+    monkeypatch.setattr(bl, "_cache", {})
     return ch, clock
 
 
@@ -80,7 +80,7 @@ async def test_refusals_are_coalesced_into_one_write_per_pattern_per_interval(en
 
     ch.execute = _exec
     bl._pending_hits.clear()
-    bl._last_hit_flush.clear()
+    bl._hits_written.clear()
     for _ in range(100):  # a client retrying a refused write
         clock["t"] += 0.1
         await bl.note_hit("00000000-0000-0000-0000-000000000001")
@@ -119,7 +119,7 @@ async def test_a_refresh_that_read_earlier_never_replaces_one_that_read_later(
     monkeypatch.setattr(bl, "_current_version", _version)
     monkeypatch.setattr(bl._repo, "active_patterns", _rows)
     monkeypatch.setattr(bl, "get_client", lambda: object())
-    for name, value in (("_installed", -1), ("_invalidated", -1), ("_cache", []), ("_dirty", True)):
+    for name, value in (("_installed", -1), ("_invalidated", -1), ("_cache", {}), ("_dirty", True)):
         monkeypatch.setattr(bl, name, value)
     # The refresh overwrites these: kept as they are, so they are restored after the test.
     for name in ("_cached_version", "_last_version_check", "_loaded_at"):
@@ -158,7 +158,7 @@ async def test_a_refresh_that_started_before_an_invalidation_leaves_the_cache_di
     monkeypatch.setattr(bl, "_current_version", _version)
     monkeypatch.setattr(bl._repo, "active_patterns", _rows)
     monkeypatch.setattr(bl, "get_client", lambda: object())
-    for name, value in (("_installed", -1), ("_invalidated", -1), ("_cache", []), ("_dirty", True)):
+    for name, value in (("_installed", -1), ("_invalidated", -1), ("_cache", {}), ("_dirty", True)):
         monkeypatch.setattr(bl, name, value)
     # The refresh overwrites these: kept as they are, so they are restored after the test.
     for name in ("_cached_version", "_last_version_check", "_loaded_at"):
@@ -166,8 +166,8 @@ async def test_a_refresh_that_started_before_an_invalidation_leaves_the_cache_di
 
     async def _add_while_reading() -> None:
         await reading.wait()
-        bl.invalidate_cache()
+        bl.invalidate_cache("o")
 
     await asyncio.gather(bl._refresh_cache(), _add_while_reading())
-    assert [p.pattern_id for p in bl._cache] == ["p1"]
+    assert [p.pattern_id for p in bl._entry("o").patterns] == ["p1"]
     assert bl._dirty

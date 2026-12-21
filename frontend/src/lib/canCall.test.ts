@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isAuthDisabled, isProxyMode, storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
-import { OP_MIN_ROLE, type RepoRow, canCall, canCallCodeRepos, canCallOn } from "./canCall";
+import { OP_MIN_ROLE, canCall, canCallCodeRepos } from "./canCall";
+import { type RepoRow, canCallOn } from "./namespaceUpdate";
 import { must } from "../test/must";
 import { generatedOpsText } from "../test/opNames";
 
@@ -17,9 +18,10 @@ vi.mock("../api", async (importOriginal) => ({
 const user = (roles: string[]): WhoAmI => ({ authenticated: true, subject: "u@example.com", org: "dev", roles });
 
 describe("canCall", () => {
-  it("proposal decisions require an administrator", () => {
+  it("a writer reaches proposal decisions: in its own namespace it decides its session memories", () => {
     expect(canCall("memory.proposal_decide", "admin", user(["ADMIN"]))).toBe(true);
-    expect(canCall("memory.proposal_decide", "writer", user(["WRITER"]))).toBe(false);
+    expect(canCall("memory.proposal_decide", "writer", user(["WRITER"]))).toBe(true);
+    expect(canCall("memory.proposal_decide", "viewer", user(["VIEWER"]))).toBe(false);
   });
   it("an unknown role never sends a request — the token-only principal's case", () => {
     expect(canCall("conflicts.list", null, user(["VIEWER"]))).toBe(false);

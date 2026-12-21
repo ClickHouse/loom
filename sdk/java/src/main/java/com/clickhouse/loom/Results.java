@@ -119,7 +119,8 @@ public final class Results {
         throw new LoomException(
             op, 200, "LOGGING_DISABLED",
             op + ": the namespace does not record conversations, so the turn was not stored;"
-                + " an admin turns recording on with conversation.set_logging (enabled: true)",
+                + " an admin of the namespace, or a writer in a namespace of their own, turns"
+                + " recording on with conversation.set_logging (enabled: true)",
             "configuration", false, null, null, raw, null);
       }
       String code = reason.isEmpty() ? "NOT_STORED" : reason.toUpperCase(Locale.ROOT);
@@ -205,13 +206,19 @@ public final class Results {
     }
   }
 
-  /** {@code conversation.delete}: the tombstone time and how many rows it stamped, in total. */
+  /**
+   * {@code conversation.delete}: the erasure saga that deleted the session, its status ({@code
+   * completed}, {@code in_progress} or {@code failed}), when it finished ("" until it has) and how
+   * many rows it deleted, in total.
+   */
   public record ConversationDeleteResult(
-      String threadId, String tombstonedAt, long total, JsonNode raw) {
+      String threadId, String erasureId, String status, String deletedAt, long total, JsonNode raw) {
     static ConversationDeleteResult of(JsonNode r) {
       return new ConversationDeleteResult(
           r.path("thread_id").asText(""),
-          r.path("tombstoned_at").asText(""),
+          r.path("erasure_id").asText(""),
+          r.path("status").asText(""),
+          r.path("deleted_at").asText(""),
           r.path("total").asLong(),
           r);
     }

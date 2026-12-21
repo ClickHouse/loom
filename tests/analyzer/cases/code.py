@@ -8,7 +8,8 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from typing import Any
 
-from tests.analyzer.cases._common import NS, ORG, SMALL_VEC
+from tests.analyzer.cases._common import NS, ORG, SMALL_VEC, rows_by_substring
+from tests.analyzer.cases.planes import ADMIN_SCOPE, ADMIN_SCOPE_PARAMS
 from tests.analyzer.corpus import Case, RecordingCH
 
 MODULE = "server.code.store.index"
@@ -184,6 +185,20 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.edges_for_symbols(
         ORG, NS, ["s1", "s2"], direction="callees", per_match=24, own_first=True
     )
+    # The review brief's reading order: the calls among its touched definitions
+    await repo.call_edges_among(ORG, NS, ["s1", "s2"], limit=2000)
+    # A module document's callers from outside it, and its call sites per callee
+    await repo.edges_for_symbols(
+        ORG,
+        NS,
+        ["s1", "s2"],
+        direction="callers",
+        per_match=5,
+        production_only=True,
+        min_confidence=0.8,
+        outside=("", "src/"),
+    )
+    await repo.callee_site_counts(ORG, NS, ["s1", "s2"], min_confidence=0.8, limit=5000)
     await repo.live_edges_to_symbols(
         ORG,
         NS,
@@ -204,6 +219,8 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.has_call_guards(ORG, NS)
     await repo.live_edges_for_path(ORG, NS, "src/a.py", "treesitter")
     await repo.include_edges(ORG, NS)
+    # The hierarchies the backfill's edge pass rewrote
+    await repo.inherits_written_since(ORG, NS, 1, after="s1")
     await repo.symbol_fan_in(ORG, NS)
 
 
@@ -275,6 +292,10 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.items_by_number(ORG, NS, [1, 2])
     # The memory gate dates a number from the whole items sync
     await repo.items_by_number(ORG, NS, [1, 2], within_head=False)
+    # The out-of-date check's item states, whatever the indexed head, and its branches'
+    # newest merged PRs
+    await repo.item_states(ORG, NS, [1, 2])
+    await repo.branch_states(ORG, NS, ["feat/x", "fix/y"])
     # The ledger row behind a bisect candidate's marks
     await repo.pr_records_by_number(ORG, NS, [1, 2])
     await repo.gh_item_titles(ORG, NS, [1, 2])
@@ -304,6 +325,17 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
         bot_suffixes=["[bot]"],
     )
     await repo.test_map_for(ORG, NS, ["src/a.py"])
+    # A module document's scope reads: its files, entry points, tests, the index
+    # page's module groups, and the names closest to a path the index does not hold
+    await repo.test_map_in_scope(ORG, NS, prefix="src/", exact="src")
+    await repo.files_in_scope(ORG, NS, prefix="src/", exact="src", limit=5001)
+    await repo.live_paths_at_depth(ORG, NS, "src/", depth=2, limit=2000)
+    await repo.facets_in_scope(
+        ORG, NS, prefix="src/", exact="src", kinds=["entry_point", "http_route", "command"]
+    )
+    await repo.scope_groups(
+        ORG, NS, prefix="", root_group="", non_code=["", "doc"], after="", limit=501
+    )
 
 
 async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -311,6 +343,9 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     tests_flag = c["variant"]
     await repo.get_state(ORG, NS, "k")
     await repo.all_state(ORG, NS)
+    await repo.state_entries([(ORG, NS)], "k")
+    # A per-commit payload's second-level read (CommitCache)
+    await repo.commit_cache_row(ORG, NS, "commit:diagram:v1:k", commit="a" * 40)
     await repo.is_registered_repository(ORG, NS)
     await repo.registered_repository_namespaces(ORG)
     await repo.live_chunks_for_path(ORG, NS, "src/a.py", MODEL, with_embedding=tests_flag)
@@ -327,6 +362,10 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=0,
     )
     await repo.facets_present(ORG, NS)
+    # A file's live contract facts: the key-diff's read and a deleted file's tombstones
+    await repo.live_contracts_for_path(ORG, NS, "src/orders.ts")
+    # The `--contract-facets` orphan sweep's read of the paths the index no longer holds
+    await repo.orphan_contract_paths(ORG, NS, 1800)
     # The closest-test candidate read (union + whole facet sets)
     await repo.facet_sets_sharing(
         ORG, NS, [("setting", "dialect"), ("engine", "Memory")], limit=400
@@ -394,6 +433,10 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, ["s1"], rows=[{"symbol_id": "s1", "path": "src/a.py", "start_line": 3}]
     )
     await repo.symbol_ids_for_names(ORG, NS, ["f"])
+    # The member fold's direct members (`::` and Java's `.` arm) and dispatch's read of a
+    # JVM base method under both member spellings
+    await repo.members_of(ORG, NS, ["m::A"])
+    await repo.parser_definitions(ORG, NS, qualified_names=["m::A.run", "m::A::run"])
     await repo.symbols_fuzzy(ORG, NS, "quo")
     await repo.symbols_by_ids(ORG, NS, ["s1"])
     # The commit refresh's reached set, path-only
@@ -418,6 +461,24 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The linked fixes' merge commits, one statement; the fix a bisect blames from
     await repo.merge_commits_of(ORG, NS, [1, 2])
     await repo.merge_commit_of(ORG, NS, 1)
+    # The oldest merge a why answer's blame starts from, on any branch and on one
+    await repo.ledger_horizon_row(ORG, NS, branch="" if tests_flag else "main")
+    # code.catch_up's list after a position, of files or of a folder: up to a time or to
+    # the head, on one branch or any; and the stored merged briefs of the pull requests
+    # it lists
+    for paths, dirs in ((["src/a.py"], []), ([], ["src/"])):
+        await repo.prs_merged_after(
+            ORG,
+            NS,
+            paths=paths,
+            dirs=dirs,
+            since_at=datetime(2026, 1, 1),
+            since_pr=3,
+            until_at=datetime(2026, 2, 1) if tests_flag else None,
+            branch="" if tests_flag else "main",
+            limit=101,
+        )
+    await repo.review_brief_heads(ORG, NS, [1, 2])
     # The history walk's held PRs for one UTC day
     await repo.pr_numbers_merged_on(ORG, NS, date(2026, 1, 1))
     # The bisect scan's window over the ledger
@@ -435,6 +496,17 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     # the one row an open brief takes its title from
     await repo.open_pr_numbers(ORG, NS, limit=100)
     await repo.open_pr_heads(ORG, NS, limit=100)
+    # The run-link resolver's ledger reads: the PRs whose head is a pending commit, the
+    # merged PRs of the pending commits' branches, and the merge facts of the PRs a rule
+    # may name with the merge commits among the trunk's pending shas
+    await repo.prs_by_head_sha(ORG, NS, ["a" * 40, "b" * 40])
+    await repo.prs_by_head_refs(ORG, NS, ["feat/x", "fix/y"], datetime(2026, 1, 1))
+    await repo.pr_merges(ORG, NS, prs=[1, 2], shas=["a" * 40])
+    # A pass whose pending commits no rule names a PR for, as direct pushes: the trunk's
+    # shas alone
+    await repo.pr_merges(ORG, NS, prs=[], shas=["a" * 40])
+    # run.get's and a run report's merge facts, by PR number alone
+    await repo.pr_merges(ORG, NS, prs=[1, 2], shas=[])
     await repo.open_prs_for_head_fill(ORG, NS, limit=10)
     await repo.pr_heads_by_number(ORG, NS, [1, 2])
     await repo.gh_pr_head(ORG, NS, 1)
@@ -453,6 +525,19 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         ["getSubcolumnNameForStream(subpath,"],
     )
     await repo.caller_counts(ORG, NS, {"s1": "s1", "s2": "s1"})
+    # namespace.tune's drafts from code: the domain types, their uses, the chosen ones by key
+    await repo.type_candidates(
+        ORG,
+        NS,
+        kinds=["table", "struct", "class"],
+        schema_kinds=["table"],
+        schema_paths=r"\.sql$",
+        record_kinds=["struct"],
+        excluded_paths=r"(^|/)tests?/",
+        limit=20_001,
+    )
+    await repo.use_counts(ORG, NS, ["s1", "s2"], excluded_paths=r"(^|/)tests?/")
+    await repo.type_rows_by_key(ORG, NS, [("pkg::Customer", "s1"), ("pkg::Order", "s2")])
     # code.test_gate's file neighbours: the test files calling a file's other definitions
     await repo.test_files_calling(ORG, NS, {"s1": "s1", "s2": "s1"}, limit=4)
     await repo.coverage_gaps(ORG, NS)
@@ -488,8 +573,118 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.pending_scip_batches(refused=["held"])
     await repo.scip_parts(ORG, NS, "b1")
     await repo.scip_parts_received(ORG, NS, "b1")
+    # A shipped index's staging: the batch, a namespace's newest, waiting and left batches,
+    # an org's waiting bytes, a left batch ended, the parts
+    await repo.get_paths_batch(ORG, NS, "b1")
+    await repo.newest_paths_batch(ORG, NS)
+    await repo.newest_paths_batch_at(ORG, NS)
+    window = {"started_after": datetime(2026, 1, 1), "touched_after": datetime(2026, 1, 7)}
+    await repo.waiting_paths_batches(ORG, NS, 2, **window)
+    await repo.left_paths_batches(ORG, NS, **window)
+    await repo.waiting_paths_bytes(ORG, **window)
+    from server.code.store.index.paths_staging import BATCH_COLS
+
+    left: Any = dict.fromkeys(BATCH_COLS, "") | {"batch_id": "b1", "version": 1}
+    await repo.drop_paths_batches(ORG, NS, [left], "VALIDATION_FAILED: left")
+    await repo.paths_part_hash(ORG, NS, "b1", 0)
+    await repo.paths_parts_received(ORG, NS, "b1")
     await repo.table_counts(ORG, NS, fingerprint="fp" if tests_flag else None, max_age_s=0.0)
     await repo.chunk_embed_coverage(ORG, NS)
+
+
+async def _diagram(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """code.diagram's module reads: the directory tree, the call edges out of the scope
+    (the root scope reads them with no path predicate) and the callees' paths."""
+    repo = _repo(ch)
+    prefix = c["prefix"]
+    await repo.module_tree(
+        ORG, NS, prefix=prefix, base=prefix, depth=2, indexed=("src/", "lib/"), limit=5000
+    )
+    await repo.module_call_edges(ORG, NS, prefix=prefix, base=prefix, depth=2, limit=200_000)
+    await repo.callee_paths(ORG, NS, prefix=prefix, limit=200_000)
+
+
+async def _cross_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The cross-repository reads of code.callers and code.impact given a repository
+    group, and the contract edges between a group's members."""
+    repo = _repo(ch)
+    members = [NS, f"{NS}-web"]
+    await repo.target_facets(ORG, NS, ["app/orders.py", "acme/orders/v1/orders.proto"])
+    await repo.package_exports(ORG, NS)
+    await repo.route_sites(ORG, NS)
+    await repo.lines_naming(ORG, NS, MODEL, [("app/urls.py", 3), ("app/urls.py", 9)], "list_orders")
+    await repo.match_contract_keys(
+        ORG, members, ["^GET /v1/orders/{}", "proto:acme.orders.v1.OrderRequest"]
+    )
+    await repo.consumer_kinds_present(ORG, members)
+    await repo.site_lines(ORG, MODEL, [(f"{NS}-web", "src/orders.ts", 12)])
+    await repo.provider_facets(ORG, members)
+    await repo.consumer_counts(
+        ORG, members, ["^GET /v1/orders/{}"], ["npm:@acme/sdk", "pypi:acme.orders"]
+    )
+
+
+async def _agent_use(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """code.agent_use's reads: the scope's activity, org-wide or within its namespaces,
+    then every report statement over one scope; code.agent_sessions' list, page 1 and a
+    later page; and code.session_timeline's reads of one session, its namespaces
+    org-wide or among the readable ones."""
+    from server.code.domain.agent_use import ReportQuery, Window
+    from server.code.domain.clients import REPORT_CLIENTS
+    from server.code.domain.session_timeline import SessionQuery
+
+    repo = _repo(ch)
+    window = Window(since=datetime(2026, 1, 1, tzinfo=UTC), until=datetime(2026, 1, 29, tzinfo=UTC))
+    named = [NS, f"{NS}-26-1"] if c["scope"] == "named" else None
+    await repo.scope_activity(ORG, window, REPORT_CLIENTS, namespaces=named)
+    q = ReportQuery(
+        org=ORG,
+        namespaces=(NS, f"{NS}-26-1"),
+        repos=("acme/api", "acme/api"),
+        clients=REPORT_CLIENTS,
+        window=window,
+    )
+    await repo.funnel_rows(q)
+    await repo.answer_outcome_rows(q)
+    await repo.top_answer_paths(q)
+    await repo.direct_call_rows(q)
+    await repo.mcp_follow_rows(q)
+    await repo.session_counts(q)
+    await repo.legacy_shunt_count(q)
+    await repo.has_own_rows(q, ["alice"])
+    await repo.has_rows_before(q)
+    after = (datetime(2026, 1, 20, tzinfo=UTC), "sess-1") if c["scope"] == "named" else None
+    await repo.session_list(
+        ORG,
+        window,
+        REPORT_CLIENTS,
+        namespaces=list(q.namespaces),
+        admin_ns=[NS],
+        own=["alice"],
+        after=after,
+        limit=51,
+    )
+    await repo.session_namespaces(ORG, "sess-1", window, readable=named)
+    session = SessionQuery(
+        org=ORG,
+        session_id="sess-1",
+        window=window,
+        namespaces=(NS, f"{NS}-26-1"),
+        admin_ns=(NS,),
+        own=("alice",),
+        client="claude-code" if c["scope"] == "named" else "",
+    )
+    await repo.session_events(session)
+    await repo.session_traces(session)
+    await repo.unattributed_calls(
+        ORG,
+        first=window.since,
+        last=window.until,
+        namespaces=[NS],
+        actors=["alice"],
+        admin_ns=[NS],
+        own=["alice"],
+    )
 
 
 async def _repo_directory(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -500,9 +695,101 @@ async def _repo_directory(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _maintained_entries(ch, [(ORG, NS), (ORG, f"{NS}-26-1")])
 
 
+async def _bundle(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """code.read's scope bundle: the files under a prefix, their declarations, and the
+    per-directory token counts of count_only."""
+    from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
+    from server.code.domain.dir_scope import base_dir
+
+    repo = _repo(ch)
+    prefix, indexed = "src/", ("src/", "lib/")  # bound parameters: no value moves a shape
+    await repo.files_under_prefix(ORG, NS, prefix=prefix, indexed=indexed, limit=2_001)
+    await repo.outline_rows_for_paths(
+        ORG, NS, ["src/a.py", "src/b.py"], kinds=OUTLINE_DEFAULT_KINDS, max_rows=8_726
+    )
+    await repo.prefix_token_counts(
+        ORG,
+        NS,
+        prefix=prefix,
+        base=base_dir(prefix),
+        indexed=indexed,
+        max_file_bytes=8_000_000,
+        limit=200,
+    )
+
+
+async def _person_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A speaker preview's change-history reads: the rows a login wrote in one namespace and,
+    with one more row than the bound, their count; the namespaces whose rows a login wrote
+    with its spellings there, bare and over an org admin's view, as an org-wide preview
+    reads them."""
+    repo = _repo(ch)
+    await repo.rows_by_author(ORG, NS, ["octo"], limit=1)
+    await repo.authors_by_namespace(ORG, [NS, "n2"], ["octo"], limit=500)
+    await repo.authors_by_namespace(
+        ORG, [NS, "n2"], ["octo"], limit=500, where=ADMIN_SCOPE, params=ADMIN_SCOPE_PARAMS
+    )
+
+
+# rows_by_author's first read answers two rows past a bound of one, so its count renders.
+_PAST_BOUND = rows_by_substring(
+    {
+        "ORDER BY time DESC, row_kind, number": [
+            {"number": n, "row_kind": "change", "time": datetime(2026, 1, n, tzinfo=UTC)}
+            for n in (1, 2)
+        ]
+    }
+)
+
+
+async def _run_links(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`loom.code_run_links`: the link set `record` builds on, a run's links as run.get
+    lists them (in its repository, and across them for a run whose live state is gone),
+    the runs of PRs and of direct pushes, the markers the resolver and the trailer step
+    read, and the resolver's pending scan from the start and after its cursor."""
+    from server.code.store import run_links
+
+    repo_id = "abc1234567"
+    await run_links.link_set(ch, ORG, repo_id, NS, "r1", ["a" * 40], pending=True)
+    await run_links.for_run(ch, ORG, NS, "r1", repo_id)
+    await run_links.for_run(ch, ORG, NS, "r1", "")
+    await run_links.for_prs(ch, ORG, repo_id, [1, 2])
+    await run_links.direct_for_shas(ch, ORG, repo_id, ["a" * 40])
+    await run_links.markers_for_runs(ch, ORG, repo_id, [(NS, "r1"), ("team", "r2")])
+    await run_links.markers_for_prs(ch, ORG, repo_id, [1, 2])
+    await run_links.pending(ch, ORG, repo_id, None)
+    await run_links.pending(ch, ORG, repo_id, (datetime(2026, 1, 1, tzinfo=UTC), NS, "r1", "a"))
+
+
+async def _pr_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`loom.code_pr_decision_reads`: the read-back worker's due rows (the backoff filter
+    under `FINAL` on the `(org, namespace)` prefix), the bodies held per PR, and the reads
+    since midnight that the daily cap counts."""
+    from server.code.store.index import pr_decision_reads
+
+    await pr_decision_reads.due(ch, ORG, NS, now_ns=1_767_225_600_000_000_000, limit=100)
+    await pr_decision_reads.heads(ch, ORG, NS, [41, 42])
+    await pr_decision_reads.read_today(ch, ORG, NS, since=datetime(2026, 1, 1))
+
+
+async def _written_namespaces(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Which of an erasure's namespaces hold an index-state row or a staged batch: what
+    a code namespace's purge reads before it deletes (server/code/app/index/erasing.py)."""
+    from server.code.app.index import erasing
+
+    await erasing._written(ORG, [NS, f"{NS}-26-1"])
+
+
 def cases() -> list[Case]:
     return [
+        Case(
+            "code_pr_decision_reads.reads",
+            "server.code.store.index.pr_decision_reads",
+            _pr_decision_reads,
+            {},
+        ),
         Case("code_context.repo_directory", "server.code.app.context", _repo_directory, {}),
+        Case("code_erasing.written", "server.code.app.index.erasing", _written_namespaces, {}),
         Case(
             "code_repo.search",
             MODULE,
@@ -525,5 +812,11 @@ def cases() -> list[Case]:
             },
         ),
         Case("code_repo.prs", MODULE, _prs, {"variant": (False, True), "before": (False, True)}),
+        Case("code_repo.person_rows", MODULE, _person_rows, {}, rows=_PAST_BOUND),
+        Case("code_run_links.reads", "server.code.store.run_links", _run_links, {}),
         Case("code_repo.point_readers", MODULE, _point_readers, {"variant": (False, True)}),
+        Case("code_repo.diagram", MODULE, _diagram, {"prefix": ("", "src/")}),
+        Case("code_repo.cross_repo", MODULE, _cross_repo, {}),
+        Case("code_repo.agent_use", MODULE, _agent_use, {"scope": ("org", "named")}),
+        Case("code_repo.bundle", MODULE, _bundle, {}),
     ]

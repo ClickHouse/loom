@@ -1,28 +1,20 @@
-// Finding, joining and leaving a namespace, and its guide, behind the `api.ts` barrel.
+// Finding, joining and leaving a namespace, its guide and its taxonomy, behind the `api.ts`
+// barrel.
 // The namespace reads the shell makes (`listMine`, `markNamespaceSeen`) stay in `api.ts`.
-import { post } from "../api";
+import { getJson, post } from "../api";
 import type {
   BrowseEntry,
   GuideRevision,
   GuideSaveResult,
-  HistoryCoverage,
   JoinResponse,
   NamespaceGuide,
   RequestOpts,
+  SharingSummary,
 } from "../api";
 
-/** What a read of `namespace` at the times given can answer for: where its memory
- *  history starts, the retention window, whether the time is settled, and the level of
- *  each kind of content. It reads no content. With no time it answers for now. */
-export async function namespaceHistoryCoverage(
-  org: string,
-  namespace: string,
-  opts: { known_as_of?: string; as_of?: string } & RequestOpts = {},
-): Promise<HistoryCoverage> {
-  const body: Record<string, unknown> = { org, namespace };
-  if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
-  if (opts.as_of) body["as_of"] = opts.as_of;
-  return post<HistoryCoverage>("/v1/namespace.history_coverage", body, opts.signal);
+/** Where the caller's own memories go across the namespaces they hold a grant on (Flow). */
+export async function getMySharingSummary(opts: RequestOpts = {}): Promise<SharingSummary> {
+  return getJson<SharingSummary>("/v1/me/sharing-summary", opts);
 }
 
 export async function browseNamespaces(
@@ -104,4 +96,40 @@ export async function cancelNamespaceRequest(
  *  revoked; nothing else changes). Every leave goes through `leaveMembership`. */
 export async function leaveNamespace(org: string, namespace: string): Promise<{ left: boolean; namespace: string }> {
   return post("/v1/namespace.leave", { org, namespace });
+}
+
+export interface TaxonomyEntry {
+  value: string;
+  count: number;
+}
+export interface TaxonomyCommunity {
+  community_id: number;
+  label: string;
+  size: number;
+  top_entities: string[];
+}
+export interface TaxonomyResponse {
+  tags: TaxonomyEntry[];
+  entities: TaxonomyEntry[];
+  memory_types: TaxonomyEntry[];
+  memory_count: number;
+  communities: TaxonomyCommunity[];
+  communities_computed_at: string;
+}
+
+export async function getTaxonomy(
+  id: { org: string; namespace: string },
+  opts: { top_n_tags?: number; top_n_entities?: number; top_n_communities?: number } & RequestOpts = {},
+): Promise<TaxonomyResponse> {
+  return post<TaxonomyResponse>(
+    "/v1/namespace.taxonomy",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      top_n_tags: opts.top_n_tags ?? 20,
+      top_n_entities: opts.top_n_entities ?? 40,
+      top_n_communities: opts.top_n_communities ?? 12,
+    },
+    opts.signal,
+  );
 }

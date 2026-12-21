@@ -55,6 +55,7 @@ class Datapack:
         mentor_brief: bool | None = None,
         profile: str | None = None,
         session_protection: SessionProtection | None = None,
+        declare_session_protection: bool = False,
     ) -> None:
         self.org = org
         self.namespace = namespace
@@ -71,6 +72,7 @@ class Datapack:
             "mentor_brief": mentor_brief,
             "profile": profile,
             "session_protection": session_protection,
+            "declare_session_protection": declare_session_protection,
         }
 
     def agent(self, name: str, **overrides: Any) -> Agent:

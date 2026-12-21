@@ -49,12 +49,16 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any
 
 import yaml  # stubs: types-PyYAML (dev extra)
 
+from server.core.hashing import sha256_value
+from server.knowledge.domain.section_split import frontmatter_block
+from server.memory.domain.edge_relations import canonical_edge
 from server.memory.domain.sensitivity import LEVELS, is_high
 
 OKF_VERSION = "0.2"
@@ -109,6 +113,9 @@ RELATED_HEADING = "# Related Concepts"
 # `bench_related` are telemetry. They stay in ClickHouse and out of the bundle.
 EXCLUDED_EDGE_RELATIONS = frozenset({"precedes", "recalled_for_review", "bench_related"})
 SUPERSEDES = "supersedes"
+# What the explanation of every link an import writes starts with, before the path of the
+# concept that carries it: a link without it is one the import did not write.
+IMPORT_LINK_MARK = "okf bundle: "
 # The provenance classes a bundle may declare on import: the
 # ones that say "not first-hand". A bundle claiming `asserted`, `extracted`
 # or `observed` is ignored — the server decides those.
@@ -190,7 +197,9 @@ def _one_line(text: str, limit: int) -> str:
 
 def value_to_body(value: Any) -> str:
     if isinstance(value, str):
-        return value.strip()
+        # A reader opens the file in text mode and gets `\n` back for `\r\n` and `\r`: the
+        # text planned, hashed and digested here is what it reads.
+        return value.replace("\r\n", "\n").replace("\r", "\n").strip()
     return "```json\n" + json.dumps(value, indent=2, ensure_ascii=False, default=str) + "\n```"
 
 
@@ -201,7 +210,7 @@ def body_to_value(body: str) -> Any:
     if m:
         try:
             return json.loads(m.group(1))
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):  # nested past the interpreter's limit
             return text
     return text
 
@@ -309,6 +318,12 @@ def memory_to_concept(
         "verification": entry.get("verification") or "none",
         "entities": [str(e) for e in (entry.get("entities") or [])],
     }
+    # A body loses a value's outer whitespace, and a reader strips a leading `# <title>`
+    # line or a `# Related` section the value holds. When that changes the hash, the hash
+    # of what a reader gets back tells an unedited file from an edited one.
+    carried = [sha256_value(v) for v in carried_values(body_text, title)]
+    if loom_extra["content_sha256"] and loom_extra["content_sha256"] not in carried:
+        loom_extra["body_sha256"] = carried[0]
     if entry.get("valid_at"):
         loom_extra["valid_at"] = _iso(entry["valid_at"])
     if entry.get("updated_at"):
@@ -386,14 +401,13 @@ def serialize_concept(c: Concept) -> str:
 
 
 def split_frontmatter(text: str) -> tuple[str, str, bool]:
-    text = text.lstrip("﻿")
-    lines = text.split("\n")
-    if not lines or lines[0].rstrip("\r") != "---":
+    """(the YAML between the `---` lines, the body after them, whether there was a
+    frontmatter); leading U+FEFF is dropped from `text` first."""
+    text = text.lstrip("\ufeff")
+    yaml_start, yaml_end, body_start = frontmatter_block(text)
+    if not body_start:
         return "", text, False
-    for i in range(1, len(lines)):
-        if lines[i].rstrip("\r") == "---":
-            return "\n".join(lines[1:i]), "\n".join(lines[i + 1 :]), True
-    return "", text, False
+    return text[yaml_start:yaml_end], text[body_start:], True
 
 
 def _scalar(v: Any) -> str:
@@ -428,7 +442,7 @@ def parse_concept(rel_path: str, text: str) -> Concept:
     verified_raw = fm.get("verified") or []
     if isinstance(verified_raw, dict):
         verified_raw = [verified_raw]
-    # okf-lint reports a `tags` that is not a list; --force-import still reads the file.
+    # `loom lint` reports a `tags` that is not a list; --force-import still reads the file.
     tags = fm.get("tags")
     return Concept(
         id=cid,
@@ -477,6 +491,17 @@ def _parse_relates_to(raw: Any) -> list[dict[str, str]]:
 # ------------------------------------------------------------------
 # concept → memory.set payload
 # ------------------------------------------------------------------
+
+
+def carried_values(body: str, title: str) -> list[Any]:
+    """The values a concept body stands for, as an import reads it: the body without the
+    generated sections, and, when it then starts with a `# ` heading, without that too
+    (the exporter's heading survives a frontmatter title edit)."""
+    stripped = strip_generated_sections(body.strip("\n"), title)
+    values = [body_to_value(stripped)]
+    if stripped.split("\n", 1)[0].strip().startswith("# "):
+        values.append(body_to_value(stripped.split("\n", 1)[1] if "\n" in stripped else ""))
+    return values
 
 
 def strip_generated_sections(body: str, title: str) -> str:
@@ -543,7 +568,7 @@ def concept_to_memory(
     directory = c.id.rsplit("/", 1)[0] if "/" in c.id else ""
     memory_key = str(loom.get("memory_key") or c.id.rsplit("/", 1)[-1])
     memory_type = str(loom.get("memory_type") or memory_type_for(c.type, directory))
-    value = body_to_value(strip_generated_sections(c.body, c.title))
+    value = carried_values(c.body, c.title)[0]
     tags = list(dict.fromkeys([*c.tags, f"okf:type:{c.type}"] if c.type else c.tags))
     origin = origin_tags(loom, target_org=target_org, target_namespace=target_namespace)
     for t in origin:
@@ -558,7 +583,8 @@ def concept_to_memory(
         "memory_type": memory_type,
         "value": value,
         "tags": tags,
-        "confidence": float(loom.get("confidence", 1.0) or 1.0),
+        # A stored 0.0 is a confidence too.
+        "confidence": 1.0 if loom.get("confidence") in (None, "") else float(loom["confidence"]),
     }
     if origin:
         # The provenance class the ranking term already knows: trusted, and known not to be
@@ -697,6 +723,37 @@ def resolve_relates_to(
                 }
             )
     return links, unresolved
+
+
+def links_left_behind(
+    own: Iterable[Mapping[str, Any]],
+    wanted: Collection[tuple[str, str, str]],
+    ends: Collection[str],
+) -> tuple[list[tuple[str, str, str]], int]:
+    """The links a pruning import retracts, each `(from_key, to_key, relation)` as
+    memory.link stores it, and how many it keeps. `own` are the caller's live rows of the
+    target's links (`from_key`, `to_key`, `relation`, `explanation`). A link an import
+    wrote (its explanation starts with IMPORT_LINK_MARK) that is not among the bundle's
+    `wanted` edges has left the bundle. It is retracted when both its keys are among
+    `ends`, the keys the bundle holds and those of the rows the run pruned, and kept
+    otherwise: every import writes the same mark, and the imports of one subject are one
+    author, so the mark alone does not say which bundle a link belongs to."""
+    gone: set[tuple[str, str, str]] = set()
+    kept: set[tuple[str, str, str]] = set()
+    for row in own:
+        if not str(row.get("explanation") or "").startswith(IMPORT_LINK_MARK):
+            continue
+        stored = canonical_edge(
+            str(row.get("from_key") or ""),
+            str(row.get("to_key") or ""),
+            str(row.get("relation") or ""),
+        )
+        edge = (stored.from_key, stored.to_key, stored.relation)
+        if edge in wanted:
+            continue
+        ours = edge[0] in ends and edge[1] in ends
+        (gone if ours else kept).add(edge)
+    return sorted(gone), len(kept)
 
 
 def concept_paths_by_key(concepts: list[Concept]) -> dict[str, str]:
@@ -871,13 +928,16 @@ def plan_bundle(
     edges: list[dict[str, Any]] | None = None,
     build_commit: str = "",
     complete: bool = False,
+    links_complete: bool = False,
 ) -> dict[str, str]:
     """Return {relative_path: file_text} for a complete OKF v0.2 bundle.
     `edges` are the namespace's live `operator_edges` rows.
     The root `index.md` frontmatter carries the generation pointer:
     `corpus_digest`, `concepts`, `exported_at` (a date), when known the
-    `build_commit` that rendered it, and `complete: true` when `entries` is
-    every row of the namespace (prune trusts nothing else)."""
+    `build_commit` that rendered it, `complete: true` when `entries` is
+    every row of the namespace (prune trusts nothing else), and
+    `links_complete: true` when `edges` is also every typed link of it (the
+    import retracts a link on nothing else)."""
     concepts = plan_concepts(entries, edges)
     by_id = {c.id: c for c in concepts}
     links = related_links(concepts)
@@ -903,6 +963,10 @@ def plan_bundle(
         pointer["build_commit"] = build_commit
     if complete:
         pointer["complete"] = True
+        # A typed link is written only between two rows of the bundle, so the links
+        # are every one only in a bundle that holds every row.
+        if links_complete:
+            pointer["links_complete"] = True
     root_fm = (
         yaml.safe_dump(
             {"okf_version": OKF_VERSION, "loom": pointer},

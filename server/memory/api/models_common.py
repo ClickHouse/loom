@@ -10,8 +10,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field
 
+from server.core.content_tag import CONTENT
+from server.core.datetimes import fits_datetime_column
 from server.core.naming import SENTINEL, named
 from server.memory.domain.files import MAX_FILE_CHARS, MAX_FILES
 from server.memory.domain.past_time import StartBasis, Verdict
@@ -40,6 +42,27 @@ FileRefs = Annotated[
 ]
 
 
+def _absent_when_empty(value: Any) -> Any:
+    return SENTINEL if value == "" else value
+
+
+# The user or the session of an op that addresses a row by its identity. An empty one is
+# the absent one: a write stores `-` and a read asks for `-`, so every such op addresses
+# the row a write with no user made. A model that declares the field again uses the type.
+IdentityName = Annotated[str, BeforeValidator(_absent_when_empty)]
+
+
+def _fits_the_record_columns(value: datetime) -> datetime:
+    if not fits_datetime_column(value):
+        raise ValueError("must fall between 1970 and 2106")
+    return value
+
+
+# A time a record stores. Its DateTime columns hold 1970 to 2106 in both modes, so a time
+# outside them is refused at the wire, before any write of the op.
+RecordTime = Annotated[datetime, AfterValidator(_fits_the_record_columns)]
+
+
 class _Identity(BaseModel):
     """The identity tuple every memory op carries.
 
@@ -50,8 +73,8 @@ class _Identity(BaseModel):
     org: str
     namespace: str
     agent: str
-    user_id: str = Field(default=SENTINEL)
-    session_id: str = Field(default=SENTINEL)
+    user_id: IdentityName = Field(default=SENTINEL)
+    session_id: IdentityName = Field(default=SENTINEL)
     run_id: str = Field(default=SENTINEL)
 
 
@@ -66,10 +89,13 @@ class ChecksHeld(BaseModel):
     # The state of the entry's text under that revision; '' for a token narrowed below
     # the namespace, which also reads no counts (null).
     state: str = ""
-    # The deciding result set's cases by outcome.
+    # The deciding result set's cases by outcome, and the revision's cases whose pinned
+    # evidence changed or is gone, left out of those counts: only a publish that pins
+    # the current evidence clears them.
     passed: int | None = None
     failed: int | None = None
     unavailable: int | None = None
+    drifted: int | None = None
     # The hash to record results under with knowledge.suites.submit_results; the same
     # entry is then written.
     content_sha256: str = ""
@@ -132,6 +158,8 @@ def set_next_hint(
     *,
     repeated_merge: bool = False,
     relations_unlinked: bool = False,
+    merged_into_key: str = "",
+    merged_into_user: str = "",
 ) -> str:
     """The `next` nudge on a write response: the same shape as
     `run_next_hint` — the exact op and field the agent should reach for, or
@@ -140,9 +168,12 @@ def set_next_hint(
     `conflict` names the peer the store now disagrees with and the update verb
     keyed by that peer's key; a third copy of the fact would not settle it.
     A `merge` the store has seen before (the row was already reinforced) names
-    `memory.pin`: the fact keeps arriving, so the agent may want it to outrank
-    its neighbours. A merge into another writer's row says the write's `relations`
-    were not linked (`relations_unlinked`). A first merge, a duplicate, a clear write:
+    `memory.set` with `pinned=true`: the fact keeps arriving, so the agent may want
+    later writes not to replace it. A merge into another writer's row says the write's `relations`
+    were not linked (`relations_unlinked`). A merge into another key names that key
+    (`merged_into_key`), with the user that holds it when that is another than the
+    caller's (`merged_into_user`): the key the call named holds no row, so a read of it
+    misses. A first merge into a row the caller may not read, a duplicate, a clear write:
     empty.
     """
     if verdict == "conflict" and peers:
@@ -165,15 +196,38 @@ def set_next_hint(
     hints = []
     if relations_unlinked:
         hints.append("relations not linked: this merged into a row that is not yours.")
-    if repeated_merge and peers:
+    if merged_into_key:
+        user = f", user_id={merged_into_user!r}" if merged_into_user else ""
+        hints.append(
+            f"nothing was stored under this key. Loom already holds this fact as "
+            f"{merged_into_key!r}, so read or revise it there "
+            f"(memory.get(memory_key={merged_into_key!r}{user}))."
+        )
+        if repeated_merge:
+            hints.append(
+                "Loom has heard it more than once. If later writes should not replace it, "
+                f"memory.set(memory_key={merged_into_key!r}{user}, value=..., pinned=true) "
+                "keeps it."
+            )
+    elif repeated_merge and peers:
         p = peers[0]
         hints.append(
-            f"loom already holds this fact as {p.memory_key!r} and has now "
-            "heard it more than once; nothing was written. If it should outrank its "
-            f"neighbours, memory.pin(memory_key={p.memory_key!r}, value=...) makes it a "
-            "write-time invariant."
+            f"Loom already holds this fact as {p.memory_key!r} and has now "
+            "heard it more than once; nothing was written. If later writes should not "
+            f"replace it, memory.set(memory_key={p.memory_key!r}, value=..., pinned=true) "
+            "keeps it."
         )
     return "verdict=merge: " + " ".join(hints) if hints else ""
+
+
+def proposal_next_hint(namespace: str) -> str:
+    """The `next` of a write stored as a proposal: who decides the row, and which reads
+    return it until then."""
+    return (
+        f"status=proposed: an admin of namespace {namespace!r} accepts or rejects this row "
+        "(memory.proposal_decide); until then memory.search returns it only with "
+        "include_proposed, and memory.get by key returns it."
+    )
 
 
 # What a time field on a point read means, as the tool listing shows it.
@@ -194,10 +248,13 @@ class PastTimeItem(BaseModel):
     verdict: Verdict | None = None
     # When the version served was committed.
     recorded_at: datetime | None = None
-    # When the version's content starts to hold.
+    # When the version's content starts to hold; null when it held from an unknown time
+    # until its `valid_to` (no stated start, and its anchor and first write not before
+    # that end).
     valid_from: datetime | None = None
     # Where `valid_from` came from: `stated` by the writer, the time the text is
-    # `anchor`ed to, or the key's `first_write`.
+    # `anchor`ed to, or the key's `first_write`; with a null `valid_from`, where it would
+    # have come from.
     valid_basis: StartBasis | None = None
     # What happened to the key after the version served: `current` (its content and
     # status are still the key's), `changed`, or `deleted`.
@@ -209,12 +266,30 @@ class PastTimeItem(BaseModel):
     # When the version's content was removed; set with `verdict: "redacted"`.
     redacted_at: datetime | None = None
     # Why the version's content was removed; set with `verdict: "redacted"`.
-    redaction_reason: str | None = None
+    redaction_reason: Annotated[str | None, CONTENT] = None
     # `refused` when the version's text matches a deletion and is not served.
     withheld: Literal["refused"] | None = None
 
 
 PAST_TIME_ITEM_FIELDS: tuple[str, ...] = tuple(PastTimeItem.model_fields)
+
+
+# A memory's scope fields (`fact_scope`) and the value each is left off the wire at: an
+# unscoped row's payload is unchanged.
+_SCOPE_WIRE_DEFAULTS: dict[str, object] = {
+    "fact_scope": "everywhere",
+    "fact_branch": "",
+    "fact_scope_label": "",
+    "fact_scope_ended": False,
+}
+
+
+def without_unscoped_fields(data: dict[str, Any]) -> dict[str, Any]:
+    """`data` without the scope fields that hold their defaults."""
+    for name, default in _SCOPE_WIRE_DEFAULTS.items():
+        if data.get(name, default) == default:
+            data.pop(name, None)
+    return data
 
 
 def without_past_time_fields(data: dict[str, Any], *extra: str) -> dict[str, Any]:

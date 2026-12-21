@@ -274,6 +274,7 @@ func fileSizeError(op string, status int, requestID string) *Error {
 func (c *clientTransport) fileRequest(
 	ctx context.Context, op, method string, query url.Values, body []byte, success int, limit int64,
 ) ([]byte, *ResponseMetadata, error) {
+	ctx = context.WithValue(ctx, authAttemptsKey{}, &authAttempts{})
 	retry, err := c.requestRetryPolicy(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", op, err)
@@ -317,6 +318,7 @@ func (c *clientTransport) fileOnce(
 	ctx context.Context, op, method string, query url.Values, body []byte, success int, limit int64,
 	requestID, key string, sent int,
 ) (_ []byte, _ *ResponseMetadata, result error) {
+	ctx, attempts := withAuthAttempts(ctx, sent)
 	redirects := &redirectState{}
 	defer func() {
 		if e, ok := result.(*Error); ok {
@@ -328,9 +330,10 @@ func (c *clientTransport) fileOnce(
 					(failedDial(e.cause) || ambiguousNetwork(e.cause))
 			}
 			// An unread receipt or redirected refusal cannot exclude storage of the upload.
-			if method == http.MethodPost && (e.cause != nil && !failedDial(e.cause) ||
-				redirects.followed || requestMayHaveRun(e) || e.Status == http.StatusRequestTimeout ||
-				e.Status >= 300 && e.Status < 400) {
+			if method == http.MethodPost && !e.authFailure &&
+				(e.cause != nil && !failedDial(e.cause) ||
+					redirects.followed || requestMayHaveRun(e) || e.Status == http.StatusRequestTimeout ||
+					e.Status >= 300 && e.Status < 400) {
 				e.Retryable = false
 			}
 		}
@@ -338,7 +341,9 @@ func (c *clientTransport) fileOnce(
 	ctx = context.WithValue(ctx, redirectStateKey{}, redirects)
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+"/v1/"+op+"?"+query.Encode(), bytes.NewReader(body))
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", op, err)
+		// The op and the encoded query always parse, so the address is what did not.
+		// The error names the option and holds no part of the address.
+		return nil, nil, fmt.Errorf("%s: %w", op, errBaseURL)
 	}
 	contentType, accept := "", "application/octet-stream"
 	if method == http.MethodPost {
@@ -356,6 +361,13 @@ func (c *clientTransport) fileOnce(
 		readLimit = fileResponseMaxBytes
 	}
 	raw, readErr := readFileResponse(resp, readLimit)
+	// A download answered with its success status is document bytes; every refusal and
+	// the upload's receipt are answers.
+	if resp.StatusCode != success || method == http.MethodPost {
+		if refused := c.observe(op, raw, readErr, resp.StatusCode); refused != nil {
+			return nil, nil, refused
+		}
+	}
 	// Download 2xx bodies are document bytes, including rejected or incomplete responses.
 	if op == "knowledge.download" && resp.StatusCode >= 200 && resp.StatusCode < 300 &&
 		(readErr != nil || resp.StatusCode != success) {
@@ -368,10 +380,14 @@ func (c *clientTransport) fileOnce(
 	if resp.StatusCode != success {
 		return nil, nil, fileResponseError(op, resp, raw, requestID)
 	}
-	return raw, responseMetadata(resp, requestID, rate, sent), nil
+	return raw, responseMetadata(resp, requestID, rate, attempts.sent-1), nil
 }
 
 func fileResponseError(op string, resp *http.Response, raw []byte, requestID string) *Error {
+	if redirectStatus(resp.StatusCode) {
+		// Nothing of a redirect's body is read or shown.
+		return errorFromResponse(op, resp.StatusCode, nil, requestID, resp.Header.Get("Retry-After"))
+	}
 	var envelope struct {
 		Detail json.RawMessage `json:"detail"`
 	}
@@ -424,7 +440,7 @@ func fileReadError(op string, resp *http.Response, requestID string, raw []byte,
 	e.Code = "NETWORK"
 	e.Category = CategoryDependency
 	e.Message = cause.Error()
-	if text := snippet(raw, 500); text != "" {
+	if text := snippet(raw, 500); text != "" && !redirectStatus(resp.StatusCode) {
 		e.Message += ": " + text
 	}
 	e.cause = cause

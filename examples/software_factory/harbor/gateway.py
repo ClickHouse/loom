@@ -186,12 +186,34 @@ class Gateway:
                 raise ValueError("Provider response echoed a private credential")
             self.spending.settle(ticket, body, identifier)
             return response
-        except BaseException as error:  # Cancellation also leaves a potentially billed dispatch.
-            try:
-                self.spending.unknown(ticket, type(error).__name__)
-            except (OSError, ValueError):
-                pass
+        except httpx.HTTPStatusError as error:
+            self._settle_error_status(ticket, error)
             raise
+        except BaseException as error:  # Cancellation also leaves a potentially billed dispatch.
+            self._unknown(ticket, error)
+            raise
+
+    def _settle_error_status(self, ticket, error):
+        """An HTTP error status carries no usage, so nothing was billed: it settles at
+        $0 and the gateway stays open for Loom's retry. Any other status may have been
+        billed and keeps the reservation unknown."""
+        status = error.response.status_code
+        if not 400 <= status <= 599:
+            self._unknown(ticket, error)
+            return
+        identifier = error.response.headers.get("request-id", "")
+        if self.contains_credential(identifier):
+            identifier = ""
+        try:
+            self.spending.failed(ticket, status, identifier)
+        except (OSError, ValueError):
+            pass  # The journal write failed, which poisons and blocks it.
+
+    def _unknown(self, ticket, error):
+        try:
+            self.spending.unknown(ticket, type(error).__name__)
+        except (OSError, ValueError):
+            pass
 
     def start(self, *, host="0.0.0.0", port=0):
         if self.closed or self.server is not None:

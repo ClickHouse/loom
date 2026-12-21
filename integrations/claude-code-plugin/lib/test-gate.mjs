@@ -69,18 +69,18 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
-  commandText,
   contentText,
   DIFF_ARGS,
   diffHeaders,
   extractFiles,
   git,
   gitToplevel,
-  normalizeToolName,
   pathUnder,
   postBounded,
   resolveServerUrl,
+  userRowText,
 } from "./loom-client.mjs";
+import { commandText, normalizeToolName } from "./shell-command.mjs";
 import { readSessionState, writeSessionState } from "./tmp-state.mjs";
 import { parseLines, readAllLines, readRange } from "./transcript.mjs";
 
@@ -1083,14 +1083,19 @@ const DECLINES =
 /** True when the person's latest prompt ends by telling the agent not to run
  *  tests. Only the latest: "now run them" in a later prompt takes the earlier
  *  one back. Tool results and rows the client injected (isMeta: hook
- *  feedback, a skill body) are not the person speaking. */
+ *  feedback, a skill body) are not the person speaking, nor is a row with
+ *  nothing past the client blocks that open a prompt (`userRowText`): a
+ *  shell line typed at the prompt, its output or a background task's
+ *  notice. A prompt after an IDE's open-file block is read without the
+ *  block. */
 export function declinesTests(objs) {
   let prompt = "";
   for (const o of objs || []) {
     if (!o || o.type !== "user" || o.isSidechain || o.isMeta || o.isCompactSummary) continue;
     const content = o.message && o.message.content;
     if (Array.isArray(content) && content.some((b) => b && b.type === "tool_result")) continue;
-    prompt = contentText(content).trim();
+    const text = userRowText(o);
+    if (text) prompt = text;
   }
   return DECLINES.test(prompt);
 }

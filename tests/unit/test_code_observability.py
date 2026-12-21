@@ -7,8 +7,7 @@ schedule_code_trace with the right op/route regardless."""
 from __future__ import annotations
 
 import asyncio
-import re
-from pathlib import Path
+import logging
 from typing import Any
 from unittest.mock import patch
 
@@ -16,7 +15,9 @@ import pytest
 
 from server.code.app import common as cc
 from server.code.app import spans
+from server.core.diagnostics import public_log
 from server.settings import settings
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
 
 
 @pytest.fixture(autouse=True)
@@ -290,7 +291,7 @@ def test_outcome_shunt_row_carries_tokens_saved_and_skips_the_fold(
     assert inserted[0]["action"] == "shunt_hit"
     assert inserted[0]["tokens_saved"] == 4200 and inserted[0]["trace_run_id"] == ""
     assert counted == [
-        {"decision": "hit", "count": 3, "tokens_saved": 4200, "namespace": "n", "reason": ""},
+        {"decision": "hit", "count": 3, "tokens_saved": 4200, "reason": ""},
     ]
     assert inserted[0]["spans"] == ["", "", ""]  # padded to `targets`, aligned
 
@@ -319,18 +320,14 @@ def test_outcome_pass_reason_is_the_source_from_a_fixed_vocabulary() -> None:
         "budget_unrecorded",  # A denial budget's spend could not be written
         "compound_command",  # A Bash command of several parts is never refused
         "index_unanswered",  # The index did not answer the lookup in full
+        "changed_since_index",  # A commit since the base changed the file
+        "index_base_unknown",  # No base commit both the checkout and the server hold
+        "base_diff_capped",  # Too many files differ from the indexed commit to list
+        "repeat_allowed",  # The call repeats or works around an answer
+        "shunt_off",  # The hook is turned off for the client or the repository
     }
-    # The plugin's vocabulary is the same list, in the same order of concern.
-    plugin = (
-        Path(__file__).resolve().parents[2]
-        / "integrations"
-        / "claude-code-plugin"
-        / "lib"
-        / "code-shunt.mjs"
-    ).read_text()
-    block = plugin.split("export const PASS_REASONS = Object.freeze([", 1)[1].split("]);", 1)[0]
-    plugin_reasons = set(re.findall(r'^\s*"([a-z_]+)",', block, flags=re.M))
-    assert plugin_reasons == SHUNT_PASS_REASONS
+    # A plugin records hook events (tests/unit/test_code_hook_contract.py); these reasons
+    # serve the code.outcome rows an older plugin posts.
     for reason in sorted(SHUNT_PASS_REASONS):
         row = CodeOutcomeInput(action="shunt_pass", targets=["Read"], source=reason)
         assert row.pass_reason == reason
@@ -434,7 +431,6 @@ def test_outcome_pass_reason_reaches_the_shunt_counter_and_the_span(
             "decision": "pass",
             "count": 4,
             "tokens_saved": 800,
-            "namespace": "n",
             "reason": "targeted_span",
         },
     ]
@@ -476,6 +472,59 @@ def test_freshness_status_word_and_the_as_of_cache(monkeypatch: pytest.MonkeyPat
     cc.invalidate_index_as_of("o", "ns1")
 
 
+async def test_a_failed_freshness_read_logs_its_code(caplog: pytest.LogCaptureFixture) -> None:
+    """Fails when a failed state read logs nothing; the note alone has no ClickHouse code.
+    Fails too when a second failed read of the same namespace within the TTL logs again,
+    or records no note."""
+    from clickhouse_connect.driver.exceptions import DatabaseError
+
+    from server.observability import degradations
+
+    class _Repo:
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            raise DatabaseError("Code: 241. DB::Exception: Memory limit exceeded")
+
+    degradations.begin()
+    cc.invalidate_index_as_of("o", "ns1")
+    caplog.set_level("WARNING", logger=cc.logger.name)
+    assert await cc.index_as_of(_Repo(), "o", "ns1") == {}  # type: ignore[arg-type]
+    assert degradations.current() == ["code_index: as_of_unread (DatabaseError)"]
+    degradations.begin()
+    assert await cc.index_as_of(_Repo(), "o", "ns1") == {}  # type: ignore[arg-type]
+    assert degradations.current() == ["code_index: as_of_unread (DatabaseError)"]
+    assert [r.getMessage() for r in caplog.records] == [
+        "code index freshness of o/ns1 unread: DatabaseError code 241"
+    ]
+
+
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+async def test_a_failed_freshness_read_where_diagnostics_are_not_public_keeps_no_key(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, kind: NotPublic
+) -> None:
+    """A code search under private work, or later in a marked request, whose freshness read
+    fails writes no line and keeps no key: the next ordinary search's failure logs it."""
+    from clickhouse_connect.driver.exceptions import DatabaseError
+
+    from server.observability import degradations
+
+    class _Repo:
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            raise DatabaseError("Code: 241. DB::Exception: Memory limit exceeded")
+
+    degradations.begin()
+    cc.invalidate_index_as_of("o", "ns2")
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    lines = unfiltered_lines(monkeypatch, cc.logger)  # what caplog's filter would hide
+    with caplog.at_level(logging.WARNING, logger=cc.logger.name):
+        with not_public(kind):
+            assert await cc.index_as_of(_Repo(), "o", "ns2") == {}  # type: ignore[arg-type]
+        assert lines == []
+        assert await cc.index_as_of(_Repo(), "o", "ns2") == {}  # type: ignore[arg-type]
+    assert [r.getMessage() for r in caplog.records] == [
+        "code index freshness of o/ns2 unread: DatabaseError code 241"
+    ]
+
+
 def test_fold_skips_ops_whose_ids_are_not_unit_ids() -> None:
     from server.code.api.models_outcome import CodeOutcomeInput
     from server.code.app import outcome
@@ -508,8 +557,8 @@ def test_fold_skips_ops_whose_ids_are_not_unit_ids() -> None:
 
 def test_record_code_shunt_never_raises_without_a_meter_provider() -> None:
     cc.reset_shunt_counters_for_tests()
-    cc.record_code_shunt(decision="hit", count=2, tokens_saved=100, namespace="n")
-    cc.record_code_shunt(decision="bogus", count=0, tokens_saved=0, namespace="")
+    cc.record_code_shunt(decision="hit", count=2, tokens_saved=100)
+    cc.record_code_shunt(decision="bogus", count=0, tokens_saved=0)
     cc.reset_shunt_counters_for_tests()
 
 
@@ -819,9 +868,11 @@ def test_context_pack_traces_precomputed_and_orientation(
 
 def test_every_read_output_carries_trace_run_id() -> None:
     from server.code.api.models_context import CodeContextPackOutput, CodeMapOutput
+    from server.code.api.models_diagram import CodeDiagramOutput
     from server.code.api.models_grep import CodeGrepOutput
     from server.code.api.models_history import CodeHistoryOutput
     from server.code.api.models_navigation import CodeExamplesOutput, CodeTraceOutput
+    from server.code.api.models_rename import CodeRenamePlanOutput
     from server.code.api.models_search import CodeAskOutput, CodeSearchOutput
     from server.code.api.models_symbol import CodeCallersOutput, CodeImpactOutput, CodeSymbolOutput
     from server.code.api.models_verify import CodeVerifyOutput
@@ -839,6 +890,8 @@ def test_every_read_output_carries_trace_run_id() -> None:
         CodeMapOutput,
         CodeExamplesOutput,
         CodeHistoryOutput,
+        CodeDiagramOutput,
+        CodeRenamePlanOutput,
     ):
         f = model.model_fields["trace_run_id"]
         assert f.annotation is str and f.default == "", model.__name__

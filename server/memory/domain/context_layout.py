@@ -5,7 +5,13 @@ rendered pack."""
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
+
+from server.memory.domain import served_label
+from server.memory.domain.check_flags import CHECK_LINE_START
+from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH_STAND, NOTE_KEY
 
 # The pack's first line. Recalled text can come from anyone who writes to the namespace, so
 # the reader is told once that it is data, that an item names its author (`by=`), and
@@ -34,6 +40,8 @@ RECALLED_SECTIONS = frozenset(
         "knowledge",
         "conversations",
         "runs",
+        # admin-written text, escaped like recalled text so a term cannot open a tag
+        "vocabulary",
     }
 )
 
@@ -68,6 +76,171 @@ def author_label(actors: Any) -> str:
     return f" by={','.join(names[:3]) or 'unknown'}"
 
 
+# What the first other claim printed in one pack or one search text ends with: the read
+# that lists every claim of a name.
+DISPUTE_READ = " (every claim: memory.definitions.disputes)"
+# What a text ends a disputed definition with when its dispute object is `incomplete`
+# (`DefinitionDisputeDetail.incomplete`), and what the pack ends one with when it
+# printed not all of the claims the object lists.
+DISPUTE_UNSHOWN = " (disputed: the definitions of this name may not all be shown in full)"
+_NO_TEXT = "(text not shown)"
+
+
+@dataclass(frozen=True)
+class DisputeItem:
+    """Another definition of a served definition's name, as a text prints it: data with
+    its own writer, under a lead that prefers no claim."""
+
+    memory_key: str
+    actor: str
+    lead: str
+    body: str
+
+
+def _of(obj: Any, name: str) -> Any:
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+
+def _scope(applies_to: Any) -> str:
+    """What tells a definition from another: every declared key but the note."""
+    declared = dict(applies_to or {})
+    pairs = [f"{label_part(k)}={label_part(v)}" for k, v in declared.items() if k != NOTE_KEY]
+    return ", ".join(pairs) or "no declared scope"
+
+
+def disputed(detail: Any) -> bool:
+    """Whether a dispute object's state leaves its definitions in disagreement: any but
+    the two under which both stand, whose leads never say "disputed"."""
+    return bool(detail) and _of(detail, "state") not in BOTH_STAND
+
+
+def _lead(state: Any, name: str, key: str, own_scope: Any, key_scope: Any) -> str:
+    """What the line of one definition starts with to name another, `key`, that holds
+    its name: fixed text chosen by the dispute's state, every stored text in it escaped
+    (`label_part`). `own_scope` is what the definition on the line applies to and
+    `key_scope` what the named one does."""
+    served = label_part(key)
+    named = f'{served} (name "{label_part(name)}")'
+    if state == ALTERNATIVES:
+        return (
+            f"ALTERNATIVE to {named}: this one applies to {_scope(own_scope)}, "
+            f"{served} applies to {_scope(key_scope)}."
+        )
+    if state == ALLOWED:
+        return f"BOTH APPLY with {named}."
+    return f"DISPUTED with {named}: none is preferred, so show both or ask which applies."
+
+
+def _name(detail: Any) -> str:
+    names = list(_of(detail, "names") or [])
+    return str(names[0]) if names else ""
+
+
+def dispute_items(key: str, detail: Any) -> list[DisputeItem]:
+    """One item per other claim of `detail`, the dispute object served with the
+    definition under `key` (a model or its wire form), in the object's order. The lead
+    names `key` (`_lead`). A claim served without a body says so in its place."""
+    state, name, scope = _of(detail, "state"), _name(detail), _of(detail, "applies_to")
+    items: list[DisputeItem] = []
+    for other in _of(detail, "others") or []:
+        body = _of(other, "body")
+        items.append(
+            DisputeItem(
+                memory_key=str(_of(other, "memory_key") or ""),
+                actor=str(_of(other, "actor") or ""),
+                lead=_lead(state, name, key, _of(other, "applies_to"), scope),
+                body=_NO_TEXT if body is None else str(body),
+            )
+        )
+    return items
+
+
+def place_dispute_items(
+    hits: Sequence[tuple[str, Any]],
+) -> tuple[list[str], list[list[DisputeItem]]]:
+    """Where one text prints the other claims of its definitions, each claim once.
+    `hits` are the text's hits, each as its key and its dispute object (None without
+    one); a hit that cannot be a claim of the addressed namespace has the key "".
+    Answers, by hit: the lead its own text starts with ("" for none), and the items
+    printed under it, which are its other claims that are no hit and that no earlier
+    hit printed. A hit that is another claim of a hit starts with the lead that names
+    that hit (the first by key of those that list it); otherwise a hit whose other
+    claim an earlier hit printed starts with the lead that names the claim."""
+    at: dict[str, int] = {}
+    for i, (key, _) in enumerate(hits):
+        if key:
+            at.setdefault(key, i)
+    leads = [""] * len(hits)
+    # The hit whose lead names hit i; "" while the lead names a claim that is no hit.
+    lists_it = [""] * len(hits)
+    under: list[list[DisputeItem]] = [[] for _ in hits]
+    printed: set[str] = set()
+    for i, (key, detail) in enumerate(hits):
+        if not key or not detail:
+            continue
+        others = _of(detail, "others") or []
+        for other, item in zip(others, dispute_items(key, detail), strict=True):
+            hit = at.get(item.memory_key)
+            if hit is None:
+                if item.memory_key not in printed:
+                    printed.add(item.memory_key)
+                    under[i].append(item)
+                elif not leads[i]:
+                    leads[i] = _lead(
+                        _of(detail, "state"),
+                        _name(detail),
+                        item.memory_key,
+                        _of(detail, "applies_to"),
+                        _of(other, "applies_to"),
+                    )
+            elif not lists_it[hit] or key < lists_it[hit]:
+                leads[hit], lists_it[hit] = item.lead, key
+    return leads, under
+
+
+def unshown_notes(hits: Sequence[tuple[str, Any]]) -> list[bool]:
+    """Where a search text prints `DISPUTE_UNSHOWN`, by hit of `hits` (as
+    `place_dispute_items` takes them): True for the hit whose text, or whose last item,
+    the note ends. The definitions are grouped by the keys their dispute objects share:
+    a hit whose object leaves its definitions in disagreement (`disputed`) is in one
+    group with the definitions that object lists. A definition disputed under two of
+    its names joins the definitions of both, so a group can hold more than one name. A
+    group owes the note when one of its objects reads `incomplete`, and the text
+    prints it once for the group, after the last hit that is one of its definitions."""
+    # Each group's keys, and whether it owes the note. The groups are pairwise disjoint,
+    # so one that shares no key with an object shares none with the groups joined to it.
+    groups: list[tuple[set[str], bool]] = []
+    for key, detail in hits:
+        if not key or not disputed(detail):
+            continue
+        keys = {key, *(str(_of(other, "memory_key")) for other in _of(detail, "others") or [])}
+        joined = [group for group in groups if group[0] & keys]
+        groups = [group for group in groups if not group[0] & keys]
+        owed = bool(_of(detail, "incomplete")) or any(was_owed for _, was_owed in joined)
+        groups.append((keys.union(*(held for held, _ in joined)), owed))
+    noted = [False] * len(hits)
+    for keys, owed in groups:
+        if owed:
+            noted[max(i for i, (key, _) in enumerate(hits) if key in keys)] = True
+    return noted
+
+
+def unshown_note(*, read: bool) -> str:
+    """`DISPUTE_UNSHOWN` as a search text or a pack section ends a definition with it:
+    after `DISPUTE_READ` when `read`, for a text that named that read on no line yet."""
+    return (DISPUTE_READ if read else "") + DISPUTE_UNSHOWN
+
+
+def dispute_item_line(item: DisputeItem, *, body_chars: int | None, read: bool) -> str:
+    """`- [<key> by=<actor>] <lead> <body>` for a search text. With `body_chars` the
+    body is on one line, its whitespace runs single spaces, and cut at that length;
+    with None it is whole, as written, for a caller that indents its lines (`one_item`).
+    `read` ends the item with the read that lists every claim (`DISPUTE_READ`)."""
+    body = item.body if body_chars is None else " ".join(item.body.split())[:body_chars]
+    label = f"{label_part(item.memory_key)}{author_label([item.actor])}"
+    return f"- [{label}] {item.lead} {body}{DISPUTE_READ if read else ''}"
+
+
 def guide_item(revision: int, writer: str, summary: str, content: str, *, cut: bool = False) -> str:
     """The namespace's guide as the pack's one item of its section: a line naming its
     revision, its writer (`writer`, a ` by=` label) and its summary, then its text. Every
@@ -90,17 +263,56 @@ def _procedure_line(m: Any, label: str, steps: str, avoid: str) -> str:
 
 
 def _trim(text: str, char_budget: int) -> tuple[str, bool]:
+    """`text` cut to `char_budget` with a truncation mark; never between a decision's line
+    and its check lines (`item_safe_cut`)."""
     if len(text) <= char_budget:
         return text, False
     if char_budget <= 20:
-        return text[:char_budget], True
-    return text[: char_budget - 16].rstrip() + "\n...[truncated]", True
+        return text[: item_safe_cut(text, char_budget)], True
+    return text[: item_safe_cut(text, char_budget - 16)].rstrip() + "\n...[truncated]", True
+
+
+# A check line a decision's line is followed by (`check_flags.check_lines`), as the decisions
+# section prints it or, indented under its item, an evidence list.
+_CHECK_LINE = re.compile(rf"(?:  )?{CHECK_LINE_START}")
+
+
+def item_safe_cut(text: str, cut: int) -> int:
+    """Where to cut `text` so that no decision is left without its check lines: a cut
+    after the start of an item's `- [` line that has check lines among the lines under it
+    and before the end of the last of them moves back to the start of that `- [` line, so
+    the decision drops with them; any other cut stays where it is. An item's lines are its
+    `- [` line, then each line indented under it (`one_item`) or a check line."""
+    # The `- [` line of the item the cut falls in, up from the line holding the cut.
+    start = text.rfind("\n", 0, cut) + 1
+    while not text.startswith("- [", start):
+        if start == 0 or not _under_item(text, start):
+            return cut
+        start = text.rfind("\n", 0, start - 1) + 1
+    # The end of the item's last check line.
+    last_check = -1
+    newline = text.find("\n", start)
+    while newline != -1 and _under_item(text, newline + 1):
+        following = text.find("\n", newline + 1)
+        if _CHECK_LINE.match(text, newline + 1):
+            last_check = len(text) if following == -1 else following
+        newline = following
+    return start if start < cut < last_check else cut
+
+
+def _under_item(text: str, at: int) -> bool:
+    """Whether the line starting at `at` belongs to the item above it."""
+    return text.startswith("  ", at) or bool(_CHECK_LINE.match(text, at))
+
+
+# The fewest tokens a section's budget gives it, whatever the default or override says.
+SECTION_TOKENS_MIN = 80
 
 
 def _section_budget(input: Any, name: str, fallback_tokens: int) -> int:
     override = input.section_token_budgets.get(name)
     tokens = override if override is not None else fallback_tokens
-    return max(80, int(tokens)) * 4
+    return max(SECTION_TOKENS_MIN, int(tokens)) * 4
 
 
 # Query-independent sections lead, so the rendered pack starts with the
@@ -118,6 +330,7 @@ _DEFAULT_SECTION_ORDER = [
     "namespace_health",
     "namespace_guide",
     "mentor",
+    "vocabulary",
     "memory_stack",
     "memories",
     "taken_up_memories",
@@ -132,7 +345,8 @@ _DEFAULT_SECTION_ORDER = [
 # `namespace_health` is a 400-char block and `mentor` a 480-char block; a
 # `section_token_budgets` override raises either like any other.
 # `skills`, `other_namespaces` and `taken_up_memories` have one budget each in every
-# mode: together they are the most a pack exceeds `token_budget` by (`added_chars`).
+# mode: together, with the guides `other_namespaces` serves beside its budget, they are the
+# most a pack exceeds `token_budget` by (`added_chars`).
 _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
     "startup": {
         "skills": 200,
@@ -142,6 +356,7 @@ _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
         "namespace_health": 100,
         "namespace_guide": 200,
         "mentor": 120,
+        "vocabulary": 250,
         "profile": 700,
         "memories": 500,
         "taken_up_memories": 300,
@@ -159,6 +374,7 @@ _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
         "namespace_health": 100,
         "namespace_guide": 200,
         "mentor": 120,
+        "vocabulary": 250,
         "profile": 450,
         "memories": 750,
         "taken_up_memories": 300,
@@ -176,6 +392,7 @@ _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
         "namespace_health": 100,
         "namespace_guide": 200,
         "mentor": 120,
+        "vocabulary": 250,
         "profile": 350,
         "memories": 900,
         "taken_up_memories": 300,
@@ -193,6 +410,7 @@ _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
         "namespace_health": 100,
         "namespace_guide": 200,
         "mentor": 120,
+        "vocabulary": 250,
         "profile": 400,
         "memories": 700,
         "taken_up_memories": 300,
@@ -212,6 +430,7 @@ _BLOCK_LABELS = {
     "namespace_guide": "core.namespace_guide",
     "skills": "core.skills",
     "other_namespaces": "core.other_namespaces",
+    "vocabulary": "core.vocabulary",
     "memories": "recall.memories",
     "taken_up_memories": "recall.taken_up_memories",
     "procedures": "skill.procedures",
@@ -270,24 +489,34 @@ def _stable_sections(input: Any) -> set[str]:
         stable.add("memory_stack")
     if not (input.query or "").strip() and input.mode == "startup":
         stable.add("memories")
+    if input.mode == "startup":
+        # the index: names in kind and name order, the same for every reader and query
+        stable.add("vocabulary")
     return stable
 
 
 # The sections served on top of the caller's `token_budget`: the listing of
-# published skills and the content of other namespaces (their guides and pins, and
-# the hits a `taken_up` pack asks for), which spend none of the home sections' budget.
-ADDED_SECTIONS = frozenset({"skills", "other_namespaces", "taken_up_memories"})
+# published skills, the content of other namespaces (their guides and pins, and
+# the hits a `taken_up` pack asks for) and the team vocabulary, which spend none of the
+# home sections' budget.
+ADDED_SECTIONS = frozenset({"skills", "other_namespaces", "taken_up_memories", "vocabulary"})
 
 
 def added_chars(
-    ordered: list[tuple[str, str]], names: frozenset[str], default_tokens: dict[str, int]
+    ordered: list[tuple[str, str]],
+    names: frozenset[str],
+    default_tokens: dict[str, int],
+    extra_chars: dict[str, int],
 ) -> dict[str, int]:
     """What each rendered section of `names` adds to the character budget the pack is
     trimmed to: its body, its two tags and the blank line that separates it from the
-    next part. The body counts up to the section's default budget, so a
-    `section_token_budgets` value above the default is spent from `token_budget`."""
+    next part. The body counts up to the section's default budget and what it holds past
+    its budget (`extra_chars`: the other namespaces' guides), so a `section_token_budgets`
+    value above the default is spent from `token_budget`."""
     return {
-        name: min(len(body), default_tokens[name] * 4) + 2 * len(name) + 9
+        name: min(len(body), default_tokens[name] * 4 + extra_chars.get(name, 0))
+        + 2 * len(name)
+        + 9
         for name, body in ordered
         if body and name in names
     }
@@ -306,9 +535,14 @@ def _render_pack(
     ordered: list[tuple[str, str]], char_budget: int
 ) -> tuple[list[tuple[str, str]], list[str], str, bool]:
     """The data note and the tagged sections joined and trimmed to the pack's char budget:
-    (present sections, their tagged parts, rendered, was_truncated)."""
+    (present sections, their tagged parts, rendered, was_truncated). The tagged parts print
+    each label legend part once (`served_label.legend_once`); `present` keeps each
+    section's own legend, as a client that reads one section at a time needs it."""
     present = [(name, body) for name, body in ordered if body]
-    rendered_parts = [f"<{name}>\n{body}\n</{name}>" for name, body in present]
+    bodies = served_label.legend_once([body for _, body in present])
+    rendered_parts = [
+        f"<{name}>\n{body}\n</{name}>" for (name, _), body in zip(present, bodies, strict=True)
+    ]
     rendered = "\n\n".join([DATA_NOTE, *rendered_parts]) if rendered_parts else ""
     rendered, was_truncated = _trim(rendered, char_budget)
     return present, rendered_parts, rendered, was_truncated

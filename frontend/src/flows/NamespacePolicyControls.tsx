@@ -1,13 +1,27 @@
 import { forwardRef, useImperativeHandle, useState } from "react";
+import { Button } from "@clickhouse/click-ui/Button";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { Select } from "@clickhouse/click-ui/Select";
 import type { NamespaceInfo, NamespaceRegisterFields, ProposalPolicy } from "../api";
+import { NAMESPACE_FIELD_LABELS } from "../lib/namespaceFields";
 import { oneOf } from "../lib/oneOf";
+import { notAPerson } from "../lib/reviewPolicy";
+import { useStore } from "../lib/state";
+import { NotServed } from "./namespaceSettings/NotServed";
+import { fieldServed } from "./namespaceSettings/tabs";
+
+/** The review rules `namespace.register` takes. */
+export type ReviewPolicy = NonNullable<NamespaceRegisterFields["review_policy"]>;
 
 interface Props {
   namespace: NamespaceInfo;
   locked: boolean;
-  save: (patch: Partial<NamespaceRegisterFields>) => Promise<void>;
+  /** Why the dialog is locked for the caller; null for a caller who may change it. */
+  lockedReason: string | null;
+  /** Saves the patch: the fields the server answered without, whose drafts stay typed. */
+  save: (patch: Partial<NamespaceRegisterFields>) => Promise<string[]>;
+  /** Saves the review rule and reads the row again: the refusal's words, or null once saved. */
+  saveReviewPolicy: (value: ReviewPolicy) => Promise<string | null>;
 }
 
 export interface PolicyControlsHandle {
@@ -30,12 +44,129 @@ const SWEEP = [
   ["never", "Never", false],
 ] as const;
 
-/** A memory namespace's proposal policy and its coverage sweep, in the settings dialog. */
+// The stored switch is true, false or null, and null counts; a Select's values are strings.
+const USER_CORRECTIONS = [
+  ["counted", "Counted (default)", true],
+  ["off", "Off", false],
+] as const;
+
+// The rules this dashboard sets, with the words the control shows for each.
+const REVIEW_POLICIES = [
+  ["off", "Off"],
+  ["independent", "On"],
+] as const;
+
+// Which writers the rule covers, as `loom proposals review-policy` says it.
+const REVIEW_COVERS =
+  "Shared-memory writes by service accounts (tokens made for agents, scripts and CI) and by Loom's own pipelines wait for a person. An agent signed in as a person writes as that person and is not covered. While it is off, an admin also accepts their own proposals and publishes their own skill drafts, recorded as their own.";
+const SIGN_IN_OFF = "Sign-in is off on this server, so independent review cannot be turned on.";
+const NOT_A_PERSON = "A service account cannot change this. Sign in as a person.";
+
+/** A memory namespace's review rule. The server takes a change of it only from a signed-in
+ *  person who administers the namespace: any other caller sees the stored rule, read-only,
+ *  with the reason. A pick of On first says what the rule changes and saves from there; a
+ *  pick of Off saves at once. */
+function ReviewPolicyControl({
+  stored,
+  locked,
+  lockedReason,
+  save,
+}: {
+  stored: string;
+  locked: boolean;
+  lockedReason: string | null;
+  save: (value: ReviewPolicy) => Promise<string | null>;
+}) {
+  const whoami = useStore((s) => s.whoami);
+  // The control's own reason is said under it. The dialog's is in view once, at its top:
+  // here it is the Select's description.
+  const own = whoami?.authenticated === false ? SIGN_IN_OFF : notAPerson(whoami) ? NOT_A_PERSON : null;
+  const reason = own ?? lockedReason;
+  // On was picked and is not saved yet.
+  const [picking, setPicking] = useState(false);
+  const pending = picking && stored !== "independent";
+  // The words of the last refused save, until the next pick.
+  const [refused, setRefused] = useState<string | null>(null);
+  const send = async (value: ReviewPolicy) => {
+    const said = await save(value);
+    setPicking(false);
+    setRefused(said);
+  };
+  // A stored rule this dashboard does not set is listed by its name, so the control shows
+  // what is stored; it reads as on, and a pick of On or Off replaces it.
+  const options = [
+    ...REVIEW_POLICIES.map(([value, label]) => ({ value: value as string, label: label as string })),
+    ...(REVIEW_POLICIES.some(([value]) => value === stored) ? [] : [{ value: stored, label: stored }]),
+  ];
+
+  return (
+    <div>
+      <Select
+        label="Independent review"
+        value={pending ? "independent" : stored}
+        disabled={locked || reason !== null}
+        triggerProps={{
+          "aria-describedby": reason ? "ns-review-policy-hint ns-review-policy-reason" : "ns-review-policy-hint",
+        }}
+        onSelect={(v) => {
+          const next = oneOf(
+            REVIEW_POLICIES.map(([value]) => value),
+            v,
+          );
+          setRefused(null);
+          setPicking(next === "independent");
+          if (next === "off" && stored !== "off") void send("off");
+        }}
+        options={options}
+      />
+      <p id="ns-review-policy-hint" className="mt-1.5 text-xs leading-relaxed text-text-muted">
+        {REVIEW_COVERS}
+      </p>
+      {reason && (
+        <p id="ns-review-policy-reason" className={own ? "mt-1 text-xs text-text-muted" : "sr-only"}>
+          {reason}
+        </p>
+      )}
+      {refused && (
+        <p role="alert" className="mt-1 text-xs text-danger">
+          {refused}
+        </p>
+      )}
+      {pending && (
+        <div className="mt-2 space-y-2 rounded-md border border-border p-3 text-sm" data-testid="review-policy-on">
+          <p className="m-0">With independent review on:</p>
+          <ul className="m-0 list-disc space-y-0.5 pl-5">
+            <li>New shared facts from service accounts and pipelines become proposals.</li>
+            <li>
+              They cannot revise a shared fact, settle a conflict between shared rows or save the namespace guide.
+            </li>
+            <li>A fact is changed through a correction that a person accepts, or by a person.</li>
+            <li>A proposal or a skill draft is accepted or published by an admin other than its author.</li>
+          </ul>
+          <div className="flex gap-2">
+            <Button type="primary" htmlType="button" onClick={() => void send("independent")} disabled={locked}>
+              Save
+            </Button>
+            <Button type="secondary" htmlType="button" onClick={() => setPicking(false)} disabled={locked}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A memory namespace's proposal policy, its review rule and its coverage sweep, in the
+ *  settings dialog. */
 export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(function NamespacePolicyControls(
-  { namespace, locked, save },
+  { namespace, locked, lockedReason, save, saveReviewPolicy },
   ref,
 ) {
   const policy = namespace.proposal_policy ?? DEFAULT_POLICY;
+  // A field the server did not return is read-only and says why.
+  const lockedFor = (field: keyof NamespaceInfo) => locked || !fieldServed(namespace, field);
+  const policyLocked = lockedFor("proposal_policy");
   // A count's text while it is being edited; a count with no draft shows the stored one.
   const [drafts, setDrafts] = useState(NO_DRAFTS);
 
@@ -54,14 +185,15 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
 
   // Blur (and Enter, which blurs) commits a whole number in the count's range that differs
   // from the stored one; anything else reverts without a request. The server replaces the
-  // policy whole, so the other three fields go with it.
+  // policy whole, so the other three fields go with it. A count the server answered without
+  // stays typed.
   const commit = async (count: Count) => {
     const text = drafts[count];
     if (text === null) return;
     const value = Number(text);
     const inRange = Number.isInteger(value) && value >= LOWEST[count] && value <= HIGHEST;
     if (text.trim() !== "" && inRange && value !== policy[count]) {
-      await save({ proposal_policy: { ...policy, [count]: value } });
+      if ((await save({ proposal_policy: { ...policy, [count]: value } })).length) return;
     }
     setDrafts((current) => ({ ...current, [count]: null }));
   };
@@ -75,7 +207,7 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
       max={String(HIGHEST)}
       step="1"
       value={drafts[count] ?? String(policy[count])}
-      disabled={locked}
+      disabled={policyLocked}
       onChange={(text) => setDrafts((current) => ({ ...current, [count]: text }))}
       onBlur={() => void commit(count)}
       onKeyDown={(e) => {
@@ -85,11 +217,12 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
   );
 
   const sweep = SWEEP.find(([, , stored]) => stored === (namespace.coverage_sweep ?? null)) ?? SWEEP[0];
+  const corrections = namespace.user_corrections === false ? USER_CORRECTIONS[1] : USER_CORRECTIONS[0];
 
   return (
     <>
       <fieldset className="min-w-0 space-y-3">
-        <legend className="mb-1 text-sm text-text">Proposals</legend>
+        <legend className="mb-1 text-sm text-text">{NAMESPACE_FIELD_LABELS.proposal_policy}</legend>
         <div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {countField("min_passes", "ns-proposal-min-passes", "Passed graded runs needed", "ns-proposal-ready-hint")}
@@ -103,7 +236,7 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
         <Select
           label="Rejecting"
           value={policy.mode}
-          disabled={locked}
+          disabled={policyLocked}
           onSelect={(v) => {
             const mode = oneOf(["manual", "auto"] as const, v);
             if (mode && mode !== policy.mode) void save({ proposal_policy: { ...policy, mode } });
@@ -129,15 +262,26 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
           </p>
         </div>
         <p className="m-0 text-xs leading-relaxed text-text-muted">
-          Loom never accepts a proposal. An admin of this namespace who did not propose it accepts it.
+          Loom never accepts a proposal. An admin of this namespace accepts it: one who did not propose it while
+          independent review is on.
         </p>
+        <NotServed info={namespace} field="proposal_policy" />
+        <div>
+          <ReviewPolicyControl
+            stored={namespace.review_policy || "off"}
+            locked={lockedFor("review_policy")}
+            lockedReason={lockedReason}
+            save={saveReviewPolicy}
+          />
+          <NotServed info={namespace} field="review_policy" />
+        </div>
       </fieldset>
 
       <div>
         <Select
-          label="Coverage sweep"
+          label={NAMESPACE_FIELD_LABELS.coverage_sweep}
           value={sweep[0]}
-          disabled={locked}
+          disabled={lockedFor("coverage_sweep")}
           triggerProps={{ "aria-describedby": "ns-coverage-sweep-hint" }}
           onSelect={(v) => {
             const next = SWEEP.find(([value]) => value === v);
@@ -149,6 +293,26 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
           After extracting facts from a conversation, Loom reads the turns no fact came from once more. It finds more
           facts in dense material and costs one more model call. Left to Loom, it runs only on fact-dense turns.
         </p>
+        <NotServed info={namespace} field="coverage_sweep" />
+      </div>
+
+      <div>
+        <Select
+          label={NAMESPACE_FIELD_LABELS.user_corrections}
+          value={corrections[0]}
+          disabled={lockedFor("user_corrections")}
+          triggerProps={{ "aria-describedby": "ns-user-corrections-hint" }}
+          onSelect={(v) => {
+            const next = USER_CORRECTIONS.find(([value]) => value === v);
+            if (next && next[0] !== corrections[0]) void save({ user_corrections: next[2] });
+          }}
+          options={USER_CORRECTIONS.map(([value, label]) => ({ value, label }))}
+        />
+        <p id="ns-user-corrections-hint" className="mt-1.5 text-xs leading-relaxed text-text-muted">
+          Session captures note each turn where a person corrects their coding agent, and offer to pin a correction they
+          repeat. Members see totals only; each person sees their own, and admins see all.
+        </p>
+        <NotServed info={namespace} field="user_corrections" />
       </div>
     </>
   );

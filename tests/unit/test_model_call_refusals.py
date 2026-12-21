@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import Iterator
 from typing import Any
 
@@ -20,14 +21,16 @@ from pydantic import ValidationError
 
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
-from server.clients import _http
-from server.core.errors import ModelCallDeferred, ModelCallRefused
+from server.clients import _http, _retry
+from server.core.diagnostics import public_log
+from server.core.errors import ModelCallDeferred, ModelCallRefused, ProviderUnavailableError
 from server.llm import client as llm_client
 from server.llm import customer, gateway, identity
 from server.observability import genai, provider_health
 from server.settings import Settings, settings
 from tests.unit.clock_fake import ManualClock
 from tests.unit.model_client import through_the_model_client
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
 from tests.unit.switch_state import switch_off
 
 _BUSY = "The agent has too many inference requests in progress. Retry later."
@@ -123,7 +126,9 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
 
 
 @pytest.fixture
-def wire(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> Iterator[_Gateway]:
+def wire(
+    monkeypatch: pytest.MonkeyPatch, clock: ManualClock, no_retry_wait: list[float]
+) -> Iterator[_Gateway]:
     """Identity headers naming the agent, the gateway at gateway.example, the built-in
     refusals table, the model client (its hooks in place) answering as `_Gateway`,
     retries without waits."""
@@ -141,7 +146,6 @@ def wire(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> Iterator[_Gatew
     monkeypatch.setattr(settings, "llm_provider", "openai")
     monkeypatch.setattr(settings, "llm_model", "gpt-4o-mini")
     monkeypatch.setattr(settings, "llm_fallback_model", "")
-    monkeypatch.setattr(settings, "llm_retry_max_wait_s", 0.0)
     monkeypatch.setenv("OPENAI_API_KEY", "k")
     model_client = through_the_model_client(monkeypatch)
     monkeypatch.setattr(model_client, "_transport", httpx.MockTransport(gw.answer))
@@ -221,6 +225,25 @@ def test_a_budget_refusal_is_the_requests_error_and_touches_nothing_else(wire) -
     assert wire.agents == ["agent-a", "agent-b", "agent-a"]
 
 
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+def test_a_refusal_while_diagnostics_are_not_public_leaves_the_minutes_line_to_a_public_one(
+    wire, caplog, monkeypatch, kind: NotPublic
+) -> None:
+    caplog.set_level(logging.WARNING, logger=gateway.log.name)
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    lines = unfiltered_lines(monkeypatch, gateway.log)  # what caplog's filter would hide
+
+    _as("agent-a")
+    with not_public(kind), pytest.raises(ModelCallRefused):
+        _complete()
+    assert lines == []
+    with pytest.raises(ModelCallRefused):
+        _complete()  # the same answer within the minute, under an ordinary request
+    assert len(lines) == 1
+    assert "refused a model call for its identity (429 budget_exceeded)" in lines[0]
+    assert [r.getMessage() for r in caplog.records if r.name == gateway.log.name] == lines
+
+
 @pytest.mark.parametrize(
     ("agent", "status", "code"),
     [
@@ -257,18 +280,23 @@ def test_an_answer_the_table_leaves_out_is_the_providers_failure(
     wire, agent, status, asked
 ) -> None:
     _as(agent)
-    with pytest.raises(httpx.HTTPStatusError) as failed:
+    with pytest.raises((httpx.HTTPStatusError, ProviderUnavailableError)) as failed:
         _complete()
-    assert failed.value.response.status_code == status
+    # A retried status that stays is the provider down; any other is raised as it came.
+    retried = isinstance(failed.value, ProviderUnavailableError)
+    failure = failed.value.__cause__ if retried else failed.value
+    assert isinstance(failure, httpx.HTTPStatusError) and retried == (asked > 1)
+    assert failure.response.status_code == status
     assert wire.agents == [agent] * asked  # retried only as that status always was
     assert provider_health.status()["degraded"]
 
 
 def test_an_answer_is_matched_exactly_never_by_a_word_in_it(wire) -> None:
     _as("agent-x")  # 429 budget_exceeded_soon: not budget_exceeded
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(ProviderUnavailableError):
         _complete()
-    assert wire.agents == ["agent-x"] * settings.llm_retry_attempts  # a rate limit: retried
+    # A rate limit: retried until the retry share refuses another.
+    assert wire.agents == ["agent-x"] * (1 + _retry.RETRY_FLOOR)
     assert provider_health.status()["degraded"]
 
 
@@ -317,11 +345,10 @@ def test_a_customers_hold_does_not_block_another_customer(wire, monkeypatch) -> 
     assert sent == ["first", "second"]
 
 
-@pytest.mark.parametrize("preceding_errors", [0, 3])
+@pytest.mark.parametrize("preceding_errors", [0, _retry.RETRY_FLOOR])
 def test_a_short_wait_is_deferred_even_after_chat_retries_are_spent(
     wire, monkeypatch, preceding_errors: int
 ) -> None:
-    monkeypatch.setattr(settings, "llm_retry_attempts", preceding_errors + 1)
     sent: list[httpx.Request] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -392,9 +419,9 @@ def test_a_failed_email_lookup_prevents_the_model_call(wire, monkeypatch) -> Non
 
 def test_a_rate_limit_is_still_retried_and_still_the_providers(wire) -> None:
     _as("agent-r")
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(ProviderUnavailableError):
         _complete()
-    assert wire.agents == ["agent-r"] * settings.llm_retry_attempts
+    assert wire.agents == ["agent-r"] * (1 + _retry.RETRY_FLOOR)
     assert provider_health.status()["degraded"]
 
 
@@ -405,7 +432,7 @@ def test_without_identity_headers_a_budget_429_is_what_it_always_was(wire, monke
     )
     monkeypatch.setattr(_http.get_model_client(), "_transport", httpx.MockTransport(wire.answer))
     _as("agent-a")
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(ProviderUnavailableError):
         _complete()
     assert provider_health.status()["degraded"]
 

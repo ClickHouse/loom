@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _in_process
 from tests.integration._eventually import eventually
 from tests.integration._resources import past_rate_limit
 
@@ -61,24 +62,16 @@ def caller(control_plane_url: str, token: str, org: str) -> Call:
 
 @contextlib.asynccontextmanager
 async def process_stores(control_plane_url: str) -> AsyncIterator[Any]:
-    """This process's ClickHouse client, connected as a server's is, and its Postgres
-    pool closed afterwards. Skips when the server under test is of another storage
+    """`_in_process.stores`. Skips when the server under test is of another storage
     authority than this process, which would read and write another store."""
     from server.core import pg
-    from server.core.ch import get_client
 
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=10) as c:
         health = (await c.get("/v1/health")).json()
     if (health.get("storage_authority") == "postgres") != pg.enabled():
         pytest.skip("the pytest process and the server differ in LOOM_STORAGE_AUTHORITY")
-    ch = get_client()
-    await ch.connect()
-    try:
+    async with _in_process.stores() as ch:
         yield ch
-    finally:
-        await ch.disconnect()
-        if pg.enabled():
-            await pg.close_pool()
 
 
 async def written(call: Call, namespace: str, values: dict[str, str]) -> dict[str, str]:
@@ -118,14 +111,14 @@ async def consolidated(
     from server.memory.app import consolidate
     from server.memory.app.pg_delivery import deliver_namespace
     from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
-    from server.memory.domain.memory_types import DEFINITION
+    from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 
     input = MemoryConsolidateInput(org=org, namespace=namespace, agent=AGENT, min_age_seconds=0)
 
     async def _candidates() -> bool:
         if pg.enabled():
-            # A write whose flush outlived its lease is left to the delivery worker, and
-            # the server under test may run none: publish what is due, as the worker would.
+            # A write may answer at its commit, before the server's lanes publish it:
+            # publish what is due here too, as a lane would.
             await deliver_namespace(org, namespace)
         found = await ch.query_all(
             consolidate._CONSOLIDATION_CANDIDATES_SQL,
@@ -139,7 +132,7 @@ async def consolidated(
                 "keys": [],
                 "limit": int(input.limit),
                 "model": get_embedder().model_name,
-                "definition": DEFINITION,
+                "unmerged": sorted(JUDGED_ALONE_TYPES),
                 "sent": sorted(SENTINEL_ENTITIES),
             },
         )

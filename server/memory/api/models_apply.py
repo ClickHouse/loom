@@ -9,12 +9,12 @@ from typing import Literal
 
 from pydantic import (
     BaseModel,
-    ConfigDict,
     Field,
     field_validator,
     model_validator,
 )
 
+from server.core.input_bounds import ClosedModel
 from server.memory.api.models_common import _Identity, version_number
 from server.memory.domain.expire_reasons import caller_reason
 
@@ -22,10 +22,8 @@ MAX_KEYS = 500
 MAX_ROWS = 1000  # not a setting: a wire bound the request schema publishes
 
 
-class ApplyFilter(BaseModel):
+class ApplyFilter(ClosedModel):
     """Predicates over the identity's live rows. All given predicates AND."""
-
-    model_config = ConfigDict(extra="forbid")
 
     memory_type: str | None = None
     tags_any: list[str] = Field(default_factory=list, max_length=50)
@@ -67,18 +65,15 @@ class ApplyFilter(BaseModel):
         return self
 
 
-class ApplySearch(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class ApplySearch(ClosedModel):
     query: str = Field(..., min_length=1, max_length=2000)
     # the least `similarity` (1 - cosine distance) a hit needs to be acted on
     min_score: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
-class ApplyRowRef(BaseModel):
+class ApplyRowRef(ClosedModel):
     # One row a preview showed: its key and the version the preview answered. A comment,
     # not a docstring: a docstring is listed with every MCP tool schema that names it.
-    model_config = ConfigDict(extra="forbid")
 
     memory_key: str = Field(..., min_length=1)
     # The row's `version_text` from the preview: the integer or its decimal text is
@@ -91,17 +86,17 @@ class ApplyRowRef(BaseModel):
         return version_number(v)
 
 
-class ApplyTarget(BaseModel):
+class ApplyTarget(ClosedModel):
     """Exactly one of keys | filter | search | rows."""
-
-    model_config = ConfigDict(extra="forbid")
 
     keys: list[str] | None = Field(default=None, min_length=1, max_length=MAX_KEYS)
     filter: ApplyFilter | None = None
     search: ApplySearch | None = None
     # The rows a preview answered, each `{memory_key, version}`, read under the call's
     # exact identity: a row is acted on only while its head still carries that version.
-    rows: list[ApplyRowRef] | None = Field(default=None, min_length=1, max_length=MAX_ROWS)
+    rows: list[ApplyRowRef] | None = Field(
+        default=None, min_length=1, max_length=MAX_ROWS, fail_fast=True
+    )
 
     @model_validator(mode="after")
     def _exactly_one(self) -> ApplyTarget:
@@ -133,9 +128,7 @@ class ApplyTarget(BaseModel):
         return "search" if self.search else "rows"
 
 
-class ApplyExpire(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class ApplyExpire(ClosedModel):
     ttl_seconds: int | None = Field(default=None, ge=1)
     until: datetime | None = None
     on_expire: Literal["", "tombstone", "demote", "anonymize"] = ""
@@ -147,26 +140,20 @@ class ApplyExpire(BaseModel):
         return self
 
 
-class ApplyLock(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class ApplyLock(ClosedModel):
     mode: Literal["read_only", "no_delete"] = "read_only"
     until: datetime | None = None
     ttl_seconds: int | None = Field(default=None, ge=1)
 
 
-class ApplyLabel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class ApplyLabel(ClosedModel):
     tags: list[str] = Field(..., min_length=1, max_length=50)
     mode: Literal["add", "replace", "remove"] = "add"
 
 
-class ApplyDemote(BaseModel):
+class ApplyDemote(ClosedModel):
     """Exactly one of `confidence_delta` (added, usually negative) or
     `confidence_factor` (multiplied). The result is clamped to [floor, 1]."""
-
-    model_config = ConfigDict(extra="forbid")
 
     confidence_delta: float | None = Field(default=None, ge=-1.0, le=1.0)
     confidence_factor: float | None = Field(default=None, gt=0.0, le=1.0)
@@ -209,6 +196,14 @@ class ApplyRow(BaseModel):
     verified: bool = False
     # The row carries file rules: its `files` list is not empty.
     has_files: bool = False
+    # For `demote`, on a row that would be written, was written or needed no change: the
+    # confidence of the head the call read, to four decimals. Null on a refused or failed
+    # row and for every other action.
+    confidence: float | None = None
+    # The confidence the demotion leaves the row: `confidence_delta` added or
+    # `confidence_factor` multiplied, clamped to [`floor`, 1]. Equal to `confidence` when
+    # nothing changes; null wherever `confidence` is.
+    confidence_after: float | None = None
 
     @model_validator(mode="after")
     def _version_text(self) -> ApplyRow:
@@ -316,6 +311,6 @@ class MemoryApplyOutput(BaseModel):
     # rows listed: when `truncated` is true they do not cover what lies past `limit`.
     protected: ApplyProtected = Field(default_factory=ApplyProtected)
     # One entry per matched row, and for `target.rows` one per row named, in the order
-    # sent: its identity, status, version and detail, and whether it is `pinned`,
-    # `verified` or carries file rules (`has_files`).
+    # sent: its identity, status, version, detail, its marks (`pinned`, `verified`,
+    # `has_files`) and, for `demote`, `confidence` and `confidence_after`.
     rows: list[ApplyRow] = Field(default_factory=list)

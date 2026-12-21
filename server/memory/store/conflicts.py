@@ -15,6 +15,9 @@ This repo carries the SQL for:
   - writing conflict-resolution state via memory_repo RMT version rows
   - allowlist CRUD (list / exists / insert / soft-delete)
   - the namespace row and allowlist reads memory.set's conflict check makes
+
+Under the Postgres authority the allowlist is Postgres's, read and written by key
+(`server/memory/store/pg_conflict_allowlist.py`): a remove deletes the pair there.
 """
 
 from __future__ import annotations
@@ -24,9 +27,16 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from server.core import pg, pg_registry
+from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
+from server.memory.domain.capture_review import VISIBLE_PROPOSAL_SQL
 from server.memory.domain.delete_marks import carried_trace
+from server.memory.domain.webhook_events import memory_change
+from server.memory.store import pg_conflict_allowlist, pg_memory
+from server.memory.store.lifecycle import superseded_behind
+from server.memory.store.rows import CAPTURE_ORIGIN_SQL, version_over
 
 if TYPE_CHECKING:
     from server.memory.store.rows import MemoryRow
@@ -42,7 +52,12 @@ async def list_conflicted(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Operator-surface listing: every conflicted row in the namespace,
-    newest first. `before_version` cursor for pagination."""
+    newest first. `before_version` cursor for pagination.
+
+    Every located row is returned, so the caller's cursor is that of the located page.
+    `value` is None for a high row, whose value is not fetched, and for a row whose
+    located version the fetch did not return (merged away under a newer version of its
+    key, or erased, between the two statements); a stored empty value is `''`."""
     ch = ch or _default_client()
     where = [
         "org = {org:String}",
@@ -67,8 +82,9 @@ async def list_conflicted(
     # only the page's rows' granules.
     located = await ch.query_all(
         f"""
-        SELECT memory_id, memory_key, memory_type, version,
-               pinned, created_at, conflict_with, sensitivity
+        SELECT memory_id, memory_key, memory_type, version, agent, user_id, session_id,
+               pinned, created_at, conflict_with, sensitivity,
+               {CAPTURE_ORIGIN_SQL} AS capture_origin
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
         ORDER BY version DESC
@@ -79,12 +95,17 @@ async def list_conflicted(
     if not located:
         return []
     if scope.narrowed:
-        # A peer outside the scope is not named, not even by its id.
+        # A peer outside the scope is not named, not even by its id; that one was left out
+        # is said, so a reader does not take the list for the row's whole conflict.
         visible = await ids_in_scope(
             ch, org, namespace, [str(p) for r in located for p in r["conflict_with"]], scope
         )
         located = [
-            {**r, "conflict_with": [p for p in r["conflict_with"] if str(p) in visible]}
+            {
+                **r,
+                "conflict_with": [p for p in r["conflict_with"] if str(p) in visible],
+                "conflict_with_hidden": any(str(p) not in visible for p in r["conflict_with"]),
+            }
             for r in located
         ]
     # A high row is listed for review, but its value is read by key only.
@@ -118,6 +139,8 @@ async def ids_in_scope(
 ) -> set[str]:
     """The ids among `memory_ids` whose rows lie inside `scope`. A row's `conflict_with`
     has no cap, so the ids are bound a slice at a time; no id, no statement."""
+    if not memory_ids:
+        return set()
     params: dict[str, Any] = {"org": org, "ns": namespace, "ids": sorted(set(memory_ids))}
     sql = f"""
         SELECT DISTINCT toString(memory_id) AS mid
@@ -134,27 +157,147 @@ async def count_review(
     namespace: str,
     *,
     scope: ReadFilters,
+    visible_to: str | None = None,
     ch: _CHClient | None = None,
-) -> tuple[int, int]:
-    """The Review queue badge's numbers, live conflicted rows and pending proposals in
-    the namespace, from one read under FINAL like the listings so a resolved pair or a
-    decided proposal is not counted from a stale version — but without the value column,
-    which reads 33 MB per tick on a namespace of large values."""
+) -> tuple[int, int, int]:
+    """The Review queue's conflict counts: live conflicted rows, pending proposals and open
+    conflicts in the namespace, from one read under FINAL like the listings so a resolved
+    pair or a decided proposal is not counted from a stale version — but without the value
+    column, which reads 33 MB per tick on a namespace of large values. `visible_to` leaves
+    out the captures another actor wrote, as `proposals._pending` does; None counts them.
+
+    An open conflict is what a person decides: two conflicted rows that name each other in
+    `conflict_with` are one, and a conflicted row that no conflicted row in the scope names
+    back is one on its own (its peer settled, retired or outside the scope). Each link
+    (row, peer) of a conflicted row is grouped under its unordered pair, and a conflicted
+    row with no link keeps a group of its own (`LEFT ARRAY JOIN`): a group of two rows is
+    a pair both name, and each conflicted row in no such pair is one conflict more. The
+    proposals, which have no links, share one group that counts them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace}
+    proposed = "status = 'proposed'"
+    if visible_to is not None:
+        proposed += f" AND {VISIBLE_PROPOSAL_SQL}"
+        params["viewer"] = visible_to
     rows = await ch.query_all(
         f"""
-        SELECT countIf(status = 'conflicted') AS conflicted,
-               countIf(status = 'proposed') AS proposed
-        FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND status IN ('conflicted', 'proposed')
-          AND tombstoned_at IS NULL{scope_and(scope, params)}
+        SELECT uniqExactArrayIf(sources, is_conflicted) AS conflicted,
+               sumIf(n, NOT is_conflicted) AS proposed,
+               countIf(is_conflicted AND length(sources) = 2) AS pairs,
+               uniqExactArrayIf(sources, is_conflicted AND length(sources) = 2) AS paired
+        FROM (
+            SELECT is_conflicted, count() AS n,
+                   groupUniqArrayIf(memory_id, is_conflicted) AS sources
+            FROM (
+                SELECT memory_id, status = 'conflicted' AS is_conflicted,
+                       if(is_conflicted, conflict_with, []) AS links
+                FROM loom.memory FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND status IN ('conflicted', 'proposed')
+                  AND (status = 'conflicted' OR ({proposed}))
+                  AND tombstoned_at IS NULL{scope_and(scope, params)}
+            )
+            LEFT ARRAY JOIN links AS peer
+            GROUP BY is_conflicted, if(memory_id < peer, memory_id, peer),
+                     if(is_conflicted, if(memory_id < peer, peer, memory_id), peer)
+        )
         """,
         params=params,
     )
     row = rows[0] if rows else {}
-    return int(row.get("conflicted") or 0), int(row.get("proposed") or 0)
+    conflicted, paired = int(row.get("conflicted") or 0), int(row.get("paired") or 0)
+    return (
+        conflicted,
+        int(row.get("proposed") or 0),
+        int(row.get("pairs") or 0) + conflicted - paired,
+    )
+
+
+async def count_conflict_backlog(
+    org: str,
+    namespace: str,
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[str, dict[str, int]]:
+    """Count conflicted rows by resolver mark and conservative source evidence.
+
+    Counts are rows, not independent pairs: links can be reciprocal and a cluster can
+    connect more than two rows. The source is a coding plugin's capture, a person's own
+    write (`human:` actor, `asserted`), or an agent's or a service's write (a `process:`
+    actor: a service account's token or one of Loom's own jobs); any other row stays
+    visible as `unknown`.
+    Without a current embedding mark, an unresolved memory still needs review. Both sides
+    read the conflicted rows' keys alone, so the cost follows the queue, not the namespace.
+    """
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    scope_filters = "".join(f" AND {part}" for part in scope_where(scope, params))
+    conflicted = f"""
+                FROM loom.memory FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND status = 'conflicted' AND tombstoned_at IS NULL
+                  {scope_filters}"""
+    rows = await ch.query_all(
+        f"""
+        SELECT judgement, provenance, count() AS n
+        FROM (
+            SELECT
+                multiIf(
+                    ifNull(e.matched, 0) = 0, 'pending_judgement',
+                    e.conflict_checked_at < toDateTime(2, 'UTC')
+                        AND (toUnixTimestamp(e.conflict_checked_at) = 1
+                             OR (toUnixTimestamp(e.conflict_checked_at) = 0
+                                 AND m.created_at < now() - INTERVAL 60 SECOND)),
+                        'pending_judgement',
+                    toUnixTimestamp(e.conflict_checked_at) IN (2, 3), 'resolver_judged',
+                    e.conflict_checked_at > toDateTime(3, 'UTC'), 'pending_judgement',
+                    'cosine_only'
+                ) AS judgement,
+                multiIf(
+                    m.capture_origin IN ('claude-code', 'codex'), 'plugin_captured',
+                    m.source_class = 'asserted' AND startsWith(m.actor, 'human:'),
+                        'caller_written',
+                    startsWith(m.actor, 'process:'), 'agent_written',
+                    'unknown'
+                ) AS provenance
+            FROM (
+                SELECT org, namespace, agent, user_id, session_id, memory_key, content_sha256,
+                       created_at, source_class, actor, {CAPTURE_ORIGIN_SQL} AS capture_origin
+                {conflicted}
+            ) AS m
+            LEFT JOIN (
+                SELECT org, namespace, agent, user_id, session_id, memory_key, content_sha256,
+                       argMax(tuple(conflict_checked_at), version).1 AS conflict_checked_at,
+                       1 AS matched
+                FROM loom.memory_embeddings FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND scope = 'private' AND status IN ('active', 'conflicted')
+                  AND tombstoned_at IS NULL
+                  AND (agent, user_id, session_id, memory_key) IN (
+                      SELECT agent, user_id, session_id, memory_key {conflicted}
+                  )
+                GROUP BY org, namespace, agent, user_id, session_id, memory_key, content_sha256
+            ) AS e
+            USING (org, namespace, agent, user_id, session_id, memory_key, content_sha256)
+        )
+        GROUP BY judgement, provenance
+        """,
+        params=params,
+    )
+    result = {
+        judgement: {
+            source: 0
+            for source in ("plugin_captured", "caller_written", "agent_written", "unknown")
+        }
+        for judgement in ("pending_judgement", "resolver_judged", "cosine_only")
+    }
+    for row in rows:
+        judgement = str(row.get("judgement") or "")
+        provenance = str(row.get("provenance") or "")
+        if judgement in result and provenance in result[judgement]:
+            result[judgement][provenance] = int(row.get("n") or 0)
+    return result
 
 
 async def conflicted_keys(
@@ -212,7 +355,7 @@ async def lookup_target(
     namespace restored from another's snapshot keeps its memory ids).
 
     Used by `conflicts.propose_revision`. A resolve reads the authority's head
-    instead (`conflicts_ops._sides`): its answer decides a tombstone.
+    instead (`conflicts_ops._sides`): its answer decides a retirement.
     """
     ch = ch or _default_client()
     r = await ch.query_one(
@@ -232,40 +375,50 @@ async def settle(
     org: str,
     *,
     namespace: str,
-    tombstone: list[str],
+    retire: list[str],
     activate: list[str],
     audit_note: str,
     when: datetime,
+    superseded_by: str = "",
     skip: Callable[[MemoryRow], bool] | None = None,
+    expected_sha256: dict[str, str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]] | None:
-    """A resolve's one write to `namespace`: the `tombstone` rows are tombstoned, with
+    """A resolve's one write to `namespace`: the `retire` rows leave service, with
     `audit_note` appended to source_trace so the resolution-audit trail is queryable, and
-    the `activate` rows are set status='active'. Every head is read current and judged
-    before a row is written, and the rows go in one insert, committed only over the
-    heads read: a head that moves in between answers 503. `skip(head)` raises to refuse
-    the write, or leaves a head, which leaves them all: the write is whole or not made.
-    The ids are the rows' own, as stored.
+    the `activate` rows are set status='active'. With `superseded_by` (a `revise`, which
+    names the row that wins) each retired row is superseded behind that row, as the
+    conflict resolver retires one; without it (a `contract`) each is tombstoned. Every
+    head is read current and judged before a row is written, and the rows go in one
+    insert, committed only over the heads read: a head that moves in between answers
+    503. `skip(head)` raises to refuse the write, or leaves a head, which leaves them
+    all: the write is whole or not made. Any `expected_sha256` guards apply to both
+    activation and retirement. The ids are the rows' own, as stored.
 
-    Returns each tombstoned row's identity tuple, memory_key, memory_id and tombstone
-    version, for the handler's webhook events; None when nothing was written."""
+    Returns each retired row's identity tuple, memory_key, memory_id and the version that
+    retired it, for the handler's webhook events; None when nothing was written."""
     import server.memory.store as memory_repo
 
-    if set(tombstone) & set(activate):
+    if set(retire) & set(activate):
         raise ValueError("a row is on both sides of the write")
-    if not tombstone:
+
+    def keep(row: MemoryRow) -> dict[str, Any]:
+        return {"status": "active"}
+
+    if not retire:
         if not activate:
             return None
         written = await memory_repo.write_versions_by_ids(
             org,
             activate,
-            lambda _row: {"status": "active"},
+            keep,
             ch=ch,
             namespace=namespace,
             skip=skip,
             strong=True,
             exact=True,
             whole=True,
+            guard_sha256=expected_sha256,
         )
         return [] if written else None
 
@@ -273,18 +426,61 @@ async def settle(
         trace = carried_trace(row.source_trace)  # the delete_version marker is not carried
         return {"source_trace": f"{trace} | {audit_note}" if trace else audit_note}
 
+    if superseded_by:
+        retiring, keeping = set(retire), set(activate)
+        superseded: list[dict[str, Any]] = []
+
+        def _supersede(row: MemoryRow) -> dict[str, Any]:
+            mid = str(row.memory_id)
+            if mid in keeping:
+                return keep(row)
+            if mid not in retiring:
+                # Asked for under another spelling of its id: a row to keep must not be
+                # retired.
+                raise ValueError(f"memory {mid} is on neither side of the write")
+            version = version_over(row)
+            superseded.append(memory_change(row, version))
+            return {**superseded_behind(superseded_by, when), **_note(row), "version": version}
+
+        # `write_versions_by_ids` mirrors the status onto memory_embeddings, so the losing
+        # side leaves search; the guards refuse the write when a reviewed head moved.
+        written = await memory_repo.write_versions_by_ids(
+            org,
+            [*retire, *activate],
+            _supersede,
+            ch=ch,
+            namespace=namespace,
+            skip=skip,
+            strong=True,
+            exact=True,
+            whole=True,
+            guard_sha256=expected_sha256,
+        )
+        return superseded if written else None
+
+    def _unchanged(row: memory_repo.MemoryRow) -> bool:
+        expected = (expected_sha256 or {}).get(str(row.memory_id))
+        return expected is not None and str(row.content_sha256 or "") != expected
+
     # The tombstone must reach memory_embeddings too, or the losing side of a
     # conflict keeps surfacing in search.
     tombstoned = await memory_repo.tombstone_cascade_by_ids(
         org,
-        tombstone,
+        retire,
         when=when,
         update=_note,
+        skip=(
+            (lambda row: _unchanged(row) or skip(row))
+            if expected_sha256 is not None and skip is not None
+            else _unchanged
+            if expected_sha256 is not None
+            else skip
+        ),
+        guard_sha256=expected_sha256,
         ch=ch,
         namespace=namespace,
-        skip=skip,
         strong=True,
-        beside={memory_id: {"status": "active"} for memory_id in activate},
+        beside={memory_id: keep for memory_id in activate},
         exact=True,
         whole=True,
     )
@@ -322,6 +518,8 @@ async def allowlist_list(
     """Active (non-tombstoned) allowlist entries for one namespace. `bound` says the
     pair holds a content hash: it exempts only the texts it was allowed for. A
     confirmation that two definitions disagree exempts nothing and is not listed."""
+    if pg.enabled():
+        return await pg_conflict_allowlist.listed(org, namespace, int(limit))
     ch = ch or _default_client()
     return await ch.query_all(
         """
@@ -344,8 +542,12 @@ async def allowlist_insert(
     ch: _CHClient | None = None,
 ) -> None:
     """Bulk insert allowlist rows. Caller canonicalizes the (key_a,
-    key_b) pair to (min, max). Empty short-circuits."""
+    key_b) pair to (min, max). Empty short-circuits. Under the Postgres authority, one
+    upsert in one transaction."""
     if not rows:
+        return
+    if pg.enabled():
+        await pg_conflict_allowlist.upsert(rows)
         return
     ch = ch or _default_client()
     await ch.insert(
@@ -367,8 +569,21 @@ async def allowlist_pairs(
     statement."""
     if not pairs:
         return {}
+    if pg.enabled():
+        rows = await pg_conflict_allowlist.pairs_of(org, namespace, pairs)
+    else:
+        rows = await _allowlist_pairs_ch(org, namespace, pairs, ch)
+    return {
+        (r["memory_key_a"], r["memory_key_b"]): (r["content_sha256_a"], r["content_sha256_b"])
+        for r in rows
+    }
+
+
+async def _allowlist_pairs_ch(
+    org: str, namespace: str, pairs: list[tuple[str, str]], ch: _CHClient | None
+) -> list[dict[str, Any]]:
     ch = ch or _default_client()
-    rows = await ch.query_all(
+    return await ch.query_all(
         """
         SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b
         FROM loom.conflict_allowlist FINAL
@@ -379,10 +594,6 @@ async def allowlist_pairs(
         """,
         params={"org": org, "ns": namespace, "pairs": pairs, "n": len(pairs)},
     )
-    return {
-        (r["memory_key_a"], r["memory_key_b"]): (r["content_sha256_a"], r["content_sha256_b"])
-        for r in rows
-    }
 
 
 async def pair_still_held(
@@ -397,7 +608,9 @@ async def pair_still_held(
 ) -> bool:
     """Whether one writer identity's live rows under the two keys hold the two texts
     with these stored content hashes. A row stored without a content hash matches no
-    text."""
+    text. Under Postgres the heads answer: loom.memory may trail an edit."""
+    if pg.enabled():
+        return await pg_memory.pair_still_held(org, namespace, key_a, sha256_a, key_b, sha256_b)
     ch = ch or _default_client()
     row = await ch.query_one(
         """
@@ -430,8 +643,9 @@ async def allowlist_exists(
     *,
     ch: _CHClient | None = None,
 ) -> bool:
-    """True iff a live allowlist row exists for (key_a, key_b). Caller
-    passes canonical (min, max) order; this function trusts that."""
+    """True iff a live ClickHouse allowlist row exists for (key_a, key_b). Caller passes
+    canonical (min, max) order; this function trusts that. The ClickHouse authority's
+    alone: under the Postgres authority `allowlist_remove` learns it from its delete."""
     ch = ch or _default_client()
     row = await ch.query_one(
         """
@@ -451,14 +665,21 @@ async def allowlist_remove(
     namespace: str,
     key_a: str,
     key_b: str,
-    audit_note: str,
-    when: datetime,
     *,
+    reason: str,
+    removed_by: str,
     ch: _CHClient | None = None,
-) -> None:
-    """Soft-delete: set tombstoned_at + append audit_note. Caller
-    passes canonical (min, max) pair."""
+) -> bool:
+    """Remove the live pair (key_a, key_b), passed in canonical (min, max) order; whether
+    one was there. Under ClickHouse the row is tombstoned with `unallow:<reason>:<by>`
+    appended to its reason; under the Postgres authority it is deleted, with no mutation
+    and no note: no reader reads a removed pair."""
+    if pg.enabled():
+        return await pg_conflict_allowlist.remove(org, namespace, key_a, key_b)
     ch = ch or _default_client()
+    # Checked first: the mutation does not say whether it matched a row.
+    if not await allowlist_exists(org, namespace, key_a, key_b, ch=ch):
+        return False
     await ch.execute(
         """
         ALTER TABLE loom.conflict_allowlist
@@ -473,21 +694,39 @@ async def allowlist_remove(
             "ns": namespace,
             "a": key_a,
             "b": key_b,
-            "ts": when,
-            "note": audit_note,
+            "ts": naive_utc_now(),
+            "note": f"unallow:{reason[:256]}:{removed_by[:128]}",
         },
     )
+    return True
+
+
+def allowlist_unstorable(org: str, namespace: str, key_a: str, key_b: str) -> bool:
+    """Whether the allowlist cannot hold the pair: under the Postgres authority a key
+    Postgres cannot index (`pg.unstorable_key`); ClickHouse holds any."""
+    return pg.enabled() and pg_conflict_allowlist.unstorable_pair(org, namespace, key_a, key_b)
+
+
+# The registry columns a write's conflict check reads.
+_WRITE_COLUMNS = (
+    "conflict_threshold",
+    "duplicate_threshold",
+    "default_conflict_policy",
+    "captured_conflict_policy",
+    "captured_conflict_confidence",
+)
 
 
 async def namespace_write_row(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> dict[str, Any]:
-    """The namespace row's three write-time conflict columns ({} when the
+    """The namespace row's write-time conflict columns, `_WRITE_COLUMNS` ({} when the
     namespace has no row)."""
+    if pg.enabled():
+        return await pg_registry.row(org, namespace, _WRITE_COLUMNS) or {}
     ch = ch or _default_client()
     row = await ch.query_one(
-        "SELECT conflict_threshold, duplicate_threshold, default_conflict_policy "
-        "FROM loom.namespaces FINAL "
+        f"SELECT {', '.join(_WRITE_COLUMNS)} FROM loom.namespaces FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
         params={"org": org, "ns": namespace},
     )
@@ -501,8 +740,25 @@ async def allowlisted_peers(
     hashes the pair holds: the one kept for `memory_key`, then the one kept for the
     peer. Both are '' on an exception by key. A confirmation that two definitions
     disagree exempts no write and is not read."""
+    if pg.enabled():
+        rows = await pg_conflict_allowlist.peers(org, namespace, memory_key)
+    else:
+        rows = await _allowlisted_peers_ch(org, namespace, memory_key, ch)
+    peers: dict[str, tuple[str, str]] = {}
+    for r in rows:
+        a, b = str(r["content_sha256_a"]), str(r["content_sha256_b"])
+        if r["memory_key_a"] == memory_key:
+            peers[r["memory_key_b"]] = (a, b)
+        else:
+            peers[r["memory_key_a"]] = (b, a)
+    return peers
+
+
+async def _allowlisted_peers_ch(
+    org: str, namespace: str, memory_key: str, ch: _CHClient | None
+) -> list[dict[str, Any]]:
     ch = ch or _default_client()
-    rows = await ch.query_all(
+    return await ch.query_all(
         """
         SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b
         FROM loom.conflict_allowlist FINAL
@@ -513,11 +769,3 @@ async def allowlisted_peers(
         """,
         params={"org": org, "ns": namespace, "k": memory_key},
     )
-    peers: dict[str, tuple[str, str]] = {}
-    for r in rows:
-        a, b = str(r["content_sha256_a"]), str(r["content_sha256_b"])
-        if r["memory_key_a"] == memory_key:
-            peers[r["memory_key_b"]] = (a, b)
-        else:
-            peers[r["memory_key_a"]] = (b, a)
-    return peers

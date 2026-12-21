@@ -226,7 +226,7 @@ def test_tracker_embedding_records_no_error_for_a_held_namespace(monkeypatch, er
         async def upstream_embeddings_populated(self, org: str, ns: str) -> bool:
             return False
 
-    namespaces = {"t-a": SimpleNamespace(org="acme")}
+    namespaces = [SimpleNamespace(org="acme", namespace="t-a")]
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.configured_namespaces", lambda: namespaces
     )
@@ -248,7 +248,7 @@ def test_tracker_embedding_records_no_error_for_a_held_namespace(monkeypatch, er
 def test_tracker_links_record_no_error_for_a_held_namespace(monkeypatch, error) -> None:
     from server.tracker.workers import links as w
 
-    namespaces = {"t-a": SimpleNamespace(org="acme", restricted=False)}
+    namespaces = [SimpleNamespace(org="acme", namespace="t-a", restricted=False)]
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.configured_namespaces", lambda: namespaces
     )
@@ -390,10 +390,17 @@ def test_a_held_commit_ends_the_entrys_pass_with_no_error(monkeypatch, error) ->
     monkeypatch.setattr("server.workers.cost_event.emit_worker_cost_event_for", lambda **k: None)
     result = ps.CodeIngestResult()
     cfg = SimpleNamespace(org="acme", namespace="code-a", git_dir="/x", label="a")
-    stream = ps.CommitStream(cfg, object(), "h", "w", ["c1", "c2"], result)
+    state: dict[str, str] = {}
+
+    class _Repo:
+        async def set_state(self, org: str, ns: str, key: str, value: str, **k: Any) -> None:
+            state[key] = value
+
+    stream = ps.CommitStream(cfg, _Repo(), "h", "w", ["c1", "c2"], result)
     stream._ctx = {}
     assert asyncio.run(stream.step(clock=None)) is False
-    assert not result.errors and stream.remaining == 0  # the watermark stays at "w"
+    assert not result.errors and stream.remaining == 0
+    assert state == {ps.SLICE_KEY: "w..c1:0"}  # the watermark stays at "w"
 
 
 @held
@@ -522,14 +529,20 @@ def test_a_bulk_write_answers_a_held_conflict_check(monkeypatch, error) -> None:
     monkeypatch.setattr(cf, "_resolve_threshold", threshold)
     entry = SimpleNamespace(memory_type="semantic", memory_key="k", valid_at=None)
     put = SimpleNamespace(
-        org="acme", namespace="n", agent="a", user_id="-", run_id="-", valid_at=None
+        org="acme",
+        namespace="n",
+        agent="a",
+        user_id="-",
+        session_id="-",
+        run_id="-",
+        valid_at=None,
     )
     with pytest.raises(type(error)):  # not "unchecked": the org's write is held
         asyncio.run(
             bulk_set._bulk_conflict_verdicts(
                 put,
                 [{}],
-                [(entry, "v", None, None, None)],
+                [(entry, "v", [], None, None)],
                 [(0, None, None, None)],
                 [[0.1]],
                 floors={},
@@ -567,7 +580,13 @@ def test_bisect_fusion_lets_a_held_embed_and_rerank_through(monkeypatch, error) 
     with pytest.raises(type(error)):  # not "window_unavailable" with no vector leg
         asyncio.run(
             bf._read_window(
-                _Window(), "acme", "t-a", versions=[], bounds=(None, None), text="crash"
+                _Window(),
+                "acme",
+                "t-a",
+                versions=[],
+                bounds=(None, None),
+                text="crash",
+                carried=(),
             )
         )
     with pytest.raises(type(error)):  # nor the weak path's wider window: `([], {})`
@@ -584,6 +603,7 @@ def test_bisect_fusion_lets_a_held_embed_and_rerank_through(monkeypatch, error) 
                 in_window=set(),
                 text="crash",
                 paths=[],
+                carried=(),
             )
         )
     monkeypatch.setattr(
@@ -592,7 +612,7 @@ def test_bisect_fusion_lets_a_held_embed_and_rerank_through(monkeypatch, error) 
     )
     pool = [bi.Candidate(pr_number=1, title="t", author="a", merged_at="", minor_version="")]
     with pytest.raises(type(error)):  # not "failed" with the fused order kept
-        asyncio.run(bf.rerank_stage(pool, text="crash", force=True))
+        asyncio.run(bf.rerank_stage(pool, text="crash", force=True, carried=()))
 
 
 @held

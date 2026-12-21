@@ -426,15 +426,21 @@ async def test_mcp_defaults_use_default_namespace_in_single_user(  # type: ignor
 ) -> None:
     """The blocking gap: an auth-off MCP/SDK caller must land in the SAME
     namespace the dashboard serves — not `personal-you`, and not a stale
-    `loom.user_state` row left by an old click in the namespace picker (no DB lookup at
-    all: get_client raising proves the resolution is static)."""
+    `loom.user_state` row left by an old click in the namespace picker. The one read
+    the resolution makes is the directory's soft-deleted namespaces, stubbed here with
+    none deleted; get_client raising proves it makes no other."""
+    import server.identity.app.namespace_kinds as nk
     from server.settings import settings
     from server.transport.mcp_identity import _caller_defaults
 
     def _boom() -> None:
-        raise AssertionError("single-user resolution must not touch ClickHouse")
+        raise AssertionError("single-user resolution reads nothing but the directory")
+
+    async def _none_deleted(org: str) -> frozenset[str]:
+        return frozenset()
 
     monkeypatch.setattr("server.core.ch.get_client", _boom)
+    monkeypatch.setattr(nk, "deleted", _none_deleted)
     with (
         patch.object(settings, "auth_required", False),
         patch.object(settings, "identity_provider", ""),

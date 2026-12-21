@@ -40,9 +40,9 @@ def test_revision_runs_posts_the_item_and_window_to_its_op() -> None:
             {
                 "org": "o",
                 "namespace": "n",
+                "limit": 3,
                 "kind": "document",
                 "key": "docs://guide",
-                "limit": 3,
                 "since": "2026-05-01T12:00:00+00:00",
                 "until": "2026-05-20T00:00:00Z",
             },
@@ -58,6 +58,17 @@ def test_revision_runs_sends_the_named_run_namespaces() -> None:
     assert named["run_namespaces"] == ["alice-home", "@me"]
     # An empty list is not sent: a server without the field names it in `ignored_args`.
     assert "run_namespaces" not in empty
+
+
+def test_revision_runs_by_report_sends_the_report_id_and_no_key() -> None:
+    """The server refuses a report beside a key or a kind the caller set, so the helper
+    sends neither, its default kind included."""
+    sent, out, answer = _sent(report_id="3f9a1c", limit=5)
+
+    assert sent == [
+        ("/v1/run.revision_runs", {"org": "o", "namespace": "n", "limit": 5, "report_id": "3f9a1c"})
+    ]
+    assert out is answer
 
 
 def test_revision_runs_sends_no_window_it_was_not_given() -> None:

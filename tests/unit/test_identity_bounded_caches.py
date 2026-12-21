@@ -37,7 +37,7 @@ def rule_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 async def test_past_its_cap_the_least_recent_namespaces_rules_read_again(
     rule_reads: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(hp._cache, "maxsize", 2)
+    monkeypatch.setattr(hp._cache, "_maxsize", 2)
     for ns in ("a", "b", "a", "c", "a", "c"):
         await hp.rules_for("o", ns)
     assert rule_reads == ["a", "b", "c"]
@@ -80,15 +80,40 @@ class _Ontology:
         self.reads.append(params["ns"])
         if self.clock is not None:
             self.clock[0] += self.seconds
-        return [{"name": "works at", "cardinality": "one"}]
+        return [
+            {
+                "kind": "relation_verb",
+                "name": "works at",
+                "status": "accepted",
+                "cardinality": "one",
+            }
+        ]
+
+
+class _Down(_Ontology):
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        await super().query_all(sql, params)
+        raise RuntimeError("TIMEOUT")
+
+
+async def test_a_failed_read_declares_no_cardinality_and_is_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _Down()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    assert await onto.load_relation_cardinality("o", "down") == {}
+    assert await onto.load_relation_cardinality("o", "down") == {}
+    assert ch.reads == ["down", "down"]
+    with pytest.raises(RuntimeError):
+        await onto.load_ontology("o", "down")
 
 
 async def test_past_its_cap_the_least_recent_namespaces_cardinality_reads_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ch = _Ontology()
-    monkeypatch.setattr(onto, "get_client", lambda: ch)
-    monkeypatch.setattr(onto._cardinality_cache, "maxsize", 2)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(onto._ontology_cache, "_maxsize", 2)
     for ns in ("a", "b", "a", "c", "a", "c"):
         await onto.load_relation_cardinality("o", ns)
     assert ch.reads == ["a", "b", "c"]
@@ -100,7 +125,7 @@ async def test_a_lowered_cardinality_ttl_reaches_an_entry_already_held(
     clock: list[float], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ch = _Ontology()
-    monkeypatch.setattr(onto, "get_client", lambda: ch)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(settings, "namespace_ontology_cardinality_ttl_s", 60.0)
     await onto.load_relation_cardinality("o", "a")
     monkeypatch.setattr(settings, "namespace_ontology_cardinality_ttl_s", 10.0)
@@ -113,7 +138,7 @@ async def test_cardinality_is_kept_its_ttl_from_the_reads_start(
     clock: list[float], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ch = _Ontology(clock, seconds=20.0)
-    monkeypatch.setattr(onto, "get_client", lambda: ch)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(settings, "namespace_ontology_cardinality_ttl_s", 60.0)
     await onto.load_relation_cardinality("o", "a")
     clock[0] += 39.9
@@ -122,3 +147,10 @@ async def test_cardinality_is_kept_its_ttl_from_the_reads_start(
     clock[0] += 0.2
     await onto.load_relation_cardinality("o", "a")
     assert ch.reads == ["a", "a"]
+
+
+def test_the_ontology_cache_keeps_its_name_and_size() -> None:
+    """`LOOM_PROCESS_CACHE_ENTRIES` sizes caches by name: the snapshot of relations and
+    entries kept the cardinality cache's."""
+    assert onto._ontology_cache.name == "identity.ontology_cardinality"
+    assert onto._ontology_cache.maxsize == 50_000

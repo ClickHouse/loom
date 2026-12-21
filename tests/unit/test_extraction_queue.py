@@ -26,7 +26,7 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
-from server.core.errors import ModelCallDeferred, ModelCallRefused
+from server.core.errors import ModelCallDeferred, ModelCallRefused, ProviderUnavailableError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, replayed_read_scope
 from server.llm.gateway import GatewayUnavailable
 from server.llm.identity import IdentityUnread
@@ -38,7 +38,9 @@ from server.memory.workers import extraction_queue as worker
 from server.observability import cost_accumulator, degradations
 from server.observability.budget import budget_snapshot
 from server.workers.status import get_registry
+from tests.fixtures.ledger_rows import insert_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.principals import principal
 
 
 class StubCH:
@@ -178,6 +180,24 @@ async def test_handler_defer_enqueue_failure_is_503(monkeypatch: pytest.MonkeyPa
     assert ei.value.detail["code"] == "EXTRACTION_QUEUE_UNAVAILABLE"
 
 
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_handler_defer_refused_by_the_queue_is_its_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request the queue refuses (content its writer deleted, a name the store cannot
+    hold) answers that refusal, not a 503 that invites a resend."""
+    import server.memory.app.extract.handler as mx
+    from server.core.errors import ValidationError
+
+    async def _enqueue(input, *, scope, rule_agent="", ch=None):
+        raise ValidationError("refused", reason="forgotten")
+
+    monkeypatch.setattr(q, "enqueue", _enqueue)
+    with pytest.raises(ValidationError, match="refused"):
+        await mx.handle_memory_set_from_messages(_input(defer=True))
+
+
 def test_defer_defaults_off() -> None:
     assert _input().defer is False
 
@@ -246,7 +266,9 @@ async def test_replay_runs_under_the_stored_scope_and_unbinds_after(
     seen: list[Any] = []
     before = customer.attribution()
 
-    async def _handler(input, *, rule_agent):
+    async def _handler(input, *, rule_agent, replayed):
+        # A replay has no token: it never settles capture review again.
+        assert replayed is True
         seen.append((request_scope(), customer.attribution(), writer_actor(), rule_agent))
         return MemorySetFromMessagesOutput()
 
@@ -272,6 +294,36 @@ async def test_replay_runs_under_the_stored_scope_and_unbinds_after(
     assert rule_agent == ("" if legacy else "writer")
     assert request_scope().narrowed is False, "the next replay starts unbound"
     assert customer.attribution() == before
+
+
+@pytest.mark.asyncio
+async def test_a_deferred_write_replays_under_its_tokens_capture_origin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import server.memory.app.extract.handler as mx
+    from server.auth.context import current_auth_var
+    from server.memory.api.models_bulk import MemorySetFromMessagesOutput
+    from server.memory.app.provenance import capture_origin
+
+    token = current_auth_var.set(principal(subject="sa:cc", capture_origin="claude-code"))
+    try:
+        payload, _, _ = q.payload_for(_input(), scope=WHOLE_NAMESPACE)
+    finally:
+        current_auth_var.reset(token)
+    assert json.loads(payload)[q.CAPTURE_ORIGIN_KEY] == "claude-code"
+    assert q.CAPTURE_ORIGIN_KEY not in queue.rebuild_input({"payload": payload}).model_dump()
+    seen: list[str] = []
+
+    async def _handler(input, *, rule_agent, replayed):
+        seen.append(capture_origin())
+        return MemorySetFromMessagesOutput()
+
+    monkeypatch.setattr(mx, "handle_memory_set_from_messages", _handler)
+    await queue.replay_row({"org": "o", "namespace": "n", "user_id": "-", "payload": payload})
+    plain, _, _ = q.payload_for(_input(), scope=WHOLE_NAMESPACE)
+    await queue.replay_row({"org": "o", "namespace": "n", "user_id": "-", "payload": plain})
+    assert seen == ["claude-code", ""]
+    assert capture_origin() == "", "the next write outside the replay carries none"
 
 
 def test_a_payload_queued_before_scopes_were_stored_replays_namespace_wide() -> None:
@@ -490,7 +542,7 @@ async def test_a_replay_with_a_fact_its_writer_deleted_ends_done_with_no_attempt
 
     wrote: list[str] = []
 
-    async def _fenced_write(bulk_input: Any) -> MemoryBulkSetOutput:
+    async def _fenced_write(bulk_input: Any, **_kw: Any) -> MemoryBulkSetOutput:
         scope = bulk_input.model_dump(exclude={"entries"})
         await refusals.check_clickhouse(
             ch, [refusals.content_policy_row(scope, e.value) for e in bulk_input.entries]
@@ -958,11 +1010,13 @@ async def test_a_replays_stored_row_is_spend_of_its_namespace_and_its_user(
     tables = ("agent_events", "agent_events_private", "agent_spend_hourly", "namespaces")
     ch = KeptCH(tmp_path, *(ddl(t) for t in tables))
     (row,) = (event.to_row() for event in emitted)
-    del row["args"]  # empty, the column's default: the local insert cannot type an empty map
-    await ch.insert("loom.agent_events", [row])
+    # typed by the table's columns: JSON inference reads `cost_by_model`'s tuples as arrays
+    ch.create(insert_sql("loom.agent_events", [row]))
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
 
     async def spent(user_id: str) -> tuple[float, float]:
-        read = await budget_snapshot("org-a", "one", user_id=user_id, read_uncapped=True, ch=ch)
+        read = await budget_snapshot("org-a", "one", user_id=user_id, for_status=True)
         return read.spent, read.user_spent
 
     assert await spent("user-s1") == (0.0015, 0.0015)
@@ -1119,6 +1173,33 @@ async def test_an_unreachable_provider_spends_no_attempt(
     assert written["last_error"].startswith("unreachable: ")
     # the wait the next attempt would have: the third's, 5 minutes
     assert timedelta(seconds=299) < written["lease_until"] - before <= timedelta(seconds=301)
+
+
+def _given_up(cause: BaseException) -> ProviderUnavailableError:
+    """What a model client raises once its retries end on `cause`."""
+    error = ProviderUnavailableError("the local model 'm' did not answer after its retries")
+    error.__cause__ = cause
+    return error
+
+
+@pytest.mark.asyncio
+async def test_a_provider_the_client_gave_up_on_is_judged_by_its_last_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+
+    ch = _replaying(monkeypatch, _given_up(_status_error(503)))
+    res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
+    assert (res.unreachable, res.failures) == (1, [])
+    assert ch.inserts[-1][1][0]["last_error"].startswith("unreachable: PROVIDER_UNAVAILABLE")
+
+    # The local model server's own read timeout spends an attempt, wrapped or not.
+    monkeypatch.setattr(settings, "llm_provider", "local")
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
+    local = httpx.Request("POST", "http://localhost:11434/v1/chat/completions")
+    _replaying(monkeypatch, _given_up(httpx.ReadTimeout("no reply", request=local)))
+    res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
+    assert res.unreachable == 0 and res.failures == ["q1: failed"]
 
 
 @pytest.mark.asyncio
@@ -1286,6 +1367,52 @@ async def test_a_held_replay_is_marked_held_with_its_reason_until_its_hold_ends(
     assert written["last_error"] == f"held: {error.code}: {error.message}"
     left = written["lease_until"] - before
     assert timedelta(seconds=hold - 1) < left <= timedelta(seconds=hold + 1)
+
+
+@pytest.fixture
+def at_limit(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Org `o` with a memories limit of 1, counted at 1, its early check run as under the
+    Postgres authority (the queue here is the ClickHouse fake)."""
+    from server.core import org_quota
+
+    async def counted(org: str, unit: str) -> int:
+        return 1
+
+    org_quota.reset()
+    monkeypatch.setattr(org_quota, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(org_quota, "counted_usage", counted)
+    org_quota.set_limit("o", org_quota.MEMORIES, 1)
+    yield org_quota
+    org_quota.reset()
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_after_the_extraction_spends_an_attempt(
+    monkeypatch: pytest.MonkeyPatch, at_limit: Any
+) -> None:
+    from server.core.errors import QuotaExceededError
+
+    # No commit of this process found the org at its limit: the extraction ran, and its
+    # facts did not fit.
+    error = QuotaExceededError("memories", 1, 0, 3, "2026-01-01T00:00:00+00:00")
+    ch = _replaying(monkeypatch, error)
+    res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
+    written = ch.inserts[-1][1][0]
+    assert (res.skipped, res.failures) == (0, ["q1: failed"])
+    assert (q.status_of(written), written["attempts"]) == (q.STATUS_FAILED, 3)
+    assert written["last_error"] == f"QUOTA_EXCEEDED: {error.message}"
+
+
+@pytest.mark.asyncio
+async def test_an_org_with_no_room_makes_no_extraction_call(
+    monkeypatch: pytest.MonkeyPatch, at_limit: Any
+) -> None:
+    ch = _replaying(monkeypatch, AssertionError("the extraction ran"))
+    at_limit.hold("o", at_limit.MEMORIES)  # a commit of this process was refused
+    res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
+    written = ch.inserts[-1][1][0]
+    assert (res.skipped, res.failures) == (1, [])
+    assert written["last_error"].startswith("held: QUOTA_EXCEEDED: this org holds 1 live memories")
 
 
 class _Queue:
@@ -1635,6 +1762,7 @@ class _RunWorld:
         self.heads: dict[str, Any] = {}
         self.revised: list[list[str]] = []
         self.reemitted: dict[str, list[dict[str, Any]]] = {}
+        self.versions: dict[str, int] = {}  # the version each key's memory row was written at
         self.retention_reads: list[dict[str, Any]] = []
 
     def write(self, n: int, **cols: Any) -> str:
@@ -1691,13 +1819,16 @@ class _RunWorld:
         self.revised.append(list(ids))
         for mid in ids:
             changed = dict(update(self.heads[mid]))
-            assert isinstance(changed.pop("version"), int)
+            self.versions[self.heads[mid].memory_key] = changed.pop("version")
             self.heads[mid] = self.heads[mid].model_copy(update=changed)
         return len(ids)
 
-    async def reemit_embedding_rows_for_key(self, *identity: str, **overrides: Any) -> int:
-        self.reemitted.setdefault(identity[-1], []).append(overrides)
-        return 1
+    async def reemit_embedding_rows_for_keys(
+        self, items: list[tuple[tuple[str, ...], dict[str, Any]]], **_: Any
+    ) -> int:
+        for identity, overrides in items:
+            self.reemitted.setdefault(identity[-1], []).append(overrides)
+        return len(items)
 
 
 @pytest.fixture
@@ -1714,7 +1845,7 @@ def run_world(monkeypatch: pytest.MonkeyPatch) -> Any:
         monkeypatch.setattr(run_handlers, "_now", lambda: REPLAYED_AT)
         monkeypatch.setattr(memory_repo, "write_versions_by_ids", world.write_versions_by_ids)
         monkeypatch.setattr(
-            memory_repo, "reemit_embedding_rows_for_key", world.reemit_embedding_rows_for_key
+            memory_repo, "reemit_embedding_rows_for_keys", world.reemit_embedding_rows_for_keys
         )
         return world
 
@@ -1730,7 +1861,7 @@ async def _replay(monkeypatch: pytest.MonkeyPatch, handler: Any, *, run_id: str 
     import server.memory.app.extract.handler as mx
     from server.memory.api.models_bulk import MemorySetFromMessagesOutput
 
-    async def stub(input: Any, *, rule_agent: str) -> MemorySetFromMessagesOutput:
+    async def stub(input: Any, *, rule_agent: str, replayed: bool) -> MemorySetFromMessagesOutput:
         assert input.run_id == run_id
         return MemorySetFromMessagesOutput(written=await handler())
 
@@ -1769,7 +1900,7 @@ async def test_rows_replayed_after_a_demoting_close_are_demoted_once(
 
     assert await _replay(monkeypatch, handler) == 2
     assert world.confidence() == {"k1": 0.4, "k2": 0.4}
-    assert world.reemitted == {"k2": [{"confidence": 0.4}]}
+    assert world.reemitted == {"k2": [{"confidence": 0.4, "version": world.versions["k2"]}]}
     # The retention read names the run and the one row this replay inserted, inside
     # the enqueuer's read scope.
     (read,) = world.retention_reads
@@ -1796,7 +1927,7 @@ async def test_rows_replayed_after_an_expiring_close_take_the_expiry(
     assert (late.expires_at, late.on_expire, late.confidence) == (expiry, "demote", 0.8)
     assert late.expire_reason == f"run {RUN} completed (retain=expire)"
     assert world.heads[_memory_id(1)].expires_at == closes_expiry
-    assert world.reemitted == {"k2": [{"expires_at": expiry}]}
+    assert world.reemitted == {"k2": [{"expires_at": expiry, "version": world.versions["k2"]}]}
 
 
 @pytest.mark.parametrize(
@@ -1867,7 +1998,7 @@ async def test_a_replay_keeps_a_pinned_late_row(
     assert await _replay(monkeypatch, handler) == 5
     assert world.confidence() == {"k2": 0.8, "k3": 0.8, "k4": 0.8, "k5": 0.8, "k6": 0.4}
     assert world.revised == [[_memory_id(6)]]
-    assert world.reemitted == {"k6": [{"confidence": 0.4}]}
+    assert world.reemitted == {"k6": [{"confidence": 0.4, "version": world.versions["k6"]}]}
 
 
 async def test_a_replay_whose_run_closes_mid_handler_demotes_once(
@@ -1909,7 +2040,7 @@ async def test_a_replay_whose_run_closes_mid_handler_demotes_once(
     )
     assert world.confidence() == {"k2": 0.4}
     assert world.revised == [[_memory_id(2)]]  # the close's write, and no second one
-    assert world.reemitted == {"k2": [{"confidence": 0.4}]}
+    assert world.reemitted == {"k2": [{"confidence": 0.4, "version": world.versions["k2"]}]}
 
 
 async def test_a_late_retention_that_fails_keeps_the_replays_count(

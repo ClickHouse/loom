@@ -1,0 +1,129 @@
+# promtool tests for rules/vector-index.rules.yaml, run by `make check-alerts` against the
+# rendered rules (scripts/gates/alerts_promtool.py). Every series carries the job a
+# release named loom in namespace loom exports under, and every attribute its
+# instrument records.
+rule_files:
+  - alerts.rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: a held build fires for the budget after 15 minutes, read by two processes
+    interval: 1m
+    input_series:
+      - series: loom_vector_index_builds_waiting{job="loom/loom.loom",instance="loom-workers-0:7",index="chunk_vectors",state="held"}
+        values: 0x5 1x40 0x30
+      - series: loom_vector_index_builds_waiting{job="loom/loom.loom",instance="loom-workers-1:7",index="chunk_vectors",state="held"}
+        values: _x10 1x15
+      - series: loom_vector_index_builds_waiting{job="loom/loom.loom",instance="loom-workers-0:7",index="chunk_vectors",state="queued"}
+        values: 3x75
+      - series: loom_vector_index_budget_used_bytes{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 500x75
+      - series: loom_vector_index_budget_bytes{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 800x75
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoomVectorIndexBudget
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LoomVectorIndexBudget
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              index: chunk_vectors
+            exp_annotations:
+              summary: "Vector index builds are held for the vector index memory budget"
+              description: "A build that filled its index would pass vector_index_memory_budget_bytes or its org's vector_index_memory_org_share_max, or the graphs already counted passed the budget. Searches of a held namespace scan until room comes back; ready indexes keep serving."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorindexbudget
+      - eval_time: 70m
+        alertname: LoomVectorIndexBudget
+        exp_alerts: []
+  - name: graphs past the budget fire with no build held
+    interval: 1m
+    input_series:
+      - series: loom_vector_index_budget_used_bytes{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 900x40
+      - series: loom_vector_index_budget_bytes{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 800x40
+      - series: loom_vector_index_builds_waiting{job="loom/loom.loom",instance="loom-workers-0:7",index="chunk_vectors",state="held"}
+        values: 0x40
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoomVectorIndexBudget
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LoomVectorIndexBudget
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: "Vector index builds are held for the vector index memory budget"
+              description: "A build that filled its index would pass vector_index_memory_budget_bytes or its org's vector_index_memory_org_share_max, or the graphs already counted passed the budget. Searches of a held namespace scan until room comes back; ready indexes keep serving."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorindexbudget
+  - name: a queue that stays six hours fires for its index, one that empties fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_vector_index_builds_waiting{job="loom/loom.loom",instance="loom-workers-0:7",index="memory_vectors",state="queued"}
+        values: 2x480
+      - series: loom_vector_index_builds_waiting{job="loom/loom.loom",instance="loom-workers-0:7",index="chunk_vectors",state="queued"}
+        values: 1x200 0 1x279
+    alert_rule_test:
+      - eval_time: 5h
+        alertname: LoomVectorBuildsQueued
+        exp_alerts: []
+      - eval_time: 7h
+        alertname: LoomVectorBuildsQueued
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              index: memory_vectors
+            exp_annotations:
+              summary: "memory_vectors has had builds queued for a build slot for 6 hours"
+              description: "Builds past vector_index_builds_in_flight, or vector_index_builds_in_flight_per_org for their org, wait as queued, and their namespaces' searches scan until they are built."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorbuildsqueued
+  - name: a replica that misses on most document reads, read by two lease holders
+    interval: 1m
+    input_series:
+      - series: loom_vector_index_document_reads{job="loom/loom.loom",instance="loom-workers-0:7",replica="ch-1"}
+        values: 40x60
+      - series: loom_vector_index_document_cache_misses{job="loom/loom.loom",instance="loom-workers-0:7",replica="ch-1"}
+        values: 30x60
+      - series: loom_vector_index_document_reads{job="loom/loom.loom",instance="loom-workers-1:7",replica="ch-1"}
+        values: 40x60
+      - series: loom_vector_index_document_cache_misses{job="loom/loom.loom",instance="loom-workers-1:7",replica="ch-1"}
+        values: 30x60
+      - series: loom_vector_index_document_reads{job="loom/loom.loom",instance="loom-workers-0:7",replica="ch-2"}
+        values: 40x60
+      - series: loom_vector_index_document_cache_misses{job="loom/loom.loom",instance="loom-workers-0:7",replica="ch-2"}
+        values: 1x60
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomDocumentIndexCacheMisses
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: LoomDocumentIndexCacheMisses
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              replica: ch-1
+            exp_annotations:
+              summary: Document searches on ClickHouse replica ch-1 average 0.75 vector index cache misses each
+              description: "A search misses once for each part whose graph the replica does not hold, and these miss more often than the threshold allows: the graphs do not stay in vector_similarity_index_cache_size, so searches load them again."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomdocumentindexcachemisses
+  - name: misses under the threshold, or on a replica under 20 reads, fire nothing
+    interval: 1m
+    input_series:
+      - series: loom_vector_index_document_reads{job="loom/loom.loom",instance="loom-workers-0:7",replica="ch-1"}
+        values: 40x60
+      - series: loom_vector_index_document_cache_misses{job="loom/loom.loom",instance="loom-workers-0:7",replica="ch-1"}
+        values: 16x60
+      - series: loom_vector_index_document_reads{job="loom/loom.loom",instance="loom-workers-0:7",replica="ch-2"}
+        values: 10x60
+      - series: loom_vector_index_document_cache_misses{job="loom/loom.loom",instance="loom-workers-0:7",replica="ch-2"}
+        values: 10x60
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: LoomDocumentIndexCacheMisses
+        exp_alerts: []

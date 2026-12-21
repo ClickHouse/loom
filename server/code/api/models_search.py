@@ -5,7 +5,7 @@ cross-agent grounded answer cache): input and output models.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -21,12 +21,16 @@ from server.code.api.models_common import (
     _drop_empty_lessons,
     _lead_namespaces,
     _LessonsOut,
+    _NamedNamespace,
     _ResultLessons,
     _trim_namespaces,
 )
 from server.code.domain.units import CodeUnit
+from server.core.content_tag import CONTENT
 from server.memory.domain.rerank_names import CodeSearchRerankName, RerankName
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 # ============================================================
 # code.search
@@ -37,7 +41,7 @@ from server.operations.base import MCP_HIDDEN
 QUERY_MAX_CHARS = 20000
 
 
-class CodeSearchInput(_CodeIdentity, _ResultLessons):
+class CodeSearchInput(_NamedNamespace, _ResultLessons, ReplyChars, PerItemInput):
     # The question, identifier or phrase to search for; a symbol-shaped query tries the
     # symbol table first (`route` says which path answered). A long one (a pasted issue
     # body) is clipped to QUERY_MAX_CHARS, never refused: the search keeps its rarest
@@ -95,8 +99,8 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
     )
     # Reranker over the fused pool: "" = the deployment default
     # (LOOM_CODE_SEARCH_RERANK_DEFAULT, for prose questions of its kinds), "none" = off
-    # for this request, "builtin:openai" / "builtin:cohere", "builtin:pick" (the listwise
-    # pick for an issue-shaped query), or the name of an endpoint in
+    # for this request, "builtin:openai" / "builtin:cohere" / "builtin:local", "builtin:pick"
+    # (the listwise pick for an issue-shaped query), or the name of an endpoint in
     # LOOM_RERANK_ENDPOINTS_JSON. A URL is refused. The listwise pick is one call of the
     # deployment's pick model (LOOM_CODE_SEARCH_PICK_MODEL; empty = the ranking stays as
     # it is): it reads the report against one line for each of the first 100 ranked units
@@ -210,10 +214,15 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
     # is authorized at VIEWER before anything runs; one refusal refuses the request. Not
     # combinable with `cursor` (a continuation pages ONE ranked pool). The served list
     # is re-budgeted to the request's token budget and a namespace past
-    # `code_search_fanout_timeout_ms` is dropped and named in `fanout.dropped`.
+    # `code_search_fanout_timeout_ms`, or past `deadline_ms` when that is shorter, is
+    # dropped and named in `fanout.dropped`.
     # `namespace`, when set and absent here, leads the list. Unset = one namespace and
     # no fan-out keys on the wire.
     namespaces: list[str] = Field(default_factory=list, max_length=8)
+    # A repository group (code.repo_group.list): every indexed member, all of which the
+    # caller must read, searched as `namespaces` is, up to 16 members. Exclusive with
+    # `namespaces`; `namespace`, when set, must be one of them.
+    repo_group: str = ""
 
     @field_validator("namespaces")
     @classmethod
@@ -262,7 +271,7 @@ class CodeSearchOutput(_LessonsOut):
     # title, ...}], prs: [{pr_number, title, author, merged_at, files, files_total,
     # role}], anchored: [{path, placed}], tokens}. Empty unless the history intent
     # fired.
-    history: dict[str, Any] = Field(default_factory=dict)
+    history: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # true = the server does not stand behind these results (they may still be listed);
     # `abstain_code` says why.
     abstain: bool = False
@@ -309,7 +318,7 @@ class CodeSearchOutput(_LessonsOut):
     # when the request's budget left the call no time, when the call failed or its
     # answer was not one line of at most 600 characters, and wherever `pick_confidence`
     # is empty.
-    pick_cause: str = ""
+    pick_cause: Annotated[str, CONTENT] = ""
     # Share (0-1) of the retrieval routes that ran and agreed: the primary hit, lexical and
     # vector legs sharing a top-10 chunk, a fuzzy-symbol hit; 1.0 on an exact symbol hit.
     route_agreement: float = 0.0
@@ -342,10 +351,11 @@ class CodeSearchOutput(_LessonsOut):
     # track_path diagnostic: {path, verdict, chunks, pool, best: {chunk_id, scope,
     # start_line, lexical_rank, vector_rank, lex_score, distance, served_rank},
     # lexical_floor, vector_ceiling}. Empty unless the request set track_path.
-    tracked: dict[str, Any] = Field(default_factory=dict)
+    tracked: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # Fan-out disclosure: {namespaces, interleave: "rank", timeout_ms, per_namespace:
-    # {ns: {ms, results, abstain, route, commit, trace_run_id}}, dropped: [ns...]}.
-    # Empty (and off the wire) unless the request named several namespaces.
+    # {ns: {ms, results, abstain, route, commit, trace_run_id}}, dropped: [ns...]}, and
+    # `repo_group` when the request named one. Empty (and off the wire) unless the
+    # request named several namespaces or a repository group of several members.
     fanout: dict[str, Any] = Field(default_factory=dict)
     # Caller-facing warning when retrieval is unavailable or vector indexing is
     # incomplete; empty when neither limitation applies.
@@ -369,7 +379,7 @@ class CodeSearchOutput(_LessonsOut):
 # ============================================================
 
 
-class CodeAskInput(_CodeIdentity):
+class CodeAskInput(_CodeIdentity, ReplyChars, PerItemInput):
     # The question to answer about the indexed code (grounded on a code.search of it).
     question: str = Field(min_length=1, max_length=2000)
     # True = a grounded server-side answer with citations, reused from the
@@ -378,7 +388,8 @@ class CodeAskInput(_CodeIdentity):
     synthesize: bool = True
     # Reranker for the retrieval: "" = the deployment default
     # (LOOM_CODE_SEARCH_RERANK_DEFAULT), "none" = off for this request, "builtin:openai" /
-    # "builtin:cohere", or the name of an endpoint in LOOM_RERANK_ENDPOINTS_JSON (not a URL).
+    # "builtin:cohere" / "builtin:local", or the name of an endpoint in
+    # LOOM_RERANK_ENDPOINTS_JSON (not a URL).
     rerank: RerankName = ""
     # Skip answer and pre-synthesis prompt-cache lookups without disabling writes
     # to the answer cache for eligible results.
@@ -402,7 +413,7 @@ class CodeAskOutput(BaseModel):
     coverage: Literal["", "full", "partial", "none"] = ""
     # The units the answer used (or was shown when none is cited): {path, start_line,
     # end_line, symbol, unit_id} each; the retrieved units when no answer is synthesized.
-    citations: list[dict[str, Any]] = Field(default_factory=list)
+    citations: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # cached = served from the answer cache | synthesized = answered now, or with no answer
     # when synthesize=false or the namespace is over its cost cap | abstained = no grounded
     # answer (`abstain_reason` says why).

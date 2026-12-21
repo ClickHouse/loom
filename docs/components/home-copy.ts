@@ -33,12 +33,12 @@ type HomeCopy = {
 
 export const homeCopy: Record<SiteLocale, HomeCopy> = {
   en: {
-    title: "Shared agent memory and code intelligence | ClickHouse Loom",
+    title: "ClickHouse Loom: memory for coding agents, linked to your code",
     description:
-      "Shared memory for Claude Code, Codex, Cursor, and autonomous agents. Recall lessons across sessions, find cited documents, and trace code.",
+      "ClickHouse Loom is an open-source, self-hosted memory server that a team's coding agents share. A lesson that names a function or file is linked to that code.",
     deployment: "Open source · Self-hosted on ClickHouse",
-    heading: "Shared memory for AI agents",
-    lead: "Give agents access to past decisions, cited documents, and the source code behind each lesson.",
+    heading: "ClickHouse Loom: memory for coding agents, linked to your code",
+    lead: "A team's coding agents share one server. A lesson that names a function or file stays linked to that code, including after it changes.",
     run: "Install Loom",
     product: "Explore the product",
     connect: "Connect coding agents",

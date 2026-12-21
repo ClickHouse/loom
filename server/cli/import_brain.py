@@ -7,6 +7,7 @@ import contextlib
 import logging
 from typing import Any
 
+from server.cli._client import run_notes
 from server.cli.import_recall import _make_writer, _OpHandlers
 
 log = logging.getLogger(__name__)
@@ -92,6 +93,7 @@ async def _brain_make_writer(args: argparse.Namespace) -> tuple[Any, Any]:
     return await _make_writer(args, _brain_inproc_ops, timeout_s=60.0)
 
 
+@run_notes()
 def _cmd_import_brain(args: argparse.Namespace) -> int:
     import asyncio
     import os

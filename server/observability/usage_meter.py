@@ -40,6 +40,7 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 from server.llm import customer
+from server.llm.identity import NAMES_NONE
 from server.observability import metrics
 from server.settings import settings
 
@@ -59,6 +60,10 @@ REQUEST_METERS = (
 COST = "provider.cost_nano_usd"
 COST_ESTIMATED = "provider.cost_estimated_nano_usd"
 METERS = (*REQUEST_METERS, COST, COST_ESTIMATED)
+# Revisions the publication lanes published per org and UTC hour, `pub.rows.<HH>`, under
+# the Postgres authority: what usage_cost_rollup splits the lanes' ClickHouse work in that
+# hour by. Not billed by itself.
+PUB_ROWS = "pub.rows"
 
 # The server decides how a flush is batched: correctness rests on the version alone, and
 # waiting for the insert keeps the answer synchronous, so the process learns whether it
@@ -116,11 +121,23 @@ def _today() -> date:
     return datetime.now(UTC).date()
 
 
-def add(org: str, meter: str, value: int) -> None:
-    """Add `value` to `org`'s `meter` for today (UTC, by this process's clock)."""
-    if value <= 0 or org in customer.NOT_AN_ORG:
+def published_meter(hour: int) -> str:
+    """The meter of the revisions published in UTC hour `hour` of a day."""
+    return f"{PUB_ROWS}.{hour:02d}"
+
+
+def count_published(org: str, n: int) -> None:
+    """Add `n` revisions a publication lane published for `org` to this hour's meter."""
+    now = datetime.now(UTC)
+    add(org, published_meter(now.hour), n, day=now.date())
+
+
+def add(org: str, meter: str, value: int, *, day: date | None = None) -> None:
+    """Add `value` to `org`'s `meter` for `day`, by default today (UTC, by this process's
+    clock)."""
+    if value <= 0 or org in NAMES_NONE:
         return
-    day = _today()
+    day = day or _today()
     key = (org, day, meter)
     with _lock:
         total = _totals.get(key)
@@ -188,7 +205,7 @@ def count_spend(dollars: float, *, estimated: bool) -> None:
     if not org:
         admitted = request_work.admitted_scope()
         org = admitted[0] if admitted is not None else ""
-    if org in customer.NOT_AN_ORG:
+    if org in NAMES_NONE:
         reason = SYSTEM if customer.is_system() else NO_ORG
     else:
         auth = current_auth()
@@ -389,6 +406,7 @@ def _give_up() -> None:
         log.error("usage_meter: final flush failed: %s", json.dumps(record, sort_keys=True))
 
 
-os.register_at_fork(after_in_child=reset)
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=reset)
 # A no-op when nothing is pending, and in a forked child it flushes only what the child added.
 atexit.register(flush_final)

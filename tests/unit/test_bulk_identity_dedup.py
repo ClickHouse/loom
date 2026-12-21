@@ -18,6 +18,7 @@ from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.app import bulk_set as _bulk_set_mod
 from server.memory.app import session_summary as _session_summary_mod
 from server.memory.app.extract import handler as mem_extract
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.observability import degradations
 from tests.unit import clickhouse_local
 from tests.unit.memory_rows import projection_row
@@ -42,7 +43,15 @@ class _StubCH:
             if self.keeper is None:
                 return []
             key, mid = self.keeper
-            return [{"head_sha": sha256_value(VALUE), "memory_key": key, "memory_id": mid}]
+            return [
+                {
+                    "head_sha": sha256_value(VALUE),
+                    "session_id": "s-old",
+                    "memory_key": key,
+                    "memory_id": mid,
+                    "head_tags": [],
+                }
+            ]
         return []
 
     async def insert(
@@ -414,7 +423,7 @@ async def test_under_postgres_a_keeper_clickhouse_does_not_hold_yet_is_found(
     monkeypatch.setattr(pg_memory, "unpublished_keepers", _unpublished)
     monkeypatch.setattr(pg_memory, "heads_by_keys", _heads)
     got = await bulk_set._bulk_identity_dupes(_ClickHouseHoldsNone(), _input())
-    assert got == {sha: ("just_written", "auth-just_written")}
+    assert got == {(sha, EVERYWHERE_KEY): ("just_written", "auth-just_written")}
     assert asked == [("test", "personal", "cursor", "u", [sha], scope)]
 
 
@@ -487,7 +496,7 @@ async def test_under_postgres_a_key_rewritten_a_moment_ago_keeps_its_new_bytes(
         _BulkSetEntry(memory_key="y", memory_type="semantic", value=new),
     ]
     got = await bulk_set._bulk_identity_dupes(_ClickHouseShowsTheOld(), batch)
-    assert got == {new_sha: ("k", "auth-k")}
+    assert got == {(new_sha, EVERYWHERE_KEY): ("k", "auth-k")}
 
 
 @pytest.mark.asyncio
@@ -529,7 +538,7 @@ async def test_under_postgres_a_keeper_delivered_between_the_two_reads_is_found(
     monkeypatch.setattr(pg_memory, "unpublished_keepers", _unpublished)
     monkeypatch.setattr(pg_memory, "heads_by_keys", _heads)
     got = await bulk_set._bulk_identity_dupes(_ClickHouseAfterTheDelivery(), _input())
-    assert got == {sha: ("k", "auth-k")}
+    assert got == {(sha, EVERYWHERE_KEY): ("k", "auth-k")}
 
 
 class _StubCHWithAheadHead(_StubCHWithLiveKey):

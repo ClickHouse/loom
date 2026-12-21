@@ -7,13 +7,15 @@ they may contain credentials or request headers.
 
 import asyncio
 import math
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import Literal
 
 import httpx
 
-from server.clients._http_errors import provider_error_code
-from server.core.errors import GatewayRequiredError
+from server.clients._http_errors import REFUSED_KEY_CODE, provider_error_code, refused_credentials
+from server.clients._retry import last_failure
+from server.core.errors import GatewayRequiredError, ProviderUnavailableError
 from server.core.llm_provider import provider_of
 from server.core.schema.vector_codec_ddl import codable
 from server.core.vectors import codes_state
@@ -24,6 +26,7 @@ from server.embedding.gemini import GeminiEmbedder
 from server.embedding.local import LocalEmbedder
 from server.embedding.openai import OpenAIEmbedder
 from server.insights.api.models_provider_setup import (
+    LLMSetup,
     ProviderCheck,
     ProviderSetupInput,
     ProviderValidation,
@@ -31,6 +34,8 @@ from server.insights.api.models_provider_setup import (
 from server.llm import customer, gateway
 from server.llm.anthropic import AnthropicLLMClient
 from server.llm.bedrock import BedrockLLMClient
+from server.llm.client import LLMClient
+from server.llm.local import LocalLLMClient
 from server.llm.openai import OpenAILLMClient
 from server.observability import provider_health
 from server.observability.genai import llm_stage
@@ -42,17 +47,26 @@ LOCAL_EXTRA_MISSING = (
 )
 
 
-async def _probe_llm(provider: str, model: str, key: str) -> None:
-    client = (
-        BedrockLLMClient(model)
-        if provider == "bedrock"
-        else (
-            AnthropicLLMClient(model, api_key=key)
-            if provider == "anthropic"
-            else OpenAILLMClient(model, api_key=key)
-        )
-    )
-    with llm_stage("provider_validation"), customer.system():
+@contextmanager
+def _raise_last_failure() -> Iterator[None]:
+    """The check names what the provider answered on the client's last try."""
+    try:
+        yield
+    except ProviderUnavailableError as e:
+        raise last_failure(e) from None
+
+
+async def _probe_llm(provider: str, model: str, key: str, base_url: str = "") -> None:
+    client: LLMClient
+    if provider == "local":
+        client = LocalLLMClient(model, base_url=base_url)
+    elif provider == "bedrock":
+        client = BedrockLLMClient(model)
+    elif provider == "anthropic":
+        client = AnthropicLLMClient(model, api_key=key)
+    else:
+        client = OpenAILLMClient(model, api_key=key)
+    with llm_stage("provider_validation"), customer.system(), _raise_last_failure():
         result = await client.complete(
             "This is a connection check. Reply with OK.",
             "Connection check.",
@@ -89,7 +103,7 @@ async def _probe_embedding(
         embed = GeminiEmbedder(model=model, dim=dimensions, api_key=key)._embed_one_raw
     # Bypass the vector cache: a cache hit would falsely validate an invalid key.
     # Also do not insert a validation-only vector into any data-plane table.
-    with customer.system():
+    with customer.system(), _raise_last_failure():
         vector = await embed("Loom provider connection check.")
     if len(vector) != dimensions or not all(math.isfinite(v) for v in vector):
         raise ValueError("invalid embedding dimensions or values")
@@ -109,9 +123,11 @@ async def _check(
     check = ProviderCheck(
         role=role, provider=provider, model=model, ready=False, code="provider_error"
     )
-    hosted = ("openai", "anthropic", "gemini", "compatible", "bedrock")
-    if provider not in hosted and (role, provider) != ("embedding", "local"):
+    if provider not in ("openai", "anthropic", "gemini", "compatible", "bedrock", "local"):
         check.code = "unsupported_provider"
+        return check
+    if role == "llm" and provider == "local" and not settings.local_llm_allowed(base_url):
+        check.code = "endpoint_not_allowed"
         return check
     keyless = provider in ("bedrock", "local") or (
         provider in ("openai", "anthropic", "compatible") and gateway.keyless()
@@ -121,12 +137,15 @@ async def _check(
         return check
     try:
         with provider_health.unrecorded():
-            # A local model's first check fetches its pinned files, each read of
-            # them bounded (`local_models`); a hosted check is one request.
-            deadline = None if provider == "local" else settings.provider_check_timeout_s
+            # Only the in-process embedder may need to fetch pinned files.
+            deadline = (
+                None
+                if (role, provider) == ("embedding", "local")
+                else settings.provider_check_timeout_s
+            )
             async with asyncio.timeout(deadline):
                 if role == "llm":
-                    await _probe_llm(provider, model, key)
+                    await _probe_llm(provider, model, key, base_url)
                 else:
                     await _probe_embedding(
                         provider, model, key, dimensions, base_url, send_dimensions
@@ -137,10 +156,12 @@ async def _check(
         check.code = "timeout"
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
-        # The body's error code only: its message can quote part of the key.
-        code = provider_error_code(exc)
+        # Gemini refuses a key with a 400 (refused_credentials).
+        refused = status == 400 and bool(refused_credentials(exc))
+        # An error code only, never the message, which can quote part of the key.
+        code = REFUSED_KEY_CODE if refused else provider_error_code(exc)
         check.detail = f"HTTP {status} ({code})" if code else f"HTTP {status}"
-        if status in (401, 403):
+        if status in (401, 403) or refused:
             check.code = "invalid_credentials"
         elif status == 404:
             check.code = "model_unavailable"
@@ -157,7 +178,7 @@ async def _check(
     except ImportError:
         # A local model on a server without the local-embedder extra, named in Loom's
         # own words; any other provider's import failure is the server's own.
-        if provider == "local":
+        if role == "embedding" and provider == "local":
             check.code = "unsupported_provider"
             check.detail = LOCAL_EXTRA_MISSING
         else:
@@ -170,6 +191,24 @@ async def _check(
     return check
 
 
+async def _check_llm(llm: LLMSetup, keys: Mapping[str, str]) -> list[ProviderCheck]:
+    models: set[tuple[str, str]] = {(llm.provider, llm.model)}
+    extra = [*llm.overrides.values(), *(llm.verification_models or [])]
+    # A job naming the main model stays on its provider, even for a hosted-looking name.
+    models.update((provider_of(model, llm.model, llm.provider), model) for model in extra)
+    return [
+        await _check(
+            "llm",
+            provider,
+            model,
+            keys.get(provider, ""),
+            0,
+            llm.base_url if provider == "local" else "",
+        )
+        for provider, model in sorted(models)
+    ]
+
+
 async def validate_providers(
     setup: ProviderSetupInput, existing_keys: Mapping[str, str]
 ) -> ProviderValidation:
@@ -180,17 +219,7 @@ async def validate_providers(
     """
     keys = dict(existing_keys)
     keys.update({name: value.get_secret_value() for name, value in setup.keys.items()})
-    models: set[tuple[str, str]] = {(setup.llm.provider, setup.llm.model)}
-    extra = list(setup.llm.overrides.values())
-    extra.extend(setup.llm.verification_models or [])
-    # The provider each job will run on, by the rule the runtime applies.
-    models.update(
-        (provider_of(model, setup.llm.model, setup.llm.provider), model) for model in extra
-    )
-    checks = [
-        await _check("llm", provider, model, keys.get(provider, ""), 0)
-        for provider, model in sorted(models)
-    ]
+    checks = await _check_llm(setup.llm, keys) if setup.llm else []
     embedding = setup.embedding
     if await codes_state.served_model_writes_coded() and not codable(embedding.dimensions):
         # The rebuild re-creates the coded vector tables at the new width.

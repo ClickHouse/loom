@@ -10,7 +10,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { forFileBody, lookupFileContext, teamRulesLine, teamRulesNamespace } from "../lib/file-context.mjs";
-import { CACHE_TTL_MS, cachePathFor, primaryNamespaceOf, readCache, resolveIndexedRepo } from "../lib/repo-scope.mjs";
+import { CACHE_TTL_MS, readCache } from "../lib/repo-due.mjs";
+import { cachePathFor, primaryNamespaceOf, resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const scope = { org: "clickhouse", namespace: "jdoe-ns", tags: ["project:ClickHouse", "repo:gh-1"] };
@@ -61,15 +62,35 @@ test("the hook asks for the team namespace when the cached repo entry has one", 
     path: "src/Interpreters/GraceHashJoin.cpp",
     tags: ["repo:gh-1"],
     token_budget: 300,
+    include_taken_up: true,
     extra_namespaces: ["code-clickhouse"],
   });
-  assert.deepEqual(calls[0].bound, { token: "t" });
+  // The scope names no repository, so the request names none either.
+  assert.deepEqual(calls[0].bound, { token: "t", headers: {} });
   assert.match(
     out.rendered,
     /^- Team rule \(by alice, 3 days ago\) \[constraint\]: .* \[id: rules\/join\/bucket_count\]$/m,
   );
   assert.match(out.rendered, /^- my\/grace_notes:/m);
   assert.deepEqual(out.rows, [], "this answer names no rows");
+});
+
+test("each lookup names its own scope's repository: nothing is left over from another directory", async () => {
+  const sent = [];
+  const post = async (_op, _body, opts) => {
+    sent.push(opts.headers);
+    return null;
+  };
+  const ask = (repo) =>
+    lookupFileContext({ scope: { ...scope, repo }, rel: "a.cpp", tokenBudget: 300, entry: null, repoIds, post });
+  await ask({ id: "0123456789", slug: "o/a" });
+  await ask(null);
+  await ask({ id: "abcdefabcd", slug: "o/b" });
+  assert.deepEqual(sent, [
+    { "X-Loom-Repo": "repo:0123456789", "X-Loom-Client": "claude-code" },
+    {},
+    { "X-Loom-Repo": "repo:abcdefabcd", "X-Loom-Client": "claude-code" },
+  ]);
 });
 
 test("no team namespace: the body names only the caller's namespace; no answer injects nothing", async () => {
@@ -87,6 +108,7 @@ test("no team namespace: the body names only the caller's namespace; no answer i
     path: "a.cpp",
     tags: ["repo:gh-1"],
     token_budget: 300,
+    include_taken_up: true,
   });
   const empty = await lookupFileContext({
     scope,
@@ -96,7 +118,7 @@ test("no team namespace: the body names only the caller's namespace; no answer i
     repoIds,
     post: async () => ({ total: 0, rendered: "" }),
   });
-  assert.deepEqual(empty, { rendered: "", rows: [] });
+  assert.deepEqual({ rendered: empty.rendered, rows: empty.rows }, { rendered: "", rows: [] });
 });
 
 test("resolveIndexedRepo caches the repository's primary namespace", async () => {
@@ -130,12 +152,15 @@ test("resolveIndexedRepo caches the repository's primary namespace", async () =>
   assert.equal(primaryNamespaceOf({}), "");
 });
 
-test("teamRulesLine: one primer line naming the namespace, empty when none", () => {
-  const line = teamRulesLine({ primary_namespace: "code-example-private" });
-  assert.match(line, /"code-example-private"/);
+test("teamRulesLine: one primer line naming the trunk for team rules and decisions, empty when none", () => {
+  const line = teamRulesLine("code-example-private");
+  assert.match(line, /"code-example-private", its trunk code namespace/);
+  assert.match(line, /memory\.set with files \+ tag constraint/);
+  // A member's viewer grant writes rules there, not decisions: a refused decision goes in the own namespace.
+  assert.match(line, /a maintainer records a choice settled for the team there \(decision\.record\)/);
+  assert.match(line, /refused for your role the choice goes in your own namespace/);
   assert.equal(line.includes("\n"), false);
-  assert.equal(teamRulesLine({}), "");
-  assert.equal(teamRulesLine(null), "");
+  assert.equal(teamRulesLine(""), "");
 });
 
 /** Run loom-file-context on an Edit of src/a.cpp in a checkout whose cached repo

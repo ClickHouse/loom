@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import {
-  claimStanding,
   canReadNamespace,
   deepLinkNamespace,
   isMemoryNamespace,
   isOwnPlace,
   isPersonalNamespace,
   isSelectableNamespace,
+  landableClaims,
   landingNamespace,
   landingTarget,
   needsMemoryNamespace,
@@ -16,6 +16,7 @@ import {
   WILDCARD_NAMESPACE,
   withReached,
 } from "./namespace";
+import { claimStanding } from "./namespaceUpdate";
 
 // The landing rule: saved pick if reachable → the user's own namespace → the first real
 // claim → nothing. `*` is never a name and a code index is never a memory identity.
@@ -48,6 +49,13 @@ describe("landingNamespace: the saved pick wins when it is still reachable", () 
 
   it("ignores a saved pick the user can no longer reach", () => {
     expect(landingNamespace("gone", ["team-b"], [])).toBe("team-b");
+  });
+
+  it("lands on no claim list_mine leaves out: a soft-deleted namespace a sign-in names for its take-back", () => {
+    const mine = [entry("team-b", { role: "jwt" })];
+    const claims = landableClaims(["vault", "team-b"], mine);
+    expect(claims).toEqual(["team-b"]);
+    expect(landingNamespace("vault", claims, mine)).toBe("team-b");
   });
 });
 

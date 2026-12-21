@@ -37,7 +37,7 @@ def _args_problem(args: argparse.Namespace) -> str:
         return "--cell names 1 to 32 of a-z, 0-9, -"
     if args.cell != settings.cell:
         return f"place runs with the cell's own configuration: set LOOM_CELL={args.cell}"
-    if settings.storage_authority != "postgres" or not settings.pg_dsn:
+    if not pg.enabled() or not settings.pg_dsn:
         return "place needs LOOM_STORAGE_AUTHORITY=postgres and the cell's LOOM_PG_DSN"
     if cell.named_org(args.org) is None:
         return "--org names a nonempty Postgres org"
@@ -46,9 +46,9 @@ def _args_problem(args: argparse.Namespace) -> str:
 
 async def _identity(conn: Any, name: str) -> tuple[str, dict[str, Any]]:
     """Read the full local cell state and this CLI's accepted configuration."""
-    from server.code.domain.index import repos
+    from server.boot import operator_orgs
 
-    cell.set_code_orgs(repos.operator_orgs)
+    cell.set_operator_orgs(operator_orgs)
     state, first = await cell.read_state_if_present(conn)
     if state != "enforced" or first != name:
         raise PlacementRefused(

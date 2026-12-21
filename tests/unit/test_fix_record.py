@@ -25,6 +25,7 @@ from server.memory.domain.extraction_prompts import (
     _CODING_SESSION_SYSTEM_PROMPT,
     _FIX_RECORD_RULES,
 )
+from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.llm_fake import ScriptedLLM
 
@@ -850,7 +851,7 @@ def test_the_rules_are_in_the_prompt_only_of_a_session_that_made_a_tested_change
     # The extractor keys it as any fact: a record left out is written under that key.
     assert '"key" as for any other fact' in _FIX_RECORD_RULES
     # The schema stays the last section, which is what a sweep's prompt takes.
-    assert slim_sweep_system_prompt(asked) == slim_sweep_system_prompt(plain)
+    assert slim_sweep_system_prompt(asked, "") == slim_sweep_system_prompt(plain, "")
     # A conversation is never asked for one.
     assert "FIX RECORD" not in _extraction_base_prompt(False, fix_record=True)
 
@@ -1071,6 +1072,38 @@ async def test_the_verifier_is_not_shown_the_record(monkeypatch: pytest.MonkeyPa
     assert replay.extracted_facts == [] and "Fixed in" in llm.calls[1].user
 
 
+@pytest.mark.asyncio
+async def test_a_loom_call_that_named_a_changed_definition_does_not_drop_the_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The session asked Loom for `parse_header` and went on to change it: the record
+    # names it between backticks, as every record names its definitions.
+    echo = {"key": "k", "value": "`parse_header` is defined in http/parse.py.", "tags": []}
+    rule = {"key": "db_mocks", "value": "The user never mocks the database.", "tags": []}
+    state = _capture()
+    state.session_values = ["parse_header"]
+    state.extracted_facts = [_record(), echo, rule]
+    state = await pipeline._REGISTRY["loom.drop_session_echoes"](state, {})
+    # The record follows the facts kept, as it does after the verifier.
+    assert state.extracted_facts == [rule, _record()] and state.skipped_session_echo == 1
+
+    # Nor does a memory the namespace holds under the name of one.
+    async def _held(state: pipeline_state.WorkflowState, tokens: set[str]) -> set[str]:
+        return {"parse_header"} & tokens
+
+    monkeypatch.setattr(pipeline, "_existing_keys_named", _held)
+    state.extracted_facts = [_record(), echo, rule]
+    state = await pipeline._REGISTRY["loom.drop_recall_echoes"](state, {})
+    assert state.extracted_facts == [rule, _record()] and state.skipped_recall_echo == 1
+    # A trajectory replay settles no record: a fact it tags as one is an echo like any.
+    replay = _capture()
+    replay.extra_tags = ["repo:r1"]
+    replay.session_values = ["parse_header"]
+    replay.extracted_facts = [_record()]
+    replay = await pipeline._REGISTRY["loom.drop_session_echoes"](replay, {})
+    assert replay.extracted_facts == []
+
+
 _NAMED = fix_record.Activity(
     edited=("http/parse.py",),
     commands=(_RUN,),
@@ -1168,15 +1201,31 @@ def test_a_file_the_sessions_edit_tool_did_not_write_names_no_definition() -> No
     assert stated is not None and stated["files"] == [f"http/a{i}.py" for i in range(6)]
 
 
+_RECORDED = fix_records._recorded
+
+
 async def _captured(
-    monkeypatch: pytest.MonkeyPatch, state: pipeline_state.WorkflowState, replies: list[str]
+    monkeypatch: pytest.MonkeyPatch,
+    state: pipeline_state.WorkflowState,
+    replies: list[str],
+    *,
+    held: bool = False,
+    asked: list[str] | None = None,
 ) -> tuple[pipeline_state.WorkflowState, ScriptedLLM]:
     """`state` through the extract step, its session's observations one passing test run
-    seen after the client's changed files were written."""
+    seen after the client's changed files were written, and its session one that holds a
+    fix record already or not (`held`); `asked` gets the session of each such reading."""
     llm = ScriptedLLM(replies, repeat_last=bool(replies))
 
     async def _steps(state: pipeline_state.WorkflowState) -> list[dict[str, Any]]:
         return [_at(_run(_PASS), 6)]
+
+    async def _held(state: pipeline_state.WorkflowState) -> bool:
+        if asked is not None:
+            asked.append(str(state.session_id))
+        return held
+
+    monkeypatch.setattr(fix_records, "_recorded", _held)
 
     async def _inherit(org: str, namespace: str) -> None:
         return None
@@ -1217,6 +1266,87 @@ async def test_a_session_whose_client_named_the_change_is_still_read_by_the_extr
 
 
 @pytest.mark.asyncio
+async def test_a_tested_change_the_extractor_wrote_no_record_of_is_stated_from_the_clients_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marked = ["fix-record", "code", "session-change"]
+    empty = json.dumps({"facts": []})
+    # The extractor kept nothing of the turns: the change whose tests passed is recorded.
+    state, llm = await _captured(monkeypatch, _named_capture(), [empty])
+    assert len(llm.calls) == 1 and "FIX RECORD" in llm.calls[0].system
+    (record,) = state.extracted_facts
+    assert (record["value"], record["tags"]) == (_STATED, marked)
+    # A record the checks refuse leaves its cause, and the stated record after it.
+    listed = f"{_WRONG}\nFixed in:\n- `parse_header` in http/parse.py"
+    state, _ = await _captured(monkeypatch, _named_capture(), [_reply(listed)])
+    assert [f["value"] for f in state.extracted_facts] == [_WRONG, _STATED]
+    # A session whose earlier capture left a record keeps that one: the stated record
+    # has the key of a record that names the same definitions, and states no cause.
+    state, _ = await _captured(monkeypatch, _named_capture(), [empty], held=True)
+    assert state.extracted_facts == []
+    # The session's records are read only for a record that would be stated: not when
+    # the extractor wrote one, and not when the client named no definition.
+    asked: list[str] = []
+    wrote = json.dumps({"facts": [_record()]})
+    state, _ = await _captured(monkeypatch, _named_capture(), [wrote], asked=asked)
+    assert [f["tags"][0] for f in state.extracted_facts] == ["fix-record"]
+    unnamed = _named_capture()
+    unnamed.changed_files = [(path, at, ()) for path, at, _ in unnamed.changed_files]
+    state, _ = await _captured(monkeypatch, unnamed, [empty], asked=asked)
+    assert state.extracted_facts == [] and asked == []
+    # A deployment that asks no extractor does not hold its record back: the record the
+    # session holds is a stated one, which a later capture of the session revises.
+    monkeypatch.setattr(pipeline.settings, "memory_extract_session_captures", False)
+    state, llm = await _captured(monkeypatch, _named_capture(), [], held=True, asked=asked)
+    assert [f["value"] for f in state.extracted_facts] == [_STATED]
+    assert llm.calls == [] and asked == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_session_holds_a_record_when_a_row_of_its_own_is_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from server.memory.store.rows import build_first_version_row
+
+    ch = KeptCH(tmp_path, ddl("memory"))
+    monkeypatch.setattr("server.memory.store.reads._default_client", lambda: ch)
+
+    def row(session: str, key: str, tags: list[str], **more: Any) -> dict[str, Any]:
+        own = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": session}
+        fact = {"memory_key": key, "memory_type": "semantic", "value": _STATED, "tags": tags}
+        stored = {"value_json": "{}", "content_sha256": "", "actor": "process:a", "version": 1}
+        return build_first_version_row({**own, **fact, **stored, **more}, now=_AT)
+
+    record = ["fix-record", "code"]
+    await ch.insert(
+        "loom.memory",
+        [
+            row("s", "fix_record_parse_header_0a1b2c3d", record),
+            # Another agent's record of the session, and a fact keyed like a record.
+            row("s-agent", "fix_record_parse_header_0a1b2c3d", record, agent="b"),
+            row("s-fact", "fix_record_notes", ["code"]),
+            # A fact of another capture kind that carries the tag under a key of its own.
+            row("s-tag", "request_init_none_header", record),
+            # A record its writer deleted is still the session's.
+            row("s-gone", "fix_record_parse_header_0a1b2c3d", record, tombstoned_at=_AT),
+        ],
+    )
+    sessions = ("s", "s-agent", "s-fact", "s-tag", "s-gone", "s-2")
+    held = [s for s in sessions if await _RECORDED(_capture(s))]
+    assert held == ["s", "s-gone"] and degradations.current() == []
+
+    # Records that cannot be read: no record is stated, and the capture goes on.
+    async def _unread(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("the store is away")
+
+    monkeypatch.setattr(fix_records.memory_repo, "list_by_namespace", _unread)
+    assert await _RECORDED(_capture("s-2")) is True
+    noted = "memory.set_from_messages: fix_record_unread (RuntimeError)"
+    assert degradations.current() == [noted]
+
+
+@pytest.mark.asyncio
 async def test_a_deployment_can_turn_the_model_calls_of_a_session_capture_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1241,7 +1371,7 @@ async def test_a_deployment_can_turn_the_model_calls_of_a_session_capture_off(
     async def _policy(state: pipeline_state.WorkflowState) -> str:
         return ""
 
-    async def _write(bulk: MemoryBulkSetInput) -> SimpleNamespace:
+    async def _write(bulk: MemoryBulkSetInput, **_kw: Any) -> SimpleNamespace:
         sent.append(bulk)
         return SimpleNamespace(written=[])
 

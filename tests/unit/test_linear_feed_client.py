@@ -8,6 +8,7 @@ import pytest
 
 from server.clients import linear
 from server.clients import linear_feed as client
+from server.clients.github_feed import FeedTokenRefused
 
 TEAM = "6f1d3c1e-2b9a-4c47-9a2e-0d6f2f1b8a11"
 SINCE = datetime(2025, 1, 2, tzinfo=UTC)
@@ -115,6 +116,94 @@ async def test_refusal_never_quotes_the_body_or_follows_a_redirect(transport, st
         await http.aclose()
     assert str(error.value) == f"Linear feed {label}"
     assert "private-canary" not in str(error.value) and len(calls) == 1
+    # Only the refused key is the refused-credential class: a 403 or a rate limit is not.
+    assert isinstance(error.value, FeedTokenRefused) is (status == 401)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"data": {"viewer": {"id": "made-up"}}},
+        {"errors": [{"message": "Entity not found: Document"}]},
+        {"errors": [{"message": "made-up", "extensions": {"type": "RATELIMITED"}}]},
+    ],
+    ids=["data", "a not-found error", "a rate-limit error"],
+)
+@pytest.mark.usefixtures("draw_scope")
+async def test_a_redirect_is_an_error_for_a_read_that_is_not_strict(transport, body):
+    """Fails when a read that passes no `strict`, answered a redirect, takes the `data`
+    of the redirect's body as its answer, or reads an error class from that body: the
+    sync takes `NotFound` as the tracker saying the object is gone."""
+    calls, replies, _, http = transport
+    replies.append(
+        httpx.Response(302, json=body, headers={"location": "https://elsewhere.example"})
+    )
+    try:
+        with pytest.raises(linear.LinearError) as error:
+            await linear.graphql(
+                "lin_api_secret", "query { viewer { id } }", {}, "viewer", max_bytes=10_000
+            )
+    finally:
+        await http.aclose()
+    assert type(error.value) is linear.LinearError
+    assert (error.value.reason, error.value.status) == ("http_302", 302)
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,body",
+    [
+        (401, {"errors": [{"message": "private-canary-secret"}]}),
+        (
+            400,
+            {
+                "errors": [
+                    {
+                        "message": "private-canary-secret",
+                        "extensions": {"code": "AUTHENTICATION_ERROR"},
+                    }
+                ]
+            },
+        ),
+        (
+            200,
+            {
+                "errors": [
+                    {
+                        "message": "private-canary-secret",
+                        "extensions": {"type": "authentication error"},
+                    }
+                ],
+                "data": None,
+            },
+        ),
+    ],
+    ids=["http-401", "code-on-a-400", "type-on-a-200"],
+)
+async def test_a_key_the_api_refuses_is_the_refused_credential_error(transport, status, body):
+    calls, replies, _, http = transport
+    replies.append(httpx.Response(status, json=body))
+    try:
+        with pytest.raises(FeedTokenRefused) as error:
+            await client.team("lin_api_secret", "ENG")
+    finally:
+        await http.aclose()
+    assert str(error.value) == "Linear feed CredentialRefused"
+    assert "private-canary" not in str(error.value) and len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_string_that_cannot_be_a_key_is_refused_before_any_request(transport):
+    calls, _, _, http = transport
+    try:
+        with pytest.raises(FeedTokenRefused) as error:
+            await client.team("bad key", "ENG")
+    finally:
+        await http.aclose()
+    assert str(error.value) == "Linear feed CredentialRefused"
+    assert not calls
 
 
 @pytest.mark.asyncio

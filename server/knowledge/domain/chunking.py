@@ -1,18 +1,34 @@
-"""Structure-aware chunking for the knowledge plane.
+"""Structure-aware chunking for the knowledge plane, in windows of the embedder's tokens.
 
 A length window cut across a heading mixes two sections and throws away the
 one piece of global structure a document carries for free. Here a document
 is first split on its headings (Markdown ATX `#..######`, Setext underlines,
 and HTML `<h1>..<h6>`) into sections, each carrying the breadcrumb of
-headings above it, and only then windowed *inside* each section with the
-configured size and stride. A document with no headings is windowed over its
-whole text.
+headings above it, and only then windowed *inside* each section. A document
+with no headings is windowed over its whole text.
 
-Each chunk records its section path, depth and ordinal in `meta`, which the
-ingest path stores as `chunk_metadata`. Its breadcrumb, with the document title
-and description, is the chunk's context (`chunk_context`): stored as the
-chunk's `context`, it heads the embedded text and is scored by the lexical leg.
-The stored `content` is the chunk text alone, so snippets read as plain text.
+A window is sized in the serving embedder's tokens (`window_plan`): it holds at most its
+budget by the embedder's own count of the text it embeds, its context included, so no
+window passes the embedder's limit. Its end steps back to a paragraph, line, sentence or
+word boundary near the longest end that fits, and the next window starts a share of its
+length later (`stride_share`), past the word it would split.
+
+A chat's or a transcript's windows hold whole turns instead: each starts at a turn's
+start and ends at the next one's, the next window starts a share of its turns later, and a
+turn too long for a window is cut into windows of its own. Each window's context ends with
+the speakers it holds (`Speakers: A, B`).
+
+Passages the original file hid (`apart`) are chunked on their own and never
+read for headings, so a chunk is wholly hidden or wholly visible and hidden
+text titles no section.
+
+Each chunk records where it starts (its first character and line), its section path,
+depth and ordinal, its token count and the document's content class in `meta`, which the
+ingest path stores as `chunk_metadata`. Its breadcrumb, with the document title and
+description, is the chunk's context (`chunk_context`, cut to at most half a window when
+it is longer): stored as the chunk's `context`, it heads the embedded text and is scored
+by the lexical leg. The stored `content` is the chunk text alone, so snippets read as
+plain text.
 
 Pure and I/O-free.
 """
@@ -20,30 +36,92 @@ Pure and I/O-free.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from typing import TypedDict
+import sys
+from bisect import bisect_right
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from functools import cache
+from typing import Final, TypedDict
 
-# The closing `#` run is stripped in `_without_closing_hashes` (a pattern tail
-# backtracks on long blanks); a bare `#` is an empty heading, `#hashtag` none.
-# Indented up to three spaces.
-_ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*)|[ \t]*\r?)$")
-# Indented up to three spaces (a tab is four columns); `\r?`: a CRLF line keeps its `\r`.
-_SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*\r?$")
-_HTML_H = re.compile(r"^\s*<h([1-6])[^>]*>(.*?)</h\1>\s*$", re.IGNORECASE)
-_FENCE_RUN = re.compile(r"^\s*(`{3,}|~{3,})")
+from server.core.hashing import sha256_text
+from server.core.token_counter import TRUNCATION_MARK, TokenCounter, fit_text, longest_fit
+from server.knowledge.domain.content_class import ContentClass
+from server.knowledge.domain.discussion import TurnMap, speakers_of
+from server.knowledge.domain.doc_lines import line_feeds, line_of
+from server.knowledge.domain.hidden_text import blank_ranges
+from server.knowledge.domain.section_split import (
+    SEPARATOR,
+    Section,
+    blank_markers,
+    detect_sections,
+)
+
+# The share of the embedder's limit a window keeps free: Loom's count and the provider's
+# can differ by a few tokens.
+WINDOW_MARGIN: Final = 0.1  # not a setting: a bound on tokenizer drift
+HEADER_MAX_SHARE: Final = 0.5  # not a setting: a context holds at most half a window
+SNAP_SHARE: Final = 0.15  # not a setting: how far back a window's end looks for a boundary
+MAX_CHARS_PER_TOKEN: Final = 128  # not a setting: bounds one window's search, never its fit
+MIN_WINDOW_TOKENS: Final = 32  # not a setting: the window settings' lower bound
+MAX_HEADER_SPEAKERS: Final = 8  # not a setting: a context names at most 8, then "and N more"
+_FIRST_CHARS_PER_TOKEN: Final = 4.0  # the first window's guess; later ones use the last's
+# Where a window's end steps back to, best first: past a blank line, a line end, a
+# sentence end, a space, a CJK comma.
+_BOUNDARIES: Final = tuple(
+    re.compile(p) for p in (r"\n\n", r"\n", r"[.!?] |[。！？]", r"\s", r"[、，]")
+)
+_SPACE: Final = re.compile(r"\s")
 
 
-def fence_marker(line: str) -> str:
-    """The fence `line` opens (its run of backticks or tildes), or ''. A backtick
-    fence's info string holds no backtick: "```js``` is inline" opens nothing.
-    Checked after the match, not by a lookahead the run would backtrack into."""
-    m = _FENCE_RUN.match(line)
-    if m is None or (m.group(1)[0] == "`" and "`" in line[m.end() :]):
-        return ""
-    return m.group(1)
+@dataclass(frozen=True, slots=True)
+class TurnSpan:
+    """One turn of a chat or a transcript: its characters, `char_end` exclusive, and who
+    spoke it."""
+
+    char_start: int
+    char_end: int
+    speaker: str
 
 
-SEPARATOR = " > "
+@dataclass(frozen=True, slots=True)
+class Window:
+    """One window of a planned text, in its offsets (`end` exclusive)."""
+
+    start: int
+    end: int
+    # The context the window was counted with (`fit_header`): what is stored and embedded
+    # before its text.
+    header: str
+    # Context and text as `embedding_text` joins them, by the embedder's own count.
+    tokens: int
+    # The speakers of the turns it holds (`speakers_of`: one per name, in its first
+    # spelling), in the order they first speak; () when it holds no turn with a label.
+    speakers: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class WindowSpec:
+    """How one document is windowed: by whose count, into how many tokens, how far apart,
+    and with which title and description in each window's context."""
+
+    counter: TokenCounter
+    budget_tokens: int
+    stride_share: float
+    content_class: ContentClass
+    title: str = ""
+    description: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class TextShape:
+    """What decides a text's windows besides the text."""
+
+    title: str = ""
+    description: str = ""
+    mime_type: str = ""
+    name: str = ""  # the original file name, else the source_uri
+    kind: str = ""  # the discussion kind: "chat", "meeting" or ""
+    turns: tuple[TurnSpan, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -53,7 +131,18 @@ class Chunk:
     section_path: tuple[str, ...] = ()
     section_depth: int = 0
     section_idx: int = 0
+    # Where the chunk's text starts in the document's text and the line it starts on.
     char_start: int = 0
+    line_start: int = 1
+    # The context embedded before the text (`chunk_context`, cut to fit), the tokens of
+    # both by the embedder's count, and the document's content class; unset ("" and 0)
+    # for a chunk no window plan made.
+    context: str = ""
+    tokens: int = 0
+    content_class: str = ""
+    # The speakers of the turns a chat's or a transcript's chunk holds, as the text shows
+    # them, in the order they first speak.
+    speakers: tuple[str, ...] = ()
 
     @property
     def breadcrumb(self) -> str:
@@ -66,14 +155,26 @@ class Chunk:
 
     @property
     def meta(self) -> dict[str, object]:
-        if not self.section_path:
-            return {}
-        return {
-            "section_path": list(self.section_path),
-            "section_depth": self.section_depth,
-            "section_idx": self.section_idx,
-            "char_start": self.char_start,
-        }
+        out: dict[str, object] = {"char_start": self.char_start, "line_start": self.line_start}
+        if self.section_path:
+            out |= {
+                "section_path": list(self.section_path),
+                "section_depth": self.section_depth,
+                "section_idx": self.section_idx,
+            }
+        if self.content_class:
+            out |= {"content_class": self.content_class, "tokens": self.tokens}
+        if self.speakers:
+            out["speakers"] = list(self.speakers)
+        return out
+
+
+def turn_spans(turn_map: TurnMap | None) -> tuple[TurnSpan, ...]:
+    """Each turn of `turn_map` as its characters and its speaker's label as the text shows
+    it ('' when none), in text order; () for no map."""
+    if turn_map is None:
+        return ()
+    return tuple(TurnSpan(t.char_start, t.char_end, t.speaker) for t in turn_map.turns)
 
 
 def chunk_context(title: str, description: str, breadcrumb: str) -> str:
@@ -90,319 +191,359 @@ def embedding_text(context: str, text: str) -> str:
     return f"{context}\n\n{text}" if context else text
 
 
-@dataclass
-class Section:
-    path: tuple[str, ...]
-    depth: int
-    start: int  # char offset of the section body (after the heading line)
-    end: int = 0  # exclusive
-    idx: int = 0
-    lines: list[str] = field(default_factory=list)
+def embed_input_digest(text: str) -> str:
+    """A chunk row's `embed_input_sha256`: the sha256 of its embedding input `text`
+    (`embedding_text`), the key a write looks a stored vector up by. A change here makes
+    every stored vector miss."""
+    return sha256_text(text)
 
 
-# The inline HTML a heading carries; any other `<...>` (`<your token>`,
-# `Promise<T extends Base>`) is text.
-_INLINE = "a|abbr|b|br|code|del|em|i|img|ins|kbd|mark|picture|s|small|source|span|strong|sub|sup|u"
-# Lowercase only, as Markdown writers spell tags: `Into<S>` and `Option<A>` are text.
-# A tag name ends at a space, `/` or `>`: `Map<a, b>` is text.
-_PAIRED_TAG = re.compile(rf"<({_INLINE})(?=[\s/>])[^>]*>([^<]*)</\1>")
-_LONE_TAG = re.compile(rf"</?(?:{_INLINE})(?=[\s/>])[^>]*>")
-# An autolink (`<https://example.com>`): its URL is the text.
-_AUTOLINK = re.compile(r"<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*)>")
-# A code span opens and closes on backtick runs of one length: ``a`b`` is `a`b`.
-_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
-# A marker alone on its line (`-`, `1.`) is an empty item.
-_LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d{1,9}[.)])(?:\s+|$)")
-# The tags that open an HTML block (CommonMark's block start condition 6).
-_BLOCK_TAGS = (
-    "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|"
-    "details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|"
-    "h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|"
-    "optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|"
-    "tr|track|ul"
-)
-# The start of an HTML block, by CommonMark's start condition: 1-5 (a raw-text
-# tag, `<!--`, `<?`, `<![CDATA[`, `<!X`) end on the line holding their end
-# marker, 6 (a block-level tag) and 7 (a line holding one open or closing tag)
-# at a blank line. A tag name is CommonMark's (letters, digits, `-`: `<YOUR_KEY>`
-# is text); its attributes are one `[^>]*` run, so the pattern stays linear.
-_HTML_OPEN = re.compile(
-    r"^ {0,3}(?:<(?P<raw>pre|script|style|textarea)(?=[\s>]|$)|(?P<comment><!--)"
-    r"|(?P<pi><\?)|(?P<cdata><!\[CDATA\[)|(?P<decl><![A-Za-z])"
-    rf"|(?P<block></?(?:{_BLOCK_TAGS})(?=[\s/>]|$))"
-    r"|(?P<tags></?[A-Za-z][A-Za-z0-9-]*(?:[\s/][^>]*)?>[ \t]*\r?$))",
-    re.IGNORECASE,
-)
-_HTML_END = {"comment": "-->", "pi": "?>", "cdata": "]]>", "decl": ">"}
+def fit_header(header: str, counter: TokenCounter, budget_tokens: int) -> str:
+    """`header` as a window of `budget_tokens` carries it: cut with the truncation mark to
+    at most HEADER_MAX_SHARE of the budget (`fit_text`), so every window has room for
+    text. The cut header is the one stored and embedded."""
+    if not header:
+        return header
+    return fit_text(header, counter, int(budget_tokens * HEADER_MAX_SHARE))[0]
 
 
-def _html_block(line: str) -> tuple[str, bool] | None:
-    """(the text that ends the HTML block `line` opens, on this line or a later
-    one, '' for a blank line; whether it may interrupt a paragraph, which a line
-    of only tags may not), or None when `line` opens none."""
-    m = _HTML_OPEN.match(line)
-    if not m:
-        return None
-    kind = m.lastgroup or ""
-    if kind == "raw":
-        return f"</{m.group('raw').lower()}>", True
-    return _HTML_END.get(kind, ""), kind != "tags"
+def _speakers_line(speakers: tuple[str, ...]) -> str:
+    """`Speakers: A, B` naming `speakers` (distinct labels, in the order they first speak),
+    at most MAX_HEADER_SPEAKERS and then how many more; '' for none."""
+    if not speakers:
+        return ""
+    line = "Speakers: " + ", ".join(speakers[:MAX_HEADER_SPEAKERS])
+    more = len(speakers) - MAX_HEADER_SPEAKERS
+    return f"{line} and {more} more" if more > 0 else line
 
 
-# A thematic break (`***`, `- - -`, `___`): a rule, never a heading's title.
-_THEMATIC_BREAK = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*\r?$")
-# A matched `*`/`**` pair: a lone `*` (`2 * 3`, `*args`) stays, and underscores
-# are left alone, since `__init__` and `max_rows` are names far more often than emphasis.
-_EMPHASIS = re.compile(r"(?<![\w*])(\*{1,3})(?=\S)([^*]+?)(?<=\S)\1(?![\w*])")
-# Characters of a heading line its markup is read in (the rest is kept as written),
-# so the title patterns above stay bounded.
-_TITLE_MAX = 500  # not a setting: a bound on hostile input, not a tuning knob
+def _fit_context(
+    header: str, speakers: tuple[str, ...], counter: TokenCounter, budget_tokens: int
+) -> str:
+    """`header` and then the line naming `speakers` (`_speakers_line`), in at most half a
+    window: where `fit_header` would cut the line off the tail, this cuts `header` before
+    it, so the context names every speaker its window holds. The line is cut only when it
+    alone passes half a window."""
+    line = _speakers_line(speakers)
+    if not header or not line:
+        return fit_header(header or line, counter, budget_tokens)
+    whole, cap = f"{header}\n{line}", int(budget_tokens * HEADER_MAX_SHARE)
+    if (n := counter.count_tokens(whole)) <= cap:
+        return whole
+    tail = f"{TRUNCATION_MARK}\n{line}"
+    k = longest_fit(
+        lambda k: counter.count_tokens(header[:k] + tail) <= cap,
+        -1,
+        len(header),
+        len(header) * cap // n,
+    )
+    return header[:k] + tail if k >= 0 else fit_text(line, counter, cap)[0]
 
 
-def _clean_title(raw: str) -> str:
-    """A heading's text without its markup: inline HTML tags (not other `<...>`
-    text), code backticks (not the code), and matched `*` emphasis outside code
-    (not a lone `*`, and never an underscore), and a trailing heading-id
-    attribute (`{#anchor}`). The markup is read in the first `_TITLE_MAX`
-    characters; the rest is kept as written."""
-    text = _without_anchor(raw.strip())
-    head, rest = text[:_TITLE_MAX], text[_TITLE_MAX:]
-    # Code spans stand aside as placeholders while the markup around them goes,
-    # so `**The `foo` option**` loses its emphasis and keeps `foo` as written.
-    codes: list[str] = []
-
-    def aside(m: re.Match[str]) -> str:
-        codes.append(m.group(2))
-        return f"\x00{len(codes) - 1}\x00"
-
-    cleaned = _markup_out(_CODE_SPAN.sub(aside, head.replace("\x00", "")))
-    cleaned = re.sub("\x00(\\d+)\x00", lambda m: codes[int(m.group(1))], cleaned)
-    return " ".join((cleaned + rest).split())
+def _clipped(turns: Sequence[TurnSpan], start: int, end: int) -> list[TurnSpan]:
+    """The turns that share a character with `[start, end)`, clipped to it and shifted so
+    that `start` is 0."""
+    return [
+        TurnSpan(max(t.char_start, start) - start, min(t.char_end, end) - start, t.speaker)
+        for t in turns
+        if t.char_start < end and t.char_end > start and t.char_start < t.char_end
+    ]
 
 
-def _without_anchor(text: str) -> str:
-    """`Title {#anchor}` without its anchor."""
-    start = text.rfind("{#")
-    if text.endswith("}") and start >= 0 and "}" not in text[start:-1]:
-        return text[:start].rstrip()
-    return text
-
-
-def _without_closing_hashes(body: str) -> str:
-    """An ATX heading's text: without trailing blanks or `\r`, nor a closing `#`
-    run that a blank precedes (`## Closed ##`; `## Using C#` keeps its `#`)."""
-    body = body.rstrip(" \t\r")
-    bare = body.rstrip("#")
-    if bare != body and (not bare or bare[-1] in " \t"):
-        body = bare.rstrip(" \t")
-    return body
-
-
-def _markup_out(text: str) -> str:
-    """Inline HTML, autolink brackets and `*` emphasis out of heading text outside
-    code."""
-    text = _AUTOLINK.sub(r"\1", text)
-    text = _LONE_TAG.sub(" ", _PAIRED_TAG.sub(r"\2", text))
-    # Twice: the inner pair of `**a *b* c**` goes first, then the outer.
-    return _EMPHASIS.sub(r"\2", _EMPHASIS.sub(r"\2", text))
-
-
-def closes_fence(line: str, opener: str) -> bool:
-    """Whether `line` closes the fence `opener` opened: a run of the same
-    character at least as long, and nothing else on the line."""
-    run = line.strip()
-    return len(run) >= len(opener) and set(run) == {opener[0]}
-
-
-def _atx_line(line: str) -> tuple[int, str] | None:
-    """(depth, text before cleanup) of an ATX heading line, the text `''` for an
-    empty heading such as `# #`; None when `line` is no ATX heading."""
-    m = _ATX.match(line)
-    return (len(m.group(1)), _without_closing_hashes(m.group(2) or "")) if m else None
-
-
-def _heading_at(lines: list[str], i: int) -> tuple[int, str, int]:
-    """(depth, title, lines consumed) of a heading starting at line `i`: ATX,
-    HTML, or setext (the text line plus its underline); depth 0 when the line
-    starts none."""
-    line = lines[i]
-    atx = _atx_line(line)
-    if atx is not None:  # an ATX line, even an empty one (`# #`), is never a setext title
-        depth, body = atx
-        return (depth, _clean_title(body), 1) if body else (0, "", 1)
-    h = _HTML_H.match(line)
-    if h:
-        return int(h.group(1)), _clean_title(h.group(2)), 1
-    # The underline first, which almost no line has; then a list item, a quote, a
-    # rule or an HTML block's line over it is that, not a heading's title.
-    nxt = lines[i + 1] if i + 1 < len(lines) else ""
-    if (
-        _SETEXT_UNDERLINE.match(nxt)
-        and len(nxt.strip()) >= 3  # unlike CommonMark: `Title` over `--` is text
-        and line.strip()
-        and not _LIST_ITEM.match(line)
-        and not _THEMATIC_BREAK.match(line)
-        and _html_block(line) is None
-        # A comment opened inside a paragraph is not a block and is not tracked, so a
-        # line ending one (`Intro <!-- a` ... `b -->`) is refused: a heuristic, as
-        # CommonMark would take a plain `Next step -->` over `---` as a title.
-        and not line.rstrip().endswith("-->")
-        and not line.lstrip().startswith(">")
-    ):
-        return (1 if nxt.strip()[0] == "=" else 2), _clean_title(line), 2
-    return 0, "", 1
-
-
-class _Opaque:
-    """Which lines are inside a fenced code block or an HTML block, where a `#`
-    or an underline is text, never a heading (CommonMark's block rules)."""
-
-    def __init__(self) -> None:
-        self.fence: str | None = None
-        # What ends the open HTML block: its end marker, or '' for a blank line.
-        self.html: str | None = None
-        self.after_text = False  # a paragraph line before, which a tag-only line cannot interrupt
-
-    def takes(self, line: str) -> bool:
-        """Whether `line` belongs to an open block, or opens a fence."""
-        if self.html is not None:
-            ends = self.html in line.lower() if self.html else not line.strip()
-            if ends:
-                self.html = None
-        else:
-            fence = fence_marker(line)
-            if not fence and self.fence is None:
-                return False
-            if self.fence is None:
-                self.fence = fence
-            elif closes_fence(line, self.fence):
-                self.fence = None
-        self.after_text = False
-        return True
-
-    def text(self, line: str) -> None:
-        """`line` is no heading: it may open an HTML block."""
-        opened = _html_block(line)
-        if opened is not None and (opened[1] or not self.after_text):
-            end = opened[0]
-            # A block ends on its opening line when its end marker is there too.
-            self.html = None if end and end in line.lower() else end
-            self.after_text = False
-            return
-        # Only a paragraph's line: a rule or an empty `#` line ends what is above it.
-        self.after_text = (
-            bool(line.strip()) and not _THEMATIC_BREAK.match(line) and _atx_line(line) is None
-        )
-
-    def heading(self, line: str) -> None:
-        """`line` started a heading. A one-line `<hN>` opens a block-tag HTML
-        block in CommonMark, which runs to the next blank line."""
-        self.after_text = False
-        if _HTML_H.match(line):
-            self.html = ""
-
-
-def detect_sections(content: str) -> list[Section]:
-    """Split `content` on headings. Returns sections in document order, the
-    first being the preamble (empty path) when text precedes the first
-    heading. Fenced code blocks and HTML blocks are opaque: a `#` inside them is
-    text, not a heading. Returns [] when the document has no headings at all."""
-    lines = content.split("\n")
-    sections: list[Section] = []
-    stack: list[tuple[int, str]] = []  # (depth, title)
-    opaque = _Opaque()
-    offset = 0
-    cur = Section(path=(), depth=0, start=0)
-    saw_heading = False
-
-    def _close(sec: Section, end: int) -> None:
-        sec.end = end
-        sections.append(sec)
-
-    i = 0
-    n = len(lines)
-    while i < n:
-        line = lines[i]
-        if not opaque.takes(line):
-            depth, title, consumed = _heading_at(lines, i)
-            if depth and title:
-                saw_heading = True
-                _close(cur, offset)
-                while stack and stack[-1][0] >= depth:
-                    stack.pop()
-                stack.append((depth, title))
-                heading_len = sum(len(lines[i + k]) + 1 for k in range(consumed))
-                cur = Section(
-                    path=tuple(t for _, t in stack), depth=depth, start=offset + heading_len
-                )
-                opaque.heading(line)
-                offset += heading_len
-                i += consumed
-                continue
-            opaque.text(line)
-        cur.lines.append(line)
-        offset += len(line) + 1
-        i += 1
-
-    _close(cur, offset)
-    if not saw_heading:
-        return []
-    out = [s for s in sections if s.path or "".join(s.lines).strip()]
-    for k, s in enumerate(out):
-        s.idx = k
-    return out
-
-
-def window(text: str, *, size: int, stride: int, base: int = 0) -> list[tuple[int, str]]:
-    """Fixed windows over `text`, as (char_start, text)."""
-    if size <= 0 or stride <= 0 or len(text) <= size:
-        return [(base, text)]
+def _segments(
+    text: str, start: int, end: int, apart: Sequence[tuple[int, int]]
+) -> list[tuple[int, str]]:
+    """(offset, text) of the pieces of `text[start:end]` cut at the `apart` boundaries,
+    each without its blank padding, the blank ones left out. With no `apart` span inside,
+    the whole slice."""
+    cuts = sorted({b for s, e in apart for b in (s, e) if start < b < end})
+    if not cuts:
+        return [(start, text[start:end])]
     out: list[tuple[int, str]] = []
-    pos = 0
-    while pos < len(text):
-        out.append((base + pos, text[pos : pos + size]))
-        if pos + size >= len(text):
-            break
-        pos += stride
+    for a, b in zip([start, *cuts], [*cuts, end], strict=True):
+        piece = text[a:b]
+        lead = len(piece) - len(piece.lstrip("\n"))
+        piece = piece.strip("\n")
+        if piece.strip():
+            out.append((a + lead, piece))
     return out
+
+
+def _snap_back(seg: str, start: int, end: int) -> int:
+    """`end` moved back to just past the best boundary within SNAP_SHARE of the window's
+    length before it (`_BOUNDARIES`, in order); `end` with none."""
+    lo = max(start + 1, end - int(SNAP_SHARE * (end - start)))
+    for boundary in _BOUNDARIES:
+        if ends := [m.end() for m in boundary.finditer(seg, lo, end)]:
+            return ends[-1]
+    return end
+
+
+def _past_word(seg: str, start: int, limit: int, reach: int) -> int:
+    """`start`, or just past the next space within `reach` of it when `start` would split
+    a word; always before `limit`, the end of the window before it."""
+    if start >= limit or seg[start - 1].isspace() or seg[start].isspace():
+        return start
+    space = _SPACE.search(seg, start, min(limit - 1, start + reach))
+    return space.end() if space else start
+
+
+def _plain(
+    seg: str,
+    base: int,
+    header: str,
+    counter: TokenCounter,
+    budget: int,
+    share: float,
+    max_windows: int,
+    speakers: tuple[str, ...] = (),
+) -> list[Window]:
+    """The windows of `seg`, which starts at `base` of the planned text, each naming
+    `speakers`; at most one past `max_windows`."""
+
+    def count(end: int) -> int:
+        tokens = counted[end] = counter.count_tokens(embedding_text(header, seg[start:end]))
+        return tokens
+
+    def fits(end: int) -> bool:
+        return count(end) <= budget
+
+    head = counter.count_tokens(header) if header else 0
+    out: list[Window] = []
+    start, per_token, n = 0, _FIRST_CHARS_PER_TOKEN, len(seg)
+    while start < n:
+        counted: dict[int, int] = {}
+        guess = start + int((budget - head) * per_token)
+        reach = min(n, start + budget * MAX_CHARS_PER_TOKEN)
+        # One character is taken to fit: the context holds at most half the window.
+        end = longest_fit(fits, start + 1, reach + 1, guess)
+        if end < n and (snapped := _snap_back(seg, start, end)) != end and fits(snapped):
+            end = snapped
+        tokens = counted[end] if end in counted else count(end)
+        out.append(Window(base + start, base + end, header, tokens, speakers))
+        if end >= n or len(out) > max_windows:
+            break
+        per_token = (end - start) / max(1, tokens - head)
+        step = max(1, int((end - start) * share))
+        start = _past_word(seg, start + step, end, int(SNAP_SHARE * (end - start)))
+    return out
+
+
+# A run of text a turn-snapped window takes whole: (start, end, speaker).
+_Unit = tuple[int, int, str]
+
+
+def _units(n: int, turns: Sequence[TurnSpan]) -> list[_Unit]:
+    """`[0, n)` cut at each turn's start: a turn with the text after it up to the next
+    turn's start (the blank lines or a date line between two turns) or to `n`, and the text
+    before the first turn with no speaker. So a unit never starts between two turns.
+    `turns` lie in `[0, n)`, sorted and disjoint."""
+    starts = [t.char_start for t in turns]
+    units: list[_Unit] = [(0, starts[0], "")] if starts[0] > 0 else []
+    units += [
+        (a, b, t.speaker) for t, a, b in zip(turns, starts, [*starts[1:], n], strict=True) if a < b
+    ]
+    return units
+
+
+def _turned(
+    seg: str,
+    base: int,
+    context: Callable[[tuple[str, ...]], str],
+    turns: Sequence[TurnSpan],
+    counter: TokenCounter,
+    budget: int,
+    share: float,
+    max_windows: int,
+) -> list[Window]:
+    """The windows of `seg`, which starts at `base` of the planned text, over its `turns`
+    (in its offsets, `_units`): each holds whole units, from a turn's start (or the
+    segment's) to the next turn's start (or the segment's end), as many as fit, and the
+    next one starts `share` of its units later. A unit that does not fit alone is cut into
+    plain windows that name its speaker. Each window's context is `context` of its
+    speakers (`speakers_of` its units' labels), which counts toward the budget. At most
+    one past `max_windows`."""
+    units = _units(len(seg), turns)
+    ends = [b for _, b, _ in units]
+    n = len(units)
+
+    def fits(k: int) -> bool:
+        speakers = speakers_of(s for _, _, s in units[i:k])
+        a, b, said = units[i][0], units[k - 1][1], context(speakers)
+        w = tried[k] = Window(
+            base + a, base + b, said, counter.count_tokens(embedding_text(said, seg[a:b])), speakers
+        )
+        return w.tokens <= budget
+
+    plain = context(())
+    head = counter.count_tokens(plain) if plain else 0
+    out: list[Window] = []
+    i = done = 0  # units[:done] are in a window already
+    per_token = _FIRST_CHARS_PER_TOKEN
+    while i < n and len(out) <= max_windows:
+        tried: dict[int, Window] = {}
+        guess = bisect_right(ends, units[i][0] + int((budget - head) * per_token), lo=i)
+        k = longest_fit(fits, i, n + 1, guess)
+        if k <= done and i < done:  # no unit past the last window fits from here
+            i = done
+            continue
+        if k == i:  # one unit alone is too long: cut it, each part naming its speaker
+            a, b, speaker = units[i]
+            speakers = speakers_of((speaker,))
+            left = max_windows - len(out)
+            out += _plain(
+                seg[a:b], base + a, context(speakers), counter, budget, share, left, speakers
+            )
+            i = done = i + 1
+            continue
+        w = tried[k]
+        out.append(w)
+        if k >= n:
+            break
+        done = k
+        per_token = (w.end - w.start) / max(1, w.tokens - head)
+        i += max(1, int((k - i) * share))  # the stride counts whole units
+    return out
+
+
+def window_plan(
+    text: str,
+    content_class: ContentClass,
+    counter: TokenCounter,
+    *,
+    budget_tokens: int,
+    stride_share: float,
+    apart: Sequence[tuple[int, int]] = (),
+    turns: Sequence[TurnSpan] = (),
+    header: str = "",
+    max_windows: int = sys.maxsize,
+) -> list[Window]:
+    """`text` in windows of at most `budget_tokens` by `counter`, each counted with
+    `header` before it (cut first to at most half a window, `fit_header`), covering the
+    text with no gap. A window's next one starts `stride_share` (0.5 to 1.0) of its length
+    after it, so 1.0 leaves no overlap. A passage of `apart` (sorted, disjoint spans) is
+    windowed on its own. A piece that `turns` (a chat's or a transcript's turn spans,
+    sorted and disjoint) reach is windowed in whole turns (`_turned`), each window's
+    context naming its speakers; `content_class` leaves the windows unchanged. Planning
+    stops at the first window past `max_windows`: a caller that refuses a text for its
+    window count plans no more of it. ValueError for a budget under MIN_WINDOW_TOKENS or a
+    share out of range."""
+    if budget_tokens < MIN_WINDOW_TOKENS:
+        raise ValueError(f"a window holds at least {MIN_WINDOW_TOKENS} tokens, not {budget_tokens}")
+    if not 0.5 <= stride_share <= 1.0:
+        raise ValueError(f"a window's stride share is from 0.5 to 1.0, not {stride_share}")
+
+    @cache
+    def context(speakers: tuple[str, ...]) -> str:
+        """`header` and the line naming `speakers`, cut to half a window (`_fit_context`);
+        `header` alone cut by `fit_header` for none. Fitted once per set of speakers."""
+        return _fit_context(header, speakers, counter, budget_tokens)
+
+    out: list[Window] = []
+    for base, seg in _segments(text, 0, len(text), apart):
+        if len(out) > max_windows:
+            break
+        left = max_windows - len(out)
+        if inside := _clipped(turns, base, base + len(seg)):
+            out += _turned(seg, base, context, inside, counter, budget_tokens, stride_share, left)
+        else:
+            out += _plain(seg, base, context(()), counter, budget_tokens, stride_share, left)
+    return out
+
+
+def _windowed(
+    chunks: list[Chunk],
+    text: str,
+    span: tuple[int, int],
+    sec: Section | None,
+    spec: WindowSpec,
+    apart: Sequence[tuple[int, int]],
+    turns: Sequence[TurnSpan],
+    max_chunks: int,
+    feeds: Sequence[int],
+) -> None:
+    """Appends the chunks of `text[span]`, under section `sec` (None: no section), each
+    with its line from `feeds` (`line_feeds`); at most one past `max_chunks` in all."""
+    start, end = span
+    path = sec.path if sec is not None else ()
+    windows = window_plan(
+        text[start:end],
+        spec.content_class,
+        spec.counter,
+        budget_tokens=spec.budget_tokens,
+        stride_share=spec.stride_share,
+        apart=[(s - start, e - start) for s, e in apart if s < end and e > start],
+        turns=_clipped(turns, start, end),
+        header=chunk_context(spec.title, spec.description, SEPARATOR.join(path)),
+        max_windows=max_chunks - len(chunks),
+    )
+    chunks += [
+        Chunk(
+            idx=len(chunks) + i,
+            text=text[start + w.start : start + w.end],
+            section_path=path,
+            section_depth=sec.depth if sec is not None else 0,
+            section_idx=sec.idx if sec is not None else 0,
+            char_start=start + w.start,
+            line_start=line_of(feeds, start + w.start),
+            context=w.header,
+            tokens=w.tokens,
+            content_class=spec.content_class,
+            speakers=w.speakers,
+        )
+        for i, w in enumerate(windows)
+    ]
 
 
 def chunk_document(
     content: str,
     *,
-    size: int,
-    stride: int,
+    spec: WindowSpec,
+    apart: Sequence[tuple[int, int]] = (),
+    turns: Sequence[TurnSpan] = (),
+    max_chunks: int = sys.maxsize,
 ) -> list[Chunk]:
-    """Chunk a document: split on headings, then window inside each section.
-    A document without headings is windowed over its whole text. Chunk
-    indices are dense and in document order."""
-    sections = detect_sections(content)
-    if not sections:
-        return [
-            Chunk(idx=i, text=t, char_start=s)
-            for i, (s, t) in enumerate(window(content, size=size, stride=stride))
-        ]
+    """Chunk a document: split on headings, then window inside each section by `spec`.
+    A document without headings is windowed over its whole text, and so is one of
+    headings alone; an empty one is one empty chunk. Loom marker lines are blanked first,
+    offsets kept: they are instructions, not text. `apart`: spans (sorted, apart) the
+    original hid, each chunked on its own and never read for headings
+    (`hidden_text.blank_ranges`): a chunk is wholly inside one or wholly outside all.
+    `turns`: the text's turn spans, which snap the windows of the sections they reach to
+    whole turns (`window_plan`). Chunk indices are dense and in document order, and each
+    records where it starts in `content` and on which line. Chunking stops at the first
+    chunk past `max_chunks`, which a caller that refuses such a document passes so as not
+    to plan the rest of it."""
+    text = blank_markers(content)
+    feeds = line_feeds(content)
+    shape = blank_ranges(text, apart)
+    sections = detect_sections(shape)
     chunks: list[Chunk] = []
+    if apart and sections and sections[0].path:
+        # A preamble the original wholly hid reads blank, so the split kept no section
+        # for it: the text before the first heading's line is chunked with no path.
+        head = shape.rfind("\n", 0, len(shape) - len(shape.lstrip())) + 1
+        sections.insert(0, Section(path=(), depth=0, start=0, end=head))
     for sec in sections:
-        body = "\n".join(sec.lines)
+        if len(chunks) > max_chunks:
+            break
+        body = text[sec.start : min(sec.end, len(text))]
         # Strip the blank padding around a section body but keep offsets honest.
         lead = len(body) - len(body.lstrip("\n"))
         body = body.strip("\n")
-        if not body.strip():
-            continue
-        for start, text in window(body, size=size, stride=stride, base=sec.start + lead):
-            chunks.append(
-                Chunk(
-                    idx=len(chunks),
-                    text=text,
-                    section_path=sec.path,
-                    section_depth=sec.depth,
-                    section_idx=sec.idx,
-                    char_start=start,
-                )
+        if body.strip():
+            start = sec.start + lead
+            _windowed(
+                chunks, text, (start, start + len(body)), sec, spec, apart, turns, max_chunks, feeds
             )
-    if not chunks:  # headings only, no body anywhere: keep the document as one chunk
-        return [Chunk(idx=0, text=content)]
+    if not chunks:  # no headings, or headings and no body: the whole text
+        _windowed(chunks, text, (0, len(text)), None, spec, apart, turns, max_chunks, feeds)
+    if not chunks:  # empty: one empty chunk, which still carries its context
+        header = fit_header(
+            chunk_context(spec.title, spec.description, ""), spec.counter, spec.budget_tokens
+        )
+        tokens = spec.counter.count_tokens(embedding_text(header, text))
+        return [Chunk(0, text, context=header, tokens=tokens, content_class=spec.content_class)]
     return chunks
 
 
@@ -415,12 +556,13 @@ class OutlineEntry(TypedDict):
 
 def outline(chunks: list[Chunk]) -> list[OutlineEntry]:
     """The document's table of contents as seen through its chunks: one entry
-    per distinct section path, in document order, with chunk indices."""
-    seen: dict[tuple[str, ...], OutlineEntry] = {}
+    per section, in document order, with chunk indices. Sibling headings with one
+    title are separate entries."""
+    seen: dict[tuple[tuple[str, ...], int], OutlineEntry] = {}
     for c in chunks:
         if not c.section_path:
             continue
-        entry = seen.get(c.section_path)
+        entry = seen.get((c.section_path, c.section_idx))
         if entry is None:
             entry = OutlineEntry(
                 path=list(c.section_path),
@@ -428,22 +570,27 @@ def outline(chunks: list[Chunk]) -> list[OutlineEntry]:
                 depth=c.section_depth,
                 chunk_idxs=[],
             )
-            seen[c.section_path] = entry
+            seen[c.section_path, c.section_idx] = entry
         entry["chunk_idxs"].append(c.idx)
     return list(seen.values())
 
 
 __all__ = [
+    "HEADER_MAX_SHARE",
+    "MAX_HEADER_SPEAKERS",
+    "MIN_WINDOW_TOKENS",
+    "WINDOW_MARGIN",
     "Chunk",
-    "Section",
     "OutlineEntry",
-    "SEPARATOR",
+    "TextShape",
+    "TurnSpan",
+    "Window",
+    "WindowSpec",
     "chunk_context",
-    "detect_sections",
-    "embedding_text",
-    "window",
     "chunk_document",
-    "closes_fence",
-    "fence_marker",
+    "embedding_text",
+    "fit_header",
     "outline",
+    "turn_spans",
+    "window_plan",
 ]

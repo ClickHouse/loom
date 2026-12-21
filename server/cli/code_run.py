@@ -12,18 +12,29 @@ from collections.abc import Coroutine, Iterator
 from typing import Any
 
 from server.cli._ch import connect_declared, disconnect, reads
+from server.cli._client import printed_command, session_words
 from server.cli._proc import TERMINATED_EXIT, Terminated, cancel_on_sigterm
 from server.code.app.index.repo_modes import repo_umask
 from server.core.retirement import unfinished
 
 log = logging.getLogger("loom.cli.code")
 
+# The options that select the code namespace a `loom code` command acts on.
+_CODE_OPTIONS = (("--org", "org"), ("--namespace", "namespace"))
+
+
+def code_command(args: argparse.Namespace, *words: str) -> str:
+    """`loom code <words>` as a command prints it for the person to run next, with the
+    `--org` and `--namespace` the run was given: without them the printed command acts
+    on the deployment's default code namespace. Nothing for one read from the settings."""
+    return printed_command(["loom", "code", *words], session_words(args, _CODE_OPTIONS))
+
 
 def _identity(args: argparse.Namespace) -> tuple[str, str]:
     """(org, namespace) the command addresses: the flags, else the scalar settings.
     Neither = exit with the missing name; a code namespace is never guessed. The
-    default namespace is refused while the registry is unread or when a member added
-    it from the page (`repos.default_code_namespace`)."""
+    default namespace is refused while the registry is unread or when a member added it
+    from the page or a maintainer retired it there (`repos.default_code_namespace`)."""
     from server.code.app.index.repo_registry import REGISTRY_UNREAD_MESSAGE
     from server.code.domain.index.repos import RegistryUnread, default_code_namespace
     from server.core.errors import ValidationError
@@ -36,8 +47,8 @@ def _identity(args: argparse.Namespace) -> tuple[str, str]:
         raise SystemExit(REGISTRY_UNREAD_MESSAGE) from None
     except ValidationError:
         raise SystemExit(
-            f"the default code namespace {org}/{settings.code_namespace} was added from the "
-            "Repositories page: pass --namespace"
+            f"the default code namespace {org}/{settings.code_namespace} was added or retired on "
+            "the Repositories page: pass --namespace"
         ) from None
     if not org or not ns:
         missing = " and ".join(
@@ -69,8 +80,9 @@ def _repo_cfg(args: argparse.Namespace) -> Any:
         return cfg
     if (org, ns) in page_namespaces():
         raise SystemExit(
-            f"{org}/{ns} was added from the Repositories page and removed: an operator "
-            "entry for this name, if any, is skipped, so list it under another namespace"
+            f"{org}/{ns} was added or retired on the Repositories page: an operator "
+            "entry for this name, if any, is skipped; remove it from the configuration "
+            "or list it under another namespace"
         )
     repos = configured_repos()
     if not repos:

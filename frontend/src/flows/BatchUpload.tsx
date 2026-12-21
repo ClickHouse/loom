@@ -16,7 +16,6 @@ import {
   capBatch,
   existingSources,
   foldersNotRead,
-  inTurn,
   type KeptFields,
   MAX_BATCH_BYTES,
   MAX_BATCH_FILES,
@@ -28,6 +27,8 @@ import {
   runBatch,
 } from "../lib/batchIngest";
 import { invalidateSharedCollections } from "../lib/collectionPlaces";
+import { newCollectionReaders } from "../lib/collections";
+import { inTurn } from "../lib/inTurn";
 import { errorLine } from "../lib/errorWords";
 import { tagsFrom } from "../lib/fileIngest";
 import { formatBytesShort } from "../lib/format";
@@ -60,6 +61,7 @@ const BADGE: Record<BatchRow["state"], { text: string; state: "success" | "dange
     done: { text: "Done", state: "success" },
     partial: { text: "Partly added", state: "warning" },
     failed: { text: "Failed", state: "danger" },
+    suite_held: { text: "Held by a suite", state: "warning" },
     skipped: { text: "Skipped", state: "neutral" },
     not_sent: { text: "Not sent", state: "neutral" },
     next: { text: "Next upload", state: "neutral" },
@@ -73,6 +75,7 @@ export function batchSummary(rows: BatchRow[]): string {
     [n(["done", "partial"]), "added"],
     [n(["goes_on", "working"]), "still processing"],
     [n(["failed"]), "failed"],
+    [n(["suite_held"]), "held by a suite"],
     [n(["skipped"]), "skipped"],
     [n(["not_sent", "next", "waiting", "sending"]), "not sent"],
   ] as const;
@@ -88,8 +91,9 @@ export function progressLine(rows: BatchRow[]): string {
   const n = (s: BatchRow["state"][]) => counted.filter((r) => s.includes(r.state)).length;
   const sent = n(["done", "partial", "working", "goes_on"]);
   const failed = n(["failed"]);
+  const suiteHeld = n(["suite_held"]);
   const notSent = n(["not_sent"]);
-  return `${sent} of ${counted.length} sent${failed ? ` · ${failed} failed` : ""}${notSent ? ` · ${notSent} not sent` : ""}`;
+  return `${sent} of ${counted.length} sent${failed ? ` · ${failed} failed` : ""}${suiteHeld ? ` · ${suiteHeld} held by a suite` : ""}${notSent ? ` · ${notSent} not sent` : ""}`;
 }
 
 type Choice = "replace" | "skip";
@@ -574,7 +578,9 @@ export function BatchUpload({
     const sent = new Set(begin.filter((r) => r.state === "waiting").map((r) => r.id));
     const sentSkipped = end.some((r) => r.state === "skipped" && sent.has(r.id));
     if (sentSkipped || end.some((r) => r.state === "done" || r.state === "partial")) onAdded();
-    toast(batchSummary(end), end.some((r) => r.state === "failed") || c.signal.aborted ? "info" : "ok");
+    // A file that failed or that a suite holds was not added: the summary is no plain success.
+    const notAdded = end.some((r) => r.state === "failed" || r.state === "suite_held");
+    toast(batchSummary(end), notAdded || c.signal.aborted ? "info" : "ok");
     // The next thing to do: send the failed ones again, or finish.
     requestAnimationFrame(() => (end.some((r) => r.state === "failed") ? retryRef : doneRef).current?.focus());
   };
@@ -680,8 +686,7 @@ export function BatchUpload({
           options={[
             {
               value: "collections",
-              // As New collection says it: people take one to sit in the namespace shown.
-              hint: `A top-level collection belongs to the org${tree?.shown ? "" : `, not to ${place}`}: only the members you add read it.`,
+              hint: newCollectionReaders(false, tree?.shown ? "" : place),
               label:
                 topPlans.length !== 1
                   ? "Make each dropped folder a top-level collection, its folders inside it"

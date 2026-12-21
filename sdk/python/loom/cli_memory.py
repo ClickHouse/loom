@@ -1,5 +1,18 @@
-"""`loom memory`: the two commands that change many memories at once, each a preview
-written to a file and then a write of what that file names.
+"""`loom memory`: write, read and search one namespace's memories, change many at once from
+a preview file, make a scoped memory apply everywhere, read and settle user corrections,
+read a namespace's memory health, copy a memory into another namespace, and print what a
+memory rests on.
+
+  loom memory set deploy-window "Fridays after 16:00" tags=ops
+  loom memory get deploy-window
+  loom memory search "deploy window" top_k:=5
+
+`loom memory set`, `get` and `search` are `loom call memory.set`, `memory.get` and
+`memory.search`: the same `name=value` fields and options, the namespace `--namespace`
+names or else the token's default as the server names it, and the operation's answer as
+JSON (`loom memory search --help` prints the operation's reference). A first word with
+no `=` is the key (`set`: the key, then the value) or the query; a value or query that
+holds `=` is sent as `value=...` or `query=...`.
 
 `loom memory apply` previews one change over a set of memories, saves the rows that
 would change as a plan file, and applies exactly that file
@@ -8,6 +21,25 @@ would change as a plan file, and applies exactly that file
 `loom memory consolidate` previews the merges of one agent's near-duplicate memories
 to a file, and merges the clusters named by their hash
 (`loom memory consolidate --help`).
+
+`loom memory apply-everywhere` makes a memory kept for one session, branch or person
+apply everywhere, or undoes that (`loom memory apply-everywhere --help`).
+
+`loom memory user-corrections` lists the turns where you corrected a coding agent,
+dismisses one, and has a declined offer made again (`loom memory user-corrections --help`).
+
+`loom memory health`, `consolidations` and `extractions` print a namespace's health
+report or its out-of-date memories, its consolidation runs and its deferred extraction
+batches (`loom memory health --help`).
+
+`loom memory copy` copies one memory into another namespace (`loom memory copy --help`).
+
+`loom memory chain` prints what a memory rests on, or what rests on it, one sentence per
+edge (`loom memory chain --help`).
+
+What the server did not apply or could not read is printed on standard error after the
+output; with `--json`, only when standard output does not hold the answer, which carries
+both.
 """
 
 from __future__ import annotations
@@ -23,8 +55,10 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from loom import cli_apply_everywhere, cli_memory_chain, cli_memory_health, cli_user_corrections
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
+from loom.cli_output import print_notes, printed_command, session_words
 from loom.errors import NETWORK_ERROR_CODE, BackendUnavailable, Overloaded
 
 APPLY_DOC = """`loom memory apply`: preview one change over a set of memories, save the rows that
@@ -37,9 +71,9 @@ would change as a plan file, and apply exactly that file.
 The preview form (no `--from`) sends `memory.apply` as a dry run: the server selects the
 rows and writes nothing. The first line printed is the totals: how many rows match and
 how many of them are pinned, verified (attested for their current content) or carry file
-rules. Then one line a row: its status, its key, its marks in brackets and, for a
-refused or failed row, why. No memory's text is printed. It needs `--agent`, `--action`,
-`--reason` and one target:
+rules. Then one line a row: its status, its key, its marks in brackets, for a `demote`
+row its confidence before and after, and, for a refused or failed row, why. No memory's
+text is printed. It needs `--agent`, `--action`, `--reason` and one target:
 
 - the selecting flags, at least one: `--tag` (repeat it: every tag named), `--any-tag`
   (repeat it: one of the tags named), `--type`, `--key-prefix`, `--created-before`,
@@ -89,6 +123,8 @@ CONSOLIDATE_DOC = """`loom memory consolidate`: preview the merges of one agent'
 memories to a file, then merge the clusters named by their hash.
 
   loom memory consolidate --namespace team --agent bot --out clusters.json
+  loom memory consolidate --namespace team --agent bot --out clusters.json \\
+      --limit 1000 --similarity-threshold 0.9
   loom memory consolidate --namespace team --agent bot --apply clusters.json
   loom memory consolidate --namespace team --agent bot --apply clusters.json --only <hash>
 
@@ -96,9 +132,9 @@ memories to a file, then merge the clusters named by their hash.
 near-duplicates found, and nothing is written to memory. The answer is written to FILE
 unchanged, replacing a file of that name. The file holds memory text, so only its owner
 can read it. One line is printed for each cluster: its hash, how many memories it merges
-and the key the merged memory takes; then the totals. The preview reads with the
-operation's defaults; `loom call memory.consolidate` takes another `limit`,
-`min_age_seconds` or `similarity_threshold`.
+and the key the merged memory takes; then the totals. The preview reads the agent's
+200 newest memories that are at least an hour old and clusters them at a similarity of
+0.85; `--limit`, `--min-age-seconds` and `--similarity-threshold` change that.
 
 `--apply FILE` alone prints the file's clusters and sends nothing. With `--only HASH`,
 repeated for each cluster and at most 50, it sends those clusters to
@@ -118,7 +154,8 @@ memories that belong to no user.
 Exit 0 when a preview was written, when `--apply` listed a file, and when every chosen
 cluster is `applied` or `already_applied`. Exit 1 when a chosen cluster was skipped or
 failed, when another merge of the same memories is being applied, when the preview
-carries no hashes, and when the file or a hash is refused before a request.
+carries no hashes, and when the file, a hash or a flag of the other form is refused
+before a request.
 """
 
 OP = "memory.apply"
@@ -188,7 +225,8 @@ def _limit(text: str) -> int:
 
 
 def _score(text: str) -> float:
-    """`--min-score`: a similarity, inside the operation's bounds."""
+    """`--min-score` and `--similarity-threshold`: a similarity, inside the operation's
+    bounds."""
     try:
         score = float(text)
     except ValueError:
@@ -239,16 +277,52 @@ def _target_flags(apply: argparse.ArgumentParser) -> None:
     )
 
 
+# The operations `loom memory <verb>` calls as `loom call memory.<verb>` (`as_call`): what
+# each does, and the fields its first words with no `=` fill, in order.
+CALLED: dict[str, tuple[str, tuple[str, ...]]] = {
+    "set": ("write one memory: KEY VALUE [name=value ...]", ("memory_key", "value")),
+    "get": ("read one memory: KEY [name=value ...]", ("memory_key",)),
+    "search": ("search memories: QUERY [name=value ...]", ("query",)),
+}
+
+
+def as_call(words: list[str]) -> list[str] | None:
+    """`loom memory <verb> ...` as the `loom call memory.<verb> ...` it runs, each leading
+    word with no `=` that is no option filling the verb's next field (`CALLED`). None for
+    any other command."""
+    if words[:1] != ["memory"] or len(words) < 2 or words[1] not in CALLED:
+        return None
+    rest = words[2:]
+    filled = []
+    for name in CALLED[words[1]][1]:
+        if not rest or "=" in rest[0] or rest[0].startswith("-"):
+            break
+        filled.append(f"{name}={rest.pop(0)}")
+    return ["call", f"memory.{words[1]}", *filled, *rest]
+
+
 def add_parser(sub: Any) -> None:
     summary = "preview one change over a set of memories to a plan file, or apply a plan file"
     p = sub.add_parser(
         "memory",
-        help=f"{summary}; preview merges of near-duplicates, or merge the clusters named",
+        help=f"write, read and search memories (`loom memory set|get|search`); {summary}; "
+        "preview merges of near-duplicates, or merge the clusters named; "
+        "make a scoped memory apply everywhere; list, dismiss and undecline user corrections; "
+        "print a namespace's health report, consolidation runs and extraction batches; copy "
+        "a memory into another namespace; print what a memory rests on",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     commands = p.add_subparsers(dest="memory_command", required=True)
+    for verb, (does, _fields) in CALLED.items():
+        # Listed here; `loom.cli.main` runs each as `loom call memory.<verb>` (`as_call`).
+        commands.add_parser(verb, help=f"{does} (`loom call memory.{verb}`)", add_help=False)
     _consolidate_parser(commands)
+    cli_apply_everywhere.add_parser(commands)
+    cli_user_corrections.add_parser(commands)
+    cli_memory_chain.add_parser(commands)
+    cli_memory_health.add_parsers(commands)
+    _copy_parser(commands)
     apply = commands.add_parser(
         "apply",
         help=summary,
@@ -484,12 +558,17 @@ def plan_body(head: Mapping[str, Any], rows: list[dict[str, str]]) -> dict[str, 
 
 
 def _row_line(row: Mapping[str, Any]) -> str:
-    """One row: its status, its key, its marks in brackets and why it was refused or
-    failed. A key and a detail are their writer's text, printed on one line."""
+    """One row: its status, its key, its marks in brackets, its confidence before and
+    after when the row states both as numbers (a `demote` row does), and why it was
+    refused or failed. A key and a detail are their writer's text, printed on one line."""
     marks = [word for field, word in _MARKS if row.get(field)]
     line = f"  {_line(row.get('status'))} {_line(row.get('memory_key'))}"
     if marks:
         line += f" [{', '.join(marks)}]"
+    before, after = row.get("confidence"), row.get("confidence_after")
+    # A bool is an int in Python and is not a confidence.
+    if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (before, after)):
+        line += f" confidence {before:.2f} -> {after:.2f}"
     return line + (f": {_line(row['detail'])}" if row.get("detail") else "")
 
 
@@ -560,11 +639,17 @@ def _run_preview(args: argparse.Namespace, base_url: str | None) -> int:
         text, count = plan_text(args, org, request, answer)
         Path(args.out).write_bytes(text.encode("utf-8"))
         lines.append(f"wrote {count} rows to {_line(args.out)}")
+        apply = ["loom", "memory", "apply", "--namespace", args.namespace]
+        apply += ["--from", args.out, "--apply"]
         lines.append(
-            "dry run: nothing was written; apply this plan with `loom memory apply "
-            f"--namespace {_line(args.namespace)} --from {_line(args.out)} --apply`"
+            "dry run: nothing was written; apply this plan with "
+            f"`{printed_command(apply, session_words(args))}`"
         )
-    print(json.dumps(answer, indent=2, default=str) if args.json else "\n".join(lines))
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    else:
+        print("\n".join(lines))
+        print_notes(answer)
     return 0
 
 
@@ -607,15 +692,30 @@ async def _apply(args: argparse.Namespace, base_url: str | None, name: str, data
             print(f"loom memory: {NO_ANSWER}", file=sys.stderr)
             raise
     lines = render_written(answer)
-    print(json.dumps(answer, indent=2, default=str) if args.json else "\n".join(lines))
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    else:
+        print("\n".join(lines))
+        print_notes(answer)
     return 1 if answer.get("refused") or answer.get("failed") else 0
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
-    """Run `loom memory apply` or `loom memory consolidate`; a request that fails
+    """Run `loom memory apply`, `consolidate`, `apply-everywhere`, `user-corrections`,
+    `chain`, `copy` or one of the readers of `cli_memory_health`; a request that fails
     raises, as every command's does."""
+    if args.memory_command in cli_memory_health.COMMANDS:
+        return cli_memory_health.run(args, base_url)
+    if args.memory_command == "copy":
+        return _run_copy(args, base_url)
     if args.memory_command == "consolidate":
         return _run_consolidate(args, base_url)
+    if args.memory_command == "apply-everywhere":
+        return cli_apply_everywhere.run(args, base_url)
+    if args.memory_command == "user-corrections":
+        return cli_user_corrections.run(args, base_url)
+    if args.memory_command == "chain":
+        return cli_memory_chain.run(args, base_url)
     if args.plan is None:
         return _run_preview(args, base_url)
     if any(getattr(args, dest) not in (None, []) for dest in _FROM_THE_FILE):
@@ -625,6 +725,82 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     else:
         name, data = args.plan, Path(args.plan).read_bytes()
     return asyncio.run(_apply(args, base_url, name, data))
+
+
+# --- `loom memory copy` ---
+
+COPY_OP = "memory.copy_to"
+COPY_DOC = """`loom memory copy`: write a live copy of one memory into another namespace now,
+with no review. A copy rule (`loom copy-rule`) proposes memories for review instead.
+
+  loom memory copy deploy/runbook --namespace team --to ops
+  loom memory copy deploy/runbook --namespace team --to ops --as ops/runbook \\
+      --reason "ops runs deploys"
+
+KEY names the memory in `--namespace`, and `--to` the namespace the copy is written into,
+under `--as` (default: KEY). The command posts `memory.copy_to`, which needs viewer on the
+source and writer on the target. The copy is a new memory that names its source, which is
+left as it was; a later change to the source does not reach the copy. `--agent` names the
+source's writer, without it the one written last is copied; `--user-id` and `--session-id`
+narrow it. `--reason` is kept in the audit row as its hash and length.
+
+`--json` prints the operation's answer.
+
+Exit codes: 0 when the copy was written, 1 when the server refused the call (404
+`NOT_FOUND` when the namespace holds no live memory KEY), 2 for a usage error.
+"""
+
+
+def _copy_parser(commands: Any) -> None:
+    p = commands.add_parser(
+        "copy",
+        help="write a live copy of a memory into another namespace now, with no review",
+        description=COPY_DOC,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("key", metavar="KEY", help="the memory's key")
+    p.add_argument("--namespace", required=True, help="the namespace that holds it")
+    p.add_argument("--to", required=True, metavar="NS", help="the namespace to copy it into")
+    p.add_argument("--as", dest="target_key", metavar="KEY", help="the copy's key (default: KEY)")
+    p.add_argument("--reason", help="why; the audit row keeps its hash and length")
+    p.add_argument("--agent", help="the source's writer agent (default: the one written last)")
+    p.add_argument("--user-id", help="the source's end user (default: none)")
+    p.add_argument("--session-id", help="the source's session (default: none)")
+    p.add_argument("--json", action="store_true", help="print the operation's answer")
+    _session_options(p)
+
+
+def _run_copy(args: argparse.Namespace, base_url: str | None) -> int:
+    given = {
+        "from_user_id": args.user_id,
+        "from_session_id": args.session_id,
+        "target_key": args.target_key,
+        "rationale": args.reason,
+    }
+    body = {
+        "from_namespace": args.namespace,
+        "memory_key": args.key,
+        "to_namespace": args.to,
+        "from_agent": args.agent or "*",
+        **{k: v for k, v in given.items() if v is not None},
+    }
+
+    async def go() -> dict[str, Any]:
+        async with _session(args, base_url) as agent:
+            answer: dict[str, Any] = await agent.call(COPY_OP, {"from_org": agent.org, **body})
+            return answer
+
+    answer = asyncio.run(go())
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+        return 0
+    print(
+        f"Copied {_line(args.key)} from {_line(args.namespace)} to "
+        f"{_line(answer.get('target_namespace'))} as {_line(answer.get('target_key'))} "
+        f"(memory {_line(answer.get('target_memory_id'))})."
+    )
+    print_notes(answer)
+    return 0
 
 
 # --- `loom memory consolidate` ---
@@ -650,6 +826,12 @@ NOT_REACHED_HINT = "Run the command again with the clusters not reached."
 CLAIM_HELD = "another merge of these memories is being applied"
 # What a member of a cluster is sent back as: its text stays in the file.
 _MEMBER_FIELDS = ("memory_key", "memory_id", "content_sha256")
+# The fields of a dry run a flag of the preview sets, each sent only when given.
+_PREVIEW_FIELDS = ("limit", "min_age_seconds", "similarity_threshold")
+PREVIEW_FLAGS_ALONE = (
+    "--limit, --min-age-seconds and --similarity-threshold are flags of the preview: "
+    "use them with --out"
+)
 
 
 def _consolidate_parser(commands: Any) -> None:
@@ -682,6 +864,24 @@ def _consolidate_parser(commands: Any) -> None:
         action="append",
         metavar="HASH",
         help="with --apply: merge this cluster, by its full hash (repeat: at most 50)",
+    )
+    merge.add_argument(
+        "--limit",
+        type=int,
+        metavar="N",
+        help="with --out: cluster the agent's N newest memories (10 to 1000; default 200)",
+    )
+    merge.add_argument(
+        "--min-age-seconds",
+        type=int,
+        metavar="N",
+        help="with --out: leave out memories written in the last N seconds (default 3600)",
+    )
+    merge.add_argument(
+        "--similarity-threshold",
+        type=_score,
+        metavar="X",
+        help="with --out: the similarity at which two memories may cluster (0 to 1; default 0.85)",
     )
     merge.add_argument("--json", action="store_true", help="print the operation's answer")
     _session_options(merge)
@@ -731,11 +931,18 @@ def _preview_totals(answer: Mapping[str, Any]) -> str:
     return line
 
 
+def _preview_options(args: argparse.Namespace) -> dict[str, Any]:
+    """The fields of the dry run whose flag was given; a flag left out sends nothing, so
+    the default is the operation's."""
+    given = ((name, getattr(args, name)) for name in _PREVIEW_FIELDS)
+    return {name: value for name, value in given if value is not None}
+
+
 async def _consolidate_preview(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
     async with _session(args, base_url) as agent:
         answer: dict[str, Any] = await agent.call(
             "memory.consolidate",
-            {"agent": args.agent, "dry_run": True},
+            {"agent": args.agent, "dry_run": True, **_preview_options(args)},
             user_id=args.user_id,
             timeout_s=PREVIEW_TIMEOUT_S,
         )
@@ -758,12 +965,15 @@ def _run_consolidate_preview(args: argparse.Namespace, base_url: str | None) -> 
     _write_owner_only(args.out, json.dumps(answer, indent=2, ensure_ascii=False) + "\n")
     clusters = _clusters(answer)
     if any(not c.get("cluster_hash") for c in clusters):
+        # Nothing of the answer is printed here, so its notes are, in both modes.
+        print_notes(answer)
         print(f"loom memory: {NO_HASHES}", file=sys.stderr)
         return 1
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     else:
         print("\n".join([*_cluster_lines(clusters), _preview_totals(answer)]))
+        print_notes(answer)
     return 0
 
 
@@ -827,10 +1037,11 @@ async def _send_chosen(
     base_url: str | None,
     chosen: list[dict[str, Any]],
     results: dict[str, Mapping[str, Any]],
+    answers: list[Mapping[str, Any]],
 ) -> None:
-    """Send the chosen clusters and put each one's answer in `results` by its hash. The
-    clusters a call did not reach are sent again, until none is left or a call reaches
-    none of the clusters it was sent."""
+    """Send the chosen clusters, put each one's answer in `results` by its hash and each
+    call's answer in `answers`. The clusters a call did not reach are sent again, until
+    none is left or a call reaches none of the clusters it was sent."""
     left = chosen
     async with _session(args, base_url) as agent:
         while left:
@@ -842,6 +1053,7 @@ async def _send_chosen(
                 # One attempt: a held claim is reported at once, with its wait.
                 retry={"max_attempts": 1},
             )
+            answers.append(answer)
             answered = [r for r in answer.get("clusters") or [] if isinstance(r, Mapping)]
             results.update({str(r.get("cluster_hash")): r for r in answered})
             waiting = {str(r.get("cluster_hash")) for r in answered if _not_reached(r)}
@@ -891,15 +1103,16 @@ def _print_results(
     args: argparse.Namespace,
     chosen: list[dict[str, Any]],
     results: Mapping[str, Mapping[str, Any]],
+    answers: list[Mapping[str, Any]],
 ) -> None:
-    """What the calls answered, in the order named; nothing when none answered."""
-    if not results:
-        return
-    if args.json:
+    """What the calls answered, in the order named, then the notes of those calls, which
+    the object `--json` prints does not hold; nothing when none answered."""
+    if results and args.json:
         ordered = [results[c["cluster_hash"]] for c in chosen if c["cluster_hash"] in results]
         print(json.dumps({"clusters": ordered}, indent=2, default=str))
-    else:
+    elif results:
         print("\n".join(_result_lines(chosen, results)))
+    print_notes(*answers)
 
 
 def _run_consolidate(args: argparse.Namespace, base_url: str | None) -> int:
@@ -907,6 +1120,9 @@ def _run_consolidate(args: argparse.Namespace, base_url: str | None) -> int:
     the clusters `--only` names."""
     if args.clusters is None:
         return _run_consolidate_preview(args, base_url)
+    # An apply writes each cluster as previewed: refused before the file is read.
+    if _preview_options(args):
+        raise ValueError(PREVIEW_FLAGS_ALONE)
     answer, by_hash = read_clusters(args.clusters)
     if not args.only:
         if args.json:
@@ -917,14 +1133,15 @@ def _run_consolidate(args: argparse.Namespace, base_url: str | None) -> int:
         return 0
     chosen = _chosen(args.clusters, by_hash, args.only)
     results: dict[str, Mapping[str, Any]] = {}
+    answers: list[Mapping[str, Any]] = []
     busy: Overloaded | None = None
     try:
-        asyncio.run(_send_chosen(args, base_url, chosen, results))
+        asyncio.run(_send_chosen(args, base_url, chosen, results, answers))
     except Overloaded as e:
         busy = e
     finally:
         # Also when a call fails after another answered: what was merged is printed.
-        _print_results(args, chosen, results)
+        _print_results(args, chosen, results, answers)
     if busy is not None:
         held = CLAIM_HELD in str(busy.detail.get("message", ""))
         what = CLAIM_HELD if held else "the server is busy"

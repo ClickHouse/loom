@@ -20,6 +20,8 @@ Rules, all enforced here rather than trusted from the body:
     checked before the lookup; by memory_id, the namespace holding the id is the
     one the caller can write (`id_namespace.namespace_for_id`), and a row it
     cannot reach reads as not found.
+  * A row whose `expires_at` has passed reads as not found, as `memory.get` reads
+    its key: it takes no attestation and no revoke.
   * `if_match_sha256` names the content the caller read: another live hash
     answers 409 before anything is written, for an attestation and a revoke alike.
     The 409 carries the live hash, except for a `high` row.
@@ -28,8 +30,16 @@ Rules, all enforced here rather than trusted from the body:
     attestation columns and `content_sha256` are the only deltas. The
     embeddings' `verified` ranking mirror follows after the answer; the orphan
     reconcile pass heals it when that write was lost.
-  * Idempotent: re-verifying a live attestation by the same actor, or
-    revoking a row that has none, writes nothing.
+  * Every attestation writes a version dated now, a repeat by the same actor on
+    unchanged content too: a "still true" after a PR merges clears the memory's
+    out-of-date mark however often it is given. Revoking a row that has no
+    attestation writes nothing.
+  * A decision's confirmation is its review records (`server.memory.app.decision_review`):
+    under the decision's review lease the call reads the head again, records a `confirm`
+    (a person), a `process_checked` (a service account) or, for a revoke of a standing
+    one, `cleared`, then writes over that head the attestation the records project, which
+    names the earliest person other than the writer whose confirmation stands at this
+    content (else the writer).
 """
 
 from __future__ import annotations
@@ -43,14 +53,20 @@ from fastapi import HTTPException
 from server.auth.authz import row_in_scope, unwielded_note, wielding_admits_read
 from server.auth.context import current_auth
 from server.auth.single_user import single_user_person, single_user_subject
+from server.core import request_work
 from server.core.ch import get_client
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.hashing import served_content_sha256
+from server.core.listed_names import quoted_name
+from server.identity.app.policy_gate import gate_row
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
+from server.memory.app import decision_review, id_namespace
+from server.memory.app.provenance import deciding_actor
 from server.memory.domain import trust
 from server.memory.store.rows import identity_key, version_over
+from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
 
 if TYPE_CHECKING:
@@ -81,8 +97,9 @@ def _actor_for_caller(requested: str) -> str:
             detail={
                 "code": "VALIDATION",
                 "message": (
-                    "memory.verify needs an authenticated caller, or (dev mode) an "
-                    "explicit actor of the form 'human:<id>' or 'process:<id>'"
+                    "memory.verify needs a signed-in caller; without sign-in an agent "
+                    "passes actor 'process:you' (only a single-user server's own "
+                    "dashboard attests as a person)"
                 ),
             },
         )
@@ -93,21 +110,15 @@ async def _resolve_row(input: MemoryVerifyInput) -> MemoryRow | None:
     import server.memory.store as memory_repo
 
     if input.memory_id:
-        from server.memory.app.id_namespace import namespace_for_id
-
         # By id the row's own namespace decides: MCP fills `namespace` with the caller's
         # default. A namespace the caller cannot write reads as not found.
-        namespace = await namespace_for_id(input.org, input.memory_id, Role.WRITER, strong=True)
+        namespace = await id_namespace.namespace_for_id(
+            input.org, input.memory_id, Role.WRITER, strong=True
+        )
         if namespace is None:
             return None
-        return await memory_repo.get_by_id(
-            input.memory_id,
-            org=input.org,
-            namespace=namespace,
-            fresh=True,
-            strong=True,
-            scope=WHOLE_NAMESPACE,
-        )
+        id_namespace.refuse_wildcard_row(namespace)
+        return await id_namespace.live_head_by_id(input.org, namespace, input.memory_id)
     if not (input.namespace and input.memory_key):
         raise HTTPException(
             status_code=422,
@@ -123,13 +134,18 @@ async def _resolve_row(input: MemoryVerifyInput) -> MemoryRow | None:
         org=input.org,
         namespace=input.namespace,
         agent=input.agent or "-",
-        user_id=input.user_id or "-",
-        session_id=input.session_id or "-",
+        user_id=input.user_id,
+        session_id=input.session_id,
     )
     # Read current: verify often follows set in the same breath, and the attestation is a
-    # version built from what this reads.
+    # version built from what this reads. A row past its expiry is not read.
     return await memory_repo.get_by_key(
-        identity, input.memory_key, fresh=True, strong=True, scope=WHOLE_NAMESPACE
+        identity,
+        input.memory_key,
+        fresh=True,
+        strong=True,
+        scope=WHOLE_NAMESPACE,
+        include_expired=False,
     )
 
 
@@ -142,90 +158,102 @@ def current_content_sha256(row: MemoryRow) -> str:
     return served_content_sha256(row.value)
 
 
-async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
-    import server.memory.store as memory_repo
-
-    # An attestation is a write: WRITER on the row's namespace, by the canonical
-    # check (grants count; a scoped token's ns_roles entry is its ceiling).
-    # Addressed by (namespace, key): refuse before the lookup, so the answer is
-    # the same whether or not the key exists there.
-    if (
-        not input.memory_id
-        and input.namespace
-        and not await row_in_scope(input.org, input.namespace, Role.WRITER)
-    ):
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "code": "FORBIDDEN",
-                "message": unwielded_note(
-                    f"no access to namespace {input.namespace!r}",
-                    await wielding_admits_read(
-                        current_auth(), Role.WRITER, input.org, input.namespace
-                    ),
-                ),
-            },
-        )
-    row = await _resolve_row(input)
-    if row is None:
-        return MemoryVerifyOutput(found=False)
-
+def _matched_sha(row: MemoryRow, if_match_sha256: str) -> str:
+    """The row's content hash. Another hash than `if_match_sha256` names answers 409: the
+    caller read other content, and an attestation or a revoke would record a verdict on
+    text the caller did not see."""
     sha = current_content_sha256(row)
-    if input.if_match_sha256 and input.if_match_sha256 != sha:
-        # The caller read other content than the row holds: an attestation or a revoke
-        # would record a verdict on text the caller did not see.
+    if if_match_sha256 and if_match_sha256 != sha:
         raise PreconditionFailedError(
             "the memory holds other content than if_match_sha256 names; "
             "read it again before attesting or revoking",
             # A refusal leaves no audit row, so it carries no hash of a `high` row.
             current_sha256="" if row.sensitivity == "high" else sha,
         )
+    return sha
+
+
+def _not_found(by_id: bool) -> MemoryVerifyOutput:
+    """memory.verify's answer for a row that is not there. `by_id` it is the answer for
+    an id no namespace holds, so the call's ledger row names no namespace the lookup
+    noted (`request_work.drop_row_namespace`). By key the row stays in the namespace the
+    handler's check admitted the caller on, whether or not the key exists there."""
+    if by_id:
+        request_work.drop_row_namespace()
+    return MemoryVerifyOutput(found=False)
+
+
+async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
+    # An attestation is a write: WRITER on the row's namespace, by the canonical
+    # check (grants count; a scoped token's ns_roles entry is its ceiling).
+    # Addressed by (namespace, key): refuse before the lookup, so the answer is
+    # the same whether or not the key exists there.
+    if not input.memory_id and input.namespace:
+        if not await row_in_scope(input.org, input.namespace, Role.WRITER, files_row=True):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "FORBIDDEN",
+                    "message": unwielded_note(
+                        f"no access to namespace {quoted_name(input.namespace)}",
+                        await wielding_admits_read(
+                            current_auth(), Role.WRITER, input.org, input.namespace
+                        ),
+                        current_auth(),
+                    ),
+                },
+            )
+        # Asked before the lookup: a rule's refusal does not tell whether the key exists.
+        await gate_row("memory.verify")
+    row = await _resolve_row(input)
+    if row is None:
+        return _not_found(bool(input.memory_id))
+    # By id the lookup noted the row's namespace; by key this pair was asked above.
+    await gate_row("memory.verify")
+
+    sha = _matched_sha(row, input.if_match_sha256)
     before = trust.verification_state(row.verified_by, row.verified_sha256, sha)
-
-    if input.revoke:
-        actor = ""
-        verified_at: datetime | None = None
-        verified_sha = ""
-        no_op = before == "none"
-    else:
-        actor = _actor_for_caller(input.actor)
-        verified_at = naive_utc_now()
-        verified_sha = sha
-        no_op = before in ("human", "process") and row.verified_by == actor
-
-    if no_op:
-        return MemoryVerifyOutput(
-            found=True,
-            changed=False,
-            memory_id=str(row.memory_id),
-            memory_key=row.memory_key,
-            namespace=row.namespace,
-            verified_by=row.verified_by,
-            verified_at=row.verified_at,
-            verification=before,
-            version=row.version,
-            content_sha256=sha,
+    # A decision's stored columns may be behind its records (a projection that failed
+    # after its record stood), so whether there is anything to revoke is the records'
+    # answer, read under the lease.
+    decision_path = row.memory_type == "decision" and await decision_review.review_fleet_ready()
+    if input.revoke and before == "none" and not decision_path:  # nothing to revoke
+        return _unchanged(row, before, sha)
+    if decision_path:
+        note_budget_shape("decision")
+        caller = (
+            trust.fold_principal(deciding_actor() or "-")
+            if input.revoke
+            else trust.fold_principal(_actor_for_caller(input.actor))
         )
+        async with decision_review.review_lease(row.org, str(row.memory_id)):
+            # Another review of this decision may have written a version while this call
+            # waited for the lease: the record and the attestation go over the head read
+            # under it.
+            row = await id_namespace.live_head_by_id(row.org, row.namespace, str(row.memory_id))
+            if row is None:
+                return _not_found(bool(input.memory_id))
+            sha = _matched_sha(row, input.if_match_sha256)
+            before = trust.verification_state(row.verified_by, row.verified_sha256, sha)
+            plan = await decision_review.on_verify(row, actor=caller, revoke=input.revoke, sha=sha)
+            if not plan.write:  # a revoke with nothing to revoke
+                return _unchanged(row, before, sha)
+            actor = plan.projection.actor
+            at = plan.projection.at
+            verified_at = to_naive_utc(at.replace(microsecond=0)) if at is not None else None
+            version = await write_attestation(row, actor=actor, verified_at=verified_at, sha=sha)
+    else:
+        if input.revoke:
+            actor = ""
+            verified_at = None
+        else:
+            # A repeat by the same actor writes too: its new `verified_at` is what clears an
+            # out-of-date mark from an event after the earlier attestation.
+            actor = _actor_for_caller(input.actor)
+            verified_at = naive_utc_now()
+        version = await write_attestation(row, actor=actor, verified_at=verified_at, sha=sha)
 
-    version = version_over(row)
-    new_row = memory_repo.build_memory_version_row(
-        row,
-        version=version,
-        verified_by=actor,
-        verified_at=verified_at,
-        verified_sha256=verified_sha,
-        # Populate the stored hash on the way past so the row's own column
-        # agrees with the attestation (a row holding the DEFAULT reads '0').
-        content_sha256=sha,
-    )
-    await memory_repo.insert_versions_over_heads([new_row], [row], ch=get_client(), exact=True)
-    # The caller waits for the durable attestation, not for the ranking signal. The
-    # embeddings mirror (a FINAL read of the row's vector plus a second committed insert,
-    # best-effort by contract) runs after this answer on the request's loop, and the next
-    # embedding write covers a loss. Three chained round trips (~11 s p50) become one.
-    _schedule_mirror(row, verified=not input.revoke, version=version, content_sha256=sha)
-
-    after = trust.verification_state(actor, verified_sha, sha)
+    after = trust.verification_state(actor, sha if actor else "", sha)
     log.info(
         "memory.verify %s/%s %s by %s (%s -> %s)",
         row.namespace,
@@ -247,6 +275,51 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         version=version,
         content_sha256=sha,
     )
+
+
+def _unchanged(row: MemoryRow, before: str, sha: str) -> MemoryVerifyOutput:
+    """The answer to a revoke with nothing to revoke: no version written."""
+    return MemoryVerifyOutput(
+        found=True,
+        changed=False,
+        memory_id=str(row.memory_id),
+        memory_key=row.memory_key,
+        namespace=row.namespace,
+        verified_by=row.verified_by,
+        verified_at=row.verified_at,
+        verification=before,
+        version=row.version,
+        content_sha256=sha,
+    )
+
+
+async def write_attestation(
+    row: MemoryRow, *, actor: str, verified_at: datetime | None, sha: str
+) -> int:
+    """Write the version that carries the attestation `actor` (none when '') at
+    `verified_at` on content `sha` over the head `row`, every other column carried
+    forward; the embeddings mirror runs after the answer. The version written. Also the
+    projection write of a decision's review records."""
+    import server.memory.store as memory_repo
+
+    version = version_over(row)
+    new_row = memory_repo.build_memory_version_row(
+        row,
+        version=version,
+        verified_by=actor,
+        verified_at=verified_at,
+        verified_sha256=sha if actor else "",
+        # Populate the stored hash on the way past so the row's own column
+        # agrees with the attestation (a row holding the DEFAULT reads '0').
+        content_sha256=sha,
+    )
+    await memory_repo.insert_versions_over_heads([new_row], [row], ch=get_client(), exact=True)
+    # The caller waits for the durable attestation, not for the ranking signal. The
+    # embeddings mirror (a FINAL read of the row's vector plus a second committed insert,
+    # best-effort by contract) runs after this answer on the request's loop, and the next
+    # embedding write covers a loss. Three chained round trips (~11 s p50) become one.
+    _schedule_mirror(row, verified=bool(actor), version=version, content_sha256=sha)
+    return version
 
 
 def _schedule_mirror(row: MemoryRow, *, verified: bool, version: int, content_sha256: str) -> None:

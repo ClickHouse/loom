@@ -17,8 +17,12 @@ interface Window {
   /** Whether the assistant panel's chat is set up; missing reads as on. */
   __LOOM_ASSISTANT?: boolean;
   __LOOM_SSO?: boolean;
+  /** Whether this host serves `/org/find`, which mails a person the orgs of their email. */
+  __LOOM_ORG_FIND?: boolean;
+  /** The org of the org host the page is on; '' on the deployment's own host. */
+  __LOOM_HOST_ORG?: string;
   __LOOM_DEFAULT_NAMESPACE?: string;
-  /** With auth off: the single user's subject and org, the ones every call without a token acts as. */
+  /** With auth off: the single user's subject and org (`authOffWhoami`). */
   __LOOM_AUTH_OFF_SUBJECT?: string;
   __LOOM_AUTH_OFF_ORG?: string;
   /** Whether a page of Loom's own origin asked for this load (`Sec-Fetch-Site`, else the `Referer`). */

@@ -191,7 +191,8 @@ class Host:
             # The listing can still name a collection whose grant was just revoked.
             talk.discard()
             raise ScopeRefused(f"{handle} is no longer in scope") from None
-        return str(document["content"]) if document else ""
+        # a renamed document answers found: false and names its replacer
+        return str(document["content"]) if document and document["found"] else ""
 
     async def deliver(
         self, talk: Conversation, destination: str, reply: str, generation: int

@@ -22,7 +22,15 @@ from uuid import UUID
 import httpx
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import (
+    GRANT_COLUMNS,
+    grant_rows,
+    in_postgres,
+    seed_namespaces,
+    unique_org,
+)
+from tests.integration._resources import connected as _connected
+from tests.integration._source_states import stored_detail
 from tests.integration._sources import NAME as NATIVE
 from tests.integration._sources import seed_source
 
@@ -78,24 +86,28 @@ def _registration(org: str, name: str = "handbook", **fields: Any) -> Any:
 
 def _store(row: Any) -> None:
     """Write `row` through the one writer of an active worker registration."""
+    from server.knowledge.store import sources
 
-    async def write() -> None:
-        from server.core.ch import get_client
-        from server.knowledge.store import sources
-
-        ch = get_client()
-        await ch.connect()
-        try:
-            await sources.insert_worker_registration(row)
-        finally:
-            await ch.disconnect()
-
-    asyncio.run(write())
+    asyncio.run(_connected(lambda: sources.insert_worker_registration(row)))
 
 
 def _version(ch_client: Any, org: str, namespace: str, name: str) -> int:
     """The version of the source's registry row, which every write of it raises. A count
     of the stored rows would not do: a merge folds older versions away."""
+    from server.core import pg
+
+    if pg.enabled():
+        return int(
+            in_postgres(
+                lambda conn: conn.fetchval(
+                    "SELECT version FROM loom.knowledge_sources"
+                    " WHERE org = $1 AND namespace = $2 AND name = $3",
+                    org,
+                    namespace,
+                    name,
+                )
+            )
+        )
     rows = ch_client.query(
         "SELECT version FROM loom.knowledge_sources FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String}",
@@ -106,12 +118,7 @@ def _version(ch_client: Any, org: str, namespace: str, name: str) -> int:
 
 def _requested(ch_client: Any, org: str, namespace: str, name: str) -> str:
     """The stamp of the sync request that waits in the source's state, '' when none does."""
-    rows = ch_client.query(
-        "SELECT JSONExtractString(detail, 'requested_at') FROM loom.code_index_state FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND state_key = {key:String}",
-        parameters={"org": org, "ns": namespace, "key": f"knowledge_source:{name}"},
-    ).result_rows
-    return str(rows[0][0]) if rows else ""
+    return str(stored_detail(ch_client, org, namespace, name).get("requested_at") or "")
 
 
 def _assigned(
@@ -124,16 +131,14 @@ def _assigned(
 
 def _assigned_in(base: str, mint_test_token: Any, ch_client: Any, org: str) -> tuple[str, str, str]:
     """`_assigned`, in the org given."""
-    ch_client.insert(
-        "loom.namespaces",
-        [[org, HOME, WORKER, ["machine:fleet"]]],
-        column_names=["org", "namespace", "owner_email", "tags"],
+    from server.core.ch import get_client
+
+    seed_namespaces(
+        ch_client,
+        [{"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]}],
     )
-    ch_client.insert(
-        "loom.namespace_grants",
-        [[org, HOME, WORKER, "admin", WORKER, 1]],
-        column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
-    )
+    grant = dict(zip(GRANT_COLUMNS, (org, HOME, WORKER, "admin", WORKER, 1), strict=True))
+    asyncio.run(_connected(lambda: grant_rows(get_client(), [grant])))
     host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
     made = _post(
         base,
@@ -265,12 +270,8 @@ def test_a_refresh_of_a_paused_source_is_refused_by_name_for_both_kinds(
         assert again.status_code == 200 and again.json() == asked.json()
         assert _requested(ch_client, org, namespace, name) == stamp
     # A registration has no listing: `full` is not recorded for it.
-    full = ch_client.query(
-        "SELECT JSONExtractBool(detail, 'full') FROM loom.code_index_state FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND state_key = {key:String}",
-        parameters={"org": org, "ns": TEAM, "key": "knowledge_source:handbook"},
-    ).result_rows
-    assert full == [(False,)]
+    stored = stored_detail(ch_client, org, TEAM, "handbook")
+    assert stored and not stored.get("full")
 
 
 def _sign_in_on(base: str) -> bool:
@@ -590,6 +591,27 @@ class _Channel:
         self.after_pause: list[tuple[str, str]] = []
         # Set at every request's start, for a test that waits for one.
         self.asked: asyncio.Event | None = None
+        # A resource's text when it is not the default one.
+        self.texts: dict[str, str] = {}
+        # The ids the server named as changed, answered to the next watch call and then
+        # dropped, as the source worker drops them; `watches` counts the calls.
+        self.changed: tuple[str, ...] = ()
+        self.watches = 0
+
+    async def watch(self, account: Any, *, require_current: Any, **_asked: Any) -> Any:
+        from server.knowledge.app.mcp_worker_read import WorkerWatch
+
+        self.watches += 1
+        named, self.changed = self.changed, ()
+        assert await require_current() == account
+        return WorkerWatch(
+            status="ok",
+            request_id=uuid.uuid4(),
+            watching=True,
+            resumed=True,
+            changed=list(named),
+            list_changed=False,
+        )
 
     async def _answer(self, op: str, scope: Any, require_current: Any) -> str:
         self.calls.append((op, scope.resource_id))
@@ -601,7 +623,7 @@ class _Channel:
             self.entered.set()
             await self.release.wait()
         await require_current()
-        return f"text of {scope.resource_id}"
+        return self.texts.get(scope.resource_id, f"text of {scope.resource_id}")
 
     async def copy(self, scope: Any, *, require_current: Any) -> Any:
         from server.knowledge.app.mcp_worker_read import WorkerDocument, WorkerReading
@@ -693,23 +715,10 @@ def channel(monkeypatch: pytest.MonkeyPatch) -> _Channel:
 
 def _owner_writes(ch_client: Any, org: str) -> None:
     """The owner's writer grant in the namespace, which every turn reads."""
-    ch_client.insert(
-        "loom.namespace_grants",
-        [[org, TEAM, OWNER, "writer", "ada", 1]],
-        column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
-    )
-
-
-async def _connected(work: Any) -> Any:
-    """`work()` with this process's ClickHouse client connected, as a worker's is."""
     from server.core.ch import get_client
 
-    ch = get_client()
-    await ch.connect()
-    try:
-        return await work()
-    finally:
-        await ch.disconnect()
+    grant = dict(zip(GRANT_COLUMNS, (org, TEAM, OWNER, "writer", "ada", 1), strict=True))
+    asyncio.run(_connected(lambda: grant_rows(get_client(), [grant])))
 
 
 async def _pass(org: str) -> Any:
@@ -1708,11 +1717,11 @@ def test_a_crash_between_the_registration_and_its_first_turn(
     retire = source_sync.retire
     retired: list[str] = []
 
-    async def crashing(src: Any, uri: str) -> bool:
+    async def crashing(src: Any, uri: str, **kw: Any) -> bool:
         if retired:
             raise RuntimeError("the process stopped inside the sweep")
         retired.append(uri)
-        return await retire(src, uri)
+        return await retire(src, uri, **kw)
 
     async def swept() -> Any:
         held, _, _ = await _held(org)

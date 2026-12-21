@@ -1,8 +1,25 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type FormEvent } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FocusEvent,
+  type FormEvent,
+} from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { addEvidence, updateReport, type ReportDetail, type ReportState } from "../../api/reports";
+import {
+  addEvidence,
+  REASON_MAX,
+  REPORT_ID_MAX,
+  updateReport,
+  type ReportDetail,
+  type ReportState,
+} from "../../api/reports";
 import { toast } from "../../components/Toast";
 import { Alert, ChoiceGroup, fieldError, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
@@ -10,17 +27,42 @@ import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { useMounted } from "../../lib/hooks";
 import { TARGET_ROW_UNSERVED, TARGET_UNREADABLE } from "../../lib/reportReasons";
-import { CHANGED_ELSEWHERE, OPEN_STATES, WRITING } from "../../lib/reportWords";
+import { reviewDecided } from "../../lib/state";
+import {
+  ADD_SUITE_CASE,
+  CHANGED_ELSEWHERE,
+  DISMISS_LEAVES_OPEN,
+  OPEN_STATES,
+  REFLECTION,
+  REFLECTION_ID,
+  WRITING,
+} from "../../lib/reportWords";
 import { useOpReason } from "../../lib/useOpReason";
+import { RemovalActions } from "./RemovalActions";
 import { ReportResolveDialog } from "./ReportResolveDialog";
 
+// The suite picker, with the suites client, loads when an administrator presses its action.
+const ReportSuiteCaseDialog = lazy(() =>
+  import("./ReportSuiteCaseDialog").then((m) => ({ default: m.ReportSuiteCaseDialog })),
+);
+
 /** What an opened report offers: a maintainer's six actions, a link to another report,
- *  and the reporter's evidence. */
-type Control = "take" | "release" | "request_evidence" | "resolve" | "dismiss" | "reopen" | "link" | "evidence";
-/** The controls this component sends itself. Resolve opens a dialog, which sends its own. */
-type Sent = Exclude<Control, "resolve">;
+ *  the start of a regression suite case, and the reporter's evidence. */
+type Control =
+  | "take"
+  | "release"
+  | "request_evidence"
+  | "resolve"
+  | "dismiss"
+  | "reopen"
+  | "link"
+  | "suite_case"
+  | "evidence";
+/** The controls this component sends itself. Resolve opens a dialog, which sends its own;
+ *  the suite case opens a picker and sends nothing to the report. */
+type Sent = Exclude<Control, "resolve" | "suite_case">;
 type Reasoned = "request_evidence" | "dismiss" | "reopen";
-type EvidenceKind = "run" | "gap";
+type EvidenceKind = "run" | "gap" | "reflection";
 
 /** The maintainer's controls in the order they are drawn, each with the states it is
  *  offered in (null for every state). The server holds the rule
@@ -36,6 +78,7 @@ const MAINTAINER: readonly [Exclude<Control, "evidence">, readonly ReportState[]
   ["dismiss", OPEN_STATES],
   ["reopen", ["resolved", "dismissed"]],
   ["link", null],
+  ["suite_case", null],
 ];
 
 const LABEL: Record<Control, string> = {
@@ -46,6 +89,7 @@ const LABEL: Record<Control, string> = {
   dismiss: "Dismiss",
   reopen: "Reopen",
   link: "Link a related report",
+  suite_case: ADD_SUITE_CASE,
   evidence: "Add evidence",
 };
 
@@ -85,21 +129,23 @@ const SEND: Record<Reasoned | "link" | "evidence", string> = {
   evidence: "Send evidence",
 };
 
-/** The op's bounds: `reason` and `report_id` of `knowledge.reports.update`. */
-const REASON_MAX = 2000;
-const REPORT_ID_MAX = 64;
-
 /** The server's rule for the id of an evidence reference. */
 const EVIDENCE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const EVIDENCE_ID_WORDS = "An id is 1 to 128 letters, digits, '.', '_', ':' or '-'.";
 const EVIDENCE_KINDS = [
   { value: "run", label: "Run" },
   { value: "gap", label: "Knowledge gap" },
+  { value: "reflection", label: REFLECTION },
 ] as const;
+const EVIDENCE_ID_LABEL: Record<EvidenceKind, string> = { run: "Run id", gap: "Gap id", reflection: REFLECTION_ID };
 
 const GONE_REASON = "The reason will not be shown while the item is gone.";
 
 const isReasoned = (control: Control): control is Reasoned => control in REASON_LABEL;
+
+/** The controls a removal request keeps: what settles one is `RemovalActions`'. A request
+ *  asks for nothing a reporter's evidence or a suite case adds to. */
+const REMOVAL_KEEPS: readonly Control[] = ["take", "release", "reopen", "link"];
 
 /** The reference of one piece of evidence, or null for an id the server would refuse. A
  *  pasted reference of the chosen kind loses its prefix once, so it is not doubled. */
@@ -114,6 +160,9 @@ export interface ReportActionsProps {
   namespace: string;
   /** The report as the dialog read it. */
   report: ReportDetail;
+  /** A correction the dialog lists on this report is open: dismissing or resolving the
+   *  report leaves it so, which the two forms say. */
+  correctionOpen: boolean;
   /** The report on screen may be out of date, after a write or a refusal that says so:
    *  read it again, and the list behind it. Settles when the report's read does. */
   onChanged: () => Promise<void>;
@@ -122,10 +171,14 @@ export interface ReportActionsProps {
 /**
  * The acts on one opened report: a row of buttons and at most one open form. An
  * administrator takes, releases, asks for evidence on, resolves, dismisses and reopens the
- * report and links another to it; its reporter adds evidence while the report waits for it.
+ * report and links another to it; its reporter adds evidence while the report is open,
+ * taken or waiting for evidence.
  * Resolve opens its own dialog (`ReportResolveDialog`), which reads the reported item and
  * sends the resolve. It is unavailable, with the reason, for a report whose item the caller
  * cannot read and for a memory report whose row the server does not name.
+ * Add a suite case, offered in every state, opens a picker (`ReportSuiteCaseDialog`) that
+ * lists the namespace's regression suites and opens the chosen suite's page with a new case
+ * that names this report. It writes nothing to the report and never reads it again.
  *
  * The server holds every rule. A button is in view for what the report's state allows, and
  * the reporter's for a report the server says the caller filed (`filed_by_me`): no name is
@@ -141,16 +194,19 @@ export interface ReportActionsProps {
  * and nothing is drawn ahead of that read. It is also read again after a refusal that may
  * mean it is out of date: a version conflict, a report that was not found, and an evidence
  * call refused as invalid (422), which names no version, so only a read shows whether the
- * report still waits for evidence. Any other refusal reads nothing again: the next update
+ * report is still open. Any other refusal reads nothing again: the next update
  * still names the version on screen, so a change made meanwhile is refused and shown, not
  * written over, and the report is read again once the next evidence call succeeds or is
  * refused as invalid. An answer that comes after the dialog left the report shows nothing.
  */
-export function ReportActions({ org, namespace, report, onChanged }: ReportActionsProps) {
+export function ReportActions({ org, namespace, report, correctionOpen, onChanged }: ReportActionsProps) {
   const updateReason = useOpReason("knowledge.reports.update", namespace);
   const evidenceReason = useOpReason("knowledge.reports.evidence", namespace);
+  // The picker's read is the suites list, which takes its own role.
+  const suitesReason = useOpReason("knowledge.suites.list", namespace);
   const [form, setForm] = useState<Exclude<Sent, "take" | "release"> | null>(null);
   const [resolving, setResolving] = useState(false);
+  const [picking, setPicking] = useState(false);
   const [text, setText] = useState("");
   const [kind, setKind] = useState<EvidenceKind>("run");
   const [invalid, setInvalid] = useState(false);
@@ -169,9 +225,12 @@ export function ReportActions({ org, namespace, report, onChanged }: ReportActio
   const errorId = useId();
 
   const state = report.state;
-  const maintainer = MAINTAINER.filter(([, states]) => states === null || states.includes(state)).map(([c]) => c);
-  // The reporter is whom the server says, and only while the report waits for evidence.
-  const reporter = state === "needs_evidence" && report.filed_by_me === true;
+  const removal = report.kind === "remove";
+  const maintainer = MAINTAINER.filter(([, states]) => states === null || states.includes(state))
+    .map(([c]) => c)
+    .filter((c) => !removal || REMOVAL_KEEPS.includes(c));
+  // The reporter is whom the server says, and only while the report still waits on someone.
+  const reporter = !removal && OPEN_STATES.includes(state) && report.filed_by_me === true;
   const offered: Control[] = reporter ? [...maintainer, "evidence"] : maintainer;
   // A form whose action the report no longer offers is closed, with its text.
   const open = form !== null && offered.includes(form) ? form : null;
@@ -277,6 +336,7 @@ export function ReportActions({ org, namespace, report, onChanged }: ReportActio
     setLine(null);
     try {
       await write();
+      reviewDecided();
       // Another control's form stays: the report may still offer its action.
       if (control === open) {
         setForm(null);
@@ -294,8 +354,8 @@ export function ReportActions({ org, namespace, report, onChanged }: ReportActio
       } else {
         setLine(`${REFUSED[control]} ${errorLine(e)}`);
         // A report that was not found, which the read says in the dialog's own way; and
-        // evidence refused as invalid (422), a call with no version: the report may have
-        // stopped waiting for it.
+        // evidence refused as invalid (422), a call with no version: the report may no
+        // longer be open.
         if (status === 404 || (control === "evidence" && status === 422)) await onChanged();
       }
     } finally {
@@ -354,6 +414,18 @@ export function ReportActions({ org, namespace, report, onChanged }: ReportActio
                 {LABEL[control]}
               </Button>
             </Unavailable>
+          ) : control === "suite_case" ? (
+            <Unavailable key={control} reason={suitesReason ?? (locked ? WRITING : null)}>
+              <Button
+                type="secondary"
+                htmlType="button"
+                data-control={control}
+                aria-haspopup="dialog"
+                onClick={() => setPicking(true)}
+              >
+                {LABEL[control]}
+              </Button>
+            </Unavailable>
           ) : (
             <Unavailable key={control} reason={reasonOf(control) ?? (locked ? WRITING : null)}>
               <Button
@@ -385,6 +457,8 @@ export function ReportActions({ org, namespace, report, onChanged }: ReportActio
               inline
             />
           )}
+          {/* In view when the form opens, so a status and no alert. */}
+          {open === "dismiss" && correctionOpen && <Alert role="status" state="warning" text={DISMISS_LEAVES_OPEN} />}
           {isReasoned(open) ? (
             <div>
               <TextAreaField
@@ -417,7 +491,7 @@ export function ReportActions({ org, namespace, report, onChanged }: ReportActio
             <div>
               <TextField
                 type="text"
-                label={kind === "gap" ? "Gap id" : "Run id"}
+                label={EVIDENCE_ID_LABEL[kind]}
                 value={text}
                 onChange={onType}
                 readOnly={locked}
@@ -451,14 +525,29 @@ export function ReportActions({ org, namespace, report, onChanged }: ReportActio
         </form>
       )}
       {line && <Alert role="alert" state="danger" text={line} />}
+      {/* What settles a removal request, to an administrator while it waits. */}
+      {removal && updateReason === null && OPEN_STATES.includes(state) && (
+        <RemovalActions org={org} namespace={namespace} report={report} onChanged={onChanged} />
+      )}
       {resolveOpen && (
         <ReportResolveDialog
           org={org}
           namespace={namespace}
           report={report}
+          correctionOpen={correctionOpen}
           onChanged={readAfterResolve}
           onClose={closeResolve}
         />
+      )}
+      {picking && (
+        <Suspense fallback={null}>
+          <ReportSuiteCaseDialog
+            org={org}
+            namespace={namespace}
+            reportId={report.report_id}
+            onClose={() => setPicking(false)}
+          />
+        </Suspense>
       )}
     </fieldset>
   );

@@ -454,3 +454,149 @@ async fn invalid_options_and_payloads_fail_before_dispatch() {
     assert!(!client.get("first-sent").await.unwrap().found);
     assert_eq!(server.request().await.body["memory_key"], "first-sent");
 }
+
+pub(super) const DEGRADED: &str = "rerank: input_order_kept (ReadTimeout)";
+
+/// The registry's minimal `namespace.worklist` answer, an output that declares neither note.
+fn worklist(notes: Value) -> Value {
+    let mut answer = json!({
+        "org": "sample", "namespace": "sample", "computed_at": "sample", "window_days": 1,
+        "kinds": [], "items": [], "served_recorded": false, "served_covers": "sample"
+    });
+    answer
+        .as_object_mut()
+        .unwrap()
+        .extend(notes.as_object().unwrap().clone());
+    answer
+}
+
+pub(super) fn noted_worklist() -> Value {
+    worklist(json!({"degraded": [DEGRADED], "ignored_args": ["future_field"]}))
+}
+
+#[tokio::test]
+async fn metadata_carries_the_notes_of_an_op_that_declares_none() {
+    use clickhouse_loom::NamespaceWorklistInput;
+
+    let server = Server::new(vec![response(200, noted_worklist(), "")]);
+    let result = server
+        .client()
+        .namespace_worklist_with_options(NamespaceWorklistInput::new(), options("notes-1"))
+        .await
+        .unwrap();
+    assert_eq!(result.data.org, "sample");
+    assert!(!result.data.served_recorded);
+    assert_eq!(result.metadata.degraded, [DEGRADED]);
+    assert_eq!(result.metadata.ignored_args, ["future_field"]);
+    assert_eq!(result.metadata.request_id, "notes-1");
+    assert_eq!(
+        server.request().await.line,
+        "POST /v1/namespace.worklist HTTP/1.1"
+    );
+}
+
+#[tokio::test]
+async fn a_declared_note_is_on_the_data_and_on_the_metadata() {
+    let server = Server::new(vec![response(
+        200,
+        json!({"results": [], "embedding_model": "embed", "degraded": [DEGRADED]}),
+        "",
+    )]);
+    let result = server
+        .client()
+        .search_with_options(SearchRequest::new("facts"), options("search-notes"))
+        .await
+        .unwrap();
+    assert_eq!(result.data.degraded, [DEGRADED]);
+    assert_eq!(result.data.degraded, result.metadata.degraded);
+    assert!(result.metadata.ignored_args.is_empty());
+}
+
+#[tokio::test]
+async fn a_clean_answer_and_a_failure_carry_no_notes() {
+    use clickhouse_loom::NamespaceWorklistInput;
+
+    let server = Server::new(vec![
+        response(200, worklist(json!({})), ""),
+        response(
+            422,
+            json!({"detail": {"code": "INVALID", "message": "refused"}, "degraded": [DEGRADED]}),
+            "",
+        ),
+        // Both notes, in a body the typed output refuses: `org` is not a string.
+        response(
+            200,
+            json!({"degraded": ["x"], "ignored_args": ["y"], "org": 1}),
+            "",
+        ),
+    ]);
+    let client = server.client();
+    let call = |id: &'static str| {
+        client.namespace_worklist_with_options(NamespaceWorklistInput::new(), options(id))
+    };
+    let clean = call("clean").await.unwrap().metadata;
+    assert!(clean.degraded.is_empty() && clean.ignored_args.is_empty());
+    let refused = call("refused").await.unwrap_err();
+    assert!(matches!(refused.error, Error::Api(ref api) if api.status == 422));
+    let undecoded = call("undecoded").await.unwrap_err();
+    assert!(matches!(
+        undecoded.error,
+        Error::Protocol { status: 200, .. }
+    ));
+    for failure in [refused, undecoded] {
+        let metadata = failure.metadata.unwrap();
+        assert!(metadata.degraded.is_empty(), "{:?}", metadata.degraded);
+        assert!(
+            metadata.ignored_args.is_empty(),
+            "{:?}",
+            metadata.ignored_args
+        );
+    }
+}
+
+#[tokio::test]
+async fn generic_calls_and_request_send_carry_the_notes() {
+    use clickhouse_loom::NamespaceWorklistInput;
+
+    let server = Server::new(vec![
+        response(200, noted_worklist(), ""),
+        response(200, noted_worklist(), ""),
+    ]);
+    let client = server.client();
+    let generic = client
+        .call::<Value>("namespace.worklist", &json!({}), CallOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(generic.data["degraded"], json!([DEGRADED]));
+    assert_eq!(generic.metadata.degraded, [DEGRADED]);
+    assert_eq!(generic.metadata.ignored_args, ["future_field"]);
+    let sent = NamespaceWorklistInput::new()
+        .send(&client, CallOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(sent.data.namespace, "sample");
+    assert_eq!(sent.metadata.degraded, [DEGRADED]);
+    assert_eq!(sent.metadata.ignored_args, ["future_field"]);
+}
+
+#[tokio::test]
+async fn a_route_request_reads_no_notes() {
+    use clickhouse_loom::RouteRequest;
+
+    let server = Server::new(vec![response(
+        200,
+        json!({"degraded": [DEGRADED], "ignored_args": ["future_field"]}),
+        "",
+    )]);
+    let result = server
+        .client()
+        .request_json_with_options::<Value>(
+            RouteRequest::get("/v1/me/sharing-summary"),
+            options("route-notes"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.data["degraded"], json!([DEGRADED]));
+    assert!(result.metadata.degraded.is_empty());
+    assert!(result.metadata.ignored_args.is_empty());
+}

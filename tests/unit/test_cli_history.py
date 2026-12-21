@@ -9,8 +9,9 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli
+from loom import cli, cli_history_restore
 
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.test_cli_curator import _wired
 
 COVERAGE: dict[str, Any] = {
@@ -492,6 +493,123 @@ def test_versions_diff_command(
         f"version {newer}  recorded 2029-12-30T10:00:00Z  by human:ana  (redacted)"
     )
     assert "@@" not in out and "ship on Monday" not in out
+
+
+def test_versions_prints_why_a_revision_was_rejected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The line of a rejected revision ends with the reason the server answers, named as
+    the rejection's, on one terminal line, and `--json` prints the answer as served. A
+    delete of the rejected key copies the reason, and its line names it the same way.
+    Fails when the reason is not printed, when its label reads as the delete's reason,
+    when a line break in it starts a new line, or when a revision with no reason gains
+    the label."""
+    stamp = 1893488400000000000
+    row = {
+        "version": stamp,
+        "version_text": str(stamp),
+        "written_at": "2029-12-30T10:00:00Z",
+        "actor": "human:ana",
+        "status": "rejected",
+        "held_for": {"start": "2029-12-30T10:00:00Z", "end": None},
+        "rejection_reason": "the board withdrew it\nsee the minutes",
+    }
+    deleted = {**row, "tombstoned_at": "2029-12-30T10:00:00Z"}
+    bare = {**row, "rejection_reason": None}
+    answer = {"rows": [deleted, row, bare]}
+    _wired(monkeypatch, tmp_path, _Ops(history=[answer, answer]))
+    code, out, err = _run_history(capsys, "versions", "deploy/window")
+    assert (code, err) == (0, "")
+    line = f"{stamp}  2029-12-30T10:00:00Z  human:ana  rejected  held 2029-12-30T10:00:00Z to now"
+    named = "rejection reason: the board withdrew it\\nsee the minutes"
+    assert out.splitlines() == [
+        f"{line.replace('rejected', 'deleted')}  {named}",
+        f"{line}  {named}",
+        line,
+    ]
+    code, out, _ = _run_history(capsys, "versions", "deploy/window", "--json")
+    assert code == 0 and json.loads(out) == answer
+
+
+def test_versions_prints_the_world_period_and_the_marks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A revision's line names the world-time period it holds for with where its start
+    came from, that it amends a past period, when and why it was redacted and why its
+    text is withheld, between the status and the record-time period. Fails when a mark
+    is missing, when a line break in a redaction reason starts a new line, when the
+    rejection reason is no longer last, or when a row with none of the fields changes."""
+    stamp, written = 1893488400000000000, "2029-12-30T10:00:00Z"
+    row: dict[str, Any] = {
+        "version": stamp,
+        "version_text": str(stamp),
+        "written_at": written,
+        "actor": "human:ana",
+        "status": "active",
+        "held_for": {"start": written, "end": None},
+    }
+    start, end, redacted = "2029-12-01T00:00:00Z", "2030-01-01T00:00:00Z", "2030-01-03T08:00:00Z"
+    stated = {"valid_from": start, "valid_basis": "stated"}
+    rows = [
+        {**row, **stated, "valid_to": end},
+        {**row, "valid_from": written, "valid_basis": "first_write", "amend": True},
+        {**row, "valid_from": None, "valid_to": end},
+        {**row, "redacted_at": redacted, "redaction_reason": "an address\nsee the request"},
+        {**row, "redacted_at": redacted, "redaction_reason": ""},
+        {**row, "withheld": "refused"},
+        {**row, **stated, "status": "rejected", "rejection_reason": "the board withdrew it"},
+        row,
+    ]
+    answer = {"rows": rows}
+    _wired(monkeypatch, tmp_path, _Ops(history=[answer, answer]))
+    code, out, err = _run_history(capsys, "versions", "deploy/window")
+    assert (code, err) == (0, "")
+    head, held = f"{stamp}  {written}  human:ana  active", f"held {written} to now"
+    assert out.splitlines() == [
+        f"{head}  holds from {start} (stated) to {end}  {held}",
+        f"{head}  holds from {written} (first_write)  amended  {held}",
+        f"{head}  holds until {end}  {held}",
+        f"{head}  redacted {redacted} (an address\\nsee the request)  {held}",
+        f"{head}  redacted {redacted}  {held}",
+        f"{head}  text withheld: refused  {held}",
+        f"{head.replace('active', 'rejected')}  holds from {start} (stated)  {held}"
+        "  rejection reason: the board withdrew it",
+        f"{head}  {held}",
+    ]
+    assert cli_history_restore.version_marks({}) == []
+    code, out, _ = _run_history(capsys, "versions", "deploy/window", "--json")
+    assert code == 0 and json.loads(out) == answer
+
+
+def test_versions_and_get_print_the_servers_notes_on_standard_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """What an answer is missing is printed after the text, on standard error, by
+    `versions` and by `get` of a key: standard output is the same with it and without.
+    `--json` prints no note, since the answer holds it. Fails when either command drops
+    the note or writes it where a script reads the text."""
+    missing = {"degraded": ["recall counts not read"]}
+    row = {
+        "version": 1893488400000000000,
+        "written_at": "2029-12-30T10:00:00Z",
+        "actor": "human:ana",
+        "status": "active",
+        "held_for": {"start": "2029-12-30T10:00:00Z", "end": None},
+    }
+    whole, partial = {"rows": [row]}, {"rows": [row], **missing}
+    read = {**ANSWER, **missing}
+    _wired(monkeypatch, tmp_path, _Ops(history=[whole, partial, partial], get=[ANSWER, read, read]))
+    note = ["degraded: recall counts not read"]
+    for command in (
+        ("versions", "deploy/window"),
+        ("get", "deploy/window", "--known-as-of", "2030-01-01T09:00:00Z"),
+    ):
+        code, text, err = _run_history(capsys, *command)
+        assert (code, err) == (0, "")
+        code, out, err = _run_history(capsys, *command)
+        assert (code, out, err.splitlines()) == (0, text, note)
+        code, out, err = _run_history(capsys, *command, "--json")
+        assert (code, err) == (0, "") and json.loads(out)["degraded"] == missing["degraded"]
 
 
 class _Coverage:
@@ -1275,3 +1393,362 @@ def test_history_amend_takes_no_fail_incomplete(capsys: pytest.CaptureFixture[st
             _run_history(capsys, "amend", "oncall/owner", *span, *extra)
         assert refused.value.code == 2
         capsys.readouterr()
+
+
+RUN_COVERAGE: dict[str, Any] = {
+    **COVERAGE,
+    "complete": False,
+    "gaps": [{"kind": "memory", "reason": "not_recorded", "count": 1}],
+    "summary": "Receipts as recorded at 2030-01-01 09:00:00 UTC in namespace team: incomplete.",
+}
+RUN_ANSWER: dict[str, Any] = {
+    "found": True,
+    "truncated": False,
+    "coverage": RUN_COVERAGE,
+    "items": [
+        {
+            "namespace": "team",
+            "kind": "memory",
+            "key": "deploy_window",
+            "state": "reported_and_served",
+            "last_served_at": "2029-12-30T10:00:05.000Z",
+            "revisions": [
+                {
+                    "versions": ["1893488400000000000"],
+                    "past_time": True,
+                    "match": "hash",
+                    "served": {"value": "ship on Tuesday", "since": "changed", "withheld": ""},
+                }
+            ],
+            "now": {"found": True, "version": "1893574800000000000", "value": "ship on Friday"},
+        },
+        {
+            "namespace": "team",
+            "kind": "memory",
+            "key": "freeze",
+            "state": "returned",
+            "last_served_at": "2029-12-30T10:00:06.000Z",
+            "revisions": [
+                {"versions": ["1893488400000000001"], "past_time": False, "match": "none"}
+            ],
+            "now": {"found": False},
+        },
+        {
+            "namespace": "team",
+            "kind": "memory",
+            "key": "rota",
+            "state": "returned",
+            "last_served_at": "2029-12-30T10:00:07.000Z",
+            # The receipts name no revision: neither a version nor a hash.
+            "revisions": [{"versions": [], "past_time": False, "match": "none"}],
+            "now": {"found": True, "version": "1893574800000000002"},
+        },
+    ],
+}
+
+
+def _history_run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    code = cli.main(["history", "run", *args, "--namespace", "team", "--org", "acme"])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def test_history_run_prints_coverage_and_exits_3(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the content flags do not reach the op, when the text a run was served
+    is printed without what the item says now, when the coverage sentence is not the
+    last line, or when an incomplete answer exits 0 under `--fail-incomplete`."""
+    wire = _wired(monkeypatch, tmp_path, _Wire(RUN_ANSWER))
+    code, out, err = _history_run(
+        capsys, "r1", "--content", "--key", "deploy_window", "--key", "freeze", "--fail-incomplete"
+    )
+    assert (code, err) == (3, "")
+    [(path, body)] = wire.calls
+    assert path == "/v1/run.reliance"
+    assert body == {
+        "org": "acme",
+        "namespace": "team",
+        "run_id": "r1",
+        "include_content": True,
+        "keys": ["deploy_window", "freeze"],
+    }
+    lines = out.splitlines()
+    assert lines[0] == (
+        "memory  deploy_window  reported_and_served  versions 1893488400000000000 "
+        "(past-time read)  last served 2029-12-30T10:00:05.000Z  as served, changed since"
+    )
+    assert lines[1:3] == ["      ship on Tuesday", "    now: ship on Friday"]
+    assert lines[3].endswith("  not retained") and lines[4] == "    now: not served"
+    # An item whose receipts name no revision is not printed as one held by its hash.
+    assert lines[5] == (
+        "memory  rota  returned  versions not recorded  last served 2029-12-30T10:00:07.000Z"
+        "  not retained"
+    )
+    assert lines[-2:] == ["  not covered: not_recorded (1)", RUN_COVERAGE["summary"]]
+
+    # A request id is sent in place of the run, and a complete answer exits 0.
+    complete = {**RUN_ANSWER, "coverage": {**RUN_COVERAGE, "complete": True, "gaps": []}}
+    wire.reply = complete
+    code, out, _ = _history_run(capsys, "--request-id", "q1", "--fail-incomplete")
+    assert code == 0
+    assert wire.calls[-1][1] == {"org": "acme", "namespace": "team", "request_id": "q1"}
+    assert "ship on Tuesday" not in out  # no text without --content
+
+    # An answer with no coverage is not an answer to the fields sent.
+    wire.reply = {"found": True, "items": [], "truncated": False}
+    code, out, err = _history_run(capsys, "r1", "--content", "--fail-incomplete")
+    assert (code, out) == (3, "") and "carries no coverage" in err
+    assert _history_run(capsys, "r1", "--request-id", "q1")[0] == 2
+
+
+def test_history_run_of_a_run_id_alone_prints_an_answer_with_no_coverage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A build one release behind answers a run id alone with the whole list and no
+    `coverage`. Fails when the command prints nothing for that answer or exits 1, which
+    fails a plain read of a run while replicas of both builds serve, or when
+    `--fail-incomplete` takes an answer that names no coverage as complete."""
+    older = {k: v for k, v in RUN_ANSWER.items() if k != "coverage"}
+    wire = _wired(monkeypatch, tmp_path, _Wire(older))
+
+    code, out, err = _history_run(capsys, "r1")
+    assert code == 0 and "carries no coverage" in err
+    assert wire.calls[-1][1] == {"org": "acme", "namespace": "team", "run_id": "r1"}
+    lines = out.splitlines()
+    assert [line.split("  ")[1] for line in lines] == ["deploy_window", "freeze", "rota"]
+
+    code, out, err = _history_run(capsys, "r1", "--fail-incomplete")
+    assert code == 3 and "carries no coverage" in err
+    assert len(out.splitlines()) == 3
+
+    code, out, _ = _history_run(capsys, "r1", "--json")
+    assert code == 0 and json.loads(out) == older
+
+
+def test_history_run_prints_the_version_a_report_named(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a `reported` item whose report names a version the run was not served
+    prints the line of one whose report names none, or when an item with no named
+    version prints one."""
+    served = {
+        "namespace": "team",
+        "kind": "memory",
+        "state": "reported",
+        "last_served_at": "2029-12-30T10:00:05.000Z",
+        "revisions": [{"versions": ["1893488400000000000"], "past_time": False}],
+    }
+    answer = {
+        **RUN_ANSWER,
+        "items": [
+            {**served, "key": "named", "reported_version": "1893488400000000256"},
+            {**served, "key": "unnamed", "reported_version": ""},
+            # A build one release behind sends no such field.
+            {**served, "key": "older"},
+        ],
+    }
+    _wired(monkeypatch, tmp_path, _Wire(answer))
+
+    code, out, err = _history_run(capsys, "r1")
+
+    assert (code, err) == (0, "")
+    served_at = "  versions 1893488400000000000  last served 2029-12-30T10:00:05.000Z"
+    assert out.splitlines()[:3] == [
+        "memory  named  reported  reported version 1893488400000000256" + served_at,
+        "memory  unnamed  reported" + served_at,
+        "memory  older  reported" + served_at,
+    ]
+
+
+def test_history_run_served_key_lists_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the item is not sent to `run.list`, when a run of the answer is not
+    printed with the coverage sentence last, or when a list that leaves runs out prints
+    as the whole list and exits 0 under `--fail-incomplete`."""
+    listed = {
+        "runs": [
+            {
+                "run_id": "r1",
+                "status": "completed",
+                "started_at": "2029-12-30T10:00:00Z",
+                "goal": "ship",
+            }
+        ],
+        "total": 1,
+        "coverage": {
+            **COVERAGE,
+            "summary": "Receipts as recorded now in namespace team: complete.",
+        },
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(listed))
+    code, out, err = _history_run(capsys, "--served-key", "doc://runbook", "--kind", "document")
+    assert (code, err) == (0, "")
+    [(path, body)] = wire.calls
+    assert path == "/v1/run.list"
+    assert (body["served_key"], body["served_kind"]) == ("doc://runbook", "document")
+    assert out.splitlines() == [
+        "r1  completed  2029-12-30T10:00:00Z  ship",
+        "Receipts as recorded now in namespace team: complete.",
+    ]
+    # The item was served to more runs than one page lists.
+    wire.reply = {**listed, "total": 500}
+    code, out, err = _history_run(capsys, "--served-key", "doc://runbook", "--fail-incomplete")
+    assert (code, err) == (3, "")
+    assert out.splitlines() == [
+        "r1  completed  2029-12-30T10:00:00Z  ship",
+        "499 more runs not shown",
+        "Receipts as recorded now in namespace team: complete.",
+    ]
+    code, _, _ = _history_run(capsys, "--served-key", "doc://runbook")
+    assert code == 0
+    wire.reply = {**listed, "total": 2}
+    _, out, _ = _history_run(capsys, "--served-key", "doc://runbook")
+    assert out.splitlines()[1] == "1 more run not shown"
+
+
+# --- what an answer says the server did not apply or could not read ---
+
+_AT = "2030-01-01T09:00:00Z"
+_SPAN = ("--from", "2030-01-05", "--to", "2030-01-15", "--value", "B")
+# A command that makes one call and prints its answer as text, with that answer.
+_ONE_CALL: list[tuple[tuple[str, ...], dict[str, Any]]] = [
+    (("list", "--records", "service_owner", "--known-as-of", _AT), {"rows": []}),
+    (("list", "--definitions", "--known-as-of", _AT), {"definitions": [], "count": 0}),
+    (("search", "deploy window", "--known-as-of", _AT), {"results": []}),
+    (("search", "who owns billing", "--known-as-of", _AT, "--answer"), {"answer": "B"}),
+    (("search", "deploy window", "--known-as-of", _AT, "--documents"), {"results": []}),
+    (("coverage", "--known-as-of", _AT), {}),
+    (("document", "docs/a.md", "--known-as-of", _AT), {"found": False}),
+    (("document", "docs/a.md", "--revisions"), {"listed": []}),
+    (("amend", "oncall/owner", *_SPAN), {"amended": True, "memory_key": "oncall/owner"}),
+    (("get", "--skill", "deploy-notes", "--known-as-of", _AT), {"found": False}),
+    (("get", "--guide", "--known-as-of", _AT), {"revision": 0}),
+]
+
+
+@pytest.mark.parametrize(
+    ("command", "fields"),
+    _ONE_CALL,
+    ids=[" ".join(t for t in c if t == c[0] or t.startswith("--")) for c, _ in _ONE_CALL],
+)
+def test_a_text_command_prints_the_notes_after_its_text_and_json_prints_none(
+    command: tuple[str, ...],
+    fields: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when the command prints an answer that names a field the server did not
+    apply and a part it could not read without those two lines on standard error, when
+    they change standard output or the exit code, or when `--json`, which prints the
+    answer, prints a note."""
+    answer = {**fields, "coverage": COVERAGE, "history_coverage": COVERAGE}
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    code, text, err = _run_history(capsys, *command)
+    assert (code, err) == (0, "") and text
+    wire.reply = {**answer, **NOTED}
+    assert _run_history(capsys, *command) == (0, text, NOTES)
+    code, out, err = _run_history(capsys, *command, "--json")
+    assert (code, err) == (0, "") and json.loads(out) == wire.reply
+
+
+def test_list_prints_the_notes_of_every_page_once_after_the_sentence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--all` over two pages that name the same part: each line once, after the
+    coverage sentence. Fails when a line is printed for each page or between the rows,
+    when the notes change standard output, or when `--json`, which prints each page's
+    answer, prints a note."""
+    covered = {"coverage": COVERAGE}
+    first = {"entries": [ENTRY], "next_cursor": "c-2", **covered}
+    last = {"entries": [{**ENTRY, "memory_key": "z"}], **covered}
+    noted = [{**first, **NOTED}, {**last, "degraded": ["zz_part", "zz_other"]}]
+    _wired(monkeypatch, tmp_path, _Pages(first, last, *noted, *noted))
+    args = ("--known-as-of", _AT, "--all")
+    code, text, err = _run_list(capsys, *args)
+    assert (code, err) == (0, "") and text.endswith(COVERAGE["summary"] + "\n")
+    assert _run_list(capsys, *args) == (0, text, NOTES + "degraded: zz_other\n")
+    code, out, err = _run_list(capsys, *args, "--json")
+    assert (code, err) == (0, "") and [json.loads(line) for line in out.splitlines()] == noted
+
+
+def test_list_prints_the_notes_read_before_a_page_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The second page is refused: the notes of the first, which is printed, follow the
+    cursor to resume from and come before the refusal. Fails when the page that was
+    printed loses its notes with the failure, or when `--json` prints them."""
+    first = {"entries": [ENTRY], "next_cursor": "c-2", "coverage": COVERAGE, **NOTED}
+    refused = httpx.Response(
+        422, json={"error": {"code": "VALIDATION_FAILED", "message": "narrow it"}}
+    )
+    _wired(monkeypatch, tmp_path, _Pages(first, refused, first, refused))
+    code, out, err = _run_list(capsys, "--known-as-of", _AT, "--all")
+    assert code == 1 and out.splitlines()[-1] == "more: --cursor c-2"
+    assert err.startswith(NOTES) and "narrow it" in err.removeprefix(NOTES)
+    code, out, err = _run_list(capsys, "--known-as-of", _AT, "--all", "--json")
+    assert code == 1 and "zz_part" not in err and "narrow it" in err
+
+
+def test_changes_prints_the_notes_of_every_page_once_after_the_sentence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`changes --all` over two pages that name the same part: each line once, after
+    the coverage sentence; `--json` prints each page's answer and no note."""
+    cut = {**COVERAGE, "complete": False, "gaps": [{"kind": "memory", "reason": "cut", "count": 1}]}
+    first = {"changes": [CHANGE], "counts": COUNTS, "next_cursor": "c-2", "coverage": cut}
+    last = {"changes": [CHANGE], "counts": COUNTS, "coverage": COVERAGE}
+    noted = [{**first, **NOTED}, {**last, "degraded": ["zz_part", "zz_other"]}]
+    _wired(monkeypatch, tmp_path, _Ops(changes=[first, last, *noted, *noted]))
+    args = ("changes", "--since", "2029-12-01", "--all")
+    code, text, err = _run_history(capsys, *args)
+    assert (code, err) == (0, "") and text.endswith(COVERAGE["summary"] + "\n")
+    assert _run_history(capsys, *args) == (0, text, NOTES + "degraded: zz_other\n")
+    code, out, err = _run_history(capsys, *args, "--json")
+    assert (code, err) == (0, "") and [json.loads(line) for line in out.splitlines()] == noted
+
+
+def test_versions_diff_prints_the_notes_of_both_reads_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`versions --diff` reads two versions: a line both reads name is printed once,
+    after the diff; `--json` prints both answers and no note."""
+    a = {**ANSWER, "value": "ship on Monday", "actor": "agent:bot"}
+    b = {**ANSWER, "actor": "human:ana"}
+    noted = [{**a, **NOTED}, {**b, "degraded": ["zz_part", "zz_other"]}]
+    _wired(monkeypatch, tmp_path, _Ops(get=[a, b, *noted, *noted]))
+    args = ("versions", "deploy/window", "--diff", "1893400000000000000", "1893488400000000000")
+    code, text, err = _run_history(capsys, *args)
+    assert (code, err) == (0, "") and "+ship on Tuesday" in text
+    assert _run_history(capsys, *args) == (0, text, NOTES + "degraded: zz_other\n")
+    code, out, err = _run_history(capsys, *args, "--json")
+    assert (code, err) == (0, "") and json.loads(out) == {"a": noted[0], "b": noted[1]}
+
+
+def test_a_refusal_made_from_an_answer_follows_the_notes_of_that_answer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`amend` that amended nothing and `coverage` of the instant now whose answer
+    carries no coverage end in a refusal made from the answer: its notes come first,
+    then the refusal, exit 1. Under `--json` the amend's answer is on standard output,
+    so no note is printed; the coverage's answer is printed in neither mode, so its
+    notes are in both."""
+    wire = _wired(monkeypatch, tmp_path, _Wire({"amended": False, **NOTED}))
+    no_row = "loom history amend: no live row carries 'oncall/owner' in 'team'\n"
+    assert _run_history(capsys, "amend", "oncall/owner", *_SPAN) == (1, "", NOTES + no_row)
+    code, out, err = _run_history(capsys, "amend", "oncall/owner", *_SPAN, "--json")
+    assert (code, err) == (1, no_row) and json.loads(out) == wire.reply
+    wire.reply = {"changes": None, **NOTED}
+    for mode in ((), ("--json",)):
+        code, out, err = _run_history(capsys, "coverage", *mode)
+        assert (code, out) == (1, "") and err.startswith(NOTES + "loom history coverage: ")
+
+
+def test_document_without_a_time_names_docs_cat(capsys: pytest.CaptureFixture[str]) -> None:
+    """The hint of a `document` run that names no time is the command that reads today's
+    state, not the bare op."""
+    code, out, err = _run_history(capsys, "document", "docs/a.md")
+    assert (code, out) == (2, "")
+    assert "(`loom docs cat` reads today's state)" in err and "loom call" not in err

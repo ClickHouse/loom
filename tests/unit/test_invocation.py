@@ -12,7 +12,9 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from server.core import naming
 from server.observability import genai, invocation
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport.mcp import _call_outcome
 from tests.unit._mcp_request import handle_request
 from tests.unit.test_http_idempotency_after_auth import BODY
@@ -199,6 +201,26 @@ def test_optional_ids_are_independent_and_reject_content():
     assert parsed == {"conversation_id": "s", "prompt_id": "p", "origin": "hook"}
 
 
+@pytest.mark.parametrize(
+    ("value", "kept"),
+    [
+        ("toolu_01:Ab.c-9", True),
+        ("x" * 128, True),
+        ("x" * 129, False),
+        ("has space", False),
+        ("a/b", False),
+        ("naïve", False),
+        ("", False),
+        (12, False),
+        (None, False),
+    ],
+)
+def test_the_span_and_the_ledger_keep_the_same_declared_ids(value, kept):
+    # The span attributes and the ledger's turn columns read one rule.
+    assert naming.declared_id(value) == (value if kept else "")
+    assert invocation.parse({"prompt_id": value}).get("prompt_id", "") == (value if kept else "")
+
+
 def test_broken_optional_tracer_does_not_prevent_the_call(monkeypatch):
     class BrokenTracer:
         def start_span(self, *args, **kwargs):
@@ -294,7 +316,7 @@ async def test_http_prompt_binding_resets_after_a_refusal(monkeypatch, spans):
         raise HTTPException(status_code=401, detail="missing token")
 
     monkeypatch.setattr(http, "_extract_auth", refuse)
-    endpoint = http._make_endpoint(SimpleNamespace(name="memory.get"))
+    endpoint = http._make_endpoint(OPERATIONS_BY_NAME["memory.get"])
     request = Request(
         {
             "type": "http",
@@ -387,7 +409,7 @@ async def test_http_early_refusal_has_operation_and_outcome(monkeypatch, spans):
         raise HTTPException(status_code=401, detail="must-not-export-this-secret")
 
     monkeypatch.setattr(http, "_extract_auth", refuse)
-    endpoint = http._make_endpoint(SimpleNamespace(name="memory.get"))
+    endpoint = http._make_endpoint(OPERATIONS_BY_NAME["memory.get"])
     request = Request(
         {
             "type": "http",
@@ -1444,3 +1466,39 @@ def test_a_refusal_row_names_no_org_for_a_wildcard_or_empty_org(
     auth = SimpleNamespace(org=token_org, subject="alice", consumer="")
     emit_token_refusal("memory.set", auth, error_code="ORG_MISMATCH", org=requested_org)
     assert [row["identity"]["org"] for row in rows] == ["-"]
+
+
+# ---- declared client and conversation id (code call identity) --------------
+
+
+def test_a_declared_client_is_read_from_the_header_and_mcp_meta():
+    with invocation.bind(invocation.from_headers({"x-loom-client": "codex"})):
+        assert invocation.declared("client") == "codex"
+    with tool_call({"_meta": {"loom": {"client": "cursor"}}}):
+        assert invocation.declared("client") == "cursor"
+        assert invocation.declared("transport") == "mcp"
+    with invocation.bind(invocation.from_headers({"x-loom-client": "not a client!"})):
+        assert invocation.declared("client") == ""
+    assert invocation.declared("client") == ""  # nothing bound outside a call
+
+
+def test_a_request_that_declares_nothing_reads_origin_unknown():
+    with invocation.bind(invocation.parse({})):
+        assert invocation.declared("origin") == "unknown"
+        assert invocation.declared("conversation_id") == ""
+
+
+def test_stamp_names_the_client_and_the_conversation_under_its_genai_name(spans):
+    tracer = trace.get_tracer("test")
+    with invocation.bind(invocation.parse({"client": "codex", "conversation_id": "c-1"})):
+        with tracer.start_as_current_span("with") as span:
+            invocation.stamp(span)
+    with invocation.bind(invocation.parse({"client": "codex"})):
+        with tracer.start_as_current_span("without") as span:
+            invocation.stamp(span)
+    named, unnamed = spans.get_finished_spans()
+    assert named.attributes["loom.call.client"] == "codex"
+    assert named.attributes["gen_ai.conversation.id"] == "c-1"
+    assert named.attributes["loom.prompt.conversation_id"] == "c-1"
+    assert unnamed.attributes["loom.call.client"] == "codex"
+    assert "gen_ai.conversation.id" not in unnamed.attributes

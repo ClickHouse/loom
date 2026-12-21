@@ -24,7 +24,8 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport._common import sli_columns
 
 ROOT = Path(__file__).resolve().parents[2]
-_REQUEST_KEYS = {"loom.operation", "loom.transport", "loom.slo_class", "loom.status_class"}
+_DURATION_KEYS = {"loom.operation", "loom.transport", "loom.slo_class", "loom.status_class"}
+_REQUEST_KEYS = _DURATION_KEYS | {"loom.over_budget"}
 _ERROR_KEYS = {"loom.error_code", "loom.transport", "loom.status_class"}
 _IDENTITY = {"org": "acme", "namespace": "shop", "agent": "-", "user_id": "-", "session_id": "-"}
 
@@ -157,7 +158,7 @@ def test_a_row_sli_minute_counts_ticks_once_and_no_other_row_does(
         _emit("knowledge.download", success=False, error_code="REQUEST_INTERRUPTED")
     assert _total(reader, "loom.requests") == before == 2
     assert all(set(a) == _REQUEST_KEYS for a, _ in _points(reader, "loom.requests"))
-    assert all(set(a) == _REQUEST_KEYS for a, _ in _points(reader, "loom.request.duration"))
+    assert all(set(a) == _DURATION_KEYS for a, _ in _points(reader, "loom.request.duration"))
 
 
 def test_refusals_before_dispatch_tick_as_their_rows_do(reader: Any, emitter: _Emitter) -> None:
@@ -179,7 +180,7 @@ def test_refusals_before_dispatch_tick_as_their_rows_do(reader: Any, emitter: _E
         error_code="UNKNOWN_ARGUMENT",
         request_id="r",
     )
-    row = routes._Row(eve, "acme", "shop")
+    row = routes._Row(eve, "acme", "shop", "rid-1")
     row.write(None)
     assert len(emitter.rows) == 3
     assert sorted(
@@ -199,6 +200,7 @@ def test_an_unverified_answer_is_a_server_row_with_an_empty_code(
             "loom.transport": "http",
             "loom.slo_class": "read",
             "loom.status_class": "server",
+            "loom.over_budget": "false",
         }
     ]
     assert [a for a, _ in _points(reader, "loom.request.errors")] == [
@@ -206,6 +208,37 @@ def test_an_unverified_answer_is_a_server_row_with_an_empty_code(
     ]
     for name in ("loom.requests", "loom.request.duration", "loom.request.errors"):
         assert not any("success" in a for a, _ in _points(reader, name))
+
+
+def test_an_ok_call_over_its_budget_carries_loom_over_budget(
+    reader: Any, emitter: _Emitter
+) -> None:
+    """`loom.over_budget` is `sli_minute.slow`'s predicate on the ledger row: an ok call
+    whose `latency_ms` passes its `budget_ms`. A refusal over it is "false", and the
+    duration histogram keeps its four attributes."""
+    budget = sli_columns("memory.get", "http")["budget_ms"]
+    _emit("memory.get", latency_ms=budget + 1)
+    _emit("memory.get", latency_ms=budget)
+    _emit("memory.get", latency_ms=budget + 1, success=False, error_code="VALIDATION_FAILED")
+    _emit(
+        "memory.get",
+        latency_ms=budget + 1,
+        success=False,
+        error_code="INTERNAL_ERROR",
+        error=RuntimeError("x"),
+    )
+    assert [row.budget_ms for row in emitter.rows] == [budget] * 4
+    counts = {
+        (a["loom.status_class"], a["loom.over_budget"]): v
+        for a, v in _points(reader, "loom.requests")
+    }
+    assert counts == {
+        ("ok", "true"): 1,
+        ("ok", "false"): 1,
+        ("client", "false"): 1,
+        ("server", "false"): 1,
+    }
+    assert all(set(a) == _DURATION_KEYS for a, _ in _points(reader, "loom.request.duration"))
 
 
 # ---------------------------------------------------------------- codes
@@ -397,6 +430,75 @@ async def test_an_unloaded_revocation_list_refuses_op_calls_as_server_faults(
     assert _fault_ratio(reader) == 1.0
 
 
+async def test_a_bots_flag_refusals_count_under_their_own_reasons(
+    reader: Any, monkeypatch: pytest.MonkeyPatch, emitter: _Emitter
+) -> None:
+    """Fails when a bot refused for its flags is counted as a bad or an unchecked token, the
+    latter a server fault: a flag this server does not enforce, a grants-only bot's call
+    (the person erasure's included) and its content read each have their own reason."""
+    from starlette.requests import Request
+
+    from server.auth.bearer import verify_bearer_header
+    from server.auth.bot_flags import BotFlagRefusal
+    from server.auth.jwt import verify_token
+    from server.transport import gates, http
+
+    monkeypatch.setattr(revocation, "_loaded", True)
+    pending = mint_token(
+        "sa:bot", "acme", ["shop"], ["viewer"], bot_flags={"require_audience": True}
+    )
+    headers = [(b"authorization", f"Bearer {pending}".encode())]
+    with pytest.raises(HTTPException) as e:
+        await http._extract_auth(Request({"type": "http", "headers": headers}))
+    assert (e.value.status_code, e.value.detail["reason"]) == (503, "bot_flags_pending")
+    granter = mint_token("sa:granter", "acme", ["shop"], ["admin"], bot_flags={"grants_only": True})
+    with pytest.raises(HTTPException) as e:  # a route outside the op endpoint
+        await verify_bearer_header(f"Bearer {granter}")
+    assert (e.value.status_code, e.value.detail["reason"]) == (403, "grants_only")
+    auth = verify_token(granter)
+    target = gates.Target("acme", "shop", "shop", "shop")
+    for name in ("memory.search", "ops.capabilities", "erasure.speaker_preview"):
+        with pytest.raises(BotFlagRefusal):
+            gates.bot_flags_gate(OPERATIONS_BY_NAME[name], auth, target, transport="mcp")
+    for reason, surface, n in (
+        ("bot_flags_pending", "op", 1),
+        ("grants_only", "other", 1),
+        ("grants_only", "op", 2),
+        ("grants_only_read", "op", 1),
+        ("unavailable", "op", 0),
+        ("invalid", "op", 0),
+    ):
+        where = {"reason": reason, "loom.surface": surface}
+        assert _total(reader, "loom.auth.refusals", where) == n, where
+    assert emitter.rows == []
+
+
+def test_a_refused_post_counts_as_op_refusals_only_its_calls_that_carry_an_id(
+    reader: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `tools/call` with no `id` runs nothing and files no row, so a refused POST that
+    holds no other call is one `other` refusal; with ids, each call is one `op` refusal."""
+    from types import SimpleNamespace
+
+    from server.transport import mcp_auth
+
+    monkeypatch.setattr(mcp_auth, "_bearer_challenge", lambda *a, **k: "Bearer")
+    call = {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "loom_x"}}
+    expired = {"reason": "expired", "loom.transport": "mcp"}
+
+    def _refused(batch: list[dict[str, Any]]) -> list[float]:
+        """The `op` and `other` refusals counted so far, once `batch` was refused."""
+        request, response = SimpleNamespace(headers={}), SimpleNamespace(headers={})
+        mcp_auth._token_refused(request, response, batch, TokenError("expired", reason="expired"))
+        return [
+            _total(reader, "loom.auth.refusals", {**expired, "loom.surface": surface})
+            for surface in ("op", "other")
+        ]
+
+    assert _refused([call, call, call]) == [0, 1]
+    assert _refused([{**call, "id": i} for i in range(3)]) == [3, 1]
+
+
 def test_refusal_counters_hold_a_zero_for_every_attribute_set(reader: Any) -> None:
     def _all(name: str) -> list[dict[str, Any]]:
         data = reader.get_metrics_data()
@@ -508,7 +610,12 @@ def test_a_stopping_process_counts_its_refusals_and_spends_no_budget(
     assert _total(reader, "loom.process.refusals", stopping_code) == 2
     # Healthy traffic beside it: the drain is not a fault.
     otel.record_op(
-        "memory.set", transport="http", slo_class="write", status_class="ok", duration_ms=1
+        "memory.set",
+        transport="http",
+        slo_class="write",
+        status_class="ok",
+        duration_ms=1,
+        budget_ms=250,
     )
     assert _fault_ratio(reader) == 0.0
 
@@ -518,7 +625,12 @@ def test_the_ratio_reads_only_the_series_build_n_exports(reader: Any) -> None:
     refusals without loom.surface; the ratio reads N's points alone."""
     for status in ("ok", "ok", "ok", "server"):
         otel.record_op(
-            "memory.set", transport="http", slo_class="write", status_class=status, duration_ms=1
+            "memory.set",
+            transport="http",
+            slo_class="write",
+            status_class=status,
+            duration_ms=1,
+            budget_ms=250,
         )
     otel._request_counter.add(
         50,
@@ -555,7 +667,8 @@ def test_the_request_series_stay_under_the_per_instrument_cap() -> None:
     from server.settings import Settings
 
     cap = Settings.model_fields["otel_metrics_cardinality_limit"].default
-    assert len(OPERATIONS_BY_NAME) * 3 * 3 <= cap
+    # loom.requests: ok within its budget, ok over it, client and server.
+    assert len(OPERATIONS_BY_NAME) * 3 * 4 <= cap
     statuses = {400, 401, 402, 403, 404, 405, 408, 409, 410, 411, 412, 413, 415, 422, 423, 428, 429}
     codes = _code_literals() | {f"HTTP_{s}" for s in statuses} | {""}
     assert len(codes) * 3 * 2 <= cap

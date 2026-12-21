@@ -43,6 +43,7 @@ from server.memory.domain.import_keys import import_key
 from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS
 from tests.integration._eventually import wait_until
+from tests.integration._suite_reads import SuiteReads
 from tests.integration.test_proposal_checks_requirement import (
     KEY,
     NS,
@@ -87,6 +88,7 @@ def _held_entry(key: str, value: Any, *, revision: int = 1) -> dict[str, Any]:
         "passed": 0,
         "failed": 0,
         "unavailable": 0,
+        "drifted": 0,
         "content_sha256": sha256_value(value),
     }
 
@@ -348,21 +350,8 @@ async def test_a_requirement_published_between_the_skip_read_and_the_commit_refu
     assert await _keys_stored(connected, queue.org) == {sentinel}
 
 
-async def _statements(ch: Any, tag: str) -> dict[str, int]:
-    """How many statements tagged `tag` read the suites and their result sets."""
-    await ch.execute("SYSTEM FLUSH LOGS query_log")
-    rows = await ch.query_all(
-        "SELECT countIf(positionCaseInsensitive(query, 'FROM loom.knowledge_suites ') > 0) AS suites, "
-        "countIf(positionCaseInsensitive(query, 'FROM loom.knowledge_suite_results') > 0) AS results "
-        "FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select' "
-        "AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))",
-        params={"tag": tag, "tag_sp": f"{tag} "},
-    )
-    return {"suites": int(rows[0]["suites"]), "results": int(rows[0]["results"])}
-
-
 async def test_bulk_set_of_500_entries_stays_inside_its_budget_with_a_required_suite(
-    control_plane_url: str, connected: Any
+    control_plane_url: str, connected: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the skip read of a 500-entry bulk write reads the suites more than
     once, reads result sets where no entry's key is covered, or takes the call past the
@@ -370,6 +359,7 @@ async def test_bulk_set_of_500_entries_stays_inside_its_budget_with_a_required_s
     entries, covered, rounds = 500, 10, 3
     budget = OP_BUDGETS_P99_MS["memory.bulk_set"] * settings.latency_budget_multiplier
     tag = f"suite-batch-{uuid.uuid4().hex}"
+    reads = SuiteReads(monkeypatch)
 
     def _values(label: str) -> dict[str, str]:
         stamp = uuid.uuid4().hex
@@ -387,7 +377,7 @@ async def test_bulk_set_of_500_entries_stays_inside_its_budget_with_a_required_s
             out = await handle_memory_bulk_set(batch)
             took.append((time.perf_counter() - started) * 1000)
         set_query_tag("")
-        return took, out, await _statements(connected, f"{tag}-{label}-{rounds - 1}")
+        return took, out, await reads.of(connected, f"{tag}-{label}-{rounds - 1}")
 
     with httpx.Client(base_url=control_plane_url, timeout=120) as http:
         queue = _Queue(http)
@@ -404,14 +394,15 @@ async def test_bulk_set_of_500_entries_stays_inside_its_budget_with_a_required_s
     assert none_out.skipped_checks_required == []
     assert sum(1 for w in held_out.written if w.version) == entries - covered
     assert len(held_out.skipped_checks_required) == covered
-    # The skip read and the commit each read the suites once. Result sets are read only
-    # for a covered key: by the skip read here, and not by the commit, whose rows hold
-    # no covered key once the held entries are left out.
+    # The skip read and the commit each read the suites once, and the skip read once
+    # more for the covering revision's pins. Result sets are read only for a covered
+    # key: by the skip read here, and not by the commit, whose rows hold no covered key
+    # once the held entries are left out.
     assert (none_read["results"], held_read["results"]) == (0, 1)
     if pg.enabled():  # a pass that starts over reads again
-        assert none_read["suites"] >= 2 and held_read["suites"] >= 2
+        assert none_read["suites"] >= 2 and held_read["suites"] >= 3
     else:
-        assert (none_read["suites"], held_read["suites"]) == (2, 2)
+        assert (none_read["suites"], held_read["suites"]) == (2, 3)
     assert statistics.median(none_ms) < budget, (none_ms, budget)
     assert statistics.median(held_ms) < budget, (held_ms, budget)
 

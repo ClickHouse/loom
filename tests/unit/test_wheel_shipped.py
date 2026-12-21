@@ -48,3 +48,28 @@ def test_the_wheel_puts_its_files_where_the_server_reads_them() -> None:
 
 def test_the_wheel_ships_the_pages_help_reads() -> None:
     assert _hook_literal("DOCS_SKIPPED") == docs._SKIPPED_DIRS
+
+
+def test_the_wheel_ships_the_code_hook_bundle() -> None:
+    """The code hook bundle the plugin sync writes, for a client that runs no Loom
+    plugin, is in the wheel whole."""
+    assert "integrations/code-hook" in _hook_literal("SHIPPED")
+    bundle = paths.REPO_ROOT / "integrations" / "code-hook"
+    for need in (
+        "hooks/loom-code-shunt.mjs",
+        "hooks/loom-code-events-flush.mjs",
+        "opencode/plugin.mjs",
+        "bin/loom-agent-token.mjs",
+        "code-hook.json",
+    ):
+        assert (bundle / need).is_file(), need
+
+
+def test_the_wheel_leaves_out_the_transcriber_clip_and_no_module() -> None:
+    """The server wheel carries the reference extractor without the transcriber's
+    bundled clip, which it cannot run, and every module beside it."""
+    skipped = _hook_literal("EXTRACTOR_SKIPPED")
+    package = paths.REPO_ROOT / "extractor" / "loom_extractor"
+    left_out = [d for d in package.rglob("*") if d.is_dir() and d.name in skipped]
+    assert left_out == [package / "stt" / "fixtures"]
+    assert not list(left_out[0].rglob("*.py"))

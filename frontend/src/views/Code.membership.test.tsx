@@ -37,7 +37,7 @@ it("Join all drops the shared list_mine read", async () => {
   await sharedMine("dev");
   const user = userEvent.setup();
   render(<CodeView />);
-  await user.click(await screen.findByRole("button", { name: "More actions for acme/app" }, { timeout: 2000 }));
+  await user.click(await screen.findByRole("button", { name: "More actions for acme/app" }));
   await user.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Join all 2 branches" }));
   await waitFor(async () => {
     await sharedMine("dev");
@@ -54,7 +54,7 @@ it("Request access to all records each request that waits", async () => {
   });
   const user = userEvent.setup();
   render(<CodeView />);
-  await user.click(await screen.findByRole("button", { name: "More actions for acme/app" }, { timeout: 2000 }));
+  await user.click(await screen.findByRole("button", { name: "More actions for acme/app" }));
   const menu = within(await screen.findByRole("menu"));
   await user.click(menu.getByRole("menuitem", { name: "Request access to all 2 branches" }));
   // The next visit says how each was decided.
@@ -81,7 +81,7 @@ it("Choose branches keeps a branch read through an inheriting account's creator 
       .map(([, init]) => JSON.parse(String(init?.body)).namespace);
   const user = userEvent.setup();
   render(<CodeView />);
-  await user.click(await screen.findByRole("button", { name: "More actions for acme/app" }, { timeout: 2000 }));
+  await user.click(await screen.findByRole("button", { name: "More actions for acme/app" }));
   await user.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Choose branches…" }));
   const dialog = within(await screen.findByRole("dialog"));
   expect(dialog.getByText("1 of 1 selected")).toBeInTheDocument();
@@ -114,7 +114,7 @@ it("Choose branches keeps a delegated token's own grant its gate does not read w
       .map(([, init]) => JSON.parse(String(init?.body)).namespace);
   const user = userEvent.setup();
   render(<CodeView />);
-  await user.click(await screen.findByRole("button", { name: "More actions for acme/app" }, { timeout: 2000 }));
+  await user.click(await screen.findByRole("button", { name: "More actions for acme/app" }));
   await user.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Choose branches…" }));
   const dialog = within(await screen.findByRole("dialog"));
   expect(dialog.getByText("No changes")).toBeInTheDocument();
@@ -137,7 +137,7 @@ it("Choose branches offers a delegated token no branch it would join off a restr
   ]);
   const user = userEvent.setup();
   render(<CodeView />);
-  await user.click(await screen.findByRole("button", { name: "More actions for acme/app" }, { timeout: 2000 }));
+  await user.click(await screen.findByRole("button", { name: "More actions for acme/app" }));
   const menu = within(await screen.findByRole("menu"));
   expect(menu.queryByRole("menuitem", { name: /^Join|^Request/ })).toBeNull();
   await user.click(menu.getByRole("menuitem", { name: "Choose branches…" }));
@@ -160,7 +160,7 @@ it("Leave all leaves the branches held and not one read through an inheriting ac
       .map(([, init]) => JSON.parse(String(init?.body)).namespace);
   const user = userEvent.setup();
   render(<CodeView />);
-  await user.click(await screen.findByRole("button", { name: "More actions for acme/app" }, { timeout: 2000 }));
+  await user.click(await screen.findByRole("button", { name: "More actions for acme/app" }));
   await user.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Leave all 2 branches" }));
   await waitFor(() => expect(leaves().sort()).toEqual(["code-app-dev", "code-app-main"]));
 });
@@ -169,6 +169,6 @@ it("a request beside a role read through an inheriting account's creator is not 
   const rows = [{ ...BRANCHES[0], my_status: "pending" as const, my_role: "viewer" as const }, BRANCHES[1]];
   stubCodeFetch(() => rows);
   render(<CodeView />);
-  await screen.findByRole("button", { name: "More actions for acme/app" }, { timeout: 2000 });
+  await screen.findByRole("button", { name: "More actions for acme/app" });
   expect(screen.queryByText("Waiting for a maintainer.")).toBeNull();
 });

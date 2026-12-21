@@ -15,12 +15,14 @@ from server.memory.store.conflicts import (
     allowlist_insert,
     allowlist_list,
     allowlist_remove,
+    count_conflict_backlog,
     ids_in_scope,
     list_conflicted,
     lookup_target,
     mark_active_by_ids,
     settle,
 )
+from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, LocalCH, ddl
 
 
 class StubCH:
@@ -45,6 +47,98 @@ class StubCH:
 
     async def insert(self, table, rows, settings=None):
         self.insert_calls.append((table, rows, settings or {}))
+
+
+@pytest.mark.asyncio
+async def test_conflict_backlog_counts_rows_by_mark_and_provenance() -> None:
+    ch = StubCH()
+    ch.query_all_returns.append(
+        [
+            {"judgement": "pending_judgement", "provenance": "plugin_captured", "n": 2},
+            {"judgement": "resolver_judged", "provenance": "caller_written", "n": 1},
+            {"judgement": "cosine_only", "provenance": "unknown", "n": 3},
+        ]
+    )
+
+    out = await count_conflict_backlog("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
+
+    none = {"plugin_captured": 0, "caller_written": 0, "agent_written": 0, "unknown": 0}
+    assert out["pending_judgement"] == {**none, "plugin_captured": 2}
+    assert out["resolver_judged"] == {**none, "caller_written": 1}
+    assert out["cosine_only"] == {**none, "unknown": 3}
+    sql, params = ch.query_all_calls[0]
+    assert "FROM loom.memory FINAL" in sql
+    assert "FROM loom.memory_embeddings FINAL" in sql
+    assert "argMax(tuple(conflict_checked_at), version).1" in sql
+    assert "ifNull(e.matched, 0) = 0, 'pending_judgement'" in sql
+    assert "USING (org, namespace, agent, user_id, session_id, memory_key, content_sha256)" in sql
+    assert "GROUP BY judgement, provenance" in sql
+    assert "toUnixTimestamp(e.conflict_checked_at) IN (2, 3), 'resolver_judged'" in sql
+    assert "e.conflict_checked_at > toDateTime(3, 'UTC'), 'pending_judgement'" in sql
+    assert "source_trace" not in sql
+    assert "m.capture_origin IN ('claude-code', 'codex')" in sql
+    assert "capture_sha256 = content_sha256, capture_origin, ''" in sql
+    assert "AS provenance" in sql
+    assert "m.source_class = 'asserted' AND startsWith(m.actor, 'human:')" in sql
+    assert "startsWith(m.actor, 'process:'), 'agent_written'" in sql
+    # The vector side reads the conflicted rows' keys alone, not the namespace.
+    assert "AND (agent, user_id, session_id, memory_key) IN (" in sql
+    assert params == {"org": "o", "ns": "n"}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_conflict_backlog_counts_agent_and_service_writes_apart_from_unknown() -> None:
+    """A conflicted row an agent's or a service's token wrote (`process:` actor), or one of
+    Loom's own jobs, counts as written by an agent or service, not as from an unknown
+    source. A plugin capture stays a capture whoever wrote it, and a person's row that is
+    not their own assertion, or a row with no actor, stays unknown."""
+
+    def row(key: str, actor: str, source_class: str, origin: str = "") -> str:
+        capture = f", '{origin}', repeat('a', 64)" if origin else ", '', ''"
+        return (
+            f"('o', 'n', 'a', '-', '-', '{key}', 1, 'conflicted', repeat('a', 64), "
+            f"'{actor}', '{source_class}'{capture})"
+        )
+
+    rows = [
+        row("sa", "process:sa:agent-1", "asserted"),
+        row("job", "process:extraction-worker", "extracted"),
+        row("person", "human:ann@example.test", "asserted"),
+        row("extracted", "human:ann@example.test", "extracted"),
+        row("none", "", "asserted"),
+        row("captured", "process:sa:coder", "asserted", origin="claude-code"),
+    ]
+    ch = LocalCH(
+        ddl("memory"),
+        *EMBEDDINGS,
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "version, status, content_sha256, actor, source_class, capture_origin, "
+        "capture_sha256) VALUES " + ", ".join(rows),
+    )
+
+    out = await count_conflict_backlog("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
+
+    # No row has an embedding mark yet, so every one waits for the resolver.
+    assert out["pending_judgement"] == {
+        "plugin_captured": 1,
+        "caller_written": 1,
+        "agent_written": 2,
+        "unknown": 2,
+    }
+
+
+@pytest.mark.asyncio
+async def test_conflict_backlog_applies_narrow_read_scope() -> None:
+    from server.identity.domain.read_scope import ReadFilters
+
+    ch = StubCH()
+    await count_conflict_backlog(
+        "o", "n", scope=ReadFilters(scope="own_session", user_id="u1", session_id="s1"), ch=ch
+    )
+    sql, params = ch.query_all_calls[0]
+    assert "user_id = {scope_uid:String} AND session_id = {scope_sid:String}" in sql
+    assert params == {"org": "o", "ns": "n", "scope_uid": "u1", "scope_sid": "s1"}
 
 
 @pytest.mark.asyncio
@@ -114,7 +208,7 @@ async def test_settle_empty_input_short_circuits() -> None:
     wrote = await settle(
         "clickhouse",
         namespace="ns",
-        tombstone=[],
+        retire=[],
         activate=[],
         audit_note="note",
         when=datetime(2026, 5, 17, tzinfo=UTC),
@@ -124,13 +218,95 @@ async def test_settle_empty_input_short_circuits() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["none", "winner", "peer", "missing", "unguarded"])
+@pytest.mark.parametrize("activate_both", [False, True])
+async def test_activation_settlement_guards_reviewed_heads(
+    monkeypatch: pytest.MonkeyPatch, change: str, activate_both: bool
+) -> None:
+    from server.memory.store import lifecycle
+    from server.memory.store.rows import MemoryRow, identity_key
+
+    now = datetime(2026, 5, 17, tzinfo=UTC)
+    heads = {
+        mid: MemoryRow(
+            memory_id=mid,
+            org="o",
+            namespace="n",
+            agent="a",
+            user_id="-",
+            session_id="-",
+            memory_key=mid,
+            memory_type="semantic",
+            value={"text": mid},
+            confidence=1.0,
+            version=1,
+            pinned=False,
+            created_at=now,
+            expires_at=None,
+            status="conflicted",
+            content_sha256=mid,
+            conflict_with=[other],
+        )
+        for mid, other in (("winner", "peer"), ("peer", "winner"))
+    }
+    expected = {mid: head.content_sha256 for mid, head in heads.items()}
+    if change in ("winner", "peer"):
+        heads[change] = heads[change].model_copy(update={"content_sha256": "newer", "version": 2})
+    if change == "missing":
+        del heads["peer"]
+    before = heads.copy()
+    written: list[str] = []
+
+    async def read(_org, _ns, ids, **_kwargs):
+        return {mid: heads[mid] for mid in ids if mid in heads}
+
+    async def commit(rows, sources, *, ch, exact, guard_heads):
+        assert exact
+        assert guard_heads == (
+            {} if change == "unguarded" else {identity_key(row): row for row in before.values()}
+        )
+        for row, source in zip(rows, sources, strict=True):
+            written.append(source.memory_id)
+            heads[source.memory_id] = source.model_copy(
+                update={"status": row["status"], "conflict_with": row["conflict_with"]}
+            )
+
+    async def mirror(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(lifecycle, "heads_by_ids", read)
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", commit)
+    monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
+    ids = ["winner", "peer"] if activate_both else ["winner"]
+    result = await settle(
+        "o",
+        namespace="n",
+        retire=[],
+        activate=ids,
+        audit_note="allow",
+        when=now,
+        expected_sha256=None if change == "unguarded" else expected,
+        ch=StubCH(),
+    )
+
+    if change in ("none", "unguarded"):
+        assert result == [] and written == ids
+        assert all(heads[mid].status == "active" for mid in ids)
+        if not activate_both:
+            assert heads["peer"] == before["peer"]
+    else:
+        assert result is None and written == []
+        assert heads == before
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("trace", "written"),
     [
-        ("old", "old | resolve:revise:reason:by"),
+        ("old", "old | resolve:contract:reason:by"),
         # A live row an older build restored keeps memory.delete_version's marker; the
         # resolution's tombstone does not carry it.
-        ("memory.delete_version:42", "resolve:revise:reason:by"),
+        ("memory.delete_version:42", "resolve:contract:reason:by"),
     ],
 )
 async def test_settle_writes_rmt_versions(
@@ -173,16 +349,16 @@ async def test_settle_writes_rmt_versions(
     await settle(
         "clickhouse",
         namespace="ns",
-        tombstone=["id-1", "id-2"],
+        retire=["id-1", "id-2"],
         activate=["id-3"],
-        audit_note="resolve:revise:reason:by",
+        audit_note="resolve:contract:reason:by",
         when=datetime(2026, 5, 17, tzinfo=UTC),
         ch=ch,
     )
     assert captured["org"] == "clickhouse"
     # Both sides in one write, whole and over the heads it read.
     assert captured["ids"] == ["id-1", "id-2", "id-3"]
-    assert captured["flags"] == {"exact": True, "whole": True}
+    assert captured["flags"] == {"exact": True, "whole": True, "guard_sha256": None}
     assert captured["update"]["status"] == "tombstoned"
     assert captured["update"]["source_trace"] == written
 
@@ -224,18 +400,18 @@ async def test_allowlist_insert_skips_empty() -> None:
 @pytest.mark.asyncio
 async def test_allowlist_remove_emits_soft_delete_mutation() -> None:
     ch = StubCH()
-    await allowlist_remove(
-        "clickhouse",
-        "ns",
-        "a",
-        "b",
-        "unallow:x",
-        datetime(2026, 5, 17, tzinfo=UTC),
-        ch=ch,
-    )
+    ch.query_one_returns.append({"1": 1})
+    assert await allowlist_remove("clickhouse", "ns", "a", "b", reason="x", removed_by="me", ch=ch)
     sql, params = ch.execute_calls[0]
     assert "ALTER TABLE loom.conflict_allowlist" in sql
     assert "tombstoned_at = {ts:DateTime}" in sql
     assert "reason = concat(reason, ' | ', {note:String})" in sql
     assert params["a"] == "a"
-    assert params["note"] == "unallow:x"
+    assert params["note"] == "unallow:x:me"
+
+
+@pytest.mark.asyncio
+async def test_allowlist_remove_of_no_live_pair_sends_no_mutation() -> None:
+    ch = StubCH()
+    assert not await allowlist_remove("clickhouse", "ns", "a", "b", reason="", removed_by="", ch=ch)
+    assert ch.execute_calls == []

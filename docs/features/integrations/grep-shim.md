@@ -5,7 +5,10 @@ the code index, to the match line; it needs Node 18 or later, a viewer token and
 repository in the [code index](../code-index/overview.md). It is for agents that only use
 shell grep, or run where hooks do not (`claude --bare` skips the
 [Claude Code plugin's](./claude-code.md) code shunt). The agent, its prompt and its
-harness stay unchanged.
+harness stay unchanged. For Claude Code, Codex, Cursor (Grok Build), GitHub Copilot CLI,
+Gemini CLI and OpenCode, the code hook is the supported path: the plugin or
+`loom install --client <client>` installs it
+([code hook in other clients](../../guides/code-hook-in-other-clients.md)).
 
 ```text
 $ grep -rn "getSettingsRef().max_threads" src/Processors
@@ -44,8 +47,8 @@ The shim runs the first `grep` or `rg` on `PATH` that is not itself (`LOOM_GREP_
   `-z`, `-Z`, `-b`, `-q`, `--color=always` (rg: `-N`, `--json`, `--files`, `-0`), stdin, or
   several files with `-h`.
 - **A hard latency bound.** `LOOM_GREP_SHIM_TIMEOUT_MS` (default 2500). Any error, a
-  timeout, a missing token, or more than 8 MB of output (`LOOM_GREP_SHIM_MAX_BYTES`) prints
-  the raw output.
+  timeout, a redirect answer, which the shim does not follow, a missing token, or more
+  than 8 MB of output (`LOOM_GREP_SHIM_MAX_BYTES`) prints the raw output.
 - **Bounded server load.** One `code.enclosing` call per 200 distinct hits, at most 5 in
   parallel; 1,000 hits are annotated and the rest print unannotated.
 

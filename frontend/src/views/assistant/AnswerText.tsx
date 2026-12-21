@@ -11,10 +11,11 @@ import { CodeBlock } from "./CodeBlock";
  * `[doc:<uri> § <section>]`, `[help:<page> § <section>]`, `[code:<path>:<line>]`) shows
  * as `cite` draws it (its number, `numberedCitations`), else as written; the answer's
  * Sources list links each one the server verified. A heading is drawn as a bold line,
- * keeping the page's heading outline its own.
+ * keeping the page's heading outline its own. Each run of text, code included, shows as
+ * `plain` draws it, else as written.
  */
-export function AnswerText({ text, cite }: { text: string; cite?: CitationRenderer }) {
-  return <div className="space-y-2 text-sm text-text break-words">{renderBlocks(text, cite)}</div>;
+export function AnswerText({ text, cite, plain }: { text: string; cite?: CitationRenderer; plain?: TextRenderer }) {
+  return <div className="space-y-2 text-sm text-text break-words">{renderBlocks(text, cite, plain)}</div>;
 }
 
 type Block =
@@ -103,18 +104,18 @@ function startsTable(lines: string[], i: number): boolean {
 }
 
 /** `text`'s blocks, each line's inline Markdown drawn by `inline`. */
-function renderBlocks(text: string, cite?: CitationRenderer): ReactNode[] {
+function renderBlocks(text: string, cite?: CitationRenderer, plain?: TextRenderer): ReactNode[] {
   return parseBlocks(text).map((b, k) => {
     switch (b.kind) {
       case "code":
-        return <CodeBlock key={k}>{b.text}</CodeBlock>;
+        return <CodeBlock key={k}>{plain ? plain(b.text) : b.text}</CodeBlock>;
       case "list": {
         const List = b.ordered ? "ol" : "ul";
         return (
           <List key={k} className={`${b.ordered ? "list-decimal" : "list-disc"} pl-5 space-y-1`}>
             {b.items.map((item, j) => (
               <li key={j} className="whitespace-pre-wrap">
-                {inline(item, cite)}
+                {inline(item, cite, plain)}
               </li>
             ))}
           </List>
@@ -126,11 +127,11 @@ function renderBlocks(text: string, cite?: CitationRenderer): ReactNode[] {
           <div key={k} className="overflow-x-auto">
             <Table
               size="sm"
-              headers={b.header.map((h) => ({ label: inline(h, cite) }))}
+              headers={b.header.map((h) => ({ label: inline(h, cite, plain) }))}
               rows={b.rows.map((row, j) => ({
                 id: String(j),
                 items: Array.from({ length: width }, (_, c) => ({
-                  label: <span className="whitespace-normal">{inline(row[c] ?? "", cite)}</span>,
+                  label: <span className="whitespace-normal">{inline(row[c] ?? "", cite, plain)}</span>,
                 })),
               }))}
             />
@@ -140,7 +141,7 @@ function renderBlocks(text: string, cite?: CitationRenderer): ReactNode[] {
       default:
         return (
           <p key={k} className={`whitespace-pre-wrap${b.strong ? " font-semibold" : ""}`}>
-            {inline(b.text, cite)}
+            {inline(b.text, cite, plain)}
           </p>
         );
     }
@@ -230,15 +231,21 @@ const INLINE = new RegExp(
  *  `numberedCitations`). */
 export type CitationRenderer = (marker: string) => ReactNode;
 
+/** How a page draws a run of text (a draft's review draws each character that renders as
+ *  nothing as its escape). */
+export type TextRenderer = (text: string) => ReactNode;
+
 /** A line's inline Markdown as React nodes; anything else, HTML and links included, is
- *  text. A citation shows as written unless a caller passes `cite`. */
-export function inline(text: string, cite?: CitationRenderer): ReactNode[] {
+ *  text. A citation shows as written unless a caller passes `cite`, and a run of text,
+ *  code and an undrawn citation included, as written unless it passes `plain`. */
+export function inline(text: string, cite?: CitationRenderer, plain?: TextRenderer): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
   let k = 0;
+  const run = (s: string): ReactNode => (plain ? <Fragment key={k++}>{plain(s)}</Fragment> : s);
   for (const m of text.matchAll(INLINE)) {
     const at = m.index ?? 0;
-    if (at > last) out.push(text.slice(last, at));
+    if (at > last) out.push(run(text.slice(last, at)));
     const [whole, citation, , code, strong, strong2, em, em2] = m;
     if (citation) {
       out.push(
@@ -246,25 +253,25 @@ export function inline(text: string, cite?: CitationRenderer): ReactNode[] {
           <Fragment key={k++}>{cite(citation)}</Fragment>
         ) : (
           <span key={k++} className="font-mono" data-citation="">
-            {citation}
+            {run(citation)}
           </span>
         ),
       );
     } else if (code !== undefined) {
       out.push(
         <code key={k++} className="font-mono text-xs bg-surface-2 rounded px-1">
-          {code}
+          {run(code)}
         </code>,
       );
     } else if (strong ?? strong2) {
-      out.push(<strong key={k++}>{inline(strong ?? strong2, cite)}</strong>);
+      out.push(<strong key={k++}>{inline(strong ?? strong2, cite, plain)}</strong>);
     } else if (em ?? em2) {
-      out.push(<em key={k++}>{inline(em ?? em2, cite)}</em>);
+      out.push(<em key={k++}>{inline(em ?? em2, cite, plain)}</em>);
     } else {
-      out.push(whole);
+      out.push(run(whole));
     }
     last = at + whole.length;
   }
-  if (last < text.length) out.push(text.slice(last));
+  if (last < text.length) out.push(run(text.slice(last)));
   return out;
 }

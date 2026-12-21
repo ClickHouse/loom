@@ -668,10 +668,11 @@ async def test_the_statements_list_only_what_a_model_may_be_sent() -> None:
         _row(7, ns="other"),
         _row(8, value=json.dumps(long)),
         _row(9, value=json.dumps({"region": "eu"})),
+        _row(10, value=json.dumps("")),
     )
     rows = await store.opinion_rows(ORG, NS, limit=10, ch=ch)
     # The newest first, each with its stored hash and no value.
-    assert [r["id"] for r in rows] == [_id(1), _id(8), _id(9)]
+    assert [r["id"] for r in rows] == [_id(1), _id(8), _id(9), _id(10)]
     assert rows[0] == {
         "id": _id(1),
         "memory_key": "fact-1",
@@ -679,7 +680,7 @@ async def test_the_statements_list_only_what_a_model_may_be_sent() -> None:
         "content_sha256": _sha(1),
     }
     assert len(await store.opinion_rows(ORG, NS, limit=2, ch=ch)) == 2
-    named = [{"id": _id(n), "version": 1} for n in range(1, 10)]
+    named = [{"id": _id(n), "version": 1} for n in range(1, 11)]
     texts = await store.opinion_texts(ORG, NS, named, chars=2000, ch=ch)
     # A string is read decoded and cut by characters; an object as it is stored.
     assert texts == {
@@ -688,6 +689,8 @@ async def test_the_statements_list_only_what_a_model_may_be_sent() -> None:
         _id(6): "text 6",
         _id(8): long[:2000],
         _id(9): json.dumps({"region": "eu"}),
+        # An empty string is a text, not a missing row.
+        _id(10): "",
     }
     assert await store.opinion_texts(ORG, NS, [], chars=2000, ch=ch) == {}
 
@@ -1070,8 +1073,15 @@ def _serving(assist: _Assist, monkeypatch: pytest.MonkeyPatch) -> None:
         assert samples == []
         return {}
 
+    async def decisions_by_people(org: str, ns: str, ids: list[str], **_: Any) -> list[Any]:
+        # Nobody decided a proposal: the count of the decisions against an opinion has
+        # its own tests (tests/unit/test_curator_status.py).
+        assert (org, ns) == (ORG, NS) and ids
+        return []
+
     monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
     monkeypatch.setattr(curator_status, "_proposals", proposals)
+    monkeypatch.setattr(store, "decisions_by_people", decisions_by_people)
     # The deployment's switch, which the state and the `setup` list read; the fleet is
     # the worker world's.
     monkeypatch.setattr(settings, "curator_enabled", True)

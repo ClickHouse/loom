@@ -5,8 +5,9 @@ The table is not live memory and lives in ClickHouse under both storage authorit
 the read needs no published-reads barrier. The op is in neither read-scope list, so a
 token narrowed below the namespace is refused before the handler runs: a stored count
 has no user or session to narrow by. The op takes the viewer role and withholds by kind:
-the count of a worklist kind whose listing role is above the caller's role on the
-namespace is named in `not_shown` and answered nowhere else.
+below admin, the count of a worklist kind whose listing role is above the caller's role
+on the namespace, or that counts such a caller only its own, is named in `not_shown` and
+answered nowhere else.
 """
 
 from __future__ import annotations
@@ -22,24 +23,27 @@ from server.identity.api.models_findings_history import (
 )
 from server.identity.app import namespace_audit, namespace_validate
 from server.identity.app.namespace_worklist import caller_on
+from server.knowledge.app import document_checks
 from server.memory.app import finding_counts
 from server.memory.domain import worklist
 from server.memory.domain.finding_counts import SOURCES
 from server.settings import settings
 
-_AUDIT, _VALIDATE, _WORKLIST = SOURCES
+_AUDIT, _VALIDATE, _WORKLIST, _KNOWLEDGE = SOURCES
 
 
 def meaning(source: str, code: str) -> str:
     """This build's sentence for a stored code, looked up at read time: the audit
-    finding's or the validation check's detail, or the worklist kind's reason; '' for a
-    code or a source this build does not know."""
+    finding's, the validation check's or the document check's detail, or the worklist
+    kind's reason; '' for a code or a source this build does not know."""
     if source == _AUDIT:
         return namespace_audit.meaning(code)
     if source == _VALIDATE:
         return namespace_validate.meaning(code)
     if source == _WORKLIST:
         return next((k.reason for k in worklist.KINDS if k.kind == code), "")
+    if source == _KNOWLEDGE:
+        return document_checks.meaning(code)
     return ""
 
 

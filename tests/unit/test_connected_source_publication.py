@@ -26,7 +26,9 @@ from server.knowledge.domain.connected_accounts import stopped
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, home, mirror_uri
 from server.knowledge.store import blobs, chunks, documents
 from server.memory.domain.provenance import pipeline_actor
+from tests.unit.embedder_tokens import CountsTokens
 from tests.unit.principals import acting_as
+from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.test_connected_source_authority import _World as _AuthorityWorld
 
 _ORIGINAL = b"the original connected document"
@@ -35,7 +37,7 @@ _MIRROR = "acl-" + "a" * 24
 _PERMISSIONS = AccessList(owner="person", emails=("reader@example.com",))
 
 
-class _World(_AuthorityWorld):
+class _World(_AuthorityWorld, CountsTokens):
     """External embedding/storage writes and the lease store's scheduling boundary."""
 
     model_name = "publication-test-embedder"
@@ -44,6 +46,7 @@ class _World(_AuthorityWorld):
     def __init__(self, monkeypatch: pytest.MonkeyPatch, http: httpx.AsyncClient) -> None:
         self.events: list[str] = []
         self.held: dict[asyncio.Task[Any], list[str]] = {}
+        FakeLeases.install(monkeypatch)  # source claims in memory, for every world built on it
         super().__init__(monkeypatch, http)
         assert self.source is not None
         self.source = replace(self.source, mirror=_MIRROR)
@@ -162,7 +165,13 @@ class _World(_AuthorityWorld):
 
     async def insert_document(self, row: dict[str, Any], **kw: Any) -> None:
         self.assert_storage_leases()
-        assert kw == {"over": 0, "retire_older": True, "built_from": "", "chunked": True}
+        assert kw.pop("admission").admits(row)
+        assert kw == {
+            "over": 0,
+            "retire_older": True,
+            "built_from": "",
+            "chunked": True,
+        }
         self.events.append("head-start")
         self.document_entered.set()
         if self.pause_document:

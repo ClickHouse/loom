@@ -12,6 +12,7 @@ import pytest
 from server.core.hashing import sha256_value
 from server.memory import store as memory_repo
 from server.memory.store import lifecycle
+from tests.unit.memory_rows import memory_head
 from tests.unit.memory_store import heads_from
 
 
@@ -92,7 +93,10 @@ def _existing(status: str = "active") -> Any:
         user_id="u",
         session_id="s",
         memory_key="home",
+        memory_type="semantic",
+        tags=[],
         status=status,
+        tombstoned_at=None,
         conflict_with=[],
         invalid_at=None,
         version=1,
@@ -467,7 +471,9 @@ async def test_rows_are_read_in_one_batch_and_written_once_each_in_order(
         reads.append(list(ids))
         # Answered in another order: the order kept is the order given.
         return {
-            mid: SimpleNamespace(memory_id=mid, version=1) for mid in reversed(ids) if mid != "gone"
+            mid: memory_head(org="o", namespace="n", memory_id=mid, version=1)
+            for mid in reversed(ids)
+            if mid != "gone"
         }
 
     updated: list[str] = []
@@ -486,7 +492,7 @@ async def test_rows_are_read_in_one_batch_and_written_once_each_in_order(
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     ids = [f"m{i}" for i in range(40)]
     n = await lifecycle.write_versions_by_ids("o", [*ids, "m3", "", "gone"], update, namespace="n")
-    assert reads == [[*ids, "m3", "gone"]]
+    assert reads == [[*ids, "gone"]]
     assert updated == ids and n == len(ids)
 
 

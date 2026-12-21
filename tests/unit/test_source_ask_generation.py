@@ -17,9 +17,10 @@ from server.knowledge.app.knowledge_search import CheckedSearch, SearchRequest
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
 from server.memory.app.ask import cascade, handler, pipeline
+from server.memory.app.ask.context_blocks import AskBlock
 from server.observability import cost_accumulator
 from server.observability.genai import current_stage
-from tests.unit.test_ask_synth_accounting import _ask, make_env
+from tests.unit.memory_ask_world import ask_memory, make_env
 
 
 def _passage(name):
@@ -288,7 +289,7 @@ async def test_public_ask_rebuilds_the_whole_ordinary_answer_after_loss(world, p
         deep_first=phase == "mid-verify",
     )
     acc = cost_accumulator.begin_op()
-    late = await _ask(**options)
+    late = await ask_memory(**options)
     assert state.fired and not state.live
     assert acc.by_model[state.model][0] == len(state.calls)
     assert all(_snapshot(run) == frozen for run, frozen in state.runs)
@@ -299,7 +300,7 @@ async def test_public_ask_rebuilds_the_whole_ordinary_answer_after_loss(world, p
     assert late.synth_cached_input_tokens == late.synth_cache_write_tokens == 0
     charged = len(state.calls)
     state.phase, state.calls = None, []
-    initial = await _ask(**options)
+    initial = await ask_memory(**options)
     assert late.model_dump() == initial.model_dump()
     assert charged > len(state.calls)
     assert not state.live and all(_snapshot(run) == frozen for run, frozen in state.runs)
@@ -309,7 +310,7 @@ async def test_public_ask_rebuilds_the_whole_ordinary_answer_after_loss(world, p
 async def test_no_admitted_mirrors_uses_one_generation_without_a_retry(world):
     state, _settings = world
     state.allowed = False
-    output = await _ask(depth="excerpt", knowledge=True)
+    output = await ask_memory(depth="excerpt", knowledge=True)
     assert output.source == "synthesized" and output.knowledge_hits == 1
     assert len(state.calls) == 1 and not state.live and state.resolutions == 1
 
@@ -332,7 +333,7 @@ async def test_marked_ask_bypasses_response_cache_precedents_and_deferred_judge(
         monkeypatch.setattr(CachedLLMClient, name, forbidden)
     for name in ("fast_reuse", "reuse", "schedule_store"):
         monkeypatch.setattr("server.memory.app.precedents." + name, forbidden)
-    output = await _ask(
+    output = await ask_memory(
         depth="excerpt", knowledge=True, llm_cache=True, precedents=True, consistency="deferred"
     )
     assert output.source == "synthesized" and output.llm_cache_hits == 0
@@ -343,7 +344,7 @@ async def test_ordinary_retry_failure_never_returns_the_private_answer_or_retrie
     state, _settings = world
     state.phase = "retry-error"
     with pytest.raises(RuntimeError, match="ordinary retry refused"):
-        await _ask(depth="excerpt", knowledge=True)
+        await ask_memory(depth="excerpt", knowledge=True)
     assert len(state.calls) == 2 and not state.live
     assert state.resolutions == 1 and len(state.searches) == 2
 
@@ -351,7 +352,7 @@ async def test_ordinary_retry_failure_never_returns_the_private_answer_or_retrie
 async def test_repeated_request_cancellation_joins_the_provider_cleanup(world):
     state, _settings = world
     state.phase = "cancel"
-    request = asyncio.create_task(_ask(depth="excerpt", knowledge=True))
+    request = asyncio.create_task(ask_memory(depth="excerpt", knowledge=True))
     try:
         await asyncio.wait_for(state.entered.wait(), 1)
         request.cancel()
@@ -372,6 +373,10 @@ async def test_repeated_request_cancellation_joins_the_provider_cleanup(world):
         await asyncio.gather(*owned, return_exceptions=True)
 
 
+_PRIVATE_HIT = SimpleNamespace(namespace="docs", source_uri="private.md", chunk_idx=0, revision=4)
+_ORDINARY_HIT = SimpleNamespace(namespace="docs", source_uri="public.md", chunk_idx=2, revision=7)
+
+
 class _Knowledge:
     """Admitted mirrored passages whose document is lost while `lose` says so."""
 
@@ -382,10 +387,10 @@ class _Knowledge:
         self.lose, self.lost = lose, False
 
     async def current(self):
-        return "private block", 1
+        return AskBlock("private block", 1, (_PRIVATE_HIT,))
 
     async def ordinary(self):
-        return "ordinary block", 1
+        return AskBlock("ordinary block", 1, (_ORDINARY_HIT,))
 
     def fresh(self):
         return not self.lost
@@ -399,11 +404,11 @@ async def test_a_discarded_mirrored_attempt_takes_its_notes_with_it(lose):
 
     knowledge = _Knowledge(lose)
 
-    async def generate(block, _hits, checked):
+    async def generate(block, checked):
         if checked is not None:
             degradations.partial("llm", "fallback_model_answered", "http_503")
             knowledge.lost = knowledge.lose
-        return block
+        return block.text
 
     degradations.begin()
     degradations.partial("memory.search", "earlier_note")
@@ -418,9 +423,9 @@ async def test_a_served_mirrored_attempt_keeps_the_answer_out_of_the_callers_cac
     reaches the unit `memory.ask` builds its answer in, so no precedent keeps it."""
     from server.observability import degradations
 
-    async def generate(block, _hits, _checked):
+    async def generate(block, _checked):
         degradations.unkeepable()
-        return block
+        return block.text
 
     degradations.begin()
     with degradations.unit():
@@ -432,7 +437,7 @@ async def test_a_served_mirrored_attempt_keeps_the_answer_out_of_the_callers_cac
 async def test_a_mirrored_attempt_that_fails_keeps_its_notes():
     from server.observability import degradations
 
-    async def generate(_block, _hits, _checked):
+    async def generate(_block, _checked):
         degradations.partial("llm", "fallback_model_answered", "http_503")
         raise RuntimeError("synthesis failed")
 
@@ -440,3 +445,22 @@ async def test_a_mirrored_attempt_that_fails_keeps_its_notes():
     with pytest.raises(RuntimeError):
         await pipeline._answer_with_knowledge(generate, _Knowledge(False), marked=True)
     assert degradations.current() == ["llm: fallback_model_answered (http_503)"]
+
+
+@pytest.mark.parametrize("lose", [True, False])
+async def test_an_ask_that_fell_back_receipts_the_block_the_model_was_given(lose):
+    """The served answer's passages are those of the block its generation was called
+    with: after a lost mirrored attempt the ordinary block's, and none of the discarded
+    attempt's."""
+    from server.memory.app.ask.result import MemoryAskResult
+
+    knowledge = _Knowledge(lose)
+
+    async def generate(block, checked):
+        if checked is not None:
+            knowledge.lost = knowledge.lose
+        return MemoryAskResult(knowledge_hits=block.hits, knowledge_passages=list(block.passages))
+
+    got = await pipeline._answer_with_knowledge(generate, knowledge, marked=True)
+    assert got.knowledge_passages == [_ORDINARY_HIT if lose else _PRIVATE_HIT]
+    assert got.knowledge_hits == 1

@@ -4,8 +4,11 @@ heartbeat (server/core/cell.py, docs/architecture/cells.md)."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any
 from unittest.mock import AsyncMock, call
 from uuid import UUID
 
@@ -14,7 +17,15 @@ from pydantic import ValidationError
 
 from server import boot, worker_main
 from server.auth import jwt
-from server.core import cell, cell_probe, instances, pg, pg_profile, provider_process
+from server.core import (
+    cell,
+    cell_probe,
+    election_fence,
+    instances,
+    pg,
+    pg_profile,
+    provider_process,
+)
 from server.core import ch as ch_mod
 from server.settings import Settings, settings
 from server.transport.model_maintenance import ModelMaintenanceMiddleware
@@ -23,9 +34,9 @@ from tests.unit.clock_fake import ManualClock
 
 
 @pytest.fixture(autouse=True)
-def _no_code_orgs_reader(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Boot hands the code orgs' reader in; each test starts without one."""
-    monkeypatch.setattr(cell, "_code_orgs", None)
+def _no_operator_orgs_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Boot hands the operator orgs' reader in; each test starts without one."""
+    monkeypatch.setattr(cell, "_operator_orgs", None)
 
 
 def _cell_settings(monkeypatch: pytest.MonkeyPatch, name: str = "eu-1") -> None:
@@ -104,7 +115,12 @@ def test_nothing_is_gated_without_loom_cell(monkeypatch: pytest.MonkeyPatch) -> 
         ({"first": (True, "other")}, "names cell 'other'"),
         ({"mode": ""}, "tenancy mode row is absent"),
         ({"current": None}, "own row is absent"),
-        ({"current": {"v": 1, "fields": {"oidc_client_id": "x"}}}, "matches neither value"),
+        (
+            {"current": {"v": 1, "fields": {"oidc_client_id": "x"}}},
+            "matches neither value of its cell's own row",
+        ),
+        # A new build of an unchanged configuration is staged as a changed one is.
+        ({"current": {"v": 1, "fields": {"oidc_client_id": "x"}}}, "`loom cell update --config`"),
     ],
 )
 def test_a_cell_is_gated_until_its_rows_accept_it(
@@ -130,6 +146,81 @@ def test_current_or_next_lets_the_process_serve(monkeypatch: pytest.MonkeyPatch)
         next=cell.as_value(cell.mine()),
     )
     assert cell.gate_reason() == ""
+
+
+def test_the_build_without_end_user_issuers_is_staged_then_finished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The roll into this build (rolling-upgrades rule 254) for a later cell whose
+    configuration, unchanged, lists the platform end-user issuer `chat-app`: the build
+    before listed it in `bearer_issuers` and its orgs in `end_user_orgs`, this one lists
+    neither. Its process is gated until `loom cell update --config` stages its value;
+    then both builds serve and the router still sends `chat-app` by issuer; after
+    `--finish` this build alone matches and the token goes by its org."""
+    from types import SimpleNamespace
+
+    import jwt as pyjwt
+
+    from server.router import directory, fingerprints, routing
+
+    _cell_settings(monkeypatch, "eu-2")
+    monkeypatch.setattr(settings, "jwt_issuer", "https://eu-2.example")
+    monkeypatch.setattr(settings, "jwt_trusted_issuers", "")
+    mine = cell.mine()
+    assert mine["bearer_issuers"] == ["https://eu-2.example"] and "end_user_orgs" not in mine
+    earlier = dict(mine, bearer_issuers=["chat-app", "https://eu-2.example"])
+    earlier["end_user_orgs"] = ["acme*"]
+    row = cell.as_value(earlier)
+
+    def routed(current: dict, pending: dict | None, org: str) -> str | int:
+        """Where the router sends a `chat-app` token naming `org`, acme-2 placed on eu-2."""
+        issuers = directory.issuers(SimpleNamespace(current_fp=current, next_fp=pending))
+        cells = [
+            {
+                "cell": name,
+                "host": f"{name}.example",
+                "state": "serving",
+                "is_first": name == "eu-1",
+                "issuers": listed,
+                "upstream_url": f"http://{name}.internal:7777",
+            }
+            for name, listed in (("eu-1", ["https://eu-1.example"]), ("eu-2", issuers))
+        ]
+        table = routing.build(cells, [], shared_host="eu-1.example", passthrough="")
+        claims = {"iss": "chat-app", "sub": "user:u", "org": org}
+        token = pyjwt.encode(claims, "k" * 32, algorithm="HS256")
+        d = routing.decide(
+            table,
+            host="eu-1.example",
+            path="/v1/memory.search",
+            authorization=f"Bearer {token}",
+            org_cells={"acme-2": "eu-2"},
+        )
+        return d.upstream or d.status
+
+    # Before staging: this build is gated, naming the command; the router sends by issuer.
+    _serving_view(monkeypatch, name="eu-2", current=row)
+    assert "`loom cell update --config`" in cell.gate_reason()
+    assert routed(row, None, "acme-3") == "http://eu-2.internal:7777"
+
+    # `--config` with the unchanged configuration stages this build's value as next.
+    current, pending = fingerprints.configuration_pair(row, None, cell.as_value(mine), "config")
+    assert (current, pending) == (row, cell.as_value(mine))
+    _serving_view(monkeypatch, name="eu-2", current=current, next=pending)
+    assert cell.gate_reason() == ""
+    assert cell.matches(earlier, current)  # the build before still serves
+    assert routed(current, pending, "acme-3") == "http://eu-2.internal:7777"
+
+    # `--finish` makes it current: the token goes by its org, an unplaced one to eu-1.
+    current, pending = fingerprints.configuration_pair(
+        current, pending, cell.as_value(mine), "finish"
+    )
+    assert (current, pending) == (cell.as_value(mine), None)
+    _serving_view(monkeypatch, name="eu-2", current=current, next=pending)
+    assert cell.gate_reason() == ""
+    assert not cell.matches(earlier, current)
+    assert routed(current, pending, "acme-2") == "http://eu-2.internal:7777"
+    assert routed(current, pending, "acme-3") == "http://eu-1.internal:7777"
 
 
 def test_a_failed_read_keeps_the_last_rows(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -203,7 +294,7 @@ def test_refresh_reads_the_three_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     "over,fragment",
     [
         ({"cell": "EU_1"}, "is not 1 to 32"),
-        ({"storage_authority": "clickhouse"}, "LOOM_STORAGE_AUTHORITY=postgres"),
+        ({"storage_authority": "clickhouse"}, cell.NEEDS_POSTGRES),
         ({"mcp_auth_mode": "open"}, "authentication on every transport"),
         ({"public_base_url": ""}, "LOOM_PUBLIC_BASE_URL"),
     ],
@@ -293,10 +384,10 @@ def test_a_gated_process_stands_aside_from_the_workers(monkeypatch: pytest.Monke
     monkeypatch.setattr(leader.deployment_config, "drift", lambda: [])
     _cell_settings(monkeypatch)
     _view(monkeypatch)
-    assert "the cell gate: " in leader._stand_aside_reason()
+    assert "the cell gate: " in leader.stand_aside_reason()
     assert leader.SupervisorLease("auto").advertised() == ""
     _serving_view(monkeypatch)
-    assert leader._stand_aside_reason() == ""
+    assert leader.stand_aside_reason() == ""
 
 
 def test_an_on_process_runs_its_workers_only_while_its_cell_serves(
@@ -532,12 +623,34 @@ def test_a_failed_read_keeps_the_last_rows_only_up_to_the_stale_bound(
     assert not cell.readiness_check().ok
 
 
+def _transactions(sent: Callable[[str], None]) -> Any:
+    """A `pg.transaction` that hands each statement to `sent`."""
+
+    class _Conn:
+        async def execute(self, sql: str, *_args: Any) -> str:
+            sent(sql)
+            return "OK"
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> AsyncIterator[_Conn]:
+        yield _Conn()
+
+    return transaction
+
+
+async def _with_its_tasks(beat: Awaitable[None]) -> None:
+    """`beat`, then the Postgres tasks it started."""
+    await beat
+    await asyncio.gather(*(asyncio.all_tasks() - {asyncio.current_task()}))
+
+
 @pytest.mark.parametrize("in_a_cell", [True, False], ids=["in-a-cell", "outside-a-cell-reads-none"])
 def test_the_workers_child_reads_its_cell_rows_only_in_a_cell(
     monkeypatch: pytest.MonkeyPatch, in_a_cell: bool
 ) -> None:
     """With LOOM_CELL set the child reads its cell's rows first; with it unset (under
-    the Postgres authority too) it reads none: the parent's lease stops it."""
+    the Postgres authority too) it reads none: the parent's lease stops it. Under the
+    Postgres authority it writes its first cell row before any service starts either way."""
 
     order: list[str] = []
 
@@ -553,7 +666,8 @@ def test_the_workers_child_reads_its_cell_rows_only_in_a_cell(
         async def connect(self) -> None:
             return None
 
-        async def insert(self, table, rows) -> None:
+    def _sent(sql: str) -> None:
+        if sql == instances._UPSERT_CELL:
             order.append("cell beat")
 
     async def _nothing(*_a, **_k) -> None:
@@ -582,6 +696,7 @@ def test_the_workers_child_reads_its_cell_rows_only_in_a_cell(
     monkeypatch.setattr(worker_main, "_start_services", _services)
     monkeypatch.setattr(worker_main, "_enroll", AsyncMock())
     monkeypatch.setattr(boot, "start_cell_state", _cell_state)
+    monkeypatch.setattr(pg, "transaction", _transactions(_sent))
     monkeypatch.setattr(boot, "open_storage_authority", _nothing)
     monkeypatch.setattr(boot, "close_storage_authority", _nothing)
     monkeypatch.setattr(boot, "leave_deployment", _nothing)
@@ -589,9 +704,10 @@ def test_the_workers_child_reads_its_cell_rows_only_in_a_cell(
     monkeypatch.setattr(ch_mod, "get_client", lambda: _Client())
     with pytest.raises(_Done):
         asyncio.run(worker_main._serve(0, 0))
-    # In a cell the first cell heartbeat is written before any service starts.
     expected = (
-        ["cell", "cell beat", "services", "start_all"] if in_a_cell else ["services", "start_all"]
+        ["cell", "cell beat", "services", "start_all"]
+        if in_a_cell
+        else ["cell beat", "services", "start_all"]
     )
     assert order == expected
 
@@ -606,13 +722,12 @@ def test_the_stale_bound_leaves_room_for_three_cell_reads() -> None:
     assert Settings(tenancy_mode_cache_s=900, jwt_revocation_max_stale_seconds=600)
 
 
-def test_a_failed_instance_beat_still_writes_the_cell_beat(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_clickhouse_only_tick_builds_no_cell_row(monkeypatch: pytest.MonkeyPatch) -> None:
     written: list[str] = []
+    called: list[bool] = []
 
     class _CH:
         async def insert(self, table: str, rows: list) -> None:
-            if table == instances.TABLE:
-                raise ConnectionError("keeper")
             written.append(table)
 
         async def query_all(self, *_a, **_k) -> list:
@@ -621,25 +736,42 @@ def test_a_failed_instance_beat_still_writes_the_cell_beat(monkeypatch: pytest.M
     async def _nothing(*_a, **_k) -> None:
         return None
 
+    def _cell_row() -> dict:
+        called.append(True)
+        return {}
+
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     monkeypatch.setattr(instances.deployment_config, "check", _nothing)
-    asyncio.run(instances.tick(_CH(), leader=False))
-    assert written == [instances.CELL_TABLE]
+    monkeypatch.setattr(instances, "cell_row", _cell_row)
+    # A cell upsert would reach `cell_row` and write its statements here.
+    monkeypatch.setattr(pg, "transaction", _transactions(written.append))
+    asyncio.run(_with_its_tasks(instances.tick(_CH(), term=None)))
+    assert (written, called) == ([instances.TABLE], [])
 
 
 @pytest.mark.parametrize("failing", ["loom.instances", "loom.cell_heartbeats"])
 def test_a_failed_sweep_leaves_the_other_tables_sweep_to_run(
     monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
+    """Under the Postgres authority the instance rows and the cell rows, both in Postgres:
+    no ClickHouse statement."""
     swept: list[str] = []
 
     class _CH:
         async def execute(self, sql: str) -> None:
-            swept.append(sql.split()[2])
-            if failing in sql:
-                raise ConnectionError("keeper")
+            raise AssertionError(sql)
 
+    async def _execute(sql: str, *_args) -> str:
+        swept.append(sql.split()[2])
+        if failing in sql:
+            raise ConnectionError("postgres")
+        return "DELETE 0"
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(pg, "execute", _execute)
     monkeypatch.setattr(instances, "_pruned_at", float("-inf"))
-    asyncio.run(instances._prune(_CH()))  # each failure is logged by its own sweep
+    # each failure is logged by its own sweep
+    asyncio.run(_with_its_tasks(instances._prune(_CH(), election_fence.UNFENCED)))
     assert swept == ["loom.instances", "loom.cell_heartbeats"]
 
 
@@ -767,13 +899,12 @@ def test_the_configured_orgs_hold_the_org_of_each_repository_entry_the_code_conf
     permanent. Checked against the code config itself."""
     from server.code.domain.index import repos
 
-    for field in ("oidc_jit_org", "tracker_org"):
-        monkeypatch.setattr(settings, field, "")
+    monkeypatch.setattr(settings, "oidc_jit_org", "")
     monkeypatch.setattr(settings, "self_signup", "off")
     monkeypatch.setattr(settings, "code_org", code_org)
     monkeypatch.setattr(settings, "code_repo", code_repo)
     monkeypatch.setattr(settings, "code_repos_json", repos_json)
-    monkeypatch.setattr(cell, "_code_orgs", repos.operator_orgs)
+    monkeypatch.setattr(cell, "_operator_orgs", repos.operator_orgs)
     kept = {r.org for r in repos._configured_from_env(settings, {})}
     assert set(cell.fingerprint("dep-1")["configured_orgs"]) == ({code_org} | kept) - {""}
 
@@ -786,7 +917,7 @@ def test_every_server_process_counts_the_code_orgs_with_or_without_loom_cell(
     it set, from boot on, and so does the workers child's cell state."""
     from server.code.domain.index import repos
 
-    for field in ("oidc_jit_org", "tracker_org", "code_org"):
+    for field in ("oidc_jit_org", "code_org"):
         monkeypatch.setattr(settings, field, "")
     monkeypatch.setattr(settings, "self_signup", "off")
     monkeypatch.setattr(settings, "cell", "")
@@ -795,7 +926,7 @@ def test_every_server_process_counts_the_code_orgs_with_or_without_loom_cell(
     monkeypatch.setattr(pg_profile, "require_authority", AsyncMock(return_value=None))
     asyncio.run(boot.require_storage_authority(object()))
     assert cell.fingerprint("dep-1")["configured_orgs"] == ["beta"]
-    monkeypatch.setattr(cell, "_code_orgs", None)
+    monkeypatch.setattr(cell, "_operator_orgs", None)
     monkeypatch.setattr(cell, "_deployment_id", "dep-1")
     monkeypatch.setattr(cell, "refresh", AsyncMock(return_value=True))
     monkeypatch.setattr(cell, "start_refresh_loop", lambda: "loop")

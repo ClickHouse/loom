@@ -63,7 +63,10 @@
     "locked_by",
     "locked_at",
     "on_expire",
-    "expire_reason"
+    "expire_reason",
+    "capture_origin",
+    "capture_sha256",
+    "client_op_id"
   ],
   "memory_types": {
     "org": "string",
@@ -95,6 +98,9 @@
     "locked_by": "string",
     "on_expire": "string",
     "expire_reason": "string",
+    "capture_origin": "string",
+    "capture_sha256": "string",
+    "client_op_id": "string",
     "tombstoned_at": "nullable_utc_second",
     "created_at": "utc_second",
     "expires_at": "nullable_utc_second",
@@ -173,6 +179,7 @@
     "locked_at": null,
     "on_expire": "",
     "expire_reason": "",
+    "client_op_id": "",
     "requires_review": 0
   },
   "audit_fields": [
@@ -225,6 +232,7 @@
     "read_user_id",
     "traffic_class",
     "consumer",
+    "saves_to",
     "token_path"
   ],
   "page_rows": 100,

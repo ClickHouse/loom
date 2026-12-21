@@ -22,6 +22,10 @@ class CodeIndexReads(Protocol):
 
     async def all_state(self, org: str, ns: str) -> IndexState: ...
 
+    async def all_state_many(
+        self, pairs: list[tuple[str, str]]
+    ) -> dict[tuple[str, str], IndexState]: ...
+
     async def state_values_for_keys(
         self, keys: list[str]
     ) -> dict[str, dict[tuple[str, str], str]]: ...

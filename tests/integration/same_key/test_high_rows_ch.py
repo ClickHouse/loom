@@ -203,7 +203,7 @@ async def test_a_high_row_re_set_with_fewer_entities_ends_the_dropped_ones(ch, o
     else:
         new = value if how == "same value" else value + "."
         await _high_set(org, "s1", "contact", new, **narrowed)
-    assert await _open_edge_pairs(ch, org) == {("alice smith", "bob jone")}
+    assert await _open_edge_pairs(ch, org) == {("alice smith", "bob jones")}
 
 
 async def test_a_relabel_to_high_closes_mined_facts_and_keeps_declared_edges(ch, org) -> None:
@@ -315,7 +315,9 @@ async def test_a_late_mined_projection_writes_nothing_on_a_row_made_high(
     first = await handle_memory_set(MemorySetInput(**ids, memory_key="contact", value=value))
     monkeypatch.setattr(graph_holders, "rows_holding", real)
     await handle_memory_set(
-        MemorySetInput(**ids, memory_key="contact", value=value, sensitivity="high")
+        MemorySetInput(
+            **ids, memory_key="contact", value=value, sensitivity="high", entities=["Acme Corp"]
+        )
     )
     gate.set()
     await after_write.drain()
@@ -407,7 +409,8 @@ async def test_late_declared_edges_write_nothing_on_a_high_row_without_them(
     ch, org, monkeypatch
 ) -> None:
     """A write's declared entities still projecting when the same value is re-set high
-    with no entities: the row no longer names them, so the late edges do not land."""
+    naming another entity: the row no longer names them, so the late edges do not land.
+    A re-set that sends no entities keeps the row's, and with them its edges."""
     from server.memory.app import graph_holders
 
     value = "Alice Smith met Bob Jones at Acme Corp in Berlin about Project Falcon"
@@ -431,7 +434,9 @@ async def test_late_declared_edges_write_nothing_on_a_high_row_without_them(
     )
     monkeypatch.setattr(graph_holders, "rows_holding", real)
     await handle_memory_set(
-        MemorySetInput(**ids, memory_key="contact", value=value, sensitivity="high")
+        MemorySetInput(
+            **ids, memory_key="contact", value=value, sensitivity="high", entities=["Acme Corp"]
+        )
     )
     gate.set()
     await after_write.drain()
@@ -1066,7 +1071,7 @@ async def test_a_bulk_making_hundreds_of_rows_high_drops_every_mined_link(
     execute = type(ch).execute
 
     async def counted(self: Any, sql: str, *args: Any, **kwargs: Any) -> Any:
-        if "DELETE FROM loom.entity_edge_rows" in sql:
+        if "ALTER TABLE loom.entity_edge_rows DELETE" in sql:
             deletes.append(sql)
         return await execute(self, sql, *args, **kwargs)
 

@@ -1,10 +1,11 @@
 """`namespace.register` keeps every setting a re-register omits: the stored value carries
-forward, a fresh row takes the defaults, and an explicit value always wins. `tags` are the
-one field replaced whole; `conflict_threshold` tells an omitted value (keep) from an
-explicit null (inherit the server's threshold)."""
+forward, a fresh row takes the defaults, and an explicit value always wins. A `tags` list
+sent replaces the stored one whole; `conflict_threshold` tells an omitted value (keep) from
+an explicit null (inherit the server's threshold)."""
 
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from typing import Any
 
@@ -35,6 +36,9 @@ STORED: dict[str, Any] = {
     "classify_endpoint": "https://classify.example/v1",
     "classify_prompt_template": "classify {text}",
     "default_conflict_policy": "manual_review",
+    "captured_conflict_policy": "resolver_update",
+    "captured_conflict_confidence": 0.99,
+    "user_corrections": False,
 }
 FRESH: dict[str, Any] = {
     "description": "",
@@ -54,6 +58,8 @@ FRESH: dict[str, Any] = {
     "classify_endpoint": "",
     "classify_prompt_template": "",
     "default_conflict_policy": "auto_reinforce",
+    "captured_conflict_policy": "manual_review",
+    "captured_conflict_confidence": 0.98,
 }
 NOW = datetime(2026, 9, 28, 12, 0, 0)
 
@@ -77,6 +83,12 @@ def test_a_fresh_row_takes_the_default(field: str) -> None:
     assert _row(None)[field] == FRESH[field]
 
 
+@pytest.mark.parametrize("field", ["captured_conflict_policy", "captured_conflict_confidence"])
+def test_explicit_null_is_rejected_for_non_nullable_captured_settings(field: str) -> None:
+    with pytest.raises(ValueError, match="cannot be null"):
+        NamespaceRegisterInput(org="o", namespace="n", owner_email="o@x", **{field: None})
+
+
 @pytest.mark.parametrize("field", sorted(FRESH))
 def test_an_explicit_value_wins_over_the_stored_one(field: str) -> None:
     assert _row(_existing(), **{field: FRESH[field]})[field] == FRESH[field]
@@ -92,9 +104,97 @@ def test_an_explicit_null_inherits_and_an_omitted_one_keeps(field: str, stored: 
     assert _row(None)[field] is None
 
 
-def test_tags_are_replaced_whole() -> None:
-    assert _row(_existing())["tags"] == []
+def test_omitted_tags_keep_the_stored_ones_and_a_list_sent_replaces_them_whole() -> None:
+    assert _row(_existing())["tags"] == ["qa"]
     assert _row(_existing(), tags=["x"])["tags"] == ["x"]
+    assert _row(_existing(), tags=[])["tags"] == []
+    assert _row(None)["tags"] == []
+
+
+def test_a_completion_that_omits_tags_keeps_the_auto_registered_marker() -> None:
+    """The owner a first write named edits the row while its marker stands
+    (`namespace._is_auto_registered_owner`): a call without tags must not drop it."""
+    row = _row(_existing(owner_email="o@x", tags=[AUTO_REGISTER_TAG]), join_policy="approval")
+    assert row["tags"] == [AUTO_REGISTER_TAG] and row["join_policy"] == "approval"
+
+
+def test_a_tag_list_the_owner_sends_keeps_the_auto_registered_marker() -> None:
+    """The marker is the row's, as a machine mark is: a form, the CLI or an older SDK that
+    sends its own list (the dashboard's, `tags=team`, `[]`) does not drop it, and a list
+    that names it does not add it to a row without it."""
+    marked = _existing(owner_email="o@x", tags=["qa", AUTO_REGISTER_TAG])
+    assert _row(marked, tags=["team"])["tags"] == ["team", AUTO_REGISTER_TAG]
+    assert _row(marked, tags=[])["tags"] == [AUTO_REGISTER_TAG]
+    assert _row(_existing(owner_email="o@x"), tags=[AUTO_REGISTER_TAG])["tags"] == []
+
+
+def test_a_changed_owner_drops_the_auto_registered_marker() -> None:
+    """A corrected owner does not inherit the edit right of the owner a first write named."""
+    marked = _existing(owner_email="first@x", tags=["qa", AUTO_REGISTER_TAG])
+    assert _row(marked)["tags"] == ["qa"]
+    assert _row(marked, tags=["team", AUTO_REGISTER_TAG])["tags"] == ["team"]
+
+
+def test_description_save_keeps_a_policy_changed_by_another_admin() -> None:
+    original = _existing(
+        captured_conflict_policy="resolver_update", captured_conflict_confidence=0.99
+    )
+    changed_by_admin_b = h.registry_row(
+        NamespaceRegisterInput(
+            org="o",
+            namespace="n",
+            owner_email="o@x",
+            captured_conflict_policy="manual_review",
+            captured_conflict_confidence=0.82,
+        ),
+        original,
+        NOW,
+    )
+    saved_by_admin_a = h.registry_row(
+        NamespaceRegisterInput(
+            org="o", namespace="n", owner_email="o@x", description="updated description"
+        ),
+        changed_by_admin_b,
+        NOW,
+    )
+
+    assert saved_by_admin_a["description"] == "updated description"
+    assert saved_by_admin_a["captured_conflict_policy"] == "manual_review"
+    assert saved_by_admin_a["captured_conflict_confidence"] == 0.82
+
+
+def test_register_carries_logging_set_at() -> None:
+    """A settings save that leaves the recording switch alone keeps its change time, and so
+    does one that sends the value it already holds once a change time is stored."""
+    stored = _existing(conversation_logging_set_at=1_800_000_000_000)
+    assert _row(stored)["conversation_logging_set_at"] == 1_800_000_000_000
+    held = _row(stored, conversation_logging_enabled=False)
+    assert held["conversation_logging_set_at"] == 1_800_000_000_000
+    assert _row(None)["conversation_logging_set_at"] == 0
+
+
+def test_register_flag_change_stamps_set_at() -> None:
+    before = int(time.time() * 1000)
+    stored = _existing(conversation_logging_set_at=1_800_000_000_000)
+    turned_on = _row(stored, conversation_logging_enabled=True)
+    assert turned_on["conversation_logging_enabled"] is True
+    assert turned_on["conversation_logging_set_at"] >= before
+    # A new namespace registered with the switch sent, either way, is a choice made now.
+    assert _row(None, conversation_logging_enabled=False)["conversation_logging_set_at"] >= before
+
+
+def test_register_stamps_an_off_sent_where_no_change_time_was_stored() -> None:
+    """Without the stamp, `namespace.get` answers `logging_never_set` from the audit row of
+    this call, which lands after the answer: a plugin could turn recording on meanwhile."""
+    before = int(time.time() * 1000)
+    unstamped = _existing(conversation_logging_set_at=0)
+    off = _row(unstamped, conversation_logging_enabled=False)
+    assert off["conversation_logging_enabled"] is False
+    assert off["conversation_logging_set_at"] >= before
+    assert _row(unstamped)["conversation_logging_set_at"] == 0
+    # An on sent again keeps its stamp of 0, so no member is told about recording again.
+    on = _existing(conversation_logging_enabled=True, conversation_logging_set_at=0)
+    assert _row(on, conversation_logging_enabled=True)["conversation_logging_set_at"] == 0
 
 
 def test_a_restricted_row_stays_private() -> None:
@@ -266,3 +366,14 @@ def test_registration_cannot_turn_typed_contact_into_verified_email() -> None:
     carried = h.registry_row(inp, stored, NOW)
     assert carried["contact_email"] == stored["contact_email"]
     assert carried["password_hash"] == "hash"
+
+
+def test_a_register_that_sends_no_opt_out_change_carries_the_stored_list() -> None:
+    """Only a confirmed opt-out change writes the list: every other register, the
+    dashboard's settings form and `loom namespace set` among them, carries it whole."""
+    stored = (
+        '[{"added_at":"2026-11-03T14:00:00.000+00:00","added_by":"","hint":"a•••@example.com"}]'
+    )
+    assert _row(_existing(attribution_opt_out=stored))["attribution_opt_out"] == stored
+    assert _row(_existing(attribution_opt_out=stored), tags=["x"])["attribution_opt_out"] == stored
+    assert _row(None)["attribution_opt_out"] == "[]"

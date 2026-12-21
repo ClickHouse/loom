@@ -21,17 +21,20 @@ written. Every model call is made for the target org.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import json
+import logging
 import time
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterable, AsyncIterator, Iterable, Mapping
 from datetime import datetime, timedelta
 from itertools import batched
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
+from server.auth import pg_sso_links
 from server.cli.instance_bundle import (
     SECTIONS,
     Bundle,
@@ -41,9 +44,9 @@ from server.cli.instance_bundle import (
 from server.cli.instance_export import (
     PG_PAGE,
     REFUSAL_COLUMNS,
+    org_revoked,
     revocations,
     revoked_among,
-    stream_rows,
 )
 from server.cli.instance_plan import (
     NsDecision,
@@ -59,6 +62,8 @@ from server.cli.instance_plan import (
     revoked_subject,
     takes_approval,
 )
+from server.core import governance_journal, pg, pg_grants, pg_namespace_types, pg_registry
+from server.core.ch_stream import stream_rows
 from server.core.datetimes import (
     as_aware_utc,
     naive_utc_now_seconds,
@@ -69,13 +74,20 @@ from server.core.datetimes import (
 from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import is_anonymous_user
 from server.core.principals import USER
+from server.core.retention_stamps import FOREVER_DAYS
 from server.core.shielded import in_thread
 from server.identity.domain.instance_map import MapFile
+from server.memory.domain.fact_scope import ascii_lower
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_namespace_definition
 from server.memory.domain.provenance import cli_actor
-from server.memory.domain.trust import subject_of
+from server.memory.domain.trust import fold_principal, subject_of
 from server.memory.store.rows import KeyInNamespace, key_in_namespace, parse_memory_value
+
+if TYPE_CHECKING:
+    from server.storage import retention_state
+
+log = logging.getLogger(__name__)
 
 LANDED = "instance.import"
 MERGED = "instance.import.merge"  # a merge lands in the target's own namespace
@@ -118,6 +130,20 @@ SIGNS_IN = (
 )
 
 
+# The registry columns `load_target` reads of each target org.
+_TARGET_COLUMNS = (
+    "kind",
+    "active",
+    "owner_email",
+    "password_hash",
+    "released_aliases",
+    "created_at",
+    "join_policy",
+    "visibility",
+    "requires_approval",
+)
+
+
 async def load_target(
     ch: Any, target_orgs: Iterable[str]
 ) -> tuple[dict[str, TargetOrg], dict[str, list[tuple[str, str]]]]:
@@ -125,17 +151,31 @@ async def load_target(
     `(org, subject)` each signs in as on the deployment (`SIGNS_IN`)."""
     orgs = sorted(set(target_orgs))
     p = {"orgs": orgs, "events": [LANDED, MERGED, DONE]}
-    rows = await ch.query_all(
-        "SELECT org, namespace, kind, active, owner_email, password_hash != '' AS password_hash, "
-        "released_aliases, created_at, join_policy, visibility, requires_approval "
-        "FROM loom.namespaces FINAL WHERE org IN {orgs:Array(String)}",
-        params=p,
-    )
-    grants = await ch.query_all(
-        "SELECT DISTINCT org, subject FROM loom.namespace_grants FINAL "
-        "WHERE org IN {orgs:Array(String)} AND " + LIVE_GRANT,
-        params=p,
-    )
+    if pg.enabled():
+        rows = [
+            {**r, "password_hash": r["password_hash"] != ""}
+            async for r in pg_registry.walk(_TARGET_COLUMNS, "org = ANY($1::text[])", orgs)
+        ]
+    else:
+        rows = await ch.query_all(
+            "SELECT org, namespace, kind, active, owner_email, "
+            "password_hash != '' AS password_hash, "
+            "released_aliases, created_at, join_policy, visibility, requires_approval "
+            "FROM loom.namespaces FINAL WHERE org IN {orgs:Array(String)}",
+            params=p,
+        )
+    if pg.enabled():
+        grants = await pg.fetch_rows(
+            "SELECT DISTINCT org, subject FROM loom.namespace_grants"
+            f" WHERE org = ANY($1::text[]) AND {LIVE_GRANT}",
+            orgs,
+        )
+    else:
+        grants = await ch.query_all(
+            "SELECT DISTINCT org, subject FROM loom.namespace_grants FINAL "
+            "WHERE org IN {orgs:Array(String)} AND " + LIVE_GRANT,
+            params=p,
+        )
     landings = await ch.query_all(
         "SELECT DISTINCT event_type, org, namespace AS name, "
         "JSONExtractString(subject, 'source') AS source, "
@@ -143,7 +183,9 @@ async def load_target(
         "WHERE org IN {orgs:Array(String)} AND event_type IN {events:Array(String)}",
         params=p,
     )
-    lowered = sorted({str(r["name"]).lower() for r in landings if r["event_type"] == LANDED})
+    landed = {
+        (str(r["org"]), str(r["name"]).lower()) for r in landings if r["event_type"] == LANDED
+    }
     # By org, each live account handle, grant subject and owner.
     named: dict[str, set[str]] = {org: set() for org in orgs}
     for r in rows:
@@ -155,10 +197,10 @@ async def load_target(
         named[g["org"]].add(str(g["subject"]))
     # Who signs no one in on the target, as its sign-in reads it (`revocations`): a subject
     # revoked outright, in any case, and an address SCIM deactivated or whose account is
-    # revoked. A map names none of them, as it names no deleted account.
-    keys = sorted({n.lower() for ns in named.values() for n in ns} | set(lowered))
-    barred = {str(r["subject"]) for r in await revocations(ch, keys)}
-    gone = frozenset(barred & set(lowered))
+    # revoked, in every org or by the org's own SCIM token. A map names none of them, as it
+    # names no deleted account.
+    asked = {(org, n.lower()) for org, ns in named.items() for n in ns} | landed
+    barred = {(str(r["org"]), str(r["subject"])) for r in await revocations(ch, asked)}
     out: dict[str, TargetOrg] = {}
     for org in orgs:
         mine = [r for r in rows if r["org"] == org]
@@ -184,7 +226,9 @@ async def load_target(
         out[org] = TargetOrg(
             namespaces=names,
             subjects=frozenset(
-                s for s in named[org] if gate_fold(s) not in deleted and s.lower() not in barred
+                s
+                for s in named[org]
+                if gate_fold(s) not in deleted and not revoked_subject(barred, org, s)
             ),
             landed={
                 (str(r["name"]), str(r["source"])): str(r["created_at"])
@@ -193,9 +237,17 @@ async def load_target(
             },
             merged=pairs(MERGED),
             done=pairs(DONE),
-            revoked=gone,
+            revoked=frozenset(n for o, n in landed if o == org and revoked_subject(barred, org, n)),
         )
     signs_in: dict[str, list[tuple[str, str]]] = {}
+    if pg.enabled():
+        signing = pg_registry.walk(
+            ("contact_email", "owner_email"), "contact_email <> '' AND active"
+        )
+        async for r in signing:
+            email = ascii_lower(str(r["contact_email"]))  # as `lower` folds it in SIGNS_IN
+            signs_in.setdefault(email, []).append((str(r["org"]), str(r["owner_email"])))
+        return out, signs_in
     async for r in stream_rows(ch, SIGNS_IN, {}):
         signs_in.setdefault(str(r["email"]), []).append((str(r["org"]), str(r["holder"])))
     return out, signs_in
@@ -225,10 +277,10 @@ def build_plan(
         for col in ("verified_by", "locked_by"):  # they land under the mapped subject (`_row`)
             if who := subject_of(str(m.get(col) or "")):
                 add(m, "actor", who)
-    for table, (_, by, _) in _CARRIED.items():  # so do the settings' writers (`_carry`)
-        if by:
-            for r in bundle.records(table):
-                if who := subject_of(str(r.get(by) or "")):
+    for table, c in _CARRIED.items():  # so do the settings' writers (`_carry`)
+        for r in bundle.records(table):
+            for col in c.writers:
+                if who := subject_of(str(r.get(col) or "")):
                     add(r, "actor", who)
     # An end user's deletion refusals follow their decision too, which an erased user may
     # have nothing else left of: a user erasure's reach the whole org, so they are named
@@ -252,8 +304,9 @@ def build_plan(
     )
 
 
-def _revoked(bundle: Bundle) -> set[str]:
-    return {str(r["subject"]).lower() for r in bundle.records("revoked")}
+def _revoked(bundle: Bundle) -> set[tuple[str, str]]:
+    """The bundle's refusals (`instance_plan.Refusals`)."""
+    return {(str(r["org"]), str(r["subject"]).lower()) for r in bundle.records("revoked")}
 
 
 async def _name_problems(
@@ -261,7 +314,8 @@ async def _name_problems(
 ) -> None:
     """`check`'s created names the target holds no row of: one in use there, as the apply
     tests it (`directory().in_use`), or an account handle that holds access there or that
-    the target revoked outright, is a problem with another name proposed (`legacy_name`)."""
+    the target revoked outright, in every org or by the target org's own SCIM token, is a
+    problem with another name proposed (`legacy_name`)."""
     from fastapi import HTTPException
 
     from server.auth.directory import directory
@@ -275,12 +329,12 @@ async def _name_problems(
         and d.target not in targets[d.target_org].namespaces
         and (d.target, source_key(bundle, d.source_org, d.source)) not in targets[d.target_org].done
     ]
-    # One the source revoked lands with no way to sign in, whatever the target revoked.
+    # One the source refused lands with no way to sign in, whatever the target revoked.
     revoked = _revoked(bundle)
-    lowered = sorted(
-        {d.target.lower() for d in fresh if d.account and d.source.lower() not in revoked}
-    )
-    gone = {str(r["subject"]) for r in await revoked_among(ch, lowered)}
+    live = {d for d in fresh if d.account and not revoked_subject(revoked, d.source_org, d.source)}
+    asked = {(d.target_org, d.target.lower()) for d in live}
+    gone = {str(r["subject"]) for r in await revoked_among(ch, sorted({n for _, n in asked}))}
+    gone_in_org = await org_revoked(asked)
     for d in fresh:
         if await directory().in_use(d.target_org, d.target, ch=ch):
             why = (
@@ -289,8 +343,13 @@ async def _name_problems(
             )
         elif not d.account:
             continue
-        elif d.source.lower() not in revoked and d.target.lower() in gone:
+        elif d in live and d.target.lower() in gone:
             why = "is revoked on the target, in every org: no token for it would sign in"
+        elif d in live and (d.target_org, d.target.lower()) in gone_in_org:
+            why = (
+                "is revoked in the target org by its own SCIM token: no token for it would "
+                "sign in there"
+            )
         else:
             try:
                 await refuse_empowered(ch, d.target_org, d.target.lower())
@@ -319,12 +378,15 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
     created namespace whose refusals would pass the scope's RE2 instruction cap, a memory
     the target cannot store or a merge would lose the expiry action of
     (`_landing_problem`), a document whose address the Postgres authority cannot store,
-    an original missing from the bundle or changed since the export. Each is added as a
-    problem."""
+    an original missing from the bundle or changed since the export, a document past the
+    chunks one source may hold, under the Postgres authority more live memories or
+    documents than a target org's limit leaves room for, or, on a ClickHouse-only
+    deployment, created namespaces whose own retention would render a table's TTL past
+    max_query_size (`_retention_problems`). Each is added as a problem."""
     from pydantic import ValidationError as ModelError
 
+    from server.core import org_quota
     from server.core.errors import ValidationError
-    from server.knowledge.store.documents import check_storable
     from server.memory.app.blacklist_guard import (
         REGEX_PROGRAM_PER_SCOPE,
         compile_regex,
@@ -364,11 +426,16 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
             )
     # The apply stops at a row the target refuses, at every run: named here instead.
     run = _Run(ch, bundle, p, targets)
+    # (target org, unit) → the live rows the apply writes there, each counted as new: a
+    # merged row over a live key too, so the count may refuse one the limit would take.
+    landing: Counter[tuple[str, str]] = Counter()
     async for m in bundle.arecords("memories"):
         if (into := todo.get((m["org"], m["namespace"]))) is None:
             continue
         try:
             row = _row(run, into, m)
+            if _lands(into, row, run.now):
+                landing[(into.target_org, org_quota.MEMORIES)] += 1
             if row is not None and (why := await _landing_problem(into, row, run.now)):
                 p.problems.append(
                     f"{into.source_org}/{into.source} memory {m['memory_key']!r}: {why}"
@@ -380,11 +447,35 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                 f"{into.source_org}/{into.source} memory {m.get('memory_key')!r}: the target "
                 f"refuses it ({why}): change it on the source and export again"
             )
+    await _document_problems(bundle, todo, p, landing)
+    await _quota_problems(p, landing)
+    await _retention_problems(ch, bundle, p, todo, targets)
+
+
+async def _document_problems(
+    bundle: Bundle,
+    todo: Mapping[tuple[str, str], NsDecision],
+    p: Plan,
+    landing: Counter[tuple[str, str]],
+) -> None:
+    """`check`'s documents: an address or a size the target refuses, an original missing
+    from the bundle or changed since the export; each live one counted in `landing`."""
+    from server.core import org_quota
+    from server.core.errors import ValidationError
+    from server.knowledge.app.window_settings import stored_shape
+    from server.knowledge.app.writes import chunk_text
+    from server.knowledge.store.documents import check_storable
+
     async for doc in bundle.arecords("documents"):
         if (into := todo.get((doc["org"], doc["namespace"]))) is None:
             continue
+        if doc.get("superseded_at") is None:
+            landing[(into.target_org, org_quota.DOCUMENTS)] += 1
         try:  # under the Postgres authority, an address it cannot store
             check_storable([{**doc, "org": into.target_org, "namespace": into.target}])
+            # The apply chunks and embeds it again, in this deployment's windows and under
+            # its chunk cap.
+            chunk_text(str(doc.get("content") or ""), shape=stored_shape(doc))
         except ValidationError as e:
             p.problems.append(
                 f"{doc['org']}/{doc['namespace']} document {doc['source_uri']!r}: the target "
@@ -401,6 +492,81 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                 )
 
 
+async def _quota_problems(p: Plan, landing: Counter[tuple[str, str]]) -> None:
+    """A target org the import would take past its memories or documents limit, by the
+    org's count under the Postgres authority. An org not counted yet is not checked, as
+    its commits are not, and a ClickHouse-only deployment checks none."""
+    from server.core import org_quota
+
+    for (org, unit), n in sorted(landing.items()):
+        room = await org_quota.room(org, unit, read=True)
+        if room is not None and n > room:
+            p.problems.append(
+                f"{org}: the import writes {n} live {unit}, past the {max(room, 0)} the org's "
+                "limit leaves: a platform admin raises it (/v1/admin/tenant_quota.set) first"
+            )
+
+
+async def _retention_problems(
+    ch: Any,
+    bundle: Bundle,
+    p: Plan,
+    todo: Mapping[tuple[str, str], NsDecision],
+    targets: Mapping[str, TargetOrg],
+) -> None:
+    """On a ClickHouse-only deployment, the created namespaces whose own retention_days
+    and warm_days would render a table's TTL past the target's max_query_size, as
+    `namespace.register` refuses them. A row an earlier run wrote was admitted then.
+    Under the Postgres authority the clauses read each row's stamps: their size does
+    not grow with the namespaces."""
+    from server.storage import retention_admission, retention_state
+
+    if retention_state.stamped_clauses():
+        return
+    created = {
+        source: d
+        for source, d in todo.items()
+        if d.action == "create" and d.target not in targets[d.target_org].namespaces
+    }
+    values = []
+    async for row in bundle.arecords("namespaces"):
+        if (d := created.get((row["org"], row["namespace"]))) is None:
+            continue
+        days, warm, _ = await _own_retention(ch, row)
+        if days or warm:
+            values.append(
+                {
+                    "org": d.target_org,
+                    "namespace": d.target,
+                    "retention_days": days,
+                    "warm_days": warm,
+                }
+            )
+    if not values or not (past := await retention_admission.named_overflow(ch, values)):
+        return
+    p.problems.append(
+        f"{len(values)} created namespaces with their own retention_days or warm_days would "
+        f"render the TTL of {past.table} past the target's max_query_size ({past.limit} "
+        "bytes): raise max_query_size, or clear on the source the values its namespaces no "
+        "longer need and export again (a cleared value that lengthened leaves that "
+        "namespace's rows to the table's shorter default), then plan again"
+    )
+
+
+async def _own_retention(ch: Any, row: Mapping[str, Any]) -> tuple[int, int, bool]:
+    """A created namespace's own retention_days and warm_days as it lands, and whether
+    its warm_days was cleared: a target where no managed table has the warm volume, as
+    on ClickHouse Cloud, could not apply it. A warm tier only moves rows between disks,
+    so clearing it deletes nothing."""
+    from server.settings import settings
+    from server.storage.retention_overrides import warm_volume_tables
+
+    days, warm = int(row.get("retention_days") or 0), int(row.get("warm_days") or 0)
+    if warm and not await warm_volume_tables(ch, settings):
+        return days, 0, True
+    return days, warm, False
+
+
 async def _landing_problem(d: NsDecision, row: Any, now: datetime) -> str | None:
     """Build source row `row` as the apply writes it into `d`'s namespace, raising where the
     target refuses it; returns what a merge would lose of it, else None."""
@@ -415,6 +581,8 @@ async def _landing_problem(d: NsDecision, row: Any, now: datetime) -> str | None
     if d.action == "merge":
         if not _live(row, now):
             return None  # left out
+        # The entry holds the parsed value: a text no read parses is refused first.
+        snap.refuse_unreadable_value(row.value, memory_id=row.memory_id, memory_key=row.memory_key)
         _BulkSetEntry.model_validate(entry := _bulk_entry(row))
         # memory.bulk_set takes no expiry action. It gives the row the target's action
         # for the sensitivity level it grades the row at: a source action other than
@@ -555,6 +723,7 @@ class _Run:
         self.refusals: dict[tuple[str, str], list[Any]] = {}
         self.held: dict[tuple[str, str], dict[KeyInNamespace, bool]] = {}
         self.reach: dict[tuple[str, str], set[tuple[str | None, str]]] = {}
+        self.org_days: dict[str, int] = {}  # each target org's default retention, once read
 
     def next_version(self) -> int:
         self.version += 1
@@ -604,11 +773,32 @@ def _for(d: NsDecision) -> Any:
     return customer.for_org(d.target_org, namespace=d.target)
 
 
-async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
+async def _narrow(
+    run: _Run, d: NsDecision, existing: dict[str, Any], change: dict[str, Any]
+) -> None:
+    """Write `change` onto the row `existing` an earlier run wrote."""
+    if pg.enabled():
+        # The head as it stands under its lock, versioned by Postgres; the claim cap's
+        # account ties move with it.
+        await pg_registry.change(
+            d.target_org, d.target, lambda held: held and {**held, **change}, grants=True
+        )
+        return
+    # ReplacingMergeTree(updated_at): later than the row it replaces, whatever this host's
+    # clock says or who wrote that row since the run began.
+    after = to_naive_utc_second(existing["updated_at"]) + timedelta(seconds=1)
+    at = max(naive_utc_now_seconds(), after)
+    with _identity():
+        await run.ch.insert("loom.namespaces", [{**existing, **change, "updated_at": at}])
+
+
+async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> int:
     """Record the landing, then, for a created namespace, write its row, or narrow the
     row an earlier run wrote as the plan now asks (`_replanned`). Its settings are the
     source's, less the ones naming the source's services; an account keeps its password
-    hash and email (claimable) unless the source revoked it."""
+    hash and email (claimable) unless the source revoked it. Its own retention passes
+    `namespace.register`'s admission (`_retention`). Returns the created namespace's
+    retention_days, 0 for a merge, which keeps the target's row."""
     from fastapi import HTTPException
 
     from server.auth.directory import directory
@@ -623,7 +813,7 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
     if d.action == "merge":
         if (d.target, key) not in target.merged:
             await run.audit(MERGED, d.target_org, d.target, key)
-        return
+        return 0
     recorded = target.landed.get((d.target, key))
     in_use = TransferRefused(f"{d.target_org}/{d.target} is in use on the target: plan again")
     async with account_change(d.target_org, d.target):
@@ -633,16 +823,10 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
             if not landed_row(existing, recorded):
                 raise in_use
             if change := _replanned(run, d, existing, row):
-                # ReplacingMergeTree(updated_at): later than the row it replaces, whatever
-                # this host's clock says or who wrote that row since the run began.
-                after = to_naive_utc_second(existing["updated_at"]) + timedelta(seconds=1)
-                at = max(naive_utc_now_seconds(), after)
-                with _identity():
-                    await run.ch.insert(
-                        "loom.namespaces", [{**existing, **change, "updated_at": at}]
-                    )
-                await grant_cache.changed(d.target_org)
-            return
+                await _narrow(run, d, existing, change)
+                if not pg.enabled():
+                    await grant_cache.changed(d.target_org)
+            return int(existing.get("retention_days") or 0)
         if await directory().in_use(d.target_org, d.target, ch=run.ch):
             raise in_use
         if d.account:
@@ -665,14 +849,61 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
         new["tags"] = [t for t in new.get("tags") or [] if t != JIT_TAG]
         if takes_approval(d, None):
             new["join_policy"] = "approval"
-        if not d.account or d.source.lower() in run.revoked:
+        if not d.account or revoked_subject(run.revoked, d.source_org, d.source):
             # Only an account the source did not revoke keeps a hash and an email: another
             # row's email would name its owner, and a revoked one's would sign someone in.
             new.update(password_hash="", contact_email="")
-        with _identity():
-            await run.ch.insert("loom.namespaces", await _typed(run, "namespaces", [new]))
-    await grant_cache.changed(d.target_org)
+        new.update(await _retention(run, d, row))
+        await _insert_admitted(run, d, new)
+    if not pg.enabled():
+        await grant_cache.changed(d.target_org)
     run.count(d, "namespace")
+    return int(new["retention_days"])
+
+
+async def _insert_admitted(run: _Run, d: NsDecision, new: dict[str, Any]) -> None:
+    """Write a created namespace's row under `namespace.register`'s retention admission:
+    on a ClickHouse-only deployment, under the claim that keeps two writers from each
+    fitting a value both together would push past max_query_size."""
+    from server.core.errors import PreconditionFailedError
+    from server.identity.app.namespace import retention_admitted
+
+    try:
+        async with retention_admitted(new, None, False, run.ch):
+            typed = await _typed(run, "namespaces", [new])
+            if pg.enabled():
+                await pg_registry.write(typed, grants=True)
+            else:
+                with _identity():
+                    await run.ch.insert("loom.namespaces", typed)
+    except PreconditionFailedError as e:
+        raise TransferRefused(f"{d.target_org}/{d.target}: {e}: plan again") from None
+
+
+async def _retention(run: _Run, d: NsDecision, row: Mapping[str, Any]) -> dict[str, Any]:
+    """A created namespace's own retention. Its change times are the landing's time,
+    judged against the target as `namespace.register` judges them: the source's were
+    judged against its own defaults. Nothing lengthened: under the Postgres authority a
+    namespace's retention reaches no table the import writes, so no row needs a hold, and
+    on a ClickHouse-only deployment nothing reads that time."""
+    from server.identity.app.namespace import retention_change
+    from server.identity.store import retention as retention_repo
+    from server.settings import settings
+    from server.storage import retention_state
+    from server.storage.retention_overrides import lowers_retention
+
+    days, warm, cleared = await _own_retention(run.ch, row)
+    if cleared:
+        run.count(d, "warm_days_cleared")
+    lowers = False
+    if days:
+        org = d.target_org
+        # Org defaults exist only under the Postgres authority (`org.set_retention`).
+        if retention_state.stamped_clauses() and org not in run.org_days:
+            run.org_days[org] = (await retention_repo.org_days([org], ch=run.ch)).get(org, 0)
+        lowers = lowers_retention(settings, 0, days, run.org_days.get(org, 0))
+    times = retention_change(None, (days, warm), run.now, lowered=lowers, lengthened=False)
+    return {"retention_days": days, "warm_days": warm, **times}
 
 
 def _replanned(
@@ -694,40 +925,53 @@ def _replanned(
     return change
 
 
-# A created namespace's own rows, each table with the key the target is checked by, the
-# column naming who wrote a row, mapped as the plan maps its subject (`_actor`), and
-# whether any row the target holds leaves the namespace's rows out: a guide's highest
-# revision is the guide.
+class _Carried(NamedTuple):
+    """How `_carry` lands one table of a created namespace's own rows."""
+
+    key: str  # what the target is checked by
+    writers: tuple[str, ...] = ()  # who wrote a row, mapped as the plan maps it (`_actor`)
+    # any row the target holds leaves the namespace's rows out: a guide's highest revision
+    # is the guide
+    whole: bool = False
+    folded: bool = False  # writers stored case-folded, as a user erasure matches them
+
+
 _CARRIED = {
-    "namespace_types": ("memory_type", None, False),
-    "namespace_policies": ("policy_id", "created_by", False),
-    "namespace_guides": ("revision", "updated_by", True),
+    "namespace_types": _Carried("memory_type"),
+    "namespace_policies": _Carried("policy_id", ("created_by",)),
+    "namespace_guides": _Carried("revision", ("updated_by",), whole=True),
+    "entity_decisions": _Carried("decision_id", ("actor", "revoked_by"), folded=True),
 }
 
 
 async def _carry(run: _Run, d: NsDecision) -> None:
-    """A created namespace's per-type settings, policies and guide revisions: a merged one
-    keeps the target's. A row the target holds under the same key, in any state, is left
-    as it is, and a namespace that holds any guide revision takes none: a run writes them
-    all in one insert, so one held is that insert's or its owners' guide. A resumed run
-    never writes back what they changed."""
-    for table, (key, by, whole) in _CARRIED.items():
+    """A created namespace's per-type settings, policies, guide revisions and identity
+    decisions: a merged one keeps the target's. A row the target holds under the same key,
+    in any state, is left as it is, and a namespace that holds any guide revision takes
+    none: a run writes them all in one insert, so one held is that insert's or its owners'
+    guide. A resumed run never writes back what they changed."""
+    carried = dict(_CARRIED)
+    if pg.enabled():
+        del carried["namespace_types"]
+        await _carry_types(run, d)
+    for table, c in carried.items():
         have = await run.ch.query_all(
-            f"SELECT DISTINCT toString({key}) AS k FROM loom.{table} "
+            f"SELECT DISTINCT toString({c.key}) AS k FROM loom.{table} "
             "WHERE org = {org:String} AND namespace = {ns:String}",
             params={"org": d.target_org, "ns": d.target},
         )
         held = {str(r["k"]) for r in have}
-        if held and whole:
+        if held and c.whole:
             continue
         rows = [
             {**t, "org": d.target_org, "namespace": d.target}
             for t in run.bundle.records(table)
-            if (t["org"], t["namespace"]) == (d.source_org, d.source) and str(t[key]) not in held
+            if (t["org"], t["namespace"]) == (d.source_org, d.source) and str(t[c.key]) not in held
         ]
-        if by:
-            for r in rows:
-                r[by] = _actor(run, d.source_org, r[by])
+        for r in rows:
+            for col in c.writers:
+                actor = _actor(run, d.source_org, r[col])
+                r[col] = fold_principal(actor) if c.folded else actor
         if rows:
             await run.ch.insert(
                 f"loom.{table}",
@@ -735,6 +979,19 @@ async def _carry(run: _Run, d: NsDecision) -> None:
                 settings={"async_insert": 0, "wait_for_async_insert": 1},
             )
             run.count(d, table, len(rows))
+
+
+async def _carry_types(run: _Run, d: NsDecision) -> None:
+    """`_carry` of the types under Postgres, where they are a Postgres table
+    (`server.core.pg_namespace_types`): its insert leaves each type the target holds as it
+    is, so nothing is read first."""
+    rows = [
+        {**t, "org": d.target_org, "namespace": d.target}
+        for t in run.bundle.records("namespace_types")
+        if (t["org"], t["namespace"]) == (d.source_org, d.source)
+    ]
+    if added := await pg_namespace_types.add(rows):
+        run.count(d, "namespace_types", added)
 
 
 async def _blacklist(run: _Run, d: NsDecision, patterns: list[dict[str, Any]]) -> None:
@@ -767,23 +1024,40 @@ async def _blacklist(run: _Run, d: NsDecision, patterns: list[dict[str, Any]]) -
         run.count(d, "refusals")
 
 
+async def _held_grants(run: _Run) -> list[dict[str, Any]]:
+    """The target orgs' grant rows, revoked ones too."""
+    target_orgs = sorted({d.target_org for d in run.by_source.values()})
+    if pg.enabled():
+        return await pg.fetch_rows(
+            "SELECT org, namespace, subject, role, pending_role, pending_since, version, "
+            f"revoked_at IS NOT NULL AS revoked, ({LIVE_GRANT}) AS live "
+            "FROM loom.namespace_grants WHERE org = ANY($1::text[])",
+            target_orgs,
+        )
+    held: list[dict[str, Any]] = await run.ch.query_all(
+        "SELECT org, namespace, subject, role, pending_role, pending_since, version, "
+        f"revoked_at IS NOT NULL AS revoked, ({LIVE_GRANT}) AS live "
+        "FROM loom.namespace_grants FINAL WHERE org IN {orgs:Array(String)}",
+        params={"orgs": target_orgs},
+    )
+    return held
+
+
 async def _grants(run: _Run) -> None:
     """Each live source grant under its mapped subject, by the import, on a created
     namespace and on a merged one that carries its grants, as "Grants" in
     docs/operations/consolidation.md says: written as `grants.create` writes one, with
     the person matched as the gate matches them (`gate_fold`). Its version is above the
     row's as read and as this run last wrote it, so a change made since the run began
-    does not outrank it, while one made after the read does."""
+    does not outrank it, while a writer's change made after the read does. A user
+    erasure's rewrite of a grant under the Postgres authority takes one version above
+    its row, so one made after the read does not: where it blanked the granter, this
+    run's row, which names the import as granter, replaces it."""
     from server.auth.aliases import canonical_subject, spellings, verified_spellings
-    from server.identity.store import grants as grants_repo
+    from server.core.principals import is_public
     from server.operations.base import grant_rank
 
-    held = await run.ch.query_all(
-        "SELECT org, namespace, subject, role, pending_role, pending_since, version, "
-        f"revoked_at IS NOT NULL AS revoked, ({LIVE_GRANT}) AS live "
-        "FROM loom.namespace_grants FINAL WHERE org IN {orgs:Array(String)}",
-        params={"orgs": sorted({d.target_org for d in run.by_source.values()})},
-    )
+    held = await _held_grants(run)
     have: dict[tuple[str, str, str], str] = {}  # "" when revoked, else the highest live role
     asked: dict[tuple[str, str, str], tuple[str, Any]] = {}  # by the row's own subject
     read: dict[tuple[str, str, str], int] = {}  # each row's last version, by its own subject
@@ -817,6 +1091,11 @@ async def _grants(run: _Run) -> None:
                 {k for n in (stored, *every) for k in gate_keys(n)},
             )
         stored, admits, reaches = spelled[(d.target_org, subject)]
+        if is_public(stored):
+            # The reserved subject: a source grant to it, or to an email the target ties
+            # to an account whose login handle is `public`, from before it was reserved.
+            run.count(d, "grants_public_reserved")
+            continue
         if any(have.get((d.target_org, d.target, n)) == "" for n in reaches):
             run.count(d, "grants_revoked_on_target")
             continue
@@ -846,44 +1125,68 @@ async def _grants(run: _Run) -> None:
             }
         )
         run.count(d, "grants")
-    # One statement per target org, in order: an org's watermark move that raises stops
-    # the run before the next org's rows, which the rerun then writes and announces.
+    await _write_grants(run, rows)
+
+
+async def _write_grants(run: _Run, rows: list[dict[str, Any]]) -> None:
+    """One write per target org, in order: an org's watermark move that raises stops the run
+    before the next org's rows, which the rerun then writes and announces. The head keeps
+    each row's version as ClickHouse does, so a writer's change made there after the read
+    stands."""
+    from server.identity.store import grants as grants_repo
+
     with _identity():
         for org in sorted({r["org"] for r in rows}):
-            await grants_repo.insert_rows([r for r in rows if r["org"] == org], ch=run.ch)
+            batch = [r for r in rows if r["org"] == org]
+            if pg.enabled():
+                await pg_grants.write_versioned(batch)
+            else:
+                await grants_repo.insert_rows(batch, ch=run.ch)
 
 
 async def _links(run: _Run) -> None:
     """Under `sso_same_issuer`, each landed account's single sign-on links, but a revoked
     account's; a link the target holds in any state is the target's."""
-    held_links = await run.ch.query_all(
-        "SELECT DISTINCT email, org, namespace FROM loom.sso_links "
-        "WHERE org IN {orgs:Array(String)}",
-        params={"orgs": sorted({d.target_org for d in run.by_source.values()})},
-    )
-    linked = {(r["email"], r["org"], r["namespace"]) for r in held_links}
+    orgs = sorted({d.target_org for d in run.by_source.values()})
+    if pg.enabled():
+        linked = await pg_sso_links.held(orgs)
+    else:
+        held_links = await run.ch.query_all(
+            "SELECT DISTINCT email, org, namespace FROM loom.sso_links "
+            "WHERE org IN {orgs:Array(String)}",
+            params={"orgs": orgs},
+        )
+        linked = {(r["email"], r["org"], r["namespace"]) for r in held_links}
     links = []
     for link in run.bundle.records("sso_links"):
         d = run.by_source.get((link["org"], link["namespace"]))
         if (
             d is None
             or not d.account
-            or d.source.lower() in run.revoked
+            or revoked_subject(run.revoked, link["org"], d.source)
             # One the target holds in any state, unlinked included, is the target's.
             or (link["email"], d.target_org, d.target) in linked
         ):
             continue
-        links.append(
-            {
-                **link,
-                "org": d.target_org,
-                "namespace": d.target,
-                "linked_by": run.actor,
-                "version": run.next_version(),
-            }
-        )
+        row = {**link, "org": d.target_org, "namespace": d.target, "linked_by": run.actor}
+        if pg.enabled() and not pg_sso_links.storable(row):
+            # A missing link reaches no account and verifies none.
+            log.warning(
+                "instance import: the link of %r to %r of org %r holds text or a key "
+                "Postgres cannot store; not imported",
+                row["email"],
+                d.target,
+                d.target_org,
+            )
+            continue
+        links.append({**row, "version": run.next_version()})
         run.count(d, "sso_links")
-    if links:
+    if links and pg.enabled():
+        # A link verifies its account's email, which the gate's grant map reads: the insert
+        # moves each org's generation in its transaction.
+        with _identity():
+            await pg_sso_links.insert_new(links)
+    elif links:
         from server.core import grant_cache
 
         # A link verifies its account's email, which the gate's grant map reads: each
@@ -900,6 +1203,7 @@ async def _held_uri(ch: Any, org: str, namespace: str, uri: str) -> bool:
     """Whether the namespace holds or has held `uri`, deleted too, under the Postgres
     authority its heads as well: one committed since its last publication to ClickHouse
     is there only."""
+    # not served: the head's version alone
     from server.core import pg
     from server.knowledge.store import pg_documents
 
@@ -1078,8 +1382,12 @@ async def _batched(
 
 async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
     from server.memory.app import snapshot_rows as snap
+    from server.memory.app.entity_resolution import resolve_entities_for_write
+    from server.memory.domain import review_policy
 
-    with _for(d):
+    # The rows were served in the instance they came from: the target's review rule,
+    # which the command's own writes would meet as no person's, does not judge them.
+    with _for(d), review_policy.restoring():
         if d.action == "merge":
             await _merge_memories(run, d, kept)
             return
@@ -1106,6 +1414,14 @@ async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
         run.version += len(rows)
         if rows := await _not_forgotten(run, d, rows, rows):
             await snap.insert_version_rows(rows, ch=run.ch)
+            # The alias map is the source's resolution, which the bundle leaves behind:
+            # built again from the names the rows carry, as their writes built it.
+            await resolve_entities_for_write(
+                d.target_org,
+                d.target,
+                [e for r in rows for e in r.get("entities") or ()],
+                ch=run.ch,
+            )
         run.count(d, "memories", len(rows))
 
 
@@ -1154,6 +1470,13 @@ async def _held_keys(
                 break
             after = page[-1][0]
     return held
+
+
+def _lands(d: NsDecision, row: Any, now: datetime) -> bool:
+    """Whether the apply may write source head `row` as a live head in `d`'s namespace: a
+    created namespace takes every head the export read, a merge only the live ones
+    (`_kept`)."""
+    return row is not None and (d.action == "create" or _live(row, now))
 
 
 def _live(m: Any, now: datetime) -> bool:
@@ -1389,13 +1712,20 @@ async def _write_refusals(run: _Run, rows: list[dict[str, Any]]) -> None:
 
 
 async def _documents(run: _Run) -> None:
-    """Each document through `knowledge.upsert`, with its original: chunked and embedded
-    by the target's embedder. A source_uri the target namespace serves or has served is
-    left as it is, whether an earlier run wrote it or the target's owners did, before the
-    run or during it: each is read just before its write."""
+    """Each document through `knowledge.upsert`, with its original and the passages the
+    original hid (none in a bundle of a build before them): chunked and embedded by the
+    target's embedder, each hidden passage apart and left out of agent reads. A
+    source_uri the target namespace serves or has served is left as it is, whether an
+    earlier run wrote it or the target's owners did, before the run or during it: each
+    is read just before its write. A document a required regression suite of the target
+    holds is left out and counted `documents_checks_required`, and the import goes on.
+    Each is screened under the policy of the target's source its tag names
+    (`screening.owner_policy`), which masks where it would refuse."""
+    from server.core.errors import ChecksRequiredError
     from server.core.pg_lease import PublicationPending
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
     from server.knowledge.app.writes import handle_knowledge_upsert
+    from server.knowledge.domain import hidden_text
 
     written: dict[tuple[str, str], set[str]] = {}
     async for doc in run.bundle.arecords("documents"):
@@ -1412,26 +1742,42 @@ async def _documents(run: _Run) -> None:
         if doc.get("blob_path") and not doc.get("blob_erased_at"):
             data = await in_thread(run.bundle.original, doc["blob_path"])  # a read and a hash
             original = base64.b64encode(data).decode()
-        # PublicationPending: committed, and the delivery worker publishes it.
-        with _for(d), contextlib.suppress(PublicationPending):
-            await handle_knowledge_upsert(
-                KnowledgeUpsertInput(
-                    org=d.target_org,
-                    namespace=d.target,
-                    source_uri=doc["source_uri"],
-                    content=doc["content"],
-                    title=doc.get("title") or "",
-                    description=doc.get("description") or "",
-                    tags=doc.get("tags") or [],
-                    metadata=json.loads(doc.get("metadata") or "{}"),
-                    original_bytes_b64=original,
-                    original_filename=doc.get("original_filename") or "",
-                    blob_content_type=doc.get("blob_content_type") or "",
-                    agent="" if doc.get("agent") in (None, "-") else doc["agent"],
-                    session_id="" if doc.get("session_id") in (None, "-") else doc["session_id"],
-                    source_class="imported",
+        request = KnowledgeUpsertInput(
+            org=d.target_org,
+            namespace=d.target,
+            source_uri=doc["source_uri"],
+            content=doc["content"],
+            title=doc.get("title") or "",
+            description=doc.get("description") or "",
+            tags=doc.get("tags") or [],
+            metadata=json.loads(doc.get("metadata") or "{}"),
+            original_bytes_b64=original,
+            original_filename=doc.get("original_filename") or "",
+            blob_content_type=doc.get("blob_content_type") or "",
+            agent="" if doc.get("agent") in (None, "-") else doc["agent"],
+            session_id="" if doc.get("session_id") in (None, "-") else doc["session_id"],
+            source_class="imported",
+        )
+        hidden = hidden_text.stored(
+            doc["content"], doc.get("hidden_json") or "", doc.get("hidden_checked") or 0
+        )
+        try:
+            # PublicationPending: committed, and the delivery worker publishes it.
+            with _for(d), contextlib.suppress(PublicationPending):
+                await handle_knowledge_upsert(
+                    request,
+                    review_route="instance.import",
+                    hidden=hidden,
+                    # The target's source of the same name screens it; text another
+                    # instance stored is masked where a policy refuses, never left out.
+                    rewrite=True,
                 )
-            )
+        except ChecksRequiredError:
+            # Held by a required regression suite of the target until it has passing
+            # results: nothing of it was stored, so the address is free for a later copy.
+            written[t].discard(uri)
+            run.count(d, "documents_checks_required")
+            continue
         run.count(d, "documents")
 
 
@@ -1505,11 +1851,141 @@ def plan_lines(bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> lis
     return lines
 
 
+# The tables whose rows of a created namespace keep the source's created_at, which their
+# TTL reads: its memories land as a restore writes them, and their search documents and
+# vectors copy the memory's created_at. Every other row the import writes carries the
+# import's own time, which no table default (a day at least) reaches before the reconcile
+# pass.
+_SOURCE_TIMED = (
+    "loom.memory",
+    "loom.memory_versions",
+    "loom.memory_embeddings",
+    "loom.memory_vectors",
+)
+_CHECK_EVERY_S = 10  # not a setting: how soon the run sees the reconcile pass, not what is kept
+_sleep = asyncio.sleep
+_clock = time.monotonic
+
+
+async def _await_clauses(
+    run: _Run, landed: list[tuple[NsDecision, int]], *, owns_store: bool
+) -> None:
+    """On a ClickHouse-only deployment, wait until the installed TTL of each table in
+    `_SOURCE_TIMED` gives each created namespace in `landed` whose retention_days lengthens
+    that table's default its own value. Its memories, their search documents and vectors
+    keep the source's created_at, and until the leader's reconcile pass installs the case
+    naming the namespace they follow the default: a TTL merge could delete rows the source
+    kept. Refused once three reconcile intervals pass, with no content written; a rerun
+    resumes. A process that owns the store (`apply`) installs the clauses itself, and only
+    with the table defaults the server last installed (`_refuse_other_defaults`). Under
+    the Postgres authority no namespace's retention reaches these tables."""
+    from server.settings import settings
+    from server.storage import retention_overrides, retention_state
+
+    if retention_state.stamped_clauses() or not landed:
+        return
+    states = await retention_state.table_states(run.ch)
+    waits: dict[str, list[tuple[NsDecision, int]]] = {}
+    for target in retention_overrides.TARGETS:
+        if target.table not in _SOURCE_TIMED:
+            continue
+        # The default as this process's settings say and as the leader's last pass recorded
+        # it: a CLI may run with settings other than the servers'.
+        recorded = states.get(target.table, retention_state.TableState(target.table))
+        defaults = (target.retention_days(settings), recorded.default_days)
+        shortest = min((n for n in defaults if 0 < n < FOREVER_DAYS), default=0)
+        if lengthening := [(d, days) for d, days in landed if shortest and days > shortest]:
+            waits[target.table] = lengthening
+    if not waits:
+        return
+    if owns_store:
+        _refuse_other_defaults(states, settings)
+        await retention_overrides.apply(settings, run.ch, leader=True)
+    cases = {
+        (table, d): await retention_overrides.retention_case(
+            run.ch, table, d.target_org, d.target, days
+        )
+        for table, lengthening in waits.items()
+        for d, days in lengthening
+    }
+    deadline = _clock() + 3 * settings.retention_reconcile_interval_seconds
+    while True:
+        for table in list(waits):
+            installed = await retention_overrides.installed_ttl(run.ch, table)
+            if left := [
+                (d, days)
+                for d, days in waits[table]
+                if not retention_overrides.carries(installed, cases[(table, d)])
+            ]:
+                waits[table] = left
+            else:
+                del waits[table]
+        if not waits:
+            return
+        if owns_store or _clock() >= deadline:
+            break
+        await _sleep(_CHECK_EVERY_S)
+    names = {(d.target_org, d.target) for lengthening in waits.values() for d, _ in lengthening}
+    tables = ", ".join(sorted(waits))
+    what = (
+        f"the retention TTL of {tables} does not yet carry the retention_days of {len(names)} "
+        "created namespaces, which lengthen the table default: content written now would be "
+        "deleted by the shorter default"
+    )
+    if owns_store:
+        raise TransferRefused(f"{what}; the ALTER this run sent did not install it (see its log)")
+    raise TransferRefused(
+        f"{what}; check that the server runs with retention_reconcile_enabled and its reconcile "
+        "pass succeeds (loom.retention.ttl_unapplied), then run again"
+    )
+
+
+def _refuse_other_defaults(states: Mapping[str, retention_state.TableState], settings: Any) -> None:
+    """Refuse when this process's table defaults differ from those the server last
+    installed: the pass it runs rewrites every table's TTL with them, for every namespace.
+    A shorter default deletes rows the server keeps; a longer one makes the server's next
+    start recalculate every partition."""
+    from server.storage import retention_overrides
+
+    other = sorted(
+        t.table
+        for t in retention_overrides.TARGETS
+        if (recorded := states.get(t.table)) is not None
+        and recorded.default_days
+        and recorded.default_days != (max(0, t.retention_days(settings)) or FOREVER_DAYS)
+    )
+    if other:
+        raise TransferRefused(
+            f"this run's retention defaults for {', '.join(other)} differ from the ones the "
+            "server last installed: run the import with the server's settings (for Loom "
+            "Lite, LOOM_ENV_FILE=<data directory>/loom.env)"
+        )
+
+
 class Planned(NamedTuple):
     plan: Plan
     targets: dict[str, TargetOrg]
     orgs: list[str]  # the target orgs, which an apply writes
     lines: list[str]  # the plan as the dry run prints it
+
+
+async def _reindex(orgs: list[str]) -> None:
+    """The router's email-to-org index for the orgs an import wrote accounts, links and
+    grants into, which post nothing on their own (`identity_reindex`). An org the router
+    cannot reconcile now is left to the daily worker, and the import stands."""
+    from server.auth import identity_index
+    from server.core.errors import LoomServerError
+    from server.identity.app import identity_reindex
+
+    if not identity_index.on():
+        return
+    for org in orgs:
+        try:
+            await identity_reindex.reconcile_org(org)
+        except LoomServerError as e:
+            log.warning(
+                "instance import: %s's identity index is left to its worker: %s", org, e.code
+            )
 
 
 async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
@@ -1531,9 +2007,32 @@ async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
 
 
 async def apply(
-    ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]
+    ch: Any,
+    bundle: Bundle,
+    p: Plan,
+    targets: Mapping[str, TargetOrg],
+    *,
+    owns_store: bool = False,
 ) -> dict[str, Any]:
-    """Write the plan; return the receipt."""
+    """Write the plan; return the receipt. `owns_store`: this process is the only one on
+    the store, as the CLI on chDB is, so no server runs the reconcile pass
+    (`_await_clauses`). Its governance rows and deleted versions land unjournalled: they
+    are another instance's rows, and the receipt is their record."""
+    with (
+        governance_journal.ungoverned("an instance import"),
+        governance_journal.not_journalled("instance.import"),
+    ):
+        return await _apply(ch, bundle, p, targets, owns_store=owns_store)
+
+
+async def _apply(
+    ch: Any,
+    bundle: Bundle,
+    p: Plan,
+    targets: Mapping[str, TargetOrg],
+    *,
+    owns_store: bool,
+) -> dict[str, Any]:
     run = _Run(ch, bundle, p, targets)
     rows = {(str(r["org"]), str(r["namespace"])): r async for r in bundle.arecords("namespaces")}
     patterns = list(bundle.records("blacklist"))
@@ -1546,9 +2045,13 @@ async def apply(
             continue
         todo.append(d)
     run.by_source = {(d.source_org, d.source): d for d in todo}
+    content = carried(bundle)
+    landed: list[tuple[NsDecision, int]] = []  # created namespaces with content, own retention
     for d in todo:  # every landing and its refusals before any content
         with _for(d):
-            await _land(run, d, rows[(d.source_org, d.source)])
+            days = await _land(run, d, rows[(d.source_org, d.source)])
+            if days and (d.source_org, d.source) in content:
+                landed.append((d, days))
             if d.action == "create":
                 await _carry(run, d)
                 await _blacklist(run, d, patterns)
@@ -1557,13 +2060,14 @@ async def apply(
     await _grants(run)
     if p.sso_same_issuer:
         await _links(run)
+    await _await_clauses(run, landed, owns_store=owns_store)
     await _memories(run)
     await _documents(run)
     await _deletion_refusals(run)
-    content = carried(bundle)
     for d in todo:  # a row-only landing stays unfinished: a later bundle brings its content
         if (d.source_org, d.source) in content:
             await run.audit(DONE, d.target_org, d.target, run.key(d.source_org, d.source))
+    await _reindex(sorted({d.target_org for d in todo}))
     return {
         **run.digests,
         "counts": run.counts,

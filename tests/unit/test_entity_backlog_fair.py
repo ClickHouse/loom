@@ -1,5 +1,6 @@
-"""The entity backlog queue takes namespaces in turn, so a large namespace cannot hold
-the head of the queue, and a slice read queues every key of its slice."""
+"""The entity backlog queue takes namespaces in turn, a run of keys at a time, so a large
+namespace cannot hold the head of the queue and a run can fill a model call, and a slice
+read queues every key of its slice."""
 
 from __future__ import annotations
 
@@ -29,12 +30,18 @@ def test_namespaces_take_turns_and_keep_their_own_order() -> None:
         _k("small", "s1"),
         _k("tiny", "t0"),
     ]
-    out = [(k["namespace"], k["memory_key"]) for k in interleave_by_namespace(keys)]
+    out = [(k["namespace"], k["memory_key"]) for k in interleave_by_namespace(keys, 1)]
     assert out[:3] == [("big", "b0"), ("small", "s0"), ("tiny", "t0")]
     assert out[3:5] == [("big", "b1"), ("small", "s1")]
     assert [k for ns, k in out if ns == "big"] == ["b0", "b1", "b2", "b3"]
     assert len(out) == len(keys)
-    assert interleave_by_namespace([]) == []
+    assert interleave_by_namespace([], 1) == []
+
+
+def test_a_turn_takes_a_run_of_up_to_the_given_keys() -> None:
+    keys = [_k("big", f"b{i}") for i in range(5)] + [_k("small", "s0")]
+    out = [k["memory_key"] for k in interleave_by_namespace(keys, 2)]
+    assert out == ["b0", "b1", "s0", "b2", "b3", "b4"]
 
 
 class _CH:

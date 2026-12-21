@@ -26,8 +26,8 @@ class _Cfg:
 @pytest.fixture(autouse=True)
 def _no_clones(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(bootstrap, "_MIRROR_JOBS", {})
-    monkeypatch.setattr(bootstrap, "_HAVE", set())
-    monkeypatch.setattr(bootstrap, "_FOREIGN", {})
+    bootstrap._HAVE.clear()
+    bootstrap._FOREIGN.clear()
 
 
 def _clones(monkeypatch: pytest.MonkeyPatch, *, reason: str = "", delay_s: float = 0.0):
@@ -459,7 +459,7 @@ async def test_a_head_no_fetch_brings_backs_off_instead_of_fetching_every_read(
     for _ in range(3):
         assert await bootstrap.mirror_ready(cfg, want="gone") is False
     assert fetched == [cfg.git_dir]
-    until, tries = bootstrap._FOREIGN[cfg.git_dir, "gone"]
+    until, tries = bootstrap._FOREIGN.get((cfg.git_dir, "gone"), (0.0, 0))
     assert tries == 1 and until > 0
 
 

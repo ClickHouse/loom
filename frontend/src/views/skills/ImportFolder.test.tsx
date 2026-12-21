@@ -25,6 +25,7 @@ import {
   type SkillDetail,
   type SkillSaveResponse,
 } from "../../api";
+import { ToastViewport } from "../../components/Toast";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { ImportFolder } from "./ImportFolder";
@@ -173,6 +174,52 @@ describe("Import a folder", () => {
     expect(vi.mocked(checkSkill).mock.calls[0][1]).toEqual(files);
   });
 
+  // Fails if the receipt of a save does not say the draft is not served yet and who may
+  // publish it, as the server answered it, or offers its author no way to the draft where
+  // the server answered that they may publish it themselves.
+  it("says who publishes the draft it saved", async () => {
+    vi.mocked(saveSkill).mockResolvedValueOnce({ ...SAVED, publishers: ["tom@example.com", "carol@example.com"] });
+    const { unmount } = render(
+      <>
+        <ImportFolder onSaved={() => {}} />
+        <ToastViewport />
+      </>,
+    );
+    pick(FOLDER);
+    let dialog = await screen.findByRole("dialog", { name: "Import a folder" });
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Send for review" })).toBeEnabled());
+    await userEvent.click(saveButton(dialog));
+    expect(
+      await screen.findByText(
+        "Saved revision 3 of deploy-notes as a draft, not served yet; tom@example.com or carol@example.com can publish it.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open draft" })).toBeNull();
+    unmount();
+
+    vi.mocked(saveSkill).mockResolvedValueOnce({ ...SAVED, self_publish: true, publishers: ["tom@example.com"] });
+    render(
+      <>
+        <ImportFolder onSaved={() => {}} />
+        <ToastViewport />
+      </>,
+    );
+    pick(FOLDER);
+    dialog = await screen.findByRole("dialog", { name: "Import a folder" });
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Send for review" })).toBeEnabled());
+    await userEvent.click(saveButton(dialog));
+    expect(
+      await screen.findByText("Saved revision 3 of deploy-notes as a draft, not served yet. You can publish it now."),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Open draft" }));
+    const address = new URLSearchParams(window.location.search);
+    expect([address.get("skill"), address.get("revision"), address.get("tab")]).toEqual([
+      "ns/deploy-notes",
+      "3",
+      "changes",
+    ]);
+  });
+
   // Fails if a folder the check refuses can be saved, or if what it would replace is read
   // for a folder that declares no skill.
   it("offers no save for a folder the check refuses", async () => {
@@ -276,5 +323,143 @@ describe("Import a folder", () => {
     await userEvent.click(button);
     expect(opened).not.toHaveBeenCalled();
     opened.mockRestore();
+  });
+  // Fails if an import over a revision that names evidence does not say that the draft it
+  // stores names none, counts the entries otherwise than by the server's count (which
+  // holds the ones this reader is not answered), says the line of a revision that names
+  // none, or sends evidence of its own.
+  it("says an imported folder cites none", async () => {
+    vi.mocked(getLatestSkill).mockResolvedValue({
+      ...DRAFT,
+      evidence: [{ position: 1, kind: "run", namespace: "ns", id: "run-2f4d8f0c", available: true }],
+      evidence_count: 3,
+      evidence_withheld: true,
+    });
+    render(<ImportFolder onSaved={() => {}} />);
+    pick(FOLDER);
+    const dialog = await screen.findByRole("dialog", { name: "Import a folder" });
+    const line = await within(dialog).findByText("Revision 2 cites 3 entries; an imported folder cites none.");
+    // The read of the revision a save replaces asks for its evidence.
+    expect(vi.mocked(getLatestSkill).mock.calls[0][2]).toMatchObject({ includeEvidence: true });
+    // Under the line that names that revision.
+    const replaced = within(dialog).getByText(/saves a draft of/);
+    expect(replaced.compareDocumentPosition(line)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(await axeViolations(dialog)).toEqual([]);
+    await userEvent.click(saveButton(dialog));
+    await waitFor(() => expect(vi.mocked(saveSkill)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(saveSkill).mock.calls[0]).toHaveLength(3);
+    cleanup();
+
+    vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, evidence: [], evidence_count: 1, evidence_withheld: true });
+    render(<ImportFolder onSaved={() => {}} />);
+    pick(FOLDER);
+    const one = await screen.findByRole("dialog", { name: "Import a folder" });
+    expect(
+      await within(one).findByText("Revision 2 cites 1 entry; an imported folder cites none."),
+    ).toBeInTheDocument();
+    cleanup();
+
+    // A revision that names none, and an answer without the fields: no such line.
+    vi.mocked(getLatestSkill).mockResolvedValue(DRAFT);
+    render(<ImportFolder onSaved={() => {}} />);
+    pick(FOLDER);
+    const none = await screen.findByRole("dialog", { name: "Import a folder" });
+    await waitFor(() => expect(none).toHaveTextContent(/saves a draft of deploy-notes in ns on top of revision 2/));
+    expect(within(none).queryByText(/an imported folder cites none/)).toBeNull();
+  });
+
+  const noteField = () => screen.getByRole("textbox", { name: "Note (optional)" }) as HTMLTextAreaElement;
+  const FILES = [
+    { path: "SKILL.md", text: "---\nname: deploy-notes\n---\n" },
+    { path: "steps.md", text: "one" },
+  ];
+
+  // Fails if a typed note is not sent with the import, or is sent with the spaces around it.
+  it("sends the note with the save", async () => {
+    vi.mocked(getLatestSkill).mockResolvedValue(NONE);
+    render(<ImportFolder onSaved={() => {}} />);
+    pick(FOLDER);
+    const dialog = await screen.findByRole("dialog", { name: "Import a folder" });
+    await waitFor(() => expect(saveButton(dialog)).not.toHaveAttribute("aria-disabled"));
+    expect(noteField()).toHaveAccessibleDescription(
+      "What this revision changes and why. Reviewers read it in History.",
+    );
+    fireEvent.change(noteField(), { target: { value: " Imported from the runbook folder. " } });
+    expect(await axeViolations(dialog)).toEqual([]);
+    await userEvent.click(saveButton(dialog));
+    await waitFor(() => expect(vi.mocked(saveSkill)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(saveSkill).mock.calls[0]).toEqual([
+      { org: "dev", namespace: "ns" },
+      FILES,
+      0,
+      { note: "Imported from the runbook folder." },
+    ]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // The next import starts without the note of the one saved.
+    pick(FOLDER);
+    await screen.findByRole("dialog", { name: "Import a folder" });
+    await waitFor(() => expect(noteField().value).toBe(""));
+  });
+
+  // Fails if a folder that cannot be saved asks for a note, or if the note sits above the
+  // check it is written after.
+  it("offers the note only for a folder the check accepts", async () => {
+    vi.mocked(checkSkill).mockResolvedValueOnce({
+      ...ACCEPTED,
+      ok: false,
+      name: "",
+      refusals: [{ code: "missing_skill_md", path: "", line: 0, message: "the folder has no SKILL.md" }],
+    });
+    render(<ImportFolder onSaved={() => {}} />);
+    pick([picked("deploy-notes/steps.md", "one")]);
+    const refused = await screen.findByRole("dialog", { name: "Import a folder" });
+    await within(refused).findByRole("list", { name: "Blocks saving" });
+    expect(screen.queryByRole("textbox", { name: "Note (optional)" })).toBeNull();
+    cleanup();
+
+    render(<ImportFolder onSaved={() => {}} />);
+    pick(FOLDER);
+    const dialog = await screen.findByRole("dialog", { name: "Import a folder" });
+    const checks = await within(dialog).findByRole("heading", { name: "Checks" });
+    expect(checks.compareDocumentPosition(noteField()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  // Fails if a conflict, which stores nothing, drops the note the person wrote, or if the
+  // save after it leaves the note out.
+  it("keeps the note when the skill changed meanwhile", async () => {
+    vi.mocked(saveSkill).mockResolvedValueOnce({
+      ...SAVED,
+      written: false,
+      conflict: true,
+      current: { revision: 3, content_sha256: "c".repeat(64) },
+    });
+    const user = userEvent.setup();
+    render(<ImportFolder onSaved={() => {}} />);
+    pick(FOLDER);
+    const dialog = await screen.findByRole("dialog", { name: "Import a folder" });
+    await waitFor(() => expect(saveButton(dialog)).not.toHaveAttribute("aria-disabled"));
+    fireEvent.change(noteField(), { target: { value: "Imported from the runbook folder." } });
+    vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, revision: 3 });
+    await user.click(saveButton(dialog));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/Nothing was saved/);
+    expect(noteField().value).toBe("Imported from the runbook folder.");
+    await waitFor(() => expect(saveButton(dialog)).not.toHaveAttribute("aria-disabled"));
+    await user.click(saveButton(dialog));
+    await waitFor(() => expect(vi.mocked(saveSkill)).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(saveSkill).mock.calls[1].slice(2)).toEqual([3, { note: "Imported from the runbook folder." }]);
+  });
+
+  // Fails if a note the server would refuse for its length can be sent with an import.
+  it("keeps Send for review off while the note is too long and sends nothing", async () => {
+    render(<ImportFolder onSaved={() => {}} />);
+    pick(FOLDER);
+    const dialog = await screen.findByRole("dialog", { name: "Import a folder" });
+    await waitFor(() => expect(saveButton(dialog)).not.toHaveAttribute("aria-disabled"));
+    fireEvent.change(noteField(), { target: { value: "a".repeat(501) } });
+    expect(saveButton(dialog)).toHaveAttribute("aria-disabled", "true");
+    expect(saveButton(dialog)).toHaveAccessibleDescription("The note is over 500 characters.");
+    await userEvent.click(saveButton(dialog));
+    expect(vi.mocked(saveSkill)).not.toHaveBeenCalled();
   });
 });

@@ -19,6 +19,8 @@ from server.identity.api.models_findings_history import (
 )
 from server.identity.app import namespace_audit, namespace_validate
 from server.identity.app import namespace_findings_history as handler
+from server.knowledge.app import document_checks
+from server.knowledge.domain import check_rules
 from server.memory.app import curator_gates
 from server.memory.domain import worklist
 from server.memory.domain.worklist import Caller, Kind
@@ -345,6 +347,35 @@ async def test_a_viewer_gets_no_count_of_an_admin_kind_and_the_kind_is_named(
 
 
 @needs_clickhouse
+async def test_a_writer_gets_no_stored_count_of_the_namespaces_waiting_corrections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a writer, whom the worklist counts only the corrections that writer
+    opened, is answered the namespace's stored count of them in any field, or when
+    `not_shown` does not name the key; and when an admin does not get the count."""
+    key, drafts = "worklist.correction", "worklist.skill_draft"
+    rows = [
+        _stored(0, {key: 5, drafts: 2}),
+        _stored(1, {key: 1, drafts: 1}),
+        _stored(2, {drafts: 1}, skipped=(key,)),
+    ]
+    out = await _read(monkeypatch, rows, role="writer")
+    assert out.not_shown == [key]
+    assert key not in out.model_dump_json(exclude={"not_shown"})
+    # A kind that counts every writer the same is answered whole.
+    assert [d.counts for d in out.days] == [{drafts: 2}, {drafts: 1}, {drafts: 1}]
+    assert out.days[0].rose == [drafts]
+    # The day that skipped only the withheld kind does not say a kind was skipped.
+    assert [(d.rules_skipped, d.complete) for d in out.days] == [([], True)] * 3
+
+    admin = await _read(monkeypatch, rows, role="admin")
+    assert admin.not_shown == []
+    assert admin.days[0].counts == {key: 5, drafts: 2}
+    assert admin.days[0].rose == [key, drafts]
+    assert (admin.days[2].rules_skipped, admin.days[2].complete) == ([key], False)
+
+
+@needs_clickhouse
 async def test_a_day_whose_only_skipped_rule_is_not_shown_is_complete_for_the_caller(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -428,8 +459,15 @@ def test_every_audit_and_validation_code_has_a_meaning() -> None:
         assert handler.meaning("validate", check), check
     for kind in worklist.KINDS:
         assert handler.meaning("worklist", kind.kind) == kind.reason != ""
-    for source in ("audit", "validate", "worklist", "elsewhere"):
+    for source in ("audit", "validate", "worklist", "knowledge", "elsewhere"):
         assert handler.meaning(source, "no_such_code") == ""
+
+
+def test_knowledge_codes_read_their_meaning() -> None:
+    """Fails when a document-check code a pass stores answers no sentence, or another
+    sentence than the finding's detail."""
+    for code in check_rules.CODES:
+        assert handler.meaning("knowledge", code) == document_checks.CHECKS[code].detail != ""
 
 
 @needs_clickhouse

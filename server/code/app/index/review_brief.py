@@ -78,6 +78,7 @@ from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_UNREAD, CAUSE_UNMA
 from server.code.domain.index.verdicts import ABSTAIN_VERDICTS, VERDICT_NO_SEEDS_IN_HUNKS
 from server.code.domain.lines_since import Hunk, HunkIndex
 from server.memory.domain import code_change
+from server.memory.domain.decision_schema import CONSTRAINT_TAG
 
 logger = logging.getLogger(__name__)
 
@@ -1189,8 +1190,13 @@ def row_names(d: dict[str, Any]) -> list[str]:
     """The names the token check looks for in a `decisions_for_paths` row, worked out
     once and kept on the row (the ranking, the diff gate and the check all ask)."""
     if "_names" not in d:
-        d["_names"] = checked_names(d["text"], constraint="constraint" in d["tags"])
+        d["_names"] = checked_names(d["text"], constraint=CONSTRAINT_TAG in d["tags"])
     return list(d["_names"])
+
+
+def row_kind(d: dict[str, Any]) -> Literal["decision", "constraint"]:
+    """A `decisions_for_paths` row's kind: `constraint` when it carries the tag."""
+    return "constraint" if CONSTRAINT_TAG in d["tags"] else "decision"
 
 
 def has_check(d: dict[str, Any]) -> bool:
@@ -1204,7 +1210,6 @@ def _checked_row(d: dict[str, Any], added: str, *, unsure: bool) -> dict[str, An
     diff adds one of its names; else `unknown` when `unsure` (the diff could not be read
     whole: unread, cut or malformed) or the row's value was cut at the read, `clear`
     otherwise; '' when it has nothing to check."""
-    constraint = "constraint" in d["tags"]
     value_cut = bool(d.get("value_truncated"))
     names = row_names(d)
     found = names_in(added, names) if names else []
@@ -1218,7 +1223,7 @@ def _checked_row(d: dict[str, Any], added: str, *, unsure: bool) -> dict[str, An
         verdict = "clear"
     row = {
         "memory_key": d["memory_key"],
-        "kind": "constraint" if constraint else "decision",
+        "kind": row_kind(d),
         "pinned": bool(d["pinned"]),
         "code_state": d["code_state"],
         "verdict": verdict,
@@ -1239,6 +1244,7 @@ def rationale_section(
     paths_full: int = 0,
     links_skipped: int = 0,
     refused: bool = False,
+    narrowed: bool = False,
     paths_maybe_cut: bool = False,
     no_repo: bool = False,
     no_paths: bool = False,
@@ -1263,7 +1269,7 @@ def rationale_section(
     verdict = next((v for v in ("check", "unknown", "clear") if v in verdicts), "none")
     left_to_check = sum(1 for d in left_out if has_check(d))
     counts = (paths_left, paths_full, links_skipped, left_to_check)
-    flags = (no_repo, no_paths, refused, paths_maybe_cut)
+    flags = (no_repo, no_paths, refused, narrowed, paths_maybe_cut)
     incomplete = any(flags) or any(n > 0 for n in counts)
     if incomplete and verdict in ("clear", "none"):
         verdict = "unknown"
@@ -1272,6 +1278,9 @@ def rationale_section(
         causes.append("no_paths")
     if refused:
         causes.append("trunk_not_readable")
+    if narrowed:
+        # its own cause: the grant on the trunk is not read for a narrowed request
+        causes.append("read_scope_narrowed")
     if diff is None and "unknown" in verdicts:
         causes.append("diff_unread")
     if diff_cut:
@@ -1425,6 +1434,7 @@ __all__ = [
     "rationale_section",
     "refused",
     "reversed_diff",
+    "row_kind",
     "row_names",
     "serve",
     "source_stems",

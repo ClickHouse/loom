@@ -1,6 +1,121 @@
 {
   "tools": [
     {
+      "name": "loom_decision_record",
+      "description": "Record a choice between options: the outcome, why, and each rejected option as '<option>, because <why it was rejected>', with the files it is about. A team decision goes in the repository's trunk code namespace; if that write is refused, in this session's namespace.",
+      "inputSchema": {
+        "properties": {
+          "namespace": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "category": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "scenario": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "reasoning": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "outcome": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "alternatives": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          "confidence": {
+            "default": 0.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "type": "number"
+          },
+          "stage": {
+            "default": "decided",
+            "enum": [
+              "decided",
+              "proposed"
+            ],
+            "type": "string"
+          },
+          "decision_maker": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "caused_by": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "influenced_by": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "depends_on": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "valid_at": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "source_resource_id": {
+            "type": "string"
+          },
+          "supersedes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "type": "array"
+          }
+        },
+        "required": [
+          "category",
+          "scenario",
+          "reasoning",
+          "outcome"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "loom_memory_delete",
       "description": "WHAT: Tombstone a memory by key (14-day recovery in the dashboard). The row is found across every agent and session in the namespace; `found: false` = no live row — `tombstoned: false` is never success. WHEN: Explicit user request — 'forget that I…', 'delete X in Loom'.",
       "inputSchema": {
@@ -83,10 +198,11 @@
     },
     {
       "name": "loom_memory_set",
-      "description": "Save a fact to Loom — shared across every AI tool the user runs.",
+      "description": "Save a durable fact to Loom, which teammates and the user's other tools share.",
       "inputSchema": {
         "properties": {
           "namespace": {
+            "description": "The namespace to write to; MCP fills your default one.",
             "type": "string"
           },
           "run_id": {
@@ -181,6 +297,7 @@
             "type": "string"
           },
           "pinned": {
+            "description": "Keep a standing fact ('always remember X') over later conflicting writes; default false.",
             "type": "boolean"
           },
           "if_match_sha256": {
@@ -199,6 +316,7 @@
             "type": "boolean"
           },
           "proposed": {
+            "description": "Store as a proposal, searchable once an admin of the namespace accepts it; default false.",
             "type": "boolean"
           },
           "citations": {
@@ -403,6 +521,10 @@
           "query": {
             "type": "string"
           },
+          "contains": {
+            "type": "string",
+            "description": "Exact text every hit must hold (an error string, a flag); sections that cannot match text are skipped."
+          },
           "top_k": {
             "anyOf": [
               {
@@ -439,15 +561,23 @@
           },
           "page": {
             "type": "string",
-            "description": "`memory.next_page` of a previous response: the next slice of that ranked list."
+            "description": "The `page` of a previous response's `next`."
           },
           "explain": {
             "type": "boolean",
-            "description": "Append a `why:` note per memory hit: the ranking terms that placed it and its provenance note."
+            "description": "A `why:` note per memory hit: its ranking terms and provenance."
           },
           "live": {
             "type": "boolean",
-            "description": "Search the asker's connected sources without storing results; disabled by default."
+            "description": "Search the asker's connected sources without storing results."
+          },
+          "reviewed_only": {
+            "type": "boolean",
+            "description": "Only memory another person verified."
+          },
+          "include_scoped": {
+            "type": "boolean",
+            "description": "Also memories kept for one session, branch or person; true when the user means this task, session or branch."
           },
           "known_as_of": {
             "type": "string",
@@ -466,7 +596,7 @@
               "unit"
             ],
             "default": "excerpt",
-            "description": "Memory: excerpt (default, 200 chars), full (1,200 chars; a summary its head), unit (whole values within 4,000 tokens)"
+            "description": "Memory: excerpt (200 chars), full (1,200 chars; a summary its head), unit (whole values within 4,000 tokens)"
           }
         },
         "required": [

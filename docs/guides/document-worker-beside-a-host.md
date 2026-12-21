@@ -18,17 +18,17 @@ connection are in the
 
 A [read mapping](../architecture/source-mapping.md) is a JSON file that names the tools
 that list and fetch a connection's documents and pins each by the digest of its
-definition. Review the file, then compute its digest with the worker version the job
-runs:
+definition; the `loom-source-spec` skill of the coding-agent plugins drafts one from an
+API reference. Review the file, then check it and print its digest with the worker
+version the job runs:
 
 ```bash
-python - <<'PYTHON'
-from pathlib import Path
-from loom_source_worker.mapping import digest, load
-
-print(digest(load(Path("mappings/docs.json").read_bytes())))
-PYTHON
+loom-source-sync spec-check mappings/docs.json
 ```
+
+It prints `ok <digest>  mappings/docs.json`, or a line for each key the format, the
+complexity budget or the credential rule refuses
+([draft and check a spec](document-worker-as-a-service.md#draft-and-check-a-spec)).
 
 Put the file in the directory the job passes as `mappings_dir`. The worker claims only a
 source whose `profile_digest` is the digest of a file there, so a mapping nobody put
@@ -147,7 +147,8 @@ the worker's row, and `GET /v1/admin/workers.status` answers it on the
 ([what the counts are](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)).
 Keep the bound above
 `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` plus a turn's bound while a `listed`
-source is not asked for changes.
+source is not asked for changes. The write that lowers the bound names the sources whose
+turns are further apart than the new value, with the command that takes it back.
 
 ## Read the status
 

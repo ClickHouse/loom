@@ -33,11 +33,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-          sparse-checkout: sdk/go
+          sparse-checkout: |
+            sdk/go
+            sdk/testdata
       - name: Install Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
       - name: Build and vet the module
         run: |
@@ -58,7 +60,7 @@ jobs:
       - name: Report Go SDK changed-line coverage
         if: steps.go-coverage.outcome == 'success'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@63aa00bd388a5636573edaa5b10f34224785e018
+        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
         with:
           component: Go SDK
           working-directory: sdk/go
@@ -72,6 +74,12 @@ jobs:
           passed = sum(row.get("Action") == "pass" and bool(row.get("Test")) for row in rows)
           assert passed > 0, "The Go suite executed no passing test"
           assert not any(row.get("Action") == "fail" for row in rows)
+          vectors = any(row.get("Action") == "pass" and row.get("Test") == "TestSessionProtectionVectors" for row in rows)
+          assert vectors, "The shared session protection vectors did not run"
+          applied = any(row.get("Action") == "pass" and row.get("Test") == "TestNotAppliedVectors" for row in rows)
+          assert applied, "The shared not-applied vectors did not run"
+          parity = any(row.get("Action") == "pass" and row.get("Test") == "TestReadParity" for row in rows)
+          assert parity, "The shared read parity vectors did not run"
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
               output.write(f"Go: build and vet passed; {passed} tests passed with the race detector.\n")
           PY
@@ -123,7 +131,7 @@ jobs:
           assert not reaches_control(directory / "go-vulnerability-0.3.7.json"), "The fixed control still reports that call"
           PYVULN
           timeout --kill-after=10s 180s "$GOBIN/govulncheck" ./...
-          printf '%s\n' 'Go vulnerability analysis passed for the selected Go 1.27.4 Linux build. The known vulnerable and fixed-call controls passed. This covers known reachable calls under this build, not reflection, all build tags or every supported Go version.' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' 'Go vulnerability analysis passed for the selected Go 1.27.5 Linux build. The known vulnerable and fixed-call controls passed. This covers known reachable calls under this build, not reflection, all build tags or every supported Go version.' >> "$GITHUB_STEP_SUMMARY"
 
   java:
     name: Java SDK (tests and jar consumer)
@@ -138,7 +146,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-          sparse-checkout: sdk/java
+          sparse-checkout: |
+            sdk/java
+            sdk/testdata
       - name: Install the declared Java target
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -159,7 +169,7 @@ jobs:
       - name: Report Java SDK changed-line coverage
         if: steps.java-coverage.outcome == 'success'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@63aa00bd388a5636573edaa5b10f34224785e018
+        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
         with:
           component: Java SDK
           source-root: sdk/java/src/main/java
@@ -210,7 +220,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-          sparse-checkout: sdk/dotnet
+          sparse-checkout: |
+            sdk/dotnet
+            sdk/testdata
       - name: Select a private SDK installation
         run: |
           printf 'DOTNET_INSTALL_DIR=%s/loom-dotnet-sdk\nDOTNET_ROOT=%s/loom-dotnet-sdk\nDOTNET_ROOT_X64=%s/loom-dotnet-sdk\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -218,6 +230,7 @@ jobs:
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "10.0.404"
+          skip-lts-prepass: true
       - name: Verify the isolated SDK and runtime
         run: |
           test "$(dotnet --version)" = '10.0.404'
@@ -250,7 +263,7 @@ jobs:
       - name: Report .NET SDK changed-line coverage
         if: steps.dotnet-coverage.outcome == 'success'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@63aa00bd388a5636573edaa5b10f34224785e018
+        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
         with:
           component: .NET SDK
           working-directory: sdk/dotnet
@@ -301,9 +314,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-          sparse-checkout: sdk/ruby
+          sparse-checkout: |
+            sdk/ruby
+            sdk/testdata
       - name: Install Ruby
-        uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1.346.0
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: "3.4.13"
           bundler-cache: false
@@ -316,7 +331,7 @@ jobs:
       - name: Report Ruby SDK changed-line coverage
         if: github.event_name == 'pull_request'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@63aa00bd388a5636573edaa5b10f34224785e018
+        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
         with:
           component: Ruby SDK
           working-directory: sdk/ruby

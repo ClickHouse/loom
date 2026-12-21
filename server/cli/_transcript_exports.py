@@ -16,11 +16,51 @@ from typing import Any
 _PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
 )
+# The redaction below is the Python spelling of the coding-agent plugins' `redactSecrets`
+# patterns (`integrations/claude-code-plugin/lib/loom-client.mjs`), held to the same cases
+# (`sdk/testdata/secret_vectors.json`).
 _TOKEN_SHAPES_RE = re.compile(
     r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}"
-    r"|github_pat_\w{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-(?:ant|proj)-[\w-]{20,}"
-    r"|glpat-[\w-]{20,})\b",
+    r"|github_pat_\w{20,}|(?:xox[abeoprs]-|xapp-|xoxe\.xox[bp]-)[A-Za-z0-9-]{10,}"
+    r"|sk-(?:ant|proj)-[\w-]{20,}|glpat-[\w-]{20,})\b",
     re.ASCII,
+)
+# A database client's password on its command line (`mysql -p…`, `mongosh -p …`,
+# `redis-cli -a …`) or in its environment (`PGPASSWORD=…`): the flag or name and a quote
+# stay, the value goes, to its end.
+_PASSWORD_ARGUMENT_RE = re.compile(
+    r"((?:\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]{0,256}?[ \t](?:-p|--pass(?:word)?=)"
+    r"|\b(?:clickhouse-client|mongosh)\b[^\n]{0,256}?[ \t]--password(?:=|[ \t]{1,8})"
+    r"|\bmongosh\b[^\n]{0,256}?[ \t]-p[ \t]{0,8}"
+    r"|\bredis-cli\b[^\n]{0,256}?[ \t](?:-a|--pass)[ \t]{1,8}"
+    r"|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=)[\"']?)(?![$<{%\[-])[^\s\"']{6,}",
+    re.ASCII,
+)
+# A link's signature (`&sig=…`, `?X-…-Signature=…`) or the token that grants access by
+# itself (`?token=…`, `&key=…`), a value with a digit and a letter, to its end: the
+# parameter stays, the value goes.
+_SIGNED_LINK_RE = re.compile(
+    r"([?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)=)"
+    r"(?=[A-Za-z0-9%/+=_.-]{0,511}?\d)(?=[A-Za-z0-9%/+=_.-]{0,511}?[A-Za-z])"
+    r"[A-Za-z0-9%/+=_.-]{16,}",
+    re.ASCII | re.I,
+)
+_CAPABILITY_URL_RE = re.compile(
+    r"([?&](?:access_token|private_token|token|api_key|apikey|key|auth)=)"
+    r"(?=[A-Za-z0-9%_.~-]{0,255}?\d)(?=[A-Za-z0-9%_.~-]{0,255}?[A-Za-z])"
+    r"[A-Za-z0-9%_.~-]{20,}",
+    re.ASCII | re.I,
+)
+# A webhook URL (a `hooks.` or `webhook(s).` host, or a `/hooks/` or `/webhook(s)/` path) up
+# to a segment that is a token of 16 or more characters with a digit and a letter, to its
+# end: the scheme and host stay, the path goes. A name that a `.`, `~` or `@` goes on from
+# (`check-v2.sh`, a file in a `hooks/` directory) is not a token.
+_WEBHOOK_TOKEN = r"(?![\w-]{0,128}[.~@])(?=[\w-]{0,127}\d)(?=[\w-]{0,127}[A-Za-z])[\w-]{16,}"
+_WEBHOOK_URL_RE = re.compile(
+    r"(https://(?:[A-Za-z0-9-]{1,63}\.){0,3}(?:hooks|webhooks?)\.[A-Za-z0-9.-]{1,200}/)"
+    r"(?:[\w.~@-]{1,64}/){0,4}" + _WEBHOOK_TOKEN + r"|(https://[A-Za-z0-9.-]{1,253}/)"
+    r"(?:[\w.~-]{1,64}/){0,4}(?:webhooks?|hooks)/(?:[\w.~@-]{1,64}/){0,4}" + _WEBHOOK_TOKEN,
+    re.ASCII | re.I,
 )
 _SECRET_ASSIGNMENT_RE = re.compile(
     r"""(?a:\b)([\w.-]{0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key"""
@@ -43,8 +83,10 @@ _BASIC_AUTH_RE = re.compile(
     r"(?:[^\S\r\n]|\ufeff)+[^\s\ufeff\"'\\]+",
     re.I,
 )
+# `https://user:pass@host` or `redis://:pass@host`, its slashes escaped or not
+# (`https:\/\/` in JSON text)
 _URL_CREDENTIALS_RE = re.compile(
-    r"(?a:\b)([a-z][a-z0-9+.-]{0,31}://)[^\s\ufeff/@\"']{1,256}:[^\s\ufeff/@\"']{0,256}@",
+    r"(?a:\b)([a-z][a-z0-9+.-]{0,31}:(?:\\?/){2})[^\s\ufeff/@\"':]{0,256}:[^\s\ufeff/@\"']{0,256}@",
     re.I,
 )
 
@@ -152,8 +194,9 @@ def _redact_secret_assignments(s: str) -> str:
 
 def redact_secrets(text: str, token: str | None = None) -> str:
     """Redact what the JS plugins' `redactSecrets` does: private keys, common
-    provider tokens, secret assignments, JWTs, bearer/basic auth, URL credentials,
-    and the caller's own token. Unlike the JS version, a quoted assignment honours
+    provider tokens, secret assignments, database client passwords, signed,
+    capability and webhook links, JWTs, bearer/basic auth, URL credentials, and the
+    caller's own token. Unlike the JS version, a quoted assignment honours
     backslash escapes and spans at most one continuation line, a single token."""
     s = str(text or "")
     if token and len(token) >= 8:
@@ -161,7 +204,12 @@ def redact_secrets(text: str, token: str | None = None) -> str:
     s = _PRIVATE_KEY_RE.sub("[redacted private key]", s)
     s = _TOKEN_SHAPES_RE.sub("[redacted]", s)
     s = _redact_secret_assignments(s)
+    # before the link rules, so a JWT in a link's query goes whole
     s = _JWT_RE.sub("[redacted]", s)
+    s = _PASSWORD_ARGUMENT_RE.sub(r"\1[redacted]", s)
+    s = _SIGNED_LINK_RE.sub(r"\1[redacted]", s)
+    s = _CAPABILITY_URL_RE.sub(r"\1[redacted]", s)
+    s = _WEBHOOK_URL_RE.sub(lambda m: f"{m[1] or m[2]}[redacted]", s)
     s = _BEARER_RE.sub(r"\1 [redacted]", s)
     s = _BASIC_AUTH_RE.sub(r"\1 [redacted]", s)
     return _URL_CREDENTIALS_RE.sub(r"\1[redacted]@", s)
@@ -217,7 +265,7 @@ def _floor_ms(dt: datetime) -> datetime:
     return dt.replace(microsecond=(dt.microsecond // 1000) * 1000)
 
 
-def _normalize_turn_timestamps(
+def normalize_turn_timestamps(
     turns: list[ExportTurn], conv_ts: datetime | None
 ) -> list[ExportTurn]:
     """Fill missing turn timestamps deterministically at millisecond precision
@@ -309,7 +357,7 @@ def _parse_claude_conversation(conv: dict[str, Any], index: int) -> ExportConver
         conv_id=conv_id,
         title=title,
         created_at=conv_ts,
-        turns=_normalize_turn_timestamps(turns, conv_ts),
+        turns=normalize_turn_timestamps(turns, conv_ts),
     )
 
 
@@ -459,7 +507,7 @@ def _parse_chatgpt_conversation(conv: dict[str, Any], index: int) -> ExportConve
         conv_id=conv_id,
         title=title,
         created_at=conv_ts,
-        turns=_normalize_turn_timestamps(turns, conv_ts),
+        turns=normalize_turn_timestamps(turns, conv_ts),
     )
 
 
@@ -618,16 +666,23 @@ def parse_selection(spec: str, convs: list[ExportConversation]) -> list[ExportCo
 
 
 _CONTROL_ESCAPE = {"\n": r"\n", "\r": r"\r", "\t": r"\t", "\u2028": r"\u2028", "\u2029": r"\u2029"}
+# A bidi control reorders the text after it on a terminal, so a title or a path could read
+# as another.
+_BIDI_CONTROLS = frozenset(
+    "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+)
 
 
 def sanitize_display_title(title: str) -> str:
-    """Keep `title` on a single line and escape terminal control characters."""
+    """Keep `title` on a single line and escape terminal control and bidi characters."""
     out: list[str] = []
     for ch in title:
         if ch in _CONTROL_ESCAPE:
             out.append(_CONTROL_ESCAPE[ch])
         elif ord(ch) < 0x20 or ord(ch) == 0x7F or 0x80 <= ord(ch) <= 0x9F:
             out.append(f"\\x{ord(ch):02x}")
+        elif ch in _BIDI_CONTROLS:
+            out.append(f"\\u{ord(ch):04x}")
         else:
             out.append(ch)
     return "".join(out)

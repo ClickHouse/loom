@@ -453,7 +453,10 @@ def init_request_instruments(meter: Any) -> None:
     global _request_counter, _request_duration, _request_errors
     _request_counter = meter.create_counter(
         name="loom.requests",
-        description="Requests, by operation, transport, SLO class and status class",
+        description=(
+            "Requests, by operation, transport, SLO class, status class and whether an ok"
+            " call passed its latency budget"
+        ),
         unit="1",
     )
     _request_duration = meter.create_histogram(
@@ -476,6 +479,7 @@ def record_op(
     slo_class: str,
     status_class: str,
     duration_ms: float,
+    budget_ms: int,
     error_code: str = "",
 ) -> None:
     """One request on `loom.requests` and `loom.request.duration`, and on
@@ -483,10 +487,15 @@ def record_op(
     disabled.
 
     Every attribute is closed, so the series are bounded by the registry: ops x 3
-    transports x 3 status classes (the SLO class is a function of the op). The ledger ticks
-    only a row with an SLO class, which only a registered op has. The error code sits on
-    its own instrument, without the op, so however many codes the server raises an overflow
-    can never reach the status-class counts the server-fault SLO reads.
+    transports x 3 status classes (the SLO class is a function of the op), and on the
+    counter `loom.over_budget` splits ok in two. The ledger ticks only a row with an SLO
+    class, which only a registered op has. The error code sits on its own instrument,
+    without the op, so however many codes the server raises an overflow can never reach the
+    status-class counts the server-fault SLO reads.
+
+    `loom.over_budget` is `sli_minute.slow`'s predicate: "true" for an ok call whose
+    duration passes `budget_ms`, the budget its ledger row is judged by, else "false". The
+    latency objective's burn-rate rules read it.
     """
     try:
         transport = transport if transport in TRANSPORTS else "other"
@@ -497,7 +506,9 @@ def record_op(
             "loom.status_class": status_class,
         }
         if _request_counter is not None:
-            _request_counter.add(1, attributes=attrs)
+            over = status_class == "ok" and duration_ms > budget_ms
+            counted = {**attrs, "loom.over_budget": "true" if over else "false"}
+            _request_counter.add(1, attributes=counted)
         if _request_duration is not None:
             _request_duration.record(duration_ms, attributes=attrs)
         if _request_errors is not None and status_class != "ok":

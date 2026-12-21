@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
@@ -13,17 +13,24 @@ import {
   searchMemory,
   listSearchTraceLog,
   type Coverage,
+  type Identity,
   type MyNamespaceEntry,
   type SearchHit,
   type SearchTraceLogRow,
 } from "../api";
-import { NOT_ANSWERED, PastTimeControl, SINCE, WITHHELD_WORDS, usePastTime } from "../components/PastTimeControl";
+import { type NewReportSearch, searchReference } from "../api/reports";
+import { PageLink } from "../components/PageLink";
+import { PastTimeControl, usePastTime } from "../components/PastTimeControl";
+import { NOT_ANSWERED, SINCE, WITHHELD_WORDS } from "../lib/pastTimeWords";
+import { REQUEST, REQUEST_LINK } from "../lib/runsWords";
 import { useStore, useIdentity } from "../lib/state";
 import { PageContainer } from "../layout/PageContainer";
+import { MemoryReadScope } from "../components/MemoryReadScope";
 import { MemoryTabs } from "../components/MemoryTabs";
 import { EmptyState } from "../components/EmptyState";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { Alert, Chip, ListTime, Loading, PageHeader, SectionHeading, TabTrigger, TipTarget } from "../components/ui";
+import { DegradedNotes } from "../components/ui/DegradedNotes";
 import { ListState } from "../components/ui/ListState";
 import { ListToolbar } from "../components/ui/ListToolbar";
 import { displayAgent, previewValue, SENSITIVE_LABEL } from "../lib/format";
@@ -31,6 +38,7 @@ import { ApiError } from "../lib/errors";
 import { errorLine, humanizeError } from "../lib/errorWords";
 import {
   KEYWORD_PAGE,
+  searchReadIds,
   keywordThenRanked,
   namesWriter,
   parseSearchQuery,
@@ -42,6 +50,7 @@ import { sharedMine } from "../lib/sharedReads";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { signed, termText, whyTerms } from "../lib/whyNote";
 import { AskAboutThis, exact, quoted } from "../components/AskAboutThis";
+import { ReportMissingButton } from "../flows/ReportProblemButton";
 
 // One recorded search, expanded in place. A person reading "my agent answered badly an
 // hour ago" needs more than the top score and the first eight keys — they need every key
@@ -428,7 +437,7 @@ function scoreRow(row: RecallRow, i: number, top: number, open: (row: RecallRow)
               {row.text}
             </span>
             {hit?.recorded_at && <span className="block text-xs text-text-muted">recorded {hit.recorded_at}</span>}
-            {hit && <GuidanceLabel hit={hit} reasons />}
+            {hit && <GuidanceLabel hit={hit} />}
           </>
         ),
       },
@@ -501,11 +510,14 @@ interface TakenUp {
   everywhere: boolean;
 }
 
-/** Whether `rows` shows that the caller took up no namespace other than `namespace`. A
- *  list that states `in_sessions` for no row says nothing, so the server decides. */
+/** Whether `rows` shows that the caller took up no memory namespace other than `namespace`.
+ *  Only memory rows count: a taken-up collection says nothing of what a context pack reads.
+ *  A list that states `in_sessions` for no memory row says nothing, so the server decides. */
 function tookUpNoOther(rows: MyNamespaceEntry[], namespace: string): boolean {
+  const memory = rows.filter((r) => !r.kind || r.kind === "memory");
   return (
-    rows.some((r) => r.in_sessions != null) && !rows.some((r) => r.namespace !== namespace && r.in_sessions === true)
+    memory.some((r) => r.in_sessions != null) &&
+    !memory.some((r) => r.namespace !== namespace && r.in_sessions === true)
   );
 }
 
@@ -584,17 +596,7 @@ function TakenUpHits({ answer, scoresShown }: { answer: TakenUp; scoresShown: bo
             : "The search reads the first three namespaces you took up; switch to one to search it."}
         </p>
       )}
-      {/* A note names an operation, so each is a mono item under the line, never part of it. */}
-      {answer.degraded.length > 0 && (
-        <div className="mt-2 text-xs text-text-muted">
-          <p>Part of this answer is missing:</p>
-          <ul className="break-all font-mono">
-            {answer.degraded.map((note, i) => (
-              <li key={`${i}:${note}`}>{note}</li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <DegradedNotes notes={answer.degraded} className="mt-2" />
     </section>
   );
 }
@@ -602,6 +604,14 @@ function TakenUpHits({ answer, scoresShown }: { answer: TakenUp; scoresShown: bo
 // Recall Lab — the "why did this rank here" surface: the rows the Memories list shows for a
 // search, in its order, each with what put it there.
 export function RecallLab() {
+  return (
+    <MemoryReadScope active="recall">
+      {(reader, fields) => <RecallView reader={reader}>{fields}</RecallView>}
+    </MemoryReadScope>
+  );
+}
+
+function RecallView({ reader, children }: { reader: Identity; children?: ReactNode }) {
   const identity = useIdentity();
   // A run's "Recall history for this run" opens the lab with the run filter set. The
   // filter lives on the history tab, so the page has to land there (and move there when
@@ -642,6 +652,10 @@ export function RecallLab() {
   const [rankedError, setRankedError] = useState<string | null>(null);
   // A result set the search abstained on stays collapsed until the user opts in.
   const [showWeak, setShowWeak] = useState(false);
+  // What a report of missing knowledge would name of the search on screen: its request
+  // id and verdict. None for a search at another time, for a ranked search that failed
+  // and for an answer that carried no id.
+  const [unfound, setUnfound] = useState<NewReportSearch | null>(null);
   // The time the search is asked at, from the address; none searches today's memory.
   const [time, setTime] = usePastTime();
   const { knownAsOf, asOf } = time;
@@ -690,6 +704,7 @@ export function RecallLab() {
     setTakenUp(null);
     setCoverage(null);
     setAbstain(false);
+    setUnfound(null);
     setRankedError(null);
     setShowWeak(false);
     setError(null);
@@ -702,6 +717,7 @@ export function RecallLab() {
     if (q.length < 2) {
       setRows(null);
       setTakenUp(null);
+      setUnfound(null);
       setError(null);
       setRankedError(null);
       // A query cleared mid-flight drops that answer below, so its "Scoring…" ends here.
@@ -721,6 +737,7 @@ export function RecallLab() {
           // What the namespace held then, by meaning and by words. The keyword read lists
           // today's text and the writer lookup reads today's rows, so neither is made.
           const then = await searchMemory(identity, q, {
+            ...searchReadIds(reader),
             top_k: 50,
             legs: ["memory"],
             known_as_of: knownAsOf ?? undefined,
@@ -750,21 +767,27 @@ export function RecallLab() {
           );
           setCoverage(then.coverage);
           setAbstain(false);
+          setUnfound(null);
           setModel(then.embedding_model ?? "");
           return;
         }
         // The two reads the Memories list makes for a search, with the same arguments; the
         // second scope adds its field to the ranked one.
         const scoped = scope === "taken_up";
+        let requestId = "";
         const search = searchMemory(identity, q, {
+          ...searchReadIds(reader),
           top_k: 50,
           explain: true,
           legs: ["memory"],
           ...(scoped ? { namespace_scope: "taken_up" as const } : {}),
           signal: ac.signal,
+          onRequestId: (id) => {
+            requestId = id;
+          },
         });
         search.catch(() => {}); // awaited below; a rejection before then is not unhandled
-        const kw = await listMemories(identity, KEYWORD_PAGE, {
+        const kw = await listMemories(reader, KEYWORD_PAGE, {
           contains: q,
           // `sensitivity` comes with every entry; naming it would 422 on an older replica
           fields: ["memory_key", "memory_type", "value", "agent", "user_id", "session_id", "version_text"],
@@ -872,7 +895,7 @@ export function RecallLab() {
         const lookup = async () => {
           for (let item = lookups[next++]; item && !ac.signal.aborted; item = lookups[next++]) {
             const [id, h] = item;
-            const writer = await resolveSearchWriter(identity, h, ac.signal).catch(() => undefined);
+            const writer = await resolveSearchWriter(reader, h, ac.signal).catch(() => undefined);
             if (!writer || ac.signal.aborted) continue;
             const named = rowIdOf(identity.namespace, { ...h, ...writer });
             setRows((cur) => {
@@ -893,6 +916,7 @@ export function RecallLab() {
         void Promise.all(Array.from({ length: LOOKUPS_IN_FLIGHT }, lookup));
         // Keyword matches are real matches: the list hedges only when there are none.
         setAbstain(Boolean(r?.abstain) && keyword.size === 0);
+        setUnfound(r && requestId ? searchReference(requestId, "memory.search", r) : null);
         setModel(r?.embedding_model ?? "");
         setRankedError(failure);
         setLoading(false);
@@ -900,6 +924,7 @@ export function RecallLab() {
         if (ac.signal.aborted) return;
         setError(e);
         setRows([]);
+        setUnfound(null);
       } finally {
         if (!ac.signal.aborted) setLoading(false);
       }
@@ -908,9 +933,14 @@ export function RecallLab() {
       ac.abort();
       clearTimeout(t);
     };
-  }, [query, identity, attempt, knownAsOf, asOf, scope]);
+  }, [query, identity, reader, attempt, knownAsOf, asOf, scope]);
 
   const showResults = !abstain || showWeak;
+  // Where a report of the search on screen is filed: the namespace it read.
+  const place = useMemo(
+    () => ({ org: identity.org, namespace: identity.namespace }),
+    [identity.org, identity.namespace],
+  );
   const scoresTable = useMemo(() => {
     if (rows == null || rows.length === 0 || !showResults) return null;
     const topScore = Math.max(0, ...rows.map((row) => row.hit?.rank_score ?? 0));
@@ -954,6 +984,7 @@ export function RecallLab() {
           <ScopeBadge kind="namespace" value={identity.namespace} />
         </PageHeader>
         <MemoryTabs active="recall" />
+        {children}
         <h2 className="flex items-center gap-2 text-text">
           <Icon name="flask" size="md" aria-hidden="true" /> Recall
         </h2>
@@ -992,7 +1023,7 @@ export function RecallLab() {
               time={time}
               onChange={setTime}
               coverage={coverage}
-              scope={{ org: identity.org, namespace: identity.namespace }}
+              scope={children ? null : { org: identity.org, namespace: identity.namespace }}
             />
           </div>
           <ListToolbar label="Score a query" count={count}>
@@ -1047,6 +1078,7 @@ export function RecallLab() {
                   ? "Nothing this namespace held at the time asked matches that query."
                   : "Nothing in this namespace scored against that query."
               }
+              actions={unfound && <ReportMissingButton place={place} search={unfound} />}
             />
           )}
 
@@ -1063,10 +1095,27 @@ export function RecallLab() {
                         Show {rows.length} anyway
                       </Button>
                     </>
-                  )}
+                  )}{" "}
+                  {unfound && <ReportMissingButton place={place} search={unfound} />}
                 </div>
               )}
               {scoresTable}
+              {/* The request's line stands under the rows: an abstained search holds both back. */}
+              {unfound && scoresTable && (
+                <p className="mt-2 flex flex-wrap items-baseline gap-x-2 text-xs text-text-muted">
+                  <span>
+                    {REQUEST} <span className="break-all font-mono">{unfound.request_id}</span>
+                  </span>
+                  <PageLink
+                    view="runs"
+                    query={{ request: unfound.request_id }}
+                    namespace={identity.namespace}
+                    mono={false}
+                  >
+                    {REQUEST_LINK}
+                  </PageLink>
+                </p>
+              )}
             </>
           )}
           {scope === "taken_up" && takenUp && rows != null && !loading && error == null && (

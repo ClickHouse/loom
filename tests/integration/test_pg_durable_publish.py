@@ -3,9 +3,9 @@
 These tests point `synchronous_standby_names` at a standby that is not attached, so
 every commit waits, then restore it. The Postgres authority job runs its files one at a
 time against a server with no background workers (LOOM_BACKGROUND_WORKERS=off), so no
-other test commits meanwhile and this file's claims are the only publisher. They need
-the CI layout (a primary with a synchronous standby, `dev/ci_start_postgres.sh`) and a
-superuser role.
+other test commits meanwhile; the server's publication lanes publish what is due, and
+their claims wait for the standby as this file's do. They need the CI layout (a primary
+with a synchronous standby, `dev/ci_start_postgres.sh`) and a superuser role.
 """
 
 from __future__ import annotations
@@ -169,7 +169,7 @@ async def test_a_commit_on_the_primary_alone_reaches_clickhouse_once_the_standby
     ch_client: Any,
 ) -> None:
     """A write whose commit wait the server cut off is on the primary alone: a claim of
-    it raises while the standby lacks it, so no pass sends it, and a search publishes it
+    it raises while the standby lacks it, so no pass sends it, and the lanes publish it
     once the standby holds it."""
     from server.core import pg
     from server.memory.store import pg_memory
@@ -220,15 +220,11 @@ async def test_a_commit_on_the_primary_alone_reaches_clickhouse_once_the_standby
             await pg_memory.claim_due(10, scope=(org, ns), refused=[])
         assert in_clickhouse() == 0
     await due_now()  # the cut-off claim leased it
-    # A search in the namespace publishes its backlog at the barrier, as the worker would.
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
-        found = await c.post(
-            "/v1/memory.search",
-            json={"org": org, "namespace": ns, "agent": "a", "query": "the standby"},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-    assert found.status_code == 200, found.text
-    assert in_clickhouse() == 1
+
+    async def published() -> bool:
+        return in_clickhouse() == 1
+
+    await eventually(published, description="the lanes published the write")
 
 
 async def test_a_head_copy_on_the_primary_alone_is_read_again_durably(
@@ -244,6 +240,7 @@ async def test_a_head_copy_on_the_primary_alone_is_read_again_durably(
     completion are commits that wait too, so the pass would stop before it."""
     from server.core import pg
     from server.memory.app import pg_delivery
+    from server.memory.domain.head_row import TYPED_HEAD_FIELDS
     from server.memory.store import pg_memory
 
     org, ns = unique_org("pgdur"), f"pg-{uuid.uuid4().hex[:8]}"
@@ -269,20 +266,37 @@ async def test_a_head_copy_on_the_primary_alone_is_read_again_durably(
         )
 
     await eventually(published, description="the first write published")
-    # The first revision's document owed again.
-    seq = await admin_conn.fetchval(
-        "SELECT seq FROM loom.memory_revisions WHERE org = $1 AND namespace = $2", org, ns
+    # The first revision's document owed again, under a claim of this test's whose lease
+    # keeps the lanes off it, taken while the standby is there.
+    stored = await admin_conn.fetchrow(
+        f"SELECT seq, {', '.join(TYPED_HEAD_FIELDS)}, payload->'row' AS row "
+        "FROM loom.memory_journal WHERE org = $1 AND namespace = $2",
+        org,
+        ns,
     )
+    seq = stored["seq"]
     await admin_conn.execute(
-        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until) "
-        f"VALUES ($1, $2, $3, {pg_memory.SEARCH_DOC}, now() - interval '1 second')",
+        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_token, "
+        f"lease_until, committed_at) SELECT $1, $2, $3, {pg_memory.SEARCH_DOC}, 2, "
+        "now() + interval '2 minutes', max(committed_at) FROM loom.memory_journal "
+        "WHERE (org, namespace, seq) = ($1, $2, $3)",
         org,
         ns,
         seq,
     )
-    # Claimed while the standby is there (a claim's own commit waits for it).
-    claims = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
-    assert [c.seq for c in claims] == [seq]
+    claims = [
+        pg_memory.Claimed(
+            org=org,
+            namespace=ns,
+            seq=int(seq),
+            targets=pg_memory.SEARCH_DOC,
+            lease_token=2,
+            attempts=0,
+            row=pg_memory.decode_head(dict(stored)),
+            audit={},
+            deadline=time.monotonic() + 60,
+        )
+    ]
     async with _standbys(admin_conn, _ABSENT):
         async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
             pinned = await c.post("/v1/memory.pin", json=key, headers=headers)

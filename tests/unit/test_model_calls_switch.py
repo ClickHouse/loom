@@ -576,7 +576,7 @@ async def test_the_entity_extractor_selects_no_row_of_a_switched_off_org(
     monkeypatch.setattr(memory_repo, "find_unentitied_memories", find)
     monkeypatch.setattr(memory_repo, "find_unentitied_keys", find)
     switch_off("acme")
-    await w._next_candidates(w.EntityExtractorConfig(batch_size=5), [])
+    await w._next_candidates(w.EntityExtractorConfig(), [])
     assert seen and all(s == frozenset({"acme"}) for s in seen)
 
 

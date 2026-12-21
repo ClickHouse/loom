@@ -131,7 +131,8 @@ async def test_a_pass_reads_fresh_rows_then_queues_one_slice_and_later_passes_dr
 ) -> None:
     repo = _Repo(fresh=[_key(0, "fresh")], slices=[[_key(i) for i in range(1, 6)], [_key(9)]])
     _patch(monkeypatch, repo)
-    cfg = w.EntityExtractorConfig(batch_size=3)
+    monkeypatch.setattr(settings, "entity_extract_pass_rows", 3)
+    cfg = w.EntityExtractorConfig()
     passes = Passes("entity_extractor")
 
     rows = await passes.run(lambda: w._next_candidates(cfg, []))
@@ -162,23 +163,28 @@ async def test_an_empty_slice_moves_the_walk_and_reads_nothing_else(
 ) -> None:
     repo = _Repo(fresh=[], slices=[[], [_key(1)]])
     _patch(monkeypatch, repo)
+    monkeypatch.setattr(settings, "entity_extract_pass_rows", 2)
     passes = Passes("entity_extractor")
-    assert (
-        await passes.run(lambda: w._next_candidates(w.EntityExtractorConfig(batch_size=2), []))
-        == []
-    )
+    assert await passes.run(lambda: w._next_candidates(w.EntityExtractorConfig(), [])) == []
     assert len(passes.stored) == 1 and len(repo.ends) == 1
-    rows = await passes.run(lambda: w._next_candidates(w.EntityExtractorConfig(batch_size=2), []))
+    rows = await passes.run(lambda: w._next_candidates(w.EntityExtractorConfig(), []))
     assert [r["memory_key"] for r in rows] == ["k1"]
     assert repo.ends == [None, ("n", "a", "u", "s", "end1")]
 
 
 async def _passes_failing(
-    monkeypatch: pytest.MonkeyPatch, repo: _Repo, fails: Any, passes: int, window: int = 0
+    monkeypatch: pytest.MonkeyPatch,
+    repo: _Repo,
+    fails: Any,
+    passes: int,
+    window: int = 0,
+    *,
+    unparseable: bool = False,
 ) -> list[Any]:
     """`passes` entity passes over `repo`, where the model call raises for a value that
-    `fails(value, attempt)` names (a slice key's value is its key, a fresh row's is "v");
-    the slice each backlog read took."""
+    `fails(value, attempt)` names (a slice key's value is its key, a fresh row's is "v"), or
+    answers a reply that does not parse when `unparseable`; the slice each backlog read
+    took."""
     import server.memory.store as memory_repo
 
     _patch(monkeypatch, repo)
@@ -189,9 +195,11 @@ async def _passes_failing(
         row = {"memory_type": "semantic", "version": 1, "content_sha256": ""}
         return [{**k, **row, "value": k["memory_key"]} for k in keys]
 
-    async def extract(value: str) -> list[str]:
+    async def extract(value: str) -> list[str] | None:
         attempts[value] = attempts.get(value, 0) + 1
         if fails(value, attempts[value]):
+            if unparseable:
+                return None
             raise RuntimeError("provider unavailable")
         return ["entity"]
 
@@ -207,18 +215,25 @@ async def _passes_failing(
     monkeypatch.setattr(w, "namespaces_over_cap", under_cap)
     monkeypatch.setattr(w, "emit_worker_cost_event_for", lambda **kw: None)
     monkeypatch.setattr(w, "_heal_due", lambda: False)
+    monkeypatch.setattr(settings, "entity_extract_pass_rows", 2)
     supervised = Passes("entity_extractor")
     for _ in range(passes):
-        await supervised.run(lambda: w.run_pass(w.EntityExtractorConfig(batch_size=2)))
+        await supervised.run(lambda: w.run_pass(w.EntityExtractorConfig()))
     return [k["key_slice"] for k in repo.key_calls if "key_slice" in k]
 
 
 @pytest.mark.asyncio
-async def test_a_key_left_after_an_llm_error_has_its_slice_read_again(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("unparseable", [False, True])
+async def test_a_key_left_for_another_attempt_has_its_slice_read_again(
+    monkeypatch: pytest.MonkeyPatch, unparseable: bool
 ) -> None:
+    # a streak an earlier test left for k1, or a lower cap, would stamp it on the first reply
+    monkeypatch.setattr(settings, "memory_entity_extract_parse_fail_max", 3)
+    monkeypatch.setattr(w, "_parse_fail_streaks", {})
     repo = _Repo(fresh=[], slices=[[_key(1), _key(2)], [_key(9)]])
-    read = await _passes_failing(monkeypatch, repo, lambda key, n: key == "k1" and n == 1, 3)
+    read = await _passes_failing(
+        monkeypatch, repo, lambda key, n: key == "k1" and n == 1, 3, unparseable=unparseable
+    )
     first, second = KeySlice("o", None, ("n", "a", "u", "s", "end1")), repo.ends[-1]
     # pass 1 reads the slice and k1 fails; pass 2 reads it again; pass 3 moves on
     assert read == [first, first, KeySlice("o", second, None)]
@@ -253,7 +268,7 @@ async def test_a_zero_window_turns_the_windowed_read_off_and_leaves_the_walk(
     repo = _Repo(fresh=[_key(0, "fresh")], slices=[[_key(1)]])
     _patch(monkeypatch, repo)
     monkeypatch.setattr(settings, "entity_extract_recent_seconds", 0)
-    rows = await w._next_candidates(w.EntityExtractorConfig(batch_size=25), [])
+    rows = await w._next_candidates(w.EntityExtractorConfig(), [])
     assert [k.get("key_slice") is not None for k in repo.key_calls] == [True]
     assert [r["memory_key"] for r in rows] == ["k1"]
 
@@ -271,11 +286,9 @@ async def test_a_switched_off_org_is_passed_over_by_the_entity_walk(
         return frozenset({"o"})
 
     monkeypatch.setattr(customer, "switched_off_orgs", off)
+    monkeypatch.setattr(settings, "entity_extract_pass_rows", 2)
     passes = Passes("entity_extractor")
-    assert (
-        await passes.run(lambda: w._next_candidates(w.EntityExtractorConfig(batch_size=2), []))
-        == []
-    )
+    assert await passes.run(lambda: w._next_candidates(w.EntityExtractorConfig(), [])) == []
     assert repo.ends == [] and all(k.get("key_slice") is None for k in repo.key_calls)
     assert len(passes.stored[-1].split(",")) == 1  # past "o", and no org follows: ended
 
@@ -296,7 +309,8 @@ async def test_fresh_rows_the_authority_no_longer_serves_leave_their_slots_to_th
         return [r for r in rows if r["namespace"] != "stale"]
 
     monkeypatch.setattr(memory_repo, "served_rows", served_rows)
-    rows = await w._next_candidates(w.EntityExtractorConfig(batch_size=3), [])
+    monkeypatch.setattr(settings, "entity_extract_pass_rows", 3)
+    rows = await w._next_candidates(w.EntityExtractorConfig(), [])
     assert [r["memory_key"] for r in rows] == ["k3", "k4", "k5"]
 
 

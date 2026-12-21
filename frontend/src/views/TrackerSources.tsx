@@ -27,17 +27,25 @@ import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { joinTarget, withdrawTarget, leaveTarget, type JoinTarget } from "../lib/joinActions";
 import { isOpAbsent } from "../lib/opAbsent";
 import {
+  FEED_NOT_REPORTED,
+  feedErrorText,
+  feedProviderLabel,
+  FILLED_BY_LABEL,
+  LAST_FEED_ERROR_LABEL,
+  LAST_FILLED_LABEL,
   namespaceLabel,
   namespaceState,
   operatorOwned,
   sortSources,
+  templatesLine,
   trackerAnchor,
   trackerStatus,
   type TrackerSource,
   type TrackerSourceNamespace,
 } from "../lib/trackerSources";
 
-import { MetaList, MetaRow, TextClamp } from "../components/ui";
+import { MetaList, MetaRow, Summary, TextClamp } from "../components/ui";
+import { ListTime } from "../components/ui/ListTime";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast } from "../components/Toast";
 import { RECORD_NOUN } from "../lib/repositoryCard";
@@ -232,6 +240,60 @@ export function useRecordActions(org: string, refresh: () => Promise<void>): Rec
   return { busy, open, join, request, cancel, leave };
 }
 
+/** What fills the tracker and how its last feed run ended. Nothing for a `feed` the
+ *  server did not send: it is a release behind, or could not read the report. */
+function FeedRows({ feed }: { feed: TrackerSource["feed"] }) {
+  if (feed === undefined) return null;
+  if (feed === null) {
+    return (
+      <MetaRow label={FILLED_BY_LABEL} tone="muted">
+        {FEED_NOT_REPORTED}
+      </MetaRow>
+    );
+  }
+  return (
+    <>
+      <MetaRow label={FILLED_BY_LABEL}>{feedProviderLabel(feed.provider)}</MetaRow>
+      {feed.ok ? (
+        <MetaRow label={LAST_FILLED_LABEL}>
+          <ListTime time={feed.last_run_at} />
+        </MetaRow>
+      ) : (
+        // The report holds one time, and that run filled nothing: no "Last filled" row.
+        <MetaRow label={LAST_FEED_ERROR_LABEL} tone="danger">
+          {feedErrorText(feed.error)} · <ListTime time={feed.last_run_at} />
+        </MetaRow>
+      )}
+    </>
+  );
+}
+
+/** How many answer templates the tracker provides, opening to each one it does not and
+ *  the inputs it needs. Nothing while unchecked, or from a server a release behind. */
+function TemplatesRow({ readiness }: { readiness: TrackerSource["contract"]["readiness"] }) {
+  if (!readiness) return null;
+  const line = templatesLine(readiness.ready, readiness.not_provided.length);
+  return (
+    <MetaRow label="templates">
+      {readiness.not_provided.length === 0 ? (
+        line
+      ) : (
+        <details>
+          <Summary>{line}</Summary>
+          <ul className="mt-1 space-y-0.5" aria-label="Templates not provided">
+            {readiness.not_provided.map((n) => (
+              <li key={n.template} className="break-words">
+                <span className="font-mono">{n.template}</span> needs{" "}
+                <span className="font-mono">{n.missing.join(", ")}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </MetaRow>
+  );
+}
+
 /**
  * A tracker's diagnostics in the card's Details disclosure: name, host, database, origin
  * and its state in plain words. Its verbs (Check now, and for its admin Edit mapping /
@@ -275,6 +337,8 @@ export function RecordSourceDetails({
         >
           {status.label} — {status.detail}
         </MetaRow>
+        <TemplatesRow readiness={s.contract.readiness} />
+        <FeedRows feed={s.feed} />
       </MetaList>
       {manageable && (
         <a

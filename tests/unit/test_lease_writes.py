@@ -76,10 +76,23 @@ def test_nested_fences_keep_the_earliest_send_deadline() -> None:
 
     with rmt_carry.under_lease(10):
         with rmt_carry.under_lease(20):
-            assert rmt_carry._lease_end.get() == 10
+            assert rmt_carry.lease_end() == 10
         with rmt_carry.under_lease(5):
-            assert rmt_carry._lease_end.get() == 5
-        assert rmt_carry._lease_end.get() == 10
+            assert rmt_carry.lease_end() == 5
+        assert rmt_carry.lease_end() == 10
+
+
+def test_a_renewed_lease_moves_the_end_each_send_reads() -> None:
+    from server.core import rmt_carry
+
+    end = [5.0]
+    with rmt_carry.under_lease(lambda: end[0]):
+        with rmt_carry.under_lease(20):
+            assert rmt_carry.lease_end() == 5
+            end[0] = 30.0  # a renewal
+            assert rmt_carry.lease_end() == 20
+        assert rmt_carry.lease_end() == 30
+    assert rmt_carry.lease_end() is None and not rmt_carry.sent_under_lease()
 
 
 @pytest.mark.asyncio
@@ -604,6 +617,15 @@ def test_a_fence_id_is_a_digest_prefix_and_never_a_plain_name() -> None:
     assert writes.fence_id(name) == _short(name)
     assert writes.fence_id("definition.writer/acme") == ""
     assert writes.fence_id("memory_refusal/not-a-digest/3") == ""
+
+
+def test_a_gate_fence_id_names_the_gate() -> None:
+    from server.memory.store import refusals
+
+    scope = refusals._scope("user_id", "acme", "-")
+    gate = refusals._gate(scope)
+    assert writes.fence_id(gate) == f"{_fence(scope, 0).split('/')[1][:8]}/gate"
+    assert writes.fence_id("memory_gate/acme") == ""
 
 
 @pytest.mark.asyncio

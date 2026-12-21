@@ -27,6 +27,7 @@ from typing import Any
 
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
+from server.core.tag_sql import TagFilter, tag_where
 from server.core.vectors.patch_parts import fact_codes_first
 from server.core.vectors.search_settings import vector_search_settings
 from server.identity.domain.read_scope import ReadFilters
@@ -73,8 +74,8 @@ class SearchSet:
     # The one type asked for, or the types an unfiltered search leaves out.
     memory_type: str | None = None
     excluded_types: tuple[str, ...] = ()
-    # Any of these tags, exactly.
-    tags: tuple[str, ...] = ()
+    # The request's hard tag filter (`hard_tag_filter`); None = none.
+    tag_filter: TagFilter | None = None
     run_id: str | None = None
     session_ids: tuple[str, ...] = ()
     exclude_keys: tuple[str, ...] = ()
@@ -147,10 +148,9 @@ def as_of_set(
     else:
         passes.append("toString(memory_type) NOT IN {excluded_types:Array(String)}")
         params["excluded_types"] = list(search.excluded_types)
-    if search.tags:
+    if search.tag_filter is not None:
         tested.append("tags")
-        passes.append("hasAny(tags, {tags:Array(String)})")
-        params["tags"] = list(search.tags)
+        passes.append(tag_where(search.tag_filter, params))
     if search.run_id is not None:
         tested.append("run_id")
         passes.append("run_id = {run:String}")
@@ -222,13 +222,15 @@ def vector_leg(
     return sql, params
 
 
-async def codes_settings(ch: _CHClient | None = None) -> str:
-    """The `SETTINGS` fragment of the vector leg, as the fact leg of a search with no
-    time field carries it: the codes-first read when it applies, else none."""
+async def codes_settings(limit: int, ch: _CHClient | None = None) -> str:
+    """The `SETTINGS` fragment of a vector leg of `limit` rows, as the fact leg of a
+    search with no time field carries it: the codes-first read when it applies, else
+    none."""
     from server.settings import settings
 
     ch = ch or _default_client()
     return vector_search_settings(
+        limit=limit,
         fetch_multiplier=float(settings.memory_search_fact_codes_fetch_multiplier),
         quantized=await fact_codes_first(ch, settings_obj=settings),
     )

@@ -53,6 +53,21 @@ export class ApiError extends Error {
   }
 }
 
+/** The request id to print under an error for support, or "" when the
+ *  failure carried none (a network error, a non-ApiError throw). */
+export function errorRequestId(err: unknown): string {
+  return err instanceof ApiError ? err.requestId : "";
+}
+
+/** The first input a validation refusal names (`detail.errors`, `server/transport/http.py`):
+ *  its path, such as `["objects", 1, "type"]`, and its message; null for any other failure. */
+export function firstFieldError(err: unknown): { loc: unknown[]; msg: string } | null {
+  const first: unknown = err instanceof ApiError && Array.isArray(err.detail.errors) ? err.detail.errors[0] : null;
+  return isRecord(first) && Array.isArray(first.loc) && typeof first.msg === "string"
+    ? { loc: first.loc, msg: first.msg }
+    : null;
+}
+
 export interface ParsedErrorBody {
   code: string;
   message: string;

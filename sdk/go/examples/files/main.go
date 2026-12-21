@@ -43,9 +43,8 @@ func ingest(ctx context.Context, client *loom.Client, input, sourceURI string) e
 	if err != nil {
 		return err
 	}
-	job, err := client.Knowledge.Ingest(ctx, loom.KnowledgeIngestInput{
-		UploadID: upload.UploadID, SourceURI: sourceURI,
-	})
+	job, err := client.Knowledge.Ingest(ctx, sourceURI,
+		loom.WithInput(loom.KnowledgeIngestInput{UploadID: loom.Ptr(upload.UploadID)}))
 	if err != nil {
 		return err
 	}

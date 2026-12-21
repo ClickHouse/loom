@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from server.operations.base import Operation, Role
 from server.tasks.api.models_run import (
+    RunActiveInput,
+    RunActiveOutput,
     RunBeginInput,
     RunBeginOutput,
     RunCompleteInput,
@@ -12,8 +14,12 @@ from server.tasks.api.models_run import (
     RunGetOutput,
     RunGradeInput,
     RunGradeOutput,
+    RunIntentInput,
+    RunIntentOutput,
     RunListInput,
     RunListOutput,
+    RunProgressInput,
+    RunProgressOutput,
     RunRelianceInput,
     RunRelianceOutput,
     RunRetractCreditInput,
@@ -28,6 +34,9 @@ from server.tasks.app.run import (
     handle_run_reliance,
     handle_run_retract_credit,
 )
+from server.tasks.app.run_active import handle_run_active
+from server.tasks.app.run_intent import handle_run_intent
+from server.tasks.app.run_progress import handle_run_progress
 
 run_begin = Operation(
     name="run.begin",
@@ -47,10 +56,43 @@ run_complete = Operation(
     input_model=RunCompleteInput,
     output_model=RunCompleteOutput,
     handler=handle_run_complete,
-    # Re-completing appends usage events again; callers complete once.
+    # A close after the client's credits only the memories no close reported, but two
+    # closes that both read the run active both apply. Of two client closes, or a client's
+    # and its MCP session's, the last row to land keeps its status, confidence and
+    # memories_used; a client's close stands over the idle sweep's, which takes the version
+    # of the row it read plus 1 s.
     idempotent=False,
     required_role=Role.WRITER,
     audit=True,
+)
+
+run_progress = Operation(
+    name="run.progress",
+    maturity="experimental",
+    # Hooks send the reply's first sentence and the commands they chose, as run.begin does.
+    session_content=True,
+    input_model=RunProgressInput,
+    output_model=RunProgressOutput,
+    handler=handle_run_progress,
+    # Omitted fields keep; a replay writes the same values.
+    idempotent=True,
+    required_role=Role.WRITER,
+    audit=False,
+)
+
+run_intent = Operation(
+    name="run.intent",
+    maturity="experimental",
+    # A declared intent carries the run's one-sentence summary, and paths and symbols
+    # name what a session is working on.
+    session_content=True,
+    input_model=RunIntentInput,
+    output_model=RunIntentOutput,
+    handler=handle_run_intent,
+    # A repeated report merges into its keys (first_seen and last_seen are min and max).
+    idempotent=True,
+    required_role=Role.WRITER,
+    audit=False,
 )
 
 run_get = Operation(
@@ -58,6 +100,17 @@ run_get = Operation(
     input_model=RunGetInput,
     output_model=RunGetOutput,
     handler=handle_run_get,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=False,
+)
+
+run_active = Operation(
+    name="run.active",
+    maturity="experimental",
+    input_model=RunActiveInput,
+    output_model=RunActiveOutput,
+    handler=handle_run_active,
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
@@ -111,7 +164,10 @@ run_retract_credit = Operation(
 OPERATIONS: list[Operation] = [
     run_begin,
     run_complete,
+    run_progress,
+    run_intent,
     run_get,
+    run_active,
     run_reliance,
     run_list,
     run_grade,

@@ -17,6 +17,7 @@ from server.memory.app.key_supersession import (
 )
 from server.memory.domain.extracted_facts import keep_latest_per_key
 from server.memory.domain.temporal_sql import LIVE_STATUSES
+from tests.unit import clickhouse_local
 
 
 @pytest.fixture(autouse=True)
@@ -35,6 +36,7 @@ def _live(mid: str, key: str, session: str, *, pinned: bool = False) -> dict:
         "user_id": "-",
         "session_id": session,
         "pinned": pinned,
+        "tags": [],
     }
 
 
@@ -72,6 +74,70 @@ def test_a_private_write_of_a_definition_key_keeps_its_namespace_wide_row() -> N
     private = {**_live("p1", "definition/arr", "s1"), "memory_type": "definition"}
     live = [shared, private, _live("n1", "definition/arr", "s2")]
     assert [v["memory_id"] for v in same_key_victims(new, live)] == ["p1"]
+
+
+# An assistant-only rule of a coding session's capture: it reads undecided (`memory_stage`).
+_IDEA = {"memory_type": "preference", "tags": ["source:claude-code", "source_role:assistant"]}
+_RULE = {"memory_type": "preference", "tags": ["source:claude-code", "source_role:user"]}
+
+
+def test_undecided_row_retires_nothing() -> None:
+    live = [_live("o1", "k", "s1"), _live("n1", "k", "s2")]
+    assert same_key_victims([{"memory_id": "n1", "memory_key": "k", **_IDEA}], live) == []
+    pinned = {"memory_id": "n1", "memory_key": "k", **_IDEA, "pinned": True}
+    assert [v["memory_id"] for v in same_key_victims([pinned], live)] == ["o1"]
+    # The newest new row of a key decides: a key sent twice retires behind a decided
+    # newest row only.
+    first, then = {"memory_id": "n1", "memory_key": "k"}, {"memory_id": "n1", "memory_key": "k"}
+    assert same_key_victims([{**first, **_RULE}, {**then, **_IDEA}], live) == []
+    victims = same_key_victims([{**first, **_IDEA}, {**then, **_RULE}], live)
+    assert [(v["memory_id"], v["superseded_by"]) for v in victims] == [("o1", "n1")]
+
+
+def test_undecided_set_batch_retires_nothing() -> None:
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app.set_commit import _same_key_batch
+
+    def batch(**kw: object) -> list[dict]:
+        write = MemorySetInput(org="o", namespace="n", agent="a", memory_key="k", value="v", **kw)
+        return _same_key_batch(write, "n1")
+
+    live = [_live("o1", "k", "s1"), _live("n1", "k", "s2")]
+    assert same_key_victims(batch(**_IDEA), live) == []
+    assert [v["memory_id"] for v in same_key_victims(batch(**_RULE), live)] == ["o1"]
+    assert [v["memory_id"] for v in same_key_victims(batch(**_IDEA, pinned=True), live)] == ["o1"]
+
+
+async def test_undecided_revision_batch_retires_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from server.memory.app import key_supersession
+    from server.memory.app.update import _revision_supersession
+
+    batches: list[list[dict]] = []
+
+    async def supersede(*, new_rows: list[dict], **_: object) -> int:
+        batches.append(new_rows)
+        return 0
+
+    monkeypatch.setattr(key_supersession, "supersede_same_key_rows", supersede)
+    existing = SimpleNamespace(
+        memory_id="n1",
+        memory_key="k",
+        namespace="n",
+        agent="a",
+        user_id="u",
+        session_id="s2",
+        memory_type="preference",
+        pinned=False,
+    )
+    live = [_live("o1", "k", "s1"), _live("n1", "k", "s2")]
+    # The revision's own tags decide, not the row's: an idea revised still reads undecided,
+    # and one whose revision a user said reads decided.
+    await _revision_supersession("o", existing, '"v"', _IDEA["tags"], None, "newest_wins", [])
+    await _revision_supersession("o", existing, '"v"', _RULE["tags"], None, "newest_wins", [])
+    assert same_key_victims(batches[0], live) == []
+    assert [v["memory_id"] for v in same_key_victims(batches[1], live)] == ["o1"]
 
 
 def test_variant_suffixes_fold_back_onto_the_attribute_key() -> None:
@@ -125,6 +191,7 @@ def test_same_key_victims_carries_value() -> None:
             "session_id": "s1",
             "pinned": False,
             "value": "old",
+            "tags": [],
         }
     ]
     victims = same_key_victims(new, live)
@@ -811,9 +878,10 @@ async def test_a_verdict_lands_on_its_rows_result_after_a_skipped_entry(monkeypa
     from server.memory.app import bulk_set
     from server.memory.app.bulk_rows import _BulkWriteState, _keep_row
     from server.memory.app.search.clock import StageClock
+    from server.memory.domain.conflicts import ConflictResult
 
     async def verdicts(*args, **kwargs):
-        return {0: SimpleNamespace(verdict="clear", peers=[])}
+        return {0: ConflictResult(verdict="clear", peers=[])}
 
     monkeypatch.setattr(bulk_set, "_bulk_conflict_verdicts", verdicts)
     state = _BulkWriteState()
@@ -1249,6 +1317,100 @@ async def test_under_postgres_a_same_key_read_sees_another_sessions_unpublished_
     assert live[0]["value"] == "vim"
 
 
+async def test_under_postgres_the_supersede_read_takes_rows_behind_the_new_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """decision.record `supersedes` sent again reads the heads its first call retired
+    behind its decision's row from the authority, and no other superseded head."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.app import key_supersession
+    from server.memory.store import pg_memory
+    from server.settings import settings
+
+    heads = [
+        _head("s1"),
+        _head("s2", status="superseded", superseded_by="new-row"),
+        _head("s3", status="superseded", superseded_by="another-row"),
+        _head("s4", status="superseded", superseded_by=""),
+    ]
+
+    async def _live(org: str, namespace: str, keys: list[str], *, scope: object) -> list:
+        return heads
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(pg_memory, "live_key_heads", _live)
+
+    async def read(superseded_by: str = "") -> list[tuple[str, str]]:
+        rows = await key_supersession.live_rows(
+            "o",
+            "n",
+            ["user/pref/editor"],
+            ch=None,
+            scope=WHOLE_NAMESPACE,
+            superseded_by=superseded_by,
+        )
+        return [(r["session_id"], r["status"]) for r in rows]
+
+    assert await read() == [("s1", "active")]
+    assert await read("new-row") == [("s1", "active"), ("s2", "superseded")]
+
+
+_EDITOR_WRITER = {
+    "agent": "a",
+    "user_id": "u",
+    "session_id": "s2",
+    "memory_key": "user/pref/editor",
+}
+
+
+async def test_an_idea_another_session_holds_owes_no_same_key_judgement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The resolver judges no unflagged idea, so a key only an idea holds elsewhere owes
+    the write no mark: the Postgres heads skip it."""
+    from server.memory.app import key_supersession
+    from server.memory.store import pg_memory
+    from server.settings import settings
+
+    heads = [_head("s1", **_IDEA)]
+
+    async def _live(*_a: object, **_k: object) -> list:
+        return heads
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(pg_memory, "live_key_heads", _live)
+
+    async def held() -> set[str]:
+        return await key_supersession.keys_held_elsewhere(
+            org="o", namespace="n", memory_rows=[_EDITOR_WRITER], ch=None
+        )
+
+    assert await held() == set()
+    heads[0] = _head("s1", **_RULE)
+    assert await held() == {"user/pref/editor"}
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(("row", "held"), [(_IDEA, set()), (_RULE, {"user/pref/editor"})])
+async def test_the_same_key_read_leaves_out_an_idea(row: dict, held: set[str]) -> None:
+    from server.memory.app import key_supersession
+
+    insert = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_type, value, tags) VALUES ('o', 'n', 'a', 'u', 's1', 'user/pref/editor',"
+        f" '{row['memory_type']}', 'vim', {row['tags']})"
+    )
+
+    async def _clickhouse(sql: str, params: dict) -> list:
+        return clickhouse_local.run([clickhouse_local.ddl("memory"), insert], sql, params)
+
+    ch = type("CH", (), {"query_all": staticmethod(_clickhouse)})()
+    found = await key_supersession.keys_held_elsewhere(
+        org="o", namespace="n", memory_rows=[_EDITOR_WRITER], ch=ch
+    )
+    assert found == held
+
+
 async def test_under_postgres_the_proposal_guard_and_the_chunk_check_read_the_heads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1259,6 +1421,7 @@ async def test_under_postgres_the_proposal_guard_and_the_chunk_check_read_the_he
 
     import server.memory.store as memory_repo
     from server.core.datetimes import naive_utc_now
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
     from server.memory.store import pg_memory
     from server.settings import settings
 
@@ -1271,8 +1434,14 @@ async def test_under_postgres_the_proposal_guard_and_the_chunk_check_read_the_he
         _head("s5", memory_type="semantic", value="proposed", status="proposed"),
     ]
 
-    async def _live(org: str, namespace: str, keys: list[str], **_: object) -> list:
-        return [h for h in heads if h["memory_key"] in keys]
+    async def _live(
+        org: str, namespace: str, keys: list[str], *, scope: ReadFilters = WHOLE_NAMESPACE
+    ) -> list:
+        return [
+            h
+            for h in heads
+            if h["memory_key"] in keys and row_in_read_scope(scope, h["user_id"], h["session_id"])
+        ]
 
     async def _no_clickhouse(*_a: object, **_k: object) -> object:
         raise AssertionError("read ClickHouse under Postgres")
@@ -1288,10 +1457,30 @@ async def test_under_postgres_the_proposal_guard_and_the_chunk_check_read_the_he
     assert not await memory_repo.key_holds_established_fact("o", "n", key, ch=ch)
     for h in accepted:
         h["status"] = "active"
-    # The deleter's own head (s2) counts too: it is a write that landed above the
-    # delete's tombstone, which ClickHouse may not hold yet.
-    served = await memory_repo.served_key_rows("o", "n", key, besides=("a", "u", "s2"), ch=ch)
+    # The deleter's own head (s2) counts too: it is a write that landed above the delete's
+    # tombstone, which ClickHouse may not hold yet. Another user's head counts only for a
+    # request that may read it.
+    heads.append(_head("s6", user_id="u2", memory_type="semantic", value="theirs"))
+    besides = ("a", "u", "s2")
+    mine = [
+        {"memory_type": "semantic", "value": "mine"},
+        {"memory_type": "semantic", "value": "vim"},
+    ]
+    own_user = ReadFilters(scope="own_user", user_id="u", session_id=None)
+    served = await memory_repo.served_key_rows(
+        "o", "n", key, besides=besides, scope=own_user, ch=ch
+    )
+    assert served == mine
+    own_session = ReadFilters(scope="own_session", user_id="u", session_id="s2")
+    served = await memory_repo.served_key_rows(
+        "o", "n", key, besides=besides, scope=own_session, ch=ch
+    )
+    assert served == [{"memory_type": "semantic", "value": "mine"}]
+    served = await memory_repo.served_key_rows(
+        "o", "n", key, besides=besides, scope=WHOLE_NAMESPACE, ch=ch
+    )
     assert served == [
         {"memory_type": "semantic", "value": "mine"},
+        {"memory_type": "semantic", "value": "theirs"},
         {"memory_type": "semantic", "value": "vim"},
     ]

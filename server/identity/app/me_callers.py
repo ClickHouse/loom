@@ -13,7 +13,9 @@ from typing import TYPE_CHECKING
 from fastapi import Request
 
 from server.auth.aliases import lowered
+from server.core import pg, pg_grants
 from server.core.grant_sql import LIVE_GRANT
+from server.identity.domain.read_scope import request_read_narrowed
 from server.operations.base import grant_rank
 from server.settings import settings
 
@@ -26,6 +28,14 @@ async def caller_admin_of(org: str, namespace: str, subject: str) -> bool:
     from server.core.ch import get_client
 
     subs = await lowered_aliases(org, subject)
+    if pg.enabled():
+        return await pg_grants.exists(
+            "org = $1 AND namespace = $2 AND lower(subject) = ANY($3) AND role = 'admin'"
+            f" AND {LIVE_GRANT}",
+            org,
+            namespace,
+            subs,
+        )
     row = await get_client().query_one(
         """
         SELECT 1 AS x FROM loom.namespace_grants FINAL
@@ -62,19 +72,30 @@ async def caller_role_on(org: str, namespace: str, subject: str) -> str | None:
     from server.core.grant_sql import GRANT_RANK_SQL
 
     subs = await lowered_aliases(org, subject)
-    row = await get_client().query_one(
-        """
-        SELECT role
-        FROM loom.namespace_grants FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND lower(subject) IN {subs:Array(String)}
-          AND {live}
-        ORDER BY {rank} DESC
-        LIMIT 1
-        """.replace("{live}", LIVE_GRANT).replace("{rank}", GRANT_RANK_SQL),
-        params={"org": org, "ns": namespace, "subs": subs},
-    )
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            "SELECT role FROM loom.namespace_grants"
+            f" WHERE org = $1 AND namespace = $2 AND lower(subject) = ANY($3) AND {LIVE_GRANT}"
+            f" ORDER BY {pg_grants.RANK} DESC LIMIT 1",
+            org,
+            namespace,
+            subs,
+        )
+        row = rows[0] if rows else None
+    else:
+        row = await get_client().query_one(
+            """
+            SELECT role
+            FROM loom.namespace_grants FINAL
+            WHERE org = {org:String}
+              AND namespace = {ns:String}
+              AND lower(subject) IN {subs:Array(String)}
+              AND {live}
+            ORDER BY {rank} DESC
+            LIMIT 1
+            """.replace("{live}", LIVE_GRANT).replace("{rank}", GRANT_RANK_SQL),
+            params={"org": org, "ns": namespace, "subs": subs},
+        )
     if row is None:
         return None
     r = str(row.get("role") or "")
@@ -86,14 +107,14 @@ async def require_authed_caller(request: Request) -> tuple[str, str]:
     if no valid bearer. In dev mode (auth_required=false, no bearer),
     falls back to a body-supplied identity via the calling endpoint."""
     info = await _authed(request)
-    remember_caller(request, info.subject, info.org)
+    remember_caller(request, info, info.org)
     return info.subject, info.org
 
 
 async def require_authed_info(request: Request) -> AuthInfo:
     """`require_authed_caller`, returning the verified token itself."""
     info = await _authed(request)
-    remember_caller(request, info.subject, info.org)
+    remember_caller(request, info, info.org)
     return info
 
 
@@ -107,13 +128,47 @@ async def _authed(request: Request) -> AuthInfo:
     return info
 
 
-def remember_caller(request: Request, subject: str, org: str) -> None:
-    """The verified caller, for the ledger row the /v1/me middleware writes after the
-    response."""
+def remember_caller(request: Request, info: AuthInfo, org: str) -> None:
+    """The verified caller under the `org` it acted in, for the ledger row the /v1/me
+    middleware writes after the response, and its read scope (`remember_read_scope`)."""
     try:
-        request.state.loom_caller = (subject, org)
+        request.state.loom_caller = (info.subject, org)
     except Exception:  # noqa: BLE001 — a bare test request may carry no state
         pass
+    remember_read_scope(request, info)
+
+
+def remember_read_scope(request: Request, info: AuthInfo | None) -> None:
+    """Whether the caller reads below the whole namespace, for the `Server-Timing` the
+    /v1/me middleware stamps: `info` is the verified token, None for a request with no
+    token on a server that verifies none. These routes bind no request scope, so the
+    token alone decides. A request that records nothing is stamped as narrowed."""
+    try:
+        request.state.loom_read_narrowed = request_read_narrowed(info)
+    except Exception:  # noqa: BLE001 — a bare test request may carry no state
+        pass
+
+
+def route_operation(template: str) -> str:
+    """The operation a caller-API route is ledgered and tagged as, from its path
+    template alone: `/v1/me/service_accounts.create` → `me.service_accounts.create`,
+    `/v1/me/set-default-namespace` → `me.set-default-namespace`. A placeholder
+    stays as the route declares it, so no value of a request is in the name."""
+    tail = template[len("/v1/me/") :].strip("/").replace("/", ".")
+    return f"me.{tail}" if tail else "me"
+
+
+async def tag_route(request: Request) -> None:
+    """Router dependency: the handler's ClickHouse statements carry
+    `<operation> <request_id>`, the operation of the route the router matched.
+    `async`, so the tag is bound in the handler's own context: a plain `def`
+    dependency runs in a worker thread, whose binding the handler never sees."""
+    from server.core.ch import set_query_tag
+    from server.core.logging_config import request_id_var
+
+    operation = route_operation(request.scope["route"].path)
+    request_id = request_id_var.get()
+    set_query_tag(f"{operation} {request_id}" if request_id else operation)
 
 
 async def subject_aliases_of(org: str, subject: str) -> list[str]:
@@ -144,9 +199,10 @@ async def caller_identity(request: Request) -> tuple[str, str]:
     if info is None:
         if settings.auth_actually_required():
             raise missing_bearer()
+        remember_read_scope(request, None)
         return "you", settings.self_signup_org
     org = info.org if info.org and info.org != "*" else settings.self_signup_org
-    remember_caller(request, info.subject, org)
+    remember_caller(request, info, org)
     return info.subject, org
 
 
@@ -158,6 +214,9 @@ __all__ = [
     "made_by_caller",
     "parse_ns_roles",
     "remember_caller",
+    "remember_read_scope",
     "require_authed_caller",
+    "route_operation",
     "subject_aliases_of",
+    "tag_route",
 ]

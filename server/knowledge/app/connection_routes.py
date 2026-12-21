@@ -10,13 +10,13 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import ValidationError
 
-from server.auth import account_lifecycle, tenancy
+from server.auth import account_lifecycle, org_host, tenancy
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
 from server.auth.oauth_store import PENDING_TTL, token_id
 from server.auth.public_url import public_base_url
 from server.clients.connected_oauth import OAuthError
-from server.core import request_work
+from server.core import request_work, write_deadline
 from server.core.diagnostics import private_work
 from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import mcp_worker_authorize as worker_accounts
@@ -34,8 +34,9 @@ async def start(kind: str, request: Request) -> JSONResponse:
     auth = await verify_bearer_header(request.headers.get("Authorization"))
     if auth is None:
         raise missing_bearer()
-    # This route never applies an on-behalf header, including from a trusted caller.
-    if request.headers.get("X-Loom-On-Behalf-Of"):
+    # This route never applies an on-behalf header, including from a trusted caller. The
+    # provider calls back on the own host, where the cookie set here would be missing.
+    if request.headers.get("X-Loom-On-Behalf-Of") or org_host.current():
         raise accounts.unavailable()
     url, state, binding = await accounts.start(auth, kind)
     redirect = urlsplit(accounts.client(kind).redirect_uri)
@@ -104,6 +105,7 @@ async def _callback(kind: str, request: Request) -> Response:
     _key, pending = await accounts.verified_callback_pending(kind, state, binding)
     if not await tenancy.is_held(pending["org"]):
         raise accounts.unavailable()
+    write_deadline.start()  # before the check that admits the org
     await tenancy.check_registry(pending["org"])  # no tokens stored for a refused org
     await accounts.callback(
         kind,
@@ -159,6 +161,9 @@ async def worker_start(request: Request) -> JSONResponse:
     if auth is None:
         raise missing_bearer()
     set_current_auth(auth)  # the caller, as an op's transport binds it
+    if org_host.current():
+        # The finish runs on the own host, where the cookie set here would be missing.
+        return _worker_answer("unavailable")
     try:
         body = worker_accounts.StartBody.model_validate_json(await _worker_body(request))
     except ValidationError:

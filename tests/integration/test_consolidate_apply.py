@@ -79,8 +79,11 @@ async def _set(call: Call, namespace: str, key: str, value: str, entity: str) ->
     sent = {"namespace": namespace, "agent": AGENT, **body, "classify": False}
     for _ in range(20):
         r = await call("memory.set", sent)
-        # Under Postgres, writes sent at once to one namespace are told to retry.
-        if r.status_code != 503 or r.json()["detail"].get("code") != "ADMISSION_CONTENDED":
+        # Under Postgres, writes sent at once to one namespace are told to retry: one
+        # contended for the admission, or one whose commit would wait past its admission
+        # deadline for the namespace's publication; neither stored anything.
+        retry = ("ADMISSION_CONTENDED", "PROJECTION_BEHIND")
+        if r.status_code != 503 or r.json()["detail"].get("code") not in retry:
             break
         await asyncio.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
     assert r.status_code == 200, f"memory.set: {r.status_code} {r.text}"
@@ -104,8 +107,8 @@ async def _preview(
 
     async def _ready() -> dict[str, Any] | None:
         if pg.enabled():
-            # A write whose flush outlived its lease is left to the delivery worker, and
-            # the server under test may run none: publish what is due, as the worker would.
+            # A write may answer at its commit, before the server's lanes publish it:
+            # publish what is due here too, as a lane would.
             await deliver_namespace(org, namespace)
         body = {"dry_run": True, "min_age_seconds": 0, "similarity_threshold": _THRESHOLD}
         r = await call(

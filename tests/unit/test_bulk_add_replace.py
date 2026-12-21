@@ -23,13 +23,15 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.pg_documents import HeadMoved
+from tests.unit.embedder_tokens import CountsTokens
+from tests.unit.source_claims_fake import FakeLeases, from_another_request
 
 pytestmark = pytest.mark.overtaken_check
 
 LINK = "https://pages.example.com/page-1"
 
 
-class _Embedder:
+class _Embedder(CountsTokens):
     model_name = "fake"
     dim = 4
 
@@ -46,7 +48,10 @@ class _Store:
     a source is its document, live or a tombstone, a write retires a source's older
     chunk versions only when asked, and under the Postgres authority a write over a
     version that is no longer the head is refused. A delete made on another replica
-    reaches a read of the documents only when that read is sequentially consistent."""
+    reaches a read of the documents only when that read is sequentially consistent or
+    an own write's (`own_write` of `documents.get_many_by_uris`).
+    Source claims are taken in memory (`claims`) and exclude no other writer, as an
+    older build's write takes none."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, postgres: bool = False) -> None:
         self.postgres = postgres
@@ -66,7 +71,9 @@ class _Store:
         monkeypatch.setattr(pg, "enabled", lambda: postgres)
         monkeypatch.setattr(kh, "get_embedder", lambda: self.embedder)
         monkeypatch.setattr(codes_state, "refuse_width", no_width_check)
+        self.claims = FakeLeases.install(monkeypatch, heads=False)
         monkeypatch.setattr(documents_repo, "get_many_by_uris", self.get_many_by_uris)
+        monkeypatch.setattr(documents_repo, "document_heads", self.document_heads)
         monkeypatch.setattr(documents_repo, "insert_many", self.insert_many)
         monkeypatch.setattr(documents_repo, "live_versions", self.document_versions)
         monkeypatch.setattr(knowledge_repo, "insert_chunks", self.insert_chunks)
@@ -74,16 +81,43 @@ class _Store:
         monkeypatch.setattr(knowledge_repo, "retire_versions", self.retire_versions)
 
     async def get_many_by_uris(
-        self, org: str, namespace: str, uris: list[str], *, include_superseded: bool = False
+        self,
+        org: str,
+        namespace: str,
+        uris: list[str],
+        *,
+        include_superseded: bool = False,
+        own_write: bool = False,
     ) -> list[documents_repo.DocumentRow]:
-        rows = self.documents if sequential_reads_active() else {**self.documents, **self.behind}
+        current = own_write or sequential_reads_active()
+        rows = self.documents if current else {**self.documents, **self.behind}
         found = [rows[u] for u in uris if u in rows]
         return [d for d in found if include_superseded or d.superseded_at is None]
+
+    async def document_heads(
+        self,
+        org: str,
+        namespace: str,
+        uris: list[str],
+        *,
+        deleted: bool = False,
+        own_write: bool = False,
+    ) -> dict[str, documents_repo.DocumentHead]:
+        found = await _Store.get_many_by_uris(
+            self, org, namespace, uris, include_superseded=deleted, own_write=own_write
+        )
+        return {
+            d.source_uri: documents_repo.DocumentHead(
+                d.version, d.content_sha256, d.user_id, d.revision, d.superseded_at is not None
+            )
+            for d in found
+        }
 
     async def insert_many(
         self,
         rows: list[Any],
         *,
+        admission: Any,
         over: Any,
         retire_older: Any = frozenset(),
         built_from: Any = (),
@@ -171,8 +205,8 @@ def _load(*entries: dict[str, Any], replace: bool = True) -> Any:
 def test_a_second_load_replaces_under_the_clickhouse_authority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when two versions are live after the second load: the flag did not retire
-    the first under the authority where an add keeps it."""
+    """Fails when two versions are live after the second load: it did not retire the
+    first."""
     store = _Store(monkeypatch)
     _load(_entry(), _entry("doc-b"))
     out = _load(_entry(content="second text"), _entry("doc-b", content="second text"))
@@ -284,18 +318,86 @@ def test_a_changed_source_link_alone_rewrites(
     }
 
 
+@pytest.mark.parametrize(
+    "original",
+    [
+        {"blob_path": "f" * 64, "blob_erased_at": datetime(2024, 5, 1, 10)},
+        {"blob_content_type": "application/pdf", "original_filename": "a.pdf"},
+    ],
+    ids=["erased", "content-type-without-bytes"],
+)
+@pytest.mark.parametrize("guarded", [False, True], ids=["unguarded", "guarded"])
+def test_an_entry_sends_no_original_to_compare(
+    monkeypatch: pytest.MonkeyPatch, original: dict[str, Any], guarded: bool
+) -> None:
+    """Fails when a reload re-embeds an unguarded entry whose fields its live document
+    holds, for the original the document keeps; a guarded entry, whose write would change
+    that original, is written."""
+    store = _Store(monkeypatch)
+    _load(_entry())
+    store.documents["doc-a"] = store.documents["doc-a"].model_copy(update=original)
+    inserts = store.document_inserts
+    out = _load(_entry(expected_revision=1 if guarded else None))
+    assert out.unchanged == ([] if guarded else ["doc-a"])
+    assert store.document_inserts == inserts + guarded
+
+
+@pytest.mark.parametrize("under_the_claim", [False, True], ids=["before-the-claim", "under-it"])
+def test_a_guarded_entry_reads_the_chunks_that_landed(
+    monkeypatch: pytest.MonkeyPatch, under_the_claim: bool
+) -> None:
+    """Fails when a guarded entry decides on a chunk read a lagging replica served: one
+    its document holds, on a replica the document's chunks have not reached, answers
+    `conflict` rather than `unchanged`, before its source's claim or under it."""
+    store = _Store(monkeypatch)
+    _load(_entry())
+    live_versions = store.live_versions_by_uri
+
+    async def lagging(
+        org: str, namespace: str, uris: list[str], *, embedding_model: str
+    ) -> dict[str, set[int]]:
+        """The newest row's chunks reach a sequentially consistent read alone."""
+        live = await live_versions(org, namespace, uris, embedding_model=embedding_model)
+        if sequential_reads_active():
+            return live
+        return {u: rest for u, v in live.items() if (rest := v - {store.documents[u].version})}
+
+    monkeypatch.setattr(knowledge_repo, "live_versions_by_uri", lagging)
+    guarded = _entry(content="second text", expected_revision=1)
+    if under_the_claim:  # another load stores the same text while this one embeds
+        embed_many = store.embedder.embed_many
+        landed = False
+
+        async def another_load_lands(texts: list[str]) -> list[list[float]]:
+            nonlocal landed
+            if not landed:
+                landed = True
+                same = [_entry(content="second text")]
+                body = KnowledgeBulkAddInput(org="o", namespace="n", entries=same, replace=True)
+                await from_another_request(kh.handle_knowledge_bulk_add(body))
+            return await embed_many(texts)
+
+        monkeypatch.setattr(store.embedder, "embed_many", another_load_lands)
+    else:  # the first send, whose answer was lost
+        assert _load(guarded).outcomes[0].outcome == "published"
+    out = _load(guarded)
+    assert [(o.outcome, o.revision, o.written) for o in out.outcomes] == [("unchanged", 2, False)]
+    assert out.unchanged == ["doc-a"] and store.document_inserts == 2
+
+
 @pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
-def test_without_the_flag_the_op_is_as_before(
+def test_without_the_flag_every_entry_is_written_and_replaces_its_document(
     monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
     """Fails when a load without the flag skips an entry, names one in `unchanged`, or
-    retires the earlier version under the ClickHouse authority, where an add keeps it."""
+    leaves the earlier version's chunks live under either authority: an entry replaces
+    the document at its address, as an add does."""
     store = _Store(monkeypatch, postgres=postgres)
     _load(_entry(), replace=False)
     out = _load(_entry(), replace=False)
     assert [w.source_uri for w in out.written] == ["doc-a"] and out.unchanged == []
     assert store.document_inserts == 2
-    assert len(store.live("doc-a")) == (1 if postgres else 2)
+    assert store.live("doc-a") == {store.documents["doc-a"].version}
 
 
 def test_a_retry_after_a_lost_answer_leaves_one_live_version(
@@ -324,7 +426,8 @@ def test_a_load_another_load_overtook_retires_its_own_chunks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when two loads of one address leave two versions live in the order where
-    the later one retires before the earlier one's chunks are in."""
+    the later one retires before the earlier one's chunks are in: the later one an older
+    build's, which takes no claim."""
     store = _Store(monkeypatch)
     insert_chunks = store.insert_chunks
     overtaken = False
@@ -336,7 +439,7 @@ def test_a_load_another_load_overtook_retires_its_own_chunks(
             later = KnowledgeBulkAddInput(
                 org="o", namespace="n", entries=[_entry(content="later text")], replace=True
             )
-            await kh.handle_knowledge_bulk_add(later)
+            await from_another_request(kh.handle_knowledge_bulk_add(later))
         return await insert_chunks(rows)
 
     monkeypatch.setattr(knowledge_repo, "insert_chunks", overtaken_insert)
@@ -458,3 +561,20 @@ async def test_the_python_helper_sends_replace_and_source_class(
     assert (sent[0]["replace"], sent[0]["source_class"]) == (True, "imported")
     assert sent[0]["entries"] == entries
     assert "replace" not in sent[1] and "source_class" not in sent[1]
+
+
+def test_an_entry_with_an_access_list_refuses_the_whole_call_before_any_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an entry's access list is dropped and the document written for every
+    reader of the namespace, when the other entries are written, or when the refusal
+    reads the store first or echoes an entry of the list."""
+    store = _Store(monkeypatch)
+    listed = {"emails": ["pat@example.com"], "checked_at": "2030-05-01T12:00:00+00:00"}
+    with pytest.raises(ValidationError) as refused:
+        _load(_entry(), _entry("doc-b", access=listed))
+    detail = refused.value.to_detail()
+    assert (detail["field"], detail["reason"]) == ("source", "access_needs_source")
+    assert detail["message"].startswith("entries[1].access:")
+    assert "pat@example.com" not in json.dumps(detail)
+    assert store.documents == {} and store.chunks == []

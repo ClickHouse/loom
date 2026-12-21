@@ -57,6 +57,27 @@ async def test_key_and_llm_update_can_activate_without_reembedding(dependencies)
 
 
 @pytest.mark.asyncio
+async def test_a_local_llm_save_rechecks_the_host_under_the_lock(dependencies, monkeypatch):
+    setup = setup_input(
+        llm={"provider": "local", "model": "custom:3b", "base_url": "https://models.example/v1"},
+        keys={},
+    )
+    # The host exception can be removed after the probe.
+    monkeypatch.setattr(activation.settings, "model_endpoint_insecure_allowed", "{}")
+    with pytest.raises(HTTPException) as refused:
+        await activation.save_configuration(setup)
+    assert refused.value.status_code == 422
+    activation.write_configuration.assert_not_awaited()
+    monkeypatch.setattr(
+        activation.settings, "model_endpoint_insecure_allowed", '{"models.example":"model server"}'
+    )
+    result = await activation.save_configuration(setup)
+    assert result.state == "active"
+    assert activation.seal_configuration.call_args.args[0].llm == setup.llm
+    activation.rebuild_inventory.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_validation_uses_persisted_credentials_before_replica_refresh(
     dependencies, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -79,7 +100,10 @@ async def test_validation_uses_persisted_credentials_before_replica_refresh(
 @pytest.mark.asyncio
 async def test_a_local_embedder_is_saved_and_queues_a_rebuild(dependencies) -> None:
     # A different embedding space over stored vectors: the save queues a rebuild.
-    setup = setup_input(embedding={"provider": "local", "model": "local:bge-base"})
+    # Picking the local provider sends 384 whatever model is typed.
+    setup = setup_input(
+        embedding={"provider": "local", "model": "local:bge-base", "dimensions": 384}
+    )
     result = await activation.save_configuration(setup)
     assert result.state == "queued"
     activation.validate_providers.assert_awaited_once()
@@ -250,6 +274,8 @@ async def test_only_one_pending_configuration(
     with pytest.raises(HTTPException) as error:
         await activation.save_configuration(setup_input())
     assert error.value.status_code == 409
+    # A failed change waits for an administrator, who can retry or discard it.
+    assert ("discard" in error.value.detail) == (state == "failed")
     activation.write_configuration.assert_not_awaited()
 
 

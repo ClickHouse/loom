@@ -22,7 +22,7 @@ verdict:
   delta it qualifies.
 * `paired_gate` — run health first, then the paired, cluster-resampled
   bootstrap (`bench.bootstrap`) over the majority labels of two arms. Four
-  verdicts:
+  verdicts, the `Verdict` every judged gate gives:
     withheld    an arm has an item with no result, or its share of broken
                 runs is above `failure_limit`: a `WithheldResult`, with the
                 health counts and no accuracy, delta or bound
@@ -33,14 +33,33 @@ verdict:
                 not a null result; outside it the run is under-powered (more
                 n). Under `DEFAULT_BAND_PP` the reason says the band was not
                 measured for the run and sorts the distance as neither.
+  A verdict of several parts is the worst of theirs (`worst`): withheld, then
+  fail, unresolved and pass.
   An item unusable in either arm leaves both denominators, and the excluded
   count prints with every result (`printed_lines`).
+* Few clusters — the percentile bootstrap undercovers with a handful of
+  clusters. A gate called with `confirm_few_clusters=FEW_CLUSTERS` keeps a pass
+  or fail over fewer clusters only when a paired sign-flip test over the
+  cluster means agrees (one-sided p < 0.025), and records the t(G − 1)
+  interval beside the bootstrap one (`small_sample`). The default, 0, leaves
+  the verdict and the record as they were.
+* `paired_score_gate` — the same gate over fractional item scores (a rubric
+  mean, or `mean_labels` over repeats): the item value is the mean of its
+  scores, a None score is a judge error, and there is no calibration.
 * `JudgeCalibration` — the judge's TPR/FPR measured once on known-correct and
   known-wrong answers (`bench/judge_calibration.py`). Observed accuracy is
   `TPR·p + FPR·(1−p)`, so a paired delta is attenuated by Youden's
   `J = TPR − FPR`; the corrected delta is `Δ/J` and its interval carries the
   calibration set's own sampling variance (delta method), so the gate uses a
   variance-corrected threshold.
+* `parity_thresholds` — the parity replay's coverage and retrieval thresholds,
+  which live in the SDK package (`loom.parity.thresholds`), for a bench that
+  gates on them itself; `baseline_replay` gates through `loom.parity.report`,
+  which reads the same module.
+* `judged_set_size` — the questions a gate at a margin needs under a judge of
+  Youden's J, `ceil(12250 / (margin_pp² · J²))`: 250 at a 7-point margin and
+  490 at 5 with a perfect judge. No gate runs under a judge below
+  `JUDGE_J_FLOOR` (`JudgeFloorError`).
 
 Pure Python, deterministic under `seed`, no numpy; safe to import from a
 bench run as a script (`python bench/x.py`) or as a module.
@@ -51,16 +70,31 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
+from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from types import ModuleType
+from typing import Any, ClassVar, Final, Literal, get_args
 
 try:
-    from bench.bootstrap import BootResult, paired_bootstrap
+    from bench.bootstrap import (
+        BootResult,
+        cluster_means,
+        paired_bootstrap,
+        paired_sign_flip,
+        t_interval,
+    )
 except ModuleNotFoundError:  # `python bench/<runner>.py` puts bench/ on sys.path
-    from bootstrap import BootResult, paired_bootstrap  # type: ignore[no-redef]
+    from bootstrap import (  # type: ignore[no-redef]
+        BootResult,
+        cluster_means,
+        paired_bootstrap,
+        paired_sign_flip,
+        t_interval,
+    )
 
 JUDGED = ("CORRECT", "WRONG")
 
@@ -70,6 +104,44 @@ JUDGED = ("CORRECT", "WRONG")
 DEFAULT_BAND_PP = 4.0
 DEFAULT_FAILURE_LIMIT = 0.05
 GATE_REPEATS = 3
+
+# Below this many clusters a percentile bootstrap interval is too narrow to
+# carry a verdict alone; a clustered gate passes it as `confirm_few_clusters`.
+FEW_CLUSTERS = 50
+# The one-sided sign-flip p-value below which it confirms a pass or fail: the
+# one-sided half of the two-sided 95% interval the verdict reads.
+SIGN_FLIP_ALPHA = 0.025
+
+# The verdicts a judged gate gives. Records store them as plain strings.
+Verdict = Literal["pass", "fail", "unresolved", "withheld"]
+VERDICTS: Final[tuple[Verdict, ...]] = get_args(Verdict)
+# A verdict of several parts is the worst of theirs, in this order (`worst`).
+WORST_FIRST: Final[tuple[Verdict, ...]] = ("withheld", "fail", "unresolved", "pass")
+# No gate runs under a judge whose measured Youden J is below this.
+JUDGE_J_FLOOR: Final = 0.6
+# n · margin² · J² for a paired binary non-inferiority test at a discordance
+# near 0.2: 250 questions at a 7-point margin under a perfect judge, 250 · 7².
+_JUDGED_SET_BASE: Final = Fraction(12250)
+
+
+class JudgeFloorError(ValueError):
+    """A judge below JUDGE_J_FLOOR: no gate runs."""
+
+
+def judged_set_size(j: float, margin_pp: float) -> int:
+    """Questions a gate at `margin_pp` points needs under a judge of Youden `j`:
+    ceil(12250 / (margin_pp² · j²)), 250 at 7 points and 490 at 5 with a perfect
+    judge. Exact over the decimal values, so 2 points at j = 0.7 is 6250, not 6251."""
+    if not margin_pp > 0:
+        raise ValueError(f"margin {margin_pp} points: give the positive margin the plan states")
+    if not j <= 1:
+        raise ValueError(f"judge J {j} is above 1")
+    if not j >= JUDGE_J_FLOOR:
+        raise JudgeFloorError(
+            f"judge J {j:.2f} is below the {JUDGE_J_FLOOR} floor: no gate runs below it"
+        )
+    jj, mm = Fraction(str(j)), Fraction(str(margin_pp))
+    return math.ceil(_JUDGED_SET_BASE / (mm * mm * jj * jj))
 
 
 # ---------------------------------------------------------------- labels
@@ -145,6 +217,16 @@ def split_labels(cell: str, sep: str = "|") -> list[str]:
     """`repeat_labels` CSV cell (`CORRECT|WRONG|CORRECT`) back to a list;
     an empty cell is no repeats."""
     return [p for p in (cell or "").split(sep) if p]
+
+
+def mean_labels(labels: Sequence[str]) -> float | None:
+    """Share of CORRECT among an item's judged labels, errors left out; None
+    when no run was judged. The item's score for the mean over repeats that
+    `paired_score_gate` reads beside the majority gate."""
+    judged = [lb for lb in (normalize_label(x) for x in labels) if lb in JUDGED]
+    if not judged:
+        return None
+    return sum(lb == "CORRECT" for lb in judged) / len(judged)
 
 
 # ---------------------------------------------------------------- calibration
@@ -311,7 +393,7 @@ class WithheldResult:
     health_b: RunHealth
     failure_limit: float
     reason: str
-    verdict: str = "withheld"
+    verdict: Verdict = "withheld"
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -329,6 +411,9 @@ class WithheldResult:
 
 @dataclass(frozen=True)
 class GateResult:
+    # What each item enters the comparison as, named in the printed header.
+    item_values: ClassVar[str] = "majority labels"
+
     n: int
     clusters: int
     repeats_a: int
@@ -345,7 +430,7 @@ class GateResult:
     flip_rate_b: float | None
     band_pp: float
     min_delta_pp: float
-    verdict: str  # pass | fail | unresolved; a withheld pair is a `WithheldResult`
+    verdict: Verdict  # pass | fail | unresolved; a withheld pair is a `WithheldResult`
     reason: str
     excluded: int
     health_a: RunHealth
@@ -366,6 +451,13 @@ class GateResult:
     # Provenance: the resampling that produced the interval.
     resamples: int = 0
     seed: int = 0
+    # Set only when the few-cluster rule applied (0 < clusters <
+    # confirm_few_clusters): {"clusters", "side", "p", "confirms", "t_lb",
+    # "t_ub"}. `side` is "greater" for a pass and "less" for a fail, and with
+    # `p` and `confirms` is None when the bootstrap verdict was unresolved.
+    # `t_lb`/`t_ub` are the t(G − 1) interval of the observed cluster means in
+    # pp, None with one cluster.
+    small_sample: dict[str, Any] | None = None
 
     @property
     def straddles(self) -> bool:
@@ -383,6 +475,10 @@ class GateResult:
     def as_dict(self) -> dict[str, Any]:
         record = asdict(self)
         del record["keys"]
+        if self.small_sample is None:
+            # Absent rather than null: a gate the few-cluster rule did not
+            # apply to writes the record every harness wrote before the rule.
+            del record["small_sample"]
         return {
             **record,
             "discordance": self.discordance,
@@ -399,7 +495,7 @@ class GateResult:
         out = [
             *self.health_lines(),
             f"gate: n={self.n} clusters={self.clusters} repeats A={self.repeats_a} "
-            f"B={self.repeats_b} (majority labels)",
+            f"B={self.repeats_b} ({self.item_values})",
             f"  accuracy A {100 * self.accuracy_a:.2f}  B {100 * self.accuracy_b:.2f}  "
             f"delta {self.delta_pp:+.2f} pp  95% CI [{self.lb_pp:+.2f}, {self.ub_pp:+.2f}]  "
             f"W/T/L {self.wins}/{self.ties}/{self.losses}",
@@ -421,8 +517,49 @@ class GateResult:
                 f"delta {st['delta_pp']:+.2f} pp  CI [{st['lb_pp']:+.2f}, {st['ub_pp']:+.2f}]  "
                 f"discordance {'-' if disc is None else f'{100 * disc:.1f}%'}  {st['verdict']}"
             )
+        if self.small_sample:
+            out.append(_small_sample_line(self.small_sample))
         out.append(f"  VERDICT {self.verdict.upper()} — {self.reason}")
         return out
+
+
+@dataclass(frozen=True)
+class ScoreGateResult(GateResult):
+    """A `GateResult` over fractional item scores: `accuracy_a`/`accuracy_b`
+    hold mean scores, and there are no flip rates, calibration or stable block."""
+
+    item_values: ClassVar[str] = "mean scores"
+
+    @property
+    def discordance(self) -> float | None:
+        """None: two fractional scores of an item almost always differ, so the
+        share that differ says nothing about label flips."""
+        return None
+
+
+def _small_sample_line(small: Mapping[str, Any]) -> str:
+    g = small["clusters"]
+    if small["p"] is None:
+        test = "no pass or fail for a sign-flip test to confirm"
+    else:
+        outcome = "confirms" if small["confirms"] else "does not confirm"
+        verdict = "pass" if small["side"] == "greater" else "fail"
+        test = f"sign-flip p={small['p']:.3g} {outcome} the {verdict}"
+    if small["t_lb"] is None:
+        t = "no t interval from one cluster"
+    else:
+        t = f"t({g - 1}) 95% CI [{small['t_lb']:+.2f}, {small['t_ub']:+.2f}]"
+    return f"  few clusters (G={g}): {test} | {t}"
+
+
+def worst(verdicts: Iterable[str]) -> Verdict:
+    """The worst of `verdicts` (`WORST_FIRST`); `pass` of none. A string outside
+    `VERDICTS` raises."""
+    given = set(verdicts)
+    unknown = given - set(VERDICTS)
+    if unknown:
+        raise ValueError(f"not a verdict: {sorted(unknown)}")
+    return next((v for v in WORST_FIRST if v in given), "pass")
 
 
 def verdict_for(
@@ -432,7 +569,7 @@ def verdict_for(
     *,
     band_pp: float,
     min_delta_pp: float = 0.0,
-) -> tuple[str, str]:
+) -> tuple[Verdict, str]:
     """pass / fail / unresolved with the reason the record quotes. Pass and
     fail read the interval alone. An unresolved reason states the delta and
     the distance the band is compared with, `|delta - threshold|`."""
@@ -465,6 +602,20 @@ def verdict_for(
     )
 
 
+def parity_thresholds() -> ModuleType:
+    """The parity replay's coverage and retrieval thresholds, which live in the SDK package
+    (`loom.parity.thresholds`), for a bench that gates on them itself: the replay harness
+    gates through `loom.parity.report`, which reads the same module, so every gate on a
+    replay uses one copy. Imported on first use, so a bench that never asks imports no
+    SDK."""
+    try:
+        from loom.parity import thresholds
+    except ModuleNotFoundError:  # `python bench/<runner>.py` without the SDK installed
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk" / "python"))
+        from loom.parity import thresholds
+    return thresholds
+
+
 def paired_gate(
     a: Mapping[Any, Sequence[str]],
     b: Mapping[Any, Sequence[str]],
@@ -479,6 +630,7 @@ def paired_gate(
     broken_a: Mapping[Any, str] | None = None,
     broken_b: Mapping[Any, str] | None = None,
     failure_limit: float = DEFAULT_FAILURE_LIMIT,
+    confirm_few_clusters: int = 0,
     _stable_only: bool = False,
 ) -> GateResult | WithheldResult:
     """Validate run health before comparing arm B against arm A.
@@ -494,27 +646,18 @@ def paired_gate(
     items that stay. Judged repeats still outvote errors. `clusters[key]` groups
     correlated items for resampling. `failure_limit` is the largest share of
     broken runs an arm may have: a policy value, 0.05 by default, that stored
-    outputs bracket and do not fix (the methodology's run-health section)."""
-    if not 0 <= failure_limit <= 1:
-        raise ValueError("failure_limit must be a finite share between 0 and 1")
-    inventory = list(
-        dict.fromkeys([*(expected or ()), *a, *b, *(broken_a or {}), *(broken_b or {})])
+    outputs bracket and do not fix (the methodology's run-health section).
+    `confirm_few_clusters` turns on the few-cluster rule (`_confirm_few_clusters`)
+    for a gate over fewer clusters than it; 0, the default, leaves it off."""
+    health = _paired_health(
+        a, b, expected=expected, broken_a=broken_a, broken_b=broken_b, failure_limit=failure_limit
     )
-    health_a, drop_a = _run_health(a, inventory, broken_a or {})
-    health_b, drop_b = _run_health(b, inventory, broken_b or {})
-    excluded = drop_a | drop_b
-    reason = ""
-    if health_a.unfinished or health_b.unfinished:
-        reason = "an arm has unfinished items"
-    elif not inventory or len(excluded) == len(inventory):
-        reason = "no usable paired items"
-    elif any(h.broken_share > failure_limit for h in (health_a, health_b)):
-        reason = "an arm's broken-run share exceeds the failure limit"
-    if reason:
-        return WithheldResult(len(excluded), health_a, health_b, failure_limit, reason)
+    if isinstance(health, WithheldResult):
+        return health
+    health_a, health_b, excluded = health
     keys = [k for k in a if k not in excluded]
+    cl = _cluster_keys(keys, clusters)
     deltas: list[float] = []
-    cl: list[str] = []
     ca_total = 0.0
     cb_total = 0.0
     for k in keys:
@@ -523,7 +666,6 @@ def paired_gate(
         ca_total += ca
         cb_total += cb
         deltas.append(cb - ca)
-        cl.append(str(clusters.get(k, k)) if clusters is not None else str(k))
     n = len(deltas)
     boot: BootResult = (
         paired_bootstrap(deltas, cl, resamples=resamples, seed=seed)
@@ -545,6 +687,20 @@ def paired_gate(
     verdict, reason = verdict_for(v_delta, v_lb, v_ub, band_pp=band_pp, min_delta_pp=min_delta_pp)
     if calibration is not None:
         reason = "judge-calibrated: " + reason
+    shift = min_delta_pp / 100
+    if calibration is not None and calibration.youden > 0:
+        # The verdict reads the calibrated delta, observed / J, so the observed
+        # cluster means are tested against the threshold times J.
+        shift *= calibration.youden
+    verdict, reason, small_sample = _confirm_few_clusters(
+        verdict,
+        reason,
+        deltas,
+        cl,
+        n_clusters=boot.clusters,
+        confirm_few_clusters=confirm_few_clusters,
+        shift=shift,
+    )
     unstable = [k for k in keys if is_unstable(list(a[k])) or is_unstable(list(b[k]))]
     stable_block: dict[str, Any] | None = None
     if unstable and not _stable_only:
@@ -559,6 +715,7 @@ def paired_gate(
             resamples=resamples,
             seed=seed,
             failure_limit=failure_limit,
+            confirm_few_clusters=confirm_few_clusters,
             _stable_only=True,
         ).as_dict()
     return GateResult(
@@ -590,7 +747,190 @@ def paired_gate(
         stable=stable_block,
         resamples=boot.resamples,
         seed=seed,
+        small_sample=small_sample,
     )
+
+
+def paired_score_gate(
+    a: Mapping[Any, Sequence[float | None]],
+    b: Mapping[Any, Sequence[float | None]],
+    *,
+    clusters: Mapping[Any, str] | None = None,
+    band_pp: float = DEFAULT_BAND_PP,
+    min_delta_pp: float = 0.0,
+    resamples: int = 10_000,
+    seed: int = 7,
+    expected: Iterable[Any] | None = None,
+    broken_a: Mapping[Any, str] | None = None,
+    broken_b: Mapping[Any, str] | None = None,
+    failure_limit: float = DEFAULT_FAILURE_LIMIT,
+    confirm_few_clusters: int = 0,
+) -> GateResult | WithheldResult:
+    """`paired_gate` over fractional item scores (0–1), arm B against arm A.
+
+    `a[key]` / `b[key]` are the item's per-run scores, None for a run whose
+    judge call failed. Run health is `paired_gate`'s, read off the scores as
+    labels (a score is a judged run, None an errored one), so the broken,
+    unfinished and failure-limit rules are the same. The item enters as the
+    mean of its scores, and the interval is the paired bootstrap of B − A.
+    There is no judge calibration: its TPR/FPR correction is defined for
+    binary labels only."""
+    health = _paired_health(
+        _scores_as_labels(a),
+        _scores_as_labels(b),
+        expected=expected,
+        broken_a=broken_a,
+        broken_b=broken_b,
+        failure_limit=failure_limit,
+    )
+    if isinstance(health, WithheldResult):
+        return health
+    health_a, health_b, excluded = health
+    # Run health withholds a pair with no usable item, so `keys` is not empty.
+    keys = [k for k in a if k not in excluded]
+    cl = _cluster_keys(keys, clusters)
+    scores_a = [_mean_score(a[k]) for k in keys]
+    scores_b = [_mean_score(b[k]) for k in keys]
+    deltas = [sb - sa for sa, sb in zip(scores_a, scores_b, strict=True)]
+    boot = paired_bootstrap(deltas, cl, resamples=resamples, seed=seed)
+    raw = (100.0 * boot.mean, 100.0 * boot.lb, 100.0 * boot.ub)
+    verdict, reason = verdict_for(*raw, band_pp=band_pp, min_delta_pp=min_delta_pp)
+    verdict, reason, small_sample = _confirm_few_clusters(
+        verdict,
+        reason,
+        deltas,
+        cl,
+        n_clusters=boot.clusters,
+        confirm_few_clusters=confirm_few_clusters,
+        shift=min_delta_pp / 100,
+    )
+    n = len(keys)
+    return ScoreGateResult(
+        excluded=len(excluded),
+        health_a=health_a,
+        health_b=health_b,
+        failure_limit=failure_limit,
+        keys=tuple(keys),
+        n=n,
+        clusters=boot.clusters,
+        repeats_a=max((len(v) for v in a.values()), default=0),
+        repeats_b=max((len(v) for v in b.values()), default=0),
+        accuracy_a=round(sum(scores_a) / n, 4),
+        accuracy_b=round(sum(scores_b) / n, 4),
+        delta_pp=round(raw[0], 2),
+        lb_pp=round(raw[1], 2),
+        ub_pp=round(raw[2], 2),
+        wins=boot.wins,
+        ties=boot.ties,
+        losses=boot.losses,
+        flip_rate_a=None,
+        flip_rate_b=None,
+        band_pp=float(band_pp),
+        min_delta_pp=float(min_delta_pp),
+        verdict=verdict,
+        reason=reason,
+        resamples=boot.resamples,
+        seed=seed,
+        small_sample=small_sample,
+    )
+
+
+def _paired_health(
+    a: Mapping[Any, Sequence[str]],
+    b: Mapping[Any, Sequence[str]],
+    *,
+    expected: Iterable[Any] | None,
+    broken_a: Mapping[Any, str] | None,
+    broken_b: Mapping[Any, str] | None,
+    failure_limit: float,
+) -> WithheldResult | tuple[RunHealth, RunHealth, set[Any]]:
+    """Both arms' run health over the inventory: a `WithheldResult` when the
+    pair cannot be compared, else each arm's health and the items either arm
+    left unusable."""
+    if not 0 <= failure_limit <= 1:
+        raise ValueError("failure_limit must be a finite share between 0 and 1")
+    inventory = list(
+        dict.fromkeys([*(expected or ()), *a, *b, *(broken_a or {}), *(broken_b or {})])
+    )
+    health_a, drop_a = _run_health(a, inventory, broken_a or {})
+    health_b, drop_b = _run_health(b, inventory, broken_b or {})
+    excluded = drop_a | drop_b
+    reason = ""
+    if health_a.unfinished or health_b.unfinished:
+        reason = "an arm has unfinished items"
+    elif not inventory or len(excluded) == len(inventory):
+        reason = "no usable paired items"
+    elif any(h.broken_share > failure_limit for h in (health_a, health_b)):
+        reason = "an arm's broken-run share exceeds the failure limit"
+    if reason:
+        return WithheldResult(len(excluded), health_a, health_b, failure_limit, reason)
+    return health_a, health_b, excluded
+
+
+def _cluster_keys(keys: Sequence[Any], clusters: Mapping[Any, str] | None) -> list[str]:
+    """Each item's cluster for resampling; without `clusters` an item is its own."""
+    if clusters is None:
+        return [str(k) for k in keys]
+    return [str(clusters.get(k, k)) for k in keys]
+
+
+def _confirm_few_clusters(
+    verdict: Verdict,
+    reason: str,
+    deltas: Sequence[float],
+    cl: Sequence[str],
+    *,
+    n_clusters: int,
+    confirm_few_clusters: int,
+    shift: float,
+) -> tuple[Verdict, str, dict[str, Any] | None]:
+    """The few-cluster rule, read after `verdict_for`. Over 0 < n_clusters <
+    `confirm_few_clusters` clusters, a pass stands only when the paired
+    sign-flip test says the cluster means are above `shift` (a fail: below it)
+    with p < SIGN_FLIP_ALPHA; otherwise the verdict turns unresolved. Returns
+    the verdict, its reason and the `small_sample` block, None when the rule
+    does not apply."""
+    if not 0 < n_clusters < confirm_few_clusters:
+        return verdict, reason, None
+    means = cluster_means(deltas, cl)
+    side: Literal["greater", "less"] | None = None
+    if verdict == "pass":
+        side = "greater"
+    elif verdict == "fail":
+        side = "less"
+    p = None if side is None else paired_sign_flip(means, shift=shift, side=side)
+    confirms = None if p is None else p < SIGN_FLIP_ALPHA
+    t_lb = t_ub = None
+    if n_clusters > 1:
+        lo, hi = t_interval(means)
+        t_lb, t_ub = round(100 * lo, 2), round(100 * hi, 2)
+    small_sample = {
+        "clusters": n_clusters,
+        "side": side,
+        "p": p,
+        "confirms": confirms,
+        "t_lb": t_lb,
+        "t_ub": t_ub,
+    }
+    if confirms is False:
+        reason = (
+            f"few clusters (G={n_clusters}): sign-flip p={p:.3g} does not confirm the {verdict}"
+        )
+        verdict = "unresolved"
+    return verdict, reason, small_sample
+
+
+def _scores_as_labels(scores: Mapping[Any, Sequence[float | None]]) -> dict[Any, list[str]]:
+    """Per-run scores as the labels run health reads: a score is a judged run
+    (any judged label will do), None an errored one."""
+    return {k: ["ERROR" if s is None else "CORRECT" for s in v] for k, v in scores.items()}
+
+
+def _mean_score(scores: Sequence[float | None]) -> float:
+    """The mean of an item's judged scores; run health has left out an item
+    with none."""
+    judged = [float(s) for s in scores if s is not None]
+    return sum(judged) / len(judged)
 
 
 def band_from_null(result: GateResult | WithheldResult) -> float:
@@ -704,6 +1044,7 @@ def gate_from_args(
     expected: Iterable[Any] | None = None,
     broken_a: Mapping[Any, str] | None = None,
     broken_b: Mapping[Any, str] | None = None,
+    confirm_few_clusters: int = 0,
 ) -> GateResult | WithheldResult:
     """`paired_gate` with the shared flags read off the parsed namespace."""
     band = float(getattr(args, f"{prefix}_band", DEFAULT_BAND_PP) or DEFAULT_BAND_PP)
@@ -721,6 +1062,7 @@ def gate_from_args(
         broken_a=broken_a,
         broken_b=broken_b,
         failure_limit=getattr(args, f"{prefix}_failure_limit", DEFAULT_FAILURE_LIMIT),
+        confirm_few_clusters=confirm_few_clusters,
     )
 
 
@@ -776,11 +1118,19 @@ __all__ = [
     "ASK_MEASUREMENT_FIELDS",
     "DEFAULT_BAND_PP",
     "DEFAULT_FAILURE_LIMIT",
+    "FEW_CLUSTERS",
     "GATE_REPEATS",
     "GateResult",
+    "JUDGE_J_FLOOR",
     "JudgeCalibration",
+    "JudgeFloorError",
     "RunHealth",
     "SEARCH_MEASUREMENT_FIELDS",
+    "SIGN_FLIP_ALPHA",
+    "ScoreGateResult",
+    "VERDICTS",
+    "Verdict",
+    "WORST_FIRST",
     "WithheldResult",
     "add_gate_arguments",
     "agreement",
@@ -790,13 +1140,18 @@ __all__ = [
     "group_by",
     "identical_share",
     "is_unstable",
+    "judged_set_size",
     "labels_by_key",
     "majority_label",
+    "mean_labels",
     "measurement_fields",
     "normalize_label",
     "paired_gate",
+    "paired_score_gate",
+    "parity_thresholds",
     "parse_calibration",
     "printed_lines",
     "split_labels",
     "verdict_for",
+    "worst",
 ]

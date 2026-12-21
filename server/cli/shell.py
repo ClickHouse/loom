@@ -6,54 +6,111 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import sys
 import unicodedata
-import urllib.error
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from server.cli._client import (
-    DEFAULT_BASE_URL,
-    default_base_url,
+    add_client_options,
+    connect,
     error_line,
     jwt_claims,
+    not_signed_in,
+    print_notes,
     refused_for_agent,
-    resolve_token,
+    renewed,
+    run_notes,
+    server_shown,
+)
+from server.cli._ingest_http import check_op
+from server.cli._ingest_sessions import (
+    Tally,
+    finish_import,
+    import_target,
+    import_turns,
+    ingest_jsonl_file,
+    ingest_mode,
+    interrupted,
+    new_batch_id,
+    no_token,
+    prepare_args,
+    run_sessions,
+    run_undo,
 )
 from server.cli._paths import write_private
-from server.cli._transcript_exports import redact_secrets
-from server.cli._transcripts import (
-    discover_sessions,
-    filter_by_retention,
-    find_project_sessions,
-    format_bytes,
-    parse_jsonl_session,
-)
+from server.cli._transcript_exports import ExportTurn
+from server.cli._transcripts import CLIENT_IDS
+from server.cli._transcripts.model import turn_msg_ids
+from server.core.http_redirects import drop_location
+
+# Skipped namespaces named one to a line; the rest are counted.
+_SKIPPED_NAMED = 20
 
 
 def _cmd_memory_search(args: argparse.Namespace) -> int:
     """Run memory.search from the shell.
 
-    Default: human-readable list. With --json-agent: a self-describing
+    Default: human-readable list, then what the answer left out. With --json: the op's
+    answer. With --json-agent: a self-describing
     {"command": "search", "query": ..., "results": [...]} envelope for
     line-oriented-JSON pipelines.
     """
     import asyncio
-    import json as _json
     import sys
 
     import httpx
 
-    token, source = resolve_token(args.token)
+    token, source = connect(args, own_client=True)
     if refused_for_agent(source):
         return 2
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     # The token's org: authz checks the body's org against it.
-    org = args.org or str(jwt_claims(token).get("org") or "") or "dev"
-    body = {
+    body = _search_body(args, args.org or str(jwt_claims(token).get("org") or "") or "dev")
+
+    async def _go() -> int:
+        hooks = {"response": [drop_location]}
+        async with httpx.AsyncClient(timeout=30.0, event_hooks=hooks) as client:
+            try:
+                r = await _search_post(client, args.server_url, body, headers, token)
+            except httpx.HTTPError as e:  # refused, timed out, dropped
+                shown = server_shown(args.server_url)
+                print(
+                    f"  ✗ memory.search: no answer from {shown} ({type(e).__name__})",
+                    file=sys.stderr,
+                )
+                return 1
+            if r.status_code != 200:
+                line = error_line(r.status_code, r.reason_phrase, r.content)
+                print(f"  ✗ memory.search returned {line}", file=sys.stderr)
+                if r.status_code == 401 and not token:
+                    print(not_signed_in(args), file=sys.stderr)
+                return 1
+            try:
+                data = r.json()
+            except ValueError:
+                data = None
+            if not isinstance(data, dict):
+                shown = server_shown(args.server_url)
+                print(
+                    f"  ✗ memory.search: {shown} did not answer a JSON object",
+                    file=sys.stderr,
+                )
+                return 1
+            if _filter_not_applied(args, data):
+                return 1
+            _print_answer(data, args)
+            return 0
+
+    return asyncio.run(_go())
+
+
+def _search_body(args: argparse.Namespace, org: str) -> dict[str, Any]:
+    """The memory.search request: a filter, a scope or `explain` only with its flag."""
+    body: dict[str, Any] = {
         "org": org,
         "namespace": args.namespace,
         "agent": args.agent,
@@ -64,73 +121,242 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
     }
     if args.namespace_scope:
         body["namespace_scope"] = args.namespace_scope
-
-    async def _go() -> int:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            try:
-                r = await client.post(
-                    f"{args.server_url}/v1/memory.search",
-                    json=body,
-                    headers=headers,
-                )
-            except httpx.HTTPError as e:  # refused, timed out, dropped
-                print(
-                    f"  ✗ memory.search: no answer from {args.server_url} ({type(e).__name__})",
-                    file=sys.stderr,
-                )
-                return 1
-            if r.status_code != 200:
-                line = error_line(r.status_code, r.reason_phrase, r.content)
-                print(f"  ✗ memory.search returned {line}", file=sys.stderr)
-                return 1
-            try:
-                data = r.json()
-            except ValueError:
-                data = None
-            if not isinstance(data, dict):
-                print(
-                    f"  ✗ memory.search: {args.server_url} did not answer a JSON object",
-                    file=sys.stderr,
-                )
-                return 1
-            results = [h for h in data.get("results") or [] if isinstance(h, dict)]
-            taken_up = [h for h in data.get("taken_up_results") or [] if isinstance(h, dict)]
-            if args.json_agent:
-                envelope = {
-                    "command": "search",
-                    "query": args.query,
-                    "namespace": args.namespace,
-                    "results": [_agent_hit(h) for h in results],
-                    "taken_up_results": [
-                        {**_agent_hit(h), "author": h.get("author", "")} for h in taken_up
-                    ],
-                }
-                print(_json.dumps(envelope, indent=2))
-                return 0
-            if not results and not taken_up:
-                print("  (no hits)")
-                return 0
-            if results:
-                print(f"  {len(results)} hit(s) for {args.query!r}:")
-            else:
-                print(f"  (no hits in {_one_line(args.namespace)})")
-            for i, h in enumerate(results, 1):
-                src = h.get("source", "fact")
-                src_tag = "" if src == "fact" else f"[{src}] "
-                key = h.get("memory_key", "")
-                excerpt = (h.get("content_excerpt") or "").replace("\n", " ")[:160]
-                sim = h.get("similarity", 0.0)
-                print(f"  {i:2d}. {src_tag}{key}  (sim={sim:.3f})")
-                print(f"      {excerpt}")
-            _print_taken_up(taken_up)
-            return 0
-
-    return asyncio.run(_go())
+    if args.reviewed_only:
+        # A namespace's default body tier may be one the filter refuses; the command
+        # prints memory rows.
+        body |= {"reviewed_only": True, "bodies": "full"}
+    if args.since:
+        body["since"] = args.since
+    if args.until:
+        body["until"] = args.until
+    if args.tags:
+        body["tags"] = list(args.tags)
+    if args.memory_type:
+        body["memory_type"] = args.memory_type
+    if args.explain:
+        body["explain"] = True
+    return body
 
 
-def _agent_hit(h: dict[str, Any]) -> dict[str, Any]:
-    """One hit of the `--json-agent` envelope."""
-    return {
+def _print_answer(data: dict[str, Any], args: argparse.Namespace) -> None:
+    """The answer in the form the flags chose: the op's answer as served (`--json`), the
+    agent envelope (`--json-agent`), or the text with its notes on standard error. The
+    two JSON forms hold the notes, so they print nothing on standard error."""
+    import json
+
+    if args.json:
+        print(json.dumps(data, indent=2, sort_keys=True))
+        return
+    results = [h for h in data.get("results") or [] if isinstance(h, dict)]
+    taken_up = [h for h in data.get("taken_up_results") or [] if isinstance(h, dict)]
+    if args.json_agent:
+        envelope = {
+            "command": "search",
+            "query": args.query,
+            "namespace": args.namespace,
+            "results": [_agent_hit(h, args.explain) for h in results],
+            "taken_up_results": [
+                {**_agent_hit(h, args.explain), "author": h.get("author", "")} for h in taken_up
+            ],
+            **_left_out(data),
+        }
+        print(json.dumps(envelope, indent=2))
+        return
+    _print_text(data, results, taken_up, args)
+
+
+def _print_text(
+    data: dict[str, Any],
+    results: list[dict[str, Any]],
+    taken_up: list[dict[str, Any]],
+    args: argparse.Namespace,
+) -> None:
+    """The text form. Standard output: the line of an abstaining answer, the hits, then
+    the namespaces the search did not read. Standard error, after them: the fields the
+    server did not apply and what the answer is missing (`print_notes`)."""
+    if data.get("abstain") is True:
+        reason = _one_line(data.get("abstain_reason"))[:200]
+        nearest = ": the hits below are the nearest memories, not matches." if results else "."
+        print(f"  No confident match{f' ({reason})' if reason else ''}{nearest}")
+    if not results and not taken_up:
+        print("  (no hits)")
+    else:
+        _print_home(results, args)
+        _print_taken_up(taken_up, args.explain)
+    skipped = _strings(data, "namespaces_skipped")
+    for namespace in skipped[:_SKIPPED_NAMED]:
+        print(f"  Not searched: {_one_line(namespace)}")
+    if len(skipped) > _SKIPPED_NAMED:
+        print(f"  and {len(skipped) - _SKIPPED_NAMED} more")
+    if skipped:
+        print("  Pass a namespace above as --namespace to search it.")
+    print_notes(data)
+
+
+def _strings(data: dict[str, Any], name: str) -> list[str]:
+    """The answer's list `name`, in its order: an entry that is not a string is skipped,
+    and a value that is not a list reads as empty."""
+    value = data.get(name)
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _left_out(data: dict[str, Any]) -> dict[str, Any]:
+    """The `--json-agent` envelope's keys for what the answer skipped, could not match
+    with confidence, fell back on or did not apply, each only when the answer has it."""
+    out: dict[str, Any] = {}
+    if skipped := _strings(data, "namespaces_skipped"):
+        out["namespaces_skipped"] = skipped
+    if data.get("abstain") is True:
+        out["abstain"] = True
+        out["abstain_code"] = data.get("abstain_code") or ""
+        out["abstain_reason"] = data.get("abstain_reason") or ""
+    if degraded := _strings(data, "degraded"):
+        out["degraded"] = degraded
+    if ignored := _strings(data, "ignored_args"):
+        out["ignored_args"] = ignored
+    return out
+
+
+def _why(hit: dict[str, Any], explain: bool) -> str:
+    """Why a hit ranked where it did, as `loom_search` words it (`why_note`); "" without
+    `--explain` or with nothing to explain. The import loads the operation registry, so
+    it happens only with the flag."""
+    if not explain:
+        return ""
+    from server.transport.mcp_tools import why_note
+
+    return why_note(hit)
+
+
+async def _search_post(
+    client: Any, server_url: str, body: dict[str, Any], headers: dict[str, str], token: str
+) -> Any:
+    """POST memory.search. A 401 to a `loom login` session's token is answered by one
+    refresh and one resend; the second answer stands."""
+    import asyncio
+
+    url = f"{server_url}/v1/memory.search"
+    r = await client.post(url, json=body, headers=headers)
+    if r.status_code == 401 and (newer := await asyncio.to_thread(renewed, token, url)):
+        headers["Authorization"] = f"Bearer {newer}"
+        r = await client.post(url, json=body, headers=headers)
+    return r
+
+
+# The filter flags whose field a server that does not know it answers without.
+_FILTER_FLAGS = (("reviewed_only", "--reviewed-only"), ("since", "--since"), ("until", "--until"))
+
+
+def _filter_not_applied(args: argparse.Namespace, data: dict[str, Any]) -> bool:
+    """Whether the server ignored `--reviewed-only`, `--since` or `--until`, and so
+    answered unfiltered hits: says which on stderr, and in the `--json-agent` envelope,
+    so that none is printed."""
+    import json
+    import sys
+
+    ignored = data.get("ignored_args") or []
+    flags = [flag for field, flag in _FILTER_FLAGS if getattr(args, field) and field in ignored]
+    if not flags:
+        return False
+    error = f"this server did not apply {' and '.join(flags)}"
+    if args.json_agent:
+        envelope = {
+            "command": "search",
+            "query": args.query,
+            "namespace": args.namespace,
+            "results": [],
+            "taken_up_results": [],
+            "error": error,
+        }
+        print(json.dumps(envelope, indent=2))
+    print(error, file=sys.stderr)
+    return True
+
+
+def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None:
+    """The hits of the addressed namespace, numbered, each with its excerpt, which opens
+    with the hit's label (`_hit_label`) under one legend line naming the labels printed.
+    Under a definition whose guidance carries a dispute object, one item per other claim: data
+    with its own writer, under a lead that prefers no claim, its body on one line. A
+    claim that is itself a hit is printed once: its excerpt starts with the lead. A
+    disputed definition whose dispute object is incomplete says so: once for the
+    definitions that share a key with it, after the last of them printed, and after the
+    read that lists every claim when no line named it yet. Under `--explain` a hit's
+    last line says why it ranked there."""
+    from server.memory.domain import served_label
+    from server.memory.domain.context_layout import (
+        dispute_item_line,
+        place_dispute_items,
+        unshown_note,
+        unshown_notes,
+    )
+
+    if results:
+        print(f"  {len(results)} hit(s) for {args.query!r}:")
+    else:
+        print(f"  (no hits in {_one_line(args.namespace)})")
+    labels = [_hit_label(h) for h in results]
+    if legend := served_label.legend(labels):
+        print(f"  {legend}")
+    disputes = [
+        (
+            str(h.get("memory_key") or "")
+            if (h.get("namespace") or args.namespace) == args.namespace
+            else "",
+            (h.get("use_guidance") or {}).get("definition_dispute"),
+        )
+        for h in results
+    ]
+    leads, under = place_dispute_items(disputes)
+    read_named = False
+    rows = zip(results, labels, leads, under, unshown_notes(disputes), strict=True)
+    for i, (h, label, lead, claims, noted) in enumerate(rows, 1):
+        src = _one_line(h.get("source", "fact"))
+        src_tag = "" if src == "fact" else f"[{src}] "
+        key = _one_line(h.get("memory_key"))
+        excerpt = _one_line(h.get("content_excerpt"))[:160]
+        sim = h.get("similarity", 0.0)
+        print(f"  {i:2d}. {src_tag}{key}  (sim={sim:.3f})")
+        # The label opens the excerpt's line, so the cut at 160 characters never drops it.
+        lines = [f"{served_label.lead(label)}{_one_line(lead) + ' ' if lead else ''}{excerpt}"]
+        for claim in claims:
+            lines.append(_one_line(dispute_item_line(claim, body_chars=160, read=not read_named)))
+            read_named = True
+        if noted:
+            lines[-1] += unshown_note(read=not read_named)
+            read_named = True
+        if why := _one_line(_why(h, args.explain)):
+            lines.append(f"why: {why}")
+        for line in lines:
+            print(f"      {line}")
+
+
+def _hit_label(h: dict[str, Any]) -> str:
+    """The one parenthetical a hit's line carries, as `loom_search` prints it
+    (`served_label.line_label`): out of date, contradicted by a user, refuted or set
+    aside, undecided, an unconfirmed meeting or chat decision, or the hit's scope; "" for
+    none."""
+    from server.memory.domain import served_label
+
+    label = served_label.line_label(
+        str(h.get("stage") or ""),
+        str(h.get("said_by") or ""),
+        h.get("event"),
+        not_current=served_label.not_current_of(h),
+        contradicted_on=str(h.get("contradicted_by_user") or ""),
+        scope=str(h.get("fact_scope_label") or ""),
+        unconfirmed=served_label.unconfirmed_of(h),
+    )
+    return _one_line(label)
+
+
+def _agent_hit(h: dict[str, Any], explain: bool) -> dict[str, Any]:
+    """One hit of the `--json-agent` envelope, with its use guidance as served. An
+    undecided hit keeps its `stage` and `said_by`, as an MCP result does, and an out-of-date
+    one its `event`: the PR or issue, the day and, on a server with sign-in, the writer.
+    Under `--explain` a hit with a reason for its rank carries it as `why`, the key an MCP
+    result uses."""
+    hit = {
         "memory_key": h.get("memory_key"),
         "content": h.get("content_excerpt"),
         "similarity": h.get("similarity"),
@@ -138,6 +364,16 @@ def _agent_hit(h: dict[str, Any]) -> dict[str, Any]:
         "temporal_anchor": h.get("temporal_anchor", ""),
         "namespace": h.get("namespace", ""),
     }
+    if h.get("use_guidance") is not None:
+        hit["use_guidance"] = h["use_guidance"]
+    if h.get("stage") == "undecided":
+        hit["stage"] = "undecided"
+        hit["said_by"] = h.get("said_by") or ""
+    if h.get("event"):
+        hit["event"] = h["event"]
+    if why := _why(h, explain):
+        hit["why"] = why
+    return hit
 
 
 def _one_line(text: object) -> str:
@@ -146,147 +382,38 @@ def _one_line(text: object) -> str:
     return "".join(" " if unicodedata.category(c) == "Cc" else c for c in str(text or ""))
 
 
-def _print_taken_up(hits: list[dict[str, Any]]) -> None:
+def _print_taken_up(hits: list[dict[str, Any]], explain: bool) -> None:
     """The taken-up hits of a search, in the order answered, each namespace's under one
-    heading line."""
-    groups: dict[str, list[dict[str, Any]]] = {}
-    for h in hits:
-        groups.setdefault(str(h.get("namespace") or ""), []).append(h)
+    heading line, each excerpt opening with the hit's label (`_hit_label`), under one
+    legend line naming the labels printed. With `explain` a hit's last line says why it
+    ranked there."""
+    from server.memory.domain import served_label
+
+    labels = [_hit_label(h) for h in hits]
+    # A line names its writer ("by dana"): the legend says that is whose session saved it.
+    writer_shown = any(h.get("author") for h in hits)
+    if legend := served_label.legend(labels, writer_shown=writer_shown):
+        print(f"  {legend}")
+    groups: dict[str, list[tuple[dict[str, Any], str]]] = {}
+    for h, label in zip(hits, labels, strict=True):
+        groups.setdefault(str(h.get("namespace") or ""), []).append((h, label))
     for namespace, group in groups.items():
         print(f"  From {_one_line(namespace)} (taken up):")
-        for i, h in enumerate(group, 1):
+        for i, (h, label) in enumerate(group, 1):
             author = _one_line(h.get("author"))
             by = f"  by {author}" if author else ""
             sim = float(h.get("similarity") or 0.0)
             print(f"  {i:2d}. {_one_line(h.get('memory_key'))}  (sim={sim:.3f}){by}")
-            print(f"      {_one_line(h.get('content_excerpt'))[:160]}")
+            excerpt = _one_line(h.get("content_excerpt"))[:160]
+            print(f"      {served_label.lead(label)}{excerpt}")
+            if why := _one_line(_why(h, explain)):
+                print(f"      why: {why}")
 
 
 def _default_thread_id(src: Path) -> str:
     """The thread a transcript file lands in: its resolved path, so editing or
     re-exporting the file appends to the same thread instead of starting one."""
     return f"ingest-{hashlib.sha256(str(src).encode()).hexdigest()[:16]}"
-
-
-def _turn_msg_ids(turns: list[dict[str, str]]) -> list[str]:
-    """One msg_id per turn from its role and content, plus how many identical
-    turns came before it. conversation.append skips a (thread, msg_id) that
-    already landed, so a re-ingest writes only the turns that are new, and a
-    turn inserted mid-file does not shift the ids of the turns after it."""
-    seen: dict[tuple[str, str], int] = {}
-    out: list[str] = []
-    for t in turns:
-        pair = (t["role"], t["content"])
-        n = seen.get(pair, 0)
-        seen[pair] = n + 1
-        out.append(hashlib.sha256(f"{pair[0]}\n{n}\n{pair[1]}".encode()).hexdigest()[:32])
-    return out
-
-
-def _http_error_line(e: urllib.error.HTTPError) -> str:
-    """`error_line` of an urllib HTTPError."""
-    try:
-        raw = e.read() or b""
-    except OSError:
-        raw = b""
-    return error_line(e.code, str(e.reason), raw)
-
-
-def _check_export_append_support(base: str, headers: dict[str, str]) -> int:
-    """Verify via `ops.capabilities` that the server supports `conversation.import`."""
-    import json as _json
-    import urllib.request
-
-    req = urllib.request.Request(
-        f"{base}/v1/ops.capabilities",
-        data=b"{}",
-        headers=headers,
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            raw_resp = resp.read()
-    except urllib.error.HTTPError as e:
-        print(f"ERROR: could not check server capabilities: {_http_error_line(e)}", file=sys.stderr)
-        return 6
-    except urllib.error.URLError as e:
-        print(f"ERROR: network error checking server capabilities: {e}", file=sys.stderr)
-        return 7
-    except OSError as e:
-        print(
-            f"ERROR: no answer from {base} ({type(e).__name__}: {e})",
-            file=sys.stderr,
-        )
-        return 1
-    try:
-        parsed = _json.loads(raw_resp or b"{}")
-    except _json.JSONDecodeError:
-        parsed = {}
-    ops = parsed.get("ops") if isinstance(parsed, dict) else None
-    append_op = next(
-        (
-            op
-            for op in (ops if isinstance(ops, list) else [])
-            if isinstance(op, dict) and op.get("name") == "conversation.import"
-        ),
-        None,
-    )
-    if append_op is None:
-        print(
-            f"ERROR: server at {base} does not support conversation.import; "
-            "upgrade the server before importing exports",
-            file=sys.stderr,
-        )
-        return 4
-    return 0
-
-
-def _post_conversation_turn(
-    base: str,
-    headers: dict[str, str],
-    body: dict[str, Any],
-    index: int,
-    written: int,
-    *,
-    use_import_op: bool = False,
-) -> tuple[int, dict[str, Any]]:
-    """POST one `conversation.append` or `conversation.import` payload."""
-    import json as _json
-    import urllib.request
-
-    data = _json.dumps(body).encode("utf-8")
-    req = (
-        urllib.request.Request(
-            f"{base}/v1/conversation.import", data=data, headers=headers, method="POST"
-        )
-        if use_import_op
-        else urllib.request.Request(
-            f"{base}/v1/conversation.append", data=data, headers=headers, method="POST"
-        )
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            raw_resp = resp.read()
-    except urllib.error.HTTPError as e:
-        print(f"ERROR: turn {index} failed: {_http_error_line(e)}", file=sys.stderr)
-        return 6, {}
-    except urllib.error.URLError as e:
-        print(f"ERROR: turn {index} network error: {e}", file=sys.stderr)
-        return 7, {}
-    except OSError as e:  # a read timeout or a dropped connection after connect
-        print(
-            f"ERROR: turn {index}: no answer from {base} ({type(e).__name__}: {e}); "
-            f"{written} turn(s) were written before it",
-            file=sys.stderr,
-        )
-        return 1, {}
-    if not raw_resp:
-        return 0, {}
-    try:
-        parsed = _json.loads(raw_resp)
-    except _json.JSONDecodeError:
-        return 0, {}
-    return 0, parsed if isinstance(parsed, dict) else {}
 
 
 def _select_export_conversations(
@@ -355,9 +482,7 @@ def _select_export_conversations(
 
 
 def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
-    """Read a Claude or ChatGPT `.zip` export, select conversations, redact, and append."""
-    import time
-
+    """Read a Claude or ChatGPT `.zip` export, select conversations, redact, and import."""
     from server.cli._transcript_exports import (
         read_export_zip,
         redact_head,
@@ -390,241 +515,44 @@ def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
             print(f"  {tid} ({len(c.turns)} turns): {sanitize_display_title(c.title)}")
         return 0
 
-    base = args.server_url.rstrip("/")
-    namespace = args.namespace
-    org = args.org or str(jwt_claims(token).get("org") or "") or "dev"
-    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
-
-    cap_code = _check_export_append_support(base, headers)
+    target = import_target(args, token, new_batch_id())
+    cap_code = check_op(target.base, target.headers, "conversation.import", "importing exports")
     if cap_code != 0:
         return cap_code
-
-    written = 0
-    skipped = 0
-    for c in picked:
-        thread_id = args.thread_id or c.conv_id
-        for turn in c.turns:
-            idx = written + skipped
-            content = redact_head(turn.content, token=token)
-            body: dict[str, Any] = {
-                "org": org,
-                "namespace": namespace,
-                "agent": args.agent,
-                "thread_id": thread_id,
-                "msg_id": turn.msg_id,
-                "role": turn.role,
-                "content": content,
-                "source_class": "imported",
-            }
-            if turn.ts is not None:
-                body["ts"] = turn.ts.isoformat()
-            code, resp = _post_conversation_turn(
-                base, headers, body, idx, written, use_import_op=True
+    tally = Tally()
+    try:
+        for c in picked:
+            redacted = [
+                ExportTurn(t.role, redact_head(t.content, token=token), t.msg_id, t.ts)
+                for t in c.turns
+            ]
+            import_turns(
+                target,
+                thread_id=args.thread_id or c.conv_id,
+                turns=redacted,
+                source="",
+                use_import=True,
+                tally=tally,
             )
-            if code != 0:
-                return code
-            ignored = {str(x) for x in (resp.get("ignored_args") or [])}
-            if ignored & {"ts", "source_class"}:
-                print(
-                    "ERROR: server ignored ts/source_class on conversation.import; aborting import",
-                    file=sys.stderr,
-                )
-                return 4
-            reason = str(resp.get("reason") or "")
-            if resp.get("stored") is False:
-                if reason == "logging_disabled":
-                    print(f"recording is disabled on {namespace}; stopped after {written} turn(s)")
-                    return 0
-                skipped += 1
-            elif reason == "duplicate":
-                skipped += 1
-            else:
-                written += 1
-            if idx % 30 == 29:
-                time.sleep(0.5)
-
-    print(
-        f"✓ ingested {written} turns across {len(picked)} {fmt} conversation(s) "
-        f"on {namespace} ({skipped} skipped)"
+            if tally.rc or tally.logging_off:
+                break
+    except KeyboardInterrupt:
+        return interrupted(target, tally)
+    done = (
+        f"✓ ingested {tally.written} turns across {len(picked)} {fmt} conversation(s) "
+        f"on {target.namespace} ({tally.duplicate + tally.deleted} skipped)"
     )
-    return 0
+    return finish_import(target, tally, done, use_import=True)
 
 
-def _post_json_op(
-    base: str, op_name: str, body: dict[str, Any], headers: dict[str, str]
-) -> dict[str, Any] | None:
-    """Best-effort POST to a Loom JSON operation; returns decoded dict or None."""
-    import json as _json
-    import urllib.request
-
-    data = _json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(f"{base}/v1/{op_name}", data=data, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            parsed = _json.loads(resp.read().decode("utf-8") or "{}")
-            return parsed if isinstance(parsed, dict) else {}
-    except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError):
-        return None
-
-
-def _fetch_namespace_policy(
-    base: str, org: str, namespace: str, headers: dict[str, str]
-) -> tuple[bool, int] | None:
-    """Return (recording_enabled, retention_days) from namespace.get, or None on failure."""
-    info = _post_json_op(base, "namespace.get", {"org": org, "namespace": namespace}, headers)
-    if info is None:
-        return None
-    recording = bool(info.get("conversation_logging_enabled"))
-    raw_effective = info.get("effective_retention_conversations_days")
-    if raw_effective is None:
-        return None
-    try:
-        retention_days = max(0, int(raw_effective))
-    except (TypeError, ValueError):
-        return None
-    return recording, retention_days
-
-
-def _cmd_ingest_project_sessions(
-    args: argparse.Namespace,
-    *,
-    post_turns: Callable[..., tuple[int, int]],
-) -> int:
-    """Batch-import discovered sessions for ``--project`` with redaction and retention."""
-    sessions = find_project_sessions(list(args.project))
-    if not sessions:
-        print(f"ERROR: no Claude Code or Codex sessions matched {args.project}", file=sys.stderr)
-        return 3
-
-    newest = int(getattr(args, "newest", 0) or 0)
-
-    if args.dry_run:
-        retention_days = int(getattr(args, "retention_days", 0) or 0)
-        sessions, skipped_old = filter_by_retention(sessions, retention_days)
-        if newest > 0:
-            sessions = sessions[:newest]
-        total_turns = sum(len(s.turns) for s in sessions)
-        print(
-            f"would import {len(sessions)} session(s) ({total_turns} turns, "
-            f"{skipped_old} past local retention; local estimate, excludes namespace policy) "
-            f"into {args.namespace}"
-        )
-        for s in sessions:
-            size = format_bytes(s.size_bytes)
-            print(f"  [{s.source}] {s.session_id} ({len(s.turns)} turns, {size})")
-        return 0
-
-    token, source = resolve_token(args.token)
-    if refused_for_agent(source):
-        return 2
-    if not token:
-        print(
-            "ERROR: --token is required (or set LOOM_API_KEY, or save one to ~/.loom/token). "
-            "Mint one with `loom mint-token --subject you@x --org default "
-            "--namespaces my-ns --roles writer`.",
-            file=sys.stderr,
-        )
-        return 2
-
-    base = args.server_url.rstrip("/")
-    namespace = args.namespace
-    org = args.org or str(jwt_claims(token).get("org") or "") or "dev"
-    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
-
-    policy = _fetch_namespace_policy(base, org, namespace, headers)
-    if policy is None:
-        print(
-            f"ERROR: could not verify recording/retention policy for namespace {namespace}; "
-            "aborting import",
-            file=sys.stderr,
-        )
-        return 1
-    recording_on, ns_retention = policy
-    if not recording_on:
-        print(f"recording is disabled for namespace {namespace}; skipping import")
-        return 0
-
-    cli_retention = max(0, int(getattr(args, "retention_days", 0) or 0))
-    if ns_retention > 0 and cli_retention > 0:
-        retention_days = min(cli_retention, ns_retention)
-    else:
-        retention_days = cli_retention or ns_retention
-    kept, skipped_old = filter_by_retention(sessions, retention_days)
-    if newest > 0:
-        kept = kept[:newest]
-
-    print(f"importing {len(kept)} session(s) into {namespace} ({skipped_old} past retention)")
-    if not kept:
-        return 0
-
-    total_written = 0
-    stored_sessions = 0
-    for sess in kept:
-        redacted_turns = [
-            {
-                "role": t.role,
-                "content": redact_secrets(t.content, token),
-                "timestamp": t.timestamp,
-            }
-            for t in sess.turns
-        ]
-        written, rc = post_turns(
-            base=base,
-            headers=headers,
-            org=org,
-            namespace=namespace,
-            agent=args.agent,
-            thread_id=sess.session_id,
-            turns=redacted_turns,
-            extra_metadata={
-                "source_class": "imported",
-                "source": sess.source,
-            },
-        )
-        if rc != 0:
-            return rc
-        if written > 0:
-            stored_sessions += 1
-        total_written += written
-
-    print(f"✓ imported {stored_sessions} session(s) ({total_written} new turns) into {namespace}")
-    return 0
-
-
-def _print_discovered_sessions() -> int:
-    summaries = discover_sessions()
-    if not summaries:
-        print("No Claude Code or Codex sessions found.")
-        return 0
-    for s in summaries:
-        srcs = ", ".join(s.sources)
-        span = (
-            s.earliest_date
-            if s.earliest_date == s.latest_date
-            else f"{s.earliest_date}..{s.latest_date}"
-        )
-        print(
-            f"{s.project}  [{srcs}]  {s.session_count} session(s)  "
-            f"{span}  {format_bytes(s.total_bytes)}"
-        )
-    return 0
-
-
-def _parse_file_turns(src: Path, token: str) -> tuple[list[dict[str, str]], int]:
-    """Parse a .jsonl, .json, or .md transcript file into (turns, error_rc)."""
+def _parse_file_turns(src: Path) -> tuple[list[dict[str, str]], int]:
+    """Parse a .json or .md transcript file into (turns, error_rc)."""
     import json as _json
     import re
 
     turns: list[dict[str, str]] = []
-    suffix = src.suffix.lower()
-    if suffix == ".jsonl":
-        session = parse_jsonl_session(src)
-        if session is not None:
-            turns = [
-                {"role": t.role, "content": redact_secrets(t.content, token)} for t in session.turns
-            ]
-    elif suffix == ".json":
-        raw = src.read_text(encoding="utf-8")
+    raw = src.read_text(encoding="utf-8")
+    if src.suffix.lower() == ".json":
         try:
             parsed = _json.loads(raw)
         except _json.JSONDecodeError as e:
@@ -642,7 +570,6 @@ def _parse_file_turns(src: Path, token: str) -> tuple[list[dict[str, str]], int]
                 return [], 4
             turns.append({"role": str(item["role"]), "content": str(item["content"])})
     else:
-        raw = src.read_text(encoding="utf-8")
         header_re = re.compile(r"^\s*#\s*(user|assistant|system|tool)\s*$", re.IGNORECASE)
         current_role: str | None = None
         current_body: list[str] = []
@@ -665,145 +592,59 @@ def _parse_file_turns(src: Path, token: str) -> tuple[list[dict[str, str]], int]
 
     turns = [t for t in turns if t["content"].strip()]
     if not turns:
-        expected = (
-            "Expected a Claude Code or Codex JSONL session file."
-            if suffix == ".jsonl"
-            else "Expected JSON array of {role, content} or markdown with "
-            "`# user` / `# assistant` headers."
+        print(
+            f"ERROR: no valid turns parsed from {src}. Expected JSON array of {{role, content}} "
+            "or markdown with `# user` / `# assistant` headers.",
+            file=sys.stderr,
         )
-        print(f"ERROR: no valid turns parsed from {src}. {expected}", file=sys.stderr)
         return [], 5
     return turns, 0
 
 
-def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
-    """Read a chat history file, POST each turn to conversation.append.
+def _home() -> Path:
+    # `HOME` wins over the OS home folder on every OS, as the coding-agent plugin reads it.
+    return Path(os.environ.get("HOME") or Path.home())
 
-    Formats:
-      - .zip: Claude or ChatGPT account data export archive.
-      - .jsonl: Claude Code or Codex session transcript.
-      - .json: an array of {role, content} objects.
-      - .md (default): markdown with `# user` / `# assistant` H1 headers;
-        content is everything between two headers.
-    """
-    import time
 
-    def _post_turns(
-        *,
-        base: str,
-        headers: dict[str, str],
-        org: str,
-        namespace: str,
-        agent: str,
-        thread_id: str,
-        turns: list[dict[str, Any]],
-        extra_metadata: dict[str, Any] | None = None,
-    ) -> tuple[int, int]:
-        msg_ids = _turn_msg_ids(turns)
-        written = 0
-        for i, turn in enumerate(turns):
-            body: dict[str, Any] = {
-                "org": org,
-                "namespace": namespace,
-                "agent": agent,
-                "thread_id": thread_id,
-                "msg_id": msg_ids[i],
-                "role": turn["role"],
-                "content": turn["content"],
-            }
-            meta = dict(extra_metadata or {})
-            if turn.get("timestamp"):
-                meta["session_ts"] = turn["timestamp"]
-            if meta:
-                body["metadata"] = meta
-            code, resp = _post_conversation_turn(base, headers, body, i, written)
-            if code != 0:
-                return written, code
-            if resp.get("reason") != "duplicate":
-                written += 1
-            if i % 30 == 29:
-                time.sleep(0.5)
-        return written, 0
-
-    if getattr(args, "retention_days", None) is not None and not getattr(args, "project", None):
-        print("ERROR: --retention-days requires --project", file=sys.stderr)
-        return 2
-    if getattr(args, "discover", False):
-        return _print_discovered_sessions()
-    if getattr(args, "file", None) and getattr(args, "project", None):
-        print("ERROR: --file and --project cannot be used together", file=sys.stderr)
-        return 2
-    if getattr(args, "thread_id", None) and getattr(args, "project", None):
-        print("ERROR: --thread-id cannot be used with --project", file=sys.stderr)
-        return 2
-    has_export_flag = getattr(args, "list", False) or any(
-        str(getattr(args, name, "") or "").strip() for name in ("title", "since", "until", "select")
-    )
-    if getattr(args, "project", None) and has_export_flag:
-        print(
-            "ERROR: --list, --title, --since, --until and --select require a .zip export.",
-            file=sys.stderr,
-        )
-        return 4
-
-    if getattr(args, "list", False) and getattr(args, "file", None):
+def _ingest_file(args: argparse.Namespace) -> int:
+    """`--file`: a `.zip` export, a `.jsonl` session, or a `.json`/`.md` chat into one
+    thread; writes unless --dry-run."""
+    if getattr(args, "list", False):
         # Listing reads only the local archive: it needs no token or namespace.
         listed = Path(args.file).expanduser().resolve()
         if not listed.is_file():
             print(f"ERROR: file not found: {listed}", file=sys.stderr)
             return 3
-        if listed.suffix.lower() != ".zip":
-            print(
-                "ERROR: --list, --title, --since, --until and --select require a .zip export.",
-                file=sys.stderr,
-            )
-            return 4
         return _ingest_export_zip(args, listed, "")
 
-    if not getattr(args, "dry_run", False):
-        token, source = resolve_token(args.token)
+    token = ""
+    if not args.dry_run:
+        token, source = connect(args)
         if refused_for_agent(source):
             return 2
         if not token:
-            print(
-                "ERROR: --token is required (or set LOOM_API_KEY, or save one to ~/.loom/token). "
-                "Mint one with `loom mint-token --subject you@x --org default "
-                "--namespaces my-ns --roles writer`.",
-                file=sys.stderr,
-            )
+            print(no_token(args), file=sys.stderr)
             return 2
-    else:
-        token = ""
-
     if not getattr(args, "namespace", None):
-        print("ERROR: --namespace is required unless --discover is set", file=sys.stderr)
-        return 2
-    if getattr(args, "project", None):
-        return _cmd_ingest_project_sessions(args, post_turns=_post_turns)
-    if not getattr(args, "file", None):
-        print("ERROR: --file or --project is required unless --discover is set", file=sys.stderr)
+        print("ERROR: --namespace is required with --file", file=sys.stderr)
         return 2
 
     src = Path(args.file).expanduser().resolve()
     if not src.is_file():
         print(f"ERROR: file not found: {src}", file=sys.stderr)
         return 3
-    if src.suffix.lower() == ".zip":
+    suffix = src.suffix.lower()
+    if suffix == ".zip":
         return _ingest_export_zip(args, src, token)
-    if getattr(args, "list", False) or any(
-        str(getattr(args, name, "") or "").strip() for name in ("title", "since", "until", "select")
-    ):
-        print(
-            "ERROR: --list, --title, --since, --until and --select require a .zip export.",
-            file=sys.stderr,
+    thread_id = getattr(args, "thread_id", None) or _default_thread_id(src)
+    if suffix == ".jsonl":
+        return ingest_jsonl_file(
+            args, src, token, thread_id=thread_id, home=_home(), env=os.environ
         )
-        return 4
 
-    turns, parse_rc = _parse_file_turns(src, token)
+    turns, parse_rc = _parse_file_turns(src)
     if parse_rc != 0:
         return parse_rc
-
-    thread_id = args.thread_id or _default_thread_id(src)
     if args.dry_run:
         # Counts and sizes only: the transcript text stays out of the terminal
         # and whatever log captures it.
@@ -812,30 +653,49 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
             print(f"  [{i}] {len(t['content'].encode('utf-8'))} bytes")
         return 0
 
-    base = args.server_url.rstrip("/")
-    namespace = args.namespace
-    # The token's org, like memory-search: authz checks the body's org against it.
-    org = args.org or str(jwt_claims(token).get("org") or "") or "dev"
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {token}",
-    }
-    suffix = src.suffix.lower()
-    written, rc = _post_turns(
-        base=base,
-        headers=headers,
-        org=org,
-        namespace=namespace,
-        agent=args.agent,
-        thread_id=thread_id,
-        turns=turns,
-        extra_metadata={"source_class": "imported"} if suffix == ".jsonl" else None,
-    )
-    if rc != 0:
-        return rc
+    target = import_target(args, token, new_batch_id())
+    ids = turn_msg_ids([(t["role"], t["content"]) for t in turns])
+    export = [
+        ExportTurn(t["role"], t["content"], mid, None) for t, mid in zip(turns, ids, strict=True)
+    ]
+    # No source times in these formats: conversation.append stamps each turn now.
+    tally = Tally()
+    try:
+        import_turns(
+            target, thread_id=thread_id, turns=export, source="", use_import=False, tally=tally
+        )
+    except KeyboardInterrupt:
+        return interrupted(target, tally)
+    done = f"✓ ingested {tally.written} turns into thread {thread_id} on {target.namespace}"
+    return finish_import(target, tally, done, use_import=False)
 
-    print(f"✓ ingested {written} turns into thread {thread_id} on {namespace}")
-    return 0
+
+@run_notes()
+def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
+    """Import chat history into Loom's conversation record.
+
+    Without --file: the sessions coding tools keep on this machine (the current
+    checkout's, or --project, --client, --discover), listed unless --apply; with
+    --extract the turns an import writes are also extracted into memories. With
+    --undo: the turns one earlier run wrote. With --file, one file, written unless
+    --dry-run:
+      - .zip: Claude or ChatGPT account data export archive.
+      - .jsonl: Claude Code or Codex session transcript.
+      - .json: an array of {role, content} objects.
+      - .md (default): markdown with `# user` / `# assistant` H1 headers;
+        content is everything between two headers.
+    """
+    rc = prepare_args(args)
+    if rc is not None:
+        return rc
+    mode = ingest_mode(args)
+    if mode == "undo":
+        return run_undo(args)
+    if mode == "sessions":
+        return run_sessions(
+            args, home=_home(), env=os.environ, platform=sys.platform, cwd=Path.cwd()
+        )
+    return _ingest_file(args)
 
 
 def _cmd_set_host(args: argparse.Namespace) -> int:
@@ -960,135 +820,22 @@ def _retention_days_arg(raw: str) -> int:
     return value
 
 
-def _add_shell_client_parsers(sub: Any) -> None:
-    """The shell clients of a running server: `ingest-transcript`, `memory-search`
-    and `set-host`."""
-    p_ingest = sub.add_parser(
-        "ingest-transcript",
-        help=(
-            "Ingest a chat-history file (markdown / JSON into one thread, or "
-            "Claude / ChatGPT account export .zip archives into per-conversation "
-            "threads). Generic ingest for tools without an MCP integration "
-            "(Aider, Continue.dev, JetBrains AI, anything else): export the chat "
-            "→ run this command → the thread shows in the dashboard's Conversations."
-        ),
-    )
-    p_ingest.add_argument(
-        "--server-url",
-        default=default_base_url(),
-        help=f"Loom server URL (default LOOM_BASE_URL, else {DEFAULT_BASE_URL}).",
-    )
-    p_ingest.add_argument(
-        "--token",
-        default=None,
-        help="JWT to authenticate with. Defaults to LOOM_API_KEY, then ~/.loom/token.",
-    )
-    p_ingest.add_argument("--org", default="", help="default: the token's org, else dev")
-    p_ingest.add_argument(
-        "--namespace",
-        default=None,
-        help="Namespace to ingest the thread into (required unless --discover).",
-    )
-    p_ingest.add_argument(
-        "--agent",
-        default="ingest-cli",
-        help="Agent identifier on the conversation rows (default ingest-cli).",
-    )
-    p_ingest.add_argument(
-        "--thread-id",
-        default=None,
-        help="Thread to append to (default: a hash of the file's resolved path, so "
-        "re-ingesting an edited file adds only its new turns).",
-    )
-    p_ingest.add_argument(
-        "--file",
-        default=None,
-        help="Path to the transcript file: Claude Code or Codex .jsonl, markdown "
-        "(`# user` / `# assistant`), JSON array of {role, content} objects, or a "
-        "Claude/ChatGPT export .zip.",
-    )
-    p_ingest.add_argument(
-        "--discover",
-        action="store_true",
-        help="List local Claude Code and Codex sessions by project without writing anything.",
-    )
-    p_ingest.add_argument(
-        "--project",
-        action="append",
-        default=[],
-        help="Project name or path from --discover to batch-import (repeatable).",
-    )
-    p_ingest.add_argument(
-        "--newest",
-        type=_newest_arg,
-        default=0,
-        help="Import at most the N newest sessions per run (0 = all).",
-    )
-    p_ingest.add_argument(
-        "--retention-days",
-        type=_retention_days_arg,
-        default=None,
-        help="Skip sessions older than N days (0 = use namespace setting or no limit).",
-    )
-    p_ingest.add_argument(
-        "--list",
-        action="store_true",
-        help="For .zip exports: detect the format, list conversations by title, "
-        "date and message count, and exit without writing.",
-    )
-    p_ingest.add_argument(
-        "--title",
-        default="",
-        help="For .zip exports: filter conversations whose title contains this text.",
-    )
-    p_ingest.add_argument(
-        "--since",
-        default="",
-        help="For .zip exports: filter conversations on or after this date (YYYY-MM-DD).",
-    )
-    p_ingest.add_argument(
-        "--until",
-        default="",
-        help="For .zip exports: filter conversations on or before this date (YYYY-MM-DD).",
-    )
-    p_ingest.add_argument(
-        "--select",
-        default="",
-        help="For .zip exports: conversations to import (all, 1,3-5, or conversation IDs).",
-    )
-    p_ingest.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Parse and print the turn count and each turn's size in bytes "
-        "(never its text) without writing anything.",
-    )
-    p_ingest.set_defaults(func=_cmd_ingest_transcript)
-
+def _add_memory_search_parser(sub: Any) -> None:
+    """`loom memory-search` and its flags."""
     p_msearch = sub.add_parser(
         "memory-search",
         help=(
-            "Run a memory.search from the shell. Default human output; "
-            "--json-agent emits a structured envelope agents can pipe "
-            "through (a `{command, results}` JSON shape)."
+            "Print one line per memory.search hit, with filter flags; --json-agent emits a "
+            "`{command, results}` JSON envelope for agent pipelines. `loom memory search` "
+            "sends the same operation with `name=value` fields and the token's default "
+            "namespace."
         ),
     )
-    p_msearch.add_argument(
-        "--server-url",
-        default=default_base_url(),
-        help=f"Loom server URL (default: LOOM_BASE_URL, then ~/.loom/config.json url, else "
-        f"{DEFAULT_BASE_URL}).",
-    )
-    p_msearch.add_argument(
-        "--token",
-        default=None,
-        help="JWT (default: LOOM_API_KEY, then the LOOM_API_KEY_FILE file, then "
-        "~/.loom/config.json token, else ~/.loom/token; for an agent, LOOM_CLIENT_ID with "
-        "a workload token, only this flag or LOOM_API_KEY).",
-    )
+    add_client_options(p_msearch)
     p_msearch.add_argument("--org", default="", help="default: the token's org, else dev")
     p_msearch.add_argument("--namespace", required=True, help="Namespace to search.")
     p_msearch.add_argument(
-        "--agent", default="cli", help="Agent identifier sent with the search (default cli)."
+        "--agent", default="*", help="only this agent's memories (default: every agent's)"
     )
     p_msearch.add_argument(
         "--user-id",
@@ -1115,12 +862,192 @@ def _add_shell_client_parsers(sub: Any) -> None:
         "namespaces you took up, printed after it). Default: the deployment's.",
     )
     p_msearch.add_argument(
+        "--reviewed-only",
+        action="store_true",
+        help="only rows a person other than the writer verified at their current text",
+    )
+    p_msearch.add_argument(
+        "--since",
+        default=None,
+        metavar="TIME",
+        help="Only rows dated at or after this ISO 8601 time with an offset "
+        "(2026-11-02T00:00:00Z): when what a row states happened, else when it was written.",
+    )
+    p_msearch.add_argument(
+        "--until",
+        default=None,
+        metavar="TIME",
+        help="Only rows dated at or before this ISO 8601 time with an offset, by the same date.",
+    )
+    p_msearch.add_argument(
+        "--tag",
+        action="append",
+        dest="tags",
+        default=None,
+        metavar="TAG",
+        help="Only memories that carry this tag; repeat the flag to match any of several.",
+    )
+    p_msearch.add_argument(
+        "--type",
+        dest="memory_type",
+        default=None,
+        metavar="TYPE",
+        help="Only memories of this type: semantic, procedural, preference, reflection or "
+        "decision (default: every type but reflection).",
+    )
+    p_msearch.add_argument(
+        "--explain",
+        action="store_true",
+        help="Print under each hit why it ranked there, as the server reports it, at any --top-k.",
+    )
+    form = p_msearch.add_mutually_exclusive_group()
+    form.add_argument("--json", action="store_true", help="Print the op's answer as JSON")
+    form.add_argument(
         "--json-agent",
         action="store_true",
-        help="Emit `{command, query, results, taken_up_results}` JSON envelope on stdout "
-        "for agent pipelines (Aider, Continue, OpenCode, etc.).",
+        help="Emit a `{command, query, namespace, results, taken_up_results}` JSON envelope "
+        "on stdout for agent pipelines (Aider, Continue, OpenCode, etc.); it also carries "
+        "`namespaces_skipped`, `abstain`, `degraded` and `ignored_args` when the answer has "
+        "them.",
     )
     p_msearch.set_defaults(func=_cmd_memory_search)
+
+
+def _add_shell_client_parsers(sub: Any) -> None:
+    """The shell clients of a running server: `ingest-transcript`, `memory-search`
+    and `set-host`."""
+    p_ingest = sub.add_parser(
+        "ingest-transcript",
+        help=(
+            "Import into Loom's conversation record the sessions coding tools keep on this "
+            "machine, a transcript file, or a Claude or ChatGPT export .zip. Sessions of "
+            "Claude Code, Codex, Gemini CLI, opencode, GitHub Copilot (VS Code chat and "
+            "Copilot CLI) and Cursor are listed unless --apply; --undo removes what one "
+            "earlier run wrote."
+        ),
+    )
+    add_client_options(p_ingest)
+    p_ingest.add_argument("--org", default="", help="default: the token's org, else dev")
+    p_ingest.add_argument(
+        "--namespace",
+        default=None,
+        help="Namespace to import into (required with --file, --apply and --undo).",
+    )
+    p_ingest.add_argument(
+        "--agent",
+        default="ingest-cli",
+        help="Agent identifier on the conversation rows (default ingest-cli).",
+    )
+    p_ingest.add_argument(
+        "--thread-id",
+        default=None,
+        help="Thread to append to (default: a hash of the file's resolved path, so "
+        "re-ingesting an edited file adds only its new turns).",
+    )
+    p_ingest.add_argument(
+        "--file",
+        default=None,
+        help="Path to one transcript file: a Claude Code or Codex .jsonl session, markdown "
+        "(`# user` / `# assistant`), a JSON array of {role, content} objects, or a "
+        "Claude/ChatGPT export .zip. The other clients' sessions are found by --project, "
+        "--client and --discover.",
+    )
+    p_ingest.add_argument(
+        "--discover",
+        action="store_true",
+        help="List local sessions of every client (Claude Code, Codex, Gemini CLI, "
+        "opencode, VS Code chat, Copilot CLI, Cursor) by project; with --apply, import "
+        "them all.",
+    )
+    p_ingest.add_argument(
+        "--project",
+        action="append",
+        default=[],
+        help="Project name or path whose Claude Code, Codex, Gemini CLI, opencode, VS Code "
+        "chat, Copilot CLI and Cursor sessions to import (repeatable; default: the "
+        "checkout of the current folder).",
+    )
+    p_ingest.add_argument(
+        "--client",
+        action="append",
+        choices=CLIENT_IDS,
+        default=[],
+        help="Only sessions of this client (repeatable): " + ", ".join(CLIENT_IDS) + ".",
+    )
+    p_ingest.add_argument(
+        "--extract",
+        action="store_true",
+        help="Also have the server extract memories, stored as imported, from the turns of "
+        "the Claude Code, Codex and Cursor sessions the import writes, in the windows the "
+        "coding-agent plugins send; needs a server with "
+        "LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS on. A later run does not extract turns "
+        "it finds stored.",
+    )
+    p_ingest.add_argument(
+        "--undo",
+        default="",
+        help="Remove the turns of one earlier import (its imp_… batch id); a dry run "
+        "unless --apply.",
+    )
+    p_ingest.add_argument(
+        "--newest",
+        type=_newest_arg,
+        default=0,
+        help="Import at most the N newest sessions per run (0 = all).",
+    )
+    p_ingest.add_argument(
+        "--retention-days",
+        type=_retention_days_arg,
+        default=None,
+        help="Skip sessions whose last turn is older than N days (0 = the namespace setting).",
+    )
+    p_ingest.add_argument(
+        "--list",
+        action="store_true",
+        help="For .zip exports: detect the format, list conversations by title, "
+        "date and message count, and exit without writing.",
+    )
+    p_ingest.add_argument(
+        "--title",
+        default="",
+        help="For .zip exports: filter conversations whose title contains this text.",
+    )
+    p_ingest.add_argument(
+        "--since",
+        default="",
+        help="Sessions (and .zip conversations) on or after this date (YYYY-MM-DD).",
+    )
+    p_ingest.add_argument(
+        "--until",
+        default="",
+        help="Sessions (and .zip conversations) on or before this date (YYYY-MM-DD).",
+    )
+    p_ingest.add_argument(
+        "--select",
+        default="",
+        help="For .zip exports: conversations to import (all, 1,3-5, or conversation IDs).",
+    )
+    # Not add_apply_flags: --file writes by default, so prepare_args resolves the default.
+    apply = p_ingest.add_mutually_exclusive_group()
+    apply.add_argument(
+        "--apply",
+        dest="dry_run",
+        action="store_false",
+        help="Import the listed sessions or remove the --undo batch (default: a dry run, "
+        "except with --file, which writes without it).",
+    )
+    apply.add_argument(
+        "--dry-run",
+        dest="dry_run",
+        action="store_true",
+        help="Report what would be written and write nothing (the default, except with "
+        "--file); with --file, print the turn count and each turn's size in bytes, never "
+        "its text.",
+    )
+    p_ingest.set_defaults(dry_run=None, apply_gated=False)
+    p_ingest.set_defaults(func=_cmd_ingest_transcript)
+
+    _add_memory_search_parser(sub)
 
     p_host = sub.add_parser(
         "set-host",

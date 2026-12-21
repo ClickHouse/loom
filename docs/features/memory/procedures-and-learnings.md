@@ -279,8 +279,17 @@ extraction quality; pass `source_kind="assistant_turn"` for the bot rules.
 | `learnings.review`  | admin  | `decision` `promote` or `reject`, with `reason`. `destination`: `memory` (the shared zone for a supporters candidate, a namespace row under the approver's `user_id` for a conversation-seeded fact, the agent's `user_id` '-' row for a bot's rule), `knowledge` or `both`; unset, `knowledge` for a bot's rule and `memory` otherwise. A `definition` candidate is refused for `memory` and `both`: it is promoted with `memory.promote`. |
 | `learnings.quality` | viewer | Per-namespace pending / promoted / rejected counts and the approve ratio.                                                                                                                                                                                                                                                                                                                                                                   |
 
-`learnings.list` and `learnings.review` are HTTP and SDK only (`bot.learnings`). A
-promotion to `memory` carries the candidate id, so
+`learnings.list` and `learnings.review` are served over HTTP and not over MCP: the SDK
+(`bot.learnings`) and `loom learnings` reach them. From a terminal,
+`loom learnings list --namespace <ns>` lists the candidates that wait and
+`loom learnings show <id>` prints one whole. `loom learnings accept <id>` stores it, in
+the place `--destination` names (`memory`, `knowledge` or `both`),
+`loom learnings reject <id> --reason "<why>"` rejects it, and
+`loom learnings rewrite <id> --from <file>` stores your own text in place of a curator's
+draft. The three print what they would decide and send nothing until `--apply`; a
+curator's draft is accepted and rewritten with `--sha256`, the hash `show` printed.
+
+A promotion to `memory` carries the candidate id, so
 [`memory.lineage`](./history-and-provenance.md#lineage) traces it back to the candidate.
 Reviewing a candidate again with the decision it already holds is a no-op; rejecting a
 promoted candidate marks it rejected and leaves what the promotion wrote (delete a

@@ -350,6 +350,7 @@ async def test_a_same_key_write_from_a_lower_source_retires_nothing(
     wrote = _fake_supersede(monkeypatch, {"o1"}, current={"o1": _held("asserted")})
     _lineage(monkeypatch, {"n1": [_source("n1", "derived")]})
     new = [{**_live("n1"), "source_class": successor}]
+    landed: set[str] = set()
     n = await supersede_same_key_rows(
         follows=[],
         org="o",
@@ -357,10 +358,32 @@ async def test_a_same_key_write_from_a_lower_source_retires_nothing(
         new_rows=new,
         ch=_CH(all_=[[new[0], _live("o1")]]),
         policy="newest_wins",
+        flagged=landed,
     )
     assert n == 0 and wrote == []
     assert flagged == [("n1", ["o1"], "ns")]
+    # The write learns that its own row is now `conflicted`.
+    assert landed == {"n1"}
     _one_refusal(emitted, "same_key_newest_wins", "o1", "n1")
+
+
+@pytest.mark.parametrize("mark", ["moved", "clear", "raises"])
+async def test_a_refusal_whose_flag_did_not_land_reports_no_flagged_row(
+    monkeypatch, emitted, mark: str
+) -> None:
+    """Fails when `refuse_outranked` reports a successor its flag did not reach: one the
+    mark found replaced (`moved`), one with no live peer, or one whose mark raised. The
+    refusal is recorded either way."""
+
+    async def _mark(**_: Any) -> str:
+        if mark == "raises":
+            raise RuntimeError("the flag could not be written")
+        return mark
+
+    monkeypatch.setattr("server.memory.app.conflicts.mark_peers_conflicted", _mark)
+    kept = [{"memory_id": "o1", "memory_key": "k", "successor": "n1", "successor_key": "k"}]
+    assert await ar.refuse_outranked(org="o", namespace="ns", kept=kept, path="p") == set()
+    assert len(_refusals(emitted)) == 1
 
 
 @pytest.mark.parametrize(
@@ -415,13 +438,18 @@ async def test_an_unverified_write_does_not_retire_a_verified_row_of_its_class(
     _one_refusal(emitted, "same_key_newest_wins", "o1", "n1")
 
 
-async def _refines(monkeypatch, new_class: str, **kw: Any) -> list[str]:
+async def _refines(monkeypatch, new_class: str, *, peers: Any = None, **kw: Any) -> list[str]:
     from server.memory import store
     from server.memory.app.conflicts import apply_refines
 
     async def new_row(*a: Any, **k: Any) -> Any:
         return SimpleNamespace(
-            memory_id="n1", status="active", agent="a", source_class=new_class, content_sha256=""
+            memory_id="n1",
+            status="active",
+            agent="a",
+            source_class=new_class,
+            content_sha256="",
+            capture_origin="",
         )
 
     monkeypatch.setattr(store, "get_by_id", new_row)
@@ -431,7 +459,7 @@ async def _refines(monkeypatch, new_class: str, **kw: Any) -> list[str]:
         namespace="ns",
         new_memory_id="n1",
         new_memory_key="user_city",
-        refined_peers=[_peer("o1"), _peer("o2")],
+        refined_peers=peers or [_peer("o1"), _peer("o2")],
         ch=object(),
         refused=refused,
         **kw,
@@ -454,6 +482,30 @@ async def test_a_templated_substitution_from_a_lower_source_retires_only_its_equ
         "newest_wins_contradiction",
     )
     assert [e["memory_id"] for e in subject["kept"]] == ["o1"]
+
+
+async def test_a_writers_decision_retires_its_own_rows_whatever_their_standing(
+    monkeypatch, emitted, flagged
+) -> None:
+    from dataclasses import replace
+
+    from tests.unit.test_auto_resolution import _lock
+
+    attested = _held("external", content_sha256=_SHA, verified_by="human:ann", verified_sha256=_SHA)
+    current = {"o1": _held("asserted"), "o2": attested, "o3": _held("asserted")}
+    wrote = _fake_supersede(monkeypatch, {"o1", "o2", "o3", "o4"}, current=current)
+    _lock(monkeypatch, "o3")
+
+    async def unread(*a: Any, **k: Any) -> Any:
+        raise AssertionError("a decision reads no successor's standing")
+
+    monkeypatch.setattr(row_standing, "behind", unread)
+    peers = [_peer("o1"), _peer("o2"), _peer("o3"), replace(_peer("o4"), pinned=True)]
+    refused = await _refines(monkeypatch, "extracted", peers=peers, by_decision=True)
+    # The asserted and the attested row retire behind an extracted keep; the locked and
+    # the pinned one stay live, and nothing is recorded as outranked.
+    assert wrote == ["o1", "o2"] and refused == [] and flagged == []
+    assert _refusals(emitted) == []
 
 
 def test_a_refused_substitution_answers_conflict_with_the_rows_left_live() -> None:
@@ -485,7 +537,8 @@ async def test_a_bulk_entry_whose_peer_was_left_live_answers_conflict(monkeypatc
     bulk_set._answer_conflict(state, plan, {"held": [_peer("o1", "k1")]})
     held, retired = state.results
     assert (held.conflict_verdict, retired.conflict_verdict) == ("conflict", "refines")
-    assert (plan.refined, plan.conflicted) == (["retired"], ["held"])
+    # `conflicted` names the key once its flag landed (`_bulk_settle_verdicts`).
+    assert (plan.refined, plan.conflicted) == (["retired"], [])
     # The answer names the row left live, and its hint no row that retired.
     assert [p.memory_id for p in held.peers] == ["o1"]
     assert "'k1'" in held.next and "k2" not in held.next
@@ -529,7 +582,7 @@ async def test_a_pair_inside_one_batch_from_a_lower_source_retires_nothing(
 ) -> None:
     state, pairs = await _batch_pairs(monkeypatch, "asserted", "external")
     assert pairs == [] and [r["status"] for r in state.memory_rows] == ["active", "active"]
-    assert flagged == [("new", ["old"], "ns")]
+    assert flagged == [("new", ["old"], "ns")] and state.flagged == {"new"}
     _one_refusal(emitted, "newest_wins_contradiction", "old", "new")
 
 
@@ -539,7 +592,7 @@ async def test_a_pair_inside_one_batch_of_one_standing_retires_as_before(
     state, pairs = await _batch_pairs(monkeypatch, "extracted", "extracted")
     assert pairs == [("old", "new")]
     assert [r["status"] for r in state.memory_rows] == ["superseded", "active"]
-    assert flagged == [] and emitted == []
+    assert flagged == [] and emitted == [] and state.flagged == set()
 
 
 async def test_a_derived_row_inside_one_batch_stands_as_its_lowest_source(

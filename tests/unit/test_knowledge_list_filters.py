@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core.tag_sql import list_tag_filter
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import source_listing
 from server.knowledge.app.source_access import Admitted
@@ -126,9 +127,10 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
         discovery_sources=sources,
         discovery_reader=None,
         current=lambda _item: True,
+        discoverable=lambda _item: True,
     )
 
-    def add(uri: str, dated_at: datetime) -> None:
+    def add(uri: str, dated_at: datetime, tags: tuple[str, ...] = ()) -> None:
         stored = f"{uri}#{SID}"
         docs[(MIRROR, stored)] = {
             "org": "acme",
@@ -137,7 +139,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
             "version": 10,
             "revision": 0,
             "title": uri,
-            "tags": ["source-id:" + SID],
+            "tags": ["source-id:" + SID, *tags],
             "ingested_at": WRITTEN,
             "dated_at": dated_at,
             "superseded_at": None,
@@ -199,6 +201,88 @@ async def test_list_filters_by_date_under_a_mirror(mirror: tuple[Any, Any]) -> N
     assert await _selected(plan, until=since - second) == ["gdrive:before"]
     assert await _selected(plan, since=WRITTEN, until=WRITTEN, limit=1) == ["gdrive:undated"]
     assert len(await _selected(plan)) == 5
+
+
+async def test_covered_keeps_a_copy_before_the_page_is_cut(mirror: tuple[Any, Any]) -> None:
+    """With `covered` (`knowledge.list protected`), only the copies it holds by their
+    served address are selected, before the page is cut: a page of one still finds the
+    one covered copy behind two newer ones. Fails when the mirrored leg ignores it or
+    filters after the cut."""
+    plan, add = mirror
+    for uri in ("adr/001", "notes/a", "notes/b"):
+        add(uri, SINCE)
+    input = KnowledgeListInput(org="acme", namespace="team", limit=1)
+    items = await source_listing.select(
+        plan,
+        input,
+        None,
+        namespaces=["team"],
+        covered=lambda namespace, uri: namespace == "team" and uri.startswith("adr/"),
+    )
+    assert [source_listing._family(item)[1] for item in items] == ["adr/001"]
+    assert len(await _selected(plan, limit=1)) == 2
+
+
+def _tagged(uri: str, tags: list[str], *, written: str) -> str:
+    listed = ", ".join(f"'{tag}'" for tag in tags)
+    return (
+        "INSERT INTO loom.documents (org, namespace, source_uri, title, content, tags, "
+        f"version, ingested_at) VALUES ('o', 'ns', '{uri}', '{uri}', 'text', [{listed}], 1, "
+        f"toDateTime('{written}', 'UTC'))"
+    )
+
+
+@needs_clickhouse
+def test_tags_none_leaves_out_a_document_with_any_of_the_tags() -> None:
+    """A document carrying one of `tags_none` is left out whatever else it carries; one
+    carrying none of them, a tag in another case, or no tag at all is listed. The term
+    is in the statement, so a page of one finds the newest document outside it, and it
+    narrows a `tags` filter. Fails when the list ignores `tags_none`, asks for every
+    one of its tags, folds case, or filters after the cut."""
+    file_tag, draft = "source-kind:repo_file", "draft"
+    setup = [
+        "SET enable_quantized_codec = 1",
+        ddl("documents"),
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _tagged("attached", ["runbook"], written="2024-03-01 00:00:00"),
+        _tagged("untagged", [], written="2024-03-02 00:00:00"),
+        _tagged("other-case", ["Source-Kind:repo_file"], written="2024-03-03 00:00:00"),
+        _tagged("file", [file_tag, "repo:r1"], written="2024-03-04 00:00:00"),
+        _tagged("file-runbook", [file_tag, "runbook"], written="2024-03-05 00:00:00"),
+        _tagged("draft", [draft], written="2024-03-06 00:00:00"),
+    ]
+
+    def listed(**kw: Any) -> list[str]:
+        rows = asyncio.run(
+            documents_repo.list_with_chunk_counts("o", ["ns"], ch=LocalCH(*setup), **kw)
+        )
+        return [r["source_uri"] for r in rows]
+
+    assert listed(tags_none=[file_tag]) == ["draft", "other-case", "untagged", "attached"]
+    assert listed(tags_none=[file_tag, draft]) == ["other-case", "untagged", "attached"]
+    assert listed(tags_none=[file_tag, draft], limit=1) == ["other-case"]
+    runbooks = list_tag_filter(["runbook"], every=False)
+    assert listed(tag_filter=runbooks) == ["file-runbook", "attached"]
+    assert listed(tag_filter=runbooks, tags_none=[file_tag]) == ["attached"]
+    assert len(listed()) == len(listed(tags_none=[])) == 6
+
+
+async def test_tags_none_applies_under_a_mirror(mirror: tuple[Any, Any]) -> None:
+    """A mirrored copy carrying one of `tags_none` is left out as an ordinary document
+    is, before the page is cut, and a source's ownership tag, which no read serves,
+    leaves nothing out. Fails when the mirrored list ignores `tags_none`, filters
+    after the cut, or matches a tag the copy is not served with."""
+    plan, add = mirror
+    file_tag = "source-kind:repo_file"
+    add("gdrive:plain", SINCE)
+    add("gdrive:file", UNTIL, (file_tag, "repo:r1"))
+    add("gdrive:draft", SINCE, ("draft",))
+    assert await _selected(plan, tags_none=[file_tag]) == ["gdrive:draft", "gdrive:plain"]
+    assert await _selected(plan, tags_none=[file_tag, "draft"]) == ["gdrive:plain"]
+    assert await _selected(plan, tags_none=[file_tag, "draft"], limit=1) == ["gdrive:plain"]
+    assert len(await _selected(plan, tags_none=["source-id:" + SID])) == 3
+    assert len(await _selected(plan)) == 3
 
 
 def test_a_head_row_is_dated_as_the_column_dates_a_document() -> None:

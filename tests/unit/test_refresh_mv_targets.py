@@ -26,6 +26,7 @@ REFRESH_VIEWS = {
     "code_term_df_refresh": ("code_term_df", False),
     "memory_doc_stats_refresh": ("memory_doc_stats", True),
     "memory_exposure_breadth_hourly_refresh": ("memory_exposure_breadth_hourly", True),
+    "memory_spelling_freq_refresh": ("memory_spelling_freq", True),
     "memory_term_freq_refresh": ("memory_term_freq", True),
     "subject_last_seen_refresh": ("subject_last_seen", True),
 }

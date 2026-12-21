@@ -33,7 +33,7 @@ from typing import Any
 from server.clients import linear
 from server.clients._checked_access import Credential
 from server.core.ch import sequential_reads
-from server.core.errors import ValidationError
+from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list
@@ -47,12 +47,16 @@ log = logging.getLogger("loom.knowledge.source_sync")
 
 def _as_file(node: dict[str, Any]) -> dict[str, Any]:
     """A listed document under the keys the shared helpers read (`id`, `name`,
-    `modifiedTime`, `webViewLink`), with its address."""
+    `modifiedTime`, `webViewLink`, `createdTime`, `author`), with its address."""
+    creator = node.get("creator")
     return {
         "id": str(node.get("id") or ""),
         "name": str(node.get("title") or ""),
         "modifiedTime": str(node.get("updatedAt") or ""),
         "webViewLink": str(node.get("url") or ""),
+        "createdTime": str(node.get("createdAt") or ""),
+        # A deleted or integration creator comes as null.
+        "author": str(creator.get("displayName") or "") if isinstance(creator, dict) else "",
         # Without query or fragment, so it stays one citation token.
         "uri": str(node.get("url") or "").split("#", 1)[0].split("?", 1)[0],
     }
@@ -116,9 +120,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     result.newest = sync.capped(newest, listed_at)
     if trusted:
         result.waits = {k: v for k, v in result.waits.items() if k in files}
-    stored = await sync.stored_copies_with_room(src, result)
-    if src.credential_mode == "connected":
-        await _refresh_permissions(src, files, whole=trusted)
+    stored = await _stored_copies(src, files, result, whole=trusted)
     for f in files.values():
         fetch_and_write = functools.partial(_fetch_and_write, src, key, f, result)
         prior = stored.get(f["id"])
@@ -167,6 +169,8 @@ async def _fetch_and_write(
             ingested_format="markdown",
             permissions=f.get("access", access_list.UNREAD),
         )
+    except ChecksRequiredError as e:
+        return sync.hold_for_checks(f, result, e)
     except ValidationError as e:
         # The write refuses this document whatever the pass: it will not go through.
         code = e.to_detail().get("code") or "invalid"
@@ -177,15 +181,33 @@ async def _fetch_and_write(
     return sync.counted(result, written)
 
 
+async def _stored_copies(
+    src: KnowledgeSource, files: dict[str, dict[str, Any]], result: sync.TurnResult, *, whole: bool
+) -> dict[str, dict[str, str]]:
+    """The searchable stored copies by file id, and the turn's room, from one read of every
+    copy: the turn lists every document, and a connected source's permission refresh
+    compares every copy's list with the listing (`whole`: it lists every document)."""
+    with sequential_reads():  # a replica behind the last turn would show an older list
+        copies = await store.every_copy(src.org, *home(src))
+    stored = sync.index_with_room(result, copies)
+    if src.credential_mode == "connected":
+        await _refresh_permissions(src, copies, files, whole=whole)
+    return stored
+
+
 async def _refresh_permissions(
-    src: KnowledgeSource, files: dict[str, dict[str, Any]], *, whole: bool
+    src: KnowledgeSource,
+    copies: list[dict[str, str]],
+    files: dict[str, dict[str, Any]],
+    *,
+    whole: bool,
 ) -> None:
-    """Revocation reaches unchanged copies; changed text cannot inherit a wider ACL."""
+    """Revocation reaches unchanged copies; changed text cannot inherit a wider ACL.
+    `copies` is the turn's read of every copy, with its permission list."""
     from server.knowledge.app import source_sync_mirror
 
+    held = {copy["source_uri"]: copy["access_json"] for copy in copies}
     with sequential_reads():
-        copies = await store.every_copy(src.org, *home(src))
-        held = {copy["source_uri"]: copy["access_json"] for copy in copies}
         held.update(await documents.committed_lists(src.org, src.mirror, list(held)))
     listed = {f["uri"]: f for f in files.values()}
     changed = {}
@@ -200,8 +222,8 @@ async def _refresh_permissions(
             current = access_list.common(previous, current)
         if current != previous:
             changed[uri] = current
-    if not await source_sync_mirror._write_lists(src, changed):
-        raise ValidationError("a source copy changed during its permission refresh")
+    if unwritten := await source_sync_mirror.write_lists(src, changed):
+        raise ValidationError(source_sync_mirror.unwritten_note(unwritten))
 
 
 async def _document_gone(

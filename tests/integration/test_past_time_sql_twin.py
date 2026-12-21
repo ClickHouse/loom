@@ -34,9 +34,12 @@ _STATUSES = (
 )
 _HISTORIES = 1_000
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-# The start of a read and the ledger's clock margin, as the server binds them for the
-# erasure fence the statement applies.
-_FENCE = {"since_s": int(datetime.now(UTC).timestamp()), "margin_s": 60}
+
+
+def _fence() -> dict[str, int]:
+    """The start of a read, now, and the ledger's clock margin, as the server binds them
+    for the erasure fence the statement applies."""
+    return {"since_s": int(datetime.now(UTC).timestamp()), "margin_s": 60}
 
 
 @pytest.fixture
@@ -193,7 +196,7 @@ async def test_sql_reduction_agrees_with_function(store_client, ch_client) -> No
             scope=WHOLE_NAMESPACE,
             after=None,
             limit=_HISTORIES + 1,
-            **_FENCE,
+            **_fence(),
             ch=store_client,
         )
         listed = {r.key[3]: r.head_version for r in got}
@@ -202,14 +205,15 @@ async def test_sql_reduction_agrees_with_function(store_client, ch_client) -> No
         assert not any(r.head_differs for r in got), f"seed {seed}"
 
 
-async def test_scope_too_large_refused_before_reading(
+async def test_scope_too_large_refused_on_the_count(
     store_client, ch_client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A scope that holds more rows than one request may read is refused before a row
-    of it is read, with the way to ask for less; under the ceiling it is served. The
-    statement leaves out the users under an erasure by a read of the erasure ledger,
-    which is made while the statement is planned: the statement is refused while it is
-    planned and reads only that ledger."""
+    """A scope that holds more rows than one request may read is refused on ClickHouse's
+    count of the rows the statement would read, with the way to ask for less; under the
+    ceiling it is served. `loom.memory_versions` carries a projection, and ClickHouse
+    checks the ceiling of a read of such a table as the read starts, not while it plans
+    the statement: the refused statement reads the erasure ledger, which leaves out the
+    users under an erasure, and its first block of the scope, then stops."""
     from server.core.ch import caller_shaped, query_tag
     from server.core.errors import ValidationError
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -235,11 +239,11 @@ async def test_scope_too_large_refused_before_reading(
                 scope=WHOLE_NAMESPACE,
                 after=None,
                 limit=10,
-                **_FENCE,
+                **_fence(),
                 ch=store_client,
             )
 
-    monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows // 4)
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows // 2)
     with pytest.raises(ValidationError, match=r"narrow it \(a prefix, an agent"):
         await page()
     ch_client.command("SYSTEM FLUSH LOGS query_log")
@@ -248,10 +252,11 @@ async def test_scope_too_large_refused_before_reading(
         " AND type != 'QueryStart'",
         parameters={"tag": tag},
     ).result_rows
-    assert logged and all(str(kind) == "ExceptionBeforeStart" for kind, _ in logged), logged
-    # Refused while planned, so no read of the scope began. The rows logged are the
-    # ledger's, which a FINAL read may count more than once.
-    assert max(read for _, read in logged) < rows // 4, logged
+    assert logged and all(str(kind).startswith("Exception") for kind, _ in logged), logged
+    # Refused on the count and not on the rows read: the rows logged are the ledger's,
+    # which a FINAL read may count more than once, and one block of the scope, together
+    # under the ceiling.
+    assert max(read for _, read in logged) < rows // 2, logged
     monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows * 4)
     assert len(await page()) == 10
 
@@ -308,7 +313,7 @@ async def test_a_key_whose_head_rows_differ_is_returned_for_the_caller_to_judge(
             scope=WHOLE_NAMESPACE,
             after=None,
             limit=10,
-            **_FENCE,
+            **_fence(),
             ch=store_client,
         )
         if before == held():  # no merge folded rows while the statement ran
@@ -369,7 +374,7 @@ async def test_the_as_of_set_holds_a_key_whose_head_rows_differ(store_client, ch
         served=("active", "conflicted"),
         excluded_types=("episodic",),
     )
-    as_of = as_of_set(search, version + 999, scope=WHOLE_NAMESPACE, **_FENCE)
+    as_of = as_of_set(search, version + 999, scope=WHOLE_NAMESPACE, **_fence())
     for _ in range(5):
         before = held()
         rows = await store_client.query_all(as_of.by_version(), as_of.params)
@@ -453,7 +458,7 @@ async def test_head_rows_that_differ_in_a_filtered_column_are_returned_and_flagg
                 scope=WHOLE_NAMESPACE,
                 after=None,
                 limit=10,
-                **_FENCE,
+                **_fence(),
                 ch=store_client,
             )
             if before == held():  # no merge folded rows while the statement ran
@@ -515,7 +520,7 @@ async def test_the_keys_of_a_user_under_an_unfinished_erasure_are_not_named(
             scope=WHOLE_NAMESPACE,
             after=None,
             limit=10,
-            **_FENCE,
+            **_fence(),
             ch=store_client,
         )
         return [(r.key[1], r.key[3]) for r in got]

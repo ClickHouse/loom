@@ -12,7 +12,6 @@ from server.core.ch import caller_shaped, sequential_reads
 from server.core.datetimes import naive_utc_now, to_naive_utc, utc_now
 from server.core.hashing import served_content_sha256
 from server.core.past_time import (
-    Coverage,
     Gap,
     Instants,
     bound_time,
@@ -20,6 +19,7 @@ from server.core.past_time import (
     kind_coverage,
     resolve_instants,
 )
+from server.core.read_envelope import Coverage
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_lifecycle import (
     DefinitionEntry,
@@ -30,6 +30,7 @@ from server.memory.api.models_lifecycle import (
 from server.memory.app import past_time
 from server.memory.app.past_time import KeyAnswer, PastRead, SharedSet
 from server.memory.app.sensitivity_level import decoded_text, detect_level
+from server.memory.domain.copy_rules import served_reviewed
 from server.memory.domain.definition_check import (
     LapseReason,
     SharedDefinition,
@@ -172,6 +173,8 @@ def _coverage_at(
     memory = kind_coverage("memory")
     retention_days = None
     if sources is not None:
+        # a read of the memory history names the memory kind first
+        assert sources.coverage.kinds
         memory = sources.coverage.kinds[0]
         gaps += [gap for gap in sources.coverage.gaps if gap.kind == "memory"]
         retention_days = sources.coverage.retention_days
@@ -192,11 +195,14 @@ async def source_reasons(
     *,
     strong: bool = True,
     max_value_chars: int | None = None,
+    reviewed: dict[str, bool] | None = None,
 ) -> dict[str, LapseReason | None]:
     """Why each of `definitions` (copies `copy_lapse` passed) is not governed given its
     source, read from the memory authority, or None when it is governed. `strong` reads
     ClickHouse with sequential consistency. An optional body's `max_value_chars` budget
-    raises TimeoutError before oversized sources are hydrated or hashed."""
+    raises TimeoutError before oversized sources are hydrated or hashed. `reviewed`, when
+    given, gains for each definition key whether the source head read here is one a
+    search that keeps reviewed rows only serves (`copy_rules.served_reviewed`)."""
     heads = await memory_repo.get_many_by_keys(
         memory_repo.Identity(org=org, namespace=namespace, agent="-"),
         [d.memory_key for d in definitions],
@@ -211,6 +217,8 @@ async def source_reasons(
     for d in definitions:
         head = by_key.get(d.memory_key)
         source = _source(head) if head is not None else None
+        if reviewed is not None:
+            reviewed[d.memory_key] = head is not None and served_reviewed(head)
         reason = source_lapse(d, source, now=now)
         if reason is None and head is not None:  # a governed copy has a head
             # The value itself is graded, whatever its label: an import or a restore

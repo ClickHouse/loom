@@ -1804,8 +1804,12 @@ async def test_a_postgres_down_at_the_citation_read_leaves_the_findings_uncited(
     async def down(*_: object, **__: object) -> dict[Any, Any]:
         raise pg.PostgresUnavailableError()
 
+    async def held(_org: str, _namespace: str, keys: list[str], **_: object) -> set[str]:
+        return set(keys)  # the sample judgement, before the citation read, was answered
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_validation, "admit", published)
+    monkeypatch.setattr(pg_memory, "live_keys", held)
     monkeypatch.setattr(pg_memory, "heads_by_keys", down)
     out, _ = await _run(
         monkeypatch,
@@ -1870,3 +1874,133 @@ async def test_scan_ceiling_warns_past_the_setting_and_counts_the_rows_past_it(
     await na.run_checks(audit, audit.codes(), summary_steps=())
     got = [f for f in audit.findings if f.code == "namespace_over_scan_ceiling"]
     assert [(f.severity, f.count) for f in got] == [("warning", 250)]
+
+
+# ---------------------------------------------------------------------------
+# Under the Postgres authority a sample names only a key the authority holds.
+# ---------------------------------------------------------------------------
+
+
+def _churn_rows(keys: list[str]) -> list[dict[str, Any]]:
+    total = 9 * len(keys)
+    return [
+        {"total": total, "total_bytes": 90, "memory_key": k, "versions": 9, "bytes": 90}
+        for k in keys
+    ]
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_sample_of_a_key_the_authority_does_not_hold_is_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse matched `kept` and `gone`, and the authority holds a live head under
+    `kept` alone: the samples of the memory tables name `kept` only, their findings keep
+    ClickHouse's counts and say the samples do not list every match, and one statement
+    judged every finding's keys. A hot key is a key callers read and is not judged."""
+    asked: list[Any] = []
+
+    async def _held(org: str, namespace: str, keys: Any) -> set[str]:
+        asked.append((org, namespace, sorted(keys)))
+        return {"kept"}
+
+    monkeypatch.setattr(na, "keys_held", _held)
+    out, _ = await _run(
+        monkeypatch,
+        {
+            M_LIVE: _live(10, 1),
+            M_HOT: _hot([{"memory_key": "gone", "reads": 40}]),
+            M_OVER: _value_rows(1, 900, ["gone"]),
+            M_HASHKEY: _value_rows(1, 900, ["kept"]),
+            M_VER: _churn_rows(["kept", "gone"]),
+        },
+    )
+    assert asked == [("o", "ns", ["gone", "kept"])]
+    churn = _finding(out, "version_churn")
+    assert [s["memory_key"] for s in churn.samples] == ["kept"]
+    assert (churn.count, churn.samples_complete) == (18, False)
+    # Every sample left out: the count stays and the finding says its samples are short.
+    oversized = _finding(out, "oversized_values")
+    assert (oversized.samples, oversized.count, oversized.samples_complete) == ([], 1, False)
+    # Nothing left out: the finding is as ClickHouse answered it.
+    hashed = _finding(out, "hash_keys")
+    assert [s["memory_key"] for s in hashed.samples] == ["kept"] and hashed.samples_complete
+    assert [s["memory_key"] for s in _finding(out, "exact_key_store").samples] == ["gone"]
+    assert out.skipped == [] and out.coverage.complete
+
+
+@pytest.mark.asyncio
+async def test_a_sample_judgement_that_cannot_be_read_leaves_out_the_samples_and_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _held(*_: Any) -> set[str]:
+        raise TimeoutError("boom")
+
+    monkeypatch.setattr(na, "keys_held", _held)
+    out, _ = await _run(monkeypatch, {M_LIVE: _live(2, 1), M_VER: _churn_rows(["kept"])})
+    churn = _finding(out, "version_churn")
+    assert (churn.samples, churn.count, churn.samples_complete) == ([], 9, False)
+    assert "samples: TimeoutError" in out.skipped
+    assert out.coverage.complete is False and out.coverage.rules_skipped == ["samples"]
+
+
+@pytest.mark.asyncio
+async def test_the_authority_judges_sample_keys_only_under_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+    from server.memory.app import finding_evidence
+    from server.memory.store import pg_memory
+
+    async def _live_keys(
+        org: str, namespace: str, keys: list[str], *, deleted: bool = False
+    ) -> set[str]:
+        return {(org, namespace, tuple(keys), deleted)}  # type: ignore[arg-type]
+
+    monkeypatch.setattr(pg_memory, "live_keys", _live_keys)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert await finding_evidence.keys_held("o", "ns", ["b", "a"]) is None
+    # On ClickHouse the samples are the rows it matched, each one listed.
+    out, _ = await _run(monkeypatch, {M_LIVE: _live(2, 1), M_VER: _churn_rows(["kept", "gone"])})
+    churn = _finding(out, "version_churn")
+    assert [s["memory_key"] for s in churn.samples] == ["kept", "gone"] and churn.samples_complete
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    # One statement for the batch: each key once, in a stable order, a deleted head counted.
+    held = await finding_evidence.keys_held("o", "ns", ["b", "a", "b"])
+    assert held == {("o", "ns", ("a", "b"), True)}
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_the_sample_of_a_deleted_key_is_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key deleted after many rewrites still has a head under the authority, a
+    tombstone: `version_churn` samples it as it does on ClickHouse, and leaves out only
+    the key the authority holds no head under."""
+    from server.core import pg
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+
+    tombstoned = {"kept": False, "deleted": True}  # the authority's heads; none of `gone`
+
+    async def _live_keys(
+        _org: str, _namespace: str, keys: list[str], *, deleted: bool = False
+    ) -> set[str]:
+        return {k for k in keys if k in tombstoned and (deleted or not tombstoned[k])}
+
+    async def _published(*_: object) -> bool:
+        return False
+
+    async def _uncited(*_: object, **__: object) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_validation, "admit", _published)
+    monkeypatch.setattr(pg_memory, "live_keys", _live_keys)
+    monkeypatch.setattr(na, "attach_evidence", _uncited)
+    out, _ = await _run(
+        monkeypatch, {M_LIVE: _live(10, 1), M_VER: _churn_rows(["deleted", "kept", "gone"])}
+    )
+    churn = _finding(out, "version_churn")
+    assert [s["memory_key"] for s in churn.samples] == ["deleted", "kept"]
+    assert (churn.count, churn.samples_complete) == (27, False)
+    assert out.skipped == []

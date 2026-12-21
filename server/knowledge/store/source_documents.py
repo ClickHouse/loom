@@ -9,7 +9,16 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch import get_client, set_query_tag
+from server.core.seal import SEALED
 from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.domain.sealed_documents import (
+    ENCODED,
+    LISTED,
+    PREVIEW_BYTES,
+    key_sql,
+    open_document,
+    open_listed,
+)
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.source_fields import DATE_KEY, LINK_KEY
 from server.knowledge.domain.sources import json_object
@@ -237,7 +246,20 @@ _LIST_COLUMNS = (
     "blob_size",
     "blob_content_type",
     "original_filename",
+    "actor",
+    "format",
+    "ingestion_id",
+    "hidden_json",  # the preview is cut at the first hidden passage it holds
+    "hidden_checked",
+    "hidden_visible",
+    "hidden_visible_by",
+    "hidden_reviewed",
 )
+_LOW_CARDINALITY = frozenset({"blob_content_type", "format"})  # read as text
+# What a list row reads of `metadata` under both authorities: the source date, the
+# source name and repository path `text_owner` reads, and the format a transcript's topic
+# is read for. ClickHouse holds the link in a column of its own.
+_METADATA_KEYS = (DATE_KEY, "source_name", "repo_path", "ingested_format")
 
 
 async def list_chunk_count(
@@ -272,12 +294,10 @@ async def list_projection(
     """Read list fields only after admission, at the admitted live version."""
     if not pg.enabled():
         columns = ", ".join(
-            "toString(blob_content_type) AS blob_content_type"
-            if col == "blob_content_type"
-            else col
+            f"toString({col}) AS {col}" if col in _LOW_CARDINALITY else col
             for col in (*_LIST_COLUMNS, "content_preview", "source_link")
         )
-        columns += f", JSONExtractString(metadata, '{DATE_KEY}') AS {DATE_KEY}"
+        columns += "".join(f", JSONExtractString(metadata, '{k}') AS {k}" for k in _METADATA_KEYS)
         return await get_client().query_one(
             f"SELECT {columns} FROM loom.documents FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
@@ -291,15 +311,17 @@ async def list_projection(
                 "revision": revision,
             },
         )
-    fields = ", ".join(f"'{col}', h.row -> '{col}'" for col in (*_LIST_COLUMNS, "metadata"))
-    # Return only the materialized preview's byte bound, including encoded text.
+    fields = ", ".join(f"'{col}', h.row -> '{col}'" for col in (*_LIST_COLUMNS, "metadata", LISTED))
+    # Return only the materialized preview's byte bound, including encoded text. A sealed
+    # row's statement returns its preview, sealed apart (`LISTED`), not its text.
     saved = await pg.fetchrow(
         f"SELECT jsonb_build_object({fields}) AS row, "
+        f"CASE WHEN h.row ? '{LISTED}' THEN {key_sql('h')} END AS content_key, "
         "encode(substring(CASE WHEN jsonb_typeof(h.row -> 'content') = 'string' "
         "THEN convert_to(h.row ->> 'content', 'UTF8') "
         "WHEN jsonb_typeof(h.row -> 'content') = 'object' "
-        "THEN decode(h.row -> 'content' ->> '$loom_base64', 'base64') "
-        "ELSE ''::bytea END from 1 for 220), 'base64') AS preview "
+        f"THEN decode(h.row -> 'content' ->> '{ENCODED}', 'base64') "
+        f"ELSE ''::bytea END from 1 for {PREVIEW_BYTES}), 'base64') AS preview "
         "FROM loom.knowledge_heads h "
         "WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = $3 "
         "AND NOT h.deleted AND h.row ->> 'version' = $4 AND h.revision = $5 "
@@ -313,18 +335,20 @@ async def list_projection(
     )
     if saved is None:
         return None
-    row = decode_row(saved["row"])
-    row["content_preview"] = base64.b64decode(saved["preview"] or "").decode("utf-8", "replace")
-    row.update(_source_fields(row.pop("metadata", None)))
+    row = decode_row(open_listed(saved["row"], saved["content_key"]))
+    if "content_preview" not in row:  # a plain row's, cut by the statement
+        row["content_preview"] = base64.b64decode(saved["preview"] or "").decode("utf-8", "replace")
+    row.update(_metadata_fields(row.pop("metadata", None)))
     return row
 
 
-def _source_fields(metadata: object) -> dict[str, str]:
-    """The text a stored `metadata` holds under the source link and source date keys,
+def _metadata_fields(metadata: object) -> dict[str, str]:
+    """The text a stored `metadata` holds under the source link and `_METADATA_KEYS`,
     '' for none, as the ClickHouse read's `JSONExtractString` answers them."""
     held = json_object(metadata if isinstance(metadata, str) else "")
     return {
-        key: held[key] if isinstance(held.get(key), str) else "" for key in (LINK_KEY, DATE_KEY)
+        key: held[key] if isinstance(held.get(key), str) else ""
+        for key in (LINK_KEY, *_METADATA_KEYS)
     }
 
 
@@ -353,7 +377,8 @@ async def contents(
 ) -> DocumentRow | None:
     if pg.enabled():
         saved = await pg.fetchrow(
-            "SELECT h.row FROM loom.knowledge_heads h "
+            f"SELECT h.row, CASE WHEN h.row ? '{SEALED}' THEN {key_sql('h')} END "
+            "AS content_key FROM loom.knowledge_heads h "
             "WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = $3 "
             "AND NOT h.deleted AND h.row ->> 'version' = $4 AND h.revision = $5 "
             "AND h.row ->> 'revision' = $6 LIMIT 1",
@@ -364,7 +389,7 @@ async def contents(
             revision,
             str(revision),
         )
-        row = decode_row(saved["row"]) if saved else None
+        row = decode_row(open_document(saved["row"], saved["content_key"])) if saved else None
     else:
         columns = ", ".join(
             f"toString({col}) AS {col}"

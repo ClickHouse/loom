@@ -6,7 +6,8 @@ from collections import defaultdict
 from collections.abc import Sequence
 from typing import Any
 
-from server.code.domain.anchor import NO_SHAPE, Definition
+from server.code.domain.anchor import Definition
+from server.code.domain.anchor_state import fingerprint
 from server.code.domain.declaration import Declarations, Member, Prints
 
 
@@ -36,10 +37,12 @@ def definitions(
                 m = decls.member(s.start_line, s.name, shapes=not named) if decls else None
                 if m is None:
                     text = "\n".join(lines[b - 1 : s.end_line])
-                    m = Member(text, NO_SHAPE, text)
+                    m = Member.unparsed(text, text)
                 members.append(m)
             prints = Prints.over(members)
-        body, shape, shown = prints
+        heads = prints.member_heads
+        members_sig = fingerprint([f"{n}\0{h}" for n, h, _ in heads])  # '' with no members
+        member_lines = tuple(line for _, _, line in heads)
         out.extend(
             Definition(
                 path=path,
@@ -48,10 +51,16 @@ def definitions(
                 symbol_id=s.id,
                 start_line=b,
                 end_line=s.end_line,
-                body_hash=body,
-                shape=shape,
+                body_hash=prints.body,
+                shape=prints.shape,
                 kind=s.kind,
-                shown=shown,
+                shown=prints.shown,
+                sig_hash=prints.signature,
+                doc_blind_hash=prints.doc_blind,
+                own_hash=prints.own,
+                member_prints=prints.members,
+                members_sig=members_sig,
+                member_lines=member_lines,
             )
             for b, s in zip(starts, syms, strict=True)
         )

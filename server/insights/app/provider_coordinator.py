@@ -119,12 +119,12 @@ async def coordinate_once(rows: list[dict[str, Any]]) -> None:
     try:
         await retire_dead_here(end=retirement_end)
     except Exception as e:  # noqa: BLE001 — the next step retries; a drain waits meanwhile
-        log.warning("provider participant check of this host failed: %s", str(e)[:200])
+        log.warning("provider participant check of this host failed: %s", repr(e)[:200])
     if _is_leader():
         try:
             await sweep_stopped(end=retirement_end)
         except Exception as e:  # noqa: BLE001 — a failed sweep never blocks this process's acknowledgement
-            log.warning("provider participant sweep failed: %s", str(e)[:200])
+            log.warning("provider participant sweep failed: %s", repr(e)[:200])
     candidate = pending_configuration(rows)
     if candidate is None:
         return

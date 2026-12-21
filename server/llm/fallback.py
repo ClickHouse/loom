@@ -1,20 +1,30 @@
 """Runtime model fallback: when the configured model's provider is down,
 answer with another model instead of failing the operation.
 
-Every provider client already retries 429 / 5xx / transport errors four
-times with backoff. What happens after the retries is the gap: the
-exception propagates, the op fails, and — for memory.ask — the agent gets
+Every provider client already retries 429 / 5xx / transport errors with
+backoff, within its retry budget. What happens after the retries is the gap:
+the exception propagates, the op fails, and — for memory.ask — the agent gets
 nothing although loom had the grounding memories in hand and a second
 provider one call away. A fallback is a reliability concern distinct from
 routing.
 
+Both models share one retry budget, `llm_retry_total_s`: the primary's
+retries end at `PRIMARY_SHARE` of it, so the secondary has time left, and the
+secondary is not asked once the whole budget is spent, unless the primary's
+last attempt ended on its own timeout. The budget bounds when a retry or the
+fallback may start, never an attempt in flight, which keeps
+`llm_request_timeout_s`. That timeout is longer than the budget by default, so
+a primary that never answers spends the budget in one attempt; the secondary
+is still asked then (`timed_out`), with no time left for its own retries.
+
 `FallbackLLMClient` wraps a primary client and a secondary one. A call goes
 to the primary; if it raises a PROVIDER-SIDE failure (rate limit, 5xx,
-transport or timeout — the same class the providers retry) the secondary
-answers. So does a request the primary's provider rejected outright (400,
-413, 422): the secondary parses a different payload against different
-limits. Authentication and unknown-model errors (401, 403, 404) are
-configuration and propagate unchanged.
+transport or timeout — the class the providers retry, raised as
+`ProviderUnavailableError` once their retries end) the secondary answers.
+So does a request the primary's provider rejected outright (400, 413, 422):
+the secondary parses a different payload against different limits.
+Authentication and unknown-model errors (401, 403, 404) are configuration
+and propagate unchanged.
 
 The result carries the model that actually answered (`LLMResult.model`),
 and each provider client reports its own tokens to the cost accumulator,
@@ -33,7 +43,8 @@ from typing import Any
 
 import httpx
 
-from server.llm._retry import is_provider_outage
+from server.clients._retry import call_budget, last_failure, spent
+from server.core.errors import ProviderUnavailableError
 from server.llm.client import LLMClient, LLMResult
 from server.observability import degradations
 
@@ -49,15 +60,26 @@ log = logging.getLogger(__name__)
 # failures: those are configuration, and a silent hand-over would hide them.
 _REQUEST_REJECTED_STATUS = frozenset({400, 413, 422})
 
+PRIMARY_SHARE = 0.5  # not a setting: the primary's part of the budget, so the secondary has time
+
+
+def request_rejected(exc: BaseException) -> bool:
+    """True when the provider rejected the request for what it carries (400, 413, 422)."""
+    return (
+        isinstance(exc, httpx.HTTPStatusError)
+        and exc.response.status_code in _REQUEST_REJECTED_STATUS
+    )
+
 
 def hands_over(exc: BaseException) -> bool:
-    """True when the secondary should answer: an outage, or a request the
-    primary's provider rejected outright."""
-    if is_provider_outage(exc):
-        return True
-    if isinstance(exc, httpx.HTTPStatusError):
-        return exc.response.status_code in _REQUEST_REJECTED_STATUS
-    return False
+    """True when the secondary should answer: an outage the primary's retries could not
+    clear, or a request the primary's provider rejected outright."""
+    return isinstance(exc, ProviderUnavailableError) or request_rejected(exc)
+
+
+def timed_out(exc: BaseException) -> bool:
+    """True when the primary's last attempt ended on its own request timeout."""
+    return isinstance(last_failure(exc), (TimeoutError, httpx.TimeoutException))
 
 
 class FallbackLLMClient:
@@ -81,41 +103,49 @@ class FallbackLLMClient:
         response_format: dict[str, str] | None = None,
         **kw: Any,
     ) -> LLMResult:
-        try:
-            return await self.primary.complete(
+        from server.settings import settings
+
+        total_s = settings.llm_retry_total_s
+        with call_budget(total_s) as deadline:
+            try:
+                with call_budget(total_s * PRIMARY_SHARE):
+                    return await self.primary.complete(
+                        system, user, max_tokens=max_tokens, response_format=response_format, **kw
+                    )
+            except BaseException as exc:
+                if not hands_over(exc):
+                    raise
+                if spent(deadline) and not timed_out(exc):
+                    raise  # no time left for the secondary
+                self.fallbacks += 1
+                reason = _reason(exc)
+                log.warning(
+                    "llm fallback: %s/%s unavailable (%s); answering with %s/%s",
+                    self.primary.provider,
+                    self.primary.model,
+                    reason,
+                    self.secondary.provider,
+                    self.secondary.model,
+                )
+                try:
+                    from server.observability import metrics as _metrics
+
+                    _metrics.record_llm_fallback(
+                        from_model=self.primary.model,
+                        to_model=self.secondary.model,
+                        reason=reason,
+                    )
+                except Exception:  # noqa: BLE001 — telemetry must not block the answer
+                    pass
+            result = await self.secondary.complete(
                 system, user, max_tokens=max_tokens, response_format=response_format, **kw
             )
-        except BaseException as exc:
-            if not hands_over(exc):
-                raise
-            self.fallbacks += 1
-            reason = _reason(exc)
-            log.warning(
-                "llm fallback: %s/%s unavailable (%s); answering with %s/%s",
-                self.primary.provider,
-                self.primary.model,
-                reason,
-                self.secondary.provider,
-                self.secondary.model,
-            )
-            try:
-                from server.observability import metrics as _metrics
-
-                _metrics.record_llm_fallback(
-                    from_model=self.primary.model,
-                    to_model=self.secondary.model,
-                    reason=reason,
-                )
-            except Exception:  # noqa: BLE001 — telemetry must not block the answer
-                pass
-        result = await self.secondary.complete(
-            system, user, max_tokens=max_tokens, response_format=response_format, **kw
-        )
         degradations.partial("llm", "fallback_model_answered", reason)
         return result
 
 
 def _reason(exc: BaseException) -> str:
+    exc = last_failure(exc)
     if isinstance(exc, httpx.HTTPStatusError):
         from server.clients._http_errors import provider_error_code
 

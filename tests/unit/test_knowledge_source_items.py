@@ -20,10 +20,18 @@ from server.knowledge.api import models_sources
 from server.knowledge.app import source_gdrive_items as items_listing
 from server.knowledge.app import source_probes
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.source_links import parse_links
+from server.knowledge.domain.source_links import (
+    MAX_DOCUMENT_ADDRESSES,
+    document_addresses,
+    is_slack_message_link,
+    parse_links,
+)
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
 from tests.unit.ch_fake import RecordingCH
+
+# A kind's calls outside a whole sync turn run in the draw scope its turn opens.
+pytestmark = pytest.mark.usefixtures("draw_scope")
 
 FOLDER = "1AbCdEfGhIjKlMnOp"
 FILE = "1FiLeIdOfADocument_x"
@@ -100,7 +108,7 @@ def test_a_later_item_of_the_same_type_and_id_replaces_the_earlier() -> None:
         ("gdrive", {"type": "filter", "owner": "a.person@example.com"}),
         ("gdrive", {"type": "filter", "modified_after": "2026-02-30"}),
         ("gdrive", {"type": "filter", "modified_after": "2026-01-01T00:00:00"}),
-        ("gdrive", {"type": "filter", "kinds": ["xlsx"]}),
+        ("gdrive", {"type": "filter", "kinds": ["xls"]}),
         ("gdrive", {"type": "filter", "kinds": []}),
         ("gdrive", {"type": "filter", "in": "../x"}),
         ("notion", {"type": "page", "id": "short"}),
@@ -113,6 +121,21 @@ def test_a_later_item_of_the_same_type_and_id_replaces_the_earlier() -> None:
 def test_a_malformed_item_is_refused(kind: str, item: Any) -> None:
     with pytest.raises(BadConfigError):
         domain.parse_items(kind, [item])
+
+
+def test_include_takes_every_file_kind_in_the_table_s_order() -> None:
+    every = list(domain.GDRIVE_MIME_TYPES)
+    assert every[:5] == ["docs", "slides", "pdf", "pptx", "docx"]  # stored configs keep theirs
+    assert domain.parse_include(list(reversed(every))) == every
+    for kind in ("sheets", "xlsx", "md", "txt", "csv", "html"):
+        assert domain.parse_include([kind, "docs"]) == ["docs", kind]
+    with pytest.raises(BadConfigError, match="'xls' is not one of"):
+        domain.parse_include(["docs", "xls"])
+
+
+def test_a_filter_takes_the_spreadsheet_and_text_kinds() -> None:
+    found = domain.parse_items("gdrive", [{"type": "filter", "kinds": ["html", "csv", "sheets"]}])
+    assert found == [{"type": "filter", "kinds": ["sheets", "csv", "html"]}]
 
 
 def test_many_items_are_left_to_the_count() -> None:
@@ -540,8 +563,13 @@ def test_a_file_item_is_reached_wherever_it_lives() -> None:
 
 def test_a_probe_checks_the_twenty_items_added_last() -> None:
     items = [{"type": "file", "id": f"{FILE}{n:02d}"} for n in range(25)]
-    assert source_probes.sample(items) == items[5:]
-    assert source_probes.sample(items[:3]) == items[:3]
+    assert source_probes.sample(items, "gdrive") == items[5:]
+    assert source_probes.sample(items[:3], "gdrive") == items[:3]
+
+
+def test_a_slack_probe_checks_every_channel() -> None:
+    channels = [{"type": "channel", "id": f"C{n:08d}"} for n in range(50)]
+    assert source_probes.sample(channels, "slack") == channels
 
 
 def test_a_recursive_folder_that_is_a_shared_drive_s_root_comes_back_as_the_drive(
@@ -719,12 +747,23 @@ def test_the_file_lookup_and_listings_ask_the_store_for_no_person(drive: _Drive)
     drive.files = [{"id": FILE, "mimeType": DOCS, "parents": [FOLDER]}]
     asyncio.run(gdrive.file_state("tok", FILE))
     # A namespace source keeps no person's address: no owner, sharing or user field is
-    # read by the retirement lookup, a listing or a probe's first page. Only a mirrored
-    # listing reads the permissions, and never the owners or a user's name.
-    for fields in (drive.requests[-1].url.params["fields"], gdrive.LISTED, gdrive._PAGE_FIELDS):
+    # read by the retirement lookup or a probe's first page, and a listing reads of the
+    # owners their names alone, the author a copy is stamped with. Only a mirrored listing
+    # reads the permissions, and never an owner's address or a user's name.
+    for fields in (drive.requests[-1].url.params["fields"], gdrive._PAGE_FIELDS):
         assert not any(word in fields.lower() for word in ("owner", "permission", "user"))
-    mirrored = gdrive.LISTED_WITH_PERMISSIONS.lower()
+    listed = gdrive.LISTED.lower().replace("owners(displayname)", "")
+    assert not any(word in listed for word in ("owner", "permission", "user", "email"))
+    mirrored = gdrive.LISTED_WITH_PERMISSIONS.lower().replace("owners(displayname)", "")
     assert not any(word in mirrored for word in ("owners", "displayname", "lastmodifyinguser"))
+
+
+def test_each_listing_mask_names_the_owners_once() -> None:
+    # The store is sent one selector per field: a second `owners(...)` would leave which
+    # of the two it reads to the store.
+    for fields in (gdrive.LISTED, gdrive.LISTED_WITH_PERMISSIONS, gdrive.CRAWL_LISTED):
+        assert fields.count("owners(") == 1
+    assert "owners(displayName,me,emailAddress)" in gdrive.CRAWL_LISTED
 
 
 def test_the_tracker_lookup_refuses_more_than_one_page_of_short_ids() -> None:
@@ -770,3 +809,106 @@ def test_every_link_field_takes_links_up_to_the_wire_bound(
     model(org="o", namespace="n", **extra, **{field: [longest]})
     with pytest.raises(pydantic.ValidationError):
         model(org="o", namespace="n", **extra, **{field: [longest + "a"]})
+
+
+@pytest.mark.parametrize(
+    ("metadata", "title", "meeting"),
+    [
+        ({"source_meeting_id": "84512345678"}, "Board sync", "84512345678"),
+        # An id that is no Zoom meeting id reads the listing title instead.
+        ({"source_meeting_id": "12"}, "Meeting 84512345678 2026-11-04 11:15 UTC", "84512345678"),
+        ({}, "Meeting 84512345678 2026-11-04 11:15 UTC", "84512345678"),
+        # A title a speaker erasure rewrote names no meeting.
+        ({}, "Meeting · 2026-11-04 11:15 UTC", ""),
+        ({"source_meeting_id": 84512345678}, "Q3 planning.gdoc", ""),
+    ],
+)
+def test_a_stored_transcript_names_its_meeting(
+    metadata: dict[str, Any], title: str, meeting: str
+) -> None:
+    assert domain.meeting_id_of(metadata, title) == meeting
+
+
+# ---- document_addresses ----------------------------------------------------------
+
+TEAM, TEAM_2, CHANNEL = "T0123ABCD", "T0999WXYZ", "C0123ABCD"
+PERMALINK = f"https://acme.slack.com/archives/{CHANNEL}/p1701234567123456"
+
+
+def test_a_docs_link_names_its_stored_edit_and_view_forms() -> None:
+    """Fails when a pasted sharing link does not reach the address the sync stored
+    (`webViewLink` without its query): the audit rows hold only that one."""
+    link = f"https://docs.google.com/document/d/{FILE}/edit?usp=sharing"
+    base = f"https://docs.google.com/document/d/{FILE}"
+    assert document_addresses(link) == [link, f"{base}/edit", f"{base}/view"]
+    slides = f"https://docs.google.com/a/acme.com/presentation/u/0/d/{FILE}/view#slide=2"
+    assert document_addresses(slides)[-2:] == [
+        f"https://docs.google.com/presentation/d/{FILE}/edit",
+        f"https://docs.google.com/presentation/d/{FILE}/view",
+    ]
+
+
+def test_a_drive_file_link_names_its_view_and_edit_forms() -> None:
+    link = f"https://drive.google.com/file/d/{FILE}/view?usp=drive_link"
+    base = f"https://drive.google.com/file/d/{FILE}"
+    assert document_addresses(link) == [link, f"{base}/view", f"{base}/edit"]
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        f"https://docs.google.com/document/d/{FILE}/edit",
+        "slack://T0123ABCD/C0123ABCD/1701234567.123456",
+        "https://api.zoom.us/v2/meetings/abc==/recordings",
+        "kb://notes/plan.md",
+    ],
+)
+def test_a_stored_address_names_itself_first(address: str) -> None:
+    assert document_addresses(f"  {address}\n")[0] == address
+
+
+def test_a_slack_permalink_names_its_thread_then_its_day_per_workspace() -> None:
+    """Fails when a reply's permalink names the reply instead of its thread, when the
+    thread does not come before its channel-day, or when a workspace is skipped."""
+    reply = f"{PERMALINK}?thread_ts=1701234000.000100&cid={CHANNEL}"
+    one = document_addresses(reply, slack_team_ids=(TEAM,))
+    assert one[-2:] == [
+        f"slack://{TEAM}/{CHANNEL}/1701234000.000100",
+        f"slack://{TEAM}/{CHANNEL}/day/2023-11-29",
+    ]
+    two = document_addresses(PERMALINK, slack_team_ids=(TEAM, TEAM_2))
+    assert two[1:] == [
+        f"slack://{TEAM}/{CHANNEL}/1701234567.123456",
+        f"slack://{TEAM}/{CHANNEL}/day/2023-11-29",
+        f"slack://{TEAM_2}/{CHANNEL}/1701234567.123456",
+        f"slack://{TEAM_2}/{CHANNEL}/day/2023-11-29",
+    ]
+    assert document_addresses(PERMALINK) == [PERMALINK]
+
+
+def test_one_value_names_at_most_the_bound_of_addresses() -> None:
+    teams = tuple(f"T{n:08d}" for n in range(40))
+    found = document_addresses(PERMALINK, slack_team_ids=teams)
+    assert len(found) <= MAX_DOCUMENT_ADDRESSES and len(found) == len(set(found))
+
+
+@pytest.mark.parametrize("address", ["kb://notes/what?.md", "notes/q#1.md"])
+def test_a_stored_address_keeps_its_query_marks(address: str) -> None:
+    """Fails when a `?` or `#` of an address that is no web link is cut: the cut form is
+    another document's address, whose rows would join the check."""
+    assert document_addresses(address) == [address]
+
+
+def test_a_zoom_link_names_only_its_typed_forms() -> None:
+    share = "https://acme.zoom.us/rec/share/abc?pwd=x"
+    assert document_addresses(share, slack_team_ids=(TEAM,)) == [
+        share,
+        "https://acme.zoom.us/rec/share/abc",
+    ]
+
+
+def test_only_a_message_link_needs_a_workspace() -> None:
+    assert is_slack_message_link(PERMALINK)
+    assert not is_slack_message_link(f"https://acme.slack.com/archives/{CHANNEL}")
+    assert not is_slack_message_link("slack://T0123ABCD/C0123ABCD/1701234567.123456")
+    assert not is_slack_message_link(f"https://docs.google.com/document/d/{FILE}/edit")

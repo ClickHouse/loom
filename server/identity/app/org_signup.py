@@ -36,9 +36,10 @@ from pydantic import BaseModel, Field
 from server.auth import attempts, local_orgs, oauth, org_claims, tenancy
 from server.auth.attempts import Attempts, client_address
 from server.auth.self_signup import human_signups, valid_signup_email
-from server.core import cell, org_admins, org_names
+from server.core import cell, org_admins, org_names, pg
 from server.core.ch import set_query_tag
 from server.core.errors import LoomServerError, NotFoundError
+from server.core.listed_names import quoted_name
 from server.core.secrets_at_rest import open_sealed, seal
 from server.identity.app import mail
 from server.observability import metrics
@@ -84,13 +85,25 @@ def _refused(status: int, *, code: str, message: str) -> HTTPException:
 
 
 def _gate() -> None:
-    """The routes' one gate: on, on the first cell or with no router, with mail."""
+    """The routes' one gate: on, on the first cell or with no router, with mail, and under
+    the Postgres authority with both default org limits set."""
     here = org_admins.local() or (bool(settings.cell) and cell.is_first() is not False)
     if not settings.self_signup_new_org or not here:
         raise _refused(
             404,
             code="ORG_SIGNUP_DISABLED",
             message="org sign-up is off; ask a platform admin for an org",
+        )
+    if pg.enabled() and not (
+        settings.org_default_max_memories and settings.org_default_max_documents
+    ):
+        # Every org signed up under the Postgres authority is held to the default limits:
+        # both are set. A ClickHouse-only deployment holds an org to neither.
+        raise _refused(
+            503,
+            code="ORG_SIGNUP_NEEDS_QUOTA",
+            message="org sign-up needs LOOM_ORG_DEFAULT_MAX_MEMORIES and "
+            "LOOM_ORG_DEFAULT_MAX_DOCUMENTS set; ask the operator",
         )
     if settings.cell and cell.is_first() is None:
         raise _refused(503, code="BACKEND_UNAVAILABLE", message="this cell is starting; retry")
@@ -126,7 +139,7 @@ async def org_signup(input: OrgSignupInput, request: Request) -> dict[str, bool]
     set_query_tag("auth.org_signup")
     _gate()
     shown = input.display_name or input.org
-    reason = org_names.refusal(input.org, org_names.reserved())
+    reason = org_names.chosen_refusal(input.org, org_names.reserved())
     if reason := reason or org_names.display_name_refusal(shown):
         raise _refused(400, code="VALIDATION_FAILED", message=reason)
     email = input.email.strip()
@@ -139,7 +152,9 @@ async def org_signup(input: OrgSignupInput, request: Request) -> dict[str, bool]
         )
     if await _taken(input.org):
         raise _refused(
-            409, code="ORG_EXISTS", message=f"org {input.org!r} exists; pick another name"
+            409,
+            code="ORG_EXISTS",
+            message=f"org {quoted_name(input.org)} exists; pick another name",
         )
     query = urlencode({"token": link_token(input.org, shown, email)})
     url = f"{mail.link_base()}{VERIFY_PATH}?{query}"
@@ -236,8 +251,12 @@ async def verify(request: Request) -> Response:
 
 async def _admitted(email: str, address: str) -> Response | None:
     """The page refusing a first POST of a link, or None: an email that already reaches an
-    account under SSO (its owner could not redeem the claim), or a limit."""
-    if settings.oauth_login_provider == "oidc":
+    account under SSO (its owner could not redeem the claim), or a limit. Under
+    `oidc_jit_org_mode=personal` a sign-in resolves in the org it names, so an account in
+    another org does not stop its owner redeeming a new one."""
+    from server.auth import identity_index
+
+    if settings.oauth_login_provider == "oidc" and not identity_index.personal():
         from server.auth import sso_links
         from server.auth.login import resolve_identity_for_email
 

@@ -89,7 +89,8 @@ class Session:
         self._last_flushed: list[dict[str, Any]] = []
         self._thread_created = False
         #: None until the first append; False when the namespace has conversation
-        #: logging off (an admin turns it on with `conversation.set_logging`).
+        #: logging off (an admin of the namespace, or a writer in a namespace of
+        #: their own, turns it on with `conversation.set_logging`).
         self.transcript_stored: bool | None = None
 
     def scope(self) -> dict[str, str | None]:
@@ -204,7 +205,8 @@ class Session:
                         self.transcript_stored = False
                         logger.warning(
                             "session %s: conversation logging is off for namespace %s; turns are "
-                            "not stored in the transcript (an admin enables it with "
+                            "not stored in the transcript (an admin of the namespace, or a "
+                            "writer in a namespace of their own, turns it on with "
                             "conversation.set_logging). Extraction still runs.",
                             self.session_id,
                             self.agent.namespace,

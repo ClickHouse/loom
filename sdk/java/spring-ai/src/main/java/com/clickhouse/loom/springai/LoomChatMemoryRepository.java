@@ -35,7 +35,7 @@ import org.springframework.ai.chat.messages.UserMessage;
  *
  * <p>{@link #saveAll} keeps the log append-only and moves a window pointer instead of deleting
  * turns; {@link ConversationWindow} describes how. {@link #deleteByConversationId} calls {@code
- * conversation.delete}, which needs the {@code admin} role.
+ * conversation.delete}, which deletes the thread for good when this token wrote all of it.
  *
  * <pre>{@code
  * ChatMemory memory = MessageWindowChatMemory.builder()
@@ -85,8 +85,9 @@ public final class LoomChatMemoryRepository implements ChatMemoryRepository {
    * Store {@code messages} as the conversation's window.
    *
    * @throws LoomException when the server refuses a call, or answers an append with {@code stored:
-   *     false} (recording is off: an admin turns it on with {@code conversation.set_logging}),
-   *     unless the repository was built with {@code onNotStored(NotStored.IGNORE)}
+   *     false} (recording is off: an admin of the namespace, or a writer in a namespace of
+   *     their own, turns it on with {@code conversation.set_logging}), unless the repository was
+   *     built with {@code onNotStored(NotStored.IGNORE)}
    */
   @Override
   public void saveAll(String conversationId, List<Message> messages) {
@@ -98,9 +99,10 @@ public final class LoomChatMemoryRepository implements ChatMemoryRepository {
   }
 
   /**
-   * Soft-delete the conversation's thread with {@code conversation.delete}.
+   * Delete the conversation's thread for good with {@code conversation.delete}.
    *
-   * @throws LoomException with status 403 for a token without the {@code admin} role
+   * @throws LoomException with status 403 when another writer wrote part of the thread (an admin
+   *     of the namespace can delete it), or 404 when this token wrote none of it
    */
   @Override
   public void deleteByConversationId(String conversationId) {

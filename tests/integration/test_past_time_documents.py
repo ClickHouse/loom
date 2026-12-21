@@ -55,6 +55,22 @@ _GET_PAST = (
     "history_coverage",
 )
 _HIT_PAST = ("doc_version", "recorded_at", "since", "superseded_at", "restored_since")
+# The get fields that describe the document now: null on a read at a past time.
+_GET_NOW = (
+    "text_owner",
+    "write_note",
+    "stale_sections",
+    "derived_from",
+    "replaces",
+    "protected",
+    "protected_by",
+    "protected_at",
+    "protected_prefix",
+    "change_note",
+    "published_by",
+    "drafts",
+    "rests_on",
+)
 
 GIRAFFES = "Teal giraffes graze on the north ridge."
 HERONS = "Ochre herons nest by the weir."
@@ -175,7 +191,7 @@ async def test_passages_of_the_ingestion_live_at_k(control_plane_url: str) -> No
         "kind": "documents",
         "level": "identified",
         "retained_from": got["history_coverage"]["kinds"][0]["retained_from"],
-        "reason": "the passages recorded then, with today's title and tags",
+        "reason": "the passages recorded then, with today's title, description and tags",
     }
     assert got["history_coverage"]["precision"]["documents_s"] == 1
 
@@ -202,22 +218,33 @@ async def test_head_row_exact_when_unchanged(control_plane_url: str) -> None:
     today = await s.space.get(s.b)
     got = await s.space.get(s.b, known_as_of=_iso(s.k2))
     assert (got["as_recorded"], got["since"], got["superseded_at"]) == ("exact", "current", None)
-    assert {k: v for k, v in got.items() if k not in _GET_PAST} == today
+    assert (today["change_note"], today["published_by"], today["drafts"], today["rests_on"]) == (
+        "",
+        "",
+        [],
+        [],
+    )
+    assert today.pop("on_hold") is False
+    assert today.pop("hold_ids") == []
+    assert {k: v for k, v in got.items() if k not in (*_GET_PAST, *_GET_NOW)} == {
+        k: v for k, v in today.items() if k not in _GET_NOW
+    }
+    assert [got[k] for k in _GET_NOW] == [None] * len(_GET_NOW)
     assert not set(_GET_PAST) & set(today)
     assert got["history_coverage"]["kinds"][0]["level"] == "exact"
     assert got["history_coverage"]["todays"] == ["access"]
 
 
-async def test_title_and_tags_named_todays(control_plane_url: str) -> None:
-    # Fails when an answer of earlier passages does not say its title and tags are
-    # today's, in `todays` and as a counted gap.
+async def test_title_description_and_tags_named_todays(control_plane_url: str) -> None:
+    # Fails when an answer of earlier passages does not say its title, description and
+    # tags are today's, in `todays` and as a counted gap.
     s = await _story(control_plane_url)
     got = await s.space.get(s.a, known_as_of=_iso(s.k1))
     assert got["title"] == "two"  # the title written after the time asked
     block = got["history_coverage"]
-    assert block["todays"] == ["access", "title", "tags"]
+    assert block["todays"] == ["access", "title", "description", "tags"]
     assert _gaps(block)["todays"] == 1 and block["complete"] is False
-    assert "Title and tags are today's." in block["summary"]
+    assert "Title, description and tags are today's." in block["summary"]
     found = await s.space.search("teal giraffes north ridge", known_as_of=_iso(s.k1))
     assert found["coverage"]["todays"] == ["access", "title", "tags", "ranking", "vectors"]
     changed = sum(1 for h in found["results"] if h["since"] != "current")
@@ -506,7 +533,17 @@ async def test_inspect_one_document_lists_a_deleted_one(control_plane_url: str) 
     assert [r["revision"] for r in doc["revisions"]] == [1]
     assert doc["revisions"][0]["retired_at"] is not None
     assert "documents: not read for one document" in report["skipped"]
-    assert report["documents"]["live"] is None and report["findings"] == []
+    assert report["documents"]["live"] is None
+    # The document check alone runs over one document; a deleted one has nothing in it.
+    assert [(f["code"], f["count"]) for f in report["findings"]] == [
+        ("anchor_broken", 0),
+        ("anchor_invalid", 0),
+        ("document_link_broken", 0),
+        ("derived_from_gone", 0),
+        ("near_duplicate_sections", 0),
+        ("document_over_budget", 0),
+        ("section_over_budget", 0),
+    ]
     live = await s.space.call("knowledge.inspect", source_uri=s.a)
     assert live["listed"][0]["deleted_at"] is None
     assert (await s.space.call("knowledge.inspect", source_uri="doc://story/none"))["listed"] == []
@@ -520,7 +557,9 @@ async def test_knowledge_search_without_time_field_shape_unchanged(
     s = await _story(control_plane_url)
     plain = await s.space.search("slate owls old mill")
     nulled = await s.space.search("slate owls old mill", known_as_of=None)
-    assert "coverage" not in plain and plain.keys() == nulled.keys()
+    # The coverage of the present: none of the keys of a read at a past time.
+    assert not {"clock", "known_as_of", "as_of", "kinds"} & set(plain["coverage"])
+    assert plain.keys() == nulled.keys()
     assert plain["results"] and not any(set(_HIT_PAST) & set(h) for h in plain["results"])
     assert [h["source_uri"] for h in plain["results"]] == [
         h["source_uri"] for h in nulled["results"]
@@ -530,14 +569,25 @@ async def test_knowledge_search_without_time_field_shape_unchanged(
     assert today == await s.space.get(s.b, known_as_of=None, revision=None)
 
 
-async def test_two_live_ingestions_tie_as_the_live_read(control_plane_url: str) -> None:
-    # Fails when two ingestions live at the time asked are not answered as the live
-    # read answers two live ingestions: both under the ClickHouse authority, in document
-    # order then by stamp; the newer alone under the Postgres authority.
+async def test_two_live_ingestions_tie_as_the_live_read(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    # Fails when two ingestions live at the time asked are not answered as a read at a
+    # past time answers them: both under the ClickHouse authority, by the document read
+    # in document order then by stamp and by a search in every mode; the newer alone
+    # under the Postgres authority.
     space = _Space(control_plane_url)
     uri = "doc://twice"
     await space.call("knowledge.add", source_uri=uri, content=GIRAFFES, title="t")
     await space.call("knowledge.add", source_uri=uri, content=HERONS, title="t")
+    # The second add retired the first ingestion. Two live ingestions are what an add
+    # of a build one release behind leaves: take the retirement back.
+    ch_client.command(
+        "DELETE FROM loom.chunk_supersessions WHERE org = {org:String} AND "
+        "namespace = {ns:String} AND source_uri = {uri:String} "
+        "SETTINGS lightweight_deletes_sync = 2",
+        parameters={"org": space.org, "ns": space.ns, "uri": uri},
+    )
     at = await _quiet_instant()
     # A metadata edit writes the row again and no chunk: the passages answer.
     await space.call("knowledge.update_metadata", source_uri=uri, title="edited")
@@ -549,6 +599,11 @@ async def test_two_live_ingestions_tie_as_the_live_read(control_plane_url: str) 
     stamps = [p["doc_version"] for p in got["passages"]]
     if authority == "clickhouse":
         assert texts == [GIRAFFES, HERONS] and stamps == sorted(stamps)
+        for mode in ("semantic", "lexical", "hybrid"):
+            out = await space.search(
+                "teal giraffes ochre herons", known_as_of=_iso(at), search_mode=mode
+            )
+            assert sorted(h["doc_version"] for h in out["results"]) == stamps, mode
     else:
         assert texts == [HERONS]
     assert got["doc_version"] == max(stamps)

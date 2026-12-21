@@ -94,6 +94,10 @@ async def test_writes_require_callers_transaction(conn: Mock) -> None:
         await enrollment.revoke_account(conn, _ACCOUNT, generation=_GENERATION, origin=_ORIGIN)
     with pytest.raises(RuntimeError, match="requires an authority transaction"):
         await enrollment.spend_challenge(conn, _CHALLENGE)
+    with pytest.raises(RuntimeError, match="requires an authority transaction"):
+        await enrollment.open_link(conn, _ACCOUNT, _ORIGIN, seconds=120)
+    with pytest.raises(RuntimeError, match="requires an authority transaction"):
+        await enrollment.drop_link(conn, _ACCOUNT)
     conn.fetchval.assert_not_awaited()
     conn.execute.assert_not_awaited()
 
@@ -126,10 +130,135 @@ def test_account_write_requires_same_binding_and_a_strictly_newer_generation() -
     assert "account.namespace = EXCLUDED.namespace AND account.subject = EXCLUDED.subject" in sql
     assert "AND account.worker_id = EXCLUDED.worker_id" in sql
     assert "AND account.profile_digest = EXCLUDED.profile_digest" in sql
-    assert "account.resource_space IS NOT DISTINCT FROM EXCLUDED.resource_space" in sql
-    assert "account.generation < EXCLUDED.generation" in sql
+    # An account, linked or disconnected: the same resource space, a newer generation.
+    assert (
+        "((account.link_until IS NULL\n"
+        "            AND account.resource_space IS NOT DISTINCT FROM EXCLUDED.resource_space\n"
+        "            AND account.generation < EXCLUDED.generation)"
+    ) in sql
     assert "generation = $7 AND active" in sql
     assert "resource_space IS NOT DISTINCT FROM $11 AND EXISTS (SELECT FROM claimed)" in sql
+
+
+def test_a_link_in_flight_is_activated_only_at_its_own_generation_inside_its_deadline() -> None:
+    sql = enrollment._CONSUME
+    assert (
+        "OR (account.link_until IS NOT NULL AND NOT account.active\n"
+        "            AND account.generation = EXCLUDED.generation\n"
+        "            AND account.link_until > extract(epoch FROM statement_timestamp())))"
+    ) in sql
+    # The activation installs the verified resource space and clears the deadline.
+    assert "resource_space = EXCLUDED.resource_space, link_until = NULL" in sql
+    # The answer for a row this statement did not write still needs an active account.
+    answer = sql.partition("SELECT EXISTS (SELECT FROM written)")[2]
+    assert "generation = $7 AND active" in answer and "link_until" not in answer
+
+
+@pytest.mark.asyncio
+async def test_opening_a_link_writes_an_inactive_row_with_its_deadline_under_the_lock(
+    conn: Mock,
+) -> None:
+    assert await enrollment.open_link(conn, _ACCOUNT, _ORIGIN, seconds=120)
+    assert _statements(conn) == [
+        call.execute(enrollment._LOCK, _ORG, _CONNECTION),
+        call.fetchval(enrollment._OPEN_LINK, *_ACCOUNT_ARGS, *_ORIGIN_ARGS, 120),
+    ]
+    sql = enrollment._OPEN_LINK
+    assert "INSERT INTO loom.mcp_worker_accounts" in sql
+    # Generation 1, inactive, no resource space, the deadline on the Postgres clock.
+    assert "generation, agent, session_id, actor, source_class, active, link_until)" in sql
+    assert "1, $7::text, $8::text, $9::text, $10::text, false," in sql
+    assert "extract(epoch FROM statement_timestamp())::bigint + $11::bigint)" in sql
+    assert "resource_space" not in sql
+    # A row the connection already holds is never overwritten: only this link's own
+    # row, with its deadline ahead, answers true.
+    assert "ON CONFLICT (org, connection_id) DO NOTHING" in sql and "DO UPDATE" not in sql
+    assert enrollment._ACCOUNT_SCOPE in sql
+    assert "generation = 1 AND NOT active" in sql
+    assert "link_until > extract(epoch FROM statement_timestamp())" in sql
+    conn.fetchval.return_value = False
+    assert not await enrollment.open_link(conn, _ACCOUNT, _ORIGIN, seconds=120)
+
+
+@pytest.mark.asyncio
+async def test_dropping_a_link_deletes_only_a_row_nothing_activated(conn: Mock) -> None:
+    assert await enrollment.drop_link(conn, _ACCOUNT)
+    assert _statements(conn) == [
+        call.execute(enrollment._LOCK, _ORG, _CONNECTION),
+        call.fetchval(enrollment._DROP_LINK, *_ACCOUNT_ARGS),
+    ]
+    sql = enrollment._DROP_LINK
+    assert sql.startswith("\nDELETE FROM loom.mcp_worker_accounts\n")
+    assert f"WHERE {enrollment._ACCOUNT_SCOPE} AND link_until IS NOT NULL AND NOT active" in sql
+    conn.fetchval.return_value = None
+    assert not await enrollment.drop_link(conn, _ACCOUNT)
+
+
+@pytest.mark.asyncio
+async def test_expired_links_are_read_oldest_first_with_their_provenance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = {
+        "org": _ORG,
+        "namespace": _NAMESPACE,
+        "subject": _REQUESTER,
+        "worker_id": _WORKER,
+        "profile_digest": _PROFILE,
+        "connection_id": _CONNECTION,
+        "agent": "agent",
+        "session_id": "-",
+        "actor": "actor",
+        "source_class": "direct",
+    }
+    fetch = AsyncMock(return_value=[row])
+    monkeypatch.setattr(enrollment.pg, "fetch", fetch)
+    assert await enrollment.expired_links(limit=32) == [(_ACCOUNT, _ORIGIN)]
+    fetch.assert_awaited_once_with(enrollment._EXPIRED_LINKS, 32)
+    sql = enrollment._EXPIRED_LINKS
+    # The partial index on (link_until) serves the filter and the order.
+    assert "WHERE link_until IS NOT NULL" in sql
+    assert "link_until <= extract(epoch FROM statement_timestamp())" in sql
+    assert "ORDER BY link_until, org, connection_id LIMIT $1" in sql
+    # Ids and provenance only.
+    assert "resource_space" not in sql and "*" not in sql
+
+
+def test_a_link_in_flight_is_no_account_to_its_owner_and_one_to_both_erasures() -> None:
+    assert "AND link_until IS NULL" in enrollment._ACCOUNTS_OF
+    for erasure in (
+        enrollment._ACCOUNTS_OF_OWNER,
+        enrollment._ACCOUNTS_IN,
+        enrollment._DELETE_ACCOUNTS,
+    ):
+        assert "link_until" not in erasure
+    # A read, a registration and a reader link see the row as any inactive account.
+    assert "link_until" not in enrollment._CURRENT_READER
+    assert "link_until" not in enrollment._REVOKE
+
+
+@pytest.mark.asyncio
+async def test_a_link_in_flight_is_an_account_row_to_a_restore_reconcile() -> None:
+    """A reconcile after a restore reads and deletes the row of a link in flight, inside
+    its deadline or past it, as it does a disconnected account's: the row answers as
+    held for the connection, names its owner, and goes with its owner's other rows under
+    the same cutoff. A statement that tested the deadline or the standing would skip it."""
+    # After a ClickHouse restore: held or absent by organization and connection alone.
+    absent = enrollment._ABSENT_ACCOUNTS
+    assert "SELECT FROM loom.mcp_worker_accounts WHERE org = $1 AND connection_id = c" in absent
+    # After a Postgres restore: the owners read, and the namespaces the delete locks.
+    for read in (absent, enrollment._IDENTITIES, enrollment._SUBJECT_NAMESPACES):
+        assert "loom.mcp_worker_accounts" in read
+        assert "link_until" not in read and "active" not in read
+    conn = _Erasing([set()])
+    removed = await enrollment._delete_subject(conn, _ORG, _REQUESTER, 700)  # type: ignore[arg-type]
+    assert removed == 2 * len(enrollment.SUBJECT_TABLES)
+    deletes = {sql.split()[5]: (sql, args) for _, sql, args in conn.calls}
+    assert deletes["loom.mcp_worker_accounts"] == (
+        "WITH gone AS (DELETE FROM loom.mcp_worker_accounts WHERE org = $1 AND subject = $2"
+        " AND ($3::bigint IS NULL OR extract(epoch FROM updated_at) < $3) RETURNING 1)"
+        " SELECT count(*) FROM gone",
+        (_ORG, _REQUESTER, 700),
+    )
 
 
 @pytest.mark.asyncio
@@ -199,6 +328,26 @@ def test_migration_is_additive_and_stores_metadata_only() -> None:
     assert "PRIMARY KEY (org, connection_id)" in ddl
     assert "CHECK (expires_at - issued_at BETWEEN 1 AND 120)" in ddl
     assert "resource_space ~ '^[0-9a-f]{64}$'" in ddl
+    assert not any(
+        field in ddl for field in ("credential", "token", "endpoint", "content", "jsonb", "bytea")
+    )
+
+
+def test_the_link_deadline_migration_is_additive_and_stores_no_credential() -> None:
+    migration = (
+        Path(__file__).resolve().parents[2]
+        / "schemas/pg_migrations/032_mcp_worker_account_link.sql"
+    )
+    ddl = "\n".join(
+        line for line in migration.read_text(encoding="utf-8").splitlines() if line[:2] != "--"
+    )
+    statements = [" ".join(part.split()) for part in ddl.split(";") if part.strip()]
+    assert statements == [
+        "ALTER TABLE loom.mcp_worker_accounts ADD COLUMN IF NOT EXISTS link_until bigint"
+        " CHECK (link_until IS NULL OR NOT active)",
+        "CREATE INDEX IF NOT EXISTS mcp_worker_accounts_linking"
+        " ON loom.mcp_worker_accounts (link_until) WHERE link_until IS NOT NULL",
+    ]
     assert not any(
         field in ddl for field in ("credential", "token", "endpoint", "content", "jsonb", "bytea")
     )

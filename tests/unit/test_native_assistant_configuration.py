@@ -1,16 +1,22 @@
-"""Configuration refuses before spend reads; routed aliases retain explicit prices."""
+"""Configuration refuses before spend reads; routed aliases retain explicit prices; the
+architecture page names every assistant provider and streaming model module."""
 
 import asyncio
 import importlib.util
+import re
+from typing import get_args
 from unittest.mock import AsyncMock
 
 import pytest
 
 from server.assistant.app import agent, runtime, service
-from server.core.errors import AssistantUnavailableError, classified
+from server.core.errors import AssistantUnavailableError, AssistantUpstreamError, classified
 from server.llm import agent as models
 from server.observability import cost_accumulator
 from server.settings import Settings, settings
+from tests.unit._docs_tables import ROOT, code_spans, section
+
+ARCHITECTURE = ROOT / "docs/architecture/assistant.md"
 
 
 @pytest.fixture
@@ -33,6 +39,77 @@ def configured(monkeypatch):
         service.importlib.util,
         "find_spec",
         lambda name: object() if name == "botocore" else find_spec(name),
+    )
+
+
+@pytest.mark.parametrize("explicit_price", (False, True))
+def test_assistant_accepts_a_vendor_prefixed_price(configured, monkeypatch, explicit_price):
+    model = "routed-model-alias" if explicit_price else "openai/gpt-6-luna"
+    monkeypatch.setattr(settings, "assistant_provider", "openai")
+    monkeypatch.setattr(settings, "assistant_model", model)
+    if explicit_price:
+        monkeypatch.setattr(settings, "assistant_price_model", "openai/gpt-6-luna")
+    assert service.configuration_error() == ""
+    assert service.assistant_state() == (True, "")
+    definition = service.current_definition()
+    assert definition.model == model
+    assert definition.price_model == "openai/gpt-6-luna"
+    assert agent._reserve(agent.State(), 100, definition) == pytest.approx(0.000084)
+
+
+@pytest.mark.parametrize("check", ("readiness", "reservation"))
+@pytest.mark.parametrize(
+    ("provider", "model"),
+    [
+        (
+            "bedrock",
+            "bedrock:arn:aws:bedrock:us-east-1:000000000000:inference-profile/claude-sonnet-4-6",
+        ),
+        ("bedrock", "claude-sonnet-4-6"),
+        ("openai", "other/gpt-6-luna"),
+        ("openai", "openai/unverified/gpt-6-luna"),
+    ],
+)
+def test_unverified_assistant_route_needs_an_explicit_price(
+    configured, monkeypatch, check, provider, model
+):
+    monkeypatch.setattr(settings, "assistant_provider", provider)
+    monkeypatch.setattr(settings, "assistant_model", model)
+    if check == "readiness":
+        assert service.configuration_error() == "model_price_unknown"
+    else:
+        with pytest.raises(AssistantUpstreamError, match="no configured price"):
+            agent._reserve(agent.State(), 100, service.current_definition())
+
+    monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
+    definition = service.current_definition()
+    assert definition.model == model
+    assert service.configuration_error() == ""
+    assert agent._reserve(agent.State(), 100, definition) == pytest.approx(0.00084)
+
+
+def test_unlisted_vertex_route_needs_an_explicit_price(configured, monkeypatch):
+    loaded = Settings(
+        _env_file=None,
+        llm_provider="fake",
+        assistant_enabled=True,
+        assistant_provider="vertex",
+        assistant_model="gemini-9-flash",
+        assistant_answer_ceiling_usd=0.03,
+        assistant_max_output_tokens=128,
+        vertex_project="test-project",
+        vertex_location="global",
+    )
+    monkeypatch.setattr(service, "settings", loaded)
+    assert service.current_definition().model == "vertex:gemini-9-flash"
+    assert service.configuration_error() == "model_price_unknown"
+    with pytest.raises(AssistantUpstreamError, match="no configured price"):
+        agent._reserve(agent.State(), 100, service.current_definition())
+
+    monkeypatch.setattr(loaded, "assistant_price_model", "vertex:gemini-3.1-flash-lite")
+    assert service.configuration_error() == ""
+    assert agent._reserve(agent.State(), 100, service.current_definition()) == pytest.approx(
+        0.0002662
     )
 
 
@@ -89,6 +166,18 @@ def test_vertex_assistant_requires_a_direct_route(configured, monkeypatch, polic
     assert service.assistant_state() == (False, "vertex_requires_direct_route")
 
 
+def test_the_architecture_page_describes_every_assistant_provider():
+    routes = section(ARCHITECTURE, "## Model and cost").lower()
+    providers = get_args(Settings.model_fields["assistant_provider"].annotation)
+    assert [p for p in providers if p and not re.search(rf"\b{p}\b", routes)] == []
+
+
+def test_the_architecture_page_lists_every_streaming_model_module():
+    spans = set(code_spans(section(ARCHITECTURE, "## Source entry points")))
+    modules = sorted(m.name for m in (ROOT / "server/llm").glob("agent*.py"))
+    assert [m for m in modules if not {m, f"server/llm/{m}"} & spans] == []
+
+
 @pytest.mark.parametrize(
     ("condition", "reason"),
     [
@@ -111,6 +200,8 @@ def test_vertex_assistant_requires_a_direct_route(configured, monkeypatch, polic
 def test_configuration_refuses_before_admission_reads(configured, monkeypatch, condition, reason):
     if condition.startswith("bedrock_"):
         monkeypatch.setattr(settings, "assistant_provider", "bedrock")
+        monkeypatch.setattr(settings, "assistant_model", "bedrock:fixture-profile")
+        monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
     if condition == "disabled":
         monkeypatch.setattr(settings, "assistant_enabled", False)
     elif condition == "legacy_enablement":
@@ -253,7 +344,10 @@ def test_a_free_local_answer_span_costs_what_its_ledger_row_books(configured, mo
     async def scenario():
         acc = cost_accumulator.begin_op()
         state, turn = agent.State(), models.Turn()
-        async for _ in agent._model(state, [{"role": "user", "content": "Hello!"}], [], turn):
+        definition = service.current_definition()
+        async for _ in agent._model(
+            state, [{"role": "user", "content": "Hello!"}], [], turn, definition
+        ):
             pass
         assert list(acc.by_model) == [cost_accumulator.LOCAL_MODEL_PRICE]
         assert acc.cost_usd == 0 and state.spent == 0
@@ -287,10 +381,11 @@ def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, mo
     async def scenario():
         acc = cost_accumulator.begin_op()
         state, turn = agent.State(), models.Turn()
+        definition = service.current_definition()
         frames = [
             frame
             async for frame in agent._model(
-                state, [{"role": "user", "content": "Hello!"}], [], turn
+                state, [{"role": "user", "content": "Hello!"}], [], turn, definition
             )
         ]
         expected = cost_accumulator.turn_cost_usd(
@@ -360,3 +455,25 @@ def test_with_auth_on_the_assistant_leaves_the_token_state_to_the_required_check
     _token_state(monkeypatch, revocation_age_s=900.0, keyring_loaded=False)
     assert service.configuration_error() == ""
     assert not revocation.readiness_check().ok
+
+
+def test_readiness_reports_a_provider_whose_last_assistant_call_failed(configured, monkeypatch):
+    from server.core import readiness
+    from server.observability import provider_health
+
+    monkeypatch.setattr(provider_health, "_state", {})
+    assert service.provider_readiness_check() == readiness.CheckResult(True)
+    # Another job's calls to the same provider say nothing about the assistant's.
+    provider_health.record_failure("anthropic", "HTTPStatusError (HTTP 429)")
+    assert service.provider_readiness_check().ok
+    # What the provider answered the assistant's own last call, read from the record of
+    # calls already made: readiness makes none.
+    provider_health.record_failure("anthropic:assistant", "HTTPStatusError (HTTP 400)")
+    assert service.provider_readiness_check() == readiness.CheckResult(False, "provider_failing")
+    # Its own check: the `assistant` check, which a dashboard reads as one that stops
+    # questions, stays ready, and answers are not refused.
+    assert service.readiness_check() == readiness.CheckResult(True)
+    assert service.assistant_state() == (True, "")
+    # The next call that succeeds is what clears it.
+    provider_health.record_success("anthropic:assistant")
+    assert service.provider_readiness_check().ok

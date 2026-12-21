@@ -31,6 +31,8 @@ def _context(org: str, user: str | None) -> Any:
         ),
         actual_work={},
         effective_entity_filter=["topic"],
+        entity_filter_by_ns={},
+        identity_by_ns={},
         namespaces=["graph"],
         query_anchor_iso="",
         obs_date="",

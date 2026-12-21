@@ -24,10 +24,13 @@ import pytest
 
 from server.core.paths import MIGRATIONS_DIR
 
-pytestmark = pytest.mark.skipif(
-    not os.environ.get("LOOM_CH_HOST"),
-    reason="LOOM_CH_HOST not set — integration tests require a live CH",
-)
+pytestmark = [
+    pytest.mark.oldest_clickhouse,
+    pytest.mark.skipif(
+        not os.environ.get("LOOM_CH_HOST"),
+        reason="LOOM_CH_HOST not set — integration tests require a live CH",
+    ),
+]
 
 ROOT = Path(__file__).resolve().parents[2]
 FILE = "173_memory_embeddings_dim_index.sql"
@@ -44,7 +47,7 @@ async def main():
     ch = get_client()
     await ch.connect()
     set_query_tag(sys.argv[1])
-    rows = await find_embedding_stubs(batch_size=100, max_attempts=5, ch=ch)
+    rows = await find_embedding_stubs(batch_size=100, max_attempts=5, exclude_orgs=(), ch=ch)
     print(json.dumps(sorted(r["memory_key"] for r in rows)))
 
 asyncio.run(main())
@@ -103,7 +106,7 @@ def _seed(ch: Any, db: str, *, embedded: int, stubs: int, prefix: str, months_ag
 
 
 def _stubs(ch: Any, env: dict[str, str], tag: str) -> list[str]:
-    # A cold read: from 26.8 the query condition cache lets a repeated read skip the
+    # A cold read: from 26.12 the query condition cache lets a repeated read skip the
     # granules an earlier one found without a stub, index or not.
     ch.command("SYSTEM DROP QUERY CONDITION CACHE")
     r = subprocess.run(
@@ -120,7 +123,7 @@ def _stubs(ch: Any, env: dict[str, str], tag: str) -> list[str]:
 
 def _stub_rows_read(ch: Any, tag: str) -> int:
     """read_rows of the stub read's first, whole-table statement."""
-    ch.command("SYSTEM FLUSH LOGS")
+    ch.command("SYSTEM FLUSH LOGS query_log")
     rows = ch.query(
         "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' "
         "AND startsWith(log_comment, {t:String}) AND query LIKE '%PREWHERE embedding_dim = 0%'",
@@ -135,7 +138,8 @@ def _migrate_argv(mig_dir: Path) -> list[str]:
         sys.executable,
         "-u",
         "-m",
-        "server.core.schema.migrate",
+        "server.cli",
+        "migrate",
         "--migrations-dir",
         str(mig_dir),
     ]

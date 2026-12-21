@@ -9,7 +9,9 @@ report. Exit code 0 iff every check passed.
 from __future__ import annotations
 
 import argparse
+import json
 import re
+from typing import Any
 
 import pytest
 
@@ -43,6 +45,54 @@ def test_a_failing_code_tier_is_a_doctor_problem(monkeypatch: pytest.MonkeyPatch
         '2026-01-01T00:00:00+00:00, at least 12 commits behind — "fatal: could not read Username"'
     ) in detail
     assert "Fix: Set the token." in detail
+
+
+def test_out_of_date_gaps_are_optional_pass_lines_naming_repositories_and_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The doctor grades `info` as PASS; the detail starts `(optional) ` so a line that
+    starts `unavailable:` does not read as working, and only the operator runs it, so it
+    names the repositories and forge hosts and its fix is `set …`."""
+    from server.cli import doctor
+    from server.memory.app import event_coverage_gaps
+
+    rows = (
+        {
+            "cause": "forge_unsupported",
+            "word": "unavailable",
+            "reason": "{host} remotes have no PR history in Loom",
+            "hosts": ("git.example.internal",),
+            "setting": "",
+            "action": "nothing to do",
+            "names": ("git.example.internal/o/u",),
+        },
+        {
+            "cause": "pr_history_off",
+            "word": "unavailable",
+            "reason": "PR history is off",
+            "hosts": (),
+            "setting": "LOOM_CODE_PR_HISTORY_ENABLED=true",
+            "action": "",
+            "names": ("github.com/o/r",),
+        },
+    )
+    monkeypatch.setattr(doctor, "_doctor_tier_failures", lambda: None)
+    monkeypatch.setattr(event_coverage_gaps, "gaps", lambda: rows)
+    lines = {
+        name: (grade, detail)
+        for name, grade, detail in doctor._problem_checks(doctor._doctor_problems())
+    }
+    assert lines["problem:out_of_date_checks_pr_history_off"] == (
+        doctor.PASS,
+        "(optional) unavailable: out-of-date checks — 1 repository whose memories name a PR or "
+        "issue: PR history is off (github.com/o/r) Fix: set LOOM_CODE_PR_HISTORY_ENABLED=true",
+    )
+    assert lines["problem:out_of_date_checks_forge_unsupported"] == (
+        doctor.PASS,
+        "(optional) unavailable: out-of-date checks — 1 repository whose memories name a PR or "
+        "issue: git.example.internal remotes have no PR history in Loom "
+        "(git.example.internal/o/u) Fix: nothing to do",
+    )
 
 
 @pytest.mark.parametrize(
@@ -132,14 +182,59 @@ def test_doctor_exit_code_0_when_all_pass(
     monkeypatch.setattr(settings, "ch_port", 8443)
     monkeypatch.setattr(settings, "jwt_secret", "test-secret")
     monkeypatch.setattr("httpx.Client", _passing_httpx_client)
+    _session_search_reads(monkeypatch, _SessionPartsCH())
 
     from server.cli.doctor import _cmd_doctor
 
     rc = _cmd_doctor(argparse.Namespace())
     out = capsys.readouterr().out
     assert "[PASS]  clickhouse_preflight" in out
+    assert "[PASS]  clickhouse_version" in out
     assert rc == 0
     assert re.search(r"All \d+ checks passed\.", out), out
+
+
+def test_the_clickhouse_version_line_compares_the_oldest_replica_with_the_floor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PASS names the version and the floor; FAIL below the floor carries the refusal boot
+    gives; an unreadable version fails the line without crashing the doctor."""
+    from server.cli import doctor
+    from server.core.schema import preflight
+
+    def answers(value: str | Exception) -> None:
+        def read() -> str:
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        monkeypatch.setattr(preflight, "read_oldest_version", read)
+
+    answers("26.9.1.882")
+    assert doctor._doctor_clickhouse_version() == (
+        "clickhouse_version",
+        doctor.PASS,
+        "ClickHouse 26.9.1.882 on every replica; floor 26.8.66.20",
+    )
+    answers("26.8.12.3")
+    assert doctor._doctor_clickhouse_version() == (
+        "clickhouse_version",
+        doctor.FAIL,
+        "ClickHouse 26.8.12.3 is older than 26.8.66.20, the oldest release Loom runs on: "
+        "upgrade ClickHouse",
+    )
+    answers(preflight.PreflightError("cannot read every replica's version: down"))
+    assert doctor._doctor_clickhouse_version() == (
+        "clickhouse_version",
+        doctor.FAIL,
+        "cannot read every replica's version: down",
+    )
+    answers(TimeoutError("read timed out"))
+    assert doctor._doctor_clickhouse_version() == (
+        "clickhouse_version",
+        doctor.FAIL,
+        "TimeoutError: read timed out",
+    )
 
 
 def test_doctor_exit_code_1_when_any_fail(
@@ -147,11 +242,13 @@ def test_doctor_exit_code_1_when_any_fail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Any check fails → exit code 1, with a 'N check(s) failed' summary."""
+    from server.cli import doctor
     from server.settings import settings
 
     monkeypatch.setattr(settings, "ch_host", "ch.example.com")
     monkeypatch.setattr(settings, "jwt_secret", "test-secret")
     monkeypatch.setattr("httpx.Client", _failing_httpx_client)
+    monkeypatch.setattr(doctor, "_doctor_egress", lambda: ((), False))
 
     from server.cli.doctor import _cmd_doctor
 
@@ -159,6 +256,215 @@ def test_doctor_exit_code_1_when_any_fail(
     out = capsys.readouterr().out
     assert rc == 1
     assert "check(s) failed" in out
+
+
+class _SessionPartsCH:
+    """The doctor's ClickHouse client: each session-search probe keeps `lacking` parts
+    past its text index, or fails."""
+
+    def __init__(self, lacking: int = 0, *, fails: bool = False) -> None:
+        self.lacking, self.fails = lacking, fails
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        if self.fails:
+            raise RuntimeError("EXPLAIN is not allowed")
+        index = "content_lc_text" if "memory_evidence" in sql else "content_text"
+        skip = {"Type": "Skip", "Name": index, "Selected Parts": self.lacking}
+        plan = [{"Plan": {"Node Type": "ReadFromMergeTree", "Indexes": [skip]}}]
+        return [{"explain": json.dumps(plan)}]
+
+
+def _session_search_reads(
+    monkeypatch: pytest.MonkeyPatch, ch: _SessionPartsCH, *, refused: bool = False
+) -> None:
+    """The doctor's session-search read goes to `ch`, connected without a server, or is
+    refused at connect; the extraction worker is on and the embedder is real."""
+    from server.cli import doctor
+    from server.core import ch as ch_module
+    from server.embedding import embedder
+    from server.settings import settings
+
+    async def connect(*_a: Any, **_k: Any) -> None:
+        if refused:
+            raise ConnectionRefusedError("refused")
+
+    async def disconnect(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(doctor, "connect_declared", connect)
+    monkeypatch.setattr(doctor, "disconnect", disconnect)
+    monkeypatch.setattr(ch_module, "get_client", lambda: ch)
+    monkeypatch.setattr(settings, "extraction_queue_enabled", True)
+    monkeypatch.setattr(embedder, "embedder_is_fake", lambda: False)
+
+
+def test_the_doctor_prints_each_session_search_gap_with_its_fix(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `loom doctor` leaves out a gap in past-session search that `ops.health`
+    reports (the extraction worker off, old parts without the text indexes), prints one
+    without its fix, or grades one other than WARN."""
+    from server.cli.doctor import _cmd_doctor
+    from server.insights.app.ops import SESSION_BUILD_COMMANDS
+    from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_host", "ch.example.com")
+    monkeypatch.setattr(settings, "jwt_secret", "test-secret")
+    monkeypatch.setattr("httpx.Client", _passing_httpx_client)
+    _session_search_reads(monkeypatch, _SessionPartsCH(lacking=2))
+    monkeypatch.setattr(settings, "extraction_queue_enabled", False)
+
+    _cmd_doctor(argparse.Namespace(json=True))
+    checks = json.loads(capsys.readouterr().out)["checks"]
+    worker, parts = (c for c in checks if c["name"] == "session_search")
+    assert worker == {
+        "name": "session_search",
+        "grade": "WARN",
+        "detail": f"{GAP_EXTRACTION_OFF} Fix: set LOOM_EXTRACTION_QUEUE_ENABLED=true",
+    }
+    assert parts["grade"] == "WARN"
+    assert parts["detail"].startswith("partial: session word search — 4 old parts not indexed")
+    assert all(f"{command}" in parts["detail"] for command in SESSION_BUILD_COMMANDS)
+
+
+def test_session_search_with_no_gap_is_one_pass_line_and_an_unread_one_a_warn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a deployment with every part of session search prints anything but
+    one PASS line, or when parts the doctor cannot read, or a ClickHouse that refuses
+    the connection, fail the doctor's exit code or crash it."""
+    from server.cli import doctor
+
+    _session_search_reads(monkeypatch, _SessionPartsCH())
+    assert doctor._doctor_session_search_checks() == [
+        (
+            "session_search",
+            doctor.PASS,
+            "session search reads recorded and kept turns by words and by meaning",
+        )
+    ]
+    _session_search_reads(monkeypatch, _SessionPartsCH(fails=True))
+    [(name, grade, detail)] = doctor._doctor_session_search_checks()
+    assert (name, grade) == ("session_search", doctor.WARN)
+    assert "Fix: check SELECT on loom.conversations, loom.memory_evidence" in detail
+    _session_search_reads(monkeypatch, _SessionPartsCH(), refused=True)
+    assert doctor._doctor_session_search_checks() == [
+        ("session_search", doctor.WARN, "not checked: ConnectionRefusedError: refused")
+    ]
+
+
+CAP = "knowledge_source_permission_lag_max_seconds"
+
+
+@pytest.fixture
+def capped_count(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The reads `sources_capped` makes, stubbed: the stored overrides it loads
+    (`stored`), the count it answers (`count`, or an exception to raise) and what it was
+    asked (`asked`, the caps counted against; `connected`, the connect's keywords)."""
+    from server.cli import doctor
+    from server.core import ch as ch_module
+    from server.core import runtime_overrides
+    from server.knowledge.store import sources as source_store
+    from server.settings import settings
+
+    world: dict[str, Any] = {"stored": {}, "count": 0, "asked": [], "connected": []}
+
+    async def connect(*_a: Any, **kw: Any) -> None:
+        world["connected"].append(kw)
+
+    async def disconnect(*_a: Any) -> None:
+        return None
+
+    async def load(**_k: Any) -> dict[str, Any]:
+        return {runtime_overrides.SETTING: world["stored"]}
+
+    async def count(cap: int, **_k: Any) -> int:
+        world["asked"].append(cap)
+        if isinstance(world["count"], BaseException):
+            raise world["count"]
+        return int(world["count"])
+
+    monkeypatch.setattr(doctor, "connect_declared", connect)
+    monkeypatch.setattr(doctor, "disconnect", disconnect)
+    monkeypatch.setattr(ch_module, "get_client", lambda: object())
+    monkeypatch.setattr(runtime_overrides, "load", load)
+    monkeypatch.setattr(source_store, "count_bound_above", count)
+    monkeypatch.setattr(settings, CAP, 21_600)
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
+    return world
+
+
+def test_sources_read_at_the_permission_bound_cap_are_counted_against_the_stored_cap(
+    capped_count: dict[str, Any],
+) -> None:
+    """Fails when the doctor counts against the environment's cap rather than the stored
+    override the server applies, applies that override to this process's settings (every
+    later line would grade with it), takes an override the server ignores, grades a
+    capped source as a failure, or reads without checking the deployment it reads."""
+    from server.cli import doctor
+    from server.settings import settings
+
+    capped_count["stored"] = {(CAP,): 7200}
+    assert doctor._doctor_sources_capped_check() == (
+        "sources_capped",
+        doctor.PASS,
+        "no mirrored source's bound is above the cap (7200 s)",
+    )
+    assert settings.knowledge_source_permission_lag_max_seconds == 21_600
+    assert capped_count["connected"][0]["check_authority"] is True
+    capped_count["count"] = 1
+    name, grade, detail = doctor._doctor_sources_capped_check()
+    assert (name, grade, capped_count["asked"]) == ("sources_capped", doctor.WARN, [7200, 7200])
+    assert detail.startswith(
+        f"1 mirrored source(s) store a permission_lag_bound_s above {CAP} (7200 s) and are "
+        "read at the cap. Fix: none to keep the cap;"
+    )
+    assert f"`loom settings set {CAP} <seconds>`" in detail
+    # Below the setting's least value: the server ignores it and applies the environment's.
+    capped_count["stored"] = {(CAP,): 10}
+    assert doctor._doctor_sources_capped_check()[2].startswith(
+        f"1 mirrored source(s) store a permission_lag_bound_s above {CAP} (21600 s)"
+    )
+
+
+def test_a_cap_below_the_least_bound_is_a_warning_naming_the_cap_to_set(
+    capped_count: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a cap below twice the sync interval, which refuses every bound an
+    assignment sends, passes unnoticed."""
+    from server.cli import doctor
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 14_400)
+    name, grade, detail = doctor._doctor_sources_capped_check()
+    assert (name, grade) == ("sources_capped", doctor.WARN)
+    assert detail == (
+        f"{CAP} (21600 s) is below the least permission_lag_bound_s, twice "
+        "knowledge_source_sync_interval_seconds (28800 s): every bound an assignment sends "
+        "is refused, and an access list can expire before the turn that reads it again. "
+        f"Fix: raise the cap to at least 28800 s (`loom settings set {CAP} 28800`), or "
+        "lower LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS."
+    )
+    capped_count["count"] = 2
+    assert "again. 2 mirrored source(s) store" in doctor._doctor_sources_capped_check()[2]
+
+
+@pytest.mark.parametrize(
+    ("error", "detail"),
+    [
+        (ConnectionRefusedError("refused"), "not checked: ConnectionRefusedError: refused"),
+        (TimeoutError(), "not checked: TimeoutError: no answer within 5 s"),
+    ],
+)
+def test_an_unread_count_is_a_warning_naming_why(
+    capped_count: dict[str, Any], error: BaseException, detail: str
+) -> None:
+    from server.cli import doctor
+
+    capped_count["count"] = error
+    assert doctor._doctor_sources_capped_check() == ("sources_capped", doctor.WARN, detail)
 
 
 # ----------------------------------------------------------------------

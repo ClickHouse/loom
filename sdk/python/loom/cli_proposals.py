@@ -1,14 +1,23 @@
-"""`loom proposals`: list a namespace's pending proposals, read one whole, and accept or
-reject proposals by the hash of the text that was read.
+"""`loom proposals`: list a namespace's pending proposals or count them, read one whole,
+accept, reject or reopen proposals by the hash of the text that was read, and read or set
+whether the namespace requires independent review.
 
   loom proposals list --namespace team
   loom proposals list --namespace team --key deploy_window --order oldest --json
   loom proposals list --namespace team --all
+  loom proposals list --namespace team --mine
+  loom proposals list --namespace team --prefix lesson_ --tag billing --ready
+  loom proposals list --namespace team --mine --count
   loom proposals show deploy_window --namespace team
+  loom proposals show deploy_window --namespace team --json
+  loom proposals accept deploy_window --namespace team
   loom proposals accept deploy_window --namespace team --sha256 <content_sha256> --apply
   loom proposals reject deploy_window --namespace team --sha256 <content_sha256> \\
       --reason "Out of date." --apply
   loom proposals reject --namespace team --from decisions.jsonl --apply
+  loom proposals reopen deploy_window --namespace team --sha256 <content_sha256> --apply
+  loom proposals review-policy --namespace team
+  loom proposals review-policy --namespace team independent --apply
 
 `list` prints one line per pending proposal, as `memory.proposals` lists them: its key,
 who proposed it, how long ago, the graded runs that relied on it, the advice on it
@@ -19,54 +28,136 @@ its key (`-` when the answer lists none), `unavailable` when the source its writ
 cannot be read (`-` otherwise) and its content hash. The listing serves no hash for a row
 marked `high`, so that row's line ends without one.
 
+`--mine` lists only the session memories waiting for your review: the ones captured
+from your sessions under your token, and, in a namespace that is yours alone and that
+you administer, every one captured there.
+
+`--prefix P` keeps the proposals whose key starts with P, and `--tag T` those that carry
+the tag; with `--tag` repeated, those that carry any of the tags. `--ready` keeps the
+proposals with enough graded passes for a person to review, or at the fail limit, and
+ends the listing with how many it lists. `list` and `show` take any other field of the
+operation as `name=value` after the flags (`loom call memory.proposals --help` lists
+them); a field a flag set is not given again as a token.
+
+`--count` prints how many pending proposals match `--key`, `--prefix`, `--tag` and
+`--mine`, and lists none. With `--mine` it also prints how many days old an offered
+session memory is when it is dropped; with `offered_before=<time>`, the time of the last
+offer, how many are dropped within 3 days unless decided; and with `corrected=true` how
+many were deleted in the last 7 days.
+
 `list` reads one page, of `--limit N` proposals. When the queue goes on, the listing ends
 with a line that names the cursor of the next page: `--cursor VALUE` lists that page, with
-the same `--key` and `--order`. `--all` reads page after page until the queue ends and
-prints one listing; `--limit N` is then the size of a page, 500 without it, and `--cursor`
-the page it starts from. `--all --json` prints each page's answer on one line as it
-arrives. A server a release behind ignores a cursor and answers its first page again:
-the command prints nothing of that answer, says on standard error after how many
-proposals the list is cut, and exits 1.
+the same `--key`, `--prefix`, `--tag`, `--ready`, `--order` and `--mine`. `--all` reads
+page after page until the queue ends and prints one listing; `--limit N` is then the size
+of a page, 500 without it, and `--cursor` the page it starts from. `--all --json` prints
+each page's answer on one line as it arrives. A server a release behind ignores a cursor
+and answers its first page again: the command prints nothing of that answer, says on
+standard error after how many proposals the list is cut, and exits 1.
 
 `show` prints each pending proposal under one key whole, as `memory.get_by_id` reads it,
-with the `content_sha256` the server answers for that read. An acceptance sends that
-hash. The command computes no hash. Under the time it was proposed it prints the source
-its writer stated: the kind, the ids the caller can read, the state (`not checked` when
-the server could not read it, `not recorded` for a proposal with no source) and the class
-the server stamped on the row. Above the hash it prints the advice with one line
-for each reason, the citations (the count per verdict, the count per reason, one line for
-each cited document the caller can read, with its quotes that were not found when the
-proposal was written and its namespace when that is not the proposal's, and the server's
-note on what `found` means),
-the rows the proposal contradicted while on trial (how many, the first five ids and the
-command that reads one) and the checks: the suite, its revision, the state, the cases
-passed, failed and unavailable, and `required` when an acceptance needs them satisfied.
+with the `content_sha256` the server answers for that read. An acceptance sends that hash.
+The command computes no hash. Under the proposer it prints, for text a copy rule's run
+wrote, the namespace the text was copied from, the rule and its revision. Under the time
+it was proposed it prints the proposal's label, such as `(undecided, said=assistant)`,
+when it carries one, with the server's legend for the labels once above the proposals.
+Under the label it prints who said the text (`user`, `assistant` or `mixed`) when the
+label does not name them, how many times it was said when that is twice or more, and that
+it is dropped within 3 days unless it is decided when the server marks it so, which it
+does for a session memory of yours given the time of the last offer:
+`show KEY mine=true offered_before=<time>`. Then it prints the source its writer stated:
+the kind, the ids the caller can read, the state (`not checked` when the server could not
+read it, `not recorded` for a proposal with no source) and the class the server stamped on
+the row.
+Above the hash it prints the advice with one line for each reason, the citations (the
+count per verdict, the count per reason, one line for each cited document the caller can
+read, with its quotes that were not found when the proposal was written and its namespace
+when that is not the proposal's, and the server's note on what `found` means), what
+keeping it does to its writer's rows under its base key (for a session memory in a
+namespace that is yours alone: each row it replaces or, pinned, locked or a definition,
+leaves beside it and flags, with its id and text, `a sensitive memory` for one whose text
+is not served, and how many more), the rows accepting it flags as contradicted (how many,
+then the first five ids and the command that reads one when the server's answer says which
+they are; a row a keep replaces is never one of them) and the checks: the suite, its
+revision, the state, the cases passed, failed and unavailable, and `required` when an
+acceptance needs them satisfied. `show --json` prints one JSON array with an object for
+each proposal it read: `proposal`, the row as `memory.proposals` listed it, and `read`,
+the answer of `memory.get_by_id`.
 
 The advice and the citation counts are the server's and decide nothing: the command
-derives neither, and `accept` and `reject` send only the keys and hashes given.
+derives neither, and `accept`, `reject` and `reopen` send only the keys and hashes given.
 
-`accept` and `reject` send `memory.proposal_decide` for one key with `--sha256`, or for
-each line of `--from FILE` (`-` reads standard input): JSON lines, each an object with
-`key` and `sha256`. No key is sent without a hash, and no hash is filled from a read:
-`accept` takes the hash `show` printed, `reject` that hash or the one `list` printed.
-The file is read whole first: a line that is not such an object, or a key named twice,
-sends nothing. A batch is one call, its keys in file order: the server refuses a file
-with more keys than the operation takes, and decides none of them.
+`accept`, `reject` and `reopen` send `memory.proposal_decide` for one key with `--sha256`,
+or for each line of `--from FILE` (`-` reads standard input): JSON lines, each an object
+with `key` and `sha256`. No key is sent without a hash, and no hash is filled from a read
+but the one a person at a terminal is shown and says yes to (below): `accept` takes the
+hash `show` printed, `reject` that hash or the one `list` printed. The
+file is read whole first: a line that is not such an object, or a key named twice, sends
+nothing. A batch is one call, its keys in file order: the server refuses a file with more
+keys than the operation takes, and decides none of them.
 
-Without `--apply` nothing is sent: the command prints each key it would decide and the
-hash it would send, or with `--json` the operation's arguments. A rejection cannot be
-undone.
+At a terminal, `accept KEY` with no `--sha256`, `--json` or `--dry-run` prints the key's
+pending proposal as `show` does, with the hash of that read, and asks `[y/N]`: a yes
+accepts it by that hash, and anything else, or a proposal listed but not read, sends
+nothing and exits 1. A key that more than one pending proposal holds prints each and is
+not asked about: name the one with `--sha256`.
 
-A decision prints one line per key: the status of a key it decided, and for a key left
-pending its code and the server's reason. `--json` prints the operation's answer. The
-server refuses a decision from a caller who is not an administrator of the namespace,
-and an acceptance from anyone but a signed-in person other than the proposer.
+`reopen` puts a rejected proposal back in the queue, where it waits again from that
+moment. It takes the proposal's key and the hash it held when it was rejected, which is
+the hash the rejection sent: the lines of a file a rejection was sent from reopen what it
+rejected. It reads nothing, since no operation lists a rejected proposal. A server a
+release behind cannot reopen: the command says so, changes nothing and exits 1.
 
-Exit 0 when every key named was decided, when a run without `--apply` printed its keys,
-and when a listing ends, also an empty one. Exit 1 when a key stays undecided, when no
-pending proposal holds the key `show` names, when a server ignored the cursor `list`
-sent, and when the server refuses the call. Exit 2 when a key has no hash or the batch
-file cannot be read as such lines.
+Off a terminal, or with `--sha256` or `--from`, nothing is sent without `--apply`: the
+command prints each key it would decide and the hash it would send, then who decides a
+proposal, which the server checks only when the decision is sent; with `--json` it prints
+the operation's arguments.
+
+A decision prints one line per key: the status of a key it decided, `proposed` for one it
+reopened, and for a key left as it is its code and the server's reason. The line of an
+accepted key whose citations the server checked after the decision says how many of them
+were not found in the cited revision, or that they were not checked and why. `--json`
+prints the operation's answer. The server refuses a decision from a caller who is not an
+administrator of the namespace, except in a namespace that is the caller's own
+(namespace.get `own`), where a writer keeps, drops or reopens the session memories it
+wrote; an acceptance by an administrator needs a person, other than the proposer where the
+namespace requires independent review. On a single-user server its one user decides every
+proposal. The operation admits a writer at its gate, so the server's refusal of a viewer
+names writer: the command follows that refusal with who decides.
+
+After its output, `list`, `show`, a decision and `review-policy` print on standard error
+the fields the server did not apply and the parts of an answer that could not be read.
+With `--json` the answer holds them; `show --json` prints those of its listing, which its
+array leaves out, and `review-policy` with a value those of the write, which the row
+leaves out.
+
+`review-policy` reads the namespace with `namespace.get` and prints its review rule:
+`off`, `independent`, or a word a newer server stored, which reads as on. With the rule
+on, new shared facts from the writers it covers are stored as proposals. Shared-memory
+writes by service accounts (tokens made for agents, scripts and CI) and by Loom's own
+pipelines wait for a person. An agent signed in as a person writes as that person and is
+not covered. While it is off, an admin also accepts their own proposals and publishes
+their own skill drafts, recorded as their own. With `off` or `independent` the command
+prints the `namespace.register` row that sets the rule: the stored owner and tags, and
+the rule. Every other setting keeps its stored value. `--apply`
+sends that row once. The server takes the change only from a signed-in person who
+administers the namespace, and turns the rule on only where it requires sign-in and
+every replica enforces the rule: its refusal is printed as it answers it. A server that
+did not apply the rule names it on standard error, and the command prints no rule.
+`--json` prints the read's answer, or with a value the row.
+
+Exit 0 when every key named was decided or reopened, when a run without `--apply`
+printed its keys or its row, when the rule was printed or set, and when a listing, a
+count or a proposal was printed, also an empty listing. Exit 1 when a key stays as it
+is, when no pending proposal holds the key `show` or a terminal accept names, when a
+terminal accept gets anything but a yes or cannot read the proposal, when a server
+ignored the cursor `list` sent, when a server a release behind cannot reopen, when the
+namespace is not registered, when the server did not apply the rule `review-policy`
+sent, and when the server refuses the call. Exit 2 when a key has no hash (for a
+terminal accept, when more than one pending proposal holds it), the batch file cannot be
+read as such lines, a field is set by a flag and by a token, a count is combined with
+`--ready`, `--cursor` or `--all`, or a token names no field of the operation.
+
+Agents' drafts of documents are reviewed with `loom docs drafts`.
 """
 
 from __future__ import annotations
@@ -76,24 +167,58 @@ import asyncio
 import json
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from loom import cli_docs, cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
-from loom.cli_curator import _line, _session, _session_options, _titled
+from loom.cli_curator import _count, _line, _plural, _session, _session_options, _titled
+from loom.cli_fields import FieldError, with_flags
+from loom.cli_output import _entries, print_notes, printed_command, session_words
 from loom.cli_skill import _text
+from loom.errors import AuthInsufficient, ValidationError
 
 LIST_OP = "memory.proposals"
 GET_OP = "memory.get_by_id"
 DECIDE_OP = "memory.proposal_decide"
+NAMESPACE_GET_OP = "namespace.get"
+REGISTER_OP = "namespace.register"
+
+# The review rules `namespace.register` takes in `review_policy`.
+REVIEW_POLICIES = ("off", "independent")
+# Which writers the rule covers, as the dashboard's control says it.
+REVIEW_COVERS = (
+    "Shared-memory writes by service accounts (tokens made for agents, scripts and CI) and by "
+    "Loom's own pipelines wait for a person. An agent signed in as a person writes as that "
+    "person and is not covered. While it is off, an admin also accepts their own proposals "
+    "and publishes their own skill drafts, recorded as their own."
+)
+# Which hash `--sha256` names. An accept or a reject sends the hash of a read; no
+# operation reads a rejected proposal, so a reopen sends the hash its rejection sent.
+_READ_HASH = "the content_sha256 of the text you read"
+_REJECTED_HASH = "the content_sha256 the proposal held when it was rejected"
+# Who decides a proposal (`proposals.decider_for`, `reviewers.reviewer_subjects`). The
+# operation's gate admits a writer, so its refusal of a viewer names writer; the server
+# checks the rest only when a decision is sent, so a dry run checks none of it.
+_DECIDERS = (
+    "an administrator of the namespace decides a proposal, and accepting needs one who is a "
+    "person, other than its proposer where the namespace requires independent review; in a "
+    "namespace that is yours alone, a writer keeps, drops and reopens the session memories it "
+    "wrote; on a single-user server its one user decides every proposal"
+)
+# The gate's refusal names the operation's least role, which reads as enough to decide. The
+# handler's own refusals already say who decides, and a refusal of the namespace's reach is
+# about the namespace, so only this one is followed by `_DECIDERS`.
+_ROLE_GATE_REFUSAL = "WRITER required"
 
 
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "proposals",
-        help="list a namespace's pending proposals and decide them by content hash",
+        help="list a namespace's pending proposals, decide them by content hash, reopen a "
+        "rejected one, and read or set its review rule",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -117,6 +242,20 @@ def add_parser(sub: Any) -> None:
         help="list only the pending proposals under this key (repeatable)",
     )
     listing.add_argument(
+        "--prefix", metavar="P", help="list only the proposals whose key starts with P"
+    )
+    listing.add_argument(
+        "--tag",
+        action="append",
+        metavar="T",
+        help="list only the proposals that carry this tag (repeatable: any of them)",
+    )
+    listing.add_argument(
+        "--ready",
+        action="store_true",
+        help="list only the proposals with enough graded passes to review, or at the fail limit",
+    )
+    listing.add_argument(
         "--order",
         choices=("newest", "oldest"),
         help="which end of the queue is listed first (default: newest)",
@@ -133,17 +272,34 @@ def add_parser(sub: Any) -> None:
         help="list the page after the one whose listing named this cursor",
     )
     listing.add_argument("--all", action="store_true", help="list every page, until the queue ends")
+    listing.add_argument(
+        "--mine",
+        action="store_true",
+        help="only the session memories waiting for your review",
+    )
+    listing.add_argument(
+        "--count",
+        action="store_true",
+        help="print how many pending proposals match, and list none",
+    )
     listing.add_argument("--json", action="store_true", help="print the operation's answer")
     _session_options(listing)
+    # Every other field of the operation is a `name=value` token.
+    listing.set_defaults(tokens_op=LIST_OP)
     show = action("show", "one key's pending proposals whole, with the hash to accept by")
     show.add_argument("key", metavar="KEY", help="the proposal's key")
+    show.add_argument(
+        "--json",
+        action="store_true",
+        help="print each proposal as it is listed, with its read, in one JSON array",
+    )
     _session_options(show)
-    for name in ("accept", "reject"):
+    show.set_defaults(tokens_op=LIST_OP)
+    for name in ("accept", "reject", "reopen"):
         decide = action(name, f"{name} one key by its hash, or each line of a batch file")
         decide.add_argument("key", nargs="?", metavar="KEY", help="the proposal's key")
-        decide.add_argument(
-            "--sha256", metavar="HASH", help="the content_sha256 of the text you read for KEY"
-        )
+        held = _REJECTED_HASH if name == "reopen" else f"{_READ_HASH} for KEY"
+        decide.add_argument("--sha256", metavar="HASH", help=held)
         decide.add_argument(
             "--from",
             dest="batch",
@@ -153,13 +309,26 @@ def add_parser(sub: Any) -> None:
         )
         if name == "reject":
             decide.add_argument("--reason", metavar="TEXT", help="why, stored with the rejection")
-        add_apply_flags(decide, sends=f"{name} the proposals")
+        asks = "a key with no hash" if name == "accept" else ""
+        add_apply_flags(decide, sends=f"{name} the proposals", asks_for=asks)
         decide.add_argument(
             "--json",
             action="store_true",
             help="print the operation's answer, or without --apply its arguments",
         )
         _session_options(decide)
+    policy = action("review-policy", "print the namespace's review rule, or set it")
+    policy.add_argument(
+        "value",
+        nargs="?",
+        choices=REVIEW_POLICIES,
+        help="the rule to set (default: print the stored one)",
+    )
+    add_apply_flags(policy, sends=f"send the row with {REGISTER_OP}")
+    policy.add_argument(
+        "--json", action="store_true", help="print the read's answer, or with a value the row"
+    )
+    _session_options(policy)
 
 
 def _age(created_at: object) -> str:
@@ -177,6 +346,22 @@ def _age(created_at: object) -> str:
 
 def _graded(row: Mapping[str, Any]) -> str:
     return f"{row.get('graded_passes', 0)} pass, {row.get('graded_fails', 0)} fail"
+
+
+def _graded_lines(row: Mapping[str, Any]) -> list[str]:
+    """The graded runs of one proposal, with which runs they are. An answer that carries
+    `graded_set_aside` counts the runs of the proposal's current text, and names the
+    earlier ones when there are any; one without it, from a server a release behind,
+    counts every run that named the key."""
+    set_aside = row.get("graded_set_aside")
+    if not isinstance(set_aside, int):
+        which = "runs that relied on this key, not on this exact text"
+        return [f"  graded runs     {_graded(row)} ({which})"]
+    lines = [f"  graded runs     {_graded(row)} (runs that started after this text was written)"]
+    if set_aside > 0:
+        runs = "graded run" if set_aside == 1 else "graded runs"
+        lines.append(f"  set aside       {set_aside} {runs} that started before this text")
+    return lines
 
 
 def _mapping(value: object) -> Mapping[str, Any]:
@@ -217,6 +402,36 @@ def _same_text(row: Mapping[str, Any]) -> list[str]:
     return [f"  same text       also proposed under {', '.join(keys)}{more}"]
 
 
+def _copied(row: Mapping[str, Any]) -> list[str]:
+    """The line for where a copy rule's run copied the proposal's text from: the
+    namespace, then the rule and its revision, which the server answers as
+    `<rule_id>@<revision>`. The server names the rule without the namespace to a caller
+    who does not read it, and no line for an answer that names no rule."""
+    rule = str(row.get("copy_rule") or "")
+    at = rule.rfind("@")
+    if at < 1:
+        return []
+    by = f"copy rule {_line(rule[:at])}, revision {_line(rule[at + 1 :])}"
+    if not row.get("copied_from"):
+        return [f"  copied by       {by}; source withheld"]
+    return [f"  copied from     {_line(row['copied_from'])} by {by}"]
+
+
+def _said(row: Mapping[str, Any]) -> list[str]:
+    """The lines under the label of a session memory: who said it, unless the label
+    names them (`said=assistant`), how many times it was said when more than once, and
+    that the expiry rule drops it within 3 days, which the server marks on a listing of
+    the caller's own that names the time of the last offer."""
+    lines = []
+    if row.get("said_by") and "said=" not in str(row.get("label") or ""):
+        lines.append(f"  said by         {_line(row['said_by'])}")
+    if _count(row.get("seen_count")) >= 2:
+        lines.append(f"  times said      {_count(row['seen_count'])}")
+    if row.get("expiring"):
+        lines.append("  expires         dropped within 3 days unless it is decided")
+    return lines
+
+
 def _source_mark(row: Mapping[str, Any]) -> str:
     """`unavailable` for a proposal whose stated source cannot be read, else `-`."""
     return "unavailable" if _mapping(row.get("source")).get("state") == "unavailable" else "-"
@@ -224,6 +439,71 @@ def _source_mark(row: Mapping[str, Any]) -> str:
 
 # How many of the rows a proposal contradicted `show` names; the rest are counted.
 _CONTRADICTED_SHOWN = 5
+# Why a keep leaves a row it names beside it: no keep supersedes a pinned, locked or
+# definition row, so the row stays and is flagged as a conflict.
+_BY_EDIT = "beside it, flagged: pinned, locked or a definition"
+
+
+def _rows(n: int) -> str:
+    return "1 row" if n == 1 else f"{n} rows"
+
+
+def _replaced(row: Mapping[str, Any]) -> list[str]:
+    """The lines of `show` for what keeping the proposal does to its writer's rows under
+    its base key, as `replaces` names them (a session memory in a namespace that is the
+    caller's own): how many `replaces_total` counts, then one line per named row with
+    what the keep does to it, its id and its text (`a sensitive memory` for a row whose
+    text is not served), and how many more. No line for a row that names none."""
+    named = [_mapping(replaced) for replaced in row.get("replaces") or []]
+    if not named:
+        return []
+    total = row.get("replaces_total")
+    total = total if isinstance(total, int) and total > len(named) else len(named)
+    lines = [f"  keeping         {_rows(total)} under its base key"]
+    for replaced in named:
+        memory_id = _line(replaced.get("memory_id"))
+        preview = replaced.get("value_preview")
+        text = f'"{_line(preview)}"' if preview else "a sensitive memory"
+        if replaced.get("by_edit"):
+            lines.append(f"    leaves {memory_id} {text} {_BY_EDIT}")
+        else:
+            lines.append(f"    replaces {memory_id} {text}")
+    if total > len(named):
+        lines.append(f"    and {total - len(named)} more")
+    return lines
+
+
+def _contradicted(row: Mapping[str, Any], session: Sequence[str]) -> list[str]:
+    """The lines of `show` for the rows accepting the proposal flags as contradicted: how
+    many (the server's `flagged_total`; an answer without it, from a server a release
+    behind, counts the ids), then the first five ids and the command that reads one,
+    with the options of `session`. The ids are those of `conflict_with` a keep does not
+    supersede and the rows a keep leaves beside it (`replaces` names both).
+    `conflict_with` keeps every id recorded on trial, among them a row retired since and
+    a replaced row `replaces` does not name, so ids that are not as many as the count
+    are not named. No line when the count is 0."""
+    named = [_mapping(replaced) for replaced in row.get("replaces") or []]
+    superseded = {str(r.get("memory_id")) for r in named if not r.get("by_edit")}
+    recorded = [str(i) for i in row.get("conflict_with") or [] if str(i) not in superseded]
+    beside = [str(r.get("memory_id")) for r in named if r.get("by_edit")]
+    stored = list(dict.fromkeys([*recorded, *beside]))
+    ids = [_line(i) for i in stored]
+    flagged = row.get("flagged_total")
+    count = flagged if isinstance(flagged, int) else len(ids)
+    if count <= 0:
+        return []
+    if len(ids) != count:
+        # The answer counts the flagged rows and does not say which recorded ids they are.
+        return [f"  contradicts     {_rows(count)}"]
+    shown = ids[:_CONTRADICTED_SHOWN]
+    more = count - len(shown)
+    return [
+        f"  contradicts     {_rows(count)}: {', '.join(shown)}"
+        + (f" and {more} more" if more > 0 else ""),
+        # The id as stored: the printer quotes and escapes it.
+        "    read one with: "
+        + printed_command(["loom", "call", GET_OP, f"memory_id={stored[0]}"], session),
+    ]
 
 
 # The verdicts of a citation check, in the order they are printed.
@@ -280,23 +560,17 @@ def _citations(row: Mapping[str, Any], namespace: object) -> list[str]:
     return lines
 
 
-def _evidence(row: Mapping[str, Any], namespace: object) -> list[str]:
+def _evidence(row: Mapping[str, Any], namespace: object, session: Sequence[str]) -> list[str]:
     """The lines of `show` for what the server answered beside the counts: its advice
     with each reason, the proposal's citations as the server checked them for this
-    caller, the rows the proposal contradicted on trial, and the checks. `namespace` is
-    the one that holds the proposal."""
+    caller, what keeping it replaces, the rows accepting it flags as contradicted, and
+    the checks. `namespace` is the one that holds the proposal, and `session` the
+    options a printed command carries."""
     lines = [f"  advice          {_line(row.get('advice') or '-')}"]
     lines += [f"    {_titled(reason)}" for reason in row.get("advice_reasons") or []]
     lines += _citations(row, namespace)
-    ids = [_line(memory_id) for memory_id in row.get("conflict_with") or []]
-    if ids:
-        count = "1 row" if len(ids) == 1 else f"{len(ids)} rows"
-        more = len(ids) - _CONTRADICTED_SHOWN
-        lines += [
-            f"  contradicts     {count}: {', '.join(ids[:_CONTRADICTED_SHOWN])}"
-            + (f" and {more} more" if more > 0 else ""),
-            f"    read one with: loom call {GET_OP} memory_id={ids[0]}",
-        ]
+    lines += _replaced(row)
+    lines += _contradicted(row, session)
     checks = _checks(row)
     if not checks:
         return [*lines, "  checks          -"]
@@ -342,9 +616,11 @@ def _row_lines(rows: list[Mapping[str, Any]]) -> list[str]:
     ]
 
 
-def render_list(answer: Mapping[str, Any]) -> str:
+def render_list(answer: Mapping[str, Any], *, ready: bool = False) -> str:
     """The listing of one answer: a line per proposal, how many are pending, and when
-    the answer carries a cursor the line that names it."""
+    the answer carries a cursor the line that names it. A listing asked for the `ready`
+    proposals counts the ones it lists: the answer's `total` counts every pending
+    proposal, ready or not."""
     rows = _listed(answer)
     cursor = answer.get("next_cursor") or ""
     more = (
@@ -353,44 +629,106 @@ def render_list(answer: Mapping[str, Any]) -> str:
         else []
     )
     if not rows:
-        return "\n".join(["No pending proposals.", *more])
+        return "\n".join(["No proposal is ready." if ready else "No pending proposals.", *more])
     total = answer.get("total", 0)
     count = f"{total}" if len(rows) == total else f"{len(rows)} of {total}"
-    return "\n".join([*_row_lines(rows), f"{count} pending", *more])
+    counted = f"{len(rows)} ready" if ready else f"{count} pending"
+    return "\n".join([*_row_lines(rows), counted, *more])
 
 
-def render_show(row: Mapping[str, Any], read: Mapping[str, Any]) -> str:
-    """One proposal: who proposed it and when, the source its writer stated, the other
-    keys that hold its text, its graded runs, the server's advice, citation check,
-    contradictions and checks, and the hash of this read, then the value whole. A value
-    that is not text is printed as JSON."""
+def render_count(answer: Mapping[str, Any], body: Mapping[str, Any]) -> str:
+    """The answer of a count asked with `body`: how many pending proposals match. A
+    count of the caller's session memories says so, and adds the count the body asked
+    for with `offered_before`, the one it asked for with `corrected`, and how old an
+    offered session memory is when it is dropped. A server that names `mine` in
+    `ignored_args` counted every pending proposal: its answer is printed as that."""
+    pending = f"{_count(answer.get('total'))} pending"
+    if not body.get("mine") or "mine" in (answer.get("ignored_args") or ()):
+        return pending
+    lines = [f"{pending}, waiting for your review"]
+    if body.get("offered_before"):
+        lines.append(f"  {_count(answer.get('expiring_3d'))} dropped within 3 days unless decided")
+    if body.get("corrected"):
+        lines.append(f"  {_count(answer.get('corrected_7d'))} deleted in the last 7 days")
+    days = _count(answer.get("capture_ttl_days"))
+    if days > 0:
+        lines.append(
+            "A session memory is dropped once it has been offered to you for review and is "
+            f"{_plural(days, 'day')} old."
+        )
+    return "\n".join(lines)
+
+
+def render_show(
+    row: Mapping[str, Any], read: Mapping[str, Any], session: Sequence[str] = ()
+) -> str:
+    """One proposal: who proposed it, where a copy came from and when it was proposed,
+    its label, who said it, how often and that it expires, the source its writer stated,
+    the other keys that hold its text, its graded runs and which runs they are, the
+    server's advice, citation check, what keeping it replaces, contradictions and
+    checks, and the hash of this read, then the value whole. A value that is not text
+    is printed as JSON. `session` is the `--org`, `--server` and `--profile` a printed
+    command carries."""
     value = read.get("value")
     text = value if isinstance(value, str) else json.dumps(value, indent=2, ensure_ascii=False)
+    label = [f"  label           {_line(row['label'])}"] if row.get("label") else []
     head = [
         _line(row.get("memory_key")),
         f"  proposer        {_line(row.get('actor') or '-')}",
+        *_copied(row),
         f"  proposed        {_line(row.get('created_at'))} ({_age(row.get('created_at'))} ago)",
+        *label,
+        *_said(row),
         *_source(row),
         *_same_text(row),
-        f"  graded runs     {_graded(row)}",
-        *_evidence(row, read.get("namespace")),
+        *_graded_lines(row),
+        *_evidence(row, read.get("namespace"), session),
         f"  content_sha256  {_line(read.get('content_sha256') or '-')}",
         "",
     ]
     return "\n".join(head) + "\n" + _text(text)
 
 
+def _citation_note(result: Mapping[str, Any]) -> str:
+    """What the `citation_check` of an accepted key adds to its line: how many of its
+    citations were not found in the cited revision, of every citation the check counted,
+    or that the check did not run and why. "" for a key that carries no check and for
+    one whose citations were all found or unchecked. Silence on a check that did not run
+    would read as every citation found."""
+    check = result.get("citation_check")
+    if not isinstance(check, Mapping):
+        return ""
+    if not check.get("checked"):
+        why = f": {_line(check['reason'])}" if check.get("reason") else ""
+        return f"citations not checked{why}"
+    counts = _mapping(check.get("verdict_counts"))
+    missing = _count(counts.get("not_in_cited_revision"))
+    if missing <= 0:
+        return ""
+    total = sum(_count(counts.get(verdict)) for verdict in _VERDICTS)
+    return f"{missing} of {total} citations not found in the cited revision"
+
+
 def render_decided(
     decision: str, named: list[tuple[str, str]], results: list[dict[str, Any]]
 ) -> str:
     """How many of the keys named were decided, then one line per answered key: its
-    status when decided, else its code and the server's reason."""
+    status when decided, with what its citation check found, else its code and the
+    server's reason."""
     lines = [f"{decision}: {sum(bool(r.get('decided')) for r in results)} of {len(named)} decided"]
     for r in results:
         word = (r.get("status") or "decided") if r.get("decided") else r.get("code") or "undecided"
-        why = f" ({_line(r['reason'])})" if r.get("reason") else ""
+        note = _line(r["reason"]) if r.get("reason") else _citation_note(r)
+        why = f" ({note})" if note else ""
         lines.append(f"  {_line(word)}{why}: {_line(r.get('memory_key'))}")
     return "\n".join(lines)
+
+
+def _scope(args: argparse.Namespace) -> dict[str, Any]:
+    """The scope the flags name: the namespace, and the org when `--org` was given. A
+    body built over it refuses a token that names either, so no token names another
+    scope than a flag does."""
+    return {"namespace": args.namespace, **({"org": args.org} if args.org else {})}
 
 
 # The page `--all` asks for without `--limit`: the operation's largest. Each page costs
@@ -398,14 +736,48 @@ def render_decided(
 _ALL_PAGE = 500
 
 
+# A count is one exact number of the whole queue: the server refuses it with `only` or
+# a cursor, and `--all` would page it.
+_COUNT_ALONE = (
+    "a count takes no --ready, --cursor or --all: it counts every pending proposal that "
+    "matches --key, --prefix, --tag and --mine"
+)
+
+
+def _list_body(args: argparse.Namespace) -> dict[str, Any]:
+    """The body `list` sends: the scope, each field whose flag was given and the field
+    tokens, then under `--all` the page size when nothing names one. Raises `FieldError`
+    for a field set by a flag and by a token, and for a count combined with a page."""
+    flags = {
+        "memory_keys": args.key,
+        "prefix": args.prefix,
+        "tags": args.tag,
+        "only": "ready" if args.ready else None,
+        "order": args.order,
+        "limit": args.limit,
+        "cursor": args.cursor,
+        "count_only": args.count or None,
+        "mine": args.mine or None,
+    }
+    given = {name: value for name, value in flags.items() if value is not None}
+    body = with_flags({**_scope(args), **given}, args.token_fields)
+    if body.get("count_only") and (body.get("only") or body.get("cursor") or args.all):
+        raise FieldError(_COUNT_ALONE)
+    if args.all:
+        body.setdefault("limit", _ALL_PAGE)
+    return body
+
+
 async def _list(args: argparse.Namespace, base_url: str | None) -> int:
-    """`list`: one page, or with `--all` every page until an answer carries no cursor.
-    An answer that names the cursor sent in `ignored_args` came from a server that read
-    its first page again: nothing of it is printed and the list is cut there."""
-    limit = _ALL_PAGE if args.all and args.limit is None else args.limit
-    fields = {"memory_keys": args.key, "order": args.order, "limit": limit, "cursor": args.cursor}
-    body = {name: value for name, value in fields.items() if value is not None}
-    rows: list[Mapping[str, Any]] = []
+    """`list`: a count, one page, or with `--all` every page until an answer carries no
+    cursor. An answer that names the cursor sent in `ignored_args` came from a server
+    that read its first page again: nothing of it is printed and the list is cut there."""
+    try:
+        body = _list_body(args)
+    except FieldError as e:
+        print(f"loom proposals list: {e}", file=sys.stderr)
+        return 2
+    pages: list[dict[str, Any]] = []
     cut = False
     async with _session(args, base_url) as agent:
         while True:
@@ -413,12 +785,13 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> int:
             cut = "cursor" in body and "cursor" in (answer.get("ignored_args") or ())
             if cut:
                 break
-            rows += _listed(answer)
+            pages.append(answer)
             if args.all and args.json:
                 print(json.dumps(answer, separators=(",", ":"), default=str))
             if not args.all or not answer.get("next_cursor"):
                 break
             body["cursor"] = answer["next_cursor"]
+    rows = [row for page in pages for row in _listed(page)]
     if cut:
         if rows and not args.json:
             print("\n".join(_row_lines(rows)))
@@ -428,29 +801,75 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> int:
             file=sys.stderr,
         )
         return 1
-    if not args.all:
-        print(json.dumps(answer, indent=2, default=str) if args.json else render_list(answer))
-    elif not args.json:
-        print(render_list({"proposals": rows, "total": len(rows)}))
+    if args.json:
+        if not args.all:
+            print(json.dumps(answer, indent=2, default=str))
+        return 0
+    ready = body.get("only") == "ready"
+    if body.get("count_only"):
+        print(render_count(answer, body))
+    elif args.all:
+        print(render_list({"proposals": rows, "total": len(rows)}, ready=ready))
+    else:
+        print(render_list(answer, ready=ready))
+    print_notes(*pages)
     return 0
 
 
-async def _show(args: argparse.Namespace, base_url: str | None) -> int:
-    """Print each pending proposal under the key from a read of its whole value."""
+async def _read_key(
+    args: argparse.Namespace, base_url: str | None, body: dict[str, Any]
+) -> tuple[dict[str, Any], list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+    """The listing `body` asks for, its rows of `args.key`, and a whole read of each."""
     async with _session(args, base_url) as agent:
-        listed = await agent.call(LIST_OP, {"memory_keys": [args.key]})
+        listed: dict[str, Any] = await agent.call(LIST_OP, body)
         rows = [r for r in listed.get("proposals") or [] if r.get("memory_key") == args.key]
-        reads = [await agent.call(GET_OP, {"memory_id": r.get("memory_id")}) for r in rows]
-    shown = [
-        render_show(row, read) for row, read in zip(rows, reads, strict=True) if read.get("found")
-    ]
-    if shown:
-        print("\n\n".join(shown))
+        # Each row is read in the org the listing named.
+        org = {"org": body["org"]} if "org" in body else {}
+        reads = [await agent.call(GET_OP, {"memory_id": r.get("memory_id"), **org}) for r in rows]
+    return listed, rows, reads
+
+
+def _print_found(
+    listed: Mapping[str, Any],
+    found: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]],
+    args: argparse.Namespace,
+    org: str | None,
+) -> None:
+    """Each proposal read whole, under the server's `legend` when one carries a label. A
+    printed command reads in `org`, the org the listing named."""
+    shown = [render_show(row, read, session_words(args, org=org)) for row, read in found]
+    legend = listed.get("legend")
+    if legend and any(row.get("label") for row, _ in found):
+        # Once, above the proposals: it explains every label they carry.
+        shown.insert(0, _line(legend))
+    print("\n\n".join(shown))
+
+
+async def _show(args: argparse.Namespace, base_url: str | None) -> int:
+    """Print each pending proposal under the key from a read of its whole value, under
+    the server's `legend` when a printed proposal carries a label; with `--json`, each
+    as its listed row and its read, in one array. The listing is asked with the field
+    tokens too, which can filter the key's proposals out."""
+    try:
+        body = with_flags({**_scope(args), "memory_keys": [args.key]}, args.token_fields)
+    except FieldError as e:
+        print(f"loom proposals show: {e}", file=sys.stderr)
+        return 2
+    listed, rows, reads = await _read_key(args, base_url, body)
+    found = [(row, read) for row, read in zip(rows, reads, strict=True) if read.get("found")]
+    if found and args.json:
+        both = [{"proposal": row, "read": read} for row, read in found]
+        print(json.dumps(both, indent=2, default=str))
+    elif found:
+        _print_found(listed, found, args, body.get("org"))
+    # The array holds each read with what it is missing, and nothing of the listing.
+    print_notes(listed, *([] if args.json else reads))
     if not rows:
-        print("loom proposals show: no pending proposal holds this key", file=sys.stderr)
-    elif len(shown) < len(rows):
+        filtered = " and matches the fields given" if args.token_fields else ""
+        print(f"loom proposals show: no pending proposal holds this key{filtered}", file=sys.stderr)
+    elif len(found) < len(rows):
         print("loom proposals show: the proposal could not be read; list it again", file=sys.stderr)
-    return 0 if rows and len(shown) == len(rows) else 1
+    return 0 if rows and len(found) == len(rows) else 1
 
 
 def _named(args: argparse.Namespace) -> list[tuple[str, str]]:
@@ -459,10 +878,15 @@ def _named(args: argparse.Namespace) -> list[tuple[str, str]]:
     key with no hash, a line that is not an object with both, and a key named twice."""
     if args.batch is None:
         if not args.key or not args.sha256:
-            raise ValueError(
-                "name a KEY with --sha256, the content_sha256 of the text you read "
-                "(`loom proposals show` prints it), or a batch with --from"
+            read = f"{_READ_HASH} (`loom proposals show` prints it)"
+            held = _REJECTED_HASH if args.action == "reopen" else read
+            # `_decide` asks about a key alone only at a terminal.
+            asks = (
+                "; at a terminal, `accept KEY` alone shows the proposal and asks"
+                if args.action == "accept" and args.key
+                else ""
             )
+            raise ValueError(f"name a KEY with --sha256, {held}, or a batch with --from{asks}")
         return [(args.key, args.sha256)]
     if args.key or args.sha256:
         raise ValueError("--from takes its keys and hashes from the file: name no KEY or --sha256")
@@ -496,8 +920,63 @@ async def _send(
         return answer
 
 
+# What a reopen prints when the server's last release answers it: that release takes
+# `accept` and `reject`, and refuses any other decision before it reads a row.
+_CANNOT_REOPEN = (
+    "loom proposals reopen: this server is a release behind and cannot reopen a proposal "
+    "yet; nothing was changed. Try again after the upgrade."
+)
+
+
+def _refuses_the_decision(e: ValidationError) -> bool:
+    """Whether the refusal names the call's `decision` among the fields it could not
+    read, as a server that does not know the decision sent answers."""
+    errors = e.detail.get("errors")
+    return isinstance(errors, list) and any(
+        isinstance(error, Mapping) and list(error.get("loc") or [])[:1] == ["decision"]
+        for error in errors
+    )
+
+
+async def _asked(args: argparse.Namespace, base_url: str | None) -> tuple[str, int]:
+    """At a terminal, the hash to accept `args.key` by: its one pending proposal printed
+    whole with the hash of that read, then a yes. With no hash, the exit code: 1 after
+    anything but a yes, for a key no proposal holds or for a proposal listed but not read,
+    2 for a key more than one holds, which `--sha256` must choose between; each said on
+    standard error."""
+    body = {**_scope(args), "memory_keys": [args.key]}
+    listed, rows, reads = await _read_key(args, base_url, body)
+    found = [(row, read) for row, read in zip(rows, reads, strict=True) if read.get("found")]
+    if found:
+        _print_found(listed, found, args, body.get("org"))
+    print_notes(listed, *reads)
+    if not rows:
+        why, code = "no pending proposal holds this key", 1
+    elif len(found) < len(rows):
+        why, code = "the proposal could not be read; list it again", 1
+    elif len(found) > 1:
+        why, code = f"{len(found)} pending proposals hold this key; name one with --sha256", 2
+    else:
+        sha256 = str(found[0][1].get("content_sha256") or "")
+        prompt = f"Accept {_line(args.key)} at content_sha256 {_line(sha256)}? [y/N] "
+        if sha256 and cli_docs.confirm_on_terminal(prompt):
+            return sha256, 0
+        why, code = "nothing was sent", 1
+    print(f"loom proposals accept: {why}", file=sys.stderr)
+    return "", code
+
+
 def _decide(args: argparse.Namespace, base_url: str | None) -> int:
-    """`accept` and `reject`: what would be sent, or with `--apply` the decision."""
+    """`accept`, `reject` and `reopen`: what would be sent, or with `--apply` the
+    decision. At a terminal, an accept of a key with no hash asks first (`_asked`), and
+    a yes sends it."""
+    asks = args.action == "accept" and args.key and not (args.sha256 or args.batch)
+    if asks and args.dry_run is not True and not args.json and cli_docs.on_terminal():
+        args.sha256, code = asyncio.run(_asked(args, base_url))
+        if not args.sha256:
+            return code
+        args.dry_run = False
+    args.dry_run = args.dry_run is not False  # neither flag is a dry run
     try:
         named = _named(args)
     except (ValueError, OSError) as e:
@@ -518,15 +997,89 @@ def _decide(args: argparse.Namespace, base_url: str | None) -> int:
             print(APPLY_HINT, file=sys.stderr)
         else:
             would = [f"would {args.action} {_line(key)}  {_line(sha256)}" for key, sha256 in named]
-            print("\n".join([*would, APPLY_HINT]))
+            print("\n".join([*would, f"not checked with the server: {_DECIDERS}", APPLY_HINT]))
         return 0
-    answer = asyncio.run(_send(args, base_url, body))
+    try:
+        answer = asyncio.run(_send(args, base_url, body))
+    except AuthInsufficient as e:
+        cli_output.report("proposals", e)
+        if _ROLE_GATE_REFUSAL in str(e):
+            print(f"loom proposals {args.action}: {_DECIDERS}", file=sys.stderr)
+        return 1
+    except ValidationError as e:
+        if args.action != "reopen" or not _refuses_the_decision(e):
+            raise
+        print(_CANNOT_REOPEN, file=sys.stderr)
+        return 1
     results = [r for r in answer.get("results") or [] if isinstance(r, dict)]
-    print(
-        json.dumps(answer, indent=2) if args.json else render_decided(args.action, named, results)
-    )
+    if args.json:
+        print(json.dumps(answer, indent=2))
+    else:
+        print(render_decided(args.action, named, results))
+        print_notes(answer)
     decided = {r.get("memory_key") for r in results if r.get("decided")}
     return 0 if decided.issuperset(key for key, _ in named) else 1
+
+
+def _rule_line(stored: Mapping[str, Any]) -> str:
+    """The line for the rule a namespace's row holds: `off` for a row that serves none,
+    and a word this command does not set as it is stored, which the server reads as on."""
+    word = str(stored.get("review_policy") or "off")
+    reads = "" if word in REVIEW_POLICIES else " (reads as on)"
+    return f"review policy: {_line(word)}{reads}"
+
+
+async def _review_policy(args: argparse.Namespace, base_url: str | None) -> int:
+    """`review-policy`: the stored rule with who it covers, or with a value the
+    `namespace.register` row that sets it: the stored owner and tags, and the rule. The
+    row is sent unless the run is a dry run. Exit 1 when the
+    answer of the write names the rule among the fields the server did not apply."""
+    answer: dict[str, Any] | None = None
+    async with _session(args, base_url) as agent:
+        stored: dict[str, Any] = await agent.call(NAMESPACE_GET_OP, {})
+        if not stored.get("found"):
+            raise ValueError(f"namespace {_line(args.namespace)} is not registered")
+        if args.value is None:
+            if args.json:
+                # The answer holds its own notes.
+                print(json.dumps(stored, indent=2, default=str))
+            else:
+                print(f"{_rule_line(stored)}\n{REVIEW_COVERS}")
+                print_notes(stored)
+            return 0
+        row = {
+            "org": agent.org,
+            "namespace": args.namespace,
+            "owner_email": stored["owner_email"],
+            "tags": list(stored.get("tags") or []),
+            "review_policy": args.value,
+        }
+        if not args.dry_run:
+            # One attempt: a refusal during a rollout names a wait of its own, and is
+            # printed at once.
+            answer = await agent.call(REGISTER_OP, row, retry={"max_attempts": 1})
+    # A rule the answer names as ignored was not applied by the server.
+    applied = "review_policy" not in _entries(answer, "ignored_args")
+    if args.json:
+        print(json.dumps(row, indent=2))
+        if args.dry_run:
+            # The hint goes to stderr, so stdout holds the JSON alone.
+            print(APPLY_HINT, file=sys.stderr)
+    elif args.dry_run:
+        width = max(map(len, row))
+        sent = [
+            f"  {name.ljust(width)}  "
+            f"{_line(value if isinstance(value, str) else json.dumps(value))}"
+            for name, value in row.items()
+        ]
+        print("\n".join([f"would send {REGISTER_OP}", *sent, APPLY_HINT]))
+    elif applied:
+        # The line states the stored rule, and a rule that was not applied is not stored.
+        print(f"review policy: {args.value}")
+    # Standard output is the row or the line and never the write's answer, so its notes
+    # follow in both modes.
+    print_notes(answer)
+    return 0 if applied else 1
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
@@ -535,4 +1088,6 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return asyncio.run(_list(args, base_url))
     if args.action == "show":
         return asyncio.run(_show(args, base_url))
+    if args.action == "review-policy":
+        return asyncio.run(_review_policy(args, base_url))
     return _decide(args, base_url)

@@ -3,6 +3,11 @@ in memory, reads the changes in its cell-state read and acknowledges them in
 `loom.cell_readers`; a CLI reads the one row it needs. The fence argument is in
 docs/architecture/cells.md, "The org registry".
 
+With no router under the ClickHouse authority (`org_admins.local`) and auth on, every
+process instead holds the orgs of the deployment's own directory (`loom.org_directory`)
+that are not active, read again each `jwt_revocation_cache_ttl_seconds` and refused, as
+the token state is, once older than `jwt_revocation_max_stale_seconds` (`local_states`).
+
 A worker pass takes an org's work only while the org is active here: `work_refused` once
 before its pick reads, `takes_work` for every item (the rule is in
 server/workers/registry.py).
@@ -16,10 +21,13 @@ import logging
 import math
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator
+from datetime import datetime, timedelta
 from typing import Any
 
-from server.core import ch_params, pg
+from server.core import ch_params, election_fence, org_names, pg
 from server.core.errors import BackendUnavailableError, caller_text
+from server.core.listed_names import quoted_name
+from server.core.polled_copy import PolledCopy
 from server.core.provider_process import process_identity
 from server.settings import settings
 
@@ -41,10 +49,11 @@ SWEEP_EVERY_S = 600.0  # not a setting: the rows it deletes are a day old
 _MAX_SEQ = "SELECT coalesce(max(change_seq), 0) FROM loom.orgs"
 _REQUIRED = "SELECT EXISTS (SELECT 1 FROM loom.org_registry_state)"
 _LOAD = (
-    "SELECT org, state FROM loom.orgs WHERE state <> 'deleted' AND org > $1 ORDER BY org LIMIT $2"
+    "SELECT org, state, legacy_name FROM loom.orgs WHERE state <> 'deleted' AND org > $1 "
+    "ORDER BY org LIMIT $2"
 )
 _DELTA = (
-    "SELECT org, state, change_seq FROM loom.orgs "
+    "SELECT org, state, legacy_name, change_seq FROM loom.orgs "
     "WHERE change_seq > $1 ORDER BY change_seq LIMIT $2"
 )
 _ACK = (
@@ -61,6 +70,11 @@ _ROW = (
     "(SELECT state FROM loom.orgs WHERE org = $1 AND state <> 'deleted') AS state"
 )
 _REFUSED = "SELECT org FROM loom.orgs WHERE state <> 'deleted' AND state <> 'active' ORDER BY org"
+_CHANGED = "SELECT org FROM loom.orgs WHERE change_seq > $1"
+_LOCAL_STATES = "SELECT org, state FROM loom.org_directory FINAL WHERE state != 'active'"
+_LOCAL_CHANGED = (
+    "SELECT DISTINCT org FROM loom.org_directory WHERE updated_at >= {at:DateTime64(3)}"
+)
 _SWEEP_READERS = (
     f"DELETE FROM loom.cell_readers WHERE read_at < now() - interval '{READER_ROW_DAYS} day'"
 )
@@ -74,6 +88,7 @@ class RegistryRead:
     """What one cell-state read found in the registry."""
 
     loaded: dict[str, str] | None  # the first read's map of live orgs; None after it
+    loaded_legacy: frozenset[str]  # the first read's live orgs marked legacy_name
     cursor: int  # the `change_seq` that `rows` start after
     rows: list[Any]  # the rows changed past the cursor, in seq order
     required: bool  # whether the registry is required
@@ -104,6 +119,7 @@ class RegistryAnswer:
 _holds = False  # set by boot in a server process and the workers child on a cell
 _loaded = False
 _orgs: dict[str, str] = {}  # each live org's state
+_legacy: set[str] = set()  # the live orgs marked legacy_name, which have no org host
 _cursor = 0
 _required = False
 _swept_at = -math.inf
@@ -117,10 +133,54 @@ _pass: contextvars.ContextVar[tuple[str, set[str]] | None] = contextvars.Context
 )
 
 
+async def _read_local_states() -> dict[str, str]:
+    from server.core.ch import get_client, sequential_reads
+
+    # A change made on another replica a moment ago is read here.
+    with sequential_reads():
+        rows = await get_client().query_all(_LOCAL_STATES)
+    return {str(r["org"]): str(r["state"]) for r in rows}
+
+
+# The orgs of the deployment's own directory that are not active, as this process last read
+# them (`local_states`).
+_local = PolledCopy("org directory states", _read_local_states, log)
+
+
+def gates_locally() -> bool:
+    """Whether this process refuses the orgs its deployment's own directory suspended: no
+    router under the ClickHouse authority, with auth on (with auth off no org op runs)."""
+    from server.core import org_admins
+
+    return org_admins.local() and settings.auth_actually_required()
+
+
+async def local_states() -> dict[str, str]:
+    """The orgs of the deployment's own directory that are not active, and their states;
+    refused (503) when this process's copy is older than the stale bound or was never
+    read, as an unread revocation list refuses."""
+    states = await _local.get(
+        refresh_s=settings.jwt_revocation_cache_ttl_seconds,
+        max_stale_s=settings.jwt_revocation_max_stale_seconds,
+    )
+    if states is None:
+        raise BackendUnavailableError(
+            "this deployment could not read its org directory lately: retry",
+            operation="org_registry",
+        )
+    return states
+
+
+def note_local_change() -> None:
+    """A state was written here: the next read of this process's copy reads it."""
+    _local.note_change()
+
+
 def _reset_for_tests() -> None:
-    global _holds, _loaded, _orgs, _cursor, _required, _swept_at, _acknowledged_at
+    global _holds, _loaded, _orgs, _legacy, _cursor, _required, _swept_at, _acknowledged_at
     _holds = _loaded = _required = False
-    _orgs, _cursor, _swept_at, _acknowledged_at = {}, 0, -math.inf, -math.inf
+    _orgs, _legacy, _cursor, _swept_at, _acknowledged_at = {}, set(), 0, -math.inf, -math.inf
+    _local._reset_for_tests(None, read_age_s=None, due_in_s=0)
 
 
 def hold() -> None:
@@ -133,27 +193,31 @@ def holds() -> bool:
     return _holds
 
 
-async def _load(conn: Any) -> tuple[dict[str, str], int]:
-    """Every live row, and the cursor: the largest `change_seq` read before the pages. A
-    write that lands between two pages has a larger seq, so the next delta delivers it,
-    while a cursor taken from the pages could pass a write to a row already read."""
+async def _load(conn: Any) -> tuple[dict[str, str], frozenset[str], int]:
+    """Every live row, those marked legacy, and the cursor: the largest `change_seq` read
+    before the pages. A write that lands between two pages has a larger seq, so the next
+    delta delivers it, while a cursor taken from the pages could pass a write to a row
+    already read."""
     cursor = int(await conn.fetchval(_MAX_SEQ))
     orgs: dict[str, str] = {}
+    legacy: set[str] = set()
     after = ""
     while True:
         rows = await conn.fetch(_LOAD, after, PAGE)
         for r in rows:
             orgs[r["org"]] = r["state"]
+            if r["legacy_name"]:
+                legacy.add(r["org"])
         if len(rows) < PAGE:
             break
         after = rows[-1]["org"]
-    return orgs, cursor
+    return orgs, frozenset(legacy), cursor
 
 
 async def read(conn: Any) -> RegistryRead:
     """The registry's part of a cell-state read, on its transaction: the load on the
     first read, then the rows past the cursor."""
-    loaded, cursor = (None, _cursor) if _loaded else await _load(conn)
+    loaded, legacy, cursor = (None, frozenset(), _cursor) if _loaded else await _load(conn)
     rows: list[Any] = []
     after = cursor
     while True:
@@ -162,21 +226,27 @@ async def read(conn: Any) -> RegistryRead:
         if len(page) < PAGE:
             break
         after = page[-1]["change_seq"]
-    return RegistryRead(loaded, cursor, rows, bool(await conn.fetchval(_REQUIRED)))
+    return RegistryRead(loaded, legacy, cursor, rows, bool(await conn.fetchval(_REQUIRED)))
 
 
 def apply(found: RegistryRead) -> None:
     """Install what a read found once its transaction committed; `cell.refresh` runs one
     read at a time. A deleted row leaves the map."""
-    global _orgs, _cursor, _required, _loaded
+    global _orgs, _legacy, _cursor, _required, _loaded
     if found.loaded is not None:
-        _orgs, _cursor, _loaded = found.loaded, found.cursor, True
+        _orgs, _legacy, _cursor = found.loaded, set(found.loaded_legacy), found.cursor
+        _loaded = True
         log.info("org registry: %d live orgs loaded at change_seq %d", len(_orgs), _cursor)
     for r in found.rows:
         if r["state"] == "deleted":
             _orgs.pop(r["org"], None)
+            _legacy.discard(r["org"])
         else:
             _orgs[r["org"]] = r["state"]
+            if r["legacy_name"]:
+                _legacy.add(r["org"])
+            else:
+                _legacy.discard(r["org"])
         _cursor = int(r["change_seq"])
     _required = found.required
 
@@ -227,29 +297,41 @@ async def acknowledge() -> bool:
 async def lookup(org: str) -> RegistryAnswer:
     """`org`'s row: from the map in a process that holds one, else one point read, refused
     (503) when Postgres cannot answer it. Off a cell, or for an org-free name, no row and
-    not required: nothing is refused."""
+    not required: nothing is refused, but an org the deployment's own directory does not
+    hold active (`gates_locally`)."""
     from server.core.cell import ORG_FREE
 
-    if not settings.cell or org in ORG_FREE:
+    if org in ORG_FREE:
         return RegistryAnswer(None, required=False)
+    if not settings.cell:
+        state = (await local_states()).get(org) if gates_locally() else None
+        return RegistryAnswer(state, required=False)
     if _loaded:
         return RegistryAnswer(_orgs.get(org), _required)
     return await _read_row(org)
 
 
-async def work_refused() -> list[str] | None:
-    """The sorted live orgs that are not active, which a pass's pick reads leave out; None
-    when this process may pick nothing (its cell gate is shut: no read landed, or the view
-    is older than the stale bound). [] off a cell. A deleted org is not listed: the
-    Postgres picks leave it out by `pg_refused_sql`'s lookup, so the list follows the orgs
-    suspended now, not every org the cell ever deleted. From the map in a process that
-    holds it; else one read, refused (503) when Postgres cannot answer it."""
-    from server.core import cell
+def org_host_org(org: str) -> bool:
+    """Whether this cell serves `org`'s host, from the map alone: a live row (not deleted)
+    not marked legacy_name. False until the first read has loaded the map, and for an org
+    with no row, which a router does not route either. Its state is judged later, as for
+    any request of the org."""
+    return _loaded and org in _orgs and org not in _legacy
 
+
+async def work_refused() -> list[str] | None:
+    """The sorted orgs a pass's picks leave out: suspended or deleting, never deleted
+    (`takes_work` refuses those); None while this process may pick nothing."""
     if not settings.cell:
-        return []
+        if not gates_locally():
+            return []
+        try:
+            states = await local_states()
+        except BackendUnavailableError:
+            return None
+        return sorted(org for org, state in states.items() if state != org_names.DELETED)
     if _holds:
-        if cell.gate_reason():
+        if gate_shut():
             return None
         return sorted(org for org, state in _orgs.items() if state != "active")
     try:
@@ -262,27 +344,67 @@ async def work_refused() -> list[str] | None:
     return [r["org"] for r in rows]
 
 
+def retired(org: str) -> bool:
+    """Whether this process last read `org` deleting or deleted: on a cell, a `deleting`
+    row or no row in a required registry; with no router, in its copy of the directory."""
+    if not settings.cell:
+        return (_local.in_hand() or {}).get(org) in org_names.RETIRED
+    if not _loaded:
+        return False
+    state = _orgs.get(org)
+    return state == org_names.DELETING or (state is None and _required)
+
+
 def takes_work(org: str, refused: Collection[str] | None) -> bool:
-    """Whether a pass may act on an item of `org` now, after reading or claiming it and
-    before its first write for it; never when `refused` is None (the cell gate was shut).
-    A process that holds the map reads the live map, so a change applied since
-    `work_refused` refuses the next item; another process answers from `refused`, the
-    list its pass read."""
-    from server.core import cell
+    """Whether a pass may act on an item of `org` now; never while `refused` is None."""
     from server.core.cell import ORG_FREE
 
     if refused is None:
         return False
-    if not settings.cell or org in ORG_FREE:
+    if org in ORG_FREE:
         return True
+    if not settings.cell:
+        return org not in refused and not retired(org)  # the list leaves out a deleted org
     if not _holds:
         return org not in refused
-    if cell.gate_reason():
+    if gate_shut():
         return False
     answer = RegistryAnswer(_orgs.get(org), _required)
     if answer.missing:
         _warn_missing(org)
     return answer.admits
+
+
+def gate_shut() -> bool:
+    """Whether `takes_work` refuses orgs now because the cell gate is shut, not for their
+    state: a pass that walks a cursor holds it rather than step past them."""
+    from server.core import cell
+
+    return bool(settings.cell and _holds and cell.gate_reason())
+
+
+def work_seq() -> int:
+    """The `change_seq` of the rows a pass here judges orgs by (`takes_work`): on a cell,
+    that of this process's map, which only grows; 0 elsewhere, which every row is past."""
+    return _cursor if settings.cell and _holds else 0
+
+
+async def changed_since(seq: int, at: datetime) -> list[str]:
+    """The orgs whose row may have changed since a pass judged orgs at `seq` (`work_seq`)
+    and at `at`: on a cell, the rows written past `seq`; with no router, the directory rows
+    written since `at` less the stale bound of the copy a pass judges by (`local_states`);
+    none elsewhere, where no org is refused."""
+    if settings.cell:
+        return [r["org"] for r in await pg.fetch(_CHANGED, seq)]
+    if not gates_locally():
+        return []
+    from server.core.ch import get_client, sequential_reads
+
+    stale = timedelta(seconds=settings.jwt_revocation_max_stale_seconds)
+    # A change made on another replica a moment ago is read here.
+    with sequential_reads():
+        rows = await get_client().query_all(_LOCAL_CHANGED, params={"at": at - stale})
+    return [str(r["org"]) for r in rows]
 
 
 def taken[T](
@@ -350,7 +472,7 @@ async def _read_row(org: str) -> RegistryAnswer:
         row = await pg.fetchrow(_ROW, org)
     except Exception as e:  # re-raised as 503: an unread registry refuses, never serves
         raise BackendUnavailableError(
-            f"this cell cannot read its org registry for org {org!r}: {caller_text(e)}",
+            f"this cell cannot read its org registry for org {quoted_name(org)}: {caller_text(e)}",
             operation="org_registry",
         ) from e
     return RegistryAnswer(row["state"], bool(row["required"]))
@@ -361,22 +483,25 @@ async def required(conn: Any) -> bool:
     return bool(await conn.fetchval(_REQUIRED))
 
 
-def sweep_readers() -> None:
+def sweep_readers(term: election_fence.Term) -> None:
     """Delete reader rows a day old, at most once per `SWEEP_EVERY_S`, in a task apart from
-    the heartbeat leader's beat that calls it."""
+    the heartbeat leader's beat that calls it, fenced by `term`, the beat's."""
     global _swept_at
     if not _holds or time.monotonic() - _swept_at < SWEEP_EVERY_S:
         return
     _swept_at = time.monotonic()
     from server.core.background import create_deferred_task
 
-    create_deferred_task(_sweep(), name="cell-reader-sweep")
+    create_deferred_task(_sweep(term), name="cell-reader-sweep")
 
 
-async def _sweep() -> None:
+async def _sweep(term: election_fence.Term) -> None:
     try:
-        async with pg.transaction() as conn:
-            await conn.execute(LOCAL_COMMIT)
-            await conn.execute(_SWEEP_READERS)
+        with election_fence.bound(term):
+            async with election_fence.transaction() as conn:
+                await conn.execute(LOCAL_COMMIT)
+                await conn.execute(_SWEEP_READERS)
+    except election_fence.TermEnded:
+        log.info("cell reader sweep skipped: the beat's term has ended")
     except Exception as e:  # noqa: BLE001 — a later sweep retries
         log.warning("cell reader sweep failed: %s", e)

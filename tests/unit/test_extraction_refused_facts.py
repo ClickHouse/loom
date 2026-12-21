@@ -61,7 +61,7 @@ class _Write:
         self.calls: list[list[str]] = []
         self.blacklisted: set[str] = set()
 
-    async def __call__(self, bulk_input: Any) -> MemoryBulkSetOutput:
+    async def __call__(self, bulk_input: Any, **_kw: Any) -> MemoryBulkSetOutput:
         keys = [e.memory_key for e in bulk_input.entries]
         self.calls.append(keys)
         return MemoryBulkSetOutput(

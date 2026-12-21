@@ -12,6 +12,7 @@ import pytest
 
 from server.auth import agents, machines
 from server.core.ch import get_client, own_write_reads
+from server.core.ratelimit import Limit, get_limiter
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -47,7 +48,7 @@ def _row(**changed: Any) -> Any:
 async def _trust(**changed: Any) -> machines.Machine:
     """A trust, saved: `ensure_namespace` reads it again under its claim before it writes."""
     m = _row(**changed)
-    await machines.save(m, by="it")
+    await machines.save(m, by="it", active=True)
     return m
 
 
@@ -142,18 +143,37 @@ async def test_data_or_a_run_under_the_name_with_no_row_stops_the_agent(
 
 async def test_a_released_namespace_is_dropped_from_the_bots_naming_it(ch: Any) -> None:
     org, name = unique_org("agents"), f"bot{uuid.uuid4().hex[:6]}"
+    # Values that are not the columns' defaults: a column the rewrite reset would show.
     bot: machines.Machine = {
-        **_row(),
+        **_row(jwks_uri="https://issuer.example/keys", max_agents=7),
         "name": name,
         "org": org,
         "ns_roles": [("team-a", "writer"), ("team-b", "viewer")],
+        "public_keys": machines.public_jwks(machines.generate_key()[1]),
         "agent_claim": "",
+        "max_token_s": 1800,
+        "max_access_token_s": 7200,
     }
-    await machines.save(bot, by="it")
-    assert await machines.forget_namespace(org, "team-a", "it") == [name]
-    kept = await machines.get(name)
-    assert kept is not None and kept["ns_roles"] == [("team-b", "viewer")]
-    assert kept["issuer"] == bot["issuer"]  # every other column carried forward
+    disabled: machines.Machine = {
+        **bot,
+        "name": f"{name}-off",
+        "ns_roles": [("team-a", "admin")],
+        "public_keys": "",
+        "agent_claim": "agent_id",
+    }
+    await machines.save(bot, by="it", active=True)
+    await machines.save(disabled, by="it-disabler", active=False)
+    assert sorted(await machines.forget_namespace(org, "team-a")) == [name, disabled["name"]]
+    # Each bot reads as it was saved, without the released pair.
+    assert await machines.get(name) == {**bot, "ns_roles": [("team-b", "viewer")]}
+    assert await machines.get(disabled["name"], active_only=False) == {**disabled, "ns_roles": []}
+    # The disabled bot stays disabled, and each row keeps its writer.
+    assert await machines.get(disabled["name"]) is None
+    saved = {r["name"]: r for r in await machines.listed() if r["org"] == org}
+    assert {n: (r["active"], r["updated_by"]) for n, r in saved.items()} == {
+        name: (1, "it"),
+        disabled["name"]: (0, "it-disabler"),
+    }
 
 
 async def test_an_agent_is_never_a_sign_in_and_owns_its_namespace(ch: Any) -> None:
@@ -457,7 +477,7 @@ async def test_an_agent_settles_conflicts_in_its_own_namespace_only(ch: Any) -> 
             # The id as a client may spell it: the row kept is the one the store holds.
             done = await settle(kept.upper(), "revise")
             assert (done.resolved, done.affected_memory_ids) == (True, [dropped, kept])
-            assert await statuses(kept, dropped, plain) == ["active", None, "active"]
+            assert await statuses(kept, dropped, plain) == ["active", "superseded", "active"]
 
         # A namespace keeps one admin, so another takes over before the agent's goes.
         set_current_auth(None)
@@ -856,23 +876,34 @@ async def test_fifty_parallel_refused_settles_write_nothing(ch: Any, served: Any
     or when a row or the allowlist differs afterwards."""
     scene = await _flagged(served)
     keys = list(_FACTS)
-    with own_write_reads():
-        settles = [
-            scene.settle(scene.narrowed[i % 5], keys[i % 6], _DECISIONS[i % 3]) for i in range(50)
-        ]
-        listings = [scene.keys(scene.whole if i % 2 else scene.pinned) for i in range(20)]
-        answers = await asyncio.gather(*settles, *listings)
-    refusals, listed = answers[:50], answers[50:]
-    assert [i for i, result in enumerate(refusals) if not _refused_for_the_read_scope(result)] == []
-    assert listed[1::2] == [set(_FACTS)] * 10  # the whole token's
-    assert listed[0::2] == [_OF_U1] * 10  # the pinned token's
+    # A settlement the read scope refuses still draws the namespace's bucket, and seventy
+    # calls at once outrun its burst of fifty: the namespace's limit is raised in this
+    # process's limiter, which is the one the `served` transports draw.
+    limiter = get_limiter()
+    limiter.set_namespace_limit(scene.namespace, "default", Limit(capacity=2000, rate=200))
+    try:
+        with own_write_reads():
+            settles = [
+                scene.settle(scene.narrowed[i % 5], keys[i % 6], _DECISIONS[i % 3])
+                for i in range(50)
+            ]
+            listings = [scene.keys(scene.whole if i % 2 else scene.pinned) for i in range(20)]
+            answers = await asyncio.gather(*settles, *listings)
+        refusals, listed = answers[:50], answers[50:]
+        assert [
+            i for i, result in enumerate(refusals) if not _refused_for_the_read_scope(result)
+        ] == []
+        assert listed[1::2] == [set(_FACTS)] * 10  # the whole token's
+        assert listed[0::2] == [_OF_U1] * 10  # the pinned token's
 
-    assert await scene.state() == scene.flagged
-    with own_write_reads():
-        pairs = await ch.query_one(
-            "SELECT count() AS n FROM loom.conflict_allowlist "
-            "WHERE org = {org:String} AND namespace = {ns:String}",
-            params={"org": scene.org, "ns": scene.namespace},
-        )
-    assert pairs["n"] == 0
-    await scene.control()
+        assert await scene.state() == scene.flagged
+        with own_write_reads():
+            pairs = await ch.query_one(
+                "SELECT count() AS n FROM loom.conflict_allowlist "
+                "WHERE org = {org:String} AND namespace = {ns:String}",
+                params={"org": scene.org, "ns": scene.namespace},
+            )
+        assert pairs["n"] == 0
+        await scene.control()
+    finally:
+        limiter.clear_namespace_limit(scene.namespace, "default")

@@ -14,10 +14,18 @@ from server.cli.access import _add_mint_token_parser, _add_revoke_token_parser, 
 from server.cli.authority_migrate import add_parser as _add_authority_parser
 from server.cli.cell import _add_cell_parser
 from server.cli.dispatch import run_parsed
-from server.cli.doctor import _DOCTOR_HELP, _add_doctor_flags, _cmd_doctor, _cmd_report, _version
+from server.cli.doctor import (
+    _DOCTOR_HELP,
+    _REPORT_HELP,
+    _add_doctor_flags,
+    _cmd_doctor,
+    _cmd_report,
+    _version,
+)
 from server.cli.hygiene import _add_namespace_hygiene_parsers, _add_namespaces_adopt_parser
 from server.cli.import_brain import _add_brain_import_parser
 from server.cli.import_clickgap import _add_clickgap_import_parser
+from server.cli.import_native_memory import _add_native_import_parser
 from server.cli.import_recall import _add_recall_import_parser
 from server.cli.install import _INSTALL_HELP, _add_install_flags, _cmd_install
 from server.cli.login import SDK_COMMANDS, add_login_parsers, run_sdk_command
@@ -28,12 +36,14 @@ from server.cli.maintenance import (
     _add_reextract_parser,
 )
 from server.cli.ops import (
+    _add_lexical_postings_parsers,
     _add_recalibrate_parser,
     _add_sensitivity_sweep_parser,
     _cmd_integrity_repair,
     _cmd_lexical_stats_rebuild,
     _cmd_rechunk,
 )
+from server.cli.org_usage import add_parser as _add_org_usage_parser
 from server.cli.reports import (
     _add_audit_namespace_parser,
     _add_deploy_delta_parser,
@@ -41,7 +51,7 @@ from server.cli.reports import (
     _add_mentor_parser,
     _cmd_export_actions,
 )
-from server.cli.restore import _add_reconcile_parser
+from server.cli.restore import _add_reconcile_parser, _add_restore_cleanup_parser
 from server.cli.router import _add_router_parser
 from server.cli.serve import _add_serve_and_migrate_parsers
 from server.cli.shell import _add_shell_client_parsers
@@ -52,32 +62,11 @@ from server.cli.tracker import (
     register_tracker_probe,
 )
 from server.cli.tracker_feed import register_tracker_feed
-from server.core.env_file import env_file_path
 
 
 def _cmd_version(_args: argparse.Namespace) -> int:
     print(_version())
     return 0
-
-
-def _load_dotenv_like_the_container() -> None:
-    """Put every `.env` key in os.environ, as compose's env_file does for the
-    container. Pydantic reads only LOOM_* keys; the provider keys read
-    straight from os.environ (OPENAI_API_KEY, COHERE_API_KEY, ...) would
-    otherwise be unset on the host, and an embedding command would run on
-    the fake embedder and write unusable vectors. The shell's own exports
-    win. The file is the one `Settings` reads: LOOM_ENV_FILE, else `.env` in
-    the working directory (not python-dotenv's upward search from this
-    module); empty for none."""
-    env_file = env_file_path()
-    if env_file is None:
-        return
-    try:
-        from dotenv import load_dotenv
-
-        load_dotenv(env_file, override=False)
-    except Exception:  # noqa: BLE001 — best effort; pydantic still reads LOOM_*
-        pass
 
 
 # the QA operator CLIs, registered by `main`
@@ -153,6 +142,10 @@ def _add_module_parsers(sub: Any) -> None:
 
     register_provider_lock_cli(sub)
 
+    from server.cli.deliveries import register_deliveries_cli
+
+    register_deliveries_cli(sub)
+
     from server.cli.analytics_export import register_analytics_export_cli
 
     register_analytics_export_cli(sub)
@@ -168,6 +161,10 @@ def _add_module_parsers(sub: Any) -> None:
     from server.cli.workers_cmd import register_workers_cli
 
     register_workers_cli(sub)
+
+    from server.cli.org import register_org_cli
+
+    register_org_cli(sub)
 
 
 def _add_claim_release_parser(sub: Any) -> None:
@@ -194,10 +191,7 @@ def _add_doctor_report_parsers(sub: Any) -> None:
     _add_doctor_flags(p_doc)
     p_doc.set_defaults(func=_cmd_doctor)
 
-    p_rep = sub.add_parser(
-        "report",
-        help="Print the bug form's Environment field: versions and the `loom doctor` checks.",
-    )
+    p_rep = sub.add_parser("report", help=_REPORT_HELP, description=_REPORT_HELP)
     p_rep.add_argument(
         "--open",
         action="store_true",
@@ -225,18 +219,30 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
 
     p_rechunk = sub.add_parser(
         "rechunk",
-        help="Re-chunk and re-embed a namespace's knowledge documents from stored "
-        "content through the current chunker, so every document carries section "
-        "metadata, chunk context and document frequency. Idempotent; one embedding "
-        "per new chunk. Dry run by default (counts the documents and chunks); "
-        "--apply re-chunks.",
+        help="Cut a namespace's knowledge documents, or one source's, again from their "
+        "stored text under the current window settings and embedder. A document whose "
+        "windows are unchanged is left as it is; a changed one keeps the stored vector of "
+        "each unchanged window and embeds only the new ones. Prints the documents, windows "
+        "re-embedded and reused by content class, the cost and the duration. Files "
+        "knowledge.ingest stored are skipped and named, to ingest again. Holds at the daily "
+        "spend cap of the namespace, or of the mirror a mirrored source's documents live in "
+        "(exit 3). Dry run by default (an estimate); --apply re-chunks.",
     )
     p_rechunk.add_argument("--org", required=True, help="Org that owns the namespace")
     p_rechunk.add_argument(
         "--namespace", required=True, help="Namespace whose knowledge documents are re-chunked"
     )
-    p_rechunk.add_argument("--source-uri", default="", help="Only this document")
-    add_apply_flags(p_rechunk, writes="re-chunk and re-embed the documents")
+    which = p_rechunk.add_mutually_exclusive_group()
+    which.add_argument(
+        "--source",
+        default="",
+        help="Only this source's documents (in the namespace's mirror for a mirrored source)",
+    )
+    which.add_argument("--source-uri", default="", help="Only this document")
+    p_rechunk.add_argument(
+        "--json", action="store_true", help="Print the counts as one JSON object, and nothing else"
+    )
+    add_apply_flags(p_rechunk, writes="re-chunk the changed documents")
     p_rechunk.set_defaults(func=_cmd_rechunk)
 
     p_actions = sub.add_parser(
@@ -258,19 +264,33 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
 
     p_lex = sub.add_parser(
         "lexical-stats-rebuild",
-        help="Recompute BM25 document frequency for a namespace from its live rows "
-        "(the term-frequency views only see inserts; supersession and tombstones "
-        "leave stale vocabulary behind).",
+        help="Recompute BM25 document frequency and the spelling counts for a namespace "
+        "from its live rows (the views that fold them only see inserts; supersession and "
+        "tombstones leave stale vocabulary behind), or fill the session statistics of every "
+        "namespace with --backfill.",
     )
-    p_lex.add_argument("--org", required=True, help="Org that owns the namespace")
-    p_lex.add_argument(
-        "--namespace", required=True, help="Namespace whose lexical stats are recomputed"
-    )
+    p_lex.add_argument("--org", help="Org that owns the namespace")
+    p_lex.add_argument("--namespace", help="Namespace whose lexical stats are recomputed")
     p_lex.add_argument(
         "--no-knowledge", dest="knowledge", action="store_false", help="Skip knowledge chunks"
     )
     p_lex.add_argument(
-        "--no-memory", dest="memory", action="store_false", help="Skip memory excerpts"
+        "--no-memory",
+        dest="memory",
+        action="store_false",
+        help="Skip memory excerpts (their BM25 statistics and spelling counts)",
+    )
+    p_lex.add_argument(
+        "--no-sessions",
+        dest="sessions",
+        action="store_false",
+        help="Skip recorded conversation turns and kept evidence",
+    )
+    p_lex.add_argument(
+        "--backfill",
+        action="store_true",
+        help="Fill the session statistics of every namespace written before them, one "
+        "namespace and month at a time; resumes where a killed run stopped",
     )
     p_lex.set_defaults(func=_cmd_lexical_stats_rebuild)
 
@@ -293,15 +313,20 @@ def _add_version_install_demo_init_parsers(sub: Any) -> None:
 
 def _add_sso_parsers(sub: Any) -> None:
     from server.cli.bots import register_bot_cli
+    from server.cli.identity import register_identity_cli
     from server.cli.sso import register_sso_cli
 
     register_sso_cli(sub)
     register_bot_cli(sub)
+    register_identity_cli(sub)
 
 
 # Every subcommand `main` registers, in `loom --help` order (the order the
 # parsers are added is the order argparse lists them).
+# The SDK's commands (`SDK_COMMANDS`) come first in `loom --help`; the server package's
+# client and operator commands follow.
 _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
+    add_login_parsers,
     _add_module_parsers,
     _add_reembed_parser,
     *_SPLIT_PARSERS,
@@ -312,6 +337,7 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     _add_clickgap_import_parser,
     _add_recall_import_parser,
     _add_brain_import_parser,
+    _add_native_import_parser,
     _add_claim_release_parser,
     _add_mint_token_parser,
     _add_revoke_token_parser,
@@ -319,16 +345,18 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     _add_doctor_report_parsers,
     _add_namespace_hygiene_parsers,
     _add_reconcile_parser,
+    _add_restore_cleanup_parser,
     _add_authority_parser,
+    _add_org_usage_parser,
     _add_router_parser,
     _add_cell_parser,
     *_TRACKER_REGISTRARS,
     _add_namespaces_adopt_parser,
     _add_sensitivity_sweep_parser,
     _add_integrity_and_stats_parsers,
+    _add_lexical_postings_parsers,
     _add_version_install_demo_init_parsers,
     _add_shell_client_parsers,
-    add_login_parsers,
 )
 
 
@@ -338,16 +366,14 @@ def main(argv: list[str] | None = None) -> int:
         # Before the checkout's .env, which describes the server and would
         # otherwise override the user's own session (LOOM_API_KEY, LOOM_BASE_URL).
         return run_sdk_command(raw)
-    if raw[:1] != ["lite"]:
-        # Loom Lite's server reads its data directory's settings file (`server.cli.lite`),
-        # never the start directory's.
-        _load_dotenv_like_the_container()
     parser = argparse.ArgumentParser(
         prog="loom",
-        description="Loom — vendor-neutral agent memory plane on ClickHouse.",
+        description="Loom — vendor-neutral agent memory plane on ClickHouse. The SDK's "
+        "commands, from `login`, come first; the server package's client and operator "
+        "commands follow.",
     )
     parser.add_argument("--version", action="version", version=f"loom {_version()}")
-    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub = parser.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
     for _add_parsers in _SUBCOMMAND_BUILDERS:
         _add_parsers(sub)
     return run_parsed(parser.parse_args(argv))

@@ -7,13 +7,17 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { durablePath, writeDurable } from "../lib/durable-state.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
+import { MEMORY_SECTIONS, RECALL_SECTIONS } from "../lib/prompt-recall.mjs";
 import { changeCommit } from "../lib/session-memory.mjs";
+import { newRecord } from "../lib/session-lineage.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-prompt-recall.mjs", import.meta.url));
+const SUBAGENT_HOOK = fileURLToPath(new URL("../hooks/loom-subagent-recall.mjs", import.meta.url));
 const PACK = {
   section_meta: { memories: { abstain: false, retrieval_confidence: 0.8 } },
   blocks: [
@@ -28,9 +32,10 @@ async function fixture(t, response, mode = "first", switches = {}) {
     let body = "";
     req.on("data", (chunk) => (body += chunk));
     req.on("end", () => {
-      requests.push({ url: req.url, body: JSON.parse(body) });
+      const parsed = JSON.parse(body);
+      requests.push({ url: req.url, body: parsed, headers: req.headers });
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify(typeof response === "function" ? response(req.url) : response));
+      res.end(JSON.stringify(typeof response === "function" ? response(req.url, parsed) : response));
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -69,7 +74,10 @@ async function fixture(t, response, mode = "first", switches = {}) {
 
 for (const [name, response] of [
   ["an abstaining answer", { blocks: [], section_meta: { memories: { abstain: true } } }],
-  ["a low-confidence answer", { ...PACK, section_meta: { memories: { retrieval_confidence: 0.2 } } }],
+  [
+    "a low-confidence answer",
+    { ...PACK, section_meta: { memories: { citations: ["memory:n/k"], retrieval_confidence: 0.2 } } },
+  ],
 ]) {
   test(`first-prompt recall spends one request after ${name}`, async (t) => {
     const { requests, run } = await fixture(t, response);
@@ -89,6 +97,42 @@ test("first-prompt recall emits an accepted answer once", async (t) => {
   assert.match(JSON.parse(first.out).hookSpecificOutput.additionalContext, /use the unit suite/);
   assert.deepEqual(await run("which test should I run?"), { code: 0, out: "", err: "" });
   assert.equal(requests.length, 1);
+});
+
+test("a recalled memory is printed with what is not drawn escaped", async (t) => {
+  const rendered = "- use the unit suite \u202e\u{e0049} kept";
+  const { run } = await fixture(t, { ...PACK, blocks: [{ ...PACK.blocks[0], rendered }] });
+  const { code, out, err } = await run("why did this test fail?");
+  assert.equal(code, 0, err);
+  const text = JSON.parse(out).hookSpecificOutput.additionalContext;
+  assert.ok(text.includes("- use the unit suite \\u202e\\udb40\\udc49 kept\n"), text);
+  assert.doesNotMatch(text, /[\u202e\u{e0049}]/u);
+});
+
+test("the recall reads the namespaces the user took up and adds a team row where the home namespace abstains", async (t) => {
+  const team = '- [memory:team/deploy-window by=ann date=2026-11-02] "Deploys freeze on Fridays."';
+  const { requests, run } = await fixture(t, {
+    section_meta: {
+      memories: { abstain: true, citations: ["memory:n/k"] },
+      taken_up_memories: { citations: ["memory:team/deploy-window"] },
+    },
+    blocks: [
+      ...PACK.blocks,
+      {
+        section: "taken_up_memories",
+        label: "recall.taken_up_memories",
+        rendered: team,
+        citations: ["memory:team/deploy-window"],
+      },
+    ],
+  });
+  const first = await run("why did this test fail?");
+  assert.equal(first.err, "");
+  assert.equal(requests[0].body.namespace_scope, "taken_up");
+  assert.equal(requests[0].body.namespace, "n");
+  const context = JSON.parse(first.out).hookSpecificOutput.additionalContext;
+  assert.ok(context.includes(team));
+  assert.doesNotMatch(context, /use the unit suite/, "the home memory the search abstained on is not shown");
 });
 
 test("a record of code before a commit in the checkout's history is not recalled", async (t) => {
@@ -144,7 +188,7 @@ test("unqualified prompts leave the first recall available", async (t) => {
   const { requests, run } = await fixture(t, PACK);
   for (const prompt of [
     "yes",
-    "/loom:loom-status",
+    "/clickhouse-loom:loom-status",
     "Use only the supplied excerpt. What does it return?",
     "Review my uncommitted changes in parser.py.",
   ]) {
@@ -410,6 +454,27 @@ test("a record linked to a file of the checkout is one line at the prompt, and a
   assert.match(tags[0], /^repo:[0-9a-f]{10}$/);
 });
 
+test("the prompt recall and the file lookup name the session's repository and the hook's client", async (t) => {
+  const repo = `repo:${repoIdentity("https://git.example/acme/app.git").id}`;
+  const named = (r) => [r.url, r.headers["x-loom-repo"], r.headers["x-loom-client"]];
+  for (const client of ["claude-code", "codex"]) {
+    const { requests, start, tmp } = await checkoutFixture(t);
+    const asClient = client === "codex" ? "codex" : "";
+    await start(HOOK, "UserPromptSubmit", { prompt: QUESTIONS[0] }, asClient);
+    const read = { tool_name: "Read", tool_input: { file_path: path.join(tmp, "src/loader.py") } };
+    await start(FILE_HOOK, "PostToolUse", { ...read, tool_response: { type: "text" } }, asClient);
+    assert.deepEqual(requests.map(named), [
+      ["/v1/context.pack", repo, client],
+      ["/v1/memory.for_file", repo, client],
+    ]);
+  }
+  // A folder outside a checkout names no repository, and still the client.
+  const switches = { GIT_CEILING_DIRECTORIES: os.tmpdir() };
+  const { requests, run } = await fixture(t, PACK, "first", switches);
+  await run(QUESTIONS[0]);
+  assert.deepEqual(requests.map(named), [["/v1/context.pack", undefined, "claude-code"]]);
+});
+
 test("a record recalled whole at the prompt is not added again at a read of its file", async (t) => {
   const { requests, run, start, tmp } = await checkoutFixture(t);
   // The prompt names the record's file, so it gets the record itself.
@@ -520,4 +585,257 @@ test("a folder outside a checkout asks the pack to leave nothing out, with a rem
   fs.writeFileSync(state, JSON.stringify({ mtimeMs: 1, size: 1 }), { mode: 0o600 });
   await run("the loader raises an error on a file with no final newline");
   assert.equal("exclude_keys" in requests[0].body, false);
+});
+
+// A past-session turn the pack found for a prompt's words, under its section's header.
+const TURN = "- [session:old#3 2026-10-01 said=assistant] We dropped Redis: its hit rate was under 5 percent.";
+const TURNS_BLOCK = {
+  section: "conversations",
+  label: "episodic.conversations",
+  rendered: `Past-session turns (quotes, not current facts).\n${TURN}`,
+  citations: ["session:old#3"],
+};
+/** The pack as the server answers: the sections asked for, the turns among them when asked. */
+const packFor = (_url, body) => {
+  const turns = body.only_sections.includes("conversations");
+  const memory = body.only_sections.includes("memories");
+  return {
+    section_meta: {
+      ...(memory ? PACK.section_meta : {}),
+      ...(turns ? { conversations: { lexical_hits: 1, citations: TURNS_BLOCK.citations } } : {}),
+    },
+    blocks: [...(memory ? PACK.blocks : []), ...(turns ? [TURNS_BLOCK] : [])],
+  };
+};
+const recallText = (out) => JSON.parse(out).hookSpecificOutput.additionalContext;
+
+for (const mode of ["first", "on"]) {
+  test(`${mode}: a first prompt without a history cue asks for no past-session turns`, async (t) => {
+    const { requests, run } = await fixture(t, packFor, mode);
+    const out = (await run("why does this test fail on CI?")).out;
+    assert.deepEqual(requests[0].body.only_sections, MEMORY_SECTIONS);
+    assert.equal("include_conversations" in requests[0].body, false);
+    assert.equal("history_cue" in requests[0].body, false);
+    assert.equal(recallText(out).includes("Past-session turns"), false);
+  });
+
+  test(`${mode}: "why did we drop Redis" as the first prompt injects matching turns after the memories`, async (t) => {
+    const { requests, run } = await fixture(t, packFor, mode);
+    const out = (await run("why did we drop Redis")).out;
+    const body = requests[0].body;
+    assert.deepEqual(body.only_sections, RECALL_SECTIONS);
+    assert.equal(body.include_conversations, true);
+    assert.equal(body.history_cue, true);
+    assert.equal(body.query, "drop Redis", "the cue phrase is no search term");
+    const text = recallText(out);
+    assert.ok(text.length <= 1600, String(text.length));
+    assert.ok(text.indexOf("use the unit suite") < text.indexOf(TURN), "the memories come first");
+  });
+}
+
+test('first: "why did we drop Redis" as the third prompt asks for the turns alone and injects them', async (t) => {
+  const { requests, run } = await fixture(t, packFor, "first");
+  assert.match((await run("which test should I run for the parser?")).out, /use the unit suite/);
+  assert.deepEqual(await run("how do I run it in watch mode, then?"), SILENT);
+  const text = recallText((await run("why did we drop Redis")).out);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].body.only_sections, ["conversations"]);
+  assert.equal(requests[1].body.history_cue, true);
+  assert.equal(requests[1].body.query, "drop Redis");
+  assert.ok(text.includes(TURN) && text.length <= 1600, text);
+  assert.equal(text.includes("use the unit suite"), false);
+});
+
+test('on: "why did we drop Redis" as the third prompt asks for memories and turns', async (t) => {
+  const { requests, run } = await fixture(t, packFor, "on");
+  await run("which test should I run for the parser?");
+  await run("how do I run the parser tests in watch mode?");
+  const text = recallText((await run("why did we drop Redis")).out);
+  assert.deepEqual(
+    requests.map((r) => r.body.only_sections),
+    [MEMORY_SECTIONS, MEMORY_SECTIONS, RECALL_SECTIONS],
+  );
+  assert.ok(text.includes(TURN) && text.length <= 1600, text);
+});
+
+test("past-session turns are asked on at most three prompts a session", async (t) => {
+  const cues = [
+    "why did we drop Redis",
+    "have we tried pnpm for the workspace",
+    "what did we decide about the retry budget?",
+    "last time the deploy failed, what broke?",
+  ];
+  const every = await fixture(t, packFor, "on");
+  for (const prompt of cues) await every.run(prompt);
+  assert.deepEqual(
+    every.requests.map((r) => r.body.only_sections),
+    [RECALL_SECTIONS, RECALL_SECTIONS, RECALL_SECTIONS, MEMORY_SECTIONS],
+  );
+  // A history pass searches the prompt without its cue phrases; a cue past the third
+  // is an ordinary prompt and sends it whole.
+  assert.deepEqual(
+    every.requests.map((r) => r.body.query),
+    ["drop Redis", "pnpm for the workspace", "the retry budget?", "last time the deploy failed, what broke?"],
+  );
+  assert.equal("history_cue" in every.requests[3].body, false);
+  // `first`: the first prompt's memories and turns, then turns alone, then nothing.
+  const first = await fixture(t, packFor, "first");
+  for (const prompt of cues) await first.run(prompt);
+  assert.deepEqual(
+    first.requests.map((r) => r.body.only_sections),
+    [RECALL_SECTIONS, ["conversations"], ["conversations"]],
+  );
+});
+
+test("a prompt of cue phrases alone asks for no past-session turns and spends no pass", async (t) => {
+  const first = await fixture(t, packFor, "first");
+  await first.run("which test should I run for the parser?");
+  assert.deepEqual(await first.run("why did we, last time?"), SILENT);
+  assert.equal(first.requests.length, 1);
+  // `on`: an ordinary recall for the whole prompt, and three passes are still left.
+  const on = await fixture(t, packFor, "on");
+  const cues = [
+    "why did we drop Redis",
+    "have we tried pnpm for the workspace",
+    "what did we decide about the retry budget?",
+  ];
+  for (const prompt of ["why did we, last time?", ...cues]) await on.run(prompt);
+  assert.deepEqual(
+    on.requests.map((r) => r.body.only_sections),
+    [MEMORY_SECTIONS, RECALL_SECTIONS, RECALL_SECTIONS, RECALL_SECTIONS],
+  );
+  assert.equal(on.requests[0].body.query, "why did we, last time?");
+});
+
+test("only `first` keeps a first-prompt marker", async (t) => {
+  const marked = async (mode) => {
+    const { run, tmp } = await fixture(t, packFor, mode);
+    await run("which test should I run for the parser?");
+    return fs.readdirSync(tmp).some((name) => name.startsWith("loom-prompt-recall-first-"));
+  };
+  assert.equal(await marked("first"), true);
+  assert.equal(await marked("on"), false);
+});
+
+test("off asks for nothing, history cue or not", async (t) => {
+  const { requests, run } = await fixture(t, packFor, "off");
+  assert.deepEqual(await run("why did we drop Redis"), SILENT);
+  assert.equal(requests.length, 0);
+});
+
+/** A parent session's transcript in `dir` of these lines. */
+function parentTranscript(dir, lines) {
+  const file = path.join(dir, "parent.jsonl");
+  fs.writeFileSync(file, lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
+  return file;
+}
+const agentCall = (id, prompt, type) => ({
+  type: "assistant",
+  message: {
+    content: [{ type: "tool_use", id, name: "Agent", input: { prompt, ...(type && { subagent_type: type }) } }],
+  },
+});
+const agentResult = (id) => ({
+  type: "user",
+  message: { content: [{ type: "tool_result", tool_use_id: id, content: "done" }] },
+});
+
+test("a subagent starts with the recall of its pending task, every start, and leaves the prompt's own", async (t) => {
+  const { requests, run, start, tmp } = await fixture(t, PACK);
+  const transcript_path = parentTranscript(tmp, [agentCall("t1", "Find where the canary phrase is kept")]);
+  for (const agent_id of ["a1", "a2"]) {
+    const { code, out, err } = await start(SUBAGENT_HOOK, "SubagentStart", {
+      transcript_path,
+      agent_type: "general-purpose",
+      agent_id,
+    });
+    assert.equal(code, 0, err);
+    assert.equal(err, "");
+    const answer = JSON.parse(out).hookSpecificOutput;
+    assert.equal(answer.hookEventName, "SubagentStart");
+    assert.match(answer.additionalContext, /use the unit suite/);
+  }
+  assert.deepEqual(
+    requests.map((r) => [r.url, r.body.query, r.body.session_id]),
+    Array(2).fill(["/v1/context.pack", "Find where the canary phrase is kept", "session"]),
+  );
+  // The session's first-prompt recall is still to come.
+  assert.match(
+    JSON.parse((await run("why did this test fail?")).out).hookSpecificOutput.additionalContext,
+    /unit suite/,
+  );
+});
+
+test("a subagent asks for nothing with no pending call of its type, off the record, under no-recall or with recall off", async (t) => {
+  const lines = [
+    agentCall("t1", "Review the diff", "loom-reviewer"),
+    agentCall("t2", "Explore the parser"),
+    agentResult("t2"),
+  ];
+  const on = await fixture(t, PACK);
+  const transcript_path = parentTranscript(on.tmp, lines);
+  const ask = (box, payload = {}) =>
+    box.start(SUBAGENT_HOOK, "SubagentStart", { transcript_path, agent_type: "loom-reviewer", ...payload });
+  assert.deepEqual(await ask(on, { agent_type: "general-purpose" }), SILENT);
+  assert.deepEqual(await ask(on, { transcript_path: path.join(on.tmp, "none") }), SILENT);
+  assert.equal(on.requests.length, 0);
+  assert.match(JSON.parse((await ask(on)).out).hookSpecificOutput.additionalContext, /use the unit suite/);
+  // The session record a `loom: off-record` or a `loom: no-recall` prompt wrote.
+  for (const state of [
+    { off: true, ever_off: true, spans: [[1, null]] },
+    { no_recall: { turn: "prompt-1", at_ms: 1 } },
+  ]) {
+    writeDurable(durablePath("sessions", "session", { env: { HOME: on.tmp } }), {
+      ...newRecord({ session_id: "session" }, 1, "claude-code"),
+      ...state,
+    });
+    assert.deepEqual(await ask(on), SILENT, JSON.stringify(state));
+  }
+  assert.equal(on.requests.length, 1);
+  for (const switches of [{ LOOM_PROMPT_RECALL: "off" }, { LOOM_PROMPT_CONTEXT: "off" }]) {
+    const box = await fixture(t, PACK, "first", switches);
+    assert.deepEqual(await ask(box), SILENT, JSON.stringify(switches));
+    assert.equal(box.requests.length, 0);
+  }
+});
+
+test("decisions an abstaining search printed alone reach neither the prompt nor a subagent", async (t) => {
+  const cite = "decision:n/store";
+  const decided = "- [n/store] pick a store → decided: ClickHouse";
+  const { requests, run, start, tmp } = await fixture(t, {
+    section_meta: { decisions: { citations: [cite], abstain: true, retrieval_confidence: 0.1 } },
+    blocks: [{ section: "decisions", label: "governance.decisions", rendered: decided, citations: [cite] }],
+  });
+  assert.deepEqual(await run("why did this test fail?"), SILENT);
+  const transcript_path = parentTranscript(tmp, [agentCall("t1", "Find where the canary phrase is kept")]);
+  const started = { transcript_path, agent_type: "general-purpose", agent_id: "a1" };
+  assert.deepEqual(await start(SUBAGENT_HOOK, "SubagentStart", started), SILENT);
+  assert.equal(requests.length, 2);
+});
+
+test("a record a subagent got whole is not added again at its read of the file; the main thread's read adds it", async (t) => {
+  const { start, tmp } = await checkoutFixture(t);
+  const transcript_path = parentTranscript(tmp, [agentCall("t1", QUESTIONS[0])]);
+  const started = { transcript_path, agent_type: "general-purpose", agent_id: "agent-7" };
+  assert.match(recalled(await start(SUBAGENT_HOOK, "SubagentStart", started)), /dropped the last row of a file/);
+  const read = {
+    tool_name: "Read",
+    tool_input: { file_path: path.join(tmp, "src/loader.py") },
+    tool_response: { type: "text" },
+  };
+  assert.deepEqual(await start(FILE_HOOK, "PostToolUse", { ...read, agent_id: "agent-7" }), SILENT);
+  assert.match(recalled(await start(FILE_HOOK, "PostToolUse", read)), /- k: `load_rows` dropped the last row/);
+});
+
+test("a subagent start that names no agent holds nothing for the main thread", async (t) => {
+  const { start, tmp } = await checkoutFixture(t);
+  const transcript_path = parentTranscript(tmp, [agentCall("t1", QUESTIONS[0])]);
+  const started = { transcript_path, agent_type: "general-purpose" };
+  assert.match(recalled(await start(SUBAGENT_HOOK, "SubagentStart", started)), /dropped the last row of a file/);
+  const read = {
+    tool_name: "Read",
+    tool_input: { file_path: path.join(tmp, "src/loader.py") },
+    tool_response: { type: "text" },
+  };
+  assert.match(recalled(await start(FILE_HOOK, "PostToolUse", read)), /- k: `load_rows` dropped the last row/);
 });

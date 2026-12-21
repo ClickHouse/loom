@@ -87,6 +87,9 @@ def test_the_directive_and_its_target_statement_are_parsed() -> None:
     assert tr.declared_tables("-- rebuild-if-empty a without the prefix\n") == []
     assert tr.target_table(TARGET) == "t"
     assert tr.target_table("CREATE TABLE IF NOT EXISTS loom.t (k String)") is None
+    assert tr.created_table(TARGET) == "t"
+    assert tr.created_table("CREATE TABLE IF NOT EXISTS loom.t (k String)") == "t"
+    assert tr.created_table("CREATE TABLE other.t (k String)") is None
     assert tr.targets_in(FILE, split_statements(FILE)) == {TARGET: "t"}
 
 
@@ -115,6 +118,30 @@ def test_layouts_read_the_way_system_tables_prints_them(
         f"CREATE TABLE loom.t\n(\n    `k` String\n)\nENGINE = MergeTree\n{clauses}\nSETTINGS x = 1"
     )
     assert tr.layout_of(stmt) == tr.Layout(sorting, partition)
+
+
+@pytest.mark.parametrize(
+    ("engine", "version"),
+    [
+        ("ReplacingMergeTree(version)", "version"),
+        ("ReplacingMergeTree(`created_at`)", "created_at"),
+        ("ReplacingMergeTree(version, is_deleted)", "version"),
+        ("ReplacingMergeTree", ""),
+        ("MergeTree", ""),
+    ],
+)
+def test_the_version_column_is_the_engines_first_argument(engine: str, version: str) -> None:
+    assert tr.version_column(f"CREATE TABLE loom.t\n(\n    `k` String\n)\nENGINE = {engine}") == (
+        version
+    )
+
+
+def test_without_partition_key_drops_the_line_layout_of_reads() -> None:
+    stmt = "CREATE TABLE loom.t\n(\n    `k` String\n)\nENGINE = MergeTree\n"
+    keyed = stmt + "PARTITION BY toYYYYMM(ts)\nORDER BY k"
+    assert tr.without_partition_key(keyed) == stmt + "ORDER BY k"
+    assert tr.layout_of(tr.without_partition_key(keyed)) == tr.Layout("k", "")
+    assert tr.without_partition_key(stmt + "ORDER BY k") == stmt + "ORDER BY k"
 
 
 def test_the_twin_statement_renames_only_the_table() -> None:
@@ -317,6 +344,57 @@ def test_the_runner_routes_the_target_through_the_rebuild(tmp_path: Path) -> Non
     _migrate._apply_file(ch, path, dry=False)
     assert "CREATE TABLE loom.t (" not in " ".join(ch.commands)
     assert ch.tables["t"][0] == "k, path"
+
+
+STEP = "INSERT INTO loom.t SELECT k, path, version FROM loom.t WHERE version = 0"
+STEPPED = f"-- loom: rebuild-if-empty t\n\n{STEP};\n\n{TARGET};\n\nSELECT 1;\n"
+
+
+def test_the_statements_before_a_target_are_its_tables_steps() -> None:
+    stmts = split_statements(STEPPED)
+    assert tr.steps_before(stmts, tr.targets_in(STEPPED, stmts)) == {STEP: "t"}
+    two = f"SELECT 1;\n{TARGET};\nSELECT 2;\n{TARGET.replace('loom.t', 'loom.u')};\n"
+    stmts = split_statements(two)
+    assert tr.steps_before(stmts, {stmts[1]: "t", stmts[3]: "u"}) == {
+        "SELECT 1": "t",
+        "SELECT 2": "u",
+    }
+
+
+@pytest.mark.parametrize(
+    ("storage", "live", "ran", "said"),
+    [
+        ("chdb", ("path, k", "", 7), True, False),
+        ("clickhouse", ("k, path", "", 7), False, True),
+        ("clickhouse", ("path, k", "", 0), False, False),
+    ],
+    ids=["chdb_copies_the_rows", "after_the_tools_swap", "empty"],
+)
+def test_a_step_runs_only_where_the_runner_copies_the_rows(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    storage: str,
+    live: tuple[str, str, int],
+    ran: bool,
+    said: bool,
+) -> None:
+    # After the tool's swap N-1 writes on the new key, where the step would misread its rows.
+    # Only a table on the target layout says why it is left out: an empty one has no row.
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage", storage)
+    path = tmp_path / "999_keys.sql"
+    path.write_text(STEPPED)
+    ch = _CH({"t": live})
+    _migrate._apply_file(ch, path, dry=False)
+    assert (STEP in ch.commands) is ran
+    assert ("left out; they ran with the copy" in capsys.readouterr().out) is said
+    assert "SELECT 1" in ch.commands  # a statement after the target runs as ever
+    if ran:
+        assert ch.commands.index(STEP) < ch.commands.index(
+            next(c for c in ch.commands if c.startswith("INSERT INTO loom.t_rebuild"))
+        )
 
 
 def test_a_dry_run_reports_a_blocked_rebuild_as_a_failure(tmp_path: Path) -> None:

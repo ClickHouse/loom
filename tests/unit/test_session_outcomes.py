@@ -862,7 +862,7 @@ def test_user_erasure_deletes_the_users_session_outcomes(monkeypatch) -> None:
 
     seen: list[tuple[str, str, dict]] = []
 
-    async def _scoped(table, *, org, scope_where, params, ch, lightweight=False):
+    async def _scoped(table, *, org, scope_where, params, ch):
         seen.append((table, scope_where, params))
         return 1
 

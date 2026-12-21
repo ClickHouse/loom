@@ -9,7 +9,7 @@ await agent.namespaces.register(
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from loom.errors import LoomError
 
@@ -20,9 +20,11 @@ if TYPE_CHECKING:
 class NamespaceRows(list[dict[str, Any]]):
     """One page of `NamespaceClient.list`: the registry rows in namespace-name order
     (it IS a ``list`` of rows), plus ``next_cursor``, which reads the next page and
-    is None when this page is the last."""
+    is None when this page is the last, and ``degraded``, what the listing left out
+    or could not read; empty when nothing was noted."""
 
     next_cursor: str | None = None
+    degraded: tuple[str, ...] = ()
 
 
 class NamespaceClient:
@@ -48,36 +50,65 @@ class NamespaceClient:
         default_conflict_policy: str | None = None,
         tag_registry: list[dict[str, Any]] | None = None,
         retrieval_defaults: dict[str, Any] | None = None,
+        review_policy: str | None = None,
+        curator_mode: str | None = None,
+        reminder_inbox: str | None = None,
+        proposal_policy: dict[str, Any] | None = None,
+        user_corrections: bool | None = None,
+        link_suggestions: bool | None = None,
+        coverage_sweep: bool | None = None,
+        document_review: Literal["off", "agent_drafts"] | None = None,
     ) -> dict[str, Any]:
         """Register this Agent's namespace, or rewrite its row.
 
         A setting left None keeps the stored value, and a new namespace
         takes the server's default (private, active, no endpoints,
-        `auto_reinforce`, the server-wide conflict threshold). `tags` are
-        the exception: the list is replaced whole, so pass every tag the
-        row should keep. `active=True` reactivates a soft-deleted namespace.
+        `auto_reinforce`, the server-wide conflict threshold). A `tags`
+        list replaces the stored one whole, so pass every tag the row
+        should keep. `active=True` reactivates a soft-deleted namespace.
         To return `conflict_threshold`, `capture_generation_io` or
         `coverage_sweep` to the server's default, send an explicit null:
         `agent.call("namespace.register", owner_email=...,
         conflict_threshold=None)`. The settings this
         method does not take (consolidation_enabled, daily_cost_cap_usd,
         requires_approval, join_policy, conversation logging) go through
-        `agent.call("namespace.register", ...)` the same way.
+        `agent.call("namespace.register", ...)` the same way, and so does
+        the attribution opt-out change (`attribution_opt_out_add`,
+        `attribution_opt_out_remove`, `dry_run`, `preview_sha256`): a
+        preview, then a confirm, as the op's field descriptions say and
+        `loom namespace set` drives.
 
         `retrieval_defaults` — what an unpinned memory.search on this
         namespace runs ({search_mode, top_k, auto_touch, include_tags,
         bodies, reinforcement_weight}); {} clears them. `tag_registry` —
         {memory_type, retention_days, dedup_threshold, hot_quota,
         conflict_policy} dicts.
+
+        Review settings: `review_policy` is `off` or `independent`;
+        `curator_mode` is `off`, `findings` or `assist`; `reminder_inbox` names
+        a task inbox of the namespace, and "" turns the reminder off;
+        `proposal_policy` is {mode, min_passes, max_fails, reject_after_fails},
+        and {"mode": "manual"} clears it; `user_corrections=False` records no
+        user correction from session captures; `link_suggestions=False` makes
+        no link or kind suggestion from coding captures (`NotAppliedError`
+        when the server that answered does not keep the switch);
+        `coverage_sweep` turns the extraction coverage sweep on or off.
+
+        `document_review` — `agent_drafts` holds an agent's text edit of a
+        published document as a draft a person publishes or rejects, and
+        refuses its other changes to one; `off` publishes them. Only a
+        person's call changes it, and the answer's `document_rules` holds
+        the rules as stored. Raises `NotAppliedError` when the server that
+        answered stored the row without it.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": namespace or self._agent.namespace,
             "owner_email": owner_email,
-            "tags": tags or [],
             "tag_registry": tag_registry or [],
         }
         optional = {
+            "tags": tags,
             "description": description,
             "active": active,
             "conflict_threshold": conflict_threshold,
@@ -90,6 +121,14 @@ class NamespaceClient:
             "classify_prompt_template": classify_prompt_template,
             "default_conflict_policy": default_conflict_policy,
             "retrieval_defaults": retrieval_defaults,
+            "review_policy": review_policy,
+            "curator_mode": curator_mode,
+            "reminder_inbox": reminder_inbox,
+            "proposal_policy": proposal_policy,
+            "user_corrections": user_corrections,
+            "link_suggestions": link_suggestions,
+            "coverage_sweep": coverage_sweep,
+            "document_review": document_review,
         }
         payload.update({k: v for k, v in optional.items() if v is not None})
         return await self._agent.transport.post("/v1/namespace.register", payload)
@@ -141,7 +180,9 @@ class NamespaceClient:
         """One page of the org's registry rows, `limit` at most. While the answer's
         `next_cursor` is set, call again with the same filters and
         `cursor=rows.next_cursor`. Raises `LoomError` when the server names `cursor`
-        in `ignored_args`: it answered the first page."""
+        in `ignored_args`: it answered the first page. A page whose `degraded` names
+        `identity: restricted_unread` holds no row because the restricted set could
+        not be read: it is not an empty org and not the end of a walk."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "active_only": active_only,
@@ -155,6 +196,7 @@ class NamespaceClient:
             raise LoomError("namespace.list: this server does not page; it answered the first page")
         rows = NamespaceRows(result["rows"])
         rows.next_cursor = result.get("next_cursor")
+        rows.degraded = tuple(str(x) for x in (result.get("degraded") or ()))
         return rows
 
     async def delete(self, *, namespace: str | None = None) -> dict[str, Any]:

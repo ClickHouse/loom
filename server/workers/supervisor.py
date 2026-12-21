@@ -164,21 +164,28 @@ class WorkerSupervisor:
         self._stopping = asyncio.Event()
         self._workers: list[WorkerSpec] = []
 
-    def start_all(self) -> None:
-        """Boot all enabled workers. Idempotent: a worker whose task still runs
-        (one that did not drain when a lost lease stopped them) is not started
-        a second time; it starts again once that task ends."""
+    def start_all(self, *, sharded_only: bool = False) -> None:
+        """Boot all enabled workers, or with `sharded_only` the sharded ones alone (a
+        workers pod that does not lead, `leader.runs_shards()`). Idempotent: a worker whose
+        task still runs (one that did not drain when a lost lease stopped them) is not
+        started a second time; it starts again once that task ends. A sharded worker
+        kept running across a lost lease (`stop_all(keep_sharded=True)`) runs on."""
         self._tasks = [t for t in self._tasks if not t.done()]
         running = {t.get_name(): t for t in self._tasks}
-        if running:
+        kept = {_task_name(spec) for spec in self._workers if _runs_sharded(spec)}
+        draining = {name: t for name, t in running.items() if name not in kept}
+        if draining:
             log.warning(
                 "WorkerSupervisor: %d workers still running; each restarts when it ends",
-                len(running),
+                len(draining),
             )
         # A supervisor stopped by a lost lease starts again when it is regained.
         self._stopping.clear()
 
-        self._workers = enabled_workers()
+        workers = enabled_workers()
+        if sharded_only:
+            workers = [spec for spec in workers if _runs_sharded(spec)]
+        self._workers = workers
         if not self._workers:
             log.info("WorkerSupervisor: no workers enabled")
             return
@@ -189,7 +196,10 @@ class WorkerSupervisor:
             [w.name for w in self._workers],
         )
         for spec in self._workers:
-            old = running.get(_task_name(spec))
+            name = _task_name(spec)
+            if name in kept and name in running:
+                continue
+            old = draining.get(name)
             if old is not None:
                 old.add_done_callback(functools.partial(self._restart, spec))
                 continue
@@ -215,33 +225,49 @@ class WorkerSupervisor:
         log.info("WorkerSupervisor: %s drained late; starting it", spec.name)
         self._spawn(spec)
 
-    async def stop_all(self, drain_timeout_s: float = 10.0) -> None:
-        """Cancel every supervised task and wait (bounded) for graceful exit.
+    async def stop_all(self, drain_timeout_s: float = 10.0, *, keep_sharded: bool = False) -> None:
+        """Cancel every supervised task and wait (bounded) for graceful exit; with
+        `keep_sharded` (a lost lease on a workers pod) the sharded workers run on.
 
         After cancellation, each worker's `asyncio.CancelledError` should
         bubble through the inner try/except so the supervised loop exits
         cleanly. drain_timeout_s caps how long we wait — beyond that,
         we log a warning but return so the lifespan exit can proceed.
         """
-        if not self._tasks:
+        kept = {_task_name(s) for s in self._workers if keep_sharded and _runs_sharded(s)}
+        stopping = [t for t in self._tasks if t.get_name() not in kept]
+        if not stopping:
             return
-        self._stopping.set()
-        log.info("WorkerSupervisor: cancelling %d workers", len(self._tasks))
-        for t in self._tasks:
+        if not kept:
+            self._stopping.set()
+        log.info("WorkerSupervisor: cancelling %d workers", len(stopping))
+        for t in stopping:
             t.cancel()
         try:
             await asyncio.wait_for(
-                asyncio.gather(*self._tasks, return_exceptions=True),
+                asyncio.gather(*stopping, return_exceptions=True),
                 timeout=drain_timeout_s,
             )
         except TimeoutError:
-            still_running = [t.get_name() for t in self._tasks if not t.done()]
+            still_running = [t.get_name() for t in stopping if not t.done()]
             log.warning(
                 "WorkerSupervisor: %d tasks did not drain within %ss — %s",
                 len(still_running),
                 drain_timeout_s,
                 still_running,
             )
+        # A process that lost the lease runs no more passes, so it stops exporting a
+        # streak, a tier sweep or a count of unsafe live sources the new holder's passes
+        # would never clear. A workers pod keeps its sharded passes, and so their streaks
+        # and its sweeps; the live source check is never sharded.
+        from server.observability import metrics, metrics_gauges
+
+        for spec in self._workers:
+            if _task_name(spec) not in kept:
+                _publish_streak(spec.name, 0)
+        metrics.clear_live_registrations_unsafe()
+        if not kept:
+            metrics_gauges.clear_code_tier_sweeps()
         # The last pass of a stopping colour reaches the store.
         await status_store.drain()
         # One that did not drain stays tracked: a restart must not run it twice.
@@ -300,7 +326,7 @@ class WorkerSupervisor:
                 pass
 
         while not self._stopping.is_set():
-            if not _lease_fresh():
+            if not _lease_fresh(spec):
                 # A holder that missed its renewals (a pause, a stalled
                 # network) starts nothing until it renews: another process
                 # may hold the lease by now. Its lease loop stops or resumes us.
@@ -312,7 +338,9 @@ class WorkerSupervisor:
             # report into; it is drained into one ledger row afterwards.
             acc = _begin_pass_accounting()
             # Legs that fail and continue note it here.
-            ctx = pass_context.begin(spec.name, resume_cursor=state.cursor)
+            ctx = pass_context.begin(
+                spec.name, resume_cursor=state.cursor, sharded=_runs_sharded(spec)
+            )
             # True only while the pass itself is awaited, so a
             # stop that lands in the interval sleep writes no `cancelled` row
             # — a row is what a pass did, and no pass was running.
@@ -332,6 +360,7 @@ class WorkerSupervisor:
                     # steps run under (`pass_context.git_fetch_timeout_s`).
                     ctx.git_fetch_timeout_s = float(settings.code_git_fetch_timeout_s)
                     deadline = spec.deadline_seconds(ctx.git_fetch_timeout_s)
+                    ctx.deadline_at = time.monotonic() + deadline
                     await _bounded_pass(spec, ctx, deadline)
                 in_pass = False
                 failures.ordinary = _after_pass(
@@ -412,9 +441,18 @@ def _task_name(spec: WorkerSpec) -> str:
 _STALE_LEASE_RECHECK_SECONDS = 1.0
 
 
-def _lease_fresh() -> bool:
+def _runs_sharded(spec: WorkerSpec) -> bool:
+    """A sharded worker on a workers pod: it runs whether or not this process leads."""
+    return leader.runs_shards() and spec.sharded
+
+
+def _lease_fresh(spec: WorkerSpec) -> bool:
     """The supervisor lease was renewed recently enough to start a pass
-    (always, outside `auto`, or with no lease set)."""
+    (always, outside `auto`, or with no lease set). A sharded worker on a workers
+    pod asks instead that the pod does not stand aside: each entry's lease fences
+    its writes."""
+    if _runs_sharded(spec):
+        return not leader.stand_aside_reason()
     lease = leader.current()
     return lease is None or lease.fresh()
 
@@ -455,20 +493,29 @@ def next_interval_seconds(
     no unentitied row) on a spec with an `idle_interval_seconds` waits that
     long, and one that marked itself behind (`pass_context.mark_behind()`) on a
     spec with a `behind_interval_seconds` waits that long. A pass with a noted failed
-    leg on a worker whose interval is longer than `worker_partial_retry_s` retries
-    after that long, doubled for each further failing pass in a row (`streak`), never
-    past the interval. Every other pass waits the interval, so the poll follows the
-    work instead of running hundreds of empty passes an hour."""
+    leg, unless it called `pass_context.skip_partial_retry()`, on a worker whose
+    interval is longer than `worker_partial_retry_s` retries after that long, doubled
+    for each further failing pass in a row (`streak`), never past the interval. Such a
+    pass marked behind `despite_failures` waits the shorter of that and the behind
+    interval; a plain behind mark does not shorten it. Every other pass waits the
+    interval, so the poll follows the work instead of running hundreds of empty passes
+    an hour."""
     idle = spec.idle_interval_seconds
     if idle is not None and idle > 0 and not partial and ctx is not None and ctx.idle:
         return float(idle)
-    behind = spec.behind_interval_seconds
-    if behind is not None and behind > 0 and not partial and ctx is not None and ctx.behind:
-        return float(behind)
     interval = float(spec.interval_seconds)
-    if partial and interval > settings.worker_partial_retry_s:
-        return min(interval, settings.worker_partial_retry_s * float(2 ** max(streak - 1, 0)))
-    return interval
+    wait = interval
+    retry_sooner = partial and not (ctx is not None and ctx.skip_partial_retry)
+    if retry_sooner and interval > settings.worker_partial_retry_s:
+        wait = min(interval, settings.worker_partial_retry_s * float(2 ** max(streak - 1, 0)))
+    behind = spec.behind_interval_seconds
+    if behind is not None and behind > 0 and ctx is not None and ctx.behind:
+        if not partial:
+            return float(behind)
+        # The pass moved work although a leg failed: never later than a partial pass.
+        if ctx.behind_despite_failures:
+            return min(float(behind), wait)
+    return wait
 
 
 def failure_hold_seconds(spec: WorkerSpec, exc: BaseException, backoff: float) -> float:
@@ -519,7 +566,9 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
         overdue = await _overdue_delay(spec, stagger)
         if overdue is not None:
             stagger, state.trigger = overdue, "overdue"
-    state.cursor = await status_store.resume_cursor(spec.name)
+    # A workers pod's sharded worker continues where this pod's last pass stopped: each pod
+    # runs its own entries.
+    state.cursor = await status_store.resume_cursor(spec.name, this_host=_runs_sharded(spec))
     return stagger, state
 
 

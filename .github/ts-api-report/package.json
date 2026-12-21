@@ -3,6 +3,7 @@
     "@microsoft/api-extractor": "7.60.1"
   },
   "overrides": {
-    "minimatch": "11.0.10"
+    "minimatch": "11.0.10",
+    "semver": "7.8.6"
   }
 }

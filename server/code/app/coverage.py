@@ -52,6 +52,7 @@ from server.code.domain.index import test_conventions as tcv
 from server.code.domain.index.test_gate import static_test_files
 from server.code.store.index import CodeRepo, closest_scores
 from server.core.errors import ValidationError
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -142,7 +143,11 @@ async def _resolve_parts(
     return out
 
 
-_control_cache: dict[tuple[str, str], tuple[bool, str, float]] = {}
+# (org, ns) -> (answer, probe, read's start); the reader checks the start against the live
+# TTL too.
+_control_cache: TtlCache[tuple[str, str], tuple[bool, str, float]] = TtlCache(
+    lambda: settings.code_coverage_control_ttl_s, name="code.coverage_control", maxsize=10_000
+)
 
 
 def reset_control_cache() -> None:
@@ -173,7 +178,7 @@ async def positive_control(repo: CodeRepo, org: str, ns: str) -> tuple[bool, str
     except Exception as e:  # noqa: BLE001 — the claim answers without its positive control
         degradations.partial("code_index", "coverage_control_unread", e)
         return False, probe
-    _control_cache[(org, ns)] = (bool(files), probe, now)
+    _control_cache.put((org, ns), (bool(files), probe, now), started=now)
     return bool(files), probe
 
 

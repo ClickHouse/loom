@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from server.core import org_quota
 from server.core.errors import ValidationError
 from server.memory.api.models_admin import MemoryConsolidateInput
 from server.memory.app import consolidate
@@ -37,6 +38,8 @@ from server.memory.store import (
     MemoryRow,
     pg_memory,
 )
+from server.observability import degradations
+from tests.unit.ch_fake import namespace_identity
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.memory_store import heads_from
 
@@ -133,6 +136,7 @@ def test_canonical_row_unions_facets_and_takes_earliest_anchors() -> None:
     assert row["temporal_anchor"] == datetime(2023, 5, 2)
     assert row["pinned"] == 0
     assert row["memory_type"] == "semantic"
+    assert row["capture_origin"] == ""
     missing = [c for c in MEMORY_PERSISTED_COLS if c not in row]
     assert not missing, f"canonical row missing {missing}"
     # New canonical key -> fresh id, created now.
@@ -229,6 +233,53 @@ class _Emb:
         return [await self.embed(text) for text in texts]
 
 
+def test_rows_naming_one_entity_under_two_names_share_it_and_a_hidden_name_none() -> None:
+    """Below the similarity that merges on its own, two rows merge only on a shared
+    entity, read through the namespace's identity: `bowie` and `david bowie` joined are
+    one entity, and a name a person hides is shared by nobody. Fails when overlap is read
+    from the names as written."""
+    a = _cand("a", "a", age_days=2, emb=[1.0, 0.0], entities=["bowie"])
+    b = _cand("b", "b", age_days=1, emb=[0.88, 0.475], entities=["david bowie"])
+    names = namespace_identity({"bowie": "david bowie"}, hidden=["todo"])
+    assert len(consolidate._cluster_rows([a, b], 0.85)) == 2
+    assert len(consolidate._cluster_rows([a, b], 0.85, names)) == 1
+    hidden = [{**r, "entities": ["todo"]} for r in (a, b)]
+    assert len(consolidate._cluster_rows(hidden, 0.85)) == 1
+    assert len(consolidate._cluster_rows(hidden, 0.85, names)) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_handler_reads_entity_overlap_through_the_namespace_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two rows below the similarity that merges on its own, naming `bowie` and `david
+    bowie`, are one cluster when the namespace's identity joins the two names. When that
+    read fails they stay apart, compared as written, and `identity_unavailable` is noted.
+    Fails when the handler stops reading the identity or stops noting its fallback."""
+    rows = [
+        _cand("a", _NAME_ID, age_days=2, emb=[1.0, 0.0, 0.0, 0.0], entities=["bowie"]),
+        _cand("b", _FOOD_ID, age_days=1, emb=[0.88, 0.475, 0.0, 0.0], entities=["david bowie"]),
+    ]
+
+    async def joined(org: str, namespace: str, *, ch: Any = None) -> Any:
+        assert (org, namespace) == ("o", "n")
+        return namespace_identity({"bowie": "david bowie"})
+
+    async def down(org: str, namespace: str, *, ch: Any = None) -> Any:
+        raise RuntimeError("down")
+
+    _wire(monkeypatch, _CH(rows), _LLM("Sorry, I cannot merge these."))
+    monkeypatch.setattr(consolidate.identity, "namespace_mapping", joined)
+    degradations.begin()
+    assert (await handle_memory_consolidate(_input(similarity_threshold=0.85))).clusters_found == 1
+    assert degradations.current() == []
+
+    monkeypatch.setattr(consolidate.identity, "namespace_mapping", down)
+    out = await handle_memory_consolidate(_input(similarity_threshold=0.85))
+    assert out.clusters_found == 0
+    assert degradations.current() == ["memory.consolidate: identity_unavailable (RuntimeError)"]
+
+
 def _existing(mid: str, key: str) -> MemoryRow:
     return MemoryRow(
         memory_id=mid,
@@ -307,17 +358,18 @@ def _two_row_cluster() -> list[dict[str, Any]]:
 
 
 @pytest.mark.asyncio
-async def test_the_candidate_read_binds_the_definition_type(
+async def test_the_candidate_read_binds_the_types_judged_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A definition under another key is another term: the read leaves every one out.
-    from server.memory.domain.memory_types import DEFINITION
+    # A row judged alone under another key is another row: the read leaves every one out.
+    from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 
     ch = _CH([])
     _wire(monkeypatch, ch, _LLM("{}"))
     await handle_memory_consolidate(_input())
     sql, params = ch.reads[0]
-    assert "m.memory_type != {definition:String}" in sql and params["definition"] == DEFINITION
+    assert "m.memory_type NOT IN {unmerged:Array(String)}" in sql
+    assert params["unmerged"] == sorted(JUDGED_ALONE_TYPES)
     # every parameter the statement names is bound: ClickHouse refuses the read otherwise
     assert set(re.findall(r"\{(\w+):", sql)) == set(params)
     assert params["sent"] == ["_none_", "_parse_failed_"]  # the entity extractor's marks
@@ -2027,3 +2079,45 @@ async def test_a_failed_ledger_insert_leaves_the_consolidation_written(
     assert (out.clusters_failed, len(out.consolidated)) == (0, 1)
     assert _runs(ch) == []
     assert len([r for r in _memory_rows(ch) if r["tombstoned_at"] is not None]) == 2
+
+
+def retiring_seen(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The heads each summary write is marked as retiring (`org_quota.retiring`), which
+    the Postgres commit counts against the head it adds."""
+    seen: list[int] = []
+    real = consolidate._write_canonical
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(org_quota.retiring_heads())
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(consolidate, "_write_canonical", spy)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_the_summary_write_retires_the_two_members_it_replaces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The summary write is marked as retiring the two members it replaces, which the
+    Postgres commit counts against the head it adds."""
+    seen = retiring_seen(monkeypatch)
+    ch = await _merge(monkeypatch, "dog")
+    [summary] = [r for r in _memory_rows(ch) if r["tombstoned_at"] is None]
+    assert summary["memory_key"] == "dog"
+    assert len([r for r in _memory_rows(ch) if r["tombstoned_at"] is not None]) == 2
+    assert seen == [2] and org_quota.retiring_heads() == 0
+
+
+def test_a_row_scoped_since_the_read_is_held() -> None:
+    """A tags-only revision keeps the hash: a member scoped since the read is left as a
+    pinned one is, while provenance tags alone hold nothing."""
+    from server.core.hashing import hash_text
+
+    row = _existing("m1", "dog_name")
+    read_sha = hash_text(row.content_sha256)
+    assert not consolidate._held_since(row, read_sha)
+    scoped = row.model_copy(update={"tags": ["scope:session"]})
+    assert consolidate._held_since(scoped, read_sha)
+    provenance = row.model_copy(update={"tags": ["branch:feat/x", "lineage:abc"]})
+    assert not consolidate._held_since(provenance, read_sha)

@@ -1,7 +1,17 @@
+import { useCallback } from "react";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { OP_MIN_ROLE, RANK, type GatedOp, type MinRole } from "./canCall";
-import { hasAdminClaim, wieldedRoles } from "./role";
-import { needsRole, type NamespaceRole, type NamespaceRoleRead } from "./namespaceRole";
+import { adminEverywhere, rolePerRow, wieldedRoles } from "./role";
+import {
+  canWrite,
+  needsRole,
+  roleOnNamespace,
+  serverDecides,
+  useNamespaceRoleRead,
+  type NamespaceRole,
+  type NamespaceRoleRead,
+} from "./namespaceRole";
+import { useStore } from "./state";
 
 // Apart from canCall.ts and namespaceRole.ts, which the boot chunk holds: in-page controls,
 // the assistant's cards and the namespace picker's lazy panel read it, so it stays out of
@@ -15,7 +25,8 @@ export const ACCESS_LOADING = "Your access is still loading.";
 /** The namespace-gated ops only in-page controls gate: a page's writes, and the reads a page,
  *  a tab or a section makes when it opens (the Review queue's Duplicates, Definitions,
  *  Stewardship, Reports, Curator and Corrections tabs, the Regression suites page, Health's
- *  Namespace tab, the Audit log's Exposure tab, Settings' Webhooks and Structure). Each has the
+ *  namespace section, the Audit log's Exposure tab, Settings' Webhooks and Structure, the Graph
+ *  view's Identity section). Each has the
  *  registry's role (`callReason.test.ts` checks them against
  *  sdk/typescript/src/generated/ops.ts). Here, not in canCall.ts's table, which the boot chunk
  *  holds and no background read needs these from. */
@@ -40,24 +51,49 @@ export const PAGE_OP_MIN_ROLE = {
   "namespace.get": "viewer",
   "namespace.taxonomy": "viewer",
   "knowledge.list": "viewer",
+  // The speaker erasure page's preview: the registry's writer; the handler asks admin on
+  // each namespace it names.
+  "erasure.speaker_preview": "writer",
+  // The Erasures tab's Words kept out after erasures panel and its Remove: namespace admins.
+  "erasure.suppressions_list": "admin",
+  "erasure.suppressions_remove": "admin",
+  // A legal hold's panel and its writes: namespace admins only.
+  "knowledge.legal_hold.get": "admin",
+  "knowledge.legal_hold.place": "admin",
+  "knowledge.legal_hold.update": "admin",
+  "knowledge.legal_hold.release": "admin",
   "facts.list": "viewer",
   "run.list": "viewer",
   "run.get": "viewer",
+  // The Served revisions section of the memory drawer, a document's preview and a skill's
+  // Fetches tab reads when it is opened, and the read its Compare button makes.
+  "run.revision_runs": "viewer",
+  "run.compare_revisions": "viewer",
+  // A repository's Catch up tab, the review brief drawer every PR opens in, and the Why
+  // panel under a step of the brief.
+  "code.catch_up": "viewer",
+  "code.review_brief": "viewer",
+  "code.why": "viewer",
   "grants.list": "viewer",
+  // The SQL read access line of the namespace settings dialog and of a namespace row's menu.
+  "insights.sql_access": "viewer",
   "learnings.list": "viewer",
   "policy.decisions": "viewer",
   "consolidations.list": "viewer",
   "conflicts.allowlist_list": "viewer",
   "memory.proposals": "viewer",
+  // The Review queue's Suggestions tab: its list, and its Accept and Reject.
+  "memory.suggestions": "viewer",
+  "memory.suggestion_decide": "writer",
   // The Memories view's "Usage audit" panel offers the button only to a role that reaches
   // `namespace.audit`; the mentor brief reads the ledger for one agent, and a viewer of the
   // namespace may ask.
   "namespace.audit": "viewer",
   "mentor.brief": "viewer",
-  // The Assistant page's five reads.
+  // The Assistant page's reads; its fifth, `knowledge.inspect`, is in canCall.ts's table,
+  // which the repository card's Check documents reads through `canCallOn`.
   "namespace.inventory": "viewer",
   "memory.inspect": "viewer",
-  "knowledge.inspect": "viewer",
   "namespace.tune": "viewer",
   "namespace.worklist": "viewer",
   // The tune card's tick boxes and "Apply selected".
@@ -78,8 +114,9 @@ export const PAGE_OP_MIN_ROLE = {
   "memory.demote": "admin",
   "memory.redact": "admin",
   "memory.outcome": "writer",
-  // The Record conversations switch: a namespace setting, ADMIN on the namespace.
-  "conversation.set_logging": "admin",
+  // The Record conversations switch: writer at the op, whose handler admits an admin, and a
+  // writer in their own namespace (the page gates a shared one on admin, `roleReason`).
+  "conversation.set_logging": "writer",
   // The task inbox plane: the Tasks view shows each action, unavailable to a role that does
   // not reach it (the handler still authorizes against the inbox's owner namespace).
   "task.get": "viewer",
@@ -100,6 +137,15 @@ export const PAGE_OP_MIN_ROLE = {
   "task.reassign": "writer",
   "inbox.register": "admin",
   "inbox.policy_set": "admin",
+  // A question's panel: its answer, and the decisions it shows (its own answer, precedents).
+  "question.answer": "writer",
+  "decision.precedents": "viewer",
+  "memory.chain": "viewer",
+  // The memory drawer's Confirm and Withdraw my confirmation: which of them the caller may
+  // take on a decision is the server's answer (`review_actions`).
+  "decision.review": "viewer",
+  // The Review queue's Meetings and chat tab: its count and its list.
+  "decision.review_queue": "viewer",
   "inbox.principals": "admin",
   // The Skills page: its list and a skill's own page read on open, and Check a folder
   // stays in view with its reason.
@@ -107,23 +153,23 @@ export const PAGE_OP_MIN_ROLE = {
   "skill.get": "viewer",
   "skill.check": "viewer",
   "skill.usage": "viewer",
-  // The Audit log's Exposure tab reads on open; the Agents page's "Forget its memories".
+  // The Audit log's Exposure tab reads on open; Usage's Clients tab's "Forget its memories".
   "memory.exposure_summary": "admin",
   "memory.clear": "admin",
-  // Setup's "Never save" panel and the Guardrails page: a pattern's Delete matches.
+  // Settings' "Never save" panel: a pattern's Delete matches.
   "blacklist.sweep": "writer",
   // Settings → Memory's Webhooks section.
   "webhook.list": "admin",
-  // A Conversations thread row's Rename and Delete.
+  // A Conversations thread row's Rename.
   "conversation.update": "writer",
-  "conversation.delete": "admin",
   // A run's grade, and a session brief's Delete.
   "run.grade": "writer",
   "session.brief_delete": "writer",
-  // Health's Namespace tab reads on open for a role that reaches it; its Repairs tab shows
-  // every role the repairs, unavailable to one below admin.
-  "memory.health": "viewer",
+  // Health's Repairs section shows every role the repairs, unavailable to one below admin.
   "memory.sweep_expired": "admin",
+  // Health's User corrections list reads the caller's own on open; a writer dismisses one.
+  "memory.user_corrections.list": "viewer",
+  "memory.user_corrections.dismiss": "writer",
   // Settings → Structure.
   "memory_schema.list": "viewer",
   "memory_schema.register": "admin",
@@ -131,7 +177,13 @@ export const PAGE_OP_MIN_ROLE = {
   "profile_schema.set": "admin",
   "profile_schema.clear": "admin",
   "namespace.register_ontology": "admin",
+  "namespace.confirm_ontology": "admin",
   "namespace.register_category": "writer",
+  // Settings → Structure's Entity identity panel, the Graph view's Identity section and the
+  // memory drawer's entity chip: anyone who reads the namespace reads identity, and a
+  // namespace admin records and revokes its decisions.
+  "entity.history": "viewer",
+  "entity.decide": "admin",
   "conflicts.resolve": "admin",
   "conflicts.allowlist_remove": "admin",
   "learnings.review": "admin",
@@ -139,20 +191,31 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.dedup_list": "admin",
   "memory.definitions.list": "admin",
   "curator.status": "admin",
+  // The Proposals tab's "Get opinions…".
+  "curator.opinions_request": "admin",
   // The settings dialog's Document vector search block reads on open; an admin builds and
   // removes the index from it.
   "knowledge.vector_search_status": "viewer",
   "knowledge.vector_search_set": "admin",
   "memory.set": "writer",
   "memory.update_by_id": "writer",
+  // The memory drawer's Apply everywhere, and its Undo.
+  "memory.apply_everywhere": "writer",
   // The memory drawer's History: Correct a past period.
   "memory.amend": "writer",
   "memory.delete": "writer",
-  // The Memories list's Delete tombstones the listed revision of the row's own writer.
-  "memory.delete_version": "writer",
-  // The Memories page's Expire by filter.
+  // The Memories page's Expire by filter, and its review of a delete or an expiry of the
+  // rows ticked on it.
   "memory.apply": "writer",
   "memory.verify": "writer",
+  // Set this aside too, on the Review queue's Upstream changes tab and the memory drawer's
+  // Upstream changes section, and the drawer's Restore of a set-aside memory.
+  "memory.set_aside": "writer",
+  // Every upstream-note settle (the Review queue's Upstream changes tab, the memory drawer's
+  // Upstream changes section and its Rests on…), and the counts of what rests on a memory
+  // shown before a change.
+  "memory.link": "writer",
+  "memory.backlinks": "viewer",
   "memory.import_curated": "writer",
   "code.refresh": "writer",
   "policy.set": "admin",
@@ -189,6 +252,9 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.reports.get": "viewer",
   "knowledge.reports.update": "admin",
   "knowledge.reports.evidence": "writer",
+  // Ask to remove… on a meeting, a thread or a decision from one: any reader of the item
+  // asks its namespace's admins.
+  "knowledge.reports.request_removal": "viewer",
   // The Review queue's Corrections tab reads the list on open and one correction when it is
   // opened; its opener or an administrator cancels an open one.
   "knowledge.corrections.list": "writer",
@@ -201,6 +267,17 @@ export const PAGE_OP_MIN_ROLE = {
   "memory.copy_rule.set": "writer",
   "memory.copy_rule.delete": "writer",
   "memory.copy_rule.run": "writer",
+  // A source's details and a document's row in the Library exclude a document of a source
+  // and let one back in. The server also asks for the source's manager: the subject that
+  // assigned an assigned source or a platform admin, a namespace administrator for a
+  // source added with a shared credential.
+  "knowledge.source.exclude": "writer",
+  // Add a source's worker-subject choice and a row's Edit assignment review an assignment
+  // and save it. The server also refuses the caller's own subject as the worker subject.
+  "knowledge.source.worker_assign": "admin",
+  "knowledge.source.worker_assign_preview": "admin",
+  // A source's Explain access, in its details' Access section: namespace admins.
+  "knowledge.access.explain": "admin",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */
@@ -212,10 +289,11 @@ function minOf(op: GatedNamespaceOp): MinRole {
     : OP_MIN_ROLE[op as GatedOp].min;
 }
 
-/** `canCall` for a namespace-gated op: an admin claim, or a known role reaching the op's. */
-function allows(op: GatedNamespaceOp, role: NamespaceRole | null, whoami: WhoAmI | null): boolean {
-  if (hasAdminClaim(whoami)) return true;
-  return role !== null && RANK[role] >= RANK[minOf(op)];
+/** `canCall` for a control that needs `min`: an admin claim that reaches every namespace, or a
+ *  known role reaching it. */
+function allows(min: MinRole, role: NamespaceRole | null, whoami: WhoAmI | null): boolean {
+  if (adminEverywhere(whoami)) return true;
+  return role !== null && RANK[role] >= RANK[min];
 }
 
 /** The loading line, named by `name` where it is not the namespace (a repository's label). */
@@ -228,22 +306,21 @@ export function unreadLine(loading: boolean, namespace: string): string {
   return loading ? ROLE_LOADING : `Couldn't check your access to ${namespace}.`;
 }
 
-export const serverDecides = (namespace: string) =>
-  `The server decides this token's access to ${namespace}; it does not show here.`;
-
-/** A signed-in token with no flat roles: one scoped per namespace (`ns_roles`), which whoami
- *  does not carry. */
+/** A signed-in token with no flat roles: one scoped per namespace. Its role on a namespace is
+ *  list_mine's `token_role` there; where that is not answered, the server decides
+ *  (`rolePerRow`, `needsRole`). */
 export function rolesUnseen(whoami: WhoAmI | null): boolean {
   return !!whoami?.authenticated && (whoami.roles ?? []).length === 0;
 }
 
-/** Whether a scoped token's role on `namespace` is the server's to read: the subject holds no
- *  direct grant row there (none, a claim-only `jwt` row, or one inherited through a creator).
- *  Where it holds one, the server caps the token's own role at it (`claim_cap`,
- *  `_scoped_role`), so that row's role is the most the token has. `direct` says whether the
- *  caller holds one, for a list other than list_mine's. */
+/** Whether the role on `namespace` of a token with no flat roles whose whoami lists no
+ *  `ns_roles` (an older replica's) is the server's to read: the subject holds no direct grant
+ *  row there (none, a claim-only `jwt` row, or one inherited through a creator). Where it holds
+ *  one, the server caps the token's own role at it (`claim_cap`, `_scoped_role`), so that row's
+ *  role is the most the token has. `direct` says whether the caller holds one, for a list other
+ *  than list_mine's. A token whose whoami lists `ns_roles` or `delegated` goes by `rolePerRow`. */
 export function scopedUnseen(whoami: WhoAmI | null, direct: boolean): boolean {
-  return rolesUnseen(whoami) && !direct;
+  return !!whoami && rolesUnseen(whoami) && !rolePerRow(whoami) && !direct;
 }
 
 /** The caller holds a direct grant row on `namespace` in list_mine's rows. */
@@ -260,7 +337,8 @@ function starOnly(whoami: WhoAmI, namespace: string): boolean {
 
 /** The token claims `*` without naming `namespace`, with a flat role reaching `min`.
  *  `claim_cap` caps only a named namespace, so a grant row never lowers this claim;
- *  `ns_write` and a delegated creator grant may, unseen here. */
+ *  `ns_write` may, unseen here. Not asked for a delegated token, whose role there list_mine's
+ *  `token_role` names (`rolePerRow`). */
 function starReaches(whoami: WhoAmI, namespace: string, min: NamespaceRole): boolean {
   if (!starOnly(whoami, namespace)) return false;
   const roles = wieldedRoles(whoami).map((r) => r.toLowerCase());
@@ -271,9 +349,10 @@ function starReaches(whoami: WhoAmI, namespace: string, min: NamespaceRole): boo
  * Why the caller's role on `namespace` is not known, or null when it is: list_mine is still
  * being read (or whoami is), the caller's request to join waits for an admin, list_mine
  * could not be read, or the server decides: a `*` claim that does not name it (list_mine
- * answers no row for one) or a token scoped per namespace with no direct grant row there
- * (`scopedUnseen`). A null role with list_mine read, flat roles on the token and none of
- * these is no grant at all. `name` is what the lines call it (a repository's label), and
+ * answers no row for one), a token whose role is its own on each namespace (`rolePerRow`)
+ * with no `token_role` there, or a token with no flat roles whose whoami lists no `ns_roles`
+ * and that holds no direct grant row there (`scopedUnseen`). A null role with list_mine read,
+ * a flat token and none of these is no grant at all. `name` is what the lines call it (a repository's label), and
  * `approver` who approves a request to join it (a repository's maintainer).
  */
 export function roleGap(
@@ -288,24 +367,32 @@ export function roleGap(
   if (read.rows?.some((m) => m.namespace === namespace && m.status === "pending"))
     return `Your request to join ${name} is waiting for ${approver}.`;
   if (read.rows === null) return unreadLine(false, name);
-  if (starOnly(whoami, namespace) || scopedUnseen(whoami, holdsDirectRow(read.rows, namespace)))
+  if (starOnly(whoami, namespace) || rolePerRow(whoami) || scopedUnseen(whoami, holdsDirectRow(read.rows, namespace)))
     return serverDecides(name);
   return null;
 }
 
 /** Why the caller may not manage `name` once its grants are read and show it no admin: the
- *  server decides for a scoped token with no direct grant row there (`direct`), else the role
- *  managing takes. The members dialog, the namespace picker's Invite, the settings dialog and a
- *  repository's Access tab say it. */
-export function manageLine(whoami: WhoAmI | null, direct: boolean, isCode: boolean, name: string): string {
+ *  server decides for a scoped token with no direct grant row there (`scopedUnseen`), else the
+ *  role managing takes (`needsRole`, with `held`, list_mine's `token_role` there). The members
+ *  dialog, the namespace picker's Invite, the settings dialog and a repository's Access tab
+ *  say it. */
+export function manageLine(
+  whoami: WhoAmI | null,
+  direct: boolean,
+  isCode: boolean,
+  name: string,
+  held: NamespaceRole | null = null,
+): string {
   if (scopedUnseen(whoami, direct)) return serverDecides(name);
-  return isCode ? needsMaintainer(name) : needsRole("admin", name);
+  return needsRole("admin", name, whoami, held, isCode);
 }
 
-/** `needsRole("admin")` for a repository, by its name: its admins are its maintainers, and a
- *  repository has no writer role, so maintainer is also what its WRITER ops need. */
-export function needsMaintainer(repository: string): string {
-  return `Needs maintainer on ${repository}. A maintainer of it can grant that.`;
+/** `needsRole("admin")` for a repository, by its name, where the token's own role there is not
+ *  read: its admins are its maintainers, and a repository has no writer role, so maintainer is
+ *  also what its WRITER ops need. */
+export function needsMaintainer(repository: string, whoami: WhoAmI | null = null): string {
+  return needsRole("admin", repository, whoami, null, true);
 }
 
 /**
@@ -314,9 +401,9 @@ export function needsMaintainer(repository: string): string {
  * disappearing. A role not known yet says why (`roleGap`); a known role, or none at all once
  * list_mine is read, says the role the op needs (`needsRole`), except where the server
  * decides: a `*` claim whose flat role reaches it over a lower grant row (a grant row never
- * caps a `*` claim), or a token scoped per namespace with no direct grant row there. A direct
- * row caps a scoped token, so its role keeps "Needs". `repository`, a repository's label,
- * names it in the lines, whose "Needs" and join approver are then its maintainer.
+ * caps a `*` claim), or a token scoped per namespace with no direct grant row there.
+ * `repository`, a repository's label, names it in the lines, whose "Needs" and join approver
+ * are then its maintainer. `name` names any other place by its title (a collection's).
  */
 export function callReason(
   op: GatedNamespaceOp,
@@ -324,14 +411,28 @@ export function callReason(
   whoami: WhoAmI | null,
   namespace: string,
   repository?: string,
+  name?: string,
 ): string | null {
-  if (allows(op, read.role, whoami)) return null;
-  const name = repository ?? namespace;
+  return roleReason(minOf(op), read, whoami, namespace, repository, name);
+}
+
+/**
+ * `callReason` for a control that needs `min` on `namespace`, where that is more than its
+ * op's gate asks: the handler decides the rest (the Record conversations switch of a
+ * namespace that is not the caller's own needs admin, though its op admits a writer).
+ */
+export function roleReason(
+  min: MinRole,
+  read: NamespaceRoleRead,
+  whoami: WhoAmI | null,
+  namespace: string,
+  repository?: string,
+  name: string = repository ?? namespace,
+): string | null {
+  if (allows(min, read.role, whoami)) return null;
   const gap = roleGap(read, whoami, namespace, name, repository ? "a maintainer" : undefined);
   if (gap) return gap;
-  const needs = needsLine(op, read, whoami, namespace);
-  if (needs) return repository ? needsMaintainer(repository) : needs;
-  return serverDecides(name);
+  return needsRoleLine(min, read, whoami, namespace, repository, name) ?? serverDecides(name);
 }
 
 /**
@@ -345,11 +446,21 @@ export function needsLine(
   whoami: WhoAmI | null,
   namespace: string,
 ): string | null {
-  if (allows(op, read.role, whoami) || roleGap(read, whoami, namespace)) return null;
-  const min = minOf(op);
-  if (whoami && (starReaches(whoami, namespace, min) || scopedUnseen(whoami, holdsDirectRow(read.rows, namespace))))
-    return null;
-  return needsRole(min, namespace);
+  return needsRoleLine(minOf(op), read, whoami, namespace);
+}
+
+function needsRoleLine(
+  min: MinRole,
+  read: NamespaceRoleRead,
+  whoami: WhoAmI | null,
+  namespace: string,
+  repository?: string,
+  name: string = repository ?? namespace,
+): string | null {
+  if (allows(min, read.role, whoami) || roleGap(read, whoami, namespace)) return null;
+  if (whoami && !rolePerRow(whoami) && starReaches(whoami, namespace, min)) return null;
+  if (scopedUnseen(whoami, holdsDirectRow(read.rows, namespace))) return null;
+  return needsRole(min, name, whoami, read.role, !!repository);
 }
 
 /** A member of a repository's namespace (a live grant on a `code` row): the server admits its
@@ -359,5 +470,21 @@ export function codeMember(read: NamespaceRoleRead, namespace: string): boolean 
   // A claim-only row (`jwt`) is no grant: the member rule wants a live one.
   return !!read.rows?.some(
     (m) => m.namespace === namespace && m.kind === "code" && m.status !== "pending" && m.role !== "jwt",
+  );
+}
+
+/** Why the caller cannot write each namespace, for controls that send a write to documents
+ *  of several (a group confirm): `needsRole("writer", …)` for a known viewer, else null, so
+ *  an unknown role never locks a control. `name` and `isCode` name a repository's trunk by
+ *  its label, in its words. */
+export function useWriterReason(): (namespace: string, name?: string, isCode?: boolean) => string | null {
+  const whoami = useStore((s) => s.whoami);
+  const { rows } = useNamespaceRoleRead(undefined);
+  return useCallback(
+    (namespace: string, name = namespace, isCode = false) => {
+      const role = roleOnNamespace(whoami, rows, namespace);
+      return canWrite(role) ? null : needsRole("writer", name, whoami, role, isCode);
+    },
+    [whoami, rows],
   );
 }

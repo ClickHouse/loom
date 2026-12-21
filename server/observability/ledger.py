@@ -11,10 +11,10 @@ way.
 from __future__ import annotations
 
 import logging
-import time
 from collections.abc import Callable, Container, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -69,6 +69,30 @@ def run_id_of(raw_args: dict[str, Any] | None, declared: Container[str]) -> str:
     return clean_run_id(str(raw)) or current_ledger_run()
 
 
+@dataclass(frozen=True, slots=True)
+class TurnIdentity:
+    """The turn a call served: the ledger's turn columns."""
+
+    prompt_id: str = ""
+    tool_call_id: str = ""
+    # The bot the call ran as and the principal its answer reached; '' until a writer
+    # records them.
+    bot: str = ""
+    audience: str = ""
+
+
+def turn_identity() -> TurnIdentity:
+    """The turn the call in flight serves, as its caller declared it: the ids
+    `invocation` kept after checking each against `naming.DECLARED_ID`, so a malformed
+    id reads '' and never fails the call. '' outside a call."""
+    from server.observability import invocation
+
+    return TurnIdentity(
+        prompt_id=invocation.declared("prompt_id"),
+        tool_call_id=invocation.declared("tool_call_id"),
+    )
+
+
 def current_trace_id() -> str:
     """The active OTel trace id as 32 hex chars, '' when none. It fills
     `agent_events.trace_id`: the same id the trace backend uses, one join key
@@ -102,7 +126,8 @@ def _attribution_fields(
     class is `class`. The transport's ContextVar carries the resolution it
     made; a caller outside one (a test, a worker) resolves here from the same
     three inputs. `traffic_class`: the class the transport resolved (claim →
-    namespace row → hint → interactive); '' outside a request."""
+    namespace row → hint → interactive), or `current_traffic_class()` outside a
+    request (`background` where a worker pass or a command bound it)."""
     consumer_source = ""
     if consumer is None:
         from server.auth.context import current_auth as _current_auth
@@ -176,6 +201,20 @@ def _private_status(result: Any) -> str:
     return status if isinstance(status, str) and status in PRIVATE_STATUSES else ""
 
 
+def _error_args(error: BaseException | str, *, keep_error_message: bool) -> dict[str, str]:
+    """A failed call's error, bounded: its class, its message where kept, and a refusal's
+    label of its own (a grants-only bot's, `bot_flags`)."""
+    from server.observability.event_args import bounded_error
+
+    cls, message = bounded_error(error)
+    out = {"error_class": cls}
+    if message and keep_error_message:
+        out["error"] = message
+    if refusal := getattr(error, "ledger_refusal", None):
+        out["refusal"] = str(refusal)
+    return out
+
+
 def emit_agent_event(
     *,
     op_name: str,
@@ -190,6 +229,8 @@ def emit_agent_event(
     kind: str = "request",
     result: Any = None,
     error: BaseException | str | None = None,
+    keep_error_message: bool = True,
+    keep_result_names: bool = True,
     answered: BaseException | None = None,
     consumer: str | None = None,
     traffic_class: str | None = None,
@@ -213,7 +254,13 @@ def emit_agent_event(
     `error`: the exception a failed request ended with. Its
     class name and a bounded, quote-redacted first line ride the row as
     `args.error_class` / `args.error`, so an INTERNAL_ERROR is attributable
-    from the ledger without a trace lookup. Ignored on success.
+    from the ledger without a trace lookup. Ignored on success. `keep_error_message`
+    False leaves the line out and keeps the class: the row of a call no check placed in
+    a namespace, or filed in another namespace than its handler's check noted, whose
+    refusal can name one (`server.transport._common.ledger_keeps_error_message`).
+    `keep_result_names` False keeps, of the answer's identifier entries, the keys a row
+    no check placed keeps of its arguments
+    (`server.transport._common.ledger_keeps_result_names`).
     `answered`: the exception the caller was answered with, when `error` is a shortened
     copy of it (HTTP's note for a handler's HTTPException). The request metrics read
     its code; None reads `error`.
@@ -228,23 +275,29 @@ def emit_agent_event(
     request's argument object; only its allow-listed projection reaches the
     row (event_args.project_args). Never the text.
     """
+    from server.observability.consumer import startup_recall
+
+    # The startup recall an MCP `initialize` runs is not a call the client made: a row of
+    # it would read as the caller's own pack to every reader that grades, bills or gates
+    # on the ledger. Its read receipts record what it served.
+    if startup_recall():
+        return
     from server.observability import cost_accumulator, sli
-    from server.observability.event_args import (
-        bounded_error,
-        project_args,
-        project_result,
-        response_tokens_of,
-    )
+    from server.observability.event_args import project_args, project_result
+    from server.observability.token_estimate import estimate_value
     from server.operations.registry import OPERATIONS_BY_NAME, retains_no_payload
 
     # A payload-free op's row keeps only its closed outcome status; the error still sets
-    # the status class.
+    # the status class. No such op has a `memory_key` field, so one in the body is unread.
     private = retains_no_payload(op_name)
     private_status = ""
     if private:
         private_status = _private_status(result)
         raw_args = result = None
+        memory_key = ""
     acc = cost_accumulator.current()
+    # A client's ids, as `run_id` is: a payload-free op's row keeps them.
+    turn = turn_identity()
     # A name no op has declares no `run_id`: its row takes the run bound to the request.
     op = OPERATIONS_BY_NAME.get(op_name)
     run_id = run_id_of(raw_args, op.input_model.model_fields if op is not None else ())
@@ -266,13 +319,14 @@ def emit_agent_event(
     # returned: the deferred consistency verdict is such a
     # row, and its `out_consistency` is the label every analysis groups by.
     if result is not None:
-        projected_result = project_result(result, op_name=op_name)
+        projected_result = project_result(result, op_name=op_name, names=keep_result_names)
         args.update(projected_result)
         if success and op_name.startswith("code."):
             from server.observability.code_response import record_response_counts
 
             record_response_counts(projected_result)
     _add_request_work(args)
+    _add_source(args)
     # The mentor hint this response carried, so "was the
     # hinted op called later in the session" is one query per code.
     _hint = current_hint_code()
@@ -281,10 +335,7 @@ def emit_agent_event(
     if private_status:
         args["out_status"] = private_status
     if not success and error is not None and not private:
-        _cls, _msg = bounded_error(error)
-        args["error_class"] = _cls
-        if _msg:
-            args["error"] = _msg
+        args.update(_error_args(error, keep_error_message=keep_error_message))
     trace_id = current_trace_id()
     attribution = _attribution_fields(raw_args, consumer, traffic_class)
     if subject is None:
@@ -303,6 +354,10 @@ def emit_agent_event(
         user_id=identity["user_id"],
         session_id=identity["session_id"],
         run_id=run_id,
+        prompt_id=turn.prompt_id,
+        tool_call_id=turn.tool_call_id,
+        bot=turn.bot,
+        audience=turn.audience,
         operation=op_name,
         request_id=request_id,
         latency_ms=latency_ms,
@@ -317,12 +372,15 @@ def emit_agent_event(
         embedding_tokens=(acc.embed_tokens if acc else 0),
         input_tokens=(acc.llm_input_tokens if acc else 0),
         output_tokens=(acc.llm_output_tokens if acc else 0),
+        # The model existing readers group by; `cost_by_model` books each one's share.
         model=(acc.dominant_model() if acc else ""),
         llm_calls=(acc.llm_calls if acc else 0),
+        unpriced_calls=(acc.unpriced_calls if acc else 0),
+        cost_by_model=(acc.breakdown() if acc else []),
         consumer=attribution["consumer"],
         # What the agent has to read, from the result both
         # transports already hand this function; 0 on failure.
-        response_tokens=(response_tokens_of(result) if success else 0),
+        response_tokens=(estimate_value(result) if success else 0),
         traffic_class=attribution["traffic_class"],
         transport=transport,
         slo_class=slo_class,
@@ -348,6 +406,7 @@ def _record_request(event: AgentEvent, error: BaseException | str | None) -> Non
         slo_class=event.slo_class,
         status_class=event.status_class,
         duration_ms=event.latency_ms,
+        budget_ms=event.budget_ms,
         error_code="" if event.success else wire_code(error, event.error_code),
     )
 
@@ -371,6 +430,15 @@ def _add_request_work(args: dict[str, str]) -> None:
                 args.update(request_work_stage_columns(_bag))
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         pass
+
+
+def _add_source(args: dict[str, str]) -> None:
+    """The source the request proved (`source_context.note`), unless its arguments
+    already name one."""
+    from server.core import source_context
+
+    if "source_id" not in args:
+        args.update(source_context.ledger_args())
 
 
 def _record_cost_metrics(op_name: str, acc: Any, success: bool) -> None:
@@ -401,7 +469,7 @@ def _capture_interrupted_call(metadata: dict[str, Any], began: float) -> bool:
             return False
         emit_agent_event(
             **metadata,
-            latency_ms=int((time.perf_counter() - began) * 1000),
+            latency_ms=request_work.ms_since(began),
             success=False,
             error_code="REQUEST_INTERRUPTED",
         )
@@ -428,6 +496,7 @@ def required_call_exit(
     REQUEST_INTERRUPTED is a constant ledger failure, never a new wire error.
     Keep only resolved attribution, not private arguments, results or exceptions.
     """
+    from server.core import request_work
     from server.core.request_tail import RequiredTailError
 
     metadata: dict[str, Any] = {
@@ -440,7 +509,8 @@ def required_call_exit(
         "budget_ms": budget_ms,
         "impersonated_by": impersonated_by,
     }
-    began = time.perf_counter()
+    # Timed as the success row is, from the request's start.
+    began = request_work.request_began()
     try:
         yield
     except BaseException:  # preserve primary control while retaining mandatory failure

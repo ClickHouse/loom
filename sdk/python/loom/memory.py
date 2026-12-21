@@ -26,9 +26,54 @@ import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
-from loom.ops import UseGuidance
+from loom.ops import (
+    Citation,
+    EventFlag,
+    KindState,
+    MemoryAggregateOutput,
+    MemoryAmendOutput,
+    MemoryApplyOutput,
+    MemoryAskOutput,
+    MemoryAssignCategoryOutput,
+    MemoryBulkGetOutput,
+    MemoryBulkSetOutput,
+    MemoryChangesOutput,
+    MemoryClearOutput,
+    MemoryDedupCollapseOutput,
+    MemoryDedupListOutput,
+    MemoryDedupResolveOutput,
+    MemoryDemonstrateOutput,
+    MemoryDemoteOutput,
+    MemoryExtractionStatusOutput,
+    MemoryGetByIdOutput,
+    MemoryGetOutput,
+    MemoryLineageOutput,
+    MemoryLinkOutput,
+    MemoryListOutput,
+    MemoryLockOutput,
+    MemoryOutcomeOutput,
+    MemoryOutcomeRunOutput,
+    MemoryPromoteOutput,
+    MemoryProvenanceOutput,
+    MemoryRecallOutput,
+    MemoryRedactOutput,
+    MemoryRelatedOutput,
+    MemoryRestoreOutput,
+    MemorySearchTraceLogOutput,
+    MemorySearchTraceOutput,
+    MemorySetFromMessagesOutput,
+    MemorySetOutput,
+    MemoryTimelineOutput,
+    MemoryTouchOutput,
+    MemoryUnlockOutput,
+    MemoryUpdateByIdOutput,
+    MemoryUpdateOutput,
+    MemoryVerifyOutput,
+    UpstreamFlag,
+    UseGuidance,
+)
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -276,6 +321,8 @@ class _SetCoalescer:
         held_by_key: dict[str, list[dict[str, Any]]] = {}
         for listed in res.get("skipped_checks_required") or []:
             held_by_key.setdefault(str(listed.get("memory_key")), []).append(listed)
+        proposed = {str(key) for key in res.get("proposed") or []}
+        conflicted = {str(key) for key in res.get("conflicted") or []}
         unchecked: list[tuple[dict[str, Any], asyncio.Future[dict[str, Any]]]] = []
         checked = 0
         for entry, fut in batch:
@@ -312,6 +359,17 @@ class _SetCoalescer:
                     detail["held"], detail["held_total"] = held, len(held)
                 fut.set_exception(from_response({"detail": detail}, status))
                 continue
+            # The list names a key, so the row decides: one that wrote nothing, and a
+            # duplicate, wait for nobody.
+            waits = row["version"] and row["conflict_verdict"] != "duplicate"
+            if waits and str(row["memory_key"]) in proposed:
+                row["status"] = "proposed"
+                row["advisories"] = [_REVIEW_ADVISORY, *(row.get("advisories") or [])]
+            elif row["version"] and str(row["memory_key"]) in conflicted:
+                # The status the row holds, as memory.set alone answers it.
+                row["status"] = "conflicted"
+            elif row["version"] and row["conflict_verdict"] == "duplicate":
+                row["status"] = "duplicate"
             fut.set_result(row)
         return unchecked, checked
 
@@ -392,7 +450,20 @@ _COALESCED_REFUSALS: dict[str, tuple[int, str, str]] = {
         "CHECKS_REQUIRED",
         "the value is held by a required regression suite",
     ),
+    "review_required": (
+        409,
+        "KEY_HOLDS_FACT",
+        "the key holds an accepted fact and the namespace requires independent review; "
+        "prepare a correction (knowledge.corrections.open) for an admin to accept",
+    ),
 }
+
+# The line memory.set alone puts first in `advisories` for a write the namespace's review
+# rule stored as a proposal; a coalesced result of such a write carries it too.
+_REVIEW_ADVISORY = (
+    "review_required: This namespace requires independent review: the write is stored as a "
+    "proposal and is served after an admin accepts it."
+)
 
 
 def _refusal_detail(
@@ -493,6 +564,10 @@ class MemorySearchHit:
     # When this hit is a canonical seated in the slot of a
     # hidden `duplicate` row, that row's memory_key; None otherwise.
     resolved_from: str | None = None
+    # The stored entity name the hit was matched through when it is none of the asked
+    # name's own spellings (another name of its cluster in the namespace's identity);
+    # None otherwise.
+    entity_via: str | None = field(default=None, kw_only=True)
     version: int = 0
     # The exact decimal revision, when the server sent one; "" otherwise.
     version_text: str = field(default="", kw_only=True)
@@ -504,12 +579,35 @@ class MemorySearchHit:
     source_resource_id: str = ""
     verified: bool = False
     use_guidance: UseGuidance | None = field(default=None, kw_only=True)
+    # The merged or closed PR, issue or branch that makes the served revision out of
+    # date; None when none does.
+    event: EventFlag | None = field(default=None, kw_only=True)
+    # True when a memory this row rests on (`depends_on`, `derived_from`) changed after the
+    # row was written or last confirmed, and the newest such change; None otherwise.
+    upstream_changed: bool | None = field(default=None, kw_only=True)
+    upstream_change: UpstreamFlag | None = field(default=None, kw_only=True)
     # The identity axes the row was written under, when the server read them.
     agent: str = field(default="", kw_only=True)
     user_id: str = ""
     session_id: str = ""
     speaker: str = ""
     about_other: bool = False
+    # Who said it (`user`, `assistant`, `mixed`, or "" from the source_role tags), and its
+    # stage: `undecided` for an idea put forward and never decided, `decided` for any other
+    # coding capture or decision, "" otherwise.
+    said_by: str = field(default="", kw_only=True)
+    stage: str = field(default="", kw_only=True)
+    # The day (YYYY-MM-DD) of the newest user correction that says this revision is wrong,
+    # shown to its author, or to everyone once two or more authors made one; "" for none.
+    contradicted_by_user: str = field(default="", kw_only=True)
+    # Where the row applies: `session`, `branch` or `person` for a row kept for one of
+    # them, else `everywhere`; the branch of a branch row; the label a printed line
+    # carries, such as `(this session only)`; and True once the session idled or the
+    # branch merged.
+    fact_scope: str = field(default="everywhere", kw_only=True)
+    fact_branch: str = field(default="", kw_only=True)
+    fact_scope_label: str = field(default="", kw_only=True)
+    fact_scope_ended: bool = field(default=False, kw_only=True)
     entities: tuple[str, ...] = ()
     # Digest hits: the keys the digest compressed.
     derived_from: tuple[str, ...] = ()
@@ -548,6 +646,16 @@ class MemorySearchHit:
     since: str = field(default="", kw_only=True)
     status_dated: bool | None = field(default=None, kw_only=True)
     withheld: str = field(default="", kw_only=True)
+    kind_state: KindState | None = field(default=None, kw_only=True)
+    # On a decision: where it came from (`meeting`, `chat`, `document`, `recorded`),
+    # whether a person stands behind it at its current content (`confirmation`, with its
+    # `state`: `confirmed`, `corrected`, `unconfirmed`, ...) and the words to check against
+    # its recording. A meeting or chat decision whose state is `unconfirmed` is a lead to
+    # check, not a decision to follow. None on any other row, or from a server that
+    # predates them.
+    origin: str | None = field(default=None, kw_only=True)
+    confirmation: dict[str, Any] | None = field(default=None, kw_only=True)
+    check_flags: list[dict[str, Any]] | None = field(default=None, kw_only=True)
 
 
 class HistoryRows(list[dict[str, Any]]):
@@ -556,6 +664,14 @@ class HistoryRows(list[dict[str, Any]]):
     and is None when none remain."""
 
     next_cursor: str | None = None
+
+
+class MemorySetResult(MemorySetOutput, total=False):
+    """The answer of `MemoryClient.set`: `memory.set`'s, plus `coalesced`, True on a set
+    the SDK sent inside a `memory.bulk_set` (such an answer has no `memory_id` or
+    `content_sha256`)."""
+
+    coalesced: bool
 
 
 class MemorySearchResult(list[MemorySearchHit]):
@@ -585,14 +701,29 @@ class MemorySearchResult(list[MemorySearchHit]):
         store read or a gate), each ``source: effect (kind)``, such as
         ``rerank: input_order_kept (ReadTimeout)``; empty when nothing was noted.
       • ``next`` — inside a run, how to report the hits the agent relied on.
-      • ``coverage`` — on a search at another time, what the answer covers: the
-        time read, the one namespace searched, ``complete``, the ``gaps`` and
-        what is today's (the ranking, the vectors, the access check). None on
-        a search with no time field.
+      • ``coverage`` — what the answer covers, on every search: the ``legs``
+        searched, each with its state and reason (the memory leg is partly
+        searched when a limit left readable namespaces unread), ``complete``,
+        and a ``summary`` sentence to read before saying nothing exists. The
+        ``summary`` view (the default) stays within 1,000 characters;
+        ``coverage="full"`` lists every namespace. On a search at another time
+        it is the past-time block instead: the time read, the one namespace
+        searched, ``complete``, the ``gaps`` and what is today's (the ranking,
+        the vectors, the access check).
       • ``taken_up_results`` — ``namespace_scope="taken_up"`` only: up to three
         hits of the namespaces the caller took up, highest similarity first,
         each with its ``namespace`` and ``author``. They are apart from the
         list itself, which holds the addressed namespace's hits. Empty otherwise.
+      • ``namespaces_searched`` — the namespaces in the search's scope, the
+        addressed one first.
+      • ``namespaces_skipped`` — the caller's namespaces the search did not
+        read; address one by name to search it.
+      • ``next_page`` — the handle to send back as ``page`` for the next slice;
+        "" when the search asked for no paging or nothing more remained.
+      • ``identity`` — one entry for each asked entity name that the namespace's
+        identity widened to more stored names or hides (``asked``,
+        ``display_name``, ``members_used``, ``members_total``, ``hidden``,
+        ``decision``, and ``namespace`` over several namespaces); empty otherwise.
     """
 
     def __init__(
@@ -610,6 +741,10 @@ class MemorySearchResult(list[MemorySearchHit]):
         degraded: tuple[str, ...] = (),
         next: str = "",
         coverage: dict[str, Any] | None = None,
+        namespaces_searched: tuple[str, ...] = (),
+        namespaces_skipped: tuple[str, ...] = (),
+        next_page: str = "",
+        identity: tuple[dict[str, Any], ...] = (),
     ) -> None:
         super().__init__(hits)
         self.taken_up_results = taken_up_results
@@ -623,6 +758,10 @@ class MemorySearchResult(list[MemorySearchHit]):
         self.pending_extraction = pending_extraction
         self.degraded = degraded
         self.next = next
+        self.namespaces_searched = namespaces_searched
+        self.namespaces_skipped = namespaces_skipped
+        self.next_page = next_page
+        self.identity = identity
 
 
 # memory.search knobs where 0, False or "" is a value the server must see.
@@ -738,6 +877,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         superseded_by=_opt_str(r.get("superseded_by")),
         superseded_at=_opt_str(r.get("superseded_at")),
         resolved_from=_opt_str(r.get("resolved_from")),
+        entity_via=_opt_str(r.get("entity_via")),
         version=int(r.get("version") or 0),
         version_text=str(r.get("version_text") or ""),
         created_at=str(r.get("created_at") or ""),
@@ -745,11 +885,21 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         source_resource_id=str(r.get("source_resource_id") or ""),
         verified=bool(r.get("verified") or False),
         use_guidance=r.get("use_guidance"),
+        event=r.get("event"),
+        upstream_changed=r.get("upstream_changed"),
+        upstream_change=r.get("upstream_change"),
         agent=str(r.get("agent") or ""),
         user_id=str(r.get("user_id") or ""),
         session_id=str(r.get("session_id") or ""),
         speaker=str(r.get("speaker") or ""),
         about_other=bool(r.get("about_other") or False),
+        said_by=str(r.get("said_by") or ""),
+        stage=str(r.get("stage") or ""),
+        contradicted_by_user=str(r.get("contradicted_by_user") or ""),
+        fact_scope=str(r.get("fact_scope") or "everywhere"),
+        fact_branch=str(r.get("fact_branch") or ""),
+        fact_scope_label=str(r.get("fact_scope_label") or ""),
+        fact_scope_ended=bool(r.get("fact_scope_ended") or False),
         entities=tuple(str(x) for x in (r.get("entities") or [])),
         derived_from=tuple(str(x) for x in (r.get("derived_from") or [])),
         body_truncated=bool(r.get("body_truncated") or False),
@@ -770,6 +920,10 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         since=str(r.get("since") or ""),
         status_dated=(None if r.get("status_dated") is None else bool(r.get("status_dated"))),
         withheld=str(r.get("withheld") or ""),
+        kind_state=r.get("kind_state"),
+        origin=_opt_str(r.get("origin")),
+        confirmation=None if r.get("confirmation") is None else dict(r["confirmation"]),
+        check_flags=None if r.get("check_flags") is None else list(r["check_flags"]),
     )
 
 
@@ -789,6 +943,10 @@ def _search_result(result: dict[str, Any]) -> MemorySearchResult:
         degraded=tuple(str(x) for x in (result.get("degraded") or ())),
         next=str(result.get("next") or ""),
         coverage=result.get("coverage"),
+        namespaces_searched=tuple(str(x) for x in (result.get("namespaces_searched") or ())),
+        namespaces_skipped=tuple(str(x) for x in (result.get("namespaces_skipped") or ())),
+        next_page=str(result.get("next_page") or ""),
+        identity=tuple(dict(e) for e in (result.get("identity") or ())),
     )
 
 
@@ -889,7 +1047,7 @@ class MemoryClient:
         if_version: int | None = None,
         fields: builtins.list[str] | None = None,
         follow: bool = False,
-    ) -> dict[str, Any] | None:
+    ) -> MemoryGetOutput | None:
         """Fetch a memory entry. Returns None if not found.
 
         `follow=True` serves the live canonical a
@@ -929,7 +1087,7 @@ class MemoryClient:
         result = await self._agent.transport.post("/v1/memory.get", payload)
         if not result.get("found") and not at_a_time:
             return None
-        return result
+        return cast("MemoryGetOutput", result)
 
     async def set(
         self,
@@ -957,7 +1115,9 @@ class MemoryClient:
         char_limit: int | None = None,
         relations: list[tuple[str, str, str]] | None = None,
         dry_run: bool = False,
-    ) -> dict[str, Any]:
+        proposed: bool = False,
+        citations: list[Citation] | None = None,
+    ) -> MemorySetResult:
         """Write a memory entry.
 
         `tags` is the recommended classification axis — free-form list of
@@ -1016,18 +1176,36 @@ class MemoryClient:
         the `ValidationError` (`BLACKLISTED`, 422); a new value for a pinned
         key, or a close write against a pinned row, the `PreconditionFailed`
         (`PINNED_CONFLICT`, 409); a write to a `read_only` key a `LoomError`
-        with code `LOCKED` (423); coalesced or not.
+        with code `LOCKED` (423); coalesced or not. Where the namespace
+        requires independent review, a service account's set of a new key is
+        stored as a proposal (`status: "proposed"` and a `review_required:`
+        line in `advisories`), and its set over a key that holds a fact
+        raises a `LoomError` with code `KEY_HOLDS_FACT` (409), coalesced or
+        not.
 
         The response also carries the write-time conflict verdict
         (`conflict_verdict`: clear | merge | duplicate | conflict | refines),
         the `peers` it was reached against (`memory_id`, `memory_key`,
         `excerpt`, `valid_at`, `similarity`), a `next` hint naming the op to
-        reach for (`memory.update(key)` on a conflict, `memory.pin` on a
-        repeated merge) and `noop` (true when nothing was written).
+        reach for (`memory.update(key)` on a conflict, `memory.set` with
+        `pinned=true`, which is `pin()` here, on a repeated merge) and `noop`
+        (true when nothing was written).
 
         `dry_run=True` runs the check and returns the verdict, peers and
         `next` without writing anything — no row, no embedding, no audit
         hash; `version` is 0 and `noop` is true.
+
+        `proposed=True` stores the fact as a proposal (`status: "proposed"`):
+        not served by default, served to a read that passes `include_proposed`,
+        live once a human administrator accepts it (`memory.proposal_decide`):
+        its proposer only from the dashboard, the CLI or an SDK, where the
+        namespace's `review_policy` is `off`; a key that holds an accepted fact raises a
+        `LoomError` with code `KEY_HOLDS_FACT` (409). `citations` go only with
+        `proposed` (422 otherwise), at most 10, each `{"ref": {"key": <a
+        knowledge hit's source_uri>, "version": <its revision>}, "quote": "<the
+        words>"}`: read the revision from `page.raw["results"][i]["revision"]`
+        of `knowledge.search_page` or from `knowledge.get(source_uri)`. Such a
+        set is sent alone, never coalesced.
         """
         payload = self._set_payload(
             memory_key,
@@ -1052,6 +1230,8 @@ class MemoryClient:
             char_limit=char_limit,
             relations=[list(f) for f in relations or []],
             dry_run=dry_run,
+            proposed=proposed,
+            citations=citations,
         )
         if files is not None:
             payload["files"] = list(files)  # [] explicitly clears prior references
@@ -1063,8 +1243,8 @@ class MemoryClient:
             # row's `memory_key` / `version` plus `coalesced`,
             # `conflict_verdict` and `noop`; `memory_id` / `content_sha256`
             # are point-path fields a coalesced write does not return.
-            return await coalescer.submit(payload)
-        return await self._agent.transport.post("/v1/memory.set", payload)
+            return cast("MemorySetResult", await coalescer.submit(payload))
+        return cast("MemorySetResult", await self._agent.transport.post("/v1/memory.set", payload))
 
     async def ask(
         self,
@@ -1091,7 +1271,7 @@ class MemoryClient:
         tags_soft: bool = False,
         tag_boost: float | None = None,
         timeout_s: float | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryAskOutput:
         """Ask memory a question: retrieval plus a grounded synthesized answer.
 
         Maps to `memory.ask`. Phrase `query` as a question — the answer is
@@ -1153,7 +1333,7 @@ class MemoryClient:
         result = await self._agent.transport.post("/v1/memory.ask", payload, timeout_s=timeout_s)
         if not at_a_time:
             credit_answer(result)
-        return result
+        return cast("MemoryAskOutput", result)
 
     async def pin(
         self,
@@ -1180,7 +1360,9 @@ class MemoryClient:
         char_limit: int | None = None,
         relations: list[tuple[str, str, str]] | None = None,
         dry_run: bool = False,
-    ) -> dict[str, Any]:
+        proposed: bool = False,
+        citations: list[Citation] | None = None,
+    ) -> MemorySetOutput:
         """Reinforce: `set` with `pinned=True`, taking the same arguments. A
         later write close to a pinned row is refused (409 PINNED_CONFLICT)
         instead of conflicting.
@@ -1211,8 +1393,10 @@ class MemoryClient:
             char_limit=char_limit,
             relations=[list(f) for f in relations or []],
             dry_run=dry_run,
+            proposed=proposed,
+            citations=citations,
         )
-        return await self._agent.transport.post("/v1/memory.pin", payload)
+        return cast("MemorySetOutput", await self._agent.transport.post("/v1/memory.pin", payload))
 
     async def verify(
         self,
@@ -1224,7 +1408,7 @@ class MemoryClient:
         user_id: str | None = None,
         session_id: str | None = None,
         if_match_sha256: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryVerifyOutput:
         """Attest to one memory as the calling identity (or revoke).
 
         Reinforce with provenance: `pin` protects a fact from conflict
@@ -1255,7 +1439,9 @@ class MemoryClient:
             payload["actor"] = actor
         if if_match_sha256:
             payload["if_match_sha256"] = if_match_sha256
-        return await self._agent.transport.post("/v1/memory.verify", payload)
+        return cast(
+            "MemoryVerifyOutput", await self._agent.transport.post("/v1/memory.verify", payload)
+        )
 
     async def touch(
         self,
@@ -1268,7 +1454,7 @@ class MemoryClient:
         expire_reason: str = "",
         user_id: str | None = None,
         session_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryTouchOutput:
         """Change only a memory's expiry, without rewriting its value,
         entities, conflict state or reinforcement: a new TTL
         (`ttl_seconds`) or none at all (`clear_expiry=True`). Pass one
@@ -1296,7 +1482,9 @@ class MemoryClient:
             payload["on_expire"] = on_expire
         if expire_reason:
             payload["expire_reason"] = expire_reason
-        return await self._agent.transport.post("/v1/memory.touch", payload)
+        return cast(
+            "MemoryTouchOutput", await self._agent.transport.post("/v1/memory.touch", payload)
+        )
 
     async def lock(
         self,
@@ -1308,7 +1496,7 @@ class MemoryClient:
         ttl_seconds: int | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryLockOutput:
         """Lock a memory against a class of writes.
 
         `read_only` refuses a changed value, a changed expiry and deletion;
@@ -1326,7 +1514,9 @@ class MemoryClient:
             payload["until"] = until.isoformat() if isinstance(until, datetime) else until
         if ttl_seconds is not None:
             payload["ttl_seconds"] = ttl_seconds
-        return await self._agent.transport.post("/v1/memory.lock", payload)
+        return cast(
+            "MemoryLockOutput", await self._agent.transport.post("/v1/memory.lock", payload)
+        )
 
     async def apply(
         self,
@@ -1345,7 +1535,7 @@ class MemoryClient:
         demote: dict[str, Any] | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryApplyOutput:
         """One scope-bounded write over many rows.
 
         Exactly one of `keys`, `filter` (e.g. {"tags_any": ["q3-migration"]},
@@ -1380,7 +1570,9 @@ class MemoryClient:
         for name, block in blocks:
             if block is not None:
                 payload[name] = block
-        return await self._agent.transport.post("/v1/memory.apply", payload)
+        return cast(
+            "MemoryApplyOutput", await self._agent.transport.post("/v1/memory.apply", payload)
+        )
 
     @staticmethod
     def rows_of(preview: Mapping[str, Any]) -> list[dict[str, str]]:
@@ -1406,12 +1598,14 @@ class MemoryClient:
         *,
         user_id: str | None = None,
         session_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryUnlockOutput:
         """Lift a lock (admin role). Returns {"unlocked", "memory_id",
         "version", "previous_mode"}; `unlocked=False` when nothing was locked."""
         payload: dict[str, Any] = self._identity(user_id, session_id)
         payload["memory_key"] = memory_key
-        return await self._agent.transport.post("/v1/memory.unlock", payload)
+        return cast(
+            "MemoryUnlockOutput", await self._agent.transport.post("/v1/memory.unlock", payload)
+        )
 
     async def outcome(
         self,
@@ -1420,7 +1614,7 @@ class MemoryClient:
         outcome: Literal["positive", "negative", "used"] = "positive",
         weight: int = 1,
         source: str = "",
-    ) -> dict[str, Any]:
+    ) -> MemoryOutcomeOutput:
         """Record an outcome callback against a memory row.
 
         Positive outcomes bump `evidence_count`. Negatives are logged via
@@ -1429,16 +1623,19 @@ class MemoryClient:
 
         Returns {"recorded": bool, "evidence_count_after": int}.
         """
-        return await self._agent.transport.post(
-            "/v1/memory.outcome",
-            {
-                "org": self._agent.org,
-                "namespace": self._agent.namespace,
-                "memory_id": memory_id,
-                "outcome": outcome,
-                "weight": weight,
-                "source": source,
-            },
+        return cast(
+            "MemoryOutcomeOutput",
+            await self._agent.transport.post(
+                "/v1/memory.outcome",
+                {
+                    "org": self._agent.org,
+                    "namespace": self._agent.namespace,
+                    "memory_id": memory_id,
+                    "outcome": outcome,
+                    "weight": weight,
+                    "source": source,
+                },
+            ),
         )
 
     async def outcome_by_key(
@@ -1449,7 +1646,7 @@ class MemoryClient:
         weight: int = 1,
         source: str = "",
         user_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryOutcomeOutput:
         """Record an outcome against a memory identified by KEY, not memory_id.
 
         Recall paths (`search`/`get`) hand back `memory_key`; the server
@@ -1469,7 +1666,9 @@ class MemoryClient:
         }
         if user_id is not None:
             payload["user_id"] = user_id
-        return await self._agent.transport.post("/v1/memory.outcome", payload)
+        return cast(
+            "MemoryOutcomeOutput", await self._agent.transport.post("/v1/memory.outcome", payload)
+        )
 
     async def outcome_run(
         self,
@@ -1479,7 +1678,7 @@ class MemoryClient:
         weight: int = 1,
         source: str = "",
         run_id: str = "",
-    ) -> dict[str, Any]:
+    ) -> MemoryOutcomeRunOutput:
         """Apply one outcome to many recalled memories in a single call — the
         bulk form of `outcome`, so you skip a per-key loop.
 
@@ -1499,7 +1698,10 @@ class MemoryClient:
             payload["memory_keys"] = list(memory_keys)
         if run_id or current_run_id():
             payload["run_id"] = run_id or current_run_id()
-        return await self._agent.transport.post("/v1/memory.outcome_run", payload)
+        return cast(
+            "MemoryOutcomeRunOutput",
+            await self._agent.transport.post("/v1/memory.outcome_run", payload),
+        )
 
     async def search_trace_log(
         self,
@@ -1508,7 +1710,7 @@ class MemoryClient:
         agent: str = "",
         run_id: str = "",
         limit: int = 100,
-    ) -> dict[str, Any]:
+    ) -> MemorySearchTraceLogOutput:
         """Read per-query recall telemetry (loom.search_trace_log) for this
         namespace — query, returned keys+scores, abstain/risk, latency — to
         correlate recalled memories with downstream outcomes over the wire.
@@ -1528,7 +1730,10 @@ class MemoryClient:
             payload["agent"] = agent
         if run_id or current_run_id():
             payload["run_id"] = run_id or current_run_id()
-        return await self._agent.transport.post("/v1/memory.search_trace_log", payload)
+        return cast(
+            "MemorySearchTraceLogOutput",
+            await self._agent.transport.post("/v1/memory.search_trace_log", payload),
+        )
 
     async def delete(
         self,
@@ -1552,7 +1757,7 @@ class MemoryClient:
         session_id: str | None = None,
         if_superseded_by: str | None = None,
         only_if_superseded: bool = False,
-    ) -> dict[str, Any]:
+    ) -> MemoryRestoreOutput:
         """Reverse an automatic tombstone within its 14-day grace window, or
         an automatic supersession. Explicit deletion and clearing record a
         permanent refusal: restoring that content raises VALIDATION_FAILED
@@ -1583,7 +1788,9 @@ class MemoryClient:
             payload["if_superseded_by"] = if_superseded_by
         if only_if_superseded:
             payload["only_if_superseded"] = True
-        return await self._agent.transport.post("/v1/memory.restore", payload)
+        return cast(
+            "MemoryRestoreOutput", await self._agent.transport.post("/v1/memory.restore", payload)
+        )
 
     async def clear(
         self,
@@ -1591,7 +1798,7 @@ class MemoryClient:
         *,
         user_id: str | None = None,
         agent: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryClearOutput:
         """Bulk-tombstone all memories in one scope. ADMIN role required.
 
         At least one of `user_id` or `agent` must name a concrete value
@@ -1615,7 +1822,9 @@ class MemoryClient:
             payload["user_id"] = user_id
         if agent is not None:
             payload["agent"] = agent
-        return await self._agent.transport.post("/v1/memory.clear", payload)
+        return cast(
+            "MemoryClearOutput", await self._agent.transport.post("/v1/memory.clear", payload)
+        )
 
     async def list(
         self,
@@ -1636,7 +1845,8 @@ class MemoryClient:
         known_as_of: datetime | None = None,
         stated_dates_only: bool = False,
         cursor: str | None = None,
-    ) -> dict[str, Any]:
+        include_per_item: bool | Literal["own"] | None = None,
+    ) -> MemoryListOutput:
         """List memory entries under this identity tuple.
 
         Two modes:
@@ -1660,6 +1870,10 @@ class MemoryClient:
         carries no `coverage`.
         `include_duplicates=True` also lists `status='duplicate'` rows, which
         are skipped by default (their canonical is listed).
+
+        `include_per_item` asks for rows derived from documents read through
+        their own access lists: unset or "own" lists the ones you wrote, False
+        none, True all your access admits. Sent only when set.
 
         `tags` keeps only rows carrying any one of them, in any case (search
         matches exactly); `tags_every=True` needs every one. `fields`
@@ -1695,13 +1909,17 @@ class MemoryClient:
             payload["tags_every"] = True
         if fields:
             payload["fields"] = list(fields)
-        return await self._agent.transport.post("/v1/memory.list", payload)
+        if include_per_item is not None:
+            payload["include_per_item"] = include_per_item
+        return cast(
+            "MemoryListOutput", await self._agent.transport.post("/v1/memory.list", payload)
+        )
 
     async def dedup_list(
         self,
         *,
         limit: int = 50,
-    ) -> dict[str, Any]:
+    ) -> MemoryDedupListOutput:
         """List clusters of status='duplicate' rows in this namespace
         (ADMIN role). Operator triage surface."""
         payload: dict[str, Any] = {
@@ -1709,7 +1927,10 @@ class MemoryClient:
             "namespace": self._agent.namespace,
             "limit": limit,
         }
-        return await self._agent.transport.post("/v1/memory.dedup_list", payload)
+        return cast(
+            "MemoryDedupListOutput",
+            await self._agent.transport.post("/v1/memory.dedup_list", payload),
+        )
 
     async def dedup_resolve(
         self,
@@ -1718,7 +1939,7 @@ class MemoryClient:
         *,
         decision: Literal["keep_canonical", "keep_duplicate", "keep_both"],
         confirm_canonical_key: str,
-    ) -> dict[str, Any]:
+    ) -> MemoryDedupResolveOutput:
         """Resolve one duplicate pair (ADMIN role), named by the two memory
         ids of a `dedup_list` cluster.
 
@@ -1733,7 +1954,10 @@ class MemoryClient:
             "decision": decision,
             "confirm_canonical_key": confirm_canonical_key,
         }
-        return await self._agent.transport.post("/v1/memory.dedup_resolve", payload)
+        return cast(
+            "MemoryDedupResolveOutput",
+            await self._agent.transport.post("/v1/memory.dedup_resolve", payload),
+        )
 
     async def dedup_collapse(
         self,
@@ -1741,7 +1965,7 @@ class MemoryClient:
         prefix: str = "",
         dry_run: bool = True,
         limit: int = 500,
-    ) -> dict[str, Any]:
+    ) -> MemoryDedupCollapseOutput:
         """Collapse every duplicate pair of this namespace onto its canonical
         (WRITER role). No LLM, every key kept, nothing
         tombstoned: duplicates are already hidden from search and list; this
@@ -1755,7 +1979,10 @@ class MemoryClient:
             "dry_run": dry_run,
             "limit": limit,
         }
-        return await self._agent.transport.post("/v1/memory.dedup_collapse", payload)
+        return cast(
+            "MemoryDedupCollapseOutput",
+            await self._agent.transport.post("/v1/memory.dedup_collapse", payload),
+        )
 
     async def related(
         self,
@@ -1765,7 +1992,7 @@ class MemoryClient:
         min_overlap: int = 1,
         user_id: str | None = None,
         session_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryRelatedOutput:
         """Entity-overlap recall.
 
         Returns memories sharing entities with the source, ranked by
@@ -1784,20 +2011,25 @@ class MemoryClient:
         payload["memory_key"] = memory_key
         payload["top_k"] = top_k
         payload["min_overlap"] = min_overlap
-        return await self._agent.transport.post("/v1/memory.related", payload)
+        return cast(
+            "MemoryRelatedOutput", await self._agent.transport.post("/v1/memory.related", payload)
+        )
 
-    async def provenance(self, memory_key: str) -> dict[str, Any]:
+    async def provenance(self, memory_key: str) -> MemoryProvenanceOutput:
         """Where a memory came from and what it is linked to: source kind and
         label, the conversation thread (if retained), and every authored edge
         touching it with its relation, explanation, evidence and confidence."""
-        return await self._agent.transport.post(
-            "/v1/memory.provenance",
-            {
-                "org": self._agent.org,
-                "namespace": self._agent.namespace,
-                "agent": self._agent.agent,
-                "memory_key": memory_key,
-            },
+        return cast(
+            "MemoryProvenanceOutput",
+            await self._agent.transport.post(
+                "/v1/memory.provenance",
+                {
+                    "org": self._agent.org,
+                    "namespace": self._agent.namespace,
+                    "agent": self._agent.agent,
+                    "memory_key": memory_key,
+                },
+            ),
         )
 
     async def lineage(
@@ -1807,7 +2039,7 @@ class MemoryClient:
         candidate_match_window_s: int = 300,
         user_id: str | None = None,
         session_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryLineageOutput:
         """Provenance walk for a shared memory — "how did this get here?"
 
         Returns `{found, memory_key, promotion_event, promoted_by,
@@ -1821,7 +2053,9 @@ class MemoryClient:
         payload = self._identity(user_id, session_id)
         payload["memory_key"] = memory_key
         payload["candidate_match_window_s"] = candidate_match_window_s
-        return await self._agent.transport.post("/v1/memory.lineage", payload)
+        return cast(
+            "MemoryLineageOutput", await self._agent.transport.post("/v1/memory.lineage", payload)
+        )
 
     async def promote(
         self,
@@ -1835,7 +2069,7 @@ class MemoryClient:
         session_id: str | None = None,
         approved_sha256: str | None = None,
         agent_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryPromoteOutput:
         """Promote a private memory to this namespace's shared layer.
 
         Reversible within `reversible_for_days` (default 7) via demote.
@@ -1853,7 +2087,9 @@ class MemoryClient:
             payload["approver"] = approver
         if approved_sha256 is not None:
             payload["approved_sha256"] = approved_sha256
-        return await self._agent.transport.post("/v1/memory.promote", payload)
+        return cast(
+            "MemoryPromoteOutput", await self._agent.transport.post("/v1/memory.promote", payload)
+        )
 
     async def get_by_id(
         self,
@@ -1862,7 +2098,7 @@ class MemoryClient:
         known_as_of: datetime | None = None,
         as_of: datetime | None = None,
         stated_dates_only: bool = False,
-    ) -> dict[str, Any] | None:
+    ) -> MemoryGetByIdOutput | None:
         """Fetch a memory by opaque UUID — the one returned from
         `memory.set` (or surfaced by an external system that received
         the id as a reference). Resolves across (namespace, agent,
@@ -1881,7 +2117,7 @@ class MemoryClient:
         )
         if not result.get("found") and not at_a_time:
             return None
-        return result
+        return cast("MemoryGetByIdOutput", result)
 
     async def recall(
         self,
@@ -1900,17 +2136,25 @@ class MemoryClient:
         read_scope: str = "namespace",
         user_id: str | None = None,
         session_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryRecallOutput:
         """Search the raw conversation turns behind this namespace's memories
         by text and by time — the messages
         `set_from_messages` extracted from, not the extracted facts.
 
         At least one of `query` / `since` / `until` / `thread` is required
         (server refuses an unscoped read with 400 RECALL_REQUIRES_FILTER).
-        `match="all"` needs every query token in a turn; `"any"` admits a
-        turn carrying any of them, ranked by how many. `order="auto"` is
-        relevance with a query and newest-first without one; newest-first
-        pages by `cursor`, relevance by `offset`.
+        The query is matched as lowercased words of 3 or more characters,
+        stop words dropped, so a query of short words alone is unscoped too.
+        `match="all"` needs every query word in a turn; `"any"` admits a
+        turn carrying any of them. Relevance is BM25 over the kept turns.
+        `order="auto"` is relevance with a query and newest-first without
+        one; newest-first pages by `cursor`, relevance by `offset`.
+
+        A turn several extraction windows kept is one row. Only turns inside
+        the namespace's retention window are read, and in a namespace that
+        is not the caller's own and does not record conversations, only the
+        caller's own sessions. Agents on MCP read the same turns through
+        `conversation.search` or `loom_search`; this op is not on MCP.
 
         Returns `{"turns": [...], "total_matched": int, "has_more": bool,
         "next_cursor": str, "next_offset": int, ...}`.
@@ -1938,7 +2182,9 @@ class MemoryClient:
             payload["since"] = since.isoformat() if hasattr(since, "isoformat") else since
         if until is not None:
             payload["until"] = until.isoformat() if hasattr(until, "isoformat") else until
-        return await self._agent.transport.post("/v1/memory.recall", payload)
+        return cast(
+            "MemoryRecallOutput", await self._agent.transport.post("/v1/memory.recall", payload)
+        )
 
     async def timeline(
         self,
@@ -1952,7 +2198,7 @@ class MemoryClient:
         order: str = "desc",
         user_id: str | None = None,
         session_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryTimelineOutput:
         """Return memories about an entity (or matching tags / key
         prefix) in strict temporal order — newest first by default.
 
@@ -1984,7 +2230,9 @@ class MemoryClient:
             payload["since"] = since.isoformat() if hasattr(since, "isoformat") else since
         if until is not None:
             payload["until"] = until.isoformat() if hasattr(until, "isoformat") else until
-        return await self._agent.transport.post("/v1/memory.timeline", payload)
+        return cast(
+            "MemoryTimelineOutput", await self._agent.transport.post("/v1/memory.timeline", payload)
+        )
 
     async def history(
         self,
@@ -2049,7 +2297,7 @@ class MemoryClient:
         kinds: builtins.list[str] | None = None,
         limit: int = 500,
         cursor: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryChangesOutput:
         """List the keys of this namespace that changed between two record times.
 
         `since` is exclusive and `until` inclusive (now when it is not sent). A
@@ -2086,8 +2334,9 @@ class MemoryClient:
             payload["kinds"] = list(kinds)
         if cursor is not None:
             payload["cursor"] = cursor
-        result: dict[str, Any] = await self._agent.transport.post("/v1/memory.changes", payload)
-        return result
+        return cast(
+            "MemoryChangesOutput", await self._agent.transport.post("/v1/memory.changes", payload)
+        )
 
     async def redact(
         self,
@@ -2096,7 +2345,7 @@ class MemoryClient:
         *,
         reason: str = "",
         redacted_by: str = "",
-    ) -> dict[str, Any]:
+    ) -> MemoryRedactOutput:
         """Scrub the value of one historical memory row, preserving the
         audit chain. Addressed by (memory_id, version) — every version of a
         memory shares one memory_id, so `version` (from a `set` response or
@@ -2105,15 +2354,18 @@ class MemoryClient:
 
         Returns `{"redacted": bool, "refused_head": bool, "redacted_at": ...}`.
         """
-        return await self._agent.transport.post(
-            "/v1/memory.redact",
-            {
-                "org": self._agent.org,
-                "memory_id": memory_id,
-                "version": version,
-                "reason": reason,
-                "redacted_by": redacted_by,
-            },
+        return cast(
+            "MemoryRedactOutput",
+            await self._agent.transport.post(
+                "/v1/memory.redact",
+                {
+                    "org": self._agent.org,
+                    "memory_id": memory_id,
+                    "version": version,
+                    "reason": reason,
+                    "redacted_by": redacted_by,
+                },
+            ),
         )
 
     async def update_by_id(
@@ -2128,7 +2380,7 @@ class MemoryClient:
         entities: Sequence[str] | None = None,
         relations: Sequence[tuple[str, str, str]] | None = None,
         revive: bool = False,
-    ) -> dict[str, Any]:
+    ) -> MemoryUpdateByIdOutput:
         """Update a memory's `value` by opaque memory_id. Preserves
         every other column (memory_type, identity, confidence, ...).
         Bumps the version and (when searchable) refreshes the embedding.
@@ -2169,9 +2421,9 @@ class MemoryClient:
             payload["entities"] = list(entities)
         if relations:
             payload["relations"] = [list(f) for f in relations]
-        return await self._agent.transport.post(
-            "/v1/memory.update_by_id",
-            payload,
+        return cast(
+            "MemoryUpdateByIdOutput",
+            await self._agent.transport.post("/v1/memory.update_by_id", payload),
         )
 
     async def update(
@@ -2193,7 +2445,7 @@ class MemoryClient:
         relations: Sequence[tuple[str, str, str]] | None = None,
         revive: bool = False,
         run_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryUpdateOutput:
         """Update a memory by key — the fact changed or got more specific.
         Resolves `memory_key` namespace-wide unless
         narrowed by `agent` / `user_id` / `session_id`; the row keeps its
@@ -2239,7 +2491,9 @@ class MemoryClient:
         run_id = run_id or current_run_id()
         if run_id:
             payload["run_id"] = run_id
-        return await self._agent.transport.post("/v1/memory.update", payload)
+        return cast(
+            "MemoryUpdateOutput", await self._agent.transport.post("/v1/memory.update", payload)
+        )
 
     async def amend(
         self,
@@ -2255,13 +2509,14 @@ class MemoryClient:
         user_id: str = "",
         session_id: str = "",
         namespace: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryAmendOutput:
         """Correct what a memory says about a past period that is over. `value` is
         recorded as what the key held in the half-open span `[valid_from, valid_to)`:
         from `valid_from` up to, not including, `valid_to`. The head keeps its text
         and stays the newest version, so a read with no time field answers as before;
         a read about a date inside the span answers `value`. When the span ends after
-        the head's stated start, that start moves to the span's end.
+        the head's start, or the head has no known start, that start moves to the
+        span's end.
 
         The key is resolved as `update()` resolves it. `valid_to` may not be in the
         future or after the head's own end. A time with no zone is UTC.
@@ -2293,7 +2548,9 @@ class MemoryClient:
                 payload[k] = v
         if if_match_sha256 is not None:
             payload["if_match_sha256"] = if_match_sha256
-        return await self._agent.transport.post("/v1/memory.amend", payload)
+        return cast(
+            "MemoryAmendOutput", await self._agent.transport.post("/v1/memory.amend", payload)
+        )
 
     async def share(
         self,
@@ -2307,7 +2564,7 @@ class MemoryClient:
         session_id: str | None = None,
         approved_sha256: str | None = None,
         agent_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryPromoteOutput:
         """Share a per-agent memory with every agent in this namespace.
 
         Thin alias over `promote()` — same wire op, naming that matches the
@@ -2336,17 +2593,20 @@ class MemoryClient:
         memory_key: str,
         *,
         rationale: str = "",
-    ) -> dict[str, Any]:
+    ) -> MemoryDemoteOutput:
         """Reverse a promotion. Idempotent: demoting a non-existent shared
         key returns `demoted=False`."""
-        return await self._agent.transport.post(
-            "/v1/memory.demote",
-            {
-                "org": self._agent.org,
-                "namespace": self._agent.namespace,
-                "memory_key": memory_key,
-                "rationale": rationale,
-            },
+        return cast(
+            "MemoryDemoteOutput",
+            await self._agent.transport.post(
+                "/v1/memory.demote",
+                {
+                    "org": self._agent.org,
+                    "namespace": self._agent.namespace,
+                    "memory_key": memory_key,
+                    "rationale": rationale,
+                },
+            ),
         )
 
     async def bulk_set(
@@ -2356,7 +2616,7 @@ class MemoryClient:
         user_id: str | None = None,
         session_id: str | None = None,
         idempotency_key: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryBulkSetOutput:
         """Write many memory entries in one batched insert.
 
         Each entry is a dict with at least `memory_key`, `value`, `memory_type`.
@@ -2374,7 +2634,10 @@ class MemoryClient:
         `blacklist_unchecked` (too long for this request's blacklist regexes:
         send it in a smaller request), `pinned`, `locked`, `rejected` (close to
         a pinned row; `pinned_blocker_id` names the pinned row for `pinned` and
-        `rejected`) or `checks_required`.
+        `rejected`), `checks_required` or `review_required`. Where the
+        namespace requires independent review, a service account's batch also
+        answers `proposed` (the keys stored as a proposal an admin accepts) and
+        `skipped_review_required` (the keys that hold a fact, not written).
 
         `idempotency_key`: unlike `set` (idempotent on identity+memory_key),
         a bulk insert is replayed verbatim — an app-level retry of a failed
@@ -2386,8 +2649,11 @@ class MemoryClient:
         """
         payload: dict[str, Any] = self._identity(user_id, session_id)
         payload["entries"] = entries
-        return await self._agent.transport.post(
-            "/v1/memory.bulk_set", payload, idempotency_key=idempotency_key
+        return cast(
+            "MemoryBulkSetOutput",
+            await self._agent.transport.post(
+                "/v1/memory.bulk_set", payload, idempotency_key=idempotency_key
+            ),
         )
 
     async def bulk_get(
@@ -2400,7 +2666,8 @@ class MemoryClient:
         known_as_of: datetime | None = None,
         as_of: datetime | None = None,
         stated_dates_only: bool = False,
-    ) -> dict[str, Any]:
+        include_per_item: bool | Literal["own"] | None = None,
+    ) -> MemoryBulkGetOutput:
         """Fetch many memory entries in one round-trip.
 
         Returns {"results": {memory_key: entry, ...}, "missing": [keys, ...]}.
@@ -2412,13 +2679,20 @@ class MemoryClient:
 
         `known_as_of`, `as_of` and `stated_dates_only` read each key's version
         history, as on `get`: `results` then holds an entry for every key asked,
-        each with its `verdict`, and the answer carries one `coverage`."""
+        each with its `verdict`, and the answer carries one `coverage`.
+
+        `include_per_item` asks for rows derived from documents read through
+        their own access lists, as on `list`. Sent only when set."""
         payload: dict[str, Any] = self._identity(user_id, session_id)
         payload["memory_keys"] = list(memory_keys)
         _time_fields(payload, known_as_of, as_of, None, stated_dates_only)
         if fields:
             payload["fields"] = list(fields)
-        return await self._agent.transport.post("/v1/memory.bulk_get", payload)
+        if include_per_item is not None:
+            payload["include_per_item"] = include_per_item
+        return cast(
+            "MemoryBulkGetOutput", await self._agent.transport.post("/v1/memory.bulk_get", payload)
+        )
 
     async def set_from_messages(
         self,
@@ -2436,7 +2710,7 @@ class MemoryClient:
         memory_key: str | None = None,
         judge_extraction: bool = False,
         defer: bool | None = None,
-    ) -> dict[str, object]:
+    ) -> MemorySetFromMessagesOutput:
         """Extract memorable facts from a raw conversation and save them.
 
         `observation_date` (ISO ``YYYY-MM-DD``) anchors relative-time
@@ -2498,9 +2772,9 @@ class MemoryClient:
                 )
             payload["record_schema"] = record_schema
             payload["memory_key"] = memory_key
-        return await self._agent.transport.post(
-            "/v1/memory.set_from_messages",
-            payload,
+        return cast(
+            "MemorySetFromMessagesOutput",
+            await self._agent.transport.post("/v1/memory.set_from_messages", payload),
         )
 
     async def extraction_status(
@@ -2512,20 +2786,22 @@ class MemoryClient:
         user_id: str | None = None,
         session_id: str | None = None,
         agent_id: str | None = None,
-    ) -> dict[str, object]:
+    ) -> MemoryExtractionStatusOutput:
         """Lifecycle of deferred `set_from_messages(defer=True)` batches in
         scope: `batches: [{queue_id, status, attempts, written, last_error,
         ...}]`, `pending`, `failed`. `status` filters to one of
-        pending | running | done | failed; `queue_id` to one batch."""
-        payload: dict[str, object] = dict(self._identity(user_id, session_id, agent_id=agent_id))
+        pending | running | done | failed; `queue_id` to one batch. Every
+        agent's batches unless `agent_id` names one."""
+        identity = self._identity(user_id, session_id, agent_id=agent_id or "*")
+        payload: dict[str, object] = dict(identity)
         if queue_id:
             payload["queue_id"] = queue_id
         if status:
             payload["status"] = status
         payload["limit"] = limit
-        return await self._agent.transport.post(
-            "/v1/memory.extraction_status",
-            payload,
+        return cast(
+            "MemoryExtractionStatusOutput",
+            await self._agent.transport.post("/v1/memory.extraction_status", payload),
         )
 
     async def aggregate(
@@ -2540,7 +2816,7 @@ class MemoryClient:
         session_id: str | None = None,
         run_id: str | None = None,
         agent_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> MemoryAggregateOutput:
         """Aggregate over typed records in memory.
 
         Pairs with `set_from_messages(record_schema=...)`. The server
@@ -2574,7 +2850,10 @@ class MemoryClient:
             payload["group_by"] = list(group_by)
         if filter:
             payload["filter"] = dict(filter)
-        return await self._agent.transport.post("/v1/memory.aggregate", payload)
+        return cast(
+            "MemoryAggregateOutput",
+            await self._agent.transport.post("/v1/memory.aggregate", payload),
+        )
 
     async def demonstrate(
         self,
@@ -2584,23 +2863,26 @@ class MemoryClient:
         example_tag: str = "example",
         label_prefix: str = "label:",
         min_margin: float = 0.0,
-    ) -> dict[str, Any]:
+    ) -> MemoryDemonstrateOutput:
         """Nearest labelled examples for `query`: demonstrations, a
         similarity-weighted label vote, `predicted_label`, `margin`,
         `abstain`, and a `few_shot_block`. Examples are
         memories tagged `example_tag` plus `label_prefix + label`."""
-        return await self._agent.transport.post(
-            "/v1/memory.demonstrate",
-            {
-                "org": self._agent.org,
-                "namespace": self._agent.namespace,
-                "agent": "*",
-                "query": query,
-                "k": k,
-                "example_tag": example_tag,
-                "label_prefix": label_prefix,
-                "min_margin": min_margin,
-            },
+        return cast(
+            "MemoryDemonstrateOutput",
+            await self._agent.transport.post(
+                "/v1/memory.demonstrate",
+                {
+                    "org": self._agent.org,
+                    "namespace": self._agent.namespace,
+                    "agent": "*",
+                    "query": query,
+                    "k": k,
+                    "example_tag": example_tag,
+                    "label_prefix": label_prefix,
+                    "min_margin": min_margin,
+                },
+            ),
         )
 
     async def search(
@@ -2609,6 +2891,8 @@ class MemoryClient:
         *,
         memory_type: SearchableMemoryType | None = None,
         tags: builtins.list[str] | None = None,
+        tags_every: bool = False,
+        exclude_tags: builtins.list[str] | None = None,
         scope: Scope = "private",
         user_id: str | None = None,
         session_id: str | None = None,
@@ -2640,14 +2924,17 @@ class MemoryClient:
         known_as_of: datetime | None = None,
         as_of: datetime | None = None,
         stated_dates_only: bool = False,
+        since: datetime | None = None,
+        until: datetime | None = None,
         include_tags: bool = False,
         include_usage: bool = False,
         include_duplicates: bool = False,
         exclude_keys: builtins.list[str] | None = None,
         explain: bool | None = None,
+        coverage: Literal["summary", "full"] | None = None,
         **extra: Any,
     ) -> MemorySearchResult:
-        """Search this agent's memory: ranked hits over the searchable types
+        """Search the namespace's memories: ranked hits over the searchable types
         (`semantic`, `procedural`, `preference`; episodic and profile rows are
         not embedded), each with cosine `distance` and `similarity`.
 
@@ -2665,11 +2952,13 @@ class MemoryClient:
 
         Every other knob rides only when set, so the server's default governs
         an unset one; `loom.ops.MemorySearchInput` documents each field, and a
-        field without a kwarg here rides `**extra`. `tags_soft` /
+        field without a kwarg here rides `**extra`. `tags` keeps rows carrying
+        any one of them, or every one with `tags_every=True`. `tags_soft` /
         `category_soft` turn the `tags` / `category` filter into a rank boost
-        of `tag_boost` / `category_boost`; `demote_tags` sinks rows, it does
-        not drop them; `hyde=False` forces raw vector recall on cheap hot-loop
-        scans.
+        of `tag_boost` / `category_boost` (`tags_every` with `tags_soft` is
+        refused); `exclude_tags` drops every row carrying one of them, and the
+        window fills from the others; `demote_tags` sinks rows, it does not drop
+        them; `hyde=False` forces raw vector recall on cheap hot-loop scans.
 
         `auto_touch=True` bumps `recall_count` / `last_recalled_at` on every
         served row; pass False on hot-loop scans. A reinforcement credit is
@@ -2689,12 +2978,21 @@ class MemoryClient:
         among those recorded by `known_as_of` (now when it is not sent);
         `as_of_basis="knowledge_time"` (through `**extra`) reads `as_of` as a
         record time. `stated_dates_only=True` leaves out a hit whose writer
-        stated no date. The result then carries `coverage`, and each hit
-        `matched_on` (`vector` or `words`), `recorded_at` and `since`. The
-        ranking is one fusion of the stored vectors and the words; nothing is
-        touched or credited; `namespace_scope="all_mine"` or `"taken_up"` and
-        the options only today's state answers are refused (422
-        PAST_TIME_UNSUPPORTED).
+        stated no date. The result's `coverage` is then the past-time block, and
+        each hit carries `matched_on` (`vector` or `words`), `recorded_at` and
+        `since`. The ranking is one fusion of the stored vectors and the words;
+        nothing is touched or credited; `namespace_scope="all_mine"` or
+        `"taken_up"` and the options only today's state answers are refused
+        (422 PAST_TIME_UNSUPPORTED).
+
+        `since` and `until` (timezone-aware) keep the rows dated inside the
+        window, both bounds inclusive: a row's date is its `valid_at` (when the
+        fact or decision happened; a meeting decision's said time), else when it
+        was written. `until` earlier than `since` is refused (422
+        DATE_RANGE_EMPTY). Raises `NotAppliedError` when the server names
+        `since` or `until` in `ignored_args`: it answered hits of any date; or
+        `tags_every` or `exclude_tags`: it answered hits carrying any one of
+        `tags` and left no tag out.
 
         Above `top_k` 15 an unpinned `bodies` serves the excerpt tier and hits
         carry no `explanation` / `score_components`; `bodies="full"` and/or
@@ -2702,7 +3000,11 @@ class MemoryClient:
 
         Returns a `MemorySearchResult`: the hits plus the response envelope.
         Check `abstain` before answering from weak hits, and branch on
-        `abstain_code`, not the free-text `abstain_reason`.
+        `abstain_code`, not the free-text `abstain_reason`. Every result carries
+        `coverage`; `coverage="full"` lists every namespace it names, where the
+        server's default `summary` view stays short. `paging=True`
+        (through `**extra`) asks for a handle, which the result's `next_page`
+        holds; `page=<handle>` serves the next slice with no retrieval.
         """
         payload = _search_payload(
             org=self._agent.org,
@@ -2719,6 +3021,8 @@ class MemoryClient:
             namespace_scope=namespace_scope,
             memory_type=memory_type,
             tags=tags,
+            tags_every=tags_every,
+            exclude_tags=exclude_tags,
             user_id=user_id,
             session_id=session_id,
             run_id=run_id,
@@ -2737,6 +3041,8 @@ class MemoryClient:
             reinforcement_weight=reinforcement_weight,
             reinforcement_half_life_days=reinforcement_half_life_days,
             as_of=as_of,
+            since=since,
+            until=until,
             bodies=bodies,
             body_budget_tokens=body_budget_tokens,
             include_tags=include_tags,
@@ -2746,6 +3052,7 @@ class MemoryClient:
             # is cut, so the window is still top_k long.
             exclude_keys=exclude_keys,
             explain=explain,
+            coverage=coverage,
         )
         _time_fields(payload, known_as_of, None, None, stated_dates_only)
         # Any further server field rides the body as-is; see
@@ -2788,7 +3095,7 @@ class MemoryClient:
         agent_id: str | None = None,
         entity_filter: builtins.list[str] | None = None,
         top_k: int = 5,
-    ) -> dict[str, Any]:
+    ) -> MemorySearchTraceOutput:
         """Same shape as `search()`; returns the vector leg's per-candidate
         scoring breakdown (no fusion, assembly or reranker): each row carries
         `similarity`, `entity_boost`, `rank_score` and `rank`. Why a served row
@@ -2798,7 +3105,7 @@ class MemoryClient:
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
-            "agent": agent_id or self._agent.agent,
+            "agent": agent_id or "*",
             "query": query,
             "scope": scope,
             "top_k": top_k,
@@ -2811,7 +3118,10 @@ class MemoryClient:
             payload["run_id"] = run_id if run_id is not None else current_run_id()
         if entity_filter:
             payload["entity_filter"] = entity_filter
-        return await self._agent.transport.post("/v1/memory.search_trace", payload)
+        return cast(
+            "MemorySearchTraceOutput",
+            await self._agent.transport.post("/v1/memory.search_trace", payload),
+        )
 
     async def assign_category(
         self,
@@ -2819,7 +3129,7 @@ class MemoryClient:
         category_name: str,
         *,
         tombstone: bool = False,
-    ) -> dict[str, Any]:
+    ) -> MemoryAssignCategoryOutput:
         """Link a memory to a registered category in this namespace.
 
         Many-to-many — a memory can be in multiple categories. The
@@ -2828,15 +3138,18 @@ class MemoryClient:
 
         Pass `tombstone=True` to rescind a prior assignment.
         """
-        return await self._agent.transport.post(
-            "/v1/memory.assign_category",
-            {
-                "org": self._agent.org,
-                "namespace": self._agent.namespace,
-                "memory_key": memory_key,
-                "category_name": category_name,
-                "tombstone": bool(tombstone),
-            },
+        return cast(
+            "MemoryAssignCategoryOutput",
+            await self._agent.transport.post(
+                "/v1/memory.assign_category",
+                {
+                    "org": self._agent.org,
+                    "namespace": self._agent.namespace,
+                    "memory_key": memory_key,
+                    "category_name": category_name,
+                    "tombstone": bool(tombstone),
+                },
+            ),
         )
 
     async def link(
@@ -2852,7 +3165,9 @@ class MemoryClient:
         run_id: str = "",
         weight: float = 1.0,
         tombstone: bool = False,
-    ) -> dict[str, Any]:
+        reaffirm: bool = False,
+        successor_key: str | None = None,
+    ) -> MemoryLinkOutput:
         """Author an explicit edge between two memories (or entities).
 
         Loom's `loom.entity_edges` is co-occurrence-derived; this adds
@@ -2860,31 +3175,69 @@ class MemoryClient:
         obvious ("X drove Y", "this blocks that"). Graph-mode search
         will traverse both legs.
 
-        `relation` is canonicalized server-side (supports, depends_on,
-        caused, contradicts, refines, implements, validates, supersedes,
-        blocks, fixes, derived_from, related_to; synonyms fold onto these).
-        Carry the edge's justification: one sentence of `explanation`, the
-        `evidence` behind it, and `confidence` in the relationship itself.
-        `contradicts` between two live memories also opens a conflict
-        (`conflict_opened` in the response). Pass `tombstone=True` to
-        rescind a prior link.
+        `relation` is canonicalized server-side (supports, refutes, tests,
+        depends_on, caused, influenced, contradicts, refines, implements,
+        validates, supersedes, blocks, fixes, derived_from, precedes,
+        related_to; synonyms fold onto these). Carry the edge's
+        justification: one sentence of `explanation`, the `evidence` behind
+        it, and `confidence` in the relationship itself. `contradicts`
+        between two live memories also opens a conflict (`conflict_opened`
+        in the response); `refutes` is evidence against `to_key` and opens
+        none. Each author holds its own row of an edge: `tombstone=True`
+        rescinds your row alone, and the response's `other_authors` counts
+        the authors whose rows still hold the edge. A key never links to
+        itself: equal ends, or a `successor_key` equal to the edge's subject,
+        raise `ValidationError` with code `SELF_LINK` and write nothing.
+        `from` is its own verb, not a synonym of `derived_from`.
+
+        A `depends_on` or `derived_from` edge raises a note on reads of the
+        `from_key` memory when the memory at `to_key` changes. Writing such an
+        edge again settles its note for every row at `from_key`, and the
+        response lists what it settled in `notes_settled`. The response's
+        `upstream_not_live` names a `to_key` with memory history and no live
+        row, with the `successor_key` that replaced it where there is one: rest
+        on that instead. `upstream_unknown` is true when no memory was ever
+        written at `to_key`: check it for a typo. `reaffirm=True` writes the
+        live edge again with its stored fields and author (only the keys,
+        `relation`, `reaffirm` and `successor_key` are sent; it does not take
+        `tombstone`); `successor_key`, from an `upstream_changes` entry's
+        `successor.key`, moves the edge to the memory that replaced the
+        upstream.
         """
+        if reaffirm and tombstone:
+            raise ValueError(
+                "reaffirm writes a live edge again; pass tombstone without reaffirm to remove it"
+            )
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
             "from_key": from_key,
             "to_key": to_key,
             "relation": relation,
+        }
+        if reaffirm:
+            payload["reaffirm"] = True
+            if successor_key:
+                payload["successor_key"] = successor_key
+            return cast(
+                "MemoryLinkOutput", await self._agent.transport.post("/v1/memory.link", payload)
+            )
+        payload |= {
             "label": label,
             "explanation": explanation,
             "evidence": list(evidence or []),
             "confidence": float(confidence),
             "weight": float(weight),
-            "tombstone": bool(tombstone),
         }
+        if tombstone:
+            payload["tombstone"] = True
+        if successor_key:
+            payload["successor_key"] = successor_key
         if run_id or current_run_id():
             payload["run_id"] = run_id or current_run_id()
-        return await self._agent.transport.post("/v1/memory.link", payload)
+        return cast(
+            "MemoryLinkOutput", await self._agent.transport.post("/v1/memory.link", payload)
+        )
 
 
 def _time_fields(

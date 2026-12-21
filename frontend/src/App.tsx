@@ -3,7 +3,7 @@ import { flushView, installVitals, startView } from "./lib/vitals";
 import { ReloadBar } from "./components/ReloadBar";
 import { sharedMine, sharedHealth } from "./lib/sharedReads";
 import { SkeletonCard } from "./components/Skeleton";
-import { Loading, LoadingSkeleton } from "./components/ui";
+import { Loading, LoadingSkeleton } from "./components/ui/Loading";
 import {
   getSavedNamespace,
   authOffWhoami,
@@ -22,13 +22,16 @@ import {
   type MyNamespaceEntry,
   type WhoAmI,
 } from "./api";
-import { hasPlatformAdminClaim } from "./lib/role";
+import { hasOwnReach, readsOrg } from "./lib/role";
+import { openedOrg } from "./lib/openedOrg";
 import {
   authOffLanding,
   canReadNamespace,
   deepLinkNamespace,
   isCollectionName,
   isMemoryNamespace,
+  kindOf,
+  landableClaims,
   landingTarget,
   needsMemoryNamespace,
   needsNamespace,
@@ -50,10 +53,11 @@ import { mySpellings, namesMe } from "./lib/grantSubject";
 import { RANK, type MinRole } from "./lib/canCall";
 import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";
-import { preloadView } from "./views/registry";
+import { VIEW_LOADERS, preloadView } from "./views/registry";
 import {
   useStore,
   pathnameView,
+  missingPage,
   linkedNamespace,
   addressPageNamespace,
   collectionLinkView,
@@ -63,11 +67,10 @@ import {
 import { arriveAt, readPlace, restorePlace } from "./lib/place";
 import { useKeyboard } from "./lib/hooks";
 import { NetworkProgress } from "./components/NetworkProgress";
-import { Sidebar } from "./layout/Sidebar";
+import { Sidebar, policiesChecked } from "./layout/Sidebar";
 import { Header } from "./layout/Header";
 import { MobileNav } from "./layout/MobileNav";
 import { ToastViewport, toast, toastError } from "./components/Toast";
-import { ConfirmViewport } from "./components/ConfirmDialog";
 import { PendingRequestBanner } from "./components/PendingRequestBanner";
 import {
   assistantAddress,
@@ -80,6 +83,7 @@ import {
 
 import { reloadPage } from "./lib/navigation";
 import { endSession, lostReason, sessionEndedNote, whoamiWhenReady } from "./lib/session";
+import { takeWorkerConnectReturn } from "./lib/workerConnect";
 
 onSignInRejected(endSession);
 // A call carries only the token of the person whose page this is.
@@ -96,37 +100,11 @@ onTokenStored((token, before) => {
 
 // One view per chunk, so a person opening Memories does not pay for the code index
 // explorer, the graph and every admin page. React.lazy loads a view the first time it is
-// shown; the shell (header, sidebar, store) is what every page pays for.
-const Recent = lazy(() => import("./views/Recent").then((m) => ({ default: m.Recent })));
-const RecallLab = lazy(() => import("./views/RecallLab").then((m) => ({ default: m.RecallLab })));
-const CopyRules = lazy(() => import("./views/CopyRules").then((m) => ({ default: m.CopyRules })));
-const Profile = lazy(() => import("./views/Profile").then((m) => ({ default: m.Profile })));
-const Documents = lazy(() => import("./views/Documents").then((m) => ({ default: m.Documents })));
-const Skills = lazy(() => import("./views/Skills").then((m) => ({ default: m.Skills })));
-const Conversations = lazy(() => import("./views/Conversations").then((m) => ({ default: m.Conversations })));
-const Runs = lazy(() => import("./views/Runs").then((m) => ({ default: m.Runs })));
-const GraphExplorer = lazy(() => import("./views/Graph").then((m) => ({ default: m.GraphExplorer })));
-const Sharing = lazy(() => import("./views/Sharing").then((m) => ({ default: m.Sharing })));
-const Browse = lazy(() => import("./views/Browse").then((m) => ({ default: m.Browse })));
-const CodeView = lazy(() => import("./views/Code").then((m) => ({ default: m.CodeView })));
-const Setup = lazy(() => import("./views/Setup").then((m) => ({ default: m.Setup })));
-const ConnectedAccounts = lazy(() =>
-  import("./views/ConnectedAccounts").then((m) => ({ default: m.ConnectedAccounts })),
+// shown, through the loader boot preloads it with (views/registry.ts); the shell (header,
+// sidebar, store) is what every page pays for.
+const VIEWS = Object.fromEntries(
+  Object.entries(VIEW_LOADERS).map(([view, load]) => [view, lazy(() => load().then((c) => ({ default: c })))]),
 );
-const Tasks = lazy(() => import("./views/Tasks").then((m) => ({ default: m.Tasks })));
-const ReviewQueue = lazy(() => import("./views/admin/ReviewQueue").then((m) => ({ default: m.ReviewQueue })));
-const Health = lazy(() => import("./views/admin/Health").then((m) => ({ default: m.Health })));
-const Blacklist = lazy(() => import("./views/admin/Blacklist").then((m) => ({ default: m.Blacklist })));
-const Policies = lazy(() => import("./views/admin/Policies").then((m) => ({ default: m.Policies })));
-const Suites = lazy(() => import("./views/admin/Suites").then((m) => ({ default: m.Suites })));
-const Audit = lazy(() => import("./views/admin/Audit").then((m) => ({ default: m.Audit })));
-const Spending = lazy(() => import("./views/admin/Spending").then((m) => ({ default: m.Spending })));
-const Agents = lazy(() => import("./views/admin/Agents").then((m) => ({ default: m.Agents })));
-const AdminUsersView = lazy(() => import("./views/admin/Users").then((m) => ({ default: m.Users })));
-const DeploymentSettings = lazy(() =>
-  import("./views/admin/DeploymentSettings").then((m) => ({ default: m.DeploymentSettings })),
-);
-const Transfers = lazy(() => import("./views/admin/Transfers").then((m) => ({ default: m.Transfers })));
 // The shell's own optional surfaces load when first needed, not with every page. The
 // memory inspector (47 kB of source) opens on a card click; the token gate shows only
 // when signed out; the profile dialog opens on a click.
@@ -151,6 +129,14 @@ const SessionExpiredBar = optionalLazy(
   () => sessionCard,
   (m) => m.default,
 );
+// The confirm dialog and Click UI's Modal load apart from the shell, asked for at the first
+// render. Every caller of confirmAction is in a chunk that imports this one, so the viewport's
+// code has arrived before a caller's has. Should the chunk not load, confirmAction asks with
+// the browser's own confirm.
+const ConfirmViewport = optionalLazy(
+  () => import("./components/ConfirmDialog"),
+  (m) => m.ConfirmViewport,
+);
 // The health problems banner shows on a degraded deployment only, from its own chunk.
 const ProblemsBanner = optionalLazy(
   () => import("./components/ProblemsBanner"),
@@ -164,6 +150,7 @@ const SKIP =
 // The assistant panel and its behaviour load the first time it opens (lib/assistantDock.ts).
 const AssistantPanel = lazy(() => import("./layout/AssistantPanel").then((m) => ({ default: m.AssistantPanel })));
 
+const PageNotFound = lazy(() => import("./components/PageNotFound"));
 const NamespaceNoAccess = lazy(() =>
   import("./components/NamespaceNoAccess").then((m) => ({ default: m.NamespaceNoAccess })),
 );
@@ -188,6 +175,9 @@ export default function App() {
   // Back and Forward do not count: they restore the place the entry remembers (below).
   // A navigation also moves the focus to the new page's h1 and says where it went.
   const navSeq = useStore((s) => s.navSeq);
+  // What a source worker profile's authorization server returned leaves the address in
+  // the first effect, before any effect below sends a request that would carry it.
+  useEffect(takeWorkerConnectReturn, []);
   useEffect(() => {
     if (navSeq === 0) return;
     mainRef.current?.scrollTo({ top: 0, behavior: "auto" });
@@ -206,9 +196,10 @@ export default function App() {
     sharedHealth()
       .then((h) => {
         buildRef.current = typeof h?.build_commit === "string" ? h.build_commit : "";
+        useStore.setState({ policiesOn: policiesChecked(h) });
       })
       .catch(() => {
-        /* unknown build */
+        /* unknown build; Policies stays unlisted, and its address still opens it */
       });
   }, [authed]);
   useEffect(() => {
@@ -285,6 +276,7 @@ export default function App() {
       // (the sheet put the focus back on its launcher), and an overlay closes on Back.
       if (assistantPopstate(e.state)) return;
       const v = pathnameView();
+      useStore.setState({ pageMissing: missingPage(v) });
       if (!v) {
         // A /help entry an earlier build pushed: its page on the docs site.
         const docs = helpAddressDocs(window.location);
@@ -372,10 +364,16 @@ export default function App() {
 
         // A link that names a collection as its namespace opens it in the Library instead.
         const initial = collectionLinkView(pathnameView());
+        // An address no page answers says so, over the landing page, and stays as it came.
+        useStore.setState({ pageMissing: missingPage(initial) });
+        // The chunk for the view the address names (Memories' when it names none) starts
+        // beside the first reads; any other landing, or the sign-in gate, leaves it fetched
+        // for nothing.
+        preloadView(initial ?? "memories");
 
         // Auth-disabled mode (LOOM_AUTH_REQUIRED=false): no TokenGate, and no whoami (it
         // answers unauthenticated without a token). The page acts as the server's single
-        // user, the subject and org every no-token call acts as (`authOffWhoami`). Its
+        // user, the subject and org the boot snippet names (`authOffWhoami`). Its
         // namespaces are the ones list_mine grants that user (the default's bootstrap
         // grant, and each namespace it registered or indexed): a link's or the saved pick
         // opens only when that list names it, so a stale pick (left by auth-on mode or an
@@ -396,6 +394,8 @@ export default function App() {
             rememberKinds(mine);
           } catch {
             /* fail-quiet: the default namespace alone */
+          } finally {
+            useStore.setState({ membershipSettled: true });
           }
           const land = authOffLanding(
             linkedNamespace(),
@@ -409,11 +409,9 @@ export default function App() {
           return;
         }
 
-        // Everything that does not depend on whoami starts now — the membership read
-        // keyed by the token's own org claim, and the chunk for the view the URL names.
-        // whoami still decides the gate below; on a token the server rejects the early
-        // read fails quietly and one chunk was fetched for nothing.
-        preloadView(initial ?? "memories");
+        // The membership read, keyed by the token's own org claim, starts before whoami
+        // answers; whoami still decides the gate below, and on a token the server rejects
+        // that read fails quietly.
         const early = claimsFromToken(storedToken());
         // The waiting list as the membership read starts: its answer may predate a join,
         // withdraw or leave made meanwhile, in this tab or another.
@@ -461,7 +459,8 @@ export default function App() {
         const saved = getSavedNamespace();
         const linked = linkedNamespace();
         const claims = w.namespaces || [];
-        const effectiveOrg = w.org || "dev";
+        // A platform admin works in the org it opened from Admin → Orgs, for this tab.
+        const effectiveOrg = openedOrg(w) || w.org || "dev";
         // The boot joins the membership read that started before whoami when the token's org
         // claim is the verified one. The list read beside it is this boot's where its key is the
         // one whoami gives; under another (a session whoami names no subject for) it is read now.
@@ -491,6 +490,8 @@ export default function App() {
           rememberKinds(mine); // the next visit's deep link knows its kind
         } catch {
           /* fail-quiet: fall back to the JWT claim alone */
+        } finally {
+          useStore.setState({ membershipSettled: true });
         }
         // A link's namespace opens when the account can read it, and is never saved as the
         // pick. One it cannot read leaves the page on the namespace a visit without the
@@ -500,19 +501,23 @@ export default function App() {
         // says its access could not be checked.
         const known = useStore.getState().myNamespaces;
         let readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
-        // A platform admin's link no claim or active grant opens, and the saved pick the
-        // landing rule would pass over behind no link or a denied one, read namespace.get
-        // first (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot
-        // needs it, and a failed load leaves the link as the claims and grants decided.
+        // The link no claim or active grant opens of a token the server admits past them
+        // (`readsOrg`: an org or platform admin, a `*` claim), and the saved pick the landing
+        // rule would pass over behind no link or a denied one, read namespace.get first
+        // (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot needs
+        // it, and a failed load leaves the link as the claims and grants decided.
         const savedUnreached =
-          !!known && !!saved && !isCollectionName(saved) && !reachableNamespaces(claims, known).has(saved);
-        if (known && hasPlatformAdminClaim(w) && !readable && (linked !== null || savedUnreached)) {
-          readable = await import("./lib/platformReach").then(
+          !!known &&
+          !!saved &&
+          !isCollectionName(saved) &&
+          !reachableNamespaces(landableClaims(claims, known), known).has(saved);
+        if (known && readsOrg(w) && !readable && (linked !== null || savedUnreached)) {
+          readable = await import("./lib/ownReach").then(
             (m) => m.reachAtBoot(effectiveOrg, linked, savedUnreached ? saved : null),
             () => false,
           );
         }
-        // With the rows platform reach added: this boot's, or an earlier boot's whose
+        // With the rows the reach added: this boot's, or an earlier boot's whose
         // namespace.get has already answered.
         mine = useStore.getState().myNamespaces ?? mine;
         // A Library link to a collection is the collection's: one its namespace denies the
@@ -522,7 +527,7 @@ export default function App() {
         const denied = linked !== null && !readable && !collectionLink ? linked : null;
         const opened = readable ? linked : null;
         const pick = opened ?? saved;
-        const reach = opened ? [opened] : claims;
+        const reach = opened ? [opened] : membershipRead ? landableClaims(claims, mine) : claims;
         // URL routing: an explicit path (e.g. /memories) always wins — the landing rule decides a
         // view only for the bare root. A deep link keeps its view; its namespace is the
         // default-namespace chain's answer, else the first reachable namespace of the
@@ -557,6 +562,13 @@ export default function App() {
           bootIdentity({ org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" }, denied, opened);
           bootView(target.view ?? "memories");
         }
+        // An org admin's picker lists the org's namespaces (`reachOrg`), read once the page is
+        // up: a link to one opens through namespace.get above, a pick as that link would.
+        if (hasOwnReach(w))
+          void import("./lib/ownReach").then(
+            (m) => m.reachOrg(effectiveOrg),
+            () => undefined,
+          );
 
         // A request gone from the waiting list since the last visit was decided, and the
         // membership list says what is left: no row after a rejected or withdrawn request that
@@ -576,7 +588,7 @@ export default function App() {
             const me = w.subject || "";
             for (const { namespace: ns, asked } of ended) {
               const row = mine.find((m) => m.namespace === ns && m.status !== "pending" && !m.pending_role);
-              // A token's claim, a row platform reach added (`reachedNamespaces`) and the
+              // A token's claim, a row the reach added (`reachedNamespaces`) and the
               // creator's grant a client token inherits (`inherited`) are no grant of its own.
               if (!row || row.role === "jwt" || row.inherited) continue;
               // The row's granter, which only grants.list names, on any page `allGrants` reads
@@ -645,7 +657,9 @@ export default function App() {
           <TokenGate onLogin={() => location.reload()} reason={gateReason} ssoAsked={ssoAsked} />
         </Suspense>
         <ToastViewport />
-        <ConfirmViewport />
+        <Suspense fallback={null}>
+          <ConfirmViewport />
+        </Suspense>
       </>
     );
   }
@@ -756,7 +770,9 @@ export default function App() {
           ) : null
         }
       />
-      <ConfirmViewport />
+      <Suspense fallback={null}>
+        <ConfirmViewport />
+      </Suspense>
     </div>
   );
 }
@@ -765,74 +781,29 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
   const namespace = useStore((s) => s.identity?.namespace ?? "");
   const mine = useStore((s) => s.myNamespaces);
   const denied = useStore((s) => s.deniedNamespace);
+  const missing = useStore((s) => s.pageMissing);
+  if (missing) return <PageNotFound />;
   // A link to a namespace the account cannot read shows that, never the view: on the
   // namespace under it the view would read data the link did not ask for.
-  if (denied && view !== "connected-accounts") return <NamespaceNoAccess namespace={denied} />;
+  if (denied && view !== "connected-accounts" && view !== "worker-connect")
+    return <NamespaceNoAccess namespace={denied} />;
   // A view that reads the memory plane never mounts on a code or tracker namespace, or on
   // no namespace — it would fire memory.* reads the token cannot make against a namespace
   // that holds no memories. One empty state, one place, says what the namespace is and
   // where its data lives.
   // The Library still mounts: on such a namespace it reads only the collections it lists.
-  if (needsMemoryNamespace(view) && view !== "knowledge" && !isMemoryNamespace(namespace, mine)) {
+  // Memories mounts on a code namespace too: it shows a repository's trunk for its review and
+  // decides itself (`Recent`), so the shell makes no code.repos read.
+  if (
+    needsMemoryNamespace(view) &&
+    view !== "knowledge" &&
+    !isMemoryNamespace(namespace, mine) &&
+    !(view === "memories" && kindOf(namespace, mine) === "code")
+  )
     return <MemoryScopeMissing view={view} />;
-  }
   // A view that reads only the picked namespace, of any kind, has nothing to ask without one:
   // each of its ops requires a namespace, and a blank one is refused.
   if (!namespace && needsNamespace(view)) return <MemoryScopeMissing view={view} />;
-  switch (view) {
-    case "memories":
-      return <Recent />;
-    case "recall":
-      return <RecallLab />;
-    case "copy-rules":
-      return <CopyRules />;
-    case "profile":
-      return <Profile />;
-    case "knowledge":
-      return <Documents />; // file unchanged, just relabelled
-    case "skills":
-      return <Skills />;
-    case "sharing":
-      return <Sharing />;
-    case "sessions":
-      return <Conversations />; // file unchanged, just relabelled
-    case "runs":
-      return <Runs />;
-    case "graph":
-      return <GraphExplorer />;
-    case "browse":
-      return <Browse />;
-    case "code":
-      return <CodeView />;
-    case "setup":
-      return <Setup />;
-    case "connected-accounts":
-      return <ConnectedAccounts />;
-    case "tasks":
-      return <Tasks />; // task inbox board
-    case "admin:review_queue":
-      return <ReviewQueue />; // Conflicts + Learnings merged
-    case "admin:health":
-      return <Health />; // Workers + Consolidations merged
-    case "admin:guardrails":
-      return <Blacklist />; // file unchanged, just relabelled
-    case "admin:policies":
-      return <Policies />; // history-policy rules
-    case "admin:suites":
-      return <Suites />;
-    case "admin:activity":
-      return <Audit />; // file unchanged, just relabelled
-    case "admin:usage":
-      return <Spending />; // file unchanged, just relabelled
-    case "admin:agents":
-      return <Agents />;
-    case "admin:users":
-      return <AdminUsersView />;
-    case "admin:settings":
-      return <DeploymentSettings />;
-    case "admin:transfers":
-      return <Transfers />;
-    default:
-      return <Recent />;
-  }
+  const Page = VIEWS[view];
+  return <Page />;
 }

@@ -39,6 +39,7 @@ from server.insights.app.admin_models import (
     RatelimitSetInput,
     SettingRow,
     SettingSetOutput,
+    SettingWarning,
 )
 from server.memory.app import blacklist
 from server.settings import Settings, settings
@@ -81,6 +82,10 @@ async def check_arguments(input: CellActionInput) -> None:
         elif isinstance(input, CellRatelimitNamespaceSetInput):
             if input.op_class not in DEFAULT_LIMITS:
                 raise ValidationError(f"no rate-limit class is named {input.op_class!r}")
+            if not input.clear:
+                # What the install refuses (`admin_ratelimit_set`), refused here so that it
+                # is a refusal and not an unsettled outcome. A clear asks no bound.
+                admin_routes.refuse_unsendable_namespace(input.namespace)
         elif isinstance(input, CellBudgetSetInput):
             if input.op != "*" and input.op not in OPERATIONS_BY_NAME:
                 raise ValidationError(f"no operation is named {input.op!r}")
@@ -137,16 +142,22 @@ async def settings_set(input: CellSettingsSetInput) -> dict[str, Any]:
     auth = current_auth()
     if auth is None:
         raise ValueError("an authenticated cell administrator is required")
-    row = await settings_changes.change(
+    row, warnings = await settings_changes.change(
         input.name,
         input.value,
         clear=input.clear,
         expected=input.expected if input.expected is not None else settings_overrides.NOT_GIVEN,
         actor=auth.subject,
     )
-    return SettingSetOutput(ok=True, setting=SettingRow(**row) if row else None).model_dump(
-        mode="json"
-    )
+    # A cell action's answer leaves the cell: a source's org, namespace and name stay
+    # inside it, and the answer counts them.
+    counted = [
+        SettingWarning(**{**w, "sources": [], "more": w.get("more", 0) + len(w.get("sources", []))})
+        for w in warnings
+    ]
+    return SettingSetOutput(
+        ok=True, setting=SettingRow(**row) if row else None, warnings=counted
+    ).model_dump(mode="json")
 
 
 async def settings_history(input: CellSettingsHistoryInput) -> dict[str, Any]:

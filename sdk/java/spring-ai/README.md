@@ -26,11 +26,11 @@ In a Spring Boot application, declare the repository as a `ChatMemoryRepository`
 Loom stores conversation turns only in a namespace whose recording switch is on. While it
 is off, `conversation.append` answers `stored: false, reason: "logging_disabled"`, and the
 repository throws `LoomException` with `code()` `LOGGING_DISABLED`: a memory that silently
-keeps nothing would lose the conversation on its next read. An admin turns recording on
-once per namespace:
+keeps nothing would lose the conversation on its next read. An admin of the namespace, or a
+writer in a namespace of their own, turns recording on once:
 
 ```java
-loom.conversationSetLogging(true); // conversation.set_logging, admin role
+loom.conversationSetLogging(true); // conversation.set_logging
 ```
 
 To log on a best-effort basis instead, build the repository with
@@ -62,9 +62,19 @@ used again, so its new turns never collide with the deleted ones.
 the furthest `conversation.threads` looks back.
 
 `deleteByConversationId` (and `ChatMemory.clear(id)`) calls `conversation.delete`, which
-needs the `admin` role: with a writer token the server answers 403 and the repository
-throws `LoomException`. See
+deletes the thread for good when the token wrote all of it. When another writer wrote part
+of the thread, the server answers 403 (an admin of the namespace can delete it) and the
+repository throws `LoomException`. See
 [the conversation operations](../../../docs/reference/operations/conversation.md).
+
+## Session protection
+
+On a client built with a session protection store, `saveAll` is automatic capture: once
+the store reads anything but clean it reads the thread, sends no write and throws
+`AutomaticCaptureSuppressedException`, while reading and deleting messages go on. The
+repository checks the one store of its client for every conversation id, so build one
+repository per conversation on that conversation's client, or give every client the same
+store. See [session protection](../README.md#session-protection).
 
 ## Build and test
 
@@ -74,7 +84,8 @@ mvn -f sdk/java install && mvn -f sdk/java/spring-ai verify
 
 The tests run against a local fake HTTP server. One more test runs against a real Loom
 when `LOOM_LIVE_BASE_URL` is set. It turns the namespace's recording on, off for one
-refused append, and on again, and deletes its thread, so its token needs the admin role:
+refused append, and on again, and deletes its thread, so its token is an admin's, or a
+writer's in a namespace of their own:
 
 ```bash
 LOOM_LIVE_BASE_URL=http://localhost:7777 mvn -f sdk/java/spring-ai verify -Dtest='Live*'

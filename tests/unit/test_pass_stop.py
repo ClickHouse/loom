@@ -15,6 +15,7 @@ import pytest
 from server.code.app.index import scip_delta as sd
 from server.workers import leader, pass_context
 from server.workers.leader import SupervisorLease
+from tests.unit.ch_fake import identity_answers_nothing
 from tests.unit.test_scip_apply_rounds import _Cfg, _delta, _RoundRepo
 
 
@@ -36,7 +37,6 @@ def lease(monkeypatch: pytest.MonkeyPatch) -> _Lease:
 
 def test_check_stop_outside_a_pass_does_nothing(lease: _Lease) -> None:
     lease.stale = True  # a request path: no pass, no lease of its own
-    pass_context.clear()
     pass_context.check_stop()
     assert pass_context.stop_requested() is False
 
@@ -189,6 +189,7 @@ async def test_community_propagation_in_its_thread_stops_with_the_pass(
     monkeypatch.setattr(ec, "_namespaces_with_edges", _namespaces)
     monkeypatch.setattr(ec, "_edges", _edges)
     monkeypatch.setattr(ec, "rows_for_namespace", slow_rows)
+    identity_answers_nothing(monkeypatch)
     pass_context.begin("entity_communities")
     try:
         with pytest.raises(pass_context.PassStopped):

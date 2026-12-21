@@ -8,9 +8,14 @@ from typing import Any
 
 from server.core import pg, tenant_slots
 from server.core.ch import get_client, sequential_reads
-from server.core.errors import PastTimeUnsupportedError, VectorInputTooLargeError
+from server.core.errors import (
+    PastTimeUnsupportedError,
+    ValidationError,
+    VectorInputTooLargeError,
+)
 from server.core.naming import named
 from server.embedding import get_embedder
+from server.embedding.bound import bounded_embed
 from server.memory.api.models_search import (
     SEARCH_ENTITY_FILTER_MAX,
     MemorySearchTraceInput,
@@ -23,7 +28,6 @@ from server.memory.api.models_search import (
 )
 from server.memory.app import scan_ceiling
 from server.memory.app.search import pg_validation
-from server.memory.app.search.embed import _bounded_embed
 from server.memory.app.search.filters import read_filters
 from server.memory.app.search.query_spelling import embed_query
 from server.memory.app.search.shared_definitions import without_withheld_definitions
@@ -52,6 +56,13 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
             "over today's rows. Send memory.search with the time field for the hits of "
             "another time, or trace today's search without it."
         )
+    if input.reviewed_only:
+        # The trace scores the vector leg alone and runs no review check.
+        raise ValidationError("reviewed_only is not served by memory.search_trace")
+    if input.since is not None or input.until is not None:
+        # Nor the date check, which dates a row by its head: the copies the leg reads would
+        # trace rows memory.search drops, and leave out rows it serves.
+        raise ValidationError("since and until are not served by memory.search_trace")
     if len(input.entity_filter) > SEARCH_ENTITY_FILTER_MAX:
         raise VectorInputTooLargeError("entity_filter accepts at most 64 raw names")
     input, _ = pin_read_filters(input, current_auth())
@@ -63,7 +74,7 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
     embedder = get_embedder()
     with traced("embed.compute.query", model=embedder.model_name):
         query_vec, spellings = await embed_query(
-            lambda text: _bounded_embed(embedder, text),
+            lambda text: bounded_embed(embedder, text),
             input.query,
             input,
             embedder.model_name,
@@ -71,9 +82,9 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
 
     entity_filter_lower = [t.lower() for t in (input.entity_filter or [])]
 
-    # At the barrier a search waits at, read sequentially when the barrier says so, as a
-    # search does.
-    sequential = await pg_validation.admit(input.org, [input.namespace])
+    # At the barrier, read sequentially when the barrier says so, and name a parked
+    # write, as a search does.
+    sequential = await pg_validation.admit(input.org, [input.namespace], parked="heads")
     with (
         traced("ch.query.memory_embeddings", op="search_trace"),
         sequential_reads() if sequential else nullcontext(),
@@ -121,7 +132,8 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
 async def _served(input: MemorySearchTraceInput, hits: list[Any]) -> list[Any]:
     """The hits the Postgres authority still serves, checked as memory.search checks its
     own (`pg_validation`); all of them under the ClickHouse authority. The probes carry
-    only what the check reads: source, namespace, key, type, version and identity."""
+    only what the check reads: source, namespace, key, type, version, identity and the
+    row's content hash."""
     if not pg.enabled():
         return hits
     probes = [

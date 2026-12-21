@@ -389,6 +389,7 @@ def test_boot_registers_every_check(monkeypatch) -> None:
     assert set(readiness.names()) == {
         "clickhouse",
         "migrations",
+        "clickhouse_floor",
         "revocation",
         "keyring",
         "grant_watermark",
@@ -415,12 +416,12 @@ def test_the_assistant_check_is_registered_only_where_one_is_configured(monkeypa
     monkeypatch.setattr(settings, "assistant_enabled", False)
     monkeypatch.setattr(readiness, "_CHECKS", {})
     boot.register_readiness_checks(object())
-    assert "assistant" not in readiness.names()
+    assert not {"assistant", "assistant_provider"} & set(readiness.names())
     monkeypatch.setattr(settings, "assistant_enabled", True)
     boot.register_readiness_checks(object())
     # Reported, never required: a deployment whose assistant is down still serves.
-    assert "assistant" in readiness.names()
-    assert readiness._CHECKS["assistant"].required is False
+    for name in ("assistant", "assistant_provider"):
+        assert readiness._CHECKS[name].required is False
 
 
 def test_a_stale_grant_watermark_is_reported_but_not_required(monkeypatch) -> None:
@@ -743,7 +744,7 @@ async def test_shutdown_drains_share_a_budget_before_retirement(monkeypatch) -> 
     monkeypatch.setattr(instances, "stop", stop)
     monkeypatch.setattr(main, "_shutdown_drains", drains)
     monkeypatch.setattr(boot, "leave_deployment", leave)
-    monkeypatch.setattr(boot, "SHUTDOWN_DRAIN_BUDGET_S", 10.0)
+    monkeypatch.setattr(instances, "SHUTDOWN_DRAIN_BUDGET_S", 10.0)
 
     await main._shut_down(ch, lease, supervisor, emitter)
 
@@ -778,7 +779,8 @@ def test_the_lifespan_starts_the_mirror_warm_up_itself() -> None:
 
     from server import main
 
-    assert "start_warmup()" in inspect.getsource(main.lifespan)
+    assert "boot.start_mirror_loops()" in inspect.getsource(main.lifespan)
+    assert "start_warmup()" in inspect.getsource(boot.start_mirror_loops)
     assert "start_warmup" not in inspect.getsource(boot.start_tracker_sources_refresher)
 
 

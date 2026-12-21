@@ -17,6 +17,7 @@ import { docsUrl } from "../../lib/docsLinks";
 import { saveJson } from "../../lib/download";
 import { listTimeTitle } from "../../lib/format";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { countRestingOn, rollbackAdds } from "../../lib/upstream";
 import { toast, toastError } from "../../components/Toast";
 import { Alert, ExternalLink, Panel, SectionHeading, Unavailable } from "../../components/ui";
 import { DateTimeField } from "../../flows/TaskDialogFrame";
@@ -30,13 +31,16 @@ import { DateTimeField } from "../../flows/TaskDialogFrame";
 export function RepairsPanel({ unavailable = null }: { unavailable?: string | null }) {
   const identity = useIdentity();
   const [busy, setBusy] = useState(false);
+  // Where the last re-embed run stopped, so the next one goes on below it, past any memory
+  // the provider refused. The panel is mounted per org and namespace (its key in Health).
+  const reembedFrom = useRef<string | null>(null);
   const [adapter, setAdapter] = useState("");
   const [asOf, setAsOf] = useState("");
   // What the last rollback preview said a required regression suite holds; null when none.
   const [held, setHeld] = useState<{ entries: ChecksHeld[]; total: number } | null>(null);
   const restoreInput = useRef<HTMLInputElement>(null);
 
-  const run = async (work: () => Promise<void>) => {
+  const run = async (work: () => Promise<unknown>) => {
     setBusy(true);
     try {
       await work();
@@ -82,15 +86,25 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
   const reembed = () =>
     run(async () => {
       const ok = await confirmAction({
-        title: `Re-embed the memories in ${identity.namespace} made by another embedding model?`,
+        title: `Re-embed the memories in ${identity.namespace} with no vector of the current embedding model?`,
         message: `Up to ${REEMBED_LIMIT} memories a run.`,
         confirmLabel: "Re-embed",
       });
       if (!ok) return;
-      const r = await reembedMemories(identity);
-      if (r.processed === 0) return toast(`No memory here needs re-embedding with ${r.target_model}.`, "info");
-      const rest = r.processed === REEMBED_LIMIT ? "; run it again for the rest" : "";
-      toast(`Re-embedded ${r.processed} with ${r.target_model}${rest}`, "ok");
+      const from = reembedFrom.current ?? undefined;
+      reembedFrom.current = null; // a failed run, a refused cursor among them, starts over at the newest
+      const r = await reembedMemories(identity, from);
+      reembedFrom.current = r.next_cursor;
+      if (!r.processed && !r.left_out && !r.next_cursor)
+        return toast(
+          from
+            ? "This run reached the oldest memory; the next one starts again at the newest."
+            : `No memory here needs re-embedding with ${r.target_model}.`,
+          "info",
+        );
+      const refused = r.left_out ? `; left out ${r.left_out} that ${r.target_model} does not take` : "";
+      const rest = r.next_cursor ? "; run it again for the rest" : "";
+      toast(`Re-embedded ${r.processed} with ${r.target_model}${refused}${rest}`, r.left_out ? "info" : "ok");
     });
 
   const expire = () =>
@@ -118,9 +132,15 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
       const total = preview.held_total ?? 0;
       if (total > 0) return setHeld({ entries: preview.held ?? [], total });
       const more = preview.truncated ? " (the first 5,000 keys)" : "";
+      // What rests on the rows it changes, counted over the preview's sample of them.
+      const keys = (preview.sample ?? []).map((m) => m.memory_key);
+      const resting = keys.length > 0 ? await countRestingOn(identity, keys) : null;
+      const changed = preview.reinstate + preview.remove;
       const ok = await confirmAction({
         title: `Roll ${identity.namespace} back to ${asOf.replace("T", " ")}?`,
-        message: `${preview.reinstate} memories go back to their version then and ${preview.remove} created since are deleted${more}.`,
+        message: `${preview.reinstate} memories go back to their version then and ${preview.remove} created since are deleted${more}.${
+          resting ? ` ${rollbackAdds(resting.n, resting.atLeast || changed > keys.length)}` : ""
+        }`,
         confirmLabel: "Roll back",
         danger: true,
       });
@@ -156,7 +176,7 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
     <div className="space-y-4">
       {unavailable && <p className="m-0 text-sm text-text-muted">{unavailable}</p>}
       <Panel>
-        <SectionHeading label="Expiry and embeddings" level={2} />
+        <SectionHeading label="Expiry and embeddings" level={3} />
         <div className="mt-2 flex flex-wrap gap-2">
           <Unavailable reason={unavailable}>
             <Button type="secondary" htmlType="button" disabled={busy} onClick={() => void sweep()}>
@@ -173,7 +193,7 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
       <Panel>
         <SectionHeading
           label="Remove an extractor's facts"
-          level={2}
+          level={3}
           caption="For an extractor that wrote wrong graph facts; the memories stay."
         />
         <div className="mt-2 flex flex-wrap items-end gap-2">
@@ -197,7 +217,7 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
         </div>
       </Panel>
       <Panel>
-        <SectionHeading label="Roll back" level={2} caption="Every memory back to how it stood at a time." />
+        <SectionHeading label="Roll back" level={3} caption="Every memory back to how it stood at a time." />
         <div className="mt-2 flex flex-wrap items-end gap-2">
           <DateTimeField
             id="repair-as-of"
@@ -252,7 +272,7 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
         )}
       </Panel>
       <Panel>
-        <SectionHeading label="Snapshot" level={2} caption="The namespace's memories, types and grants as one file." />
+        <SectionHeading label="Snapshot" level={3} caption="The namespace's memories, types and grants as one file." />
         <div className="mt-2 flex flex-wrap gap-2">
           <Unavailable reason={unavailable}>
             <Button

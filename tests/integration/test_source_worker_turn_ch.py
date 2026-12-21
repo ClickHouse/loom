@@ -17,7 +17,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import seed_namespaces, unique_org
 
 WORKER = "sa:fleet:scout"
 HOME = "fleet-scout"
@@ -33,42 +33,62 @@ def _post(base: str, token: str, op: str, body: dict[str, Any]) -> httpx.Respons
 
 
 def _assigned(
-    base: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any, label: str
+    base: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    label: str,
+    **assignment: Any,
 ) -> tuple[str, str]:
     """A fresh org whose agent `scout` has its home and one source assigned to it: the
     org and the worker subject's token. The org is named to `worker_source_org`, which
     removes the assignment's registry row when the test ends."""
     org = worker_source_org(unique_org(label))
-    ch_client.insert(
-        "loom.namespaces",
-        [[org, HOME, WORKER, ["machine:fleet"]]],
-        column_names=["org", "namespace", "owner_email", "tags"],
+    _assign_notes(base, mint_test_token, ch_client, org, WORKER, HOME, **assignment)
+    return org, mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject=WORKER)
+
+
+def _assign_notes(
+    base: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    org: str,
+    worker: str,
+    namespace: str,
+    **assignment: Any,
+) -> None:
+    """`namespace` of `org`, the home of the agent whose subject is `worker`, holding the
+    source `notes` assigned to that agent: two selected pages, or what `assignment`
+    names in their place."""
+    seed_namespaces(
+        ch_client,
+        [{"org": org, "namespace": namespace, "owner_email": worker, "tags": ["machine:fleet"]}],
     )
     ch_client.insert(
         "loom.namespace_grants",
-        [[org, HOME, WORKER, "admin", WORKER, 1]],
+        [[org, namespace, worker, "admin", worker, 1]],
         column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
     )
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(org=org, namespaces=[namespace], roles=["admin"], subject=HOST)
     made = _post(
         base,
         host,
         "knowledge.source.worker_assign",
         {
             "org": org,
-            "namespace": HOME,
+            "namespace": namespace,
             "name": "notes",
-            "worker_subject": WORKER,
+            "worker_subject": worker,
             "reader": "pages",
             "ref": "notes-1",
             "generation": 1,
             "profile_digest": DIGEST,
             "selection": "selected",
             "items": [{"id": "page-1"}, {"id": "page-2"}],
+            **assignment,
         },
     )
     assert made.status_code == 200, made.text[:300]
-    return org, mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject=WORKER)
 
 
 def _claimed(base: str, worker: str, org: str) -> dict[str, Any]:
@@ -213,6 +233,254 @@ def test_claim_commit_and_list_agree(
         assert secret not in text
 
 
+def test_a_partial_listing_reads_reader_bound(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when the list shows no cut reason for a turn whose listing goes on, keeps
+    one after the listing completed, or shows another word than the rate limit for a
+    turn the upstream limited."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-cut"
+    )
+    viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    at = {"org": org, "namespace": HOME, "name": "notes"}
+    commit = "knowledge.source.worker.commit"
+    assert _shown(control_plane_url, viewer, org)["cut_reason"] == ""
+
+    def end(claim: str, **outcome: Any) -> dict[str, Any]:
+        """The sync block a viewer is shown once the turn's last commit landed."""
+        body = {**at, "claim": claim, "seq": 1, "done": True, **outcome}
+        ended = _post(control_plane_url, worker, commit, body)
+        assert ended.status_code == 200, ended.text[:300]
+        return _shown(control_plane_url, viewer, org)
+
+    first = _claimed(control_plane_url, worker, org)
+    sync = end(first["claim"], listing="partial")
+    assert (sync["status"], sync["reason"], sync["cut_reason"]) == ("importing", "", "reader_bound")
+
+    # A listing that goes on is due at once, and the turn that completes it clears the word.
+    second = _claimed(control_plane_url, worker, org)
+    sync = end(second["claim"], listing="complete")
+    assert (sync["status"], sync["cut_reason"]) == ("ok", "")
+
+    writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
+    asked = _post(control_plane_url, writer, "knowledge.source.sync_now", at)
+    assert asked.status_code == 200, asked.text[:300]
+    third = _claimed(control_plane_url, worker, org)
+    sync = end(third["claim"], listing="partial", error="rate_limited")
+    assert (sync["status"], sync["reason"], sync["cut_reason"]) == (
+        "failed",
+        "rate_limited",
+        "rate_limited",
+    )
+
+
+def test_absence_cut_is_refused_where_no_check_ran_and_shown_after_one(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a commit that sets `absence_cut` is not refused with a 422 over HTTP
+    without `done` and `listing: complete`, or on a `selected` source, whose listing runs
+    no absence check, or when such a commit writes the source's state, or when the last
+    commit of a `listed` source's full listing that carries it does not leave
+    `absence_check` as the cut reason a viewer is shown."""
+    commit = "knowledge.source.worker.commit"
+
+    def full_turn(selection: str, item: str) -> tuple[str, str, dict[str, Any]]:
+        """A fresh org whose source of `selection` names `item`, its worker's token, and
+        the last commit of the full turn the worker claimed on it."""
+        org, worker = _assigned(
+            control_plane_url,
+            mint_test_token,
+            ch_client,
+            worker_source_org,
+            f"worker-absence-{selection}",
+            selection=selection,
+            items=[{"id": item}],
+        )
+        turn = _claimed(control_plane_url, worker, org)
+        assert turn["source"]["full"] is True
+        at = {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"], "seq": 1}
+        return org, worker, {**at, "done": True, "listing": "complete", "counts": {"listed": 2}}
+
+    def refused(worker: str, body: dict[str, Any]) -> None:
+        answer = _post(control_plane_url, worker, commit, {**body, "absence_cut": True})
+        assert answer.status_code == 422, answer.text[:300]
+        assert "absence_cut: only with `done`" in answer.json()["detail"]["message"]
+
+    def shown(org: str) -> dict[str, Any]:
+        viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+        return _shown(control_plane_url, viewer, org)
+
+    org, worker, last = full_turn("selected", "page-1")
+    refused(worker, last)
+    assert shown(org)["status"] == ""
+
+    org, worker, last = full_turn("listed", "space-1")
+    for bad in ({"done": False}, {"listing": "partial"}):
+        refused(worker, {**last, **bad})
+    assert shown(org)["status"] == ""
+    ended = _post(control_plane_url, worker, commit, {**last, "absence_cut": True})
+    assert ended.status_code == 200, ended.text[:300]
+    sync = shown(org)
+    assert (sync["status"], sync["cut_reason"]) == ("ok", "absence_check")
+
+
+def test_the_readers_report_of_a_done_commit_is_shown_to_every_viewer(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when the reader's options and counts a turn's last commit sent are not what
+    `knowledge.source.list` and `inspect` show a viewer, when an earlier commit of the
+    turn stores them, or when a commit over their bound, or one that names the source of
+    the same name in another namespace, writes anything."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-report"
+    )
+    viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    at = {"org": org, "namespace": HOME, "name": "notes"}
+    commit = "knowledge.source.worker.commit"
+    options = {
+        "follow_redirects": "same_origin",
+        "markdown_alternate": {"mode": "suffix", "suffix": ".md"},
+        "drop_leading_blockquote_prefix": False,
+    }
+    stats = {"markdown_stored": 2, "redirects_followed": 1}
+
+    def entry(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        answer = _post(control_plane_url, viewer, op, body)
+        assert answer.status_code == 200, answer.text[:300]
+        if op == "knowledge.source.list":
+            (source,) = answer.json()["sources"]
+            return dict(source)
+        return dict(answer.json())
+
+    turn = _claimed(control_plane_url, worker, org)
+    report = {"reader_options": options, "reader_stats": stats}
+    step = _post(
+        control_plane_url, worker, commit, {**at, "claim": turn["claim"], "seq": 1, **report}
+    )
+    assert step.status_code == 200, step.text[:300]
+    listed = entry("knowledge.source.list", {"org": org, "namespace": HOME})
+    assert (listed["reader_options"], listed["sync"]["reader_stats"]) == (None, {})
+
+    last = {**at, "claim": turn["claim"], "seq": 2, "done": True, "listing": "complete"}
+    over = {f"k{n}": {"a": "x" * 200, "b": "x" * 200} for n in range(16)}
+    refused = _post(control_plane_url, worker, commit, {**last, "reader_options": over})
+    assert refused.status_code == 422, refused.text[:300]
+    assert "x" * 200 not in refused.text
+    # Another agent's home holds a source of the same name, and the worker subject's token
+    # also writes there: the claim of this one is refused for it.
+    other = "fleet-x"
+    _assign_notes(control_plane_url, mint_test_token, ch_client, org, "sa:fleet:x", other)
+    wider = mint_test_token(org=org, namespaces=[HOME, other], roles=["writer"], subject=WORKER)
+    elsewhere = _post(control_plane_url, wider, commit, {**last, **report, "namespace": other})
+    assert elsewhere.status_code == 409, elsewhere.text[:300]
+    assert elsewhere.json()["detail"]["code"] == "CLAIM_LOST"
+    assert _shown(control_plane_url, viewer, org)["status"] == ""
+    onlooker = mint_test_token(org=org, namespaces=[other], roles=["viewer"], subject="vera")
+    untouched = _post(
+        control_plane_url, onlooker, "knowledge.source.list", {"org": org, "namespace": other}
+    )
+    assert untouched.status_code == 200, untouched.text[:300]
+    (held,) = untouched.json()["sources"]
+    assert (held["reader_options"], held["sync"]["status"], held["sync"]["reader_stats"]) == (
+        None,
+        "",
+        {},
+    )
+
+    ended = _post(control_plane_url, worker, commit, {**last, **report})
+    assert ended.status_code == 200, ended.text[:300]
+    listed = entry("knowledge.source.list", {"org": org, "namespace": HOME})
+    inspected = entry("knowledge.source.inspect", at)
+    for shown in (listed, inspected):
+        assert (shown["reader_options"], shown["sync"]["reader_stats"]) == (options, stats)
+        assert shown["sync"]["status"] == "ok"
+
+
+def test_a_changed_profile_is_shown_until_a_full_listing_rewrites_its_copies(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when what a turn's field profile did is not shown to a viewer as the sync
+    block's `fields`, when a profile digest that changed with the field profile as it
+    was marks the source `profile_changed`, when a commit naming another field profile
+    does not mark it, when a full listing one of whose turns refused a document clears
+    the mark, the first of the two turns it spans included, when a full listing that
+    refused none keeps it, or when a caller of another namespace is shown any of it."""
+    base = control_plane_url
+    org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "field-profile")
+    viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    admin = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
+    at = {"org": org, "namespace": HOME, "name": "notes"}
+    commit = "knowledge.source.worker.commit"
+    counts = {"listed": 2, "uploaded": 1, "fields_dropped": 6, "redactions_domain": 2}
+    kept, narrower = "c" * 64, "d" * 64
+
+    turn = _claimed(base, worker, org)
+    last = {**at, "claim": turn["claim"], "seq": 1, "done": True, "listing": "complete"}
+    sent = {**last, "counts": {**counts, "profile_refused": 1}, "fields_digest": kept}
+    ended = _post(base, worker, commit, sent)
+    assert ended.status_code == 200, ended.text[:300]
+    sync = _shown(base, viewer, org)
+    assert sync["fields"] == {"dropped": 6, "redactions": {"domain": 2}, "refused": 1}
+    assert sync["unconverted_reasons"] == {"profile_refused": 1}
+    assert sync["profile_changed"] is False
+
+    def assign(digest: str) -> None:
+        moved = _post(
+            base,
+            admin,
+            "knowledge.source.worker_assign",
+            {
+                **at,
+                "worker_subject": WORKER,
+                "reader": "pages",
+                "ref": "notes-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}, {"id": "page-2"}],
+            },
+        )
+        assert moved.status_code == 200 and moved.json()["changed"], moved.text[:300]
+
+    def full_turn(digest: str, fields: str, listing: str = "complete", **sent: Any) -> None:
+        asked = _post(base, writer, "knowledge.source.sync_now", {**at, "full": True})
+        assert asked.status_code == 200, asked.text[:300]
+        poll = {"org": org, "readers": ["pages"], "profile_digests": [digest]}
+        claimed = _post(base, worker, "knowledge.source.worker.claim", poll)
+        assert claimed.status_code == 200 and claimed.json()["status"] == "claimed", claimed.text[
+            :300
+        ]
+        assert claimed.json()["source"]["full"] is True
+        body = {**last, "claim": claimed.json()["claim"], "listing": listing, "counts": sent}
+        assert _post(base, worker, commit, {**body, "fields_digest": fields}).status_code == 200
+
+    # A digest pinned again with the field profile as it was sends nothing again.
+    repinned = DIGEST[:-1] + "c"
+    assign(repinned)
+    full_turn(repinned, kept, **counts)
+    assert _shown(base, viewer, org)["profile_changed"] is False
+
+    # A listing of two turns whose first refused a record leaves a copy as it was made.
+    changed = DIGEST[:-1] + "d"
+    assign(changed)
+    full_turn(changed, narrower, "partial", **counts, profile_refused=1)
+    assert _shown(base, viewer, org)["profile_changed"] is True
+    full_turn(changed, narrower, **counts)
+    assert _shown(base, viewer, org)["profile_changed"] is True
+    full_turn(changed, narrower, **counts)
+    sync = _shown(base, viewer, org)
+    assert sync["profile_changed"] is False
+    assert sync["fields"] == {"dropped": 6, "redactions": {"domain": 2}, "refused": 0}
+
+    # A caller of another namespace is refused the list, so none of the block.
+    stranger = mint_test_token(org=org, namespaces=["elsewhere"], roles=["viewer"], subject="eve")
+    listed = _post(base, stranger, "knowledge.source.list", {"org": org, "namespace": HOME})
+    assert listed.status_code == 403, listed.text[:300]
+    assert "fields" not in listed.text and "profile_changed" not in listed.text
+
+
 def test_two_concurrent_claims_give_one_turn(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
@@ -289,7 +557,7 @@ def test_a_claim_by_another_subject_answers_as_missing(
 async def test_a_claim_reads_only_the_callers_home(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when a claim's read of the registry or of the sync states is not bounded to
+    """Fails when a claim's read of the registry or of the sync-state table is not bounded to
     the caller's own `(org, namespace)` key range."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     from server.auth.context import current_auth_var
@@ -330,9 +598,9 @@ async def test_a_claim_reads_only_the_callers_home(
         for r in reads
         if {"loom.knowledge_sources", "loom.code_index_state"} & set(r["tables"])
     ]
-    # The registry rows, their states, the retirement entry of the one due source, and
-    # that source's state once more under its turn lease.
-    assert len(scoped) == 4, scoped
+    # The registry rows, their states, the due source's retirement entry and, under its
+    # turn lease, its state once more and its exclusion list.
+    assert len(scoped) == 5, scoped
     for query in scoped:
         assert f"(org = '{org}') AND (namespace = '{HOME}')" in query, query
 
@@ -533,10 +801,12 @@ def test_a_reader_of_the_shared_namespace_finds_a_service_workers_copy(
     org = worker_source_org(unique_org("worker-service"))
     # A registered shared namespace with a tag of its own, one with no directory row,
     # and an agent's home as its trust leaves it.
-    ch_client.insert(
-        "loom.namespaces",
-        [[org, docs, "lead@example.com", ["team"]], [org, HOME, WORKER, ["machine:fleet"]]],
-        column_names=["org", "namespace", "owner_email", "tags"],
+    seed_namespaces(
+        ch_client,
+        [
+            {"org": org, "namespace": docs, "owner_email": "lead@example.com", "tags": ["team"]},
+            {"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]},
+        ],
     )
     host = mint_test_token(org=org, namespaces=[docs, ops, HOME], roles=["admin"], subject=HOST)
     op = "knowledge.source.worker_assign"
@@ -694,6 +964,7 @@ def test_a_hit_of_an_uploaded_document_names_its_source(
     assert (hit["title"], hit["source_link"]) == ("Tide tables", link)
     assert hit["synced_from"] == {
         "name": "notes",
+        "kind": "pages",
         "document_id": "page-1",
         "synced_at": "",
         "uploaded_by": WORKER,
@@ -767,6 +1038,116 @@ def test_a_hit_of_an_uploaded_document_names_its_source(
     assert resaved.json()["detail"]["code"] == "SOURCE_METADATA_LOCKED"
     after = _hit(control_plane_url, member, org, query, uri)
     assert (after["synced_from"], after["source_link"]) == (before, link)
+
+
+def _copy_row(ch_client: Any, org: str, uri: str) -> dict[str, Any]:
+    """Every column of the live document row at `uri`."""
+    (row,) = ch_client.query(
+        "SELECT * FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
+        "AND superseded_at IS NULL",
+        parameters={"org": org, "ns": HOME, "uri": uri},
+    ).named_results()
+    return dict(row)
+
+
+def _chunk_rows(ch_client: Any, org: str, uri: str) -> int:
+    """How many chunk rows `uri` holds, live or retired."""
+    ((count,),) = ch_client.query(
+        "SELECT count() FROM loom.chunks "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
+        parameters={"org": org, "ns": HOME, "uri": uri},
+    ).result_rows
+    return int(count)
+
+
+def test_a_new_revision_of_the_same_text_writes_one_row_and_keeps_the_chunks(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when an upload of a new revision of a document whose title, text and tags
+    did not change writes a chunk row or retires the copy's chunks, when its row does
+    not name the upload's revision and link, loses the date the copy held or differs in
+    another column, when the page of stored copies does not list the copy as searchable
+    at the new revision, when a member's search no longer finds it, when the same
+    upload repeated writes again, when a changed tag keeps the old chunks, or when a
+    new revision that differs from the copy only in spacing keeps the copy's text."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-same-text"
+    )
+    member = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    at = {"org": org, "namespace": HOME}
+    mine = {**at, "name": "notes", "claim": _claimed(control_plane_url, worker, org)["claim"]}
+    # Line ends, a tab and spaces at the end: the copy is compared as it is stored.
+    text = "# Slipway rota\r\n\r\nThe thistlewharf winch is greased\ton the first tide.  \n"
+    query = "thistlewharf winch first tide"
+    sent = {"tags": ["label:slipway"], "title": "Slipway rota"}
+
+    def put(content: str = text, **fields: Any) -> dict[str, Any]:
+        answer = _post(
+            control_plane_url,
+            worker,
+            "knowledge.source.worker.put",
+            {**mine, **_upload("page-1", content, **{**sent, **fields})},
+        )
+        assert answer.status_code == 200, answer.text[:300]
+        return dict(answer.json())
+
+    first = put(
+        modified_at="2026-02-27T10:00:00+02:00", source_link="https://pages.example.com/page-1"
+    )
+    uri = first["source_uri"]
+    assert first["status"] == "stored"  # the sentinel: the copy and its chunks are written
+    before = _copy_row(ch_client, org, uri)
+    chunk_rows = _chunk_rows(ch_client, org, uri)
+    assert chunk_rows > 0 and _live_chunk_versions(ch_client, org, uri) == [before["version"]]
+
+    moved = "https://pages.example.com/slipway/page-1"
+    again = put(revision="r2", modified_at="2026-03-01T09:30:00+00:00", source_link=moved)
+    assert again == {"status": "unchanged", "source_uri": uri}
+    # One document row and nothing else: no chunk row, and the copy's chunks still live.
+    assert _chunk_rows(ch_client, org, uri) == chunk_rows
+    assert _live_chunk_versions(ch_client, org, uri) == [before["version"]]
+    after = _copy_row(ch_client, org, uri)
+    assert after["version"] > before["version"]
+    assert json.loads(after["metadata"]) == {
+        **json.loads(before["metadata"]),
+        "source_revision": "r2",
+        "source_link": moved,
+    }
+    assert json.loads(after["metadata"])["source_modified_at"] == "2026-02-27T08:00:00+00:00"
+    carried = [column for column in before if column not in ("metadata", "version")]
+    assert {c: after[c] for c in carried} == {c: before[c] for c in carried}
+
+    # The worker's next listing finds the copy at the new revision, a member still finds
+    # its text, and the hit names the upload's link.
+    stored = _post(control_plane_url, worker, "knowledge.source.worker.stored", mine)
+    assert stored.status_code == 200, stored.text[:300]
+    (item,) = stored.json()["items"]
+    assert (item["document_id"], item["revision"], item["searchable"]) == ("page-1", "r2", True)
+    assert item["content_sha256"] == before["content_sha256"]
+    hit = _hit(control_plane_url, member, org, query, uri)
+    assert (hit["title"], hit["source_link"]) == ("Slipway rota", moved)
+    # The same upload again writes nothing.
+    assert put(revision="r2", source_link=moved) == {"status": "unchanged", "source_uri": uri}
+    assert _copy_row(ch_client, org, uri)["version"] == after["version"]
+
+    # A changed tag is stored on the row and on new chunks, and the old ones are retired.
+    retagged = put(revision="r3", tags=["label:slipway", "state:open"], source_link=moved)
+    assert retagged == {"status": "stored", "source_uri": uri}
+    last = _copy_row(ch_client, org, uri)
+    assert last["tags"][3:] == ["label:slipway", "state:open"]
+    assert _live_chunk_versions(ch_client, org, uri) == [last["version"]]
+    assert _chunk_rows(ch_client, org, uri) > chunk_rows
+    assert _hit(control_plane_url, member, org, query, uri)["source_uri"] == uri
+
+    # A new revision that differs from the copy only in spacing has the copy's hash and
+    # another text: it is stored whole, as sent.
+    respaced = text.replace("is greased", "is  greased")
+    spaced = put(respaced, revision="r4", tags=["label:slipway", "state:open"], source_link=moved)
+    assert spaced == {"status": "stored", "source_uri": uri}
+    final = _copy_row(ch_client, org, uri)
+    assert (final["content"], final["content_sha256"]) == (respaced, last["content_sha256"])
+    assert _live_chunk_versions(ch_client, org, uri) == [final["version"]]
 
 
 @pytest.mark.parametrize(

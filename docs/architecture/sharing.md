@@ -22,14 +22,14 @@ flowchart LR
   `loom.collections` naming its parent. `collection.create` makes one (the creator holds
   `admin`), `collection.move` puts it under another collection or detaches it,
   `collection.list` lists the ones the caller can read, each with the caller's role there
-  and its title and description (the dashboard's Library shows them). With
+  and its title and description (the dashboard's Documents page shows them). With
   `include_document_counts=true`, each returned collection also carries its direct live
   document count, excluding child collections. Counts read the same current document
   metadata as `knowledge.list`, which can lag a commit awaiting publication. Without
   that option, `document_count` is null. Only namespaces authorized for the returned
   page are counted, in one grouped query.
   `collection.delete` takes one out of the directory and the tree (its children become
-  top-level) once a purging erasure of it has taken what it holds off disk
+  top-level) once an erasure of it has taken what it holds off disk
   (`namespace.delete` refuses a collection). A
   deleted collection's name is never used again, and no grant reaches it any more. A
   document lives in one collection and follows its grants from the moment it is written;
@@ -39,9 +39,9 @@ flowchart LR
   `kind = 'collection'` from its directory row; a `col-` name with no row takes
   `collection`, or `personal` for `col-me-…`, from its reserved prefix, so it still reads
   as a collection. Each `list_mine` row also carries the directory's `title`. A refusal
-  on a collection says "cannot access the collection org/name", chosen by the prefix
+  on a collection says "cannot access the collection 'org/name'", chosen by the prefix
   alone, so it reads the same whether or not the collection exists. The dashboard never
-  shows a collection as a namespace: the Library lists them, the token form and Flow give
+  shows a collection as a namespace: the Documents page lists them, the token form and Flow give
   them a Collections heading of their own, and admin Users tags each grant on one inline
   ("collection Research · writer"), each by its title, and another person's own collection
   as "personal collection".
@@ -133,7 +133,7 @@ visibility or login state. `namespace.register` refuses collection names. Budget
 and admission guards read the same directory columns for collections as for other
 namespaces; the operation changes no spend events or enforcement thresholds. Both
 adjacent builds read the same stored fields, so the operation requires no schema change.
-The Library's collection menu provides the same budget controls.
+The Documents page's collection menu provides the same budget controls.
 
 ## Identity
 
@@ -161,13 +161,15 @@ signed claim because an agent's grants widen what the request reaches; the servi
 decides who may use which agent before it signs one in, so Loom keeps no copy of that.
 
 An issuer's `orgs` are exact names or `prefix*` patterns, never `*`: one issuer serves the
-orgs of its own deployment, and a stolen key reaches no other. A `jwks_url` is fetched by
-every process at boot and every `LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS` (5 min); a failed
-fetch keeps the last keys, and until the first fetch lands the issuer's tokens are
-answered 503, never admitted, and its fetch is retried every 2 s. A key is never both an
-end user's and a federated one (`LOOM_JWT_PUBLIC_KEYS_JSON`), compared by key, not kid: a
-federated key verifies Loom-shaped tokens. An issuer rotates by publishing the new key one
-refresh before it signs with it.
+orgs of its own deployment, and a stolen key reaches no other. A process fetches a
+`jwks_url` at the first token it sees from the issuer, and again at a use past
+`LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS` (5 min) while the old keys serve; a token whose
+`kid` the keys lack fetches again at most every 30 s, so a key the issuer rotates in
+verifies within that. When a fetch fails the last keys serve until
+`LOOM_IDENTITY_PROVIDER_KEYS_STALE_S` after the last fetch that worked; with none, the
+issuer's tokens are answered 503, never admitted (`server/auth/issuer_keys.py`). A key is
+never both an end user's and a federated one (`LOOM_JWT_PUBLIC_KEYS_JSON`), compared by key,
+not kid: a federated key verifies Loom-shaped tokens.
 
 Ids are lowercase (`server/core/principals.py`), so two spellings never name one user; a
 SCIM member is the service's own lowercase user id, not an identity provider's. Of the
@@ -178,7 +180,8 @@ An end-user token is served by the op endpoint and `knowledge.download`; MCP, `/
 the admin routes and the task watch refuse it (403). A trusted caller
 (`LOOM_TRUSTED_CALLERS`) acts for Loom subjects only and cannot assert a subject spelled
 like a grant principal (`user:`, `group:`, `agent:`, `everyone`, in any case, bare or
-after a `/`). One user is cut off by revoking their tokens (`loom revoke-token --subject
+after a `/`), nor `-`, which stands for no caller. One user is cut off by revoking their
+tokens (`loom revoke-token --subject
 <org>/user:<id>`, the org named: `user:<id>` names one person per org, so a bare id
 revokes no end user's token) and grants, or by erasing them. `/oauth/revoke` revokes
 nothing for an end-user token: its `jti` is its issuer's to choose, and the revocation
@@ -246,7 +249,7 @@ The server sends mail when `smtp_url`, `mail_from` and `public_base_url` are set
 only to an address an account of the namespace's org signs in with, whatever its domain.
 An invitation goes to a password account's address (its `contact_email`,
 `namespaces.holds_login_email`); a person granted at once by a verified email is sent a
-notice that links to the page that shows the namespace: the Library for a collection,
+notice that links to the page that shows the namespace: Documents for a collection,
 Repositories for a code namespace, the bug board for a tracker namespace, Memories for
 any other. Any other address gets no email: Loom knows no one there, and the inviter
 passes the link on.
@@ -265,11 +268,14 @@ dashboard. A request that reads the mail limits answers once its emails are sent
 
 A namespace with no live admin grant (registered by a first write, which writes no grant,
 or left by an erased account's revoked grants) has no admin to decide a request. Its
-requests wait on the org's admins, the principals who can already adopt it
-(`/v1/admin/namespace.adopt`). `grants.pending_for_me` reads them in the same statement as
-the requests in the namespaces the caller administers, one pass over the org's grants that
-counts each namespace's live admins, when the caller holds `org_admin` (a platform admin
-too) on a token with no per-namespace roles. The statement leaves out the namespaces the
+requests wait on whoever the gate admits as its admin: the org's admins, the principals
+who can already adopt it (`/v1/admin/namespace.adopt`), and a flat `admin` token whose
+claim covers it, which `grants.approve` admits there as it does on every namespace of
+that claim. `grants.pending_for_me` reads them in the same statement as the requests in
+the namespaces the caller administers, one pass over the org's grants that counts each
+namespace's live admins, when the caller holds `admin` or above (an org admin, a platform
+admin) on a token with no per-namespace roles. The list names every request on such a
+namespace that its reader can decide, so the one who can approve it is told it exists. The statement leaves out the namespaces the
 directory restricts, those whose directory row is inactive or missing and, for a claim
 that names namespaces, those it does not name, except where a platform admin's own
 authority reaches past the claim (a `write_namespaces` claim still holds it); the
@@ -381,6 +387,18 @@ entry read at the last watermark it saw. The 10 s grant-cache TTL stays as a bac
 for a watermark row that was never written, and for grant changes made by a build that
 predates the table during a rolling upgrade.
 
+Under the Postgres authority the counts are generations in `loom.cache_generations`, one row
+per org and kind, which each web process hears on a session of its own instead of polling,
+with the same stale bound ([storage layout](storage-layout.md#cache-generations)).
+
+Under the Postgres authority, a search over the caller's namespaces takes the namespaces
+its grants add from the cached grant maps the gate decides on; a ClickHouse-only
+deployment reads them on each request. A grant revoked or made in another process
+therefore changes that list when this process drops the map, not at the next request. A
+revoke does so for every flat or delegated token. A new grant does so only where the gate
+admits the namespace without that grant, since elsewhere the gate decides the new grant on
+the same map. With auth off, which runs no gate, both do.
+
 A collection's name, not a lookup, decides that it is one, so a namespace that already
 used the `col-` prefix admits only a platform admin after the upgrade; the server logs the
 active ones at boot.
@@ -427,8 +445,12 @@ and on its next use. On the 48,000-collection tenant (5,000 users, 200 groups of
 | a group  | the org's groups                               | 200       | 2 ms  |
 | the tree | the org's tree                                 | 48,000    | 8 ms  |
 
-A grant map read scans the org's grants: `loom.namespace_grants` is ordered by namespace,
-not by subject, and a skip index on the subject prunes nothing at this granule size.
+Under ClickHouse-only a grant map read scans the org's grants: `loom.namespace_grants` is
+ordered by namespace, not by subject, and a skip index on the subject prunes nothing at
+this granule size. Under the Postgres authority it reads the subject's rows alone, on the
+head's `(lower(subject), org)` index. There a group change re-reads, per principal that
+asks, the groups listing that principal, on the member rows' `(org, member)` index, in
+place of the org's groups, and the tree comes from its head.
 
 ## Erasure
 
@@ -440,12 +462,11 @@ and `knowledge.search` returns all of them on each hit and filters on the sessio
 class. A rewrite of the same text keeps them; new text, or a new original, takes the
 writer's.
 
-A user erasure (`scope_type = user_id`) supersedes the documents and chunks that user
-wrote in any namespace of the org (an end-user token, or a token minted with
-`--read-user-id`, stamps its `user_id`), or, with `purge`, deletes every
-version of them from disk, after superseding another writer's versions that one of theirs
-replaced, so none reads as live again. It deletes their uploaded originals that no other
-writer's live document shares (each upload by an end user is recorded in
+A user erasure (`scope_type = user_id`) deletes every version of the documents and chunks
+that user wrote in any namespace of the org (an end-user token, or a token minted with
+`--read-user-id`, stamps its `user_id`), after superseding another writer's versions that
+one of theirs replaced, so none reads as live again. It deletes their uploaded originals
+that no other writer's live document shares (each upload by an end user is recorded in
 `loom.blob_uploads`, because the document version that named it may have been replaced and
 merged away since), revokes and then deletes every grant naming `user:<id>`, blanks their
 id as the issuer of the grants they gave others (those grants stay) and as the maker of
@@ -456,7 +477,8 @@ personal collection: it goes only with its user's erasure). An accept or an invi
 already past its maker check as that step runs can still write their id, as a grant's
 issuer or an invitation's maker, as a `grants.create` in flight can; such a link admits
 nobody, since the step revokes the user's grants first. The request ledger keeps the
-user's calls for cost with their `user:<id>` subject scrubbed, and the user's newest-call
+user's calls for cost with their `user:<id>` subject scrubbed. A call answered to the user
+has its `user:<id>` audience scrubbed and keeps its caller's identity. The user's newest-call
 row is deleted. Deleting a SCIM group revokes the grants that named it, so a group made
 later under the same id starts with none. Collections that hold other writers' documents
 stay: Loom deletes only what its writer asked to delete. `collection.delete` purges what
@@ -557,8 +579,9 @@ One text serves agents and people, so there is no second copy to drift.
   every descendant; resolving at check time from a cached tree costs a walk of at most
   eight parents.
 - **Letting the directory row's owner decide a request on a namespace with no admin.** The
-  owner of a row registered by a first write is whoever wrote first, often a harness or a
-  bot, and holds no admin grant, so it could not approve the request it was shown.
+  owner of a row registered by a first write is the person whose own token wrote first, or
+  nobody for a service account's token, and holds no admin grant, so they could not approve
+  the request they were shown.
 - **Platform admins alone deciding it.** An org run by `org_admin` tokens would have
   nobody, and the deployment's operators would become the inbox of every org's requests.
 - **Filing a request on a restricted namespace with no admin.** Nobody could see or decide

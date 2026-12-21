@@ -6,6 +6,8 @@ import asyncio
 import contextvars
 import json
 import time
+import uuid
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -79,9 +81,11 @@ def world(monkeypatch):
             reads_as_creator=False,
             session_protection=False,
             answer_mirrors=False,
+            traffic_class=None,
         ):
             w.delegated["minted"] = (subject, consumer)
             w.delegated["answer_mirrors"] = answer_mirrors
+            w.delegated["traffic_class"] = traffic_class
             return "answer-token"
 
     async def delegate(parent, **kw):
@@ -104,6 +108,9 @@ def world(monkeypatch):
     monkeypatch.setattr(settings, "assistant_provider", "fake")
     monkeypatch.setattr(settings, "assistant_model", "")
     monkeypatch.setattr(settings, "assistant_price_model", "")
+    # hold() counts nothing under a held cap of 0; pin one so the give-back checks see a
+    # slot taken.
+    monkeypatch.setattr(settings, "tenant_max_concurrent_held", 256)
     monkeypatch.setattr(runtime, "check_authorized", authorized)
     monkeypatch.setattr(runtime, "CachedGate", Gate)
     monkeypatch.setattr(runtime, "_place", lambda *_: "namespace")
@@ -144,14 +151,24 @@ def _answer(
 
 
 def _org_slot(org: str) -> Any:
-    """One of the org's in-flight slots, held as the route holds it for an answer."""
+    """One of the org's held slots, taken as the route takes it for an answer."""
     import contextlib
 
-    from server.core import tenant_slots
+    from server.core import admission, tenant_slots
 
     slots = contextlib.ExitStack()
-    slots.enter_context(tenant_slots.hold(org))
+    with admission.admitted(admission.Admission()) as adm:
+        adm.take(admission.HELD)
+        slots.enter_context(tenant_slots.hold(org))
     return slots
+
+
+def _seed(world: _World, pool: str, n: int) -> None:
+    """Fill `n` of the org's slots in `pool` (`_HELD` or `_IN_FLIGHT`) before a request."""
+    from server.core import tenant_slots
+
+    getattr(tenant_slots, pool)[ORG] = n
+    world.seeded[pool] = n
 
 
 def test_the_answer_token_is_viewer_on_the_namespace_for_one_answer(world: _World) -> None:
@@ -165,7 +182,23 @@ def test_the_answer_token_is_viewer_on_the_namespace_for_one_answer(world: _Worl
         "ends_with_session": True,
         "minted": ("alice", "loom-assistant"),
         "answer_mirrors": False,
+        "traffic_class": None,
     }
+
+
+def test_the_answer_token_carries_the_answers_request_class(world: _World) -> None:
+    """A claimed class decides the answer, and the namespace row would decide its tool
+    calls without one."""
+    from server.observability.traffic_class import SOURCE_CLAIM, set_current_traffic_class
+
+    async def opened(cls: str) -> Any:
+        set_current_traffic_class(cls, SOURCE_CLAIM)
+        return await runtime.open_answer(_caller(), ORG, NS)
+
+    asyncio.run(opened("bench"))
+    assert world.delegated["traffic_class"] == "bench"
+    asyncio.run(opened("background"))
+    assert world.delegated["traffic_class"] == "background"
 
 
 def test_the_cap_check_is_the_assistants_share_and_fails_closed(world: _World) -> None:
@@ -231,13 +264,21 @@ def test_only_the_callers_text_turns_reach_the_agent() -> None:
         {"role": "assistant", "content": "b"},
         {"role": "user", "content": "d"},
     ]
-    with pytest.raises(ValidationError):
-        runtime.admitted_messages([{"role": "assistant", "content": "no question"}])
+    # What to send instead, in plain words.
+    for messages in ([{"role": "assistant", "content": "no question"}], [], [{"role": "user"}]):
+        with pytest.raises(ValidationError) as refused:
+            runtime.admitted_messages(messages)
+        assert refused.value.message == (
+            "send the question as the last message, with role user and some text"
+        )
 
 
 @pytest.fixture
-def client(world: _World, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[dict[str, Any]]]:
-    """POST /v1/assistant/chat/completions on an app of its own, as alice."""
+def client(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[Any, list[dict[str, Any]]]]:
+    """POST /v1/assistant/chat/completions on an app of its own, as alice, behind the
+    admission middleware as in production."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -285,24 +326,75 @@ def client(world: _World, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[di
     # Restore the answer-owned MCP app after each route fixture.
     monkeypatch.setattr(tools, "_app", None)
     routes.attach(app)
-    return TestClient(app), rows
+    from server.core import admission, tenant_slots
+    from server.transport.body_limit import BodyLimitMiddleware
+
+    # The middleware admits an answer to the held process pool, so its org slot is held.
+    app.add_middleware(
+        BodyLimitMiddleware,
+        max_bytes=settings.max_request_bytes,
+        own_limit=(admission.UPLOAD_PATH,),
+    )
+    monkeypatch.setattr(tenant_slots, "_HELD", {})
+    monkeypatch.setattr(tenant_slots, "_IN_FLIGHT", {})
+    world.seeded = {"_HELD": 0, "_IN_FLIGHT": 0}
+    yield TestClient(app), rows
+    # Every request gave back what it took, however it ended.
+    assert admission.reading()["in_use"] == dict.fromkeys(admission.POOLS, 0)
+    for pool, n in world.seeded.items():
+        assert getattr(tenant_slots, pool).get(ORG, 0) == n, pool
 
 
 def test_a_refused_acted_for_caller_is_a_403_with_its_row(
     client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.assistant.app import routes
+    from server.auth.authz import ActedForRefused
 
     async def revoked(*_: Any) -> None:
-        raise PermissionError("the acted-for subject is deactivated")
+        raise ActedForRefused("the acted-for subject is deactivated")
 
     http, rows = client
     monkeypatch.setattr(routes, "check_acted_for", revoked)
     r = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION})
-    assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    detail = r.json()["detail"]
+    assert r.status_code == 403 and detail["code"] == "AUTH_INSUFFICIENT"
+    assert (detail["reason"], detail["outcome"]) == ("subject_refused", "refused")
+    assert detail["next_step"] == "You don't have access to these sources."
     assert "deactivated" not in r.text
     (row,) = rows
     assert row["error_code"] == "AUTH_INSUFFICIENT" and runtime._running == {}
+
+
+def test_an_answer_over_its_orgs_rate_is_refused_before_its_namespace_is_read(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The org's and the credential's buckets come before the default namespace, the
+    acted-for check and the authorization; a refused answer gets its org token back."""
+    from server.assistant.app import routes
+    from server.core import ratelimit
+
+    async def unread(*_: Any) -> str:
+        raise AssertionError("the default namespace was read")
+
+    http, rows = client
+    limiter = ratelimit.get_limiter()
+    limiter.set_org_limit(ORG, "assistant.ask", ratelimit.Limit(capacity=1, rate=1e-9))
+    assert limiter.check_caller(ORG, None, "assistant.ask").allowed
+    monkeypatch.setattr(routes, "default_namespace", unread)
+    r = http.post(ROUTE, headers={"Authorization": "Bearer t"}, json={"messages": QUESTION})
+    assert r.status_code == 429 and r.json()["detail"]["code"] == "RATE_LIMITED"
+    (row,) = rows
+    assert row["error_code"] == "RATE_LIMITED"
+
+    # Refused by its namespace's bucket: the org's token comes back.
+    limiter.reset()
+    limiter.set_org_limit(ORG, "assistant.ask", ratelimit.Limit(capacity=5, rate=1e-9))
+    limiter.set_namespace_limit(NS, "assistant.ask", ratelimit.Limit(capacity=1, rate=1e-9))
+    assert limiter.check(NS, "assistant.ask", org=ORG, org_tier=False).allowed
+    assert http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION}).status_code == 429
+    org = limiter._org_buckets[(ORG, "assistant.ask")]
+    assert org.tokens == pytest.approx(5, abs=0.01)
 
 
 def test_a_refused_on_behalf_of_header_is_a_403(
@@ -366,7 +458,7 @@ def test_a_client_that_went_away_is_its_own_failure(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(routes, "emit_agent_event", lambda **kw: rows.append(kw))
     # In a copy of the context: the row binds a cost accumulator for this test alone.
     contextvars.copy_context().run(
-        lambda: routes._Row(_caller(), ORG, NS).write(asyncio.CancelledError())
+        lambda: routes._Row(_caller(), ORG, NS, "rid-1").write(asyncio.CancelledError())
     )
     (row,) = rows
     assert row["error_code"] == "HTTP_499"
@@ -380,19 +472,33 @@ def test_a_request_past_the_ops_bounds_is_refused() -> None:
         runtime.admitted_messages([{"role": "user", "content": "x" * 20_001}])
 
 
-def test_an_org_at_its_in_flight_limit_is_refused_before_the_stream(
+def test_an_org_at_its_held_share_is_refused_before_the_stream(
     client: Any, world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.core import tenant_slots
 
     http, rows = client
-    monkeypatch.setattr(tenant_slots, "inflight_cap", lambda: 1)
-    monkeypatch.setattr(tenant_slots, "_IN_FLIGHT", {ORG: 1})
+    monkeypatch.setattr(tenant_slots, "held_cap", lambda: 1)
+    _seed(world, "_HELD", 1)
     r = http.post(ROUTE, headers=HEADERS, json={"stream": True, "messages": QUESTION})
     assert r.status_code == 429 and r.json()["detail"]["code"] == "RATE_LIMITED"
     (row,) = rows
     assert row["error_code"] == "RATE_LIMITED" and runtime._running == {}
     assert "minted" not in world.delegated  # refused before a token was made
+
+
+def test_an_org_whose_request_slots_are_all_in_use_still_gets_its_answer(
+    client: Any, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An answer waits in a held slot, so the org's requests cannot crowd it out."""
+    from server.core import tenant_slots
+
+    http, _ = client
+    monkeypatch.setattr(tenant_slots, "inflight_cap", lambda org: 1)
+    _seed(world, "_IN_FLIGHT", 1)
+    r = http.post(ROUTE, headers=HEADERS, json={"stream": True, "messages": QUESTION})
+    assert r.status_code == 200
+    assert r.text.rstrip().endswith("data: [DONE]")
 
 
 def test_an_org_at_its_vector_scan_share_is_refused_before_the_stream(
@@ -518,14 +624,13 @@ def test_an_admission_cancelled_after_the_org_slot_frees_it_and_writes_its_row(
     from starlette.requests import Request
 
     from server.assistant.app import routes
-    from server.core import tenant_slots
+    from server.core import admission, tenant_slots
 
     _, rows = client
-    monkeypatch.setattr(settings, "tenant_max_concurrent_requests", 10)
     held: list[int] = []
 
     async def cancelled(*_: Any) -> runtime.Ticket:
-        held.append(tenant_slots._IN_FLIGHT.get(ORG, 0))  # the org slot is taken by now
+        held.append(tenant_slots._HELD.get(ORG, 0))  # the org slot is taken by now
         raise asyncio.CancelledError
 
     monkeypatch.setattr(runtime, "open_answer", cancelled)
@@ -540,9 +645,16 @@ def test_an_admission_cancelled_after_the_org_slot_frees_it_and_writes_its_row(
         "path": ROUTE,
         "headers": [(k.lower().encode(), v.encode()) for k, v in HEADERS.items()],
     }
+
+    async def run_admitted() -> None:
+        # As the middleware admits it: a held process slot around the route.
+        with admission.admitted(admission.Admission()) as adm:
+            adm.take(admission.HELD)
+            await routes.chat_completions(Request(scope, receive))
+
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(routes.chat_completions(Request(scope, receive)))
-    assert held == [1] and tenant_slots._IN_FLIGHT.get(ORG, 0) == 0
+        asyncio.run(run_admitted())
+    assert held == [1] and tenant_slots._HELD.get(ORG, 0) == 0
     (row,) = rows
     assert row["error_code"] == "HTTP_499"
 
@@ -560,11 +672,13 @@ def test_a_body_that_fails_to_close_still_frees_the_org_slot_and_writes_its_row(
         try:
             yield b"data: {}\n\n"
         finally:
-            raise AssistantUpstreamError("closing the native provider's stream failed")
+            raise AssistantUpstreamError(
+                "closing the native provider's stream failed", reason="model_failed"
+            )
 
     async def run() -> None:
         ticket = await runtime.open_answer(_caller(), ORG, NS)
-        held = routes._Held(ticket, routes._Row(_caller(), ORG, NS), _org_slot(ORG))
+        held = routes._Held(ticket, routes._Row(_caller(), ORG, NS, "rid-1"), _org_slot(ORG))
         response = routes._AnswerStream(body(), held)
 
         async def send(message: dict[str, Any]) -> None:
@@ -578,7 +692,8 @@ def test_a_body_that_fails_to_close_still_frees_the_org_slot_and_writes_its_row(
             await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
 
     asyncio.run(run())
-    assert len(rows) == 1 and tenant_slots._IN_FLIGHT.get(ORG, 0) == 0
+    assert len(rows) == 1
+    assert tenant_slots._HELD.get(ORG, 0) == 0 and tenant_slots._IN_FLIGHT.get(ORG, 0) == 0
 
 
 def test_an_unexpected_error_before_the_stream_leaves_its_row(
@@ -823,6 +938,29 @@ def test_with_auth_off_the_answer_token_stays_a_viewer_where_the_user_holds_admi
         asyncio.run(authz.check_authorized(answer, Role.WRITER, ORG, NS))
 
 
+def test_with_auth_off_the_answers_tool_calls_run_in_the_answers_class(
+    auth_off: SimpleNamespace,
+) -> None:
+    """The auth-off answer is classed by its hint, as a request without a token is; its
+    token carries that class, or its tool calls would be classed by the namespace row."""
+    from server.auth.jwt import verify_token
+    from server.observability.traffic_class import SOURCE_HINT, set_current_traffic_class
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    you = AuthInfo("you", ORG, ("*",), (Role.ADMIN,), False)
+    op = OPERATIONS_BY_NAME["memory.search"]
+
+    async def tool_call_class(cls: str) -> tuple[str, str]:
+        set_current_traffic_class(cls, SOURCE_HINT)
+        answer = verify_token(await runtime.answer_token(you, ORG, NS))
+        target = gates.authz_target(op, org=ORG, namespace=NS, auth=answer)
+        return await gates.traffic_class(op, answer, target, {})
+
+    assert asyncio.run(tool_call_class("bench")) == ("bench", "claim")
+    assert asyncio.run(tool_call_class("background")) == ("background", "claim")
+
+
 def test_a_tool_call_under_an_auth_off_answer_token_provisions_nothing(
     auth_off: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -946,6 +1084,71 @@ def test_a_marked_pre_stream_refusal_keeps_its_first_flag(client, world, native_
     assert world.source_queries == 1 and "minted" not in world.delegated
 
 
+@pytest.mark.parametrize("streamed", [False, True])
+def test_an_answer_runs_under_the_callers_request_id(
+    client, world, native_model, monkeypatch, streamed
+):
+    """Fails when the route answers a valid `X-Request-Id` under an id of its own: the
+    ledger row, the echo, the log lines of the answer's tool calls and the route's
+    ClickHouse statements name the caller's."""
+    from server.assistant.app import routes
+    from server.core.ch import current_query_tag
+    from server.core.logging_config import request_id_var
+
+    seen: dict[str, str | None] = {}
+
+    async def tool(self, name, args):
+        seen["tool"] = request_id_var.get()
+        return {"results": []}
+
+    async def classified(*_a):
+        seen["tag"] = current_query_tag()
+        return "interactive", "namespace"
+
+    monkeypatch.setattr(tools.Tools, "_request", tool)
+    monkeypatch.setattr(routes, "classify", classified)
+    http, rows = client
+    headers = {**HEADERS, "X-Request-Id": "abc-1"}
+    r = http.post(ROUTE, headers=headers, json={"messages": QUESTION, "stream": streamed})
+    assert r.status_code == 200 and r.headers["X-Request-Id"] == "abc-1"
+    (row,) = rows
+    assert row["request_id"] == "abc-1" and row["success"] is True
+    assert seen == {"tool": "abc-1", "tag": "assistant.ask abc-1"}
+
+
+def test_a_refusal_and_a_missing_credential_echo_the_callers_request_id(client, world, monkeypatch):
+    from server.assistant.app import routes
+
+    http, rows = client
+    world.denied = True
+    headers = {**HEADERS, "X-Request-Id": "abc-1"}
+    r = http.post(ROUTE, headers=headers, json={"messages": QUESTION})
+    assert r.status_code == 403 and r.json()["detail"]["reason"] == "no_read"
+    assert r.headers["X-Request-Id"] == "abc-1"
+    (row,) = rows
+    assert row["request_id"] == "abc-1"
+
+    # Refused before the answer has a row, still under the caller's id.
+    monkeypatch.setattr(routes, "verify_bearer_header", AsyncMock(return_value=None))
+    r = http.post(
+        ROUTE, headers={"X-Loom-Namespace": NS, "X-Request-Id": "abc-1"}, json={"messages": []}
+    )
+    assert r.status_code == 401 and r.headers["X-Request-Id"] == "abc-1"
+    assert len(rows) == 1
+
+
+def test_an_invalid_request_id_is_replaced_by_a_fresh_one_per_answer(client, world, native_model):
+    http, rows = client
+    headers = {**HEADERS, "X-Request-Id": "bad id!"}
+    echoed = [
+        http.post(ROUTE, headers=headers, json={"messages": QUESTION}).headers["X-Request-Id"]
+        for _ in range(2)
+    ]
+    assert [row["request_id"] for row in rows] == echoed
+    assert echoed[0] != echoed[1]
+    assert all(str(uuid.UUID(rid)) == rid for rid in echoed)
+
+
 def test_a_source_activated_after_an_ordinary_answer_cannot_add_a_mirror_leg(world):
     from server.auth.context import current_auth_var
     from server.auth.session_protection import request_declaration
@@ -978,12 +1181,34 @@ def test_a_source_activated_after_an_ordinary_answer_cannot_add_a_mirror_leg(wor
     assert runtime._running == {}
 
 
+@pytest.mark.parametrize("protected", [False, True])
+def test_a_mirrored_answer_reads_its_mirrors_only_under_session_protection(world, protected):
+    """The ticket says what its token reads, so the answer's model turns count a mirror's
+    text only where its tools can return it."""
+    from server.auth.session_protection import request_declaration
+    from server.core import request_work
+
+    world.mirror_sources = [{"namespace": NS, "source_id": "source"}]
+    headers = [(b"x-loom-session-protection", b"v1")] if protected else []
+
+    async def run():
+        request_work.begin()
+        with request_declaration({"headers": headers}):
+            ticket = await runtime.open_answer(_caller(), ORG, NS)
+        ticket.release()
+        return ticket
+
+    ticket = asyncio.run(run())
+    assert ticket.mirrored
+    assert ticket.reads_mirrors is world.delegated["answer_mirrors"] is protected
+
+
 @pytest.mark.parametrize("failure", [False, True])
 def test_marked_stream_commits_real_ledger_delivery_before_done(
     world, native_model, monkeypatch, failure
 ):
     from server.assistant.app import routes
-    from server.core import request_tail, request_work
+    from server.core import request_tail, request_work, tenant_slots
     from server.core.diagnostics import codes_only
     from server.observability import events
 
@@ -1010,7 +1235,7 @@ def test_marked_stream_commits_real_ledger_delivery_before_done(
     async def run():
         scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
         with request_work.http_owner(scope):
-            row = routes._Row(_caller(), ORG, NS)
+            row = routes._Row(_caller(), ORG, NS, "rid-1")
             ticket = await runtime.open_answer(_caller(), ORG, NS)
             held = routes._Held(ticket, row, _org_slot(ORG))
             response = routes._AnswerStream(
@@ -1036,6 +1261,7 @@ def test_marked_stream_commits_real_ledger_delivery_before_done(
             assert held.answer.state.spent == pytest.approx(expected)
 
     asyncio.run(run())
+    assert tenant_slots._HELD.get(ORG, 0) == 0 and tenant_slots._IN_FLIGHT.get(ORG, 0) == 0
     assert native_model == ["model", "stream"]
     assert sent[0] == b'data: {"mirrored":true}\n\n'
     assert (b"data: [DONE]\n\n" in sent) is (not failure)
@@ -1045,7 +1271,7 @@ def test_marked_stream_commits_real_ledger_delivery_before_done(
 
 def test_marked_repeated_cancellation_joins_provider_before_its_private_row(world, monkeypatch):
     from server.assistant.app import routes
-    from server.core import request_work
+    from server.core import request_work, tenant_slots
     from server.core.diagnostics import codes_only
     from server.llm import agent as models
     from server.observability import events
@@ -1097,7 +1323,7 @@ def test_marked_repeated_cancellation_joins_provider_before_its_private_row(worl
         monkeypatch.setattr(events, "write_marked_request_event", commit)
         scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
         with request_work.http_owner(scope):
-            row = routes._Row(_caller(), ORG, NS)
+            row = routes._Row(_caller(), ORG, NS, "rid-1")
             ticket = await runtime.open_answer(_caller(), ORG, NS)
             held = routes._Held(ticket, row, _org_slot(ORG))
             response = routes._AnswerStream(
@@ -1133,6 +1359,7 @@ def test_marked_repeated_cancellation_joins_provider_before_its_private_row(worl
             assert not (asyncio.all_tasks() - {asyncio.current_task()})
 
     asyncio.run(run())
+    assert tenant_slots._HELD.get(ORG, 0) == 0 and tenant_slots._IN_FLIGHT.get(ORG, 0) == 0
 
 
 @pytest.mark.parametrize("streamed", [False, True])

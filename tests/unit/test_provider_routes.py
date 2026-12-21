@@ -17,6 +17,7 @@ from server.insights.api.models_provider_setup import (
 from server.insights.app import provider_activation as activation
 from server.insights.app import provider_routes as routes
 from server.insights.app import provider_runtime as runtime
+from server.insights.app.provider_credentials import seal_configuration
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.operations.base import Role
 from server.settings import settings
@@ -90,6 +91,17 @@ def test_retry_passes_only_the_requested_job_id(client, monkeypatch):
     assert client.post("/v1/admin/models/retry", json={"config_id": "invalid"}).status_code == 422
 
 
+def test_discard_passes_only_the_requested_job_id(client, monkeypatch):
+    config_id = uuid4()
+    handler = AsyncMock(return_value=ProviderSaveResult(config_id=str(config_id), state="active"))
+    monkeypatch.setattr(routes, "discard_configuration", handler)
+    response = client.post("/v1/admin/models/discard", json={"config_id": str(config_id)})
+    assert response.status_code == 200
+    assert handler.await_args.args[0].config_id == config_id
+    assert client.post("/v1/admin/models/discard", json={"config_id": "invalid"}).status_code == 422
+    assert client.post("/v1/admin/models/discard", content="{}").status_code == 415
+
+
 def test_retry_refuses_cross_origin_requests(client, monkeypatch):
     handler = AsyncMock()
     monkeypatch.setattr(routes, "retry_configuration", handler)
@@ -111,6 +123,52 @@ def test_status_exposes_only_key_presence(
     assert response.json()["configured_keys"]["openai"] is True
     assert response.json()["version"] == "0"
     assert "test-private-value" not in response.text
+
+
+@pytest.mark.parametrize("provider", ["local", "none"])
+def test_embedding_only_save_keeps_the_environment_llm_on_reload(client, monkeypatch, provider):
+    monkeypatch.setattr(settings, "jwt_secret", "test-signing-secret-at-least-32-chars")
+    model = "custom:3b" if provider == "local" else ""
+    environment = {
+        **routes.environment_settings(),
+        "llm_provider": provider,
+        "llm_model": model,
+    }
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://user:test-secret@localhost/v1")
+    monkeypatch.setattr(routes, "environment_settings", lambda: environment)
+    setup = ProviderSetupInput.model_validate(
+        {"embedding": {"provider": "local", "model": "local"}}
+    )
+    row = {"state": "active", "version": 1, "envelope": seal_configuration(setup, {})}
+    monkeypatch.setattr(routes, "configurations", AsyncMock(return_value=[row]))
+    response = client.get("/v1/admin/models")
+    body = response.json()
+    assert body["source"] == "dashboard" and body["llm_source"] == "environment"
+    assert body["environment_llm_provider"] == provider
+    assert (body["llm_provider"], body["llm_model"]) == (provider, model)
+    assert body["embedding_provider"] == "local" and not body["requires_setup"]
+    assert body["llm_base_url"] == "" and "test-secret" not in response.text
+
+
+def test_status_uses_the_committed_local_server_before_replica_refresh(client, monkeypatch):
+    monkeypatch.setattr(settings, "jwt_secret", "test-signing-secret-at-least-32-chars")
+    root = "http://localhost:8080/v1"
+    setup = ProviderSetupInput.model_validate(
+        {
+            "llm": {"provider": "local", "model": "custom:3b", "base_url": root},
+            "embedding": {"provider": "local", "model": "local"},
+        }
+    )
+    row = {"state": "active", "version": 1, "envelope": seal_configuration(setup, {})}
+    monkeypatch.setattr(routes, "configurations", AsyncMock(return_value=[row]))
+    body = client.get("/v1/admin/models").json()
+    assert body["llm_source"] == "dashboard"
+    assert (body["llm_provider"], body["llm_model"], body["llm_base_url"]) == (
+        "local",
+        "custom:3b",
+        root,
+    )
+    assert not body["requires_setup"]
 
 
 def test_status_allows_embedding_change_on_publishable_storage(client: TestClient) -> None:
@@ -215,9 +273,9 @@ def test_namespace_and_org_roles_cannot_manage_provider_keys(
     monkeypatch.setattr(routes, "require_admin", AsyncMock(return_value=auth))
     assert client.post("/v1/admin/models/validate", json=payload()).status_code == 403
     assert client.post("/v1/admin/models/reset", json={"expected_version": "0"}).status_code == 403
-    assert (
-        client.post("/v1/admin/models/retry", json={"config_id": str(uuid4())}).status_code == 403
-    )
+    for action in ("retry", "discard"):
+        response = client.post(f"/v1/admin/models/{action}", json={"config_id": str(uuid4())})
+        assert response.status_code == 403
 
 
 def test_platform_admin_can_validate(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

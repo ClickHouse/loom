@@ -63,6 +63,7 @@ PERSONAL_NS = personal_name("dev", "someone-else")
         ("IDEMPOTENT_TAKEN_OVER", 503, ("capacity", True)),
         ("ADMISSION_CONTENDED", 503, ("capacity", True)),
         ("PROJECTION_BEHIND", 503, ("capacity", True)),
+        ("MIRROR_BEHIND", 503, ("capacity", True)),
         ("PUBLICATION_PENDING", 503, ("dependency", False)),
         ("POSTGRES_UNAVAILABLE", 503, ("dependency", True)),
         ("POSTGRES_REFUSED", 500, ("internal", False)),
@@ -293,6 +294,35 @@ def test_a_handler_5xx_is_retryable_only_for_an_idempotent_op(
     assert (r.status_code, detail["category"], detail["retryable"]) == (503, category, retryable)
 
 
+def test_a_refusal_that_names_retryable_keeps_it_on_an_op_that_is_not_idempotent(
+    probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write refused before it ran (a working-memory block's lease wait) says so."""
+    from server.core.errors import BackendUnavailableError
+    from server.transport import http as http_mod
+
+    async def _refused(_inp: Any) -> Any:
+        error = BackendUnavailableError("the block is busy")
+        error.extra["retryable"] = True
+        raise error
+
+    ops = [
+        dataclasses.replace(o, handler=_refused, idempotent=False)
+        if o.name == "test.refusal_probe"
+        else o
+        for o in http_mod.ALL_OPERATIONS
+    ]
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", ops)
+    probe["http"] = TestClient(_app_with(http_mod))
+    r = _http(probe).post(
+        FLAT_PATH,
+        json={"org": "acme", "namespace": "team"},
+        headers={"Authorization": "Bearer alice"},
+    )
+    detail = r.json()["detail"]
+    assert (r.status_code, detail["category"], detail["retryable"]) == (503, "dependency", True)
+
+
 def test_an_overload_before_the_handler_stays_retryable_on_any_op(
     probe: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
@@ -359,10 +389,13 @@ def test_the_mcp_screen_refusal_carries_its_class_and_next_step(
         "auth",
         False,
     )
-    from server.operations.registry import OPERATIONS_BY_NAME
 
     text = result["content"][0]["text"]
-    assert OPERATIONS_BY_NAME["namespace.list_mine"].mcp_tool_name in body["next"]
+    for message in (text, body["error"]):
+        assert message.startswith("namespace 'alhpa' is not in your accessible list.")
+    assert "namespace.list_accessible" in body["next"]
+    assert "loom_op" in body["next"]
+    assert "namespace.list_mine" in body["next"]
     # The step comes before the grant advice it tells the caller to check first.
     assert text.index("Next:") < text.index("request a grant from")
     # The class, in words, for a host that shows the model only the text.
@@ -720,3 +753,33 @@ def test_handler_failure_detail_keeps_a_503_retryable_only_on_an_idempotent_op(
         handler_failure_detail({"code": code, "message": "m"}, 503, idempotent), 503
     )
     assert detail["retryable"] is retryable
+
+
+@pytest.mark.parametrize("named", [None, True])
+def test_a_named_5xx_over_mcp_keeps_a_retryable_its_error_set(
+    named: bool | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On an op that is not idempotent a 503 is not retryable, unless the error itself
+    says it was raised before any write."""
+    from server.core.errors import BackendUnavailableError
+    from server.transport import mcp_outcome
+
+    monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", lambda *a, **k: None)
+    error = BackendUnavailableError("the block is busy")
+    if named is not None:
+        error.extra["retryable"] = named
+    out = mcp_outcome._handler_failed(
+        error,
+        9,
+        "loom_working_memory_append",
+        SimpleNamespace(name="working_memory.append", idempotent=False),
+        {},
+        None,
+        None,
+        "rid",
+        "",
+        rl_ns=None,
+        elapsed_ms=1,
+    )
+    data = classify_tool_errors(out)["error"]["data"]
+    assert data["retryable"] is bool(named)

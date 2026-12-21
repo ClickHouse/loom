@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::routes::answered_2xx;
 use crate::{
-    ApiError, CallFailure, CallOptions, CallResult, Client, Error, Integer, KnowledgeIngestInput,
+    CallFailure, CallOptions, CallResult, Client, Error, Integer, KnowledgeIngestInput,
     KnowledgeIngestOptions, KnowledgeIngestOutput, KnowledgeIngestStatusInput,
     KnowledgeIngestStatusOutput, RouteRequest,
 };
@@ -82,6 +83,18 @@ pub struct FileIngestOptions {
     pub description: String,
     pub tags: Vec<String>,
     pub metadata: HashMap<String, Value>,
+    /// An https link to where the document came from, stored and never fetched.
+    ///
+    /// A server that does not know one of the three source fields serves the ingest
+    /// and names it in the `metadata.ignored_args` that
+    /// `knowledge_start_file_ingest_with_options` returns.
+    /// `knowledge_ingest_file_with_options` returns the metadata of its last status
+    /// read, which does not hold the submission's notes.
+    pub source_link: Option<String>,
+    /// When the source last changed, ISO 8601 with an offset.
+    pub source_modified_at: Option<String>,
+    /// `derived`, `external` or `imported` when the content is not the writer's own.
+    pub source_class: Option<String>,
     pub expected_revision: Option<Integer>,
     pub allow_partial: bool,
     pub options: KnowledgeIngestOptions,
@@ -96,6 +109,9 @@ impl Default for FileIngestOptions {
             description: String::new(),
             tags: Vec::new(),
             metadata: HashMap::new(),
+            source_link: None,
+            source_modified_at: None,
+            source_class: None,
             expected_revision: None,
             allow_partial: false,
             options: KnowledgeIngestOptions::default(),
@@ -127,6 +143,21 @@ impl FileIngestOptions {
 
     pub fn metadata(mut self, metadata: HashMap<String, Value>) -> Self {
         self.metadata = metadata;
+        self
+    }
+
+    pub fn source_link(mut self, source_link: impl Into<String>) -> Self {
+        self.source_link = Some(source_link.into());
+        self
+    }
+
+    pub fn source_modified_at(mut self, source_modified_at: impl Into<String>) -> Self {
+        self.source_modified_at = Some(source_modified_at.into());
+        self
+    }
+
+    pub fn source_class(mut self, source_class: impl Into<String>) -> Self {
+        self.source_class = Some(source_class.into());
         self
     }
 
@@ -164,13 +195,23 @@ impl FileIngestOptions {
     }
 
     fn request(&self, upload_id: &str, source_uri: String, title: String) -> KnowledgeIngestInput {
-        let mut request = KnowledgeIngestInput::new(upload_id, source_uri)
+        let mut request = KnowledgeIngestInput::new(source_uri)
+            .upload_id(upload_id)
             .title(title)
             .description(self.description.clone())
             .tags(self.tags.clone())
             .metadata(self.metadata.clone())
             .allow_partial(self.allow_partial)
             .options(self.options.clone());
+        if let Some(link) = &self.source_link {
+            request = request.source_link(link.clone());
+        }
+        if let Some(modified_at) = &self.source_modified_at {
+            request = request.source_modified_at(modified_at.clone());
+        }
+        if let Some(class) = &self.source_class {
+            request = request.source_class(class.clone());
+        }
         if let Some(revision) = &self.expected_revision {
             request = request.expected_revision(revision.clone());
         }
@@ -281,25 +322,30 @@ impl Client {
         filename: impl Into<String>,
         options: KnowledgeUploadOptions,
     ) -> Result<CallResult<KnowledgeUploadOutput>, CallFailure> {
+        let client = self.admitted_client()?;
+        let permit = client.run_permit()?;
         let (org, namespace) = self.file_scope()?;
         let filename = filename.into();
+        let lease = permit.clone();
         let (data, sha256) = tokio::task::spawn_blocking(move || {
+            let _lease = lease;
             let sha256 = format!("{:x}", Sha256::digest(&data));
             (data, sha256)
         })
         .await
         .map_err(Error::FileTask)?;
-        self.request_json_with_options(
-            RouteRequest::post("/v1/knowledge.upload")
-                .query("org", org)
-                .query("namespace", namespace)
-                .query("filename", filename)
-                .query("content_type", options.content_type)
-                .query("sha256", sha256)
-                .bytes("application/octet-stream", data),
-            CallOptions::default(),
-        )
-        .await
+        client
+            .request_json_with_options(
+                RouteRequest::post("/v1/knowledge.upload")
+                    .query("org", org)
+                    .query("namespace", namespace)
+                    .query("filename", filename)
+                    .query("content_type", options.content_type)
+                    .query("sha256", sha256)
+                    .bytes("application/octet-stream", data),
+                CallOptions::default(),
+            )
+            .await
     }
 
     /// Download the stored original, or the server's Markdown for a text document.
@@ -323,25 +369,17 @@ impl Client {
             .into());
         }
         let (org, namespace) = self.file_scope()?;
-        let result = self
-            .request_with_options(
+        let result = answered_2xx(
+            "/v1/knowledge.download",
+            self.request_with_options(
                 RouteRequest::get("/v1/knowledge.download")
                     .query("org", org)
                     .query("namespace", namespace)
                     .query("source_uri", source_uri),
                 options,
             )
-            .await?;
-        if !(200..300).contains(&result.data.status) {
-            return Err(CallFailure {
-                error: Error::Api(Box::new(ApiError::from_response(
-                    result.data.status,
-                    &result.data.headers,
-                    &result.data.bytes,
-                ))),
-                metadata: Some(Box::new(result.metadata)),
-            });
-        }
+            .await?,
+        )?;
         Ok(CallResult {
             data: result.data.bytes,
             metadata: result.metadata,
@@ -365,9 +403,12 @@ impl Client {
         path: impl AsRef<Path>,
         options: FileIngestOptions,
     ) -> Result<CallResult<KnowledgeIngestStatusOutput>, CallFailure> {
-        let (job, mut context) = self.start_file(path.as_ref().to_owned(), &options).await?;
+        let client = self.admitted_client()?;
+        let (job, mut context) = client
+            .start_file(path.as_ref().to_owned(), &options)
+            .await?;
         context.phase = "wait".into();
-        match self
+        match client
             .knowledge_wait_for_ingest_with_options(
                 &job.data.ingestion_id,
                 IngestWaitOptions::default().timeout(options.timeout),
@@ -401,7 +442,9 @@ impl Client {
         path: impl AsRef<Path>,
         options: FileIngestOptions,
     ) -> Result<CallResult<KnowledgeIngestOutput>, CallFailure> {
-        self.start_file(path.as_ref().to_owned(), &options)
+        let client = self.admitted_client()?;
+        client
+            .start_file(path.as_ref().to_owned(), &options)
             .await
             .map(|(job, _)| job)
     }
@@ -411,6 +454,7 @@ impl Client {
         path: PathBuf,
         options: &FileIngestOptions,
     ) -> Result<(CallResult<KnowledgeIngestOutput>, IngestContext), CallFailure> {
+        let permit = self.run_permit()?;
         let mut context = IngestContext::new("prepare");
         let checked = (|| {
             options.validate()?;
@@ -421,18 +465,25 @@ impl Client {
         let filename = checked.map_err(|error| context.fail(error.into()))?;
         let source_uri = options.source_uri.clone();
         let title = options.title.clone();
-        let (read_path, source_uri, title) =
-            tokio::task::spawn_blocking(move || prepare(path, source_uri, title))
-                .await
-                .map_err(Error::FileTask)
-                .and_then(|result| result)
-                .map_err(|error| context.fail(error.into()))?;
+        let lease = permit.clone();
+        let (read_path, source_uri, title) = tokio::task::spawn_blocking(move || {
+            let _lease = lease;
+            prepare(path, source_uri, title)
+        })
+        .await
+        .map_err(Error::FileTask)
+        .and_then(|result| result)
+        .map_err(|error| context.fail(error.into()))?;
         context.phase = "read_file".into();
-        let data = tokio::task::spawn_blocking(move || std::fs::read(read_path))
-            .await
-            .map_err(Error::FileTask)
-            .and_then(|result| result.map_err(Error::FileIo))
-            .map_err(|error| context.fail(error.into()))?;
+        let lease = permit.clone();
+        let data = tokio::task::spawn_blocking(move || {
+            let _lease = lease;
+            std::fs::read(read_path)
+        })
+        .await
+        .map_err(Error::FileTask)
+        .and_then(|result| result.map_err(Error::FileIo))
+        .map_err(|error| context.fail(error.into()))?;
         context.phase = "upload".into();
         let upload = self
             .knowledge_upload_with_options(data, filename, KnowledgeUploadOptions::default())
@@ -467,6 +518,7 @@ impl Client {
         ingestion_id: &str,
         options: IngestWaitOptions,
     ) -> Result<CallResult<KnowledgeIngestStatusOutput>, CallFailure> {
+        let client = self.admitted_client()?;
         let mut context = IngestContext::new("wait");
         context.ingestion_id = Some(ingestion_id.to_owned());
         if options.poll_interval.is_zero() {
@@ -474,7 +526,7 @@ impl Client {
         }
         let start = Instant::now();
         loop {
-            let result = self
+            let result = client
                 .knowledge_ingest_status_with_options(
                     KnowledgeIngestStatusInput::new(ingestion_id),
                     CallOptions::default(),

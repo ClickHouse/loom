@@ -16,6 +16,7 @@ model and the repo function separately can't catch:
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -48,16 +49,25 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     persisted.clear()
     write_tags.clear()
 
-    async def put(kind: str, key: tuple, value: object = None) -> None:
+    async def put(kind: str, key: tuple, value: object = None, *, default: object = None) -> None:
         persisted.append((kind, key, value))
         write_tags.append(current_query_tag())
 
-    async def clear(kind: str, key: tuple) -> None:
+    async def clear(kind: str, key: tuple, *, default: object = None) -> None:
         persisted.append((kind, key, None))
         write_tags.append(current_query_tag())
 
+    async def load() -> dict[str, dict[tuple, object]]:
+        stored: dict[str, dict[tuple, object]] = {}
+        for kind, key, value in persisted:
+            stored.setdefault(kind, {})[key] = value
+        return {
+            kind: {k: v for k, v in rows.items() if v is not None} for kind, rows in stored.items()
+        }
+
     monkeypatch.setattr("server.core.runtime_overrides.put", put)
     monkeypatch.setattr("server.core.runtime_overrides.clear", clear)
+    monkeypatch.setattr("server.core.runtime_overrides.load", load)
     app = FastAPI()
     app.include_router(admin_router)
     app.include_router(org_admin_router)
@@ -137,6 +147,34 @@ def test_schema_status_on_lite_expects_no_analyst_views(client, monkeypatch, tmp
     assert (body["missing"], body["extra"], body["drift"]) == ([], [], False)
 
 
+@pytest.mark.parametrize(
+    ("postgres", "missing"), [(True, []), (False, ["memory_code_link_queue_mv"])]
+)
+def test_schema_status_counts_a_missing_link_queue_view_as_drift_only_in_clickhouse_only(
+    client, monkeypatch, tmp_path, postgres, missing
+):
+    # The Postgres authority drops the view once the code-link worker's first pass has run.
+    from server.core import pg
+    from server.insights.app import admin_routes
+    from server.insights.domain.analysis import EVENT_VIEWS
+
+    (tmp_path / "001_base.sql").write_text(
+        "CREATE TABLE loom.memory (value UInt8);\n"
+        "CREATE TABLE loom.memory_code_link_queue (value UInt8);\n"
+        "CREATE MATERIALIZED VIEW loom.memory_code_link_queue_mv TO loom.memory_code_link_queue"
+        " AS SELECT value FROM loom.memory;"
+    )
+    monkeypatch.setattr(admin_routes, "MIGRATIONS_DIR", tmp_path)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+
+    async def listed():
+        return ["memory", "memory_code_link_queue", "_migration_lock", *EVENT_VIEWS]
+
+    monkeypatch.setattr(admin_repo, "list_loom_tables", listed)
+    body = client.get("/v1/admin/schema.status").json()
+    assert (body["missing"], body["extra"], body["drift"]) == (missing, [], bool(missing))
+
+
 def test_audit_summary_default_window(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -188,6 +226,7 @@ def test_events_tail_filters_thread_through(
         limit: int,
         *,
         orgs: list[str] | None = None,
+        hidden: Any = (),
         filters: dict[str, Any] | None = None,
         operator: bool = False,
     ) -> list[dict[str, Any]]:
@@ -215,6 +254,41 @@ def test_events_tail_filters_thread_through(
     assert captured["limit"] == 5
     assert captured["orgs"] == ["clickhouse"]
     assert captured["filters"] == {"agent": "bot", "success": False}
+
+
+def test_the_tail_types_the_pack_size_and_nulls_the_rest(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pack row's size is not answered as an integer and a map of integers,
+    or a row that recorded no size answers anything but null for both."""
+    from datetime import UTC, datetime
+
+    row = {
+        "ts": datetime(2026, 1, 1, tzinfo=UTC),
+        "org": "clickhouse",
+        "namespace": "home",
+        "agent": "bot",
+        "latency_ms": 12,
+        "success": True,
+        "error_code": "",
+        "request_id": "r",
+        "trace_id": "",
+    }
+    sections = {"other_namespaces": 400, "memories": 310}
+
+    async def fake(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return [
+            {**row, "operation": "context.pack", "pack_tokens": 910, "pack_sections": sections},
+            {**row, "operation": "memory.set", "pack_tokens": None, "pack_sections": {}},
+        ]
+
+    monkeypatch.setattr(admin_repo, "events_tail", fake)
+    r = client.post("/v1/admin/events.tail", json={"org": "clickhouse"})
+    assert r.status_code == 200, r.text
+    pack, other = r.json()["rows"]
+    assert pack["pack_tokens"] == 910 and pack["pack_sections"] == sections
+    assert other["pack_tokens"] is None and other["pack_sections"] is None
 
 
 def test_budget_set_install(
@@ -505,13 +579,13 @@ def test_namespace_adopt_answers_a_restricted_namespace_as_a_missing_one(
     admin of it: adopting it would install one past the restricted gate. It gets
     the very answer a name with no directory row gets, before any write, so the
     answer tells neither apart."""
-    from fastapi import HTTPException
+    from server.core.errors import NamespaceNotFoundError
 
     answers = []
     for namespace in ("repo-secret", "never-registered", "col-u-alice", "just-restricted"):
-        with pytest.raises(HTTPException) as err:
+        with pytest.raises(NamespaceNotFoundError) as err:
             _adopt(monkeypatch, namespace)
-        detail = dict(err.value.detail)  # type: ignore[call-overload]
+        detail = err.value.to_detail()
         detail["message"] = detail["message"].replace(namespace, "<ns>")
         answers.append((err.value.status_code, detail))
     assert answers[0] == answers[1] == answers[2] == answers[3]
@@ -522,12 +596,11 @@ def test_namespace_adopt_with_an_unreadable_classification_answers_not_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Counted as restricted: no answer during an outage tells the names apart."""
-    from fastapi import HTTPException
+    from server.core.errors import NamespaceNotFoundError
 
-    with pytest.raises(HTTPException) as err:
+    with pytest.raises(NamespaceNotFoundError) as err:
         _adopt(monkeypatch, "ops", directory="unreadable")
-    assert err.value.status_code == 404
-    assert err.value.detail["code"] == "NAMESPACE_NOT_FOUND"  # type: ignore[index]
+    assert (err.value.status_code, err.value.code) == (404, "NAMESPACE_NOT_FOUND")
 
 
 def test_a_restricted_namespace_is_never_adopted(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -537,12 +610,13 @@ def test_a_restricted_namespace_is_never_adopted(monkeypatch: pytest.MonkeyPatch
     same grant behind a `*` token gets the 404."""
     from fastapi import HTTPException
 
+    from server.core.errors import NamespaceNotFoundError
+
     with pytest.raises(HTTPException) as err:
         _adopt(monkeypatch, "repo-secret", granted=True, claim=("ops", "repo-secret"))
     assert err.value.status_code == 409
-    with pytest.raises(HTTPException) as err:
+    with pytest.raises(NamespaceNotFoundError):
         _adopt(monkeypatch, "repo-secret", granted=True)
-    assert err.value.status_code == 404
 
 
 def test_an_admitted_adoption_of_a_restricted_namespace_writes_the_access_audit_row(
@@ -550,6 +624,7 @@ def test_an_admitted_adoption_of_a_restricted_namespace_writes_the_access_audit_
 ) -> None:
     from fastapi import HTTPException
 
+    from server.core.errors import NamespaceNotFoundError
     from server.identity.app import namespace_classification as nc
     from server.settings import settings
 
@@ -562,7 +637,7 @@ def test_an_admitted_adoption_of_a_restricted_namespace_writes_the_access_audit_
     monkeypatch.setattr("server.observability.audit.emit", emit)
     monkeypatch.setattr(settings, "restricted_audit_inline", True)
     monkeypatch.setattr(nc, "is_restricted_cached", lambda org, ns: ns == "repo-secret")
-    with pytest.raises(HTTPException):  # refused: nothing was reached
+    with pytest.raises(NamespaceNotFoundError):  # refused: nothing was reached
         _adopt(monkeypatch, "repo-secret", granted=True)
     assert rows == []
     with pytest.raises(HTTPException):  # admitted; the caller's own grant answers 409
@@ -610,21 +685,267 @@ def test_ratelimit_set_writes_the_override_through_and_applies_it_here(
     process applies it at once."""
     from server.core.ratelimit import Limit, get_limiter
 
-    body = {"namespace": "ns-x", "op_class": "memory", "capacity": 3, "rate": 1}
+    # The smallest capacity taken, the one token a call costs. The rate differs, so a route
+    # that swaps the two fails the checks.
+    body = {"namespace": "ns-x", "op_class": "memory", "capacity": 1, "rate": 0.5}
     assert client.post("/v1/admin/ratelimit.set", json=body).status_code == 200
-    assert persisted == [("ratelimit.namespace", ("ns-x", "memory"), {"capacity": 3, "rate": 1})]
-    assert get_limiter()._ns_overrides[("ns-x", "memory")] == Limit(3, 1)
+    stored = {"capacity": 1, "rate": 0.5}
+    assert persisted == [("ratelimit.namespace", ("ns-x", "memory"), stored)]
+    assert get_limiter()._ns_overrides[("ns-x", "memory")] == Limit(1, 0.5)
     clear = {"namespace": "ns-x", "op_class": "memory", "clear": True}
     assert client.post("/v1/admin/ratelimit.set", json=clear).status_code == 200
     assert persisted[-1] == ("ratelimit.namespace", ("ns-x", "memory"), None)
     assert ("ns-x", "memory") not in get_limiter()._ns_overrides
 
 
+def test_tenant_quota_set_writes_the_override_through_and_applies_it_here(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org's own limit reaches every process through loom.runtime_overrides; this
+    process holds the org to it at once, and a clear restores the default."""
+    from server.core import org_quota, pg
+
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    body = {"org": "acme", "unit": "memories", "limit": 50}
+    r = client.post("/v1/admin/tenant_quota.set", json=body)
+    assert r.status_code == 200 and r.json()["previous"] is None
+    assert persisted == [("tenant.quota", ("acme", "memories"), {"limit": 50})]
+    assert write_tags == ["admin.tenant_quota_set"]
+    assert org_quota.limit("acme", "memories") == 50
+    clear = {"org": "acme", "unit": "memories", "clear": True}
+    r = client.post("/v1/admin/tenant_quota.set", json=clear)
+    assert r.status_code == 200 and r.json()["previous"] == 50
+    assert persisted[-1] == ("tenant.quota", ("acme", "memories"), None)
+    # Another process set it: its own view never saw the limit, the stored row did.
+    client.post("/v1/admin/tenant_quota.set", json=body)
+    org_quota.reset()
+    r = client.post("/v1/admin/tenant_quota.set", json=clear)
+    assert r.status_code == 200 and r.json()["previous"] == 50
+    assert org_quota.own_limit("acme", "memories") is None
+    for bad in (
+        {"org": "acme", "unit": "memories", "limit": 0},
+        {"org": "acme", "unit": "bytes", "limit": 5},
+        {"org": "acme", "unit": "memories"},
+        {"org": "acme", "unit": "memories", "limit": 5, "clear": True},
+    ):
+        assert client.post("/v1/admin/tenant_quota.set", json=bad).status_code == 422
+    assert len(persisted) == 4
+    org_quota.reset()
+
+
+def test_tenant_quota_set_on_clickhouse_only_refuses_a_memories_or_documents_limit(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ClickHouse-only deployment holds no memories or documents limit: setting one
+    answers 409 naming the Postgres memory authority and stores nothing, a clear removes the
+    row an earlier build stored, and code_repos is stored and applied as in Postgres
+    mode."""
+    from server.core import org_quota, pg
+    from server.core.errors import PreconditionFailedError
+
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    for unit in ("memories", "documents"):
+        body = {"org": "a", "unit": unit, "limit": 5}
+        with pytest.raises(PreconditionFailedError) as refused:
+            client.post("/v1/admin/tenant_quota.set", json=body)
+        assert refused.value.status_code == 409
+        assert "Postgres memory authority" in refused.value.message
+    assert persisted == [] and org_quota.own_limit("a", "memories") is None
+    for unit in ("memories", "documents"):
+        # The row an earlier build stored.
+        persisted.append(("tenant.quota", ("a", unit), {"limit": 100}))
+        clear = {"org": "a", "unit": unit, "clear": True}
+        r = client.post("/v1/admin/tenant_quota.set", json=clear)
+        assert r.status_code == 200 and r.json()["previous"] == 100
+        assert persisted[-1] == ("tenant.quota", ("a", unit), None)
+    body = {"org": "a", "unit": "code_repos", "limit": 5}
+    assert client.post("/v1/admin/tenant_quota.set", json=body).status_code == 200
+    assert persisted[-1] == ("tenant.quota", ("a", "code_repos"), {"limit": 5})
+    assert org_quota.limit("a", "code_repos") == 5
+    org_quota.reset()
+
+
+def test_tenant_quota_set_stores_every_unit_under_the_postgres_authority(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Postgres commits check the memories and documents limits, so a Postgres
+    deployment stores and applies them as it does code_repos."""
+    from server.core import org_quota, pg
+
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    for unit in ("memories", "documents", "code_repos"):
+        body = {"org": "a", "unit": unit, "limit": 5}
+        assert client.post("/v1/admin/tenant_quota.set", json=body).status_code == 200
+        assert org_quota.limit("a", unit) == 5
+    assert [p[1] for p in persisted] == [("a", "memories"), ("a", "documents"), ("a", "code_repos")]
+    org_quota.reset()
+
+
+def test_tenant_quota_list_answers_each_orgs_limits_beside_its_usage(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every unit of each org named, its own limit as stored and its default, the usage
+    counted and the repositories registered, each read once for every org; a count that is
+    not read is a null usage marked unread, stored limits that are not read are this
+    process's, and the list still answers."""
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import repo_registry
+    from server.core import org_quota, pg
+    from server.settings import settings
+
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(settings, "org_default_max_documents", 1000)
+    monkeypatch.setattr(settings, "org_default_max_memories", 0)
+    monkeypatch.setattr(settings, "code_self_service_max_repos", 20)
+    # Another process took the set; this one has not adopted it yet.
+    org_quota.set_limit("acme", "documents", 9)
+    monkeypatch.setattr(
+        org_quota, "stored_limits", AsyncMock(return_value={("acme", "documents"): 5})
+    )
+    tags: list[str] = []
+
+    async def counted(orgs: list[str]) -> dict[tuple[str, str], int | None]:
+        tags.append(current_query_tag())
+        return {("acme", "documents"): 4, ("beta", "documents"): None}
+
+    usages = AsyncMock(side_effect=counted)
+    repos = AsyncMock(return_value={"acme": 2, "beta": 0})
+    monkeypatch.setattr(org_quota, "counted_usages", usages)
+    monkeypatch.setattr(repo_registry, "active_counts", repos)
+
+    r = client.post("/v1/admin/tenant_quota.list", json={"orgs": ["beta", "acme", "acme"]})
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert (body["authority"], body["near_ratio"]) == ("postgres", 0.8)
+    assert [o["org"] for o in body["orgs"]] == ["acme", "beta"]
+    acme = {u["unit"]: u for u in body["orgs"][0]["units"]}
+    assert list(acme) == ["memories", "documents", "code_repos"]
+    assert acme["documents"] == {
+        "unit": "documents",
+        "own": 5,
+        "default": 1000,
+        "limit": 5,
+        "usage": 4,
+        "usage_unread": False,
+        "ratio": 0.8,
+        "enforced": True,
+    }
+    assert (acme["memories"]["limit"], acme["memories"]["ratio"]) == (0, None)
+    assert (acme["code_repos"]["usage"], acme["code_repos"]["ratio"]) == (2, 0.1)
+    beta = {u["unit"]: u for u in body["orgs"][1]["units"]}
+    # Not counted yet: no usage, and nothing unread.
+    assert (beta["documents"]["usage"], beta["documents"]["usage_unread"]) == (None, False)
+    assert usages.await_args.args == repos.await_args.args == (["acme", "beta"],)
+    assert tags == ["admin.tenant_quota_list"]
+    down = AsyncMock(side_effect=RuntimeError("postgres down"))
+    monkeypatch.setattr(org_quota, "counted_usages", down)
+    monkeypatch.setattr(org_quota, "stored_limits", down)
+    r = client.post("/v1/admin/tenant_quota.list", json={"orgs": ["acme"]})
+    assert r.status_code == 200
+    (acme_org,) = r.json()["orgs"]
+    assert [(u["unit"], u["usage"], u["usage_unread"]) for u in acme_org["units"]] == [
+        ("memories", None, True),
+        ("documents", None, True),
+        ("code_repos", 2, False),
+    ]
+    monkeypatch.setattr(
+        repo_registry, "active_counts", AsyncMock(side_effect=RuntimeError("registry down"))
+    )
+    r = client.post("/v1/admin/tenant_quota.list", json={"orgs": ["acme"]})
+    assert r.status_code == 200
+    (acme_org,) = r.json()["orgs"]
+    assert [(u["unit"], u["usage"], u["usage_unread"], u["limit"]) for u in acme_org["units"]] == [
+        ("memories", None, True, 0),
+        ("documents", None, True, 9),
+        ("code_repos", None, True, 20),
+    ]
+    for bad in ({"orgs": []}, {"orgs": [""]}, {"orgs": ["o"] * 201}, {}):
+        assert client.post("/v1/admin/tenant_quota.list", json=bad).status_code == 422
+    org_quota.reset()
+
+
+def test_tenant_quota_list_on_clickhouse_only_holds_only_the_repository_limit(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import repo_registry
+    from server.core import org_quota, pg
+
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(repo_registry, "active_counts", AsyncMock(return_value={"acme": 3}))
+    monkeypatch.setattr(org_quota, "stored_limits", AsyncMock(return_value={}))
+    r = client.post("/v1/admin/tenant_quota.list", json={"orgs": ["acme"]})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["authority"] == "clickhouse"
+    units = body["orgs"][0]["units"]
+    assert [(u["unit"], u["enforced"], u["usage"], u["usage_unread"]) for u in units] == [
+        ("memories", False, None, False),
+        ("documents", False, None, False),
+        ("code_repos", True, 3, False),
+    ]
+
+
+def test_tenant_inflight_set_writes_the_override_through_and_applies_it_here(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org's own request cap reaches every process through loom.runtime_overrides;
+    this process applies it at once, and a clear restores the formula."""
+    from server.core import tenant_slots
+
+    monkeypatch.setattr(tenant_slots, "_inflight_overrides", {})
+    formula = tenant_slots.inflight_cap("acme")
+    r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "per_process": 4})
+    assert r.status_code == 200
+    assert r.json() == {
+        "ok": True,
+        "org": "acme",
+        "per_process": 4,
+        "previous": None,
+        "applied": 4,
+    }
+    assert persisted == [("tenant.inflight", ("acme",), {"per_process": 4})]
+    assert write_tags == ["admin.tenant_inflight_set"]
+    assert tenant_slots.inflight_cap("acme") == 4
+    r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "clear": True})
+    assert r.status_code == 200 and r.json()["previous"] == 4
+    assert r.json()["applied"] == formula
+    assert persisted[-1] == ("tenant.inflight", ("acme",), None)
+    assert tenant_slots.inflight_cap("acme") == formula
+    # Another process set it: its own view never saw the cap, the stored row did.
+    client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "per_process": 4})
+    tenant_slots._inflight_overrides.clear()
+    r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "per_process": 8})
+    assert r.status_code == 200 and r.json()["previous"] == 4
+    for bad in (
+        {"org": "acme", "per_process": 0},
+        {"org": "acme", "per_process": 100_001},
+        {"org": "acme", "per_process": 2.5},
+        {"org": "acme"},
+        {"org": "acme", "per_process": 5, "clear": True},
+        {"org": "", "per_process": 5},
+    ):
+        assert client.post("/v1/admin/tenant_inflight.set", json=bad).status_code == 422
+    assert len(persisted) == 4
+
+
 def test_an_invalid_value_is_refused_before_it_is_stored(client: TestClient) -> None:
     """A stored override binds every process and outlives restarts."""
     r = client.post("/v1/admin/budget.set", json={"op": "memory.set", "budget_ms": -5})
     assert r.status_code == 422
-    for bad in ({"capacity": 0, "rate": 1}, {"capacity": 5, "rate": -1}):
+    for bad in (
+        {"capacity": 0, "rate": 1},
+        {"capacity": 0.5, "rate": 1},
+        {"capacity": 5, "rate": -1},
+    ):
         body = {"namespace": "ns", "op_class": "memory", **bad}
         assert client.post("/v1/admin/ratelimit.set", json=body).status_code == 422
     assert persisted == []
@@ -637,6 +958,7 @@ def test_a_refused_override_write_is_a_typed_409_and_changes_nothing(
     and this process applies nothing."""
     from server import settings as settings_mod
     from server.core import runtime_overrides as ro
+    from server.core import tenant_slots
     from server.core.errors import register_exception_handler
     from server.core.ratelimit import get_limiter
     from server.observability.budgets import get_overrides
@@ -644,6 +966,9 @@ def test_a_refused_override_write_is_a_typed_409_and_changes_nothing(
     class _ReadOnly:
         async def query_one(self, *_a: Any, **_kw: Any) -> dict[str, Any]:
             return {"v": 1}
+
+        async def query_all(self, *_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+            return []
 
         async def insert(self, *_a: Any, **_kw: Any) -> None:
             raise RuntimeError("Code: 164. DB::Exception: readonly mode")
@@ -660,6 +985,49 @@ def test_a_refused_override_write_is_a_typed_409_and_changes_nothing(
     assert ("ns-ro", "memory") not in get_limiter()._ns_overrides
     r = client.post("/v1/admin/budget.set", json={"op": "memory.ro", "budget_ms": 5})
     assert r.status_code == 409 and get_overrides().get("memory.ro") is None
+    formula = tenant_slots.inflight_cap("acme-ro")
+    r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme-ro", "per_process": 2})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "OVERRIDE_NOT_STORED"
+    assert tenant_slots.inflight_cap("acme-ro") == formula
+
+
+def test_the_settings_list_reports_clickhouse_against_the_floor(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the list leaves out the oldest replica's version and the floor, reads
+    the version under another tag, or fails or waits past the readiness check's bound
+    when the version cannot be read."""
+    from server.core.schema import preflight
+    from server.settings import settings
+
+    answers: list[str | Exception | None] = ["26.9.18.11"]
+    tags: list[str] = []
+
+    async def oldest(ch: Any) -> str:
+        tags.append(current_query_tag())
+        answer = answers.pop(0)
+        if answer is None:  # a replica that answers after the bound
+            await asyncio.sleep(1.0)
+            answer = "26.9.18.11"
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(preflight, "oldest_replica_version", oldest)
+    body = client.post("/v1/admin/settings.list", json={"prefix": "vector_search_"}).json()
+    assert body["clickhouse"] == {"version": "26.9.18.11", "floor": "26.8.66.20", "admitted": True}
+    assert body["settings"] and tags == ["admin.settings_list"]
+    answers.append("26.8.12.3")
+    body = client.post("/v1/admin/settings.list", json={"prefix": "vector_search_"}).json()
+    assert body["clickhouse"] == {"version": "26.8.12.3", "floor": "26.8.66.20", "admitted": False}
+    unread = {"version": None, "floor": "26.8.66.20", "admitted": None}
+    answers.append(ConnectionError("a replica did not answer"))
+    response = client.post("/v1/admin/settings.list", json={"prefix": "vector_search_"})
+    assert response.status_code == 200 and response.json()["clickhouse"] == unread
+    monkeypatch.setattr(settings, "readiness_check_timeout_s", 0.05)
+    answers.append(None)
+    response = client.post("/v1/admin/settings.list", json={"prefix": "vector_search_"})
+    assert response.status_code == 200 and response.json()["clickhouse"] == unread
 
 
 def test_override_writes_are_tagged_with_their_route(client: TestClient) -> None:
@@ -689,8 +1057,9 @@ def test_a_setting_change_without_a_token_names_the_single_user(
     serve(monkeypatch, **({} if local else {"public_base_url": "https://loom.example"}))
     changed: list[str] = []
 
-    async def change(name: str, value: Any, **kw: Any) -> None:
+    async def change(name: str, value: Any, **kw: Any) -> tuple[None, list[Any]]:
         changed.append(kw["actor"])
+        return None, []
 
     monkeypatch.setattr(settings_changes, "change", change)
     request = SimpleNamespace(

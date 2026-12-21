@@ -33,7 +33,9 @@ lexical order of their suffixes, which is not the order anyone intended.
 `tests/unit/test_migration_numeric_order.py` fails on a file not named
 `NNN_description.sql`, on a shared number, on a free number below a journal's last, and
 on a file that takes one of the old free numbers it pins in the ClickHouse journal; `000`
-stays free in the Postgres and router journals.
+stays free in the Postgres and router journals. A number two merged files already share
+stays, pinned in that test: a merged file is never renamed, since a deployed ledger that
+applied it refuses a build without its name.
 
 A file numbered below another that merged first runs out of order: a ClickHouse
 database that already ran the higher file runs it afterwards, unlike a fresh install,
@@ -56,8 +58,13 @@ catches the reused number. Such a fix ships in the next minor release.
   only `DROP VIEW IF EXISTS` of an insert-time materialized view and
   `DROP TABLE IF EXISTS` of a superseded table, each when no file under `server/`,
   `scripts/`, `bench/` or `dev/` names it: neither a serving build nor an operator tool
-  (they run against the production service) reads it. Narrowing a type is a review question, since a regex
-  cannot tell it from a widening.
+  (they run against the production service) reads it. `CREATE OR REPLACE TABLE` and
+  `REPLACE TABLE` are exchanges too: ClickHouse swaps in a new table and drops the old one
+  with its rows. The test allows one only by file name with the reason
+  (`REVIEWED_REPLACES`). Migration 181 is one: it replaces the KeeperMap
+  `loom.oauth_signin_state` on the same Keeper path with the same columns to change its
+  key limit, and the keys live in Keeper, so every key stays. Narrowing a type is a review
+  question, since a regex cannot tell it from a widening.
 - **Retire a column in two releases.** First ship a release whose code no longer reads or
   writes it; drop it only once no serving build names it.
 - **Every writer carries a new column.** Adding a column to `loom.memory` or
@@ -125,18 +132,56 @@ The runner also adapts statements at apply time without changing the files or th
 checksums: it drops the experimental NLP flag where the server forbids it, creates vector
 columns with the `Quantized` codec where it can be on, dropping a general codec chained
 after it where `allow_suspicious_codecs` cannot be (`server/core/schema/vector_codec_ddl.py`),
-creates every view under the user running the migration
-(`DEFINER = CURRENT_USER`: the dump names its own user, which another server may not have), and waits for every mutation a file issues before
-recording it (`LOOM_MIGRATE_MUTATION_WAIT_S`).
+creates every view under the user running the migration (`DEFINER = CURRENT_USER`: the dump
+names its own user, which another server may not have), under the Postgres authority leaves
+out the partition key of the memory tables and of the tenant-partitioned tables without a
+vector index ([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)), and waits
+for every mutation a file issues before recording it (`LOOM_MIGRATE_MUTATION_WAIT_S`).
+Under the Postgres authority a view of `server/core/schema/mode_views.py` gets its variant
+after a file that redefines it and at the end of every run
+([conversation state](../architecture/storage-layout.md#conversation-state)): a migration
+that changes such a view's columns changes the variant too, which
+`tests/unit/test_mode_views.py` checks.
+
+Under the Postgres authority a run that is not dry, with files pending or not, ends by
+dropping `memory_code_link_queue_mv` once the code-link worker's first pass has run. The
+step runs after the files, outside the migration lock, and keeps no ledger record; a dry run
+with nothing pending says whether a run would drop the view. A boot reaches the runner only
+when files are pending, so with boot migrations on (the default) a boot with none runs this
+step alone. ClickHouse-only keeps the view ([storage
+authority](../architecture/storage-authority.md#the-code-link-workers-cursors)).
+
+Every run but `--status`, with files pending or not, ends by adding or removing
+`loom.chunks`' two text indexes in its `exclude_materialize_skip_indexes_on_merge`, from
+`LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` (`server/core/schema/chunks_text_index_merges.py`), and
+keeps every other index the setting names. A run that is not dry sends the `ALTER TABLE … MODIFY SETTING` only when
+the value changes, outside the migration lock and with no ledger record; a dry run prints
+it. A boot runs the step only when files are pending
+([merges and skip indexes](../architecture/clickhouse.md#merges-and-skip-indexes)).
+
+**Block-number columns.** A lightweight `UPDATE` needs `enable_block_number_column` and
+`enable_block_offset_column` on its table, which `032_table_settings.sql` and
+`171_retention_stamps.sql` set with `ALTER TABLE … MODIFY SETTING`. ClickHouse 26.11.16
+takes the two settings only in `CREATE TABLE` and refuses that statement (code 36). The
+runner sends it as written and, on that refusal, looks at the table
+(`server/core/schema/block_columns.py`). A table that carries both settings is left
+alone. An empty one is exchanged for a twin created from its own DDL plus the two
+settings, the way [a sort-key rebuild](#changing-a-sort-key-or-a-partition-key) swaps an
+empty table. One that holds rows keeps its layout and the file records: a retention
+restamp of that table runs as an `ALTER … UPDATE` mutation, and `loom doctor` names the
+table on its `block_number_columns` line.
 
 **Long mutations.** A statement that mutates a loom table (`ALTER TABLE … UPDATE`,
 `DELETE`, `MATERIALIZE …`, a `DELETE FROM`) goes out without waiting; the runner finds
 the mutation it started in `system.mutations` by its command and polls it until it is
-done, before the next statement. A run that times out leaves the mutation running and
-the file unrecorded, and the next run waits on that mutation instead of issuing the
+done, before the next statement. On a table that is not replicated the read right after
+the statement is final. On a replicated or shared table the runner looks for up to
+1.75 s, then reads once more before the file is recorded, at least 2 s after the file's
+last statement that showed no mutation. A run that times out leaves the mutation running
+and the file unrecorded, and the next run waits on that mutation instead of issuing the
 statement again; a statement whose earlier mutation is done, or that was edited since,
-is issued again. Put a mutating command in a statement of its own: a statement that
-also holds a metadata command (`ADD INDEX …, MATERIALIZE INDEX …`) is issued again on a
+is issued again. Put a mutating command in a statement of its own: a statement that also
+holds a metadata command (`ADD INDEX …, MATERIALIZE INDEX …`) is issued again on a
 rerun, since `system.mutations` leaves the metadata command out. A failed mutation stops
 every run until its cause is fixed and it is removed with `KILL MUTATION`; the next run
 then issues the statement again.
@@ -159,7 +204,13 @@ rebuilt, never altered:
 CREATE TABLE loom.code_test_facets ( ...every column, unchanged... ) ... ORDER BY (...);
 ```
 
-That statement is the only copy of the target DDL. The runner
+That statement is the only copy of the target DDL. A statement before it in the file is a
+step on the old layout, for rows the new key would read differently: the tool runs it on
+the live table before its copy and again before its swap, then, after the swap, reads the
+old table with it and inserts into the new one; the runner runs it only where it copies
+the rows itself (chDB), so it skips it after the tool's swap. A step must change no read
+under the old key, and a rerun must write nothing there, or after the swap only rows the
+new key collapses; a statement after the target runs as in any file. The runner
 (`server/core/schema/table_rebuild.py`) compares the live table's `sorting_key` and
 `partition_key` with it: a match records the file, an empty table (a fresh install) is
 exchanged for a twin with the target DDL on the spot, and a table with rows fails the boot
@@ -176,13 +227,20 @@ python -P -m scripts.ops.table_rebuild --table code_test_facets --yes
 
 Every changing action (`--yes` alone, `--rollback`, `--drop-pre-rebuild`) prints the
 ClickHouse it talks to and its plan, and changes nothing without `--yes`. The tool copies
-every row (not FINAL) into `loom.<t>_rebuild` in bounded batches, copies the parts written
-meanwhile, checks the row count under FINAL and the newest version of a sample of keys,
-swaps with `EXCHANGE TABLES`, and keeps the old table as `loom.<t>_pre_rebuild` for
-`--rollback` until `--drop-pre-rebuild`. It refuses to swap, keeping the twin, when an
-`ALTER` changed the live table during the copy: exit 6 for one ClickHouse runs as a
-mutation (dropping, renaming or retyping a column, dropping an index, a TTL), exit 3 for
-one that only moves its metadata time (an index, a setting, a column's default or codec).
+every row (not FINAL) into `loom.<t>_rebuild` in bounded batches, part by part in insert
+order, so of two rows of one version the twin keeps the later insert as the live table
+does. It copies the parts written meanwhile, checks the row count under FINAL and the
+newest version of a sample of keys, swaps with `EXCHANGE TABLES`, and keeps the old table
+as `loom.<t>_pre_rebuild` for `--rollback` until `--drop-pre-rebuild`. A run with steps
+that stopped after its exchange is finished by the same command with `--yes`, which runs
+the steps reading the rollback copy; run it before `--drop-pre-rebuild`. The version is
+the `ReplacingMergeTree` engine's column, a `version` number or a `created_at` time read
+in seconds. A target that appends columns to the old key keeps apart rows the old table
+merges, so there the check compares both tables by the old key: the keys each holds, and
+the newest version of each. It refuses to swap, keeping the twin, when an `ALTER` changed
+the live table during the copy: exit 6 for one ClickHouse runs as a mutation (dropping,
+renaming or retyping a column, dropping an index, a TTL), exit 3 for one that only moves
+its metadata time (an index, a setting, a column's default or codec).
 An added column fails the copy (exit 1, no swap), or the run exits 3 after the last verify
 pass. A rebuild does not carry an `ALTER` over: restate it in the target statement, then
 rerun with `--restart`. It also refuses a table no migration declares.
@@ -196,6 +254,11 @@ target states a vector column plain; the twin takes the live column's type and c
 rows and is listed with its reason in `tests/unit/test_migrations_additive.py`. Name the
 rebuild in the release notes as an operator step
 ([release process](./release-process.md#release-notes)).
+
+No migration rebuilds a table of `UNPARTITIONED` (`server/core/schema/partition_layout.py`,
+checked by `tests/unit/test_partition_layout.py`): the runner sends a target as written, so
+on a deployment created under the Postgres authority it would bring back the partition key
+the runner left out.
 
 A rebuild of a `code_*` table stalls repository retirements from the start of the copy until
 the rollback copy is dropped. `code_index.purge` deletes from every `code_*` table keyed by
@@ -241,6 +304,20 @@ spaces. Other expressions, included columns and additional statements are
 refused before the ledger changes. This is not a general escape from
 transactional migrations.
 
+An online index is retired by a later file of this form alone, which drops it
+concurrently (`063_drop_memory_current_newest_live.sql`):
+
+```sql
+-- loom:drop-online-index loom.memory_current_newest_live
+DROP INDEX CONCURRENTLY IF EXISTS loom.memory_current_newest_live;
+```
+
+It names an index an earlier file declares, else the journal is refused before the
+ledger changes. The runner runs it as it builds an index, under the online key with no
+lock timeout, and records it. The file that built the index stays in the journal and is
+never built again: a database that has not run it records it without a build, and no
+boot checks its index.
+
 The runner takes session advisory locks by retrying `pg_try_advisory_lock`, with
 no transaction or snapshot between attempts. It releases the ordinary migration
 key before acquiring a separate schema-scoped online-index key and running
@@ -267,8 +344,10 @@ every file is recorded, a build carrying an online file validates its index and
 acknowledges a fresh WAL fence: a primary-visible ledger row after a cancelled
 synchronous COMMIT is insufficient. An interrupted build, drop or ledger write
 is retried from catalogs and the existing ledger, without a separate job table.
-Cancellation terminates the migration session before asyncpg can wait
-indefinitely on rollback.
+A killed migrator's session (a cell's boot or `loom router migrate`) ends through
+its dead-client startup parameters, so the next run takes the online key within
+about a minute. Cancellation terminates the migration session before asyncpg
+can wait indefinitely on rollback.
 
 The router's dedicated migration connection has no statement timeout; its
 serving pool retains its statement limit. The runner preserves a borrowed
