@@ -341,8 +341,9 @@ async def write_own(
 ) -> dict[str, Any]:
     """Merge `keys` into the sync state `state_of` read under the lease and, with `ask`,
     a sync request, full with `full`, merged over the one waiting
-    (`sources._request_for_change`): the request written, {} without one. A mirrored source keeps its channels under its mirror and its request in
-    its namespace row, which the turn reads it from, and where a waiting one is read."""
+    (`sources._request_for_change`): the request written, {} without one. A mirrored
+    source keeps its channels under its mirror and its request in its namespace row,
+    which the turn reads it from, and where a waiting one is read."""
     request: dict[str, Any] = {}
     if not domain.slack_mirrored(src):
         if ask:

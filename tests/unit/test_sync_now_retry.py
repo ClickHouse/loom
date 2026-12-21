@@ -199,7 +199,7 @@ def test_a_mirrored_turn_retries_the_classes_its_namespace_row_asks_for(
 
     monkeypatch.setattr(source_sync, "mirror_state", mirror_state)
     own = asyncio.run(
-        source_sync_mirror._own_state(_source(), "acme-mirror", _retrying("dependency"))
+        source_sync_mirror.own_state(_source(), "acme-mirror", _retrying("dependency"))
     )
     assert (own["retry_classes"], own["retry_for"]) == (["dependency"], "t0")
     turn = source_sync.TurnResult()
