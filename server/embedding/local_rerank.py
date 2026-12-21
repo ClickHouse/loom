@@ -202,7 +202,8 @@ class _Turns:
             self._hold(alias, chars, org)
             return
         # The holder's org is judged against `ends` by `deadline` alone, since the running
-        # inference may be its request's other section, whose wait moves the cut out.
+        # inference may be its own request's other section's, a provider wait that moves
+        # the cut out.
         left = wait_left()
         until = deadline if org == self.holder else loop.time() + left
         if (

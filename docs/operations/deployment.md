@@ -1050,7 +1050,10 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   - **The cut.** A waiting search keeps its order when its rerank timeout passes or its
     `search.query` section deadline comes within 500 ms. In `code.search` the rerank
     timeout is what `deadline_ms` leaves the stage when that ends first, and that
-    deadline cuts the rerank as it cuts any stage, named in `partial_reason`.
+    deadline cuts the rerank as it cuts any stage, named in `partial_reason`. The rerank
+    timeout counts from the rerank's call, so the checks it makes before the inference
+    count against it; a search whose checks spend all of it starts no inference and names
+    `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
   `fake*` → fake), else from the key present (`OPENAI_API_KEY`, then

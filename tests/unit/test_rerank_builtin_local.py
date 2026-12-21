@@ -1217,6 +1217,41 @@ async def test_a_search_of_the_holders_org_that_could_not_run_after_the_running_
 
 
 @pytest.mark.asyncio
+async def test_a_search_arriving_after_the_running_inference_should_have_ended_counts_from_now(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An inference can run past when its rate says it should end, and a search arriving
+    after that end has only the time from now. On a manual loop clock, org a's two pairs at
+    1 s a pair should end at 2 s and still run at 5 s, when a's next search arrives with 2 s
+    for a pair that takes 3 s. Counted from that end it would have 5 s; it keeps its order
+    as busy at once and takes no seat."""
+    await _loaded()
+    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    reranker = local_rerank.reranker(alias)
+    turns = local_rerank._turns()
+    pair = len("q") + len("x 1") + local_rerank.PAIR_CHARS
+    turns.rate[alias] = 1.0 / pair  # a pair takes 1 s
+    long = "s" * (3 * pair - len("q") - local_rerank.PAIR_CHARS - len(" 1")) + " 1"  # 3 s
+    stub_model.hold = threading.Event()
+    try:
+        held = asyncio.create_task(reranker.scores("q", ["h 0", "h 1"], 30, org="a"))
+        await _until(lambda: len(stub_model.calls) == 1)
+        assert turns.ends == pytest.approx(2.0)
+        clock.advance(5.0)
+        late = asyncio.create_task(reranker.scores("q", [long], 2, org="a"))
+        await _until(lambda: late.done() or turns.seat is not None)
+        assert turns.seat is None
+        with pytest.raises(local_rerank.Busy):
+            await late
+    finally:
+        stub_model.hold.set()
+    assert await held == [0.0, 1.0]
+
+
+@pytest.mark.asyncio
 async def test_a_search_of_another_org_whose_cut_comes_before_the_running_inference_ends_takes_no_seat(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
