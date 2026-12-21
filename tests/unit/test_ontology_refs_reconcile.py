@@ -237,7 +237,7 @@ def plane(
         "registry_read": True,
         "registered": set(),
         "sequential": [],
-        "decision": [],
+        "asked": [],
         "listed": [],
         "forgot": [],
         "cursors": {},
@@ -267,7 +267,7 @@ def plane(
         return bool(state["registry_read"])
 
     async def registered(_org: str, cns: str) -> bool:
-        state["decision"].append(ch.decision_reads_var.get())
+        state["asked"].append(cns)
         return cns in state["registered"]
 
     async def being_erased(_org: str, _cns: str) -> bool:
@@ -457,8 +457,8 @@ async def test_a_repository_added_again_before_its_lease_is_held_keeps_its_rows(
     assert [r["code_namespace"] for r in table.final()] == ["code-back"]
     assert (plane["forgot"], result.retired_repositories) == ([(ORG, ["code-gone"])], 1)
     assert leases.taken == [refs.lease_name(ORG, "code-back"), refs.lease_name(ORG, "code-gone")]
-    # each asked once its lease is held, as a decision statement
-    assert plane["decision"] == [True, True]
+    # each asked once, when its lease is held
+    assert plane["asked"] == ["code-back", "code-gone"]
 
 
 async def test_a_registry_that_does_not_answer_under_the_lease_deletes_nothing(
