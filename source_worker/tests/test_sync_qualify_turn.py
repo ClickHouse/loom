@@ -15,7 +15,7 @@ import httpx
 import jsonschema
 import pytest
 from loom_source_worker import sync
-from loom_source_worker.loom_client import HttpLoom, LoomError
+from loom_source_worker.loom_client import HttpLoom, LoomError, RateLimited
 from loom_source_worker.service_backend import ServiceBackend
 from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
 from test_sync_qualification import _backend
@@ -151,6 +151,25 @@ async def test_a_probe_the_server_did_not_store_is_said_so_and_the_turn_goes_on(
     assert (await _turn(loom, backend, digest)).outcome == "done"
     assert [p["document_id"] for p in loom.sent("put")][1:] == ["a", "b"]
     assert loom.sent("commit")[-1]["canary_put"] is put
+
+
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [(RateLimited("RATE_LIMITED", 30), ""), (LoomError("UNAVAILABLE"), "internal")],
+)
+async def test_a_probe_put_that_may_pass_when_asked_again_sends_no_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: LoomError, error: str
+) -> None:
+    """Fails when a put of the probe that a later turn may store, such as one the server
+    paced or did not answer, ends the turn with a report the server would read as a
+    probe the worker did not put, so a word an earlier run proved would be owed."""
+    monkeypatch.setattr(sync.harness, "qualify", _report())
+    loom, backend, digest = _server(tmp_path)
+    loom.probe_answer = answer
+    report = await _turn(loom, backend, digest)
+    assert (report.outcome, report.error) == ("done", error)
+    last = loom.sent("commit")[-1]
+    assert last["done"] and "qualification" not in last and last["canary_put"] is False
 
 
 async def test_no_probe_for_a_report_that_does_not_pass_the_word_or_a_namespace_source(

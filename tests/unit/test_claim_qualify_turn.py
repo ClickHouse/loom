@@ -22,6 +22,7 @@ from server.knowledge.domain import source_contract
 from server.knowledge.domain.assigned_source import copy_uri
 from server.knowledge.domain.source_contract import WordResult
 from server.knowledge.domain.sources import MIRRORED_ACCESS
+from server.settings import settings
 from server.transport import arg_check
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.source_claims_fake import claims as claims  # the fixture
@@ -201,6 +202,33 @@ def test_the_access_probe_takes_none_of_the_sources_room(
     ops._done(answer.claim, qualification=_passing(), canary_put=True)
     assert probe.probed == [(src.name, put.source_uri, canary.model_dump())]
     assert _permissions(world) == ("proven", "")
+
+
+def test_the_absence_share_is_measured_without_the_access_probe(
+    world: ops._World,
+    library: ops._Library,
+    mirror: Any,
+    claims: Any,
+    probe: _Probe,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the access probe the turn put joins the copies an absence share is
+    measured against: 3 absent of 29 copies is over a share of 0.1, and of 30 is not."""
+    monkeypatch.setattr(settings, "knowledge_source_absent_share_max", 0.1)
+    src = world.assign(access=MIRRORED_ACCESS, permission_lag_bound_s=7200, **ops.LISTED)
+    for n in range(29):
+        library.seed(src.source_id, f"page-{n}")
+    answer = ops._claim(features=CANARY)
+    canary = answer.source.qualify.canary  # type: ignore[union-attr]
+    listed = _list(emails=[canary.member], groups=[canary.group])
+    assert ops._put(answer.claim, ops._upload(canary.document_id, access=listed)).status == (
+        "stored"
+    )
+    absent = [{"document_id": f"page-{n}", "kind": "absent"} for n in range(3)]
+    commit = ops._commit(
+        answer.claim, 1, listing="complete", counts={"listed": 26}, observations=absent
+    )
+    assert (commit.absent_held, world.detail()["copies"]) == (3, 29)
 
 
 def test_a_probe_failure_is_stored_and_owes_a_word_an_earlier_probe_proved(

@@ -13381,8 +13381,8 @@ in ClickHouse as before.
      `features` on `knowledge.source.worker.claim`, `qualify.canary` and the reasons
      `request` and `nightly` in its answer, `canary_put` on
      `knowledge.source.worker.commit`, `qualify` on `knowledge.source.sync_now`; the
-     sync-state keys `qualify_requested_at`, `qualify_turn` and `requalify`, and
-     `claimed_at` in `qualify_tried`; the `contract` kind of
+     sync-state keys `qualify_requested_at`, `qualify_turn`, `requalify` and
+     `qualify_proven`, and `claimed_at` in `qualify_tried`; the `contract` kind of
      `loom.knowledge_source_stats`). N-1 names `features`, `canary_put` and `qualify` in
      `ignored_args`, and none is a close match of a field N-1 declares, so N-1 never
      refuses one as a misspelling. A `sync_now` with `qualify` that N-1 serves records a
@@ -13390,7 +13390,11 @@ in ClickHouse as before.
      not-applied error. A claim N-1 answers names neither reason nor a `canary`, so a
      request N recorded waits until a replica of N answers the source's claim. A last
      commit N-1 serves writes `qualify_tried` without `claimed_at`, which answers no
-     request, so a request waits for a qualification turn N claims. A worker of N-1
+     request, so a request waits for a qualification turn N claims. It also records no
+     new sync request for a qualification asked while its turn ran, so that request
+     waits for the source's next scheduled turn, and it writes no `qualify_proven`: N
+     reads the words N-1's report proves beside the ones the key kept, so a word proven
+     before N-1's run is still owed when N's next run fails it. A worker of N-1
      sends no `features`, so N names no `canary` and keeps `document_permissions` held
      as before, and it reads no reason, so it runs a `request` or `nightly` turn as any
      other. A worker of N against N-1 reads no `canary` and puts nothing. A claim N

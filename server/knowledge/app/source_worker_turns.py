@@ -80,8 +80,17 @@ import math
 import re
 import secrets
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from datetime import datetime
+from itertools import islice
 from typing import Any, Literal, NamedTuple
 
 from server.auth import agents, authz, machines
@@ -495,22 +504,22 @@ async def _claim(
     retry = idle
     if next_due is not None:
         retry = max(MIN_RETRY_SECONDS, min(idle, math.ceil((next_due - now).total_seconds())))
-    attention = [*waiting, *_unqualified(runs, features)]
-    return KnowledgeSourceWorkerClaimOutput(
-        status="none", retry_after_s=retry, attention=attention[:ATTENTION_MAX]
-    )
+    attention = waiting[:ATTENTION_MAX]
+    # Only the room left is judged: each judgement parses a stored report.
+    attention += islice(_unqualified(runs, features), ATTENTION_MAX - len(attention))
+    return KnowledgeSourceWorkerClaimOutput(status="none", retry_after_s=retry, attention=attention)
 
 
 def _unqualified(
     offers: Sequence[_Offer], features: Collection[str]
-) -> list[KnowledgeSourceWorkerAttention]:
+) -> Iterator[KnowledgeSourceWorkerAttention]:
     """The mirrored sources among `offers` whose `document_permissions` a person must
     see to: unproven while the calling worker puts no access probe, or failed by the
     leak probe. Their turns go on; each copy is read through its own access list."""
     waits = {"probe_failed"}
     if conformance.QUALIFY_CANARY not in features:
         waits.add("unproven")  # no turn of this worker puts a probe that proves it
-    return [
+    return (
         KnowledgeSourceWorkerAttention(
             namespace=offer.namespace, name=offer.name, status=QUALIFICATION_REQUIRED
         )
@@ -518,7 +527,7 @@ def _unqualified(
         if offer.access == MIRRORED_ACCESS
         and not schedule.needs_person(offer.state, offer.version)
         and conformance.permissions_state(offer.detail, offer.config.profile_digest) in waits
-    ]
+    )
 
 
 class _Started(NamedTuple):
@@ -610,7 +619,7 @@ def _qualify_turn(
         return None
     probed = src.access == MIRRORED_ACCESS and conformance.QUALIFY_CANARY in features
     return KnowledgeSourceWorkerQualify(
-        reason=reason, canary=leak_probe.canary() if probed else None
+        reason=reason, canary=leak_probe.new_canary() if probed else None
     )
 
 
@@ -1246,9 +1255,10 @@ async def _absent_share(
     the engine declares (`counts.absent`), or the `absent` observations its commits
     carried so far when that is more: an engine that declares none is held from the
     commit that takes it over the share. The share is of the copies the source held
-    before the turn's first `absent` observation, counted once a turn, so every commit
-    of a turn is measured against the same source. A turn that started with an
-    acceptance (`accepted`) is never held. Nothing is written here."""
+    before the turn's first `absent` observation, counted once a turn and without the
+    turn's access probe, so every commit of a turn is measured against the same source.
+    A turn that started with an acceptance (`accepted`) is never held. Nothing is
+    written here."""
     carried = sum(seen.kind == observations.ABSENT for seen in input.observations)
     held_before, copies = measured
     if not carried:
@@ -1258,7 +1268,9 @@ async def _absent_share(
         src = turn.src
         with sequential_reads():  # the turn's own uploads are counted
             copies = (
-                await store.count_assigned_copies(src.org, turn.home, src.source_id)
+                await store.count_assigned_copies(
+                    src.org, turn.home, src.source_id, besides=_probe_uri(turn)
+                )
                 if turn.home
                 else 0
             )

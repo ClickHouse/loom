@@ -12,8 +12,11 @@ import pytest
 
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerQualification
 from server.knowledge.app import conformance
-from server.knowledge.domain.source_contract import WORDS, WordResult
+from server.knowledge.domain import modes
+from server.knowledge.domain.contract_choice import DEFAULT_DATA_SET
+from server.knowledge.domain.source_contract import WORDS, DataSet, Terms, WordResult
 from server.knowledge.domain.sources import KnowledgeSource
+from tests.unit.test_source_conformance import _assigned
 
 NOW = datetime(2026, 3, 10, 12, 0, tzinfo=UTC)
 DIGEST, OTHER = "ab" * 32, "cd" * 32
@@ -169,6 +172,27 @@ def test_a_lost_word_is_owed_until_one_run_proves_every_word_owed() -> None:
     assert conformance.REQUALIFY_KEY not in fixed
 
 
+def test_a_lost_word_drops_the_computed_rung_at_once() -> None:
+    """Fails when a report that no longer proves `removal_evidence` leaves the data set
+    at `index`, which that word holds up, rather than `rolling`."""
+    src = _assigned()
+    index = {**_BOTH, "list_changes": ("proven", "")}
+    data_set = DataSet(DEFAULT_DATA_SET, frozenset(index))
+
+    def rung(detail: dict[str, Any]) -> str:
+        caps = conformance.capabilities_for(src, detail, admin=True)
+        computed = modes.mode(
+            caps, data_set, Terms("allowed"), None, team_namespace=False, permissioned=False
+        ).computed
+        return computed.name
+
+    first = _run({}, _report(**index), NOW)
+    assert rung(first) == "index"
+    lost = _run(first, _report(**{**index, "removal_evidence": ("failed", "x")}), NOW + DAY)
+    assert conformance.requalify_of(lost, DIGEST)["words"] == ["removal_evidence"]  # type: ignore[index]
+    assert rung(lost) == "rolling"
+
+
 def test_a_probe_that_fails_after_one_that_proved_owes_the_word() -> None:
     passed = _report(document_permissions=("proven", ""))
     proven = _run({}, passed, NOW, probe=PROVEN)
@@ -187,10 +211,33 @@ def test_a_probe_that_read_nothing_owes_no_word_and_keeps_one_owed() -> None:
     after = _run(proven, passed, NOW + DAY, probe=unread)
     assert _words(after)["document_permissions"] == ("failed", conformance.PROBE_UNREAD)
     assert conformance.REQUALIFY_KEY not in after
+    assert conformance.permissions_state(after, DIGEST) == "unproven"  # no person must act
     leaked = WordResult("document_permissions", "failed", "leak_probe:non_member", "")
     owed = _run(proven, passed, NOW + DAY, probe=leaked)
     still = _run(owed, passed, NOW + 2 * DAY, probe=unread)
     assert conformance.requalify_of(still, DIGEST)["words"] == ["document_permissions"]  # type: ignore[index]
+
+
+def test_a_proof_outlives_a_report_that_did_not_read_the_word() -> None:
+    """Fails when a probe that read nothing, or a report the build before stored with the
+    pass held and no record of the words last proven, erases an earlier proof, so a
+    later run that fails the word owes nothing; or when a run that read the word and
+    failed it leaves it among the words last proven."""
+    passed = _report(document_permissions=("proven", ""))
+    proven = _run({}, passed, NOW, probe=PROVEN)
+    unread = WordResult("document_permissions", "failed", conformance.PROBE_UNREAD, "")
+    leaked = WordResult("document_permissions", "failed", "leak_probe:non_member", "")
+    skipped = _run(proven, passed, NOW + DAY, probe=unread)
+    assert conformance.REQUALIFY_KEY not in skipped
+    failed = _run(skipped, passed, NOW + 2 * DAY, probe=leaked)
+    assert conformance.requalify_of(failed, DIGEST)["words"] == ["document_permissions"]  # type: ignore[index]
+    assert failed[conformance.PROVEN_KEY] == {"digest": DIGEST, "words": []}
+    held = {**proven, conformance.REPORT_KEY: conformance.report_json(passed, now=NOW + DAY)}
+    after = _run(held, passed, NOW + 2 * DAY, probe=leaked)
+    assert conformance.requalify_of(after, DIGEST)["words"] == ["document_permissions"]  # type: ignore[index]
+    # Another digest's record keeps nothing.
+    other = {conformance.PROVEN_KEY: {"digest": OTHER, "words": ["document_permissions"]}}
+    assert conformance.REQUALIFY_KEY not in _run(other, passed, NOW, probe=leaked)
 
 
 def test_an_offline_first_run_and_another_digests_requalify_owe_nothing() -> None:

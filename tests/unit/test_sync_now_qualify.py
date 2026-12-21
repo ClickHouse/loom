@@ -97,6 +97,32 @@ def test_a_request_made_while_a_turn_runs_waits_for_the_next_turn(world: _World)
     assert again.source.qualify is not None and again.source.qualify.reason == "request"
 
 
+def test_a_request_made_while_a_requested_turn_runs_starts_the_next_turn(world: _World) -> None:
+    """Fails when the end of a turn a plain sync request started takes that request away
+    and leaves none for a qualification asked while the turn ran, so the qualification
+    waits for the source's next scheduled turn."""
+    world.assign()
+    assert _done(_claim().claim, qualification=_qualification()).qualification == "stored"
+    world.tick(60)
+    _ask("writer")
+    plain = _claim()
+    assert plain.status == "claimed" and plain.source.qualify is None
+    world.tick(60)
+    _ask(qualify=True)
+    world.tick(60)
+    _done(plain.claim)
+    detail = world.detail()
+    assert (detail["requested_at"], detail["full"]) == (
+        world.now.isoformat(timespec="microseconds"),
+        False,
+    )
+    again = _claim()
+    assert again.source.qualify is not None and again.source.qualify.reason == "request"
+    _done(again.claim, qualification=_qualification())
+    assert "requested_at" not in world.detail()
+    assert _claim().status == "none"
+
+
 def test_a_second_request_keeps_the_sync_request_that_waits(world: _World) -> None:
     """Fails when a qualification request replaces a sync request that already waits, so
     a turn that started with that one could not tell it from this one."""

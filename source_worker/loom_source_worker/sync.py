@@ -675,7 +675,9 @@ class _Turn:
         """Put the access probe `canary`, a document whose list names its member and
         its group alone, for the server to read once the turn's last commit lands. A
         refusal of this one put is logged and the last commit says it was not stored;
-        what ends a turn at any put ends it here."""
+        what ends a turn at any put ends it here, and the last commit then carries no
+        report, so the next turn qualifies again rather than fail the word on a put
+        that may pass when asked again."""
         document = SyncDocument(
             id=canary["document_id"],
             title="Loom access probe",
@@ -694,6 +696,7 @@ class _Turn:
             answer = await self._exchange(self._loom.put, arguments)
         except LoomError as e:
             if e.code not in _ONE_PUT and e.code != _PUT_TOO_LARGE:
+                self._qualification = None
                 raise
             log.warning("source access probe not stored: source=%r code=%s", self.source, e.code)
             return

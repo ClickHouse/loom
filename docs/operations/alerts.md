@@ -401,18 +401,21 @@ Causes and remedies:
     is off by more than the source's bound puts a list the server reads as too old or
     from the future: check the worker host's clock, then report it as a defect if it
     holds.
-  - `not_stored`: the server found no probe copy, so the source's mirror is gone or the
-    copy was removed before the commit; read the worker's log for `source access probe
-    not stored`.
+  - `not_stored`: the worker said its put was stored, but at the last commit the
+    source's mirror held no probe copy, or the source names no mirror. Check that the
+    source is still assigned with mirrored access to the same mirror, and whether a
+    removal or an erasure of the mirror ran during the turn.
   - `namespace_wide`: the source keeps its copies in the namespace, not in a mirror, so
     no per-document list holds; assign it with mirrored access to prove the word.
 - **The worker stopped putting the access probe.** `document_permissions` reads
   `leak_probe_pending` or `leak_probe:not_put`: upgrade the worker, or find why its put
-  was not stored.
+  was refused; the worker logs `source access probe not stored` with the server's code
+  or status for each refused put.
 
 A probe that read nothing (`leak_probe:unread`: its registry, lease or copy read failed)
 stores the word unproven and owes nothing, so it raises no incident of its own; the next
-run reads again. Each failure logs `source leak probe failed` with its case.
+run reads again, and owes the word if it fails where an earlier run proved it. Each
+failure logs `source leak probe failed` with its case.
 
 Once fixed, run the qualification again with `knowledge.source.sync_now` and
 `qualify: true`. A run that proves every lost word clears the incident at the

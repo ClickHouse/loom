@@ -670,8 +670,10 @@ async def write_contracts(srcs: Sequence[KnowledgeSource]) -> int:
     """A `contract` row for each source among `srcs` assigned to a worker subject whose
     `requalify` changed since its newest one, or is set on one STATS_REWRITE_S old
     (`contract_due`), in its own namespace: the words a run lost hold nothing of a
-    mirror. One read of their sync states and one of their newest contract rows, across
-    orgs, and one insert; the rows it wrote. The caller waits for `require_stats_fleet`."""
+    mirror. Their sync states are read whole on every call, one statement a namespace
+    under ClickHouse alone and paged under Postgres (`read_states_across`); their newest
+    contract rows in one statement across orgs; then one insert. The rows it wrote. The
+    caller waits for `require_stats_fleet`."""
     workers = [s for s in srcs if is_assigned(s)]
     if not workers:
         return 0

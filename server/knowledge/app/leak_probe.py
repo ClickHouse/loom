@@ -39,7 +39,7 @@ _PREFIX: Final = "loom-canary-"
 _DOMAIN: Final = "probe.invalid"
 
 
-def canary() -> KnowledgeSourceWorkerCanary:
+def new_canary() -> KnowledgeSourceWorkerCanary:
     """A new access probe: its document id, the one member and the one group its list
     names, all from one random nonce."""
     nonce = secrets.token_hex(8)

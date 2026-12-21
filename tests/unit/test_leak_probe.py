@@ -23,7 +23,7 @@ from tests.unit.principals import acting_as, principal
 from tests.unit.test_assigned_mirror_read_plan import MIRROR, NOW, NS, URI, _source, _World
 from tests.unit.test_assigned_mirror_read_plan import world as world  # the fixture
 
-CANARY = leak_probe.canary().model_dump()
+CANARY = leak_probe.new_canary().model_dump()
 _MINUTE_AGO = (NOW - timedelta(minutes=1)).isoformat()
 
 
@@ -229,7 +229,7 @@ def test_a_member_served_by_a_source_with_no_bound_proves_nothing(
 
 
 def test_each_probe_is_new_and_no_reader_can_hold_it() -> None:
-    first, second = leak_probe.canary(), leak_probe.canary()
+    first, second = leak_probe.new_canary(), leak_probe.new_canary()
     assert first.document_id != second.document_id
     for canary in (first, second):
         assert canary.member.endswith("@probe.invalid")

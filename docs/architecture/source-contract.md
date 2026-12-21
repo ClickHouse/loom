@@ -214,16 +214,18 @@ fails logs `source leak probe failed` with its case, under the query tag
 
 A claim answered `none` lists, among its attention, each mirrored source whose
 `document_permissions` the probe failed, or that no probe has proven while the worker
-lists no `qualify_canary`, as `qualification_required`. Its turns go on, each copy read
-through its own access list.
+lists no `qualify_canary`, as `qualification_required`. A probe that read nothing is no
+failure here: the next run reads again. Its turns go on, each copy read through its own
+access list.
 
 ### Requalify
 
-A stored report that no longer proves a word that the report it replaced proved, under
-the same digest and live, sets `requalify` in the source's sync state: the digest, the
-words owed, when and the run's reason. A probe that read nothing (`unread`) says nothing
-of the upstream: it stores the word unproven and owes nothing for it. A later report
-keeps `requalify`, adding any word it lost too, until one proves every owed word, which
+A stored report that no longer proves a word an earlier live run under the same digest
+proved sets `requalify` in the source's sync state: the digest, the words owed, when and
+the run's reason. A probe that read nothing (`unread`) says nothing of the upstream: it
+stores the word unproven and owes nothing for it, but the earlier proof stands
+(`qualify_proven`), so a later run that fails the word owes it. A later report keeps
+`requalify`, adding any word it lost too, until one proves every owed word, which
 clears it; a report of another digest owes nothing. `capabilities_for` reads the newest
 report, so a lost word is unproven at once and the mode it held drops with it. A change
 logs `source requalify failed` with the words at warning, and `source requalify passed`

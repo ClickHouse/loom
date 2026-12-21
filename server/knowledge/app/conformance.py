@@ -11,8 +11,8 @@ are shown to the namespace's admins alone.
 A turn qualifies on a namespace admin's request, then while no report holds for the
 digest, and once a day after a live one (`qualify_due`). A `document_permissions` pass is
 held until the server's leak probe of the turn's access probe confirms it
-(`leak_probe`). A run that no longer proves a word an earlier run under the same digest
-proved sets `requalify` until a later run proves it again.
+(`leak_probe`). A run that no longer proves a word the last run that read it under the
+same digest proved sets `requalify` until a later run proves it again.
 
 A worker's done commit also carries the contract its spec declares (data sets, lag bounds,
 terms, credential mode), stored for the assigned digest beside the report. A contract of
@@ -58,7 +58,7 @@ from server.knowledge.domain.source_contract import (
     parse_report,
     tighter_bounds,
 )
-from server.knowledge.domain.source_worker_schedule import parsed_time
+from server.knowledge.domain.source_worker_schedule import QUALIFY_REQUESTED_KEY, parsed_time
 from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
 
 log = logging.getLogger(__name__)
@@ -103,13 +103,16 @@ LEAK_PROBE_PENDING: Final = "leak_probe_pending"
 PROBE_UNREAD: Final = "leak_probe:unread"
 # When a namespace admin asked for a qualification (`knowledge.source.sync_now` with
 # `qualify`): it waits until a turn claimed after it reports on the assigned digest.
-REQUESTED_KEY: Final = "qualify_requested_at"
+REQUESTED_KEY: Final = QUALIFY_REQUESTED_KEY
 # {holder, reason, canary, issued_at}: the qualification a claim handed out, until that
 # turn's last commit or the source's next claim, which retires the canary it names.
 TURN_KEY: Final = "qualify_turn"
 # {digest, words, at, reason}: the words the stored report no longer proves that an
 # earlier report under the same digest proved.
 REQUALIFY_KEY: Final = "requalify"
+# {digest, words}: the words the last run that read them proved under the digest, kept
+# through a report whose leak probe read nothing, so a later run that fails one owes it.
+PROVEN_KEY: Final = "qualify_proven"
 # not a setting: a live report is run again once a day, so a word the upstream stopped
 # keeping is found within a day.
 REQUALIFY_INTERVAL_S: Final = 86_400
@@ -238,6 +241,19 @@ def _unread(stored: Mapping[str, Any]) -> frozenset[str]:
     return frozenset(r["word"] for r in stored["results"] if r["reason"] == PROBE_UNREAD)
 
 
+def _last_proven(detail: Mapping[str, Any], profile_digest: str) -> frozenset[str]:
+    """The words the last run that read them proved under `profile_digest`: those kept
+    in `PROVEN_KEY`, with those of the stored report, which a build that keeps no such
+    record may have written since."""
+    held = detail.get(PROVEN_KEY)
+    kept: frozenset[str] = frozenset()
+    if isinstance(held, Mapping) and held.get("digest") == profile_digest:
+        words = held.get("words")
+        if isinstance(words, list):
+            kept = frozenset(w for w in words if isinstance(w, str))
+    return kept | proven_words(detail.get(REPORT_KEY), profile_digest)
+
+
 def _requalified(
     before: Mapping[str, Any],
     after: dict[str, Any],
@@ -246,14 +262,18 @@ def _requalified(
     now: datetime,
     reason: str,
 ) -> None:
-    """Set `after`'s `requalify` to the words the new report does not prove that the
-    report it replaced proved, but for one the leak probe could not read, or that a
-    `requalify` of the digest still owed; drop it once the new report proves them all. A
-    `requalify` that still owes a word keeps when it was set and why."""
+    """Set `after`'s `requalify` to the words the new report does not prove that the last
+    run that read them proved (`_last_proven`), but for one the leak probe could not
+    read, or that a `requalify` of the digest still owed; drop it once the new report
+    proves them all. A `requalify` that still owes a word keeps when it was set and why.
+    A word the probe could not read stays among the words last proven."""
     held = requalify_of(before, profile_digest)
     owed = set(held.get("words") or ()) if held is not None else set()
-    owed |= proven_words(before.get(REPORT_KEY), profile_digest) - _unread(after[REPORT_KEY])
-    owed -= proven_words(after[REPORT_KEY], profile_digest)
+    proven = proven_words(after[REPORT_KEY], profile_digest)
+    last, unread = _last_proven(before, profile_digest), _unread(after[REPORT_KEY])
+    owed |= last - unread
+    owed -= proven
+    after[PROVEN_KEY] = {"digest": profile_digest, "words": sorted(proven | (last & unread))}
     if not owed:
         after.pop(REQUALIFY_KEY, None)
         return
@@ -281,7 +301,7 @@ def recorded(
     turn does not ask again before RETRY_AFTER_S, and answers a request made by the
     claim. A stored report whose run ran out of time extends the digest's run of such
     reports; any other report ends it. A stored report also sets or clears `requalify`,
-    naming the qualification's `reason`."""
+    naming the qualification's `reason`, and records the words last proven."""
     if not done:
         return detail, "not_last_commit"
     stored = report.spec_digest == profile_digest
@@ -304,14 +324,17 @@ def permissions_state(
     detail: Mapping[str, Any], profile_digest: str
 ) -> Literal["proven", "probe_failed", "unproven"]:
     """`document_permissions` as the stored live report of `profile_digest` holds it:
-    proven, failed by the leak probe (`leak_probe:<case>`), or neither."""
+    proven, failed by the leak probe (`leak_probe:<case>`), or neither, as after a probe
+    that read nothing (`PROBE_UNREAD`), which the next run reads again."""
     report = parse_report(detail.get(REPORT_KEY))
     if report is None or report.spec_digest != profile_digest or report.stage != "live":
         return "unproven"
     for result in report.results:
-        if result.word == PERMISSIONS and result.outcome == "proven":
+        if result.word != PERMISSIONS:
+            continue
+        if result.outcome == "proven":
             return "proven"
-        if result.word == PERMISSIONS and result.reason.startswith("leak_probe:"):
+        if result.reason.startswith("leak_probe:") and result.reason != PROBE_UNREAD:
             return "probe_failed"
     return "unproven"
 

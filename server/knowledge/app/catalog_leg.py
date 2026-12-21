@@ -41,8 +41,9 @@ items.
 
 After the refresh phase, the leg writes the `contract` row of each source assigned to a
 worker subject whose qualification lost a word, or proves it again
-(`catalog_stats.write_contracts`): one read of their states, one of their newest contract
-rows and one insert.
+(`catalog_stats.write_contracts`): it reads every such source's sync state on each pass
+(one statement a namespace under ClickHouse alone, paged under Postgres), then their
+newest contract rows in one statement, and inserts once.
 
 A mirrored source's copies are brought at the end of its sync turn (`in_turn`), under the
 turn's lease and inside its private scope, and its catalogue rows are refreshed there:
