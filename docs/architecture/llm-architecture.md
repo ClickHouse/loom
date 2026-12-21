@@ -248,7 +248,11 @@ short head is named and the sizing are in
   the rate starts all the same. It starts none when its caller's cut is already due
   (`busy`), or when the checks before the inference left none fitting where the time
   from the rerank's call to its end less the hand-off would fit it (`Spent`), and then
-  names what the checks spent: its rerank timeout, or its caller's cut. A search whose
+  names what the checks spent:
+  `rerank:local: input_order_kept (timeout spent before inference)` or
+  `cut spent before inference` as its rerank timeout or its caller's cut set its end,
+  and in `code.search`, when its `deadline_ms` set it,
+  `rerank scored no candidate in the time left` in `partial_reason`. A search whose
   deadline passes during those checks, before it asks for the slot, starts none and is
   named the same way.
 - **The stop.** An inference can run slower than the last rate, as on denser text or a
