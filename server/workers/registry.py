@@ -422,8 +422,8 @@ _WORKERS: tuple[_Worker, ...] = (
         idle_interval="pg_delivery_idle_interval_seconds",
         runs_under="postgres",
     ),
-    # The compiler-tier upload jobs 30 days after their enqueue, whether or not
-    # code_scip_apply runs.
+    # The compiler-tier upload and shipped-index jobs 30 days after their enqueue, whether
+    # or not their apply worker runs.
     _Worker(
         "code_pg_retention_sweep",
         "server.code.workers.pg_retention_sweep",

@@ -47,7 +47,7 @@ from tests.integration._pg_database import own_database
 
 pytestmark = pytest.mark.asyncio
 
-_REACHED = erasing._reached  # the ledger read, which the fixture replaces
+_REACHING = erasing.reaching  # the ledger read, which the fixture replaces
 
 ORG, NS = "o", "code-x"
 SHA = "a" * 40
@@ -152,13 +152,13 @@ async def ch(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_ClickHouse]:
 
         monkeypatch.setattr(scip_apply, "_decode", _decode)
 
-        async def not_erased(org: str, ns: str) -> bool:
-            return False
+        async def not_erased(org: str, ns: str, since: int | None = None) -> list[Any]:
+            return []
 
         async def work_refused() -> list[str]:
             return []
 
-        monkeypatch.setattr(erasing, "_reached", not_erased)
+        monkeypatch.setattr(erasing, "reaching", not_erased)
         monkeypatch.setattr(org_registry, "work_refused", work_refused)
         try:
             yield fake
@@ -498,12 +498,13 @@ async def test_an_upload_to_a_namespace_being_erased_is_refused_and_leaves_its_l
 ) -> None:
     calls = 0
 
-    async def reached(org: str, ns: str) -> bool:
+    async def reached(org: str, ns: str, since: int | None = None) -> list[dict[str, str]]:
         nonlocal calls
         calls += 1
-        return calls > 1  # recorded between the job's lease and the part's write
+        # recorded between the job's lease and the part's write
+        return [{"erasure_id": "e1"}] if calls > 1 else []
 
-    monkeypatch.setattr(erasing, "_reached", reached)
+    monkeypatch.setattr(erasing, "reaching", reached)
     batch = _batch()
     with pytest.raises(ErasureRunningError):
         await _upload(batch, 0)
@@ -520,7 +521,7 @@ async def test_with_postgres_down_an_upload_answers_503_and_writes_nothing(
 ) -> None:
     await pg.close_pool()
     monkeypatch.setattr(settings, "pg_dsn", "postgresql://loom@127.0.0.1:9/none")
-    monkeypatch.setattr(erasing, "_reached", _REACHED)
+    monkeypatch.setattr(erasing, "reaching", _REACHING)
     with pytest.raises(LoomServerError) as e:
         await _upload(_batch(), 0)
     assert e.value.status_code == 503
@@ -880,13 +881,14 @@ async def test_the_retention_workers_row_runs_the_sweep_under_its_own_gauge_labe
         run = await registry.worker_spec(name).pass_callable()
     finally:
         pass_context.clear()
-    assert run.deleted == {"expired_scip_rows": 3}  # the job and its two hash rows
+    # the job and its two hash rows; the row's second sweep finds no shipped index
+    assert run.deleted == {"expired_scip_rows": 3, "expired_paths_rows": 0}
     assert await _job(old) is None and await _hashes(old) == {}
     assert await _job(young) is not None and len(await _hashes(young)) == 2
-    assert list(json.loads(ctx.cursor)) == ["expired_scip_rows"]
-    # Read before the delete, under a label of its own: the memory worker's `jobs`
-    # sweeps would overwrite a plain `jobs` reading.
-    assert list(pg_pipeline._sweep_backlogs) == ["jobs:code_scip"]
+    assert list(json.loads(ctx.cursor)) == ["expired_scip_rows", "expired_paths_rows"]
+    # Read before the delete, under a label of each kind's own: the memory worker's `jobs`
+    # sweeps would overwrite a plain `jobs` reading, and so would the other kind.
+    assert list(pg_pipeline._sweep_backlogs) == ["jobs:code_scip", "jobs:code_paths"]
     assert pg_pipeline._sweep_backlogs["jobs:code_scip"][0] > 0
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     assert name not in registry.enabled_worker_names()
