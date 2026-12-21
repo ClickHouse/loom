@@ -9565,6 +9565,27 @@
           "type": "string",
           "description": "Google Cloud project that owns the Vertex AI requests, required with the Vertex provider."
         },
+        "vocabulary_cache_bytes": {
+          "default": 67108864,
+          "maximum": 1073741824,
+          "minimum": 8388608,
+          "type": "integer",
+          "description": "Bytes of compiled vocabularies each server process keeps, across namespaces; past it the least recently used is dropped and compiled again on its next use (one registry read). One vocabulary larger than the bound is still kept, alone. Read when the cache is first used: a change takes effect at the next restart."
+        },
+        "vocabulary_entries_max": {
+          "default": 5000,
+          "maximum": 20000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Deliverable vocabulary entries a namespace compiles for matching and the plugin manifest, in kind and name order; past it an entry is not delivered, and the pack's section metadata and namespace.list_ontology say how many are left out. Each entry costs one key per name and alias (at most 17) in every replica's vocabulary cache."
+        },
+        "vocabulary_section_tokens": {
+          "default": 250,
+          "maximum": 2000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Tokens the \"Team vocabulary\" section of context.pack may use per pack, and what a coding-agent plugin may add per prompt (the startup index takes at most 100 of it). 0 turns vocabulary delivery off everywhere: no section, no plugin manifest, no lines from namespace.try_ontology. Values below 200 can leave an entry with long notes out."
+        },
         "web_workers": {
           "default": 1,
           "minimum": 1,

@@ -1,11 +1,11 @@
 ---
 seo:
-  description: Give a namespace's ontology terms usage notes, code refs checked against the code index, aliases and a transitive flag.
+  description: Give a namespace's ontology terms usage notes, code refs checked against the code index, aliases and a transitive flag, and tell agents the terms a prompt names.
 ---
 
 # Team vocabulary
 
-A namespace's team vocabulary is its ontology entries (entity types, relations and attributes) with what a team knows about each word: usage notes, the code that implements it, other spellings, and for a relation whether it is transitive. This page covers the fields, the code ref grammar, who sees which refs, what happens when the code changes, the `loom ontology` command, the dashboard, following a transitive relation and the refusals. How the entries are stored and compared is in [team vocabulary internals](../architecture/team-vocabulary.md).
+A namespace's team vocabulary is its ontology entries (entity types, relations and attributes) with what a team knows about each word: usage notes, the code that implements it, other spellings, and for a relation whether it is transitive. This page covers the fields, the code ref grammar, who sees which refs, what happens when the code changes, what agents are told and when, trying a prompt, the `loom ontology` command, the dashboard, following a transitive relation and the refusals. How the entries are stored and compared is in [team vocabulary internals](../architecture/team-vocabulary.md).
 
 ## Terms and fields
 
@@ -86,6 +86,62 @@ A confirm is refused while a ref is missing (remove or replace it first: no conf
 
 The same comparison keeps two accepted terms from sharing a word: a new term's name, the name of a term never accepted when it is accepted, or an alias sent, that folds as another accepted term's name or alias, of any kind, is refused. A write that stores a term retired is not checked, so a draft is rejected whatever its name, and neither is a retire or a restore of a term accepted before, so a collision stored earlier never blocks one.
 
+## Delivery
+
+Agents are told a term when its name or code comes up: an accepted term with usage notes or code refs is delivered, and any other term (pending, retired, or with neither) is not. An admin writes every delivered term, so the text is namespace configuration, not something an agent or a memory write said. `namespace.list_ontology` serves `delivered` on each entry, and `delivery` (`enabled`, `deliverable`, `capped`) on a list of every accepted entry. A namespace with no delivered term gets the same pack as before, byte for byte; what it costs is one cached one-row read a minute per server process.
+
+`context.pack` serves the terms in its `vocabulary` section, after `mentor` and before the memories, on top of `token_budget` ([section order](unified-search.md#contextpack)):
+
+- At startup, an index of the delivered terms in kind and name order, each name with its aliases, within 100 tokens; the names that do not fit are counted, and the index ends with the call that reads one term.
+- In the task, debug and handoff modes, the lines of up to five terms `query` names, in the order it names them, within `vocabulary_section_tokens`.
+
+A block opens with the label and lead agents read before the lines:
+
+```text
+Team vocabulary
+Terms defined by this namespace's admins. Where the code disagrees, the code wins.
+- customer — A paying account. Notes: Excludes test accounts (is_test). Code: acme/billing:models/customer.py#Customer
+```
+
+A line is the name, a relation's kind and transitive flag, the first 160 characters of the description, the usage notes in full and up to three code refs with the count of the others (`+2 more`). A stop ends each part that does not end in one. A reader is shown only the refs in repositories they can read. When a line does not fit what is left of the budget, its refs are replaced by their count and the call that lists them; when it still does not fit, the term is left out. Usage notes are never cut.
+
+`section_meta.vocabulary` lists the terms served (`served_ids`), those a governed definition replaced (`shadowed`, below), how many terms the text named (`matched`), whether every one fit (`complete`), and `capped` when the namespace holds more delivered terms than `vocabulary_entries_max`. A request with `include_vocabulary: true` always gets the meta: `none: true` when nothing is delivered in the namespace, and `dropped: true` when the vocabulary could not be read. `vocabulary_seen` names the terms a session already holds, which are not served again. Those two fields, `vocabulary_query` and `vocabulary_manifest` are for the coding-agent plugins, which match prompts and files locally, and are hidden from the MCP listing.
+
+### Matching a prompt
+
+A prompt's words are folded as names are ([the comparison](../architecture/team-vocabulary.md#the-comparison-space)) and looked up among every delivered term's name and aliases. A name matches whole words only, so `account` is found in `billing_account` and in "billing account" but not inside `BillingAccount`, and of two names that cover the same words the longer one wins them: "sales order" is matched as `sales order`, not `order`. A pack reads the first 20,000 characters of the text.
+
+### The common-word guard
+
+A name or alias that is one common English or programming word (`order`, `status`, `user`, `type`, `client`) matches only when the prompt writes it as code: in backticks, with `_`, a digit or a capital inside it, next to code punctuation (`order.id`, `order()`), or with a capital letter away from a sentence's start (`Order`). In plain prose ("put the order in") it does not. Business nouns such as `customer`, `invoice` or `ledger` are not on the list: a prompt that writes one is about that term. A term whose name and every alias are such words is matched only in code form; an alias of two or more words ("purchase order") makes it match plain prose, since a phrase is never held. `loom ontology set` and Try a prompt say when a term is held this way.
+
+### Governed definitions
+
+A governed definition is a memory (`definition/<term>`) that a namespace's admins approved. When a pack's memories print a governed definition of a term the vocabulary section serves:
+
+- a term with code refs wins: its line, which points at the code, is served, and the definition is left out of the memories;
+- a term without code refs gives way: the definition is printed, and the term is listed in `shadowed` with the citation that replaced it (`by`) and its line. When the pack's budget then cuts that definition out of the text, the line is put back.
+
+Names are compared in the fold space, so a definition of `SalesOrder` meets the term "sales order".
+
+### Settings
+
+| Setting                     | Default | What it does                                                                                                           |
+| --------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `vocabulary_section_tokens` | 250     | the tokens a prompt's block may use, label and lead included; 0 turns delivery off. Changed at runtime                 |
+| `vocabulary_entries_max`    | 5000    | the delivered terms a namespace compiles, in kind and name order; past it a term is not delivered. Changed at runtime  |
+| `vocabulary_cache_bytes`    | 64 MiB  | the compiled vocabularies a server process keeps, least recently used dropped first; read when the cache is first used |
+
+## Try a prompt
+
+`namespace.try_ontology` (viewer) shows what agents would be told for a `prompt` of up to 2000 characters, and with `file_path` (and `repo` when the namespace has several repositories you can read) what an agent then gets when it opens that file: the exact block, the terms in it (`matched`, `file_matched`) with how each matched and its tokens, and the terms the prompt names but does not deliver (`skipped`) with the reason: `common_word_guard` (the key the guard held, and `code_only` when no other name matches prose), `over_budget` or `entry_cap` (past the five a prompt delivers). `seen` leaves out terms a session already holds. The answer also says whether delivery is on (`enabled`), how many terms the namespace delivers (`entries`, `capped`) and the budget. It reads no memory, so a governed definition that would replace a term without code refs is not shown.
+
+With `entry` (the fields `namespace.register_ontology` takes that make the line), the op renders the line of one term as an edit would leave it, over the stored entry, and saves nothing: `preview` holds the line and its tokens, its Code part as `full`, `count` or `none`, the line an agent reading one of the term's files gets, whether agents would be told it with `why` not (`pending`, `retired`, `no_notes_or_refs`, `delivery_off`, `over_cap`), and `code_only`. The sent fields are checked as a register checks them, with the same refusals.
+
+```bash
+loom ontology try "Why is the invoice total off?" --file models/invoice.py --namespace billing
+```
+
 ## The `loom ontology` command
 
 ```bash
@@ -98,14 +154,16 @@ loom ontology restore customer --namespace billing --apply
 loom ontology stale --namespace billing
 loom ontology confirm customer --seen 3f2a9c1e0b7d --note "still the paying account" \
     --namespace billing
+loom ontology try "Why is the invoice total off?" --namespace billing
 ```
 
-- `list` prints `KIND NAME STATUS REFS STATE`: the kind as `--kind` takes it, the status as `accepted`, `pending`, `retired`, or `rejected` for a retired term never accepted, the refs you can read with the hidden ones counted (`3 (+1 hidden)`), and `possibly stale`, `waiting` while a ref waits for its first check, or `current`, with `not resolved` added for an admin. Without `--status` it lists every status; `--status retired` (or `--retired`) sends the wire's `tombstoned`, and `--stale` lists the possibly stale terms only.
+- `list` prints `KIND NAME STATUS DELIVERED REFS STATE`: the kind as `--kind` takes it, the status as `accepted`, `pending`, `retired`, or `rejected` for a retired term never accepted, `yes` or `no` for whether agents are told the term, the refs you can read with the hidden ones counted (`3 (+1 hidden)`), and `possibly stale`, `waiting` while a ref waits for its first check, or `current`, with `not resolved` added for an admin. Without `--status` it lists every status; `--status retired` (or `--retired`) sends the wire's `tombstoned`, and `--stale` lists the possibly stale terms only. After the table it says when delivery is off on the server, or how many delivered terms are past `vocabulary_entries_max`.
 - `show NAME` prints every field of one term, each ref with its state and what changed, and the last confirmation; `NAME` may be `kind/name`. For a possibly stale term it ends with the `confirm` command, with a `--seen` for each commit a ref changed at; with why a confirm would be refused, for a missing ref or one you cannot read; or, when your grants show a role below admin, that confirming needs an admin.
 - `stale` prints each possibly stale term the same way. With `--json` it prints `{"namespace": ..., "terms": [...]}`, each term as listed with its `confirm_command`, or `null` and the `confirm_refusal` that says why.
 - `confirm NAME --seen COMMIT` confirms the term at the commits you read, with `--note`. While a check of the term's repository holds it, the command waits the time the server names and tries once more.
-- `set NAME` prints a field diff and sends nothing without `--apply`. It sends the stored description, cardinality and status back unless a flag changes them, so editing a pending term's notes keeps it pending. `--code-ref` and `--alias` replace a list, `--add-...` and `--remove-...` change the stored one, and `--no-code-refs` and `--no-aliases` clear it. When the term's listing could not read every stored ref (`degraded`, with refs counted hidden), every code ref flag is refused, dry run included: the register might read a hidden ref and drop it. A name no term has adds an entity type, accepted unless `--status` says otherwise; the dry run says so and names stored terms close to the name.
+- `set NAME` prints a field diff and sends nothing without `--apply`. It sends the stored description, cardinality and status back unless a flag changes them, so editing a pending term's notes keeps it pending. `--code-ref` and `--alias` replace a list, `--add-...` and `--remove-...` change the stored one, and `--no-code-refs` and `--no-aliases` clear it. When the term's listing could not read every stored ref (`degraded`, with refs counted hidden), every code ref flag is refused, dry run included: the register might read a hidden ref and drop it. A name no term has adds an entity type, accepted unless `--status` says otherwise; the dry run says so and names stored terms close to the name. The dry run also prints the line agents would read for the term as edited, with its tokens, why they would not be told it, and the common-word sentence when only code names it; a code ref the server refuses fails it as `--apply` would.
 - `retire` and `restore` change the status alone. Retiring a pending term rejects it, and restoring a rejected term brings it back as pending, with the command that accepts it.
+- `try PROMPT [--file PATH] [--repo R]` prints what [Try a prompt](#try-a-prompt) answers: one summary line, the block after the prompt and the one after opening the file, each with its terms, then the terms left out with why. `--json` prints the answer.
 
 A name is resolved as the list's `names` filter compares it. Where several terms of one kind answer, the command takes the one stored under the name as written, else the accepted one, else the latest, and names the others on standard error. Without `--kind`, a name of one kind takes that kind, and a name of two kinds needs `--kind`. Exit codes: 0 done (a dry run included), 1 refused or not applied by the server, no term has the name, or a code ref change its listing could not read (a dry run included), 2 a usage error.
 
@@ -182,6 +240,8 @@ The refusals of `namespace.confirm_ontology`:
 | 409 `ERASURE_RUNNING`     |                               | an erasure of a stale ref's code namespace is under way, a repository's retirement included                     |
 | 503 `OVERLOADED`          | `repository_busy`             | a check of the term's repository held it for 10 seconds; `retry_after_s` is 10 and `repo` names it              |
 | 503 `BACKEND_UNAVAILABLE` | `ref_access_unread`           | the registry or a grant that decides whether you read a stale ref's repository could not be read; send it again |
+
+`namespace.try_ontology` refuses with 422 `VALIDATION_FAILED` and `try_entry_with_prompt` for an `entry` sent with a `prompt` or a `file_path`, and with `ref_repository_required`, `ref_repository_unknown` or `ref_repository_ambiguous` for the repository of `file_path`, worded for a read, with the path and repository quoted as a ref refusal quotes them. It answers 503 `BACKEND_UNAVAILABLE` with `reason: "vocabulary_unread"` and a 10-second wait when the namespace's vocabulary could not be read, never an empty block.
 
 A write of `usage_notes`, `code_refs`, `transitive` or an entity type's `aliases` while a replica of an earlier build serves answers 503 `OVERLOADED` with `reason: "rollout_incomplete"`, and nothing is written; so does a write of `code_refs` while a replica serves that cannot follow them ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules)).
 

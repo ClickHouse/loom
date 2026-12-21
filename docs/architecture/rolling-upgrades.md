@@ -12861,6 +12861,25 @@ in ClickHouse as before.
      `source_worker/tests/test_main.py` that a resource profile without one keeps the
      digest a build without field profiles computes.
 
+590. **Team vocabulary delivered to agents** (no migration: N reads the columns of
+     entry 582): N serves `context.pack`'s `vocabulary` section, the op
+     `namespace.try_ontology`, and `delivered` and `delivery` on
+     `namespace.list_ontology`. N-1 answers none of them. It names the pack's
+     `include_vocabulary`, `vocabulary_seen`, `vocabulary_query` and
+     `vocabulary_manifest` in `ignored_args` and serves the pack without the section or
+     its meta, refuses `only_sections` naming `vocabulary` with 422 `VALIDATION_FAILED`,
+     and answers `namespace.try_ontology` with the 404 of a route it does not have,
+     which `loom ontology try` prints as "this server cannot try a prompt yet" (a dry
+     run of `loom ontology set` prints no line then); `loom ontology list` prints `-`
+     under DELIVERED for an answer without the field. Each replica compiles a
+     namespace's vocabulary in its own process memory, keyed by a generation only its
+     own register or confirm of the namespace moves, so after a register on one replica
+     another serves the terms it compiled before for up to
+     `namespace_ontology_cardinality_ttl_s`, whatever its build. Nothing is stored, so a
+     rollback leaves nothing behind. `tests/unit/test_context_pack_vocabulary.py`,
+     `tests/unit/test_vocabulary_cache.py` and `tests/unit/test_namespace_try_ontology.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

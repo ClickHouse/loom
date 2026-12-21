@@ -2011,6 +2011,15 @@ async def _ontology_code_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await ontology.read_live_code_refs(ORG, NS, ch=ch)
 
 
+async def _ontology_vocabulary(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The vocabulary cache's two reads: whether a namespace may hold a deliverable entry,
+    and the deliverable entries a build compiles."""
+    from server.identity.store import ontology
+
+    await ontology.any_vocabulary(ORG, NS, ch=ch)
+    await ontology.read_vocabulary(ORG, NS, chars=640, cap=5_000, ch=ch)
+
+
 async def _skill_fetches(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The request ledger's answered `skill.get` rows of one published hash, which
     `skill.usage` counts."""
@@ -3837,6 +3846,9 @@ def cases() -> list[Case]:
     out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
     out.append(
         Case("ontology_code_refs", "server.identity.store.ontology", _ontology_code_refs, {})
+    )
+    out.append(
+        Case("ontology_vocabulary", "server.identity.store.ontology", _ontology_vocabulary, {})
     )
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(

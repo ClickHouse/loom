@@ -762,6 +762,7 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.knowledge.lexical_page_short`     | counter   | lexical pages of `knowledge.search` returned short: the postings ranked more ids without a row than one search reads                                                                                                                                           |
 | `loom.memory.search.enumeration_shaped` | counter   | searches phrased to enumerate stored records as a class; a signal, not a refusal                                                                                                                                                                               |
 | `loom.memory.graph.support_rereads`     | counter   | hops, path frontiers, `facts.list` pages, `facts.related` reads and the entity tests of `namespace.summary` and `memory.outline` read a second time under the support test, by `loom.operation`                                                                |
+| `loom.vocabulary.reads`                 | counter   | team vocabulary reads by `read` (`presence`, `build`) and `result` (`hit`, `miss`, `failed`, `stale`: a build a register of its namespace overtook); rising `failed` means [delivered terms](../team-vocabulary.md#delivery) are missing from packs            |
 
 - `resolution` of `loom.knowledge.lexical_tie_group`: `none` (the page's cut split no
   group of chunks of one score), `rows` (the group's rows were read and ordered by exact

@@ -935,6 +935,9 @@ context.pack, context offload, session briefs and the mentor's hints.
 | `LOOM_SESSION_BRIEF_MAX_WINDOWS` | `int` | `4` | live | Most windows (and model revision calls) per brief save; the last window takes the rest. |
 | `LOOM_MENTOR_TTL_SECONDS` | `int` | `3600` | live | Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief). |
 | `LOOM_MENTOR_MAX_HINTS_PER_SESSION` | `int` | `6` | live | At most this many hints per session, each code once, counted in each namespace the session calls and for each user it names there. |
+| `LOOM_VOCABULARY_SECTION_TOKENS` | `int` | `250` | live | Tokens the "Team vocabulary" section of context.pack may use per pack, and what a coding-agent plugin may add per prompt (the startup index takes at most 100 of it). 0 turns vocabulary delivery off everywhere: no section, no plugin manifest, no lines from namespace.try_ontology. Values below 200 can leave an entry with long notes out. |
+| `LOOM_VOCABULARY_ENTRIES_MAX` | `int` | `5000` | live | Deliverable vocabulary entries a namespace compiles for matching and the plugin manifest, in kind and name order; past it an entry is not delivered, and the pack's section metadata and namespace.list_ontology say how many are left out. Each entry costs one key per name and alias (at most 17) in every replica's vocabulary cache. |
+| `LOOM_VOCABULARY_CACHE_BYTES` | `int` | `67108864` |  | Bytes of compiled vocabularies each server process keeps, across namespaces; past it the least recently used is dropped and compiled again on its next use (one registry read). One vocabulary larger than the bound is still kept, alone. Read when the cache is first used: a change takes effect at the next restart. |
 
 ## Erasure
 
