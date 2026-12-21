@@ -587,6 +587,48 @@ def test_a_channel_whose_check_failed_keeps_its_copies_lists_and_holds_the_cycle
     assert len(mirror.listings) == 2
 
 
+@pytest.mark.parametrize("listing", ["failed", "missed"])
+def test_a_followed_channel_no_listing_showed_keeps_its_copies_lists_and_holds_the_cycle(
+    world: _World,
+    docs: _Docs,
+    mirror: _Mirror,
+    monkeypatch: pytest.MonkeyPatch,
+    listing: str,
+) -> None:
+    """Fails when a followed channel that the follow listing failed or missed, with no
+    lookup settling it, has its copies rewritten to admit nobody, and back at the next
+    good turn, under a listing row that vouches for them: whether it changed is not
+    known, so its copies keep their lists, the cycle goes on from it, and the next turn
+    that reads its members lists it."""
+    _added(world, MEMBERS, items=[{"type": "follow", "include": ["secret-*"]}])
+    src = _stored(world)
+    _turn(world, src, monkeypatch)
+    world.advance(3600)
+    _confirm(world, monkeypatch, SECRET)
+    _thread(world, SECRET, world.now[0], [world.now[0]])
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    [written] = docs.written()
+    held = mirror.held[written]
+    listings, rewrites = len(mirror.listings), len(mirror.lists)
+    if listing == "failed":
+        world.slack.queue("users.conversations", refused("internal_error"))
+    else:
+        # Missing from the app's listing, the channel's own lookup fails too.
+        world.slack.channels[SECRET]["is_member"] = False
+        world.slack.queue("conversations.info", refused("internal_error"))
+    world.advance(900)
+    result = _turn(world, src, monkeypatch)
+    assert result.kind_state["follow_read"] == ("failed" if listing == "failed" else "ok")
+    assert (result.kind_state["lists_cursor"], len(mirror.listings)) == (SECRET, listings)
+    world.slack.channels[SECRET]["is_member"] = True
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    assert all(written not in lists for lists in mirror.lists[rewrites:])
+    assert mirror.held[written] == held
+    assert len(mirror.listings) == listings + 1
+
+
 @pytest.mark.parametrize(
     ("method", "listed"), [("conversations.info", False), ("conversations.members", True)]
 )

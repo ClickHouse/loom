@@ -985,19 +985,28 @@ async def _member_lists(t: _Turn) -> None:
     """Each reading channel's access list, from its members read now, in the cycle's
     order (`_Turn.cycle`) until MEMBERS_SHARE_LEFT of the turn's share is left; then
     every stored copy's list brought to its channel's (`_rewrite_lists`), and every copy
-    this turn writes takes it (`_Turn.lists`). A channel the reads did not reach, or
-    whose check failed this turn, keeps its copies' lists and gets no history, and the
-    cycle goes on from the first such channel in a later turn. A channel whose members
-    could not all be read, or that has more than knowledge_source_acl_max_entries, has
-    its copies' lists unread and none of its history read. A list leaves out a member
-    whose identity is not read yet (`_identities`). The turn vouches for the start
-    `ListsCycle.advance` answers once every changed list is written, and for nothing
-    after a failed members read. A channel whose check or members read failed holds
+    this turn writes takes it (`_Turn.lists`). A channel the reads did not reach, one
+    whose check failed this turn, or one the follow item reads that no follow listing
+    showed this turn (it failed, or missed it) keeps its copies' lists and gets no
+    history, and the cycle goes on from the first such channel in a later turn. A channel
+    whose members could not all be read, or that has more than
+    knowledge_source_acl_max_entries, has its copies' lists unread and none of its
+    history read. A list leaves out a member whose identity is not read yet
+    (`_identities`). The turn vouches for the start `ListsCycle.advance` answers once
+    every changed list is written, and for nothing after a failed members read. A channel
+    whose check failed, that no follow listing showed, or whose members read failed holds
     neither back once its members were last read half of
     knowledge_source_acl_stale_seconds ago, or when no turn read them (`_holds_listing`):
     its copies admit nobody until a turn reads its members."""
-    unchecked = set(t.unreadable)  # the check failed: whether they changed is not known
-    reading = sorted(cid for cid in t.items if t.entries[cid]["status"] not in slack_domain.STOPPED)
+    # Whether these changed is not known: their check failed, or no listing showed them.
+    unchecked = t.unreadable | {
+        cid for cid, e in t.entries.items() if e["follow"] == "reading" and cid not in t.items
+    }
+    reading = sorted(
+        cid
+        for cid in t.items.keys() | unchecked
+        if t.entries[cid]["status"] not in slack_domain.STOPPED
+    )
     phase = t.budget.phase(MEMBERS_SHARE_LEFT)
     stopped_at: str | None = None
     held = False
@@ -1007,6 +1016,7 @@ async def _member_lists(t: _Turn) -> None:
                 stopped_at = stopped_at or cid
             else:
                 t.acls[cid] = access_list.UNREAD
+                t.entries[cid]["acl_state"] = "unread"
         elif phase.exhausted():
             stopped_at = stopped_at or cid
         elif await _member_list(t, cid, phase) == "unread":
@@ -1020,19 +1030,15 @@ async def _member_lists(t: _Turn) -> None:
 
 
 def _holds_listing(t: _Turn, cid: str) -> bool:
-    """Whether `cid`, whose check or members read failed this turn, still holds the
-    listing back: while its members were last read under half of
+    """Whether `cid`, unchecked this turn or whose members read failed (`_member_lists`),
+    still holds the listing back: while its members were last read under half of
     knowledge_source_acl_stale_seconds ago, so the listing it holds back stays within that
     bound whatever the sync interval. Past that, or when no turn read its members, so no
-    history of it was read either, its list is unread, and the listing vouches for its
-    copies admitting nobody."""
-    entry = t.entries[cid]
-    read_at = parse_iso_aware(entry["members_read_at"])
+    history of it was read either, it does not, and the listing vouches for its copies
+    admitting nobody."""
+    read_at = parse_iso_aware(t.entries[cid]["members_read_at"])
     hold = timedelta(seconds=settings.knowledge_source_acl_stale_seconds / 2)
-    if read_at is not None and t.now - read_at < hold:
-        return True
-    entry["acl_state"] = "unread"
-    return False
+    return read_at is not None and t.now - read_at < hold
 
 
 async def _member_list(t: _Turn, cid: str, phase: PassBudget) -> str:

@@ -3657,10 +3657,12 @@ namespace only on a person's statement that its readers are the channels' audien
   branch. After the channel check, each reading channel's members are read in full
   (`conversations.members`), before any history, in the order of a cycle that goes on
   across turns (`source_sync_mirror.ListsCycle`, as the folder mirror's list reads do)
-  until a quarter of the turn's share is spent; a channel the reads did not reach, or
-  whose check failed this turn, keeps its copies' lists, its history waits, and the cycle
-  goes on from the first such channel. A channel whose check or members read failed
-  holds neither the cycle nor the listing back once its members were last read
+  until a quarter of the turn's share is spent; a channel the reads did not reach, one
+  whose check failed this turn, or one the follow item reads that no follow listing
+  showed this turn (the listing failed, or missed it), keeps its copies' lists, its
+  history waits, and the cycle goes on from the first such channel. A channel whose
+  check failed, that no follow listing showed, or whose members read failed holds
+  neither the cycle nor the listing back once its members were last read
   (`members_read_at`, a successful read's time) half of
   `knowledge_source_acl_stale_seconds` ago or more, whatever the sync interval, nor when
   no turn read them, since none of its history was read then: its copies admit nobody

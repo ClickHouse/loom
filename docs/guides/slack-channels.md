@@ -523,8 +523,9 @@ confirmed, as for a public channel.
   `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES` is not read (`members_over_limit`): its copies
   admit nobody, and the source's other channels stay readable. The copies of a channel
   the source does not read, stopped, past the follow limit or failed in a pass's
-  members read, admit nobody; a channel whose check Slack failed in a pass keeps its
-  copies' lists until a pass checks it again. A channel whose check or members read
+  members read, admit nobody; a channel whose check Slack failed in a pass, or a followed
+  channel that Slack's channel listing failed or missed in a pass, keeps its copies'
+  lists until a pass checks it again. A channel whose check, listing or members read
   fails once half of `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` passed since its members
   were last read, or before any pass read them, no longer holds the source's listing
   back: its copies admit nobody until a pass reads its members, and the other channels
