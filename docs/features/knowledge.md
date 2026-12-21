@@ -4390,11 +4390,14 @@ search serves it once. Two hits are copies when:
 The hit kept is one whose passage no other hit replaces, then one not replaced itself,
 then the one whose source has the higher [authority](#source-cards), then the one its
 source changed last, then the better ranked. It is served at the best place among its
-copies, with that copy's ranking (`similarity`, `distance`, `score`, `lexical_score`,
-`matched_by`, `rerank_score`, `ranked_by`), and lists the others in `alternates`, in
-rank order, each with its `ref`, `namespace`, `source_uri`, `title`, `synced_from` and
-`why`. The answer's `dedupe_collapsed` counts the alternates of the hits it serves by
-`why`, and is absent when none has one.
+copies and lists the others in `alternates`, in rank order, each with its `ref`,
+`namespace`, `source_uri`, `title`, `synced_from` and `why`. When its text is the text of
+the copy in that place, it takes that copy's ranking (`similarity`, `distance`, `score`,
+`lexical_score`, `matched_by`, `rerank_score`, `ranked_by`); a hit of other text, such as
+a replacement, keeps its own, so `matched_by` describes the text served. `search.query`'s
+similarity floor keeps a hit when one of its copies clears it. The answer's
+`dedupe_collapsed` counts the alternates of the hits it serves by `why`, and is absent
+when none has one.
 
 - **Only what the caller reads.** A copy in a namespace or a mirror the caller does not
   read was never a hit, so it is neither an alternate nor counted.
@@ -4406,8 +4409,8 @@ rank order, each with its `ref`, `namespace`, `source_uri`, `title`, `synced_fro
 - **Creation dates.** Under `date: "created"`, a hit whose document records no creation
   time is no copy of another; it is left out as [filtering by date](#filtering-by-date)
   says.
-- **Defaults.** `knowledge.search` serves every hit unless asked (`dedupe: false`);
-  `search.query` folds copies by default.
+- **Defaults.** `knowledge.search` folds copies only with `dedupe: true` (default
+  `false`); `search.query` folds them by default.
 
 `exclude` names refs not to serve again, such as the `ref`s of an earlier answer. A hit
 is left out when its `ref`, or the `ref` of one of its `alternates`, is in the list, so a

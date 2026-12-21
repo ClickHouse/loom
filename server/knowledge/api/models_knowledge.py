@@ -102,6 +102,7 @@ from server.knowledge.domain.frontmatter import (
     PROPERTY_VALUE_CHARS_MAX,
 )
 from server.knowledge.domain.hidden_text import Served
+from server.knowledge.domain.hit_folding import CopyRank
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.knowledge.domain.media import MAX_TERM_CHARS, MAX_VOCABULARY, TranscribedBy
 from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
@@ -454,8 +455,9 @@ class _SearchHit(Evidence):
     # The copies of this passage the search folded into the hit (`dedupe`), in rank
     # order, each one you read: the same text, the same link at its source at the same
     # chunk, or a document this one replaces and its copies. The hit is served in the
-    # best-ranked copy's place with its ranking (`similarity`, `distance`, `score`,
-    # `lexical_score`, `matched_by`, `rerank_score`, `ranked_by`). Absent when none was.
+    # best-ranked copy's place, with that copy's ranking (`similarity`, `distance`,
+    # `score`, `lexical_score`, `matched_by`, `rerank_score`, `ranked_by`) when its text
+    # is the hit's, else with its own. Absent when none was.
     alternates: list[Alternate] = Field(default_factory=list)
     # The document's provenance: the agent and session that wrote it ('-' for
     # none) and its class (`asserted` for a writer's own content; `derived`,
@@ -574,6 +576,10 @@ class _SearchHit(Evidence):
     # The other hits of its document `collapse_documents` folded into the hit, which
     # `siblings_folded` counts too. Not served: the answer's fold count reads it.
     _documents_folded: int = PrivateAttr(default=0)
+    # The similarity and match kinds of each copy folded into the hit (`dedupe`), the
+    # hit's own included, as the search ranked them. Not served: `search.query`'s
+    # similarity floor keeps the hit when one of them clears it.
+    _copy_ranks: tuple[CopyRank, ...] = PrivateAttr(default=())
 
 
 class KnowledgeSearchInput(ReplyChars, PerItemInput):

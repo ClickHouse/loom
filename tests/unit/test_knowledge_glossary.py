@@ -448,6 +448,44 @@ async def test_the_pass_reuses_the_query_vector(monkeypatch: pytest.MonkeyPatch)
     assert asked[0].query_vec == (0.1, 0.2) and asked[0].gaps is False
 
 
+async def test_the_pass_adds_no_copy_of_a_served_hit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the pass, which folds copies in its own head, adds a hit a served hit
+    lists as a copy, or one that lists such a copy: the answer would serve its text
+    twice."""
+    from server.core.evidence import Alternate
+    from server.knowledge.app import knowledge_search
+
+    def hit(uri: str, *copies: str) -> Any:
+        found = _hit(f"{uri} annual")
+        found.ref = uri
+        found.alternates = [
+            Alternate(ref=c, namespace="n", source_uri=c, why="same_text") for c in copies
+        ]
+        return found
+
+    class Checked:
+        output, proofs = _page(hit("copy"), hit("lists-copy", "copy"), hit("new")), None
+
+        def discard(self) -> None:
+            pass
+
+    async def resolve(input: KnowledgeSearchInput) -> Any:
+        return knowledge_search.SearchRequest(input=input, namespaces=("n",), skipped=())
+
+    async def prepare(org: str, namespaces: list[str], *, counts_left_out: bool = False) -> Any:
+        return None
+
+    async def run(request: Any, plan: Any) -> Any:
+        return Checked()
+
+    monkeypatch.setattr(glossary_search, "resolve_search", resolve)
+    monkeypatch.setattr(glossary_search, "prepare", prepare)
+    monkeypatch.setattr(glossary_search, "run_checked_search", run)
+    served = _page(hit("served", "copy"))
+    added, _ = await glossary_search._added(_input(dedupe=True), served, ["annual"], 3)
+    assert [h.ref for h in added] == ["new"]
+
+
 async def test_a_search_given_a_vector_does_not_embed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when `_run_search` embeds the query although its request carries one."""
     from server.knowledge.app import knowledge_search

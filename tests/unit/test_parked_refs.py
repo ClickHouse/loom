@@ -1607,6 +1607,60 @@ async def test_a_page_leaves_out_a_mirrored_alternate_whose_access_was_revoked(
     ]
 
 
+async def test_a_page_counts_the_copies_folded_into_the_hits_it_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page of either op says how many copies folded into the alternates of the hits
+    it serves (`dedupe_collapsed`), as a first answer does, and records no metric: the
+    first answer counted them. A listing's page counts its refs' hits and those it
+    listed past the cursor."""
+    from server.core.evidence import Alternate
+    from server.observability import metrics
+
+    def hit(uri: str, *whys: Any) -> _SearchHit:
+        return _SearchHit(
+            ref=f"ref-{uri}",
+            source_uri=uri,
+            chunk_idx=0,
+            content="text",
+            tags=[],
+            distance=0.3,
+            similarity=0.7,
+            namespace=NS,
+            alternates=[
+                Alternate(ref=f"{uri}-{n}", namespace=NS, source_uri=f"{uri}-{n}", why=why)
+                for n, why in enumerate(whys)
+            ],
+        )
+
+    hits = [hit("doc://a", "same_text", "replaced"), hit("doc://b", "same_text"), hit("doc://c")]
+
+    async def serve(*, op: str, found: Any) -> parked.PageAnswer:
+        return parked.PageAnswer("page/k", {"knowledge": list(enumerate(hits))}, failed=0)
+
+    async def read(op: str, org: str, namespace: str, handle: str) -> Any:
+        return ("page/k", 0, {})
+
+    counted: list[Any] = []
+    monkeypatch.setattr(parked, "serve_page", serve)
+    monkeypatch.setattr(parked, "read_page", read)
+    monkeypatch.setattr(metrics, "record_search_collapsed", counted.append)
+    monkeypatch.setattr(knowledge_search, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    folded = {"same_text": 2, "replaced": 1}
+    unified = await parked.search_query_page(
+        SearchInput(org=ORG, namespace=NS, query="q", page="page/k@0"), ("page/k", 0, {})
+    )
+    assert unified is not None and unified.knowledge["dedupe_collapsed"] == folded
+    paged = await knowledge_search._parked_page(
+        KnowledgeSearchInput(org=ORG, namespace=NS, query="q", page="page/k@0")
+    )
+    assert paged.dedupe_collapsed == folded and counted == []
+    listed = {"results": [hit("doc://d", "same_link").model_dump()]}
+    joined = parked._joined(unified.knowledge, {**listed, "dedupe_collapsed": {"same_link": 1}})
+    assert joined["dedupe_collapsed"] == {**folded, "same_link": 1}
+    assert "dedupe_collapsed" not in parked._joined({"results": []}, {"results": []})
+
+
 @pytest.mark.parametrize(
     ("actor", "transport", "served"),
     [("process:ci-bot", "http", False), ("human:ana", "mcp", False), ("human:ana", "http", True)],

@@ -65,8 +65,7 @@ class SyncedFrom(BaseModel):
 
 
 class Alternate(BaseModel):
-    """A copy of a hit's passage the search folded into the hit: one the caller reads, at
-    another address."""
+    """A readable copy of a hit's passage at another address, folded into the hit."""
 
     # The copy's own hit ref, which `exclude` takes.
     ref: str

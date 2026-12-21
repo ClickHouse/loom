@@ -30,7 +30,12 @@ from server.memory.app.loom_search.fanout import (
     memory_section,
     search_sections,
 )
-from server.memory.app.loom_search.plan import build_plan, continued_order, served_order
+from server.memory.app.loom_search.plan import (
+    build_plan,
+    continued_order,
+    seen_refs,
+    served_order,
+)
 from server.memory.app.loom_search.sections import BudgetDeadline, SearchPlan
 from server.memory.app.search import date_window
 from server.memory.app.search.output import page_expired_output
@@ -61,8 +66,9 @@ def _page_expired(input: SearchInput) -> SearchOutput:
 async def _search_at(input: SearchInput, instants: Instants) -> SearchOutput:
     """The search at another time: the memory section alone, over the addressed
     namespace and every agent, as `memory.search` answers there with the same time
-    fields, the namespace's shared copies at that time among its hits. No other section
-    is run; each comes back empty, and `coverage` names the kinds left out."""
+    fields and without the memory keys `exclude` names, the namespace's shared copies at
+    that time among its hits. No other section is run; each comes back empty, and
+    `coverage` names the kinds left out."""
     from server.memory.app.search.past_time import search_at
 
     with degradations.unit():
@@ -77,6 +83,8 @@ async def _search_at(input: SearchInput, instants: Instants) -> SearchOutput:
                 tags_every=input.tags_every,
                 exclude_tags=list(input.exclude_tags),
                 bodies=input.bodies,
+                # Its other refs name documents and turns, which are not searched there.
+                exclude_keys=list(seen_refs(input.exclude).keys),
             ),
             instants,
             searched=_LEFT_OUT_AT_A_PAST_TIME,

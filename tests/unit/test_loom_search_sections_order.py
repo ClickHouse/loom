@@ -227,6 +227,7 @@ def test_a_request_past_a_limit_is_refused_naming_its_setting(
         ({"sources": ["a", "b", "c"]}, "sources", "search_sources_max"),
         ({"kinds": ["a", "b", "c"]}, "kinds", "search_sources_max"),
         ({"exclude": ["a", "b", "c"]}, "exclude", "search_exclude_max"),
+        ({"exclude": ["a", "b", "c"], **past}, "exclude", "search_exclude_max"),
     ]
     for fields, field, setting in cases:
         input = SearchInput(org="acme", namespace="home", query="deploy", **fields)

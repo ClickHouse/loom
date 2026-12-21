@@ -17,7 +17,7 @@ from server.knowledge.api.models_docset import EXCLUDE_WIRE_MAX
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app.loom_search import fanout
+from server.memory.app.loom_search import fanout, handler
 from server.memory.app.loom_search import plan as loom_plan
 from server.memory.app.loom_search.sections import Seen
 from server.settings import Settings
@@ -111,6 +111,29 @@ def test_the_memory_search_takes_the_other_refs_as_keys() -> None:
     asked = fanout._memory_input(_plan(exclude=["prefs/editor", DOC, TURN, "a-key"]))
     assert asked.exclude_keys == ["a-key", "prefs/editor"]
     assert fanout._memory_input(_plan()).exclude_keys == []
+
+
+async def test_a_search_at_another_time_leaves_out_the_excluded_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a search with a time field, which the memory search alone answers,
+    # serves again a key the caller has already seen.
+    from server.memory.app.search import past_time
+
+    asked: list[MemorySearchInput] = []
+
+    class _Asked(Exception):
+        pass
+
+    async def search_at(inp: MemorySearchInput, *_args: Any, **_kwargs: Any) -> Any:
+        asked.append(inp)
+        raise _Asked
+
+    monkeypatch.setattr(past_time, "search_at", search_at)
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    with pytest.raises(_Asked):
+        await handler.handle_search(_input(known_as_of=at, exclude=["prefs/editor", DOC, TURN]))
+    assert [i.exclude_keys for i in asked] == [["prefs/editor"]]
 
 
 def test_the_conversation_section_asks_for_a_turn_more_per_excluded_turn() -> None:

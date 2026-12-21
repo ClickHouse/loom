@@ -20,6 +20,8 @@ from server.core.evidence import Authority, FoldReason
 
 # A served document: (namespace, source_uri).
 Document = tuple[str, str]
+# A copy's similarity (None for none) and match kinds, as the search ranked it.
+CopyRank = tuple[float | None, tuple[str, ...]]
 
 # How far a source's grade lets readers rely on it, the highest first kept.
 AUTHORITY_RANK: Mapping[Authority, int] = MappingProxyType(
@@ -168,6 +170,7 @@ def collapse_per_document(documents: Sequence[Document]) -> list[tuple[int, int]
 
 __all__ = [
     "AUTHORITY_RANK",
+    "CopyRank",
     "Document",
     "FoldItem",
     "Group",

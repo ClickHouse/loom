@@ -51,6 +51,7 @@ from server.knowledge.api.models_docset import LiteralOutcome, LiteralPass
 from server.knowledge.app import (
     coverage_sources,
     coverage_tally,
+    hit_copies,
     live_search,
     repo_docs,
     source_publication,
@@ -59,7 +60,7 @@ from server.knowledge.app.knowledge_search import knowledge_leg, literal_coverag
 from server.knowledge.app.lexical_leg import first_path
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import mark_notes
-from server.knowledge.domain.hit_folding import canonical_link
+from server.knowledge.domain.hit_folding import CopyRank, canonical_link
 from server.live.domain.model import LegResult
 from server.memory.api.models_loom_search import (
     SOURCE_TITLE_CHARS,
@@ -207,23 +208,35 @@ _FLOOR_EXEMPT: dict[LiteralPass, frozenset[str]] = {
 
 
 def knowledge_above_floor(
-    knowledge: dict[str, Any], min_similarity: float, *, literal: LiteralPass
+    knowledge: dict[str, Any],
+    min_similarity: float,
+    *,
+    literal: LiteralPass,
+    copies: Mapping[str, Sequence[CopyRank]] = MappingProxyType({}),
 ) -> tuple[dict[str, Any], int]:
     """The knowledge section without the hits under `min_similarity`, and how many it
     left out. A literal match is never left out; under `literal` auto neither is a hit
-    the words leg or the exact-key leg matched. A hit with no similarity stays; 0 keeps
-    every hit."""
+    the words leg or the exact-key leg matched. A hit with no similarity stays, and so
+    does a hit one of whose folded copies would (`copies`, their ranks by the hit's ref:
+    `_SearchHit._copy_ranks`); 0 keeps every hit."""
     hits = knowledge.get("results")
     if not isinstance(hits, list) or min_similarity <= 0:
         return knowledge, 0
     exempt = _FLOOR_EXEMPT[literal]
+
+    def clears(similarity: float | None, matched_by: Iterable[str]) -> bool:
+        return (
+            similarity is None
+            or not exempt.isdisjoint(matched_by)
+            or float(similarity) >= min_similarity
+        )
+
     kept = [
         h
         for h in hits
         if not isinstance(h, dict)
-        or h.get("similarity") is None
-        or not exempt.isdisjoint(h.get("matched_by") or ())
-        or float(h.get("similarity") or 0.0) >= min_similarity
+        or clears(h.get("similarity"), h.get("matched_by") or ())
+        or any(clears(*rank) for rank in copies.get(str(h.get("ref")), ()))
     ]
     return {**knowledge, "results": kept}, len(hits) - len(kept)
 
@@ -365,7 +378,8 @@ async def _filtered_knowledge(
         )
     # A page ordered by date is unscored: no similarity to hold a floor against.
     floor = 0.0 if plan.order == "recent" else plan.min_similarity
-    section, below = knowledge_above_floor(know, floor, literal=plan.input.literal)
+    copies = {h.ref: h._copy_ranks for h in served.results if h._copy_ranks}
+    section, below = knowledge_above_floor(know, floor, literal=plan.input.literal, copies=copies)
     if below:
         section[BELOW_FLOOR_DROPPED] = below
     documents = {h.ref: h._documents_folded for h in served.results if h._documents_folded}
@@ -1212,9 +1226,8 @@ def _note_folds_of_served(knowledge: dict[str, Any], result: SectionResult | Non
     `documents_folded`) in `loom.search.collapsed_total`: a copy of a hit the trims left
     out is not served."""
     hits = [h for h in knowledge.get("results") or () if isinstance(h, dict)]
-    folded: Counter[str] = Counter(alt["why"] for h in hits for alt in h.get("alternates") or ())
-    if folded:
-        knowledge["dedupe_collapsed"] = dict(folded)
+    if folded := hit_copies.dumped_folds(hits):
+        knowledge["dedupe_collapsed"] = folded
     else:
         knowledge.pop("dedupe_collapsed", None)
     by_ref: Mapping[str, int] = result.documents_folded if result is not None else {}

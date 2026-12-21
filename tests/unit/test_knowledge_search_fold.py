@@ -222,21 +222,17 @@ def test_whitespace_alone_does_not_tell_two_copies_apart() -> None:
     assert folded == {"same_text": 2}
 
 
-def test_the_kept_copy_takes_the_ranking_of_the_place_it_is_served_in() -> None:
+def test_a_kept_copy_of_the_same_text_takes_the_ranking_of_its_place() -> None:
     # Fails when the hit kept keeps its own lower ranking in the best copy's place: the
-    # similarity floor and the literal block after the fold would judge the passage by it.
-    old = _hit("old", "Deploys need two approvals.")
-    old.similarity, old.distance, old.score, old.lexical_score = 0.62, 0.38, 0.9, 4.0
-    old.matched_by, old.rerank_score, old.ranked_by = ["literal", "meaning"], 0.8, "rerank:x"
-    new = _hit("new", "Approvals are listed on the release page.")
-    new.similarity, new.matched_by = 0.18, ["words"]
-    served, _ = _serve(
-        [old, _hit("other", "Other."), new],
-        replaced={("team", "old"): ("team", "new")},
-        dedupe=True,
-    )
-    [kept, _other] = served
-    assert kept.source_uri == "new" and kept.content.startswith("Approvals")
+    # literal matches that lead the page and its literal coverage would judge the text
+    # by it.
+    best = _hit("chat", "Deploys need two approvals.")
+    best.similarity, best.distance, best.score, best.lexical_score = 0.62, 0.38, 0.9, 4.0
+    best.matched_by, best.rerank_score, best.ranked_by = ["literal", "meaning"], 0.8, "rerank:x"
+    page = _hit("page", "Deploys need two approvals.", modified="2026-03-01T00:00:00Z")
+    page.similarity, page.matched_by = 0.18, ["words"]
+    [kept, _other] = _serve([best, _hit("other", "Other."), page], dedupe=True)[0]
+    assert kept.source_uri == "page"
     assert (kept.similarity, kept.distance, kept.score, kept.lexical_score) == (
         0.62,
         0.38,
@@ -248,6 +244,24 @@ def test_the_kept_copy_takes_the_ranking_of_the_place_it_is_served_in() -> None:
         0.8,
         "rerank:x",
     )
+
+
+def test_a_kept_replacement_keeps_its_own_ranking_and_the_ranks_of_its_copies() -> None:
+    # Fails when the replacement, served in the replaced document's place, takes that
+    # document's match kinds: `matched_by` and the literal coverage would then speak of
+    # a text the hit does not serve. Its copies' ranks ride on it for the floor.
+    old = _hit("old", "Deploys need two approvals.")
+    old.similarity, old.matched_by, old.ranked_by = 0.62, ["literal", "meaning"], "rerank:x"
+    new = _hit("new", "Approvals are listed on the release page.")
+    new.similarity, new.matched_by = 0.18, ["words"]
+    [kept, _other] = _serve(
+        [old, _hit("other", "Other."), new],
+        replaced={("team", "old"): ("team", "new")},
+        dedupe=True,
+    )[0]
+    assert kept.source_uri == "new" and kept.content.startswith("Approvals")
+    assert (kept.similarity, kept.matched_by, kept.ranked_by) == (0.18, ["words"], None)
+    assert kept._copy_ranks == ((0.18, ("words",)), (0.62, ("literal", "meaning")))
 
 
 def test_a_seen_hit_and_a_seen_copy_do_not_come_back() -> None:
@@ -386,6 +400,24 @@ async def test_a_replaced_pair_under_the_floor_is_served_once_by_the_unified_sea
     assert "below_floor_dropped" not in got.section
     # The passages one hit per document folded, by ref, for the answer's count.
     assert got.documents_folded == {other[0].ref: 1}
+
+
+def test_the_floor_keeps_a_hit_one_of_whose_copies_clears_it() -> None:
+    # Fails when a folded hit is judged by its own rank alone, or a hit none of whose
+    # copies clears the floor is kept.
+    from server.memory.app.loom_search import fanout
+
+    low = (0.1, ("meaning",))
+    hits = [{"ref": ref, "similarity": 0.1, "matched_by": ["meaning"]} for ref in "abcd"]
+    copies = {
+        "a": (low, (0.6, ("meaning",))),
+        "b": (low, (0.2, ("meaning",))),
+        "c": (low, (0.1, ("literal",))),
+    }
+    section, dropped = fanout.knowledge_above_floor(
+        {"results": hits}, 0.3, literal="off", copies=copies
+    )
+    assert [h["ref"] for h in section["results"]] == ["a", "c"] and dropped == 2
 
 
 def test_the_unified_search_counts_the_folds_of_the_hits_it_serves(

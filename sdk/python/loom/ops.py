@@ -22636,7 +22636,7 @@ class SearchHit(TypedDict, total=False):
 
 
 class Alternate(TypedDict, total=False):
-    "A copy of a hit's passage the search folded into the hit: one the caller reads, at"
+    "A readable copy of a hit's passage at another address, folded into the hit."
 
     ref: Required[str]
     namespace: Required[str]

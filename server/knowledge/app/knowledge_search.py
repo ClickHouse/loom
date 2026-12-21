@@ -702,6 +702,7 @@ async def _parked_page(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
         embedding_model=get_embedder().model_name,
         coverage=coverage,
         applied=answer.applied,
+        dedupe_collapsed=hit_copies.folds(hits),
     )
     output._parked_page = answer.parked_page()
     return output

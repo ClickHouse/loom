@@ -76,6 +76,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.knowledge.api.models_conversations import _ConversationHit
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
+from server.knowledge.app import hit_copies
 from server.knowledge.app.conversations import read_turns_around
 from server.knowledge.app.session_search import excerpt_needles
 from server.knowledge.domain.search_order import Order
@@ -854,14 +855,18 @@ def _page_sections(input: SearchInput, answer: PageAnswer) -> dict[str, Any]:
     from server.knowledge.app import parked_reads
 
     memory, documents = answer.hits("memory"), answer.hits("knowledge")
+    results = [hit.model_dump() for hit in documents]
+    knowledge: dict[str, Any] = {
+        "results": results,
+        "code_note": parked_reads.served_note(documents),
+    }
+    if folded := hit_copies.dumped_folds(results):
+        knowledge["dedupe_collapsed"] = folded
     sections: dict[str, Any] = {
         "memory": memory_section(
             parked_rows_output(memory).model_dump(), input.query, input.namespace
         ),
-        "knowledge": {
-            "results": [hit.model_dump() for hit in documents],
-            "code_note": parked_reads.served_note(documents),
-        },
+        "knowledge": knowledge,
         "profile": {},
         "conversations": {"results": answer.hits("conversations")},
     }
@@ -994,10 +999,15 @@ async def _listed_on(asked: SearchInput, answer: PageAnswer, note: RecentNote) -
 
 def _joined(served: dict[str, Any], listed: dict[str, Any]) -> dict[str, Any]:
     """The knowledge section of a listing's page: the hits its refs served (`served`),
-    then those the section `listed` past the cursor, with the section's other fields."""
+    then those the section `listed` past the cursor, with the section's other fields and
+    the copies folded into them all."""
     joined = {**listed, "results": [*served["results"], *(listed.get("results") or [])]}
     if served["results"] and not listed.get("code_note"):
         joined["code_note"] = served.get("code_note", "")
+    if folded := hit_copies.dumped_folds(joined["results"]):
+        joined["dedupe_collapsed"] = folded
+    else:
+        joined.pop("dedupe_collapsed", None)
     return joined
 
 

@@ -258,9 +258,10 @@ async def _added(
     input: KnowledgeSearchInput, output: KnowledgeSearchOutput, names: list[str], room: int
 ) -> tuple[list[_SearchHit], CoverageNotes | None]:
     """The passages of one lexical pass over `names` that hold a whole name and that no
-    hit of `output` holds, at most `room`, each marked with its name, and the pass's
-    coverage notes, None when it adds none. The pass ranks by the names' words and takes
-    the ordinary search's query vector for its distances, so it calls no embedder."""
+    hit of `output` holds, nor lists as a copy, at most `room`, each marked with its
+    name, and the pass's coverage notes, None when it adds none. The pass ranks by the
+    names' words and takes the ordinary search's query vector for its distances, so it
+    calls no embedder."""
     served = output.results
     extra = input.model_copy(
         update={
@@ -282,12 +283,15 @@ async def _added(
     checked = await run_checked_search(request, plan)
     prepared = [(n, Name.of(n)) for n in names]
     seen = {_passage(h, input.collapse_sections) for h in served}
+    # The pass folds its own head: its hit kept can be a copy a served hit lists.
+    copies = {ref for h in served for ref in _refs(h)}
     added: list[_SearchHit] = []
     for hit in checked.output.results:
         if len(added) == room:
             break
         key = _passage(hit, input.collapse_sections)
-        if key in seen or (name := held_name(hit.content, prepared)) is None:
+        copy = not copies.isdisjoint(_refs(hit))
+        if key in seen or copy or (name := held_name(hit.content, prepared)) is None:
             continue
         hit.glossary_name = name
         added.append(hit)
@@ -298,6 +302,11 @@ async def _added(
         return added, checked.output._coverage_notes
     checked.discard()  # nothing of the pass is served: neither its proofs nor its notes
     return added, None
+
+
+def _refs(hit: _SearchHit) -> list[str]:
+    """The refs of `hit` and of the copies folded into it."""
+    return [hit.ref, *(alt.ref for alt in hit.alternates)]
 
 
 def _passage(hit: _SearchHit, collapse: bool) -> tuple[str, str, str]:
