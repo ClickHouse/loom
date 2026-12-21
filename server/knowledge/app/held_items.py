@@ -9,24 +9,30 @@ versions below that rewrite and the older versions of the value's row. A rewrite
 loses a race to another write leaves the decision to the document's next write.
 
 On a mirrored source the namespace is an access mirror: the list, a release and a purge
-admit only the documents the admin may read, and a check that cannot run refuses."""
+admit only the documents the admin may read, and a check that cannot run refuses. A purge
+of a document a legal hold covers is refused, as `knowledge.delete` refuses its delete.
+A decision is stored only once every live replica's purge of older versions keeps it."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from typing import Any, Final, Literal
 
-from server.core import governance_journal
+from server.auth import machines
+from server.core import ch, governance_journal
 from server.core.cursor_envelope import filters_digest, is_text, pack, unpack
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     BackendUnavailableError,
+    CursorInvalidError,
     NotFoundError,
     OverloadedError,
     ValidationError,
 )
-from server.core.secrets_at_rest import unseal
+from server.core.secrets_at_rest import open_sealed, seal, unseal
 from server.knowledge.api.models_held import (
+    HELD_CURSOR_CHARS,
     HELD_LIST_MAX,
     HeldItemOut,
     KnowledgeSourceHeldInput,
@@ -35,6 +41,8 @@ from server.knowledge.api.models_held import (
 from server.knowledge.app import (
     copy_freshness,
     discussion_reads,
+    legal_holds,
+    mirrors,
     removal_audit,
     screening,
     source_access,
@@ -46,6 +54,7 @@ from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import hidden_text, screen
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.source_controls import HELD_DECISIONS_MIGRATION
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import document_purge, held_items
 from server.knowledge.store import documents as documents_repo
@@ -61,28 +70,45 @@ PURGE_ROUTE: Final = "internal:held-purge"
 PURGE_CAUSE: Final = "held_purge"
 # A list reads one row past a page, so it knows whether another follows.
 _PAGE: Final = HELD_LIST_MAX + 1
-# not a setting: the longest text read as a cursor; an issued one is an address and a key
-_MAX_CURSOR_CHARS: Final = 1024
-_CURSOR_FIELDS: Final = {"uri": is_text, "key": is_text}
+# not a setting: the most pages of rows one list reads, each with its heads and on a mirror
+# its admission check: a source whose rows are mostly left out still answers each call
+# after a bounded read
+_PAGES_MAX: Final = 5
+# What a cursor's position is sealed for: the last row a list read may be one it left out,
+# whose address the caller may not read.
+_POSITION: Final = "knowledge.held.cursor"
+_CURSOR_FIELDS: Final = {"at": is_text}
 
 
 async def handle_knowledge_source_held(
     input: KnowledgeSourceHeldInput,
 ) -> KnowledgeSourceHeldOutput:
-    src = await source_ops._source_or_404(input.org, input.namespace, input.name)
-    await screening.require_open()
+    # A registry row names no mirror: a mirrored source's held rows live in its
+    # namespace's live one.
+    src = await mirrors.homed(
+        await source_ops._source_or_404(input.org, input.namespace, input.name)
+    )
     if input.action == "list":
+        await screening.require_open()
         return await _list(src, input.cursor)
+    # An older build's purge of a document's older versions deletes a decision below its
+    # floor, so none is stored while one serves.
+    await machines.require_fleet(ch.get_client(), HELD_DECISIONS_MIGRATION)
     if not input.item_id:
         raise ValidationError(
             f"Send the item_id of the held item to {input.action}, from a list answer.",
             reason="item_id_missing",
         )
     row = await _admitted_item(src, input.item_id)
+    if input.action == "purge":
+        # Before the confirm, so a held document is never offered for a purge.
+        await legal_holds.assert_not_held(
+            src.org, _home(src), [str(row["source_uri"])], verb="delete", caller_is_admin=True
+        )
     if input.confirm != input.item_id:
         raise await _confirm_required(src, row, input.action)
     actor = writer_actor()
-    out = await (_release if input.action == "release" else _purge)(src, row, actor)
+    out = await (_release(src, row) if input.action == "release" else _purge(src, row, actor))
     await audit.emit(
         AUDIT_EVENT,
         org=src.org,
@@ -115,8 +141,10 @@ async def _list(src: KnowledgeSource, cursor: str) -> KnowledgeSourceHeldOutput:
     """Up to HELD_LIST_MAX held items of the documents' live revisions in key order after
     `cursor`. A row of an older revision is left out (the document's next write carries or
     retires it), and on a mirrored source a row of a document the admin may not read, with
-    no count. Pages of rows are read until a page fills or the rows end, so `next_cursor`
-    names the last item listed, never a row left out."""
+    no count. Pages of rows are read until a page fills, the rows end or _PAGES_MAX pages
+    were read; `next_cursor` then reads on after the last item listed, or, when the pages
+    ran out first, after the last row read. Its position is sealed, so it names no row
+    left out."""
     home = _home(src)
     if not home:
         return KnowledgeSourceHeldOutput()
@@ -124,18 +152,22 @@ async def _list(src: KnowledgeSource, cursor: str) -> KnowledgeSourceHeldOutput:
     after = _after(cursor, digest) if cursor else ("", "")
     plan = await _plan(src)
     found: list[tuple[tuple[str, str], HeldItemOut]] = []
-    while True:
+    for _ in range(_PAGES_MAX):
         rows = await held_items.listed(src.org, home, src.name, after, limit=_PAGE)
         found += await _listable(src, plan, home, rows)
         if len(found) > HELD_LIST_MAX:
-            (uri, key), _ = found[HELD_LIST_MAX - 1]
-            return KnowledgeSourceHeldOutput(
-                items=[item for _, item in found[:HELD_LIST_MAX]],
-                next_cursor=pack({"uri": uri, "key": key}, digest),
-            )
+            last, _ = found[HELD_LIST_MAX - 1]
+            return _page(found[:HELD_LIST_MAX], _cursor(last, digest))
         if len(rows) < _PAGE:
-            return KnowledgeSourceHeldOutput(items=[item for _, item in found])
+            return _page(found, "")
         after = (str(rows[-1]["source_uri"]), str(rows[-1]["match_hmac"]))
+    return _page(found, _cursor(after, digest))
+
+
+def _page(
+    found: Sequence[tuple[tuple[str, str], HeldItemOut]], cursor: str
+) -> KnowledgeSourceHeldOutput:
+    return KnowledgeSourceHeldOutput(items=[item for _, item in found], next_cursor=cursor)
 
 
 async def _listable(
@@ -171,11 +203,20 @@ def _digest(src: KnowledgeSource) -> str:
     return filters_digest({"org": src.org, "namespace": src.namespace, "name": src.name})
 
 
+def _cursor(position: tuple[str, str], digest: str) -> str:
+    """The cursor that reads on after `position`, an (address, key) pair, sealed."""
+    return pack({"at": seal(_POSITION, json.dumps(position, ensure_ascii=False))}, digest)
+
+
 def _after(cursor: str, digest: str) -> tuple[str, str]:
-    fields = unpack(
-        cursor, _CURSOR_FIELDS, digest, _MAX_CURSOR_CHARS, position="an address and a key"
-    )
-    return str(fields["uri"]), str(fields["key"])
+    """The position `cursor` names. Refused as `unpack` refuses, and as invalid when its
+    position was not sealed here."""
+    fields = unpack(cursor, _CURSOR_FIELDS, digest, HELD_CURSOR_CHARS, position="a sealed position")
+    opened = open_sealed(_POSITION, str(fields["at"]))
+    if opened is None:
+        raise CursorInvalidError("Start again without a cursor. This list did not issue it.")
+    uri, key = json.loads(opened)
+    return str(uri), str(key)
 
 
 # ======================================================================================
@@ -258,9 +299,7 @@ async def _confirm_required(
 # ======================================================================================
 
 
-async def _release(
-    src: KnowledgeSource, row: dict[str, Any], actor: str
-) -> KnowledgeSourceHeldOutput:
+async def _release(src: KnowledgeSource, row: dict[str, Any]) -> KnowledgeSourceHeldOutput:
     """Store `released`, then put the value back into the head of the revision the row
     describes. A repeat answers the stored state."""
     if row["state"] == "released":
@@ -272,9 +311,7 @@ async def _release(
     value = unseal(screening.HELD_SPAN_PURPOSE, str(row["sealed_span"]))
     if not value:
         raise _sealing_unavailable()
-    await held_items.insert_held(
-        [held_items.decided(_stored(row), "released", actor=actor, at=naive_utc_now())]
-    )
+    await held_items.insert_held([held_items.decided(_stored(row), "released", at=naive_utc_now())])
     head = await _head(src.org, str(row["namespace"]), str(row["source_uri"]))
     edits = _edits(head, row, value)
     rewritten, revision = False, 0
@@ -291,7 +328,8 @@ async def _purge(
     mask, then delete the document's versions below that rewrite, which keeps every
     decision (`document_purge.purge_documents`), and the versions of the value's row
     older than its decision, a removal the governance journal records first. A repeat
-    finishes what an interrupted purge left."""
+    finishes what an interrupted purge left. The handler has refused a document a legal
+    hold covers."""
     if row["state"] == "released":
         raise ValidationError(
             "This item was released: its value is in the document's text. Edit or delete "
@@ -303,7 +341,7 @@ async def _purge(
     decision = int(row["version"])
     if row["state"] != "purged":
         decided = held_items.decided(
-            _stored(row), "purged", actor=actor, at=naive_utc_now(), sealed_span="", preview=""
+            _stored(row), "purged", at=naive_utc_now(), sealed_span="", preview=""
         )
         decision = await held_items.insert_held([decided])
     head = await _head(org, ns, uri)

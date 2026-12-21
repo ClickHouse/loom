@@ -4840,7 +4840,10 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   next page. An item names its document (`source_uri`, `title`), the value's `kind`, the
   `revision` and chunk that hold its placeholder, when it was held, and a `preview`:
   about 300 characters around the placeholder, with every other credential-shaped value
-  masked. Only the values of each document's live revision are listed.
+  masked. Only the values of each document's live revision are listed. One call reads at
+  most five pages of stored rows, so a source whose rows are mostly left out can answer
+  fewer items, or none, with a `next_cursor`; the cursor's position is sealed and names
+  no document.
 - `action: "release"` with `item_id` stores the decision, then rewrites the document's
   head with the value where each placeholder stood. The new revision is cut and embedded
   as any other, so a search finds its words, and a later copy of the same value in the
@@ -4850,7 +4853,10 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   deletes every version of the document below that rewrite (its chunks, postings,
   parses, turns and originals) and the older versions of the value's row. The purge is a
   removal the governance journal records first. A later copy of the same value in the
-  same document is masked.
+  same document is masked. A purge of a document a legal hold covers is refused before
+  its confirm, with 423 `LEGAL_HOLD` as `knowledge.delete` answers, and 503
+  `HOLDS_UNREADABLE` when the holds cannot be read; nothing is written. A release is
+  not refused, since it deletes nothing.
 
 A decision outlives every purge of the document's older versions, a purge's own, an
 erasure's or an attribution opt-out's included: its row moves up to the oldest revision
@@ -4870,12 +4876,15 @@ mirrored source's list leaves out such values with no count, and `held_now` is n
 it. A value that cannot be opened, because the secret it was sealed under is not set,
 answers 503 `BACKEND_UNAVAILABLE` with `reason: "sealing_unavailable"`, `retryable:
 false` and no retry hint; nothing is written. Until every replica screens, the op answers
-503 `OVERLOADED` (`reason: "rollout_incomplete"`).
+503 `OVERLOADED` (`reason: "rollout_incomplete"`). A release or a purge waits longer, until
+every replica runs the build whose purge of older versions keeps a decision: an older
+build's purge deletes it.
 
 Each confirmed release and purge writes one `knowledge.source.held` audit row with the
 source, the action, the item id, the state and the revision; a purge also writes a
 `knowledge.document.purged` row (`purge_cause` `held_purge`, `older_versions: true`). A
-list writes none.
+list writes none. The audit row's actor is the only record of who decided: the held row
+stores no person.
 
 ## Browsing documents like files
 

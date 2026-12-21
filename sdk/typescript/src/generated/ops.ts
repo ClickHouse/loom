@@ -10105,7 +10105,7 @@ export interface HeldItemOut {
 }
 
 export interface KnowledgeSourceHeldOutput {
-  /** A list's held items of the documents' live revisions, at most 200. */
+  /** A list's held items of the documents' live revisions, at most 200. A page that read its share of rows may hold fewer, or none, with a `next_cursor`. */
   items?: HeldItemOut[];
   /** Send as `cursor` for the next page; '' on the last. */
   next_cursor?: string;

@@ -1255,8 +1255,9 @@ class ErasureRunningError(LoomServerError):
 class LegalHoldError(LoomServerError):
     """423 — a legal hold preserves a document the call would delete, move or strip of its
     source:* tags (knowledge.delete, knowledge.bulk_delete, knowledge.move,
-    knowledge.source.exclude, knowledge.add/upsert/bulk_add/update_metadata/ingest, and a
-    knowledge.move whose copy would replace a deleted document at its destination).
+    knowledge.source.exclude, knowledge.add/upsert/bulk_add/update_metadata/ingest, a
+    knowledge.move whose copy would replace a deleted document at its destination, and a
+    knowledge.source.held purge, which deletes the document's earlier versions).
     Nothing was written, for any document of the call, unless a move met a hold placed
     while it ran, under one document's claims: that document stays, and every other
     document the call moved stays moved (`moved` names them). It names every held
@@ -1383,13 +1384,16 @@ class OverloadedError(LoomServerError):
     naming required claim conditions while a live replica runs a build that does not enforce
     them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
     `knowledge.source.update` with `secret_policy` or `secret_allow_patterns`, or a
-    `knowledge.source.held` call, while a live replica runs a build that does not screen
+    `knowledge.source.held` list, while a live replica runs a build that does not screen
     documents (`reason: "rollout_incomplete"`, `retry_after_s` 30, the text
-    `machines.ROLLOUT_INCOMPLETE`; nothing was written); a `knowledge.source.held` call on
-    a mirrored source whose readers could not be checked (`retry_after_s` 30; nothing was
-    listed or written); a `knowledge.source.add`, `.update` or `.worker_assign` turning
-    `discover_org_wide` on while a live replica runs a build that does not read it
-    (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
+    `machines.ROLLOUT_INCOMPLETE`; nothing was written); a `knowledge.source.held` release
+    or purge while a live replica runs a build whose purge of a document's older versions
+    deletes the decision (the same reason, retry and text; nothing was written); a
+    `knowledge.source.held` call on a mirrored source whose readers could not be checked
+    (`retry_after_s` 30; nothing was listed or written); a `knowledge.source.add`,
+    `.update` or `.worker_assign` turning `discover_org_wide` on while a live replica runs
+    a build that does not read it (`reason: "rollout_incomplete"`, `retry_after_s` 30;
+    nothing was written); a
     `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
     that drops or does not check what the publish carries (a document selection, the
     requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`

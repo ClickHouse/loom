@@ -9,6 +9,10 @@ from typing import Final, Literal
 from pydantic import BaseModel, Field
 
 HELD_LIST_MAX: Final = 200  # not a setting: the items one list answer holds
+# not a setting: the longest text read as a cursor. An issued one seals its document's
+# address and the value's key: about 400 characters and 1.8 per byte of the address, so
+# an address of 2048 four-byte characters fits.
+HELD_CURSOR_CHARS: Final = 16384
 
 
 class KnowledgeSourceHeldInput(BaseModel):
@@ -39,7 +43,9 @@ class KnowledgeSourceHeldInput(BaseModel):
         "answer describes the item and changes nothing.",
     )
     cursor: str = Field(
-        default="", max_length=1024, description="`next_cursor` of the previous list answer."
+        default="",
+        max_length=HELD_CURSOR_CHARS,
+        description="`next_cursor` of the previous list answer.",
     )
 
 
@@ -61,7 +67,8 @@ class HeldItemOut(BaseModel):
 class KnowledgeSourceHeldOutput(BaseModel):
     items: list[HeldItemOut] = Field(
         default_factory=list,
-        description="A list's held items of the documents' live revisions, at most 200.",
+        description="A list's held items of the documents' live revisions, at most 200. A "
+        "page that read its share of rows may hold fewer, or none, with a `next_cursor`.",
     )
     next_cursor: str = Field(
         default="", description="Send as `cursor` for the next page; '' on the last."

@@ -1,8 +1,9 @@
 /**
  * A source's held values, for a namespace admin: read when the panel opens, 200 at a time
  * with Load more, each linked to its document and released or purged through
- * `HeldItemDialog`. An item leaves the list once its release or purge is answered; the
- * list is not read again.
+ * `HeldItemDialog`. A page that read its share of rows may hold none and still offer Load
+ * more. An item leaves the list once its release or purge is answered; the list is not
+ * read again.
  * Loaded on first use, behind `lazy()`.
  */
 import { useState } from "react";
@@ -75,7 +76,9 @@ export function SourceHeldPanel({
       footer={<CancelButton label="Close" />}
     >
       {items === null && !error && <p className="text-sm text-text-muted">Loading…</p>}
-      {items !== null && items.length === 0 && <p className="text-sm text-text-muted">No held values.</p>}
+      {items !== null && items.length === 0 && (
+        <p className="text-sm text-text-muted">{cursor ? "None in the values read so far." : "No held values."}</p>
+      )}
       {items !== null && items.length > 0 && (
         <ul className="space-y-3" aria-label={`Held values of ${name}`}>
           {items.map((item) => (

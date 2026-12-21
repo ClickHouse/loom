@@ -16,7 +16,7 @@ from itertools import accumulate
 from typing import Any, Final
 
 from server.core import ch_params
-from server.core.ch import decision_settings, query_tag
+from server.core.ch import decision_settings, query_tag, sequential_reads
 from server.core.ch_writes import encodable_row
 from server.core.invisible_chars import escape_invisible
 from server.core.repo_base import _CHClient, _default_client
@@ -172,13 +172,14 @@ def chunk_in(chunks: Sequence[Chunk]) -> Callable[[tuple[int, int]], int]:
 
 
 def decided(
-    row: Mapping[str, Any], state: Decision, *, actor: str, at: datetime, **changed: Any
+    row: Mapping[str, Any], state: Decision, *, at: datetime, **changed: Any
 ) -> dict[str, Any]:
-    """`row` (every column but `version`) as a person's decision leaves it: `state`, who
-    decided and when, and `changed` columns (a purge empties the sealed value and the
-    preview)."""
+    """`row` (every column but `version`) as a person's decision leaves it: `state`, when,
+    and `changed` columns (a purge empties the sealed value and the preview). Who decided
+    is not stored (`decided_by` ''): the op's audit row names them, so no row here holds a
+    person for a user erasure to find."""
     return encodable_row(
-        {**row, **changed, "state": state, "decided_by": actor, "decided_at": at, "removed": 0}
+        {**row, **changed, "state": state, "decided_by": "", "decided_at": at, "removed": 0}
     )
 
 
@@ -443,7 +444,8 @@ async def carry_decisions(
     slices). A decision statement: a row it misses loses a person's decision."""
     uris = sorted(floors)
     client = ch or _default_client()
-    with query_tag("knowledge.held.carry"):
+    # Sequential: a decision inserted just before, on another replica, is read too.
+    with query_tag("knowledge.held.carry"), sequential_reads():
         await client.execute(
             f"INSERT INTO {TABLE} SELECT * REPLACE ({_FLOOR} AS revision, "
             "CAST([], 'Array(UInt32)') AS char_starts, '' AS preview, '' AS sealed_span, "

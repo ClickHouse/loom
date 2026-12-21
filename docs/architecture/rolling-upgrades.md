@@ -12366,6 +12366,26 @@ in ClickHouse as before.
      (`not_restorable`). `tests/unit/test_assigned_switch_plan.py` checks the gate and N's
      side of the switch.
 
+577. **A held value's decision** (`312_held_decisions_gate.sql`, no statement;
+     `source_controls.HELD_DECISIONS_MIGRATION`). N stores a person's `released` or
+     `purged` row in `knowledge_held_items` through `knowledge.source.held`, and N's
+     purge of a document's older versions stores each such row below an address's floor
+     again at the floor before it deletes the held rows below it. N-1's purge deletes
+     every held row below the floor, whatever its state. So N stores a decision only once
+     `machines.fleet_at` says every live replica runs the migration: until then a release
+     or a purge answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, retry after
+     30 s) and writes nothing, while a list waits only for the screen's gate (rule 573).
+     N-1 serves no `knowledge.source.held` and answers 404. A rollback keeps the decision
+     rows, which N-1's write path reads, so a released value stays text and a purged one
+     stays masked until an N-1 purge of the document's older versions deletes the row: a
+     retention pass, an erasure's rewrite, an attribution opt-out, or the removal purge of
+     an address written again. The document's next write then holds the value again: a
+     released one leaves search, and a purged one is held with a new sealed copy of the
+     value as the upstream still sends it. Versions a purge deleted stay deleted. An admin
+     decides on such a value again once every replica runs N.
+     `tests/unit/test_held_items_op.py` checks the gate; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

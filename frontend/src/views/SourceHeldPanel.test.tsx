@@ -57,6 +57,18 @@ describe("SourceHeldPanel", () => {
     expect(api.knowledgeSourceHeld).toHaveBeenCalledWith(ID, "wiki", {}, expect.anything());
   });
 
+  it("offers Load more after a page that found none", async () => {
+    api.knowledgeSourceHeld
+      .mockResolvedValueOnce(answer({ next_cursor: "c1" }))
+      .mockResolvedValueOnce(answer({ items: [item(2)] }));
+    open();
+    expect(await screen.findByText("None in the values read so far.")).toBeInTheDocument();
+    expect(screen.queryByText("No held values.")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("Runbook 2")).toBeInTheDocument();
+    expect(api.knowledgeSourceHeld).toHaveBeenLastCalledWith(ID, "wiki", { cursor: "c1" });
+  });
+
   it("appends the next page with Load more, sending the cursor", async () => {
     api.knowledgeSourceHeld
       .mockResolvedValueOnce(answer({ items: [item(1)], next_cursor: "c1" }))

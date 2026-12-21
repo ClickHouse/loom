@@ -1,7 +1,8 @@
-"""`knowledge.source.held` on a mirrored source: the held rows live in the namespace's
-mirror, and the list, a release and a purge admit only the documents the caller may read
-now. An item of a document it may not read is left out with no count, and named by id it
-answers as an unknown id does; a check that cannot run refuses and writes nothing."""
+"""`knowledge.source.held` on a mirrored source: the held rows live in the namespace's live
+mirror, which the registry row does not name and the handler looks up, and the list, a
+release and a purge admit only the documents the caller may read now. An item of a
+document it may not read is left out with no count, and named by id it answers as an
+unknown id does; a check that cannot run refuses and writes nothing."""
 
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from server.core.errors import NotFoundError, OverloadedError
 from server.knowledge.api.models_held import KnowledgeSourceHeldInput
 from server.knowledge.app import held_items as app
 from server.knowledge.app.source_access import ReadPlan
-from tests.unit.held_items_world import URI, World, mirrored, row
+from tests.unit.held_items_world import MIRROR, URI, World, mirrored, row
 
 OTHER = "kb://acme/board.md"
 
@@ -23,6 +24,7 @@ OTHER = "kb://acme/board.md"
 def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w = World().install(monkeypatch)
     w.src = mirrored()
+    w.mirror = MIRROR
     w.plan = ReadPlan("acme")  # type: ignore[attr-defined]
     w.readable = {URI}  # type: ignore[attr-defined]
 
@@ -51,14 +53,23 @@ def call(**over: Any) -> Any:
 async def test_the_list_reads_the_mirror_and_leaves_out_what_the_caller_may_not_read(
     world: World,
 ) -> None:
-    world.pages = [[row(1, namespace="docs~mirror"), row(2, uri=OTHER, namespace="docs~mirror")]]
+    world.pages = [[row(1, namespace=MIRROR), row(2, uri=OTHER, namespace=MIRROR)]]
     world.labels = {URI: {"revision": 2, "title": "Runbook"}, OTHER: {"revision": 2}}
     out = await call()
     assert [i.source_uri for i in out.items] == [URI]
-    assert world.events("listed")[0][0] == "docs~mirror"
+    assert world.events("mirrors_of") == [["docs"]]
+    assert world.events("listed")[0][0] == MIRROR
     # The source's own namespace is checked, its mirror's copies admitted.
     assert world.events("prepare") == [["docs"]]
-    assert world.events("admitted") == [("docs", [("docs~mirror", OTHER), ("docs~mirror", URI)])]
+    assert world.events("admitted") == [("docs", [(MIRROR, OTHER), (MIRROR, URI)])]
+
+
+async def test_a_release_reads_the_item_in_the_mirror(world: World) -> None:
+    held = row(1, namespace=MIRROR)
+    world.rows = {held["item_id"]: held}
+    out = await call(action="release", item_id=held["item_id"], confirm=held["item_id"])
+    assert world.events("item") == [(MIRROR, "wiki", held["item_id"])]
+    assert out.state == "released"
 
 
 async def test_a_check_that_cannot_run_lists_nothing(world: World) -> None:
@@ -98,9 +109,9 @@ async def test_a_failed_check_on_a_release_or_purge_refuses_and_writes_nothing(
 
 
 async def test_a_mirrored_source_with_no_mirror_holds_nothing(world: World) -> None:
-    world.src = mirrored()
-    object.__setattr__(world.src, "mirror", "")
+    world.mirror = ""
     out = await call()
     assert out.items == [] and world.events("listed") == []
     with pytest.raises(NotFoundError):
         await call(action="release", item_id=row(1)["item_id"])
+    assert world.events("item") == []

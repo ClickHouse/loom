@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.core import authority_copy, ch_params
+from server.core.ch import sequential_reads_active
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import FULL
 from server.workers.pass_context import PassStopped
@@ -576,9 +577,19 @@ async def test_decided_held_rows_move_to_the_floor_of_a_kept_document_only(
     world: _World,
 ) -> None:
     """One statement, before the held rows' delete, names each address whose head stays
-    with its floor: a whole purge's address is not carried, and a floored purge's are."""
+    with its floor: a whole purge's address is not carried, and a floored purge's are. It
+    reads with sequential consistency, so a decision inserted just before is carried."""
     world.heads = {"x.md": _head(1, "X", live=False), "y.md": _head(2, "Y", live=True)}
     ch = _client(world)
+    sequential: list[bool] = []
+    recorded = ch.execute
+
+    async def execute(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+        if sql.startswith("INSERT INTO loom.knowledge_held_items"):
+            sequential.append(sequential_reads_active())
+        await recorded(sql, params, **kw)
+
+    ch.execute = execute  # type: ignore[method-assign]
     await document_purge.purge_documents(
         ORG,
         NS,
@@ -589,7 +600,7 @@ async def test_decided_held_rows_move_to_the_floor_of_a_kept_document_only(
     )
     (carry,) = ch.statements("INSERT INTO loom.knowledge_held_items")
     assert (carry.params["uris"], carry.params["revs"]) == (["y.md"], [2])
-    assert "state != 'held'" in carry.sql and "FINAL" in carry.sql
+    assert "state != 'held'" in carry.sql and "FINAL" in carry.sql and sequential == [True]
     held = [step.split(" ")[0] for step in world.log if "FROM loom.knowledge_held_items" in step]
     assert held == ["INSERT", "DELETE"]
     whole = _client(world)
@@ -616,7 +627,6 @@ def _held(uri: str, key: str, revision: int, state: str, version: int) -> dict[s
         "preview": "use [secret held: api_key]" if kept else "",
         "sealed_span": "sealed" if kept else "",
         "state": state,
-        "decided_by": "" if state == "held" else "user:admin",
         "version": version,
     }
 
@@ -658,9 +668,9 @@ async def test_a_purge_below_a_kept_head_keeps_each_decision_without_its_text_on
     # Every version left, not only the newest: what is below a floor is gone.
     rows = await held.query_all(
         "SELECT match_hmac, toUInt32(revision) AS revision, state, char_starts, preview,"
-        f" sealed_span, decided_by, version > 5 AS newer FROM {table} ORDER BY match_hmac"
+        f" sealed_span, version > 5 AS newer FROM {table} ORDER BY match_hmac"
     )
-    decided = {"char_starts": [], "preview": "", "sealed_span": "", "decided_by": "user:admin"}
+    decided = {"char_starts": [], "preview": "", "sealed_span": ""}
     assert rows == [
         {"match_hmac": "k1", "revision": 3, "state": "released", **decided, "newer": 1},
         {"match_hmac": "k2", "revision": 3, "state": "purged", **decided, "newer": 1},
@@ -671,7 +681,6 @@ async def test_a_purge_below_a_kept_head_keeps_each_decision_without_its_text_on
             "char_starts": [4],
             "preview": "use [secret held: api_key]",
             "sealed_span": "sealed",
-            "decided_by": "",
             "newer": 0,
         },
     ]

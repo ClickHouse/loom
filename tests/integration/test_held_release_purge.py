@@ -3,8 +3,9 @@ a source under the `hold` policy syncs two documents that each hold a credential
 value. The admin lists both, releases one, which is then embedded and searchable and stays
 released when the source syncs it again, also after a purge of its document's older
 versions, and purges the other, which leaves its mask, an empty sealed value, no row below
-the rewrite and the audit rows. Each decision's row reads back whole. Another org's admin
-naming the item id is answered as for an unknown id.
+the rewrite and the audit rows, which alone name the admin. Each decision's row reads back
+whole, with no person in it. Another org's admin naming the item id is answered as for an
+unknown id.
 
 The credential-shaped values are joined from parts while a test runs.
 """
@@ -162,11 +163,11 @@ def _held_row(ch_client: Any, p: Place, uri: str) -> dict[str, Any]:
     return dict(found)
 
 
-def _decided(before: dict[str, Any], after: dict[str, Any], actor: str, **changed: Any) -> None:
-    """`after` is `before` as the admin's decision leaves it: `changed`, who decided, and
-    a decision time no earlier than the hold."""
+def _decided(before: dict[str, Any], after: dict[str, Any], **changed: Any) -> None:
+    """`after` is `before` as the admin's decision leaves it: `changed` and a decision time
+    no earlier than the hold, and still no person (`decided_by` '')."""
     assert after["decided_at"] is not None and after["decided_at"] >= before["held_at"]
-    assert after == {**before, **changed, "decided_by": actor, "decided_at": after["decided_at"]}
+    assert after == {**before, **changed, "decided_by": "", "decided_at": after["decided_at"]}
 
 
 @pytest.mark.asyncio
@@ -211,7 +212,7 @@ async def test_a_release_is_searchable_and_a_purge_leaves_nothing_below_its_rewr
     assert (released.json()["state"], released.json()["rewritten"]) == ("released", True)
     # The decision keeps the row's revision, places and sealed value.
     released_a = _held_row(ch_client, p, _uri(a))
-    _decided(held_a, released_a, p.actor, state="released")
+    _decided(held_a, released_a, state="released")
     got = await p.post("/v1/knowledge.get", {"source_uri": _uri(a)})
     assert KEY_A in got.json()["content"]
     chunks = ch_client.query(
@@ -235,7 +236,6 @@ async def test_a_release_is_searchable_and_a_purge_leaves_nothing_below_its_rewr
     _decided(
         held_b,
         purged_b,
-        p.actor,
         state="purged",
         sealed_span="",
         preview="",
@@ -245,12 +245,15 @@ async def test_a_release_is_searchable_and_a_purge_leaves_nothing_below_its_rewr
     left = await document_purge.residue(p.org, p.ns, [_uri(b)], below_revision={_uri(b): revision})
     assert left == {}
     events = ch_client.query(
-        "SELECT event_type, count() FROM loom.audit_log WHERE org = {org:String} "
+        "SELECT event_type, actor, count() FROM loom.audit_log WHERE org = {org:String} "
         "AND namespace = {ns:String} AND event_type IN "
-        "('knowledge.source.held', 'knowledge.document.purged') GROUP BY event_type",
+        "('knowledge.source.held', 'knowledge.document.purged') GROUP BY event_type, actor",
         parameters={"org": p.org, "ns": p.ns},
     ).result_rows
-    assert dict(events) == {"knowledge.source.held": 2, "knowledge.document.purged": 1}
+    assert {(e, a): n for e, a, n in events} == {
+        ("knowledge.source.held", p.actor): 2,
+        ("knowledge.document.purged", p.actor): 1,
+    }
     listed = await p.held()
     assert listed.json()["items"] == []
 

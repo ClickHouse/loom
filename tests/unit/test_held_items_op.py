@@ -3,17 +3,22 @@ a release stores its decision and puts the value back at each placeholder, a pur
 its decision with no sealed value, masks, purges the versions below its rewrite and
 deletes the versions of the value's row older than its decision. An
 unconfirmed call describes the item and writes nothing; only a confirmed release or purge
-writes an audit row."""
+writes an audit row. A purge of a document a legal hold covers is refused, and no decision
+is stored while a replica runs a build whose purge would delete it."""
 
 from __future__ import annotations
 
+import base64
 from typing import Any
 
 import pytest
 
+from server.core.cursor_envelope import pack
 from server.core.errors import (
     BackendUnavailableError,
     CursorFiltersChangedError,
+    CursorInvalidError,
+    LegalHoldError,
     NotFoundError,
     OverloadedError,
     ValidationError,
@@ -23,6 +28,7 @@ from server.knowledge.api.ops_held import knowledge_source_held
 from server.knowledge.app import held_items as app
 from server.knowledge.app import screening
 from server.knowledge.domain import screen
+from server.knowledge.domain.source_controls import HELD_DECISIONS_MIGRATION
 from server.knowledge.store.pg_documents import HeadMoved
 from server.operations.base import Role
 from tests.unit.held_items_world import PLACEHOLDER, URI, VALUE, World, head, row, source
@@ -76,13 +82,62 @@ async def test_a_list_pages_after_its_last_item_and_refuses_another_sources_curs
         await call(name="other", cursor=out.next_cursor)
 
 
+def _stale_page(first: int) -> list[dict[str, Any]]:
+    """A full page of rows of revisions older than their heads (`_labels`)."""
+    return [
+        row(n, uri=f"kb://acme/{n:04}.md", revision=1)
+        for n in range(first, first + HELD_LIST_MAX + 1)
+    ]
+
+
+def _labels(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {r["source_uri"]: {"revision": 2} for r in rows}
+
+
 async def test_a_list_reads_past_a_page_of_rows_it_leaves_out(world: World) -> None:
-    stale = [row(n, uri=f"kb://acme/{n:03}.md", revision=1) for n in range(1, HELD_LIST_MAX + 2)]
-    world.pages = [stale, [row(900)]]
-    world.labels = {r["source_uri"]: {"revision": 2} for r in [*stale, row(900)]}
+    stale = _stale_page(1)
+    world.pages = [stale, [row(9000)]]
+    world.labels = _labels([*stale, row(9000)])
     out = await call()
-    assert [i.item_id for i in out.items] == [row(900)["item_id"]]
+    assert [i.item_id for i in out.items] == [row(9000)["item_id"]]
     assert out.next_cursor == ""
+
+
+async def test_a_list_stops_after_its_pages_with_a_cursor_that_names_no_address(
+    world: World,
+) -> None:
+    """Every row of five pages is left out: the answer lists none, and its cursor reads on
+    after the last row read without naming that row's address."""
+    pages = [_stale_page(1 + i * (HELD_LIST_MAX + 1)) for i in range(5)]
+    world.pages = [*pages, [row(9000)]]
+    world.labels = _labels([r for page in pages for r in page] + [row(9000)])
+    out = await call()
+    assert out.items == [] and out.next_cursor and len(world.events("listed")) == 5
+    cursor = out.next_cursor
+    assert b"kb://" not in base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+    second = await call(cursor=out.next_cursor)
+    last = pages[-1][-1]
+    assert world.events("listed")[-1][1] == (last["source_uri"], last["match_hmac"])
+    assert [i.item_id for i in second.items] == [row(9000)["item_id"]]
+
+
+async def test_a_list_pages_past_an_item_of_a_long_address(world: World) -> None:
+    long_uri = "kb://acme/" + "a" * 2038
+    page = [row(n, uri=f"kb://acme/{n:03}.md") for n in range(1, HELD_LIST_MAX + 2)]
+    page[HELD_LIST_MAX - 1] = row(HELD_LIST_MAX, uri=long_uri)
+    world.pages = [page, []]
+    world.labels = {r["source_uri"]: {"revision": 2, "title": ""} for r in page}
+    out = await call()
+    assert len(long_uri) == 2048 and out.items[-1].source_uri == long_uri
+    await call(cursor=out.next_cursor)
+    assert world.events("listed")[-1][1] == (long_uri, page[HELD_LIST_MAX - 1]["match_hmac"])
+
+
+async def test_a_cursor_whose_position_was_not_sealed_here_is_refused(world: World) -> None:
+    forged = pack({"at": "not-sealed"}, app._digest(world.src))
+    with pytest.raises(CursorInvalidError):
+        await call(cursor=forged)
+    assert world.events("listed") == []
 
 
 @pytest.mark.parametrize("action", ["release", "purge"])
@@ -152,12 +207,13 @@ async def test_a_release_stores_the_decision_then_restores_every_placeholder(wor
     kinds = [k for k, _ in world.log if k in ("insert", "upsert", "audit")]
     assert kinds == ["insert", "upsert", "audit"]
     (decision,) = world.events("insert")[0]
+    # Who decided is the audit row's actor, never stored on the held row.
     assert (decision["state"], decision["decided_by"], decision["sealed_span"]) == (
         "released",
-        "user:admin",
+        "",
         "sealed",
     )
-    assert "version" not in decision
+    assert "version" not in decision and world.events("holds") == []
     body, kwargs = world.events("upsert")[0]
     assert body.content == f"use {VALUE} here, and {VALUE} there"
     assert (kwargs["review_route"], kwargs["read_version"], kwargs["rewrite"]) == (
@@ -230,10 +286,11 @@ async def test_a_purge_masks_and_deletes_the_versions_older_than_its_decision(
     held = row(1)
     world.rows = {held["item_id"]: held}
     world.heads = {URI: head(f"use {PLACEHOLDER} here")}
-    world.decided = [row(2, state="released")]
     out = await call(action="purge", item_id=held["item_id"], confirm=held["item_id"])
+    assert world.events("holds") == [("docs", [URI], "delete")]
     ((decision,),) = world.events("insert")
     assert (decision["state"], decision["sealed_span"], decision["preview"]) == ("purged", "", "")
+    assert decision["decided_by"] == ""
     body, kwargs = world.events("upsert")[0]
     assert body.content == f"use {screen.mask('github_token')} here"
     assert (kwargs["review_route"], kwargs["carry_original"]) == ("internal:held-purge", False)
@@ -243,9 +300,8 @@ async def test_a_purge_masks_and_deletes_the_versions_older_than_its_decision(
     order = [k for k, _ in world.log if k in ("removal", "insert", "purge", "drop", "removal_end")]
     assert order == ["insert", "removal", "purge", "drop", "removal_end"]
     assert world.events("purge")[0] == ([URI], {"below_revision": {URI: 3}, "vectors": "now"})
-    # The rows the purge stored again are newer than the decision, and stay.
-    ((carried, _),) = world.events("carried")
-    assert world.events("drop") == [(URI, held["match_hmac"], 101)] and carried > 101
+    # Only the versions older than the decision go.
+    assert world.events("drop") == [(URI, held["match_hmac"], 101)]
     (removed,), kw = world.events("audit_removed")[0]
     assert (removed.cause, removed.older_versions, kw["pass_id"]) == (
         "held_purge",
@@ -259,19 +315,17 @@ async def test_a_purge_masks_and_deletes_the_versions_older_than_its_decision(
 
 async def test_a_purge_whose_rewrite_loses_a_race_keeps_its_decision(world: World) -> None:
     """Another write moves the head during the rewrite: the purge goes below the head it
-    read, which the item's own row is at, so the purge stores only an earlier released
-    row again. The drop still stops at the decision's own version, never past it."""
+    read, which the item's own row is at. The drop still stops at the decision's own
+    version, never past it."""
     held = row(1)
     world.rows = {held["item_id"]: held}
     world.heads = {URI: head(f"use {PLACEHOLDER} here")}
-    world.decided = [row(2, state="released", revision=1)]
     world.upsert_error = HeadMoved("moved")
     out = await call(action="purge", item_id=held["item_id"], confirm=held["item_id"])
     ((decision,),) = world.events("insert")
     assert decision["state"] == "purged"
     assert world.events("purge")[0][1]["below_revision"] == {URI: 2}
-    ((carried, _),) = world.events("carried")
-    assert world.events("drop") == [(URI, held["match_hmac"], 101)] and carried > 101
+    assert world.events("drop") == [(URI, held["match_hmac"], 101)]
     assert (out.state, out.rewritten, out.revision) == ("purged", False, 2)
 
 
@@ -294,6 +348,43 @@ async def test_a_purge_of_a_released_item_is_refused(world: World) -> None:
         await call(action="purge", item_id=held["item_id"], confirm=held["item_id"])
     assert caught.value.to_detail()["reason"] == "held_item_released"
     assert world.events("removal") == []
+
+
+@pytest.mark.parametrize("confirm", [False, True])
+async def test_a_purge_of_a_document_on_legal_hold_is_refused_and_writes_nothing(
+    world: World, confirm: bool
+) -> None:
+    held = row(1)
+    world.rows = {held["item_id"]: held}
+    world.heads = {URI: head(f"use {PLACEHOLDER} here")}
+    world.on_hold = True
+    with pytest.raises(LegalHoldError) as caught:
+        await call(
+            action="purge", item_id=held["item_id"], confirm=held["item_id"] if confirm else ""
+        )
+    assert caught.value.to_detail()["code"] == "LEGAL_HOLD"
+    assert world.events("holds") == [("docs", [URI], "delete")]
+    assert world.events("insert") == world.events("upsert") == world.events("removal") == []
+    assert world.events("purge") == world.events("drop") == world.events("audit") == []
+
+
+@pytest.mark.parametrize("action", ["release", "purge"])
+async def test_no_decision_is_stored_while_a_replica_would_purge_it(
+    world: World, action: str
+) -> None:
+    """A replica of the build before deletes decisions below a purge's floor: a release
+    and a purge wait for the fleet, and a list does not."""
+    held = row(1)
+    world.rows = {held["item_id"]: held}
+    world.fleet_behind = {HELD_DECISIONS_MIGRATION}
+    with pytest.raises(OverloadedError) as caught:
+        await call(action=action, item_id=held["item_id"], confirm=held["item_id"])
+    detail = caught.value.to_detail()
+    assert (detail["reason"], detail["retry_after_s"]) == ("rollout_incomplete", 30)
+    assert world.events("fleet") == [HELD_DECISIONS_MIGRATION]
+    assert world.events("item") == world.events("insert") == world.events("audit") == []
+    await call()
+    assert world.events("fleet") == [HELD_DECISIONS_MIGRATION]
 
 
 async def test_before_every_replica_screens_the_op_refuses(
