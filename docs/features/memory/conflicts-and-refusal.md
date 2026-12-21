@@ -53,7 +53,9 @@ the standing rule it sets aside, nor the other way round. Each write is judged:
   lease ends in 2025" → "... 2027") is an update: the older row retires (`refines`),
   unless the peer's `valid_at` is later than the new row's (a new row with a `valid_to`
   and no start is dated a second before it), or the peer's source stands above the
-  new row's ([standing](#standing)): either answers `conflict`.
+  new row's ([standing](#standing)): either answers `conflict`. `memory.update` and
+  `memory.update_by_id` date the version they write by its stored `valid_at` and
+  `valid_to`, the same way.
 
 A `decision` row is identified by its key (category and scenario), not its text: in the
 write-time conflict check, a peer under another key is never a merge, a duplicate, a

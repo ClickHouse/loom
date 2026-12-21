@@ -12606,22 +12606,29 @@ in ClickHouse as before.
      nothing new stored: the columns exist). N writes the new version with the span the
      call asks for. N-1 names the three fields in `ignored_args` and writes the same new
      version with the row's own span, so a call meant to end a memory leaves it open on
-     N-1. The Python, TypeScript, Go, Ruby and Rust SDKs raise their not-applied error when
-     the call set one (`APPLIED_FIELDS`); the Java and .NET SDKs return the answer as
-     served. A call over MCP (`loom_memory_update`, `loom_op`) passes through no SDK, so
-     its caller reads `ignored_args`. A call that sends none of the fields writes the same
-     row on both builds. A keyed retry does not cross the builds: the idempotency row keys
-     the validated input, N's of which holds the three fields, their defaults included, so
-     a call sent to N-1 and sent again to N under the same `Idempotency-Key` (or
-     `_idempotency_key`) answers 409 `IDEMPOTENT_CONFLICT` while the first call's row lives,
-     even when it sends none of them. After an answer that names a field in
-     `ignored_args`, a caller reads the row again and sends a fresh update to N under a new
-     key, with `char_limit` again where the row has a cap to keep; each call N-1 answers
-     writes a version, since `memory.update` is not idempotent. After a rollback N-1
-     ignores the fields again; versions N wrote keep their span and read as any version
-     with that span. `tests/unit/test_update_validity.py` and
-     `tests/unit/test_memory_update_by_key.py` check N's side; the mixed-version gate does
-     not check this rule.
+     N-1. N's conflict check dates the version by the span it writes, as `memory.set`
+     dates its row; N-1's dates no update, so under `newest_wins` an update N-1 serves can
+     retire a peer that starts after the row's end. The Python, TypeScript, Go, Ruby and
+     Rust SDKs raise their not-applied error when the call set one (`APPLIED_FIELDS`); the
+     Java and .NET SDKs return the answer as served. A call over MCP
+     (`loom_memory_update`, `loom_op`) passes through no SDK, so its caller reads
+     `ignored_args`. A call that sends none of the fields writes the same row on both
+     builds. A keyed retry does not cross the builds. The idempotency row keys the
+     validated input, and N's input holds the three fields with their defaults while N-1's
+     does not. So a call sent to N-1 and sent again to N under the same `Idempotency-Key`
+     (or `_idempotency_key`) is refused with `IDEMPOTENT_CONFLICT` while the first call's
+     row lives, even when it sends none of the fields: HTTP answers 409, and MCP sets
+     `isError` with the code in `structuredContent`. A caller cannot choose the replica
+     that serves a call. After an answer that names a field in `ignored_args`, it reads
+     the row again and sends a fresh update under a new key, with `char_limit` again where
+     the row has a cap to keep, and repeats that until a replica of N serves it. Each
+     update a build serves writes a version, on either op. After a rollback N-1 ignores
+     the fields again; versions N wrote keep their span and read as any version with that
+     span. `tests/unit/test_update_validity.py`,
+     `tests/unit/test_memory_update_by_key.py`,
+     `tests/unit/test_memory_update_conflict.py` and
+     `tests/integration/test_substitution_valid_time.py` check N's side; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

@@ -953,3 +953,38 @@ async def test_a_merge_or_duplicate_verdict_probes_nothing(
     wired(verdict, row=_row(status="active"))
     out = await update_mod.handle_memory_update(_input())
     assert out.duplicate_of == _ID_P and probes == []
+
+
+_END = datetime(2099, 3, 1)
+_START = datetime(2099, 2, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_id", [False, True], ids=["update", "update_by_id"])
+@pytest.mark.parametrize(
+    ("held", "sent", "expected"),
+    [
+        ({}, {"valid_to": _END}, _END - timedelta(seconds=1)),
+        ({}, {"valid_at": _START}, _START),
+        ({}, {}, None),
+        ({"valid_at": _START}, {}, _START),
+    ],
+    ids=["end-only", "start-sent", "no-span", "held-start"],
+)
+async def test_a_revision_is_dated_as_memory_set_dates_its_row(
+    wired, by_id: bool, held: dict[str, Any], sent: dict[str, Any], expected: datetime | None
+) -> None:
+    """The conflict check dates the revision by the span it writes, so an end with no start
+    orders a peer that starts at or after it as later (a conflict, not a refinement)."""
+    from server.memory.api.models_crud import MemoryUpdateByIdInput
+
+    _, calls = wired(ConflictResult(verdict="clear", peers=[]), row=_row(**held))
+    if by_id:
+        await update_mod.handle_memory_update_by_id(
+            MemoryUpdateByIdInput(
+                org="test", memory_id=_ID_A, value="Deploys happen on Friday", **sent
+            )
+        )
+    else:
+        await update_mod.handle_memory_update(_input(**sent))
+    assert calls.check[0]["new_valid_at"] == expected

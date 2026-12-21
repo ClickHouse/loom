@@ -762,10 +762,12 @@ async def _update_conflict_check(
     embedding: list[float],
     cfg_task: Any,
     op: str,
+    span: dict[str, datetime | None],
 ) -> Any:
     """The semantic conflict check memory.set runs, on the revised value and against
     peers of the revised row's scope key (an apply-everywhere is judged against
-    everywhere rows); a pinned contradiction raises before the version is written.
+    everywhere rows), dating the revision by its `span` as memory.set dates its row; a
+    pinned contradiction raises before the version is written.
 
     Under the Postgres authority no commit checks this verdict again, as memory.set's
     and a batch's commits do, so ClickHouse first holds every revision the namespace
@@ -776,7 +778,7 @@ async def _update_conflict_check(
     from server.core.ch import sequential_reads
     from server.memory.app import pg_admission
     from server.memory.app.conflicts import check_on_commit
-    from server.memory.domain.conflicts import APPEND_ONLY_POLICY
+    from server.memory.domain.conflicts import APPEND_ONLY_POLICY, conflict_date
     from server.memory.domain.memory_types import judged_alone
     from server.observability.otel import traced
 
@@ -809,6 +811,7 @@ async def _update_conflict_check(
             memory_key=existing.memory_key,
             new_value=serialized_value,
             new_embedding=embedding,
+            new_valid_at=conflict_date(span["valid_at"], span["valid_to"]),
             new_user_id=existing.user_id,
             write_scope=fact_scope.scope_key(_revised_tags(input, existing), existing.session_id),
             **cfg.check_kwargs(),
@@ -1353,6 +1356,7 @@ async def _embed_and_check(
     probe: bool,
     tags: list[str],
     attested: bool,
+    span: dict[str, datetime | None],
 ) -> tuple[list[float], list[float], str, Any, list[float]]:
     """(the revised value's vector, its key's vector, the key text embedded, the conflict
     verdict, the replaced value's vector) for a searchable row; empty ones and None for a
@@ -1360,7 +1364,8 @@ async def _embed_and_check(
     person's attestation binds its new text) disputes nothing: its conflict lands clear,
     owing no judgement, and it probes no restatement; so does a distilled event's.
     `probe`: the replaced value of a decided revision, when live and searchable, is
-    embedded in the same request, for the restate probe (`restates`)."""
+    embedded in the same request, for the restate probe (`restates`). `span`: the revision's
+    stored validity, which dates its conflict check."""
     if embedder is None:
         return [], [], "", None, []
     # Same embed text as memory.set (topic-keying aside). Recompute the
@@ -1391,6 +1396,7 @@ async def _embed_and_check(
         embedding=embedding,
         cfg_task=cfg_task,
         op=op,
+        span=span,
     )
     conflict_result = memory_stage.undisputed(
         conflict_result,
@@ -1467,9 +1473,9 @@ async def _write_revision(
         probe=not pipeline,
         tags=new_tags,
         attested=attested,
+        span=span,
     )
     duplicate_of_id, status_cols = _status_columns(conflict_result)
-    revision_run_id = _revision_run_id(input, existing)
     # value_json only for dict-shaped values (CH JSON rejects primitives).
     # memory_id is preserved (carried from `existing`) — usage events and
     # peers' conflict_with arrays key on it, so rotating it would dangle them.
@@ -1479,7 +1485,7 @@ async def _write_revision(
         value_json=(serialized_value if isinstance(new_value, dict) else "{}"),
         version=new_version,
         updated_at=memory_repo.written_now(),
-        run_id=revision_run_id,
+        run_id=_revision_run_id(input, existing),
         **_writer_columns(existing, pipeline),
         **_revised_trace(existing, new_value),
         **_saved_support(input, existing, pipeline),

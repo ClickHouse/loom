@@ -738,6 +738,7 @@ async def test_update_write_scope_from_revised_tags(monkeypatch: pytest.MonkeyPa
             embedding=[0.1],
             cfg_task=asyncio.ensure_future(cfg()),
             op="memory.update_by_id",
+            span={"valid_at": None, "valid_to": None},
         )
     assert scopes == [("session", "abc"), EVERYWHERE_KEY, ("branch", REPO, "feat/x")]
 
