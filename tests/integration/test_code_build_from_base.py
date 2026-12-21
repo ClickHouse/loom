@@ -1743,6 +1743,165 @@ async def test_a_branch_seeded_from_a_seeded_branch_copies_every_file(env, monke
     assert manifests == [(seeded.namespace, 3), (third.namespace, 3)]
 
 
+async def test_a_plan_taken_before_the_build_finished_does_not_index_the_branch_again(
+    env,
+) -> None:
+    """A pass took its plan for a branch without a watermark, and a build published the branch
+    at a newer commit before the leg ran: the leg owes no first index and leaves the watermark."""
+    import time
+
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult, PassBudget, RepoPass
+
+    repo, entries, work = env
+    base, seeded = entries["base"], entries["seeded"]
+    feat_sha = await _branch_and_base(repo, entries, work)
+    older = _git(work, "rev-parse", f"{feat_sha}~1")
+    plan = RepoPass(seeded, repo, older, "", True, bootstrap=True)
+    await _build_from_base(repo, seeded, base, feat_sha)
+    assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == feat_sha
+
+    now = time.monotonic()
+    await ingest_pass._bootstrap_leg(plan, CodeIngestResult(), PassBudget(now, now + 600))
+
+    assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == feat_sha
+
+
+async def test_a_live_compiler_row_under_the_branch_is_no_leftover_of_the_build(env) -> None:
+    """The count of rows a build starts on and the discard of a copy take the rows the build
+    writes (the fast tier): a compiler-tier symbol of the branch stays."""
+    from server.core.ch import get_client
+
+    repo, entries, work = env
+    base, seeded = entries["base"], entries["seeded"]
+    feat_sha = await _branch_and_base(repo, entries, work)
+    ch = get_client()
+    await ch.execute(
+        "INSERT INTO loom.code_symbols SELECT * REPLACE ({ns:String} AS namespace,"
+        " 'scip' AS tier, 'scip-only' AS symbol_id, 'src/zz.py' AS path) FROM"
+        " (SELECT * FROM loom.code_symbols FINAL WHERE org = {org:String}"
+        " AND namespace = {base:String} AND tombstoned_at IS NULL LIMIT 1)",
+        {"org": seeded.org, "ns": seeded.namespace, "base": base.namespace},
+    )
+
+    steps = await _build_from_base(repo, seeded, base, feat_sha)
+
+    assert steps[-1]["stage"] in ("ready", "embedding")
+    assert await _rows(ch, "code_symbols", seeded, "path", "AND tier = 'scip'") == [("src/zz.py",)]
+
+
+async def test_a_kept_generated_file_that_declares_a_definition_is_indexed_again(
+    env, monkeypatch
+) -> None:
+    """Two files define `Demo::work`, one of them generated (no chunk, its declarations
+    kept); the base deletes the other. The copy cannot place the generated file's symbols,
+    so it is indexed again and the branch finds the definition in it, as a full build does."""
+    from server.code.app.index import bootstrap
+    from server.core.ch import get_client
+    from server.settings import settings
+
+    repo, entries, work = env
+    base, seeded, full = entries["base"], entries["seeded"], entries["full"]
+    monkeypatch.setattr(settings, "code_ingest_denylist_builtin", True)
+    _commit(
+        work,
+        {
+            "src/a.generated.cpp": b"namespace Demo {\nint work() { return 1; }\n}\n",
+            "src/z.cpp": b"namespace Demo {\nint work() { return 2; }\n}\n",
+        },
+    )
+    # one file a pass, so that the second file is the owner of the definition the base holds
+    monkeypatch.setattr(settings, "code_bootstrap_files_per_pass", 1)
+    for _ in range(3):
+        await _a_pass_of_the_worker(monkeypatch, base)
+    assert await repo.get_state(base.org, base.namespace, "git_head")
+    second = _commit(work, {}, gone=("src/z.cpp",))
+    await _a_pass_of_the_worker(monkeypatch, base)
+    monkeypatch.setattr(settings, "code_bootstrap_files_per_pass", 400)
+    await bootstrap.set_stage(repo, base.org, base.namespace, "ready")
+    _git(work, "branch", "feat", second)
+    await _a_pass_of_the_worker(monkeypatch, full)
+
+    steps = await _build_from_base(repo, seeded, base, second)
+
+    assert steps[-1]["stage"] in ("ready", "embedding")
+    ch = get_client()
+    where = "AND qualified_name LIKE '%work'"
+    assert await _rows(ch, "code_symbols", full, "path", where) == [("src/a.generated.cpp",)]
+    assert await _rows(ch, "code_symbols", seeded, "path", where) == [("src/a.generated.cpp",)]
+
+
+async def test_a_watermark_moved_while_the_build_ran_gives_the_branch_the_full_build(
+    env, monkeypatch
+) -> None:
+    """`code.reindex` sets `git_head` to a newer commit while the build is in its repair: the
+    pass no longer takes the build for the branch's first index, so the branch takes the full
+    build and ends published at the new commit."""
+    from server.code.app.index import seed
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.settings import settings
+
+    repo, entries, work = env
+    base, seeded = entries["base"], entries["seeded"]
+    feat_sha = await _branch_and_base(repo, entries, work)
+    monkeypatch.setattr(settings, "code_bootstrap_files_per_pass", 2)
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
+    for _ in range(30):
+        await seed.build_step(seeded, repo, feat_sha, result=CodeIngestResult())
+        if (await seed_state.body(seeded.org, seeded.namespace)).get("phase") == seed.REPAIR:
+            break
+    newer = _commit(work, {"src/a.py": b"def run_a():\n    return 9\n"})
+    await repo.set_state(seeded.org, seeded.namespace, "git_head", newer)
+    monkeypatch.setattr(settings, "code_bootstrap_files_per_pass", 400)
+
+    for _ in range(4):
+        await _a_pass_of_the_worker(monkeypatch, seeded)
+
+    assert (await seed_state.body(seeded.org, seeded.namespace)).get("phase") == seed_state.DONE
+    assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == newer
+    assert await repo.get_state(seeded.org, seeded.namespace, "bootstrap_stage") in (
+        "ready",
+        "embedding",
+    )
+
+
+async def test_a_base_whose_clone_is_not_on_this_worker_is_passed_over(env, monkeypatch) -> None:
+    """The nearest base has no mirror here: it is no candidate, and the next one is built from."""
+    import dataclasses
+
+    from server.code.app.index import seed
+
+    repo, entries, work = env
+    base, seeded, absent = entries["base"], entries["seeded"], entries["full"]
+    feat_sha = await _branch_and_base(repo, entries, work)
+    absent = dataclasses.replace(absent, git_dir=str(work.parent / "no-such-mirror" / ".git"))
+    entries["full"] = absent
+    monkeypatch.setattr(
+        "server.code.domain.index.repos.configured_repos", lambda: list(entries.values())
+    )
+    await seed.offer(seeded.org, seeded.namespace, [absent.namespace, base.namespace])
+
+    steps = await _resume(repo, seeded, feat_sha)
+
+    assert steps[-1]["stage"] in ("ready", "embedding")
+    assert (await seed_state.body(seeded.org, seeded.namespace)).get("base") == base.namespace
+
+
+async def test_a_file_the_repair_indexes_is_embedded_by_the_rules_of_a_first_index(env) -> None:
+    """The branch changes the only file; the repair indexes it with the fake embedder, whose
+    vector never counts: the branch is `embedding`, as the first index of the same head is."""
+    repo, entries, work = env
+    base, seeded = entries["base"], entries["seeded"]
+    main_sha = _commit(work, {"src/only.py": b"def only():\n    return 1\n"})
+    _git(work, "checkout", "-q", "-b", "feat")
+    feat_sha = _commit(work, {"src/only.py": b"def only():\n    return 2\n"})
+    await _build_full(repo, base, main_sha)
+
+    steps = await _build_from_base(repo, seeded, base, feat_sha)
+
+    assert steps[-1]["stage"] == "embedding"
+
+
 async def test_a_failed_drain_leaves_the_queue_to_the_reconcile_and_the_owed_record_to_the_build(
     env, monkeypatch
 ) -> None:

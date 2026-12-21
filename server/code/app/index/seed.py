@@ -32,8 +32,10 @@ next call takes up from the document's phase.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import os
 import time
 from collections.abc import Collection
 from typing import Any
@@ -369,7 +371,9 @@ async def _nearest(
         refusal = await base_refusal(repo, base, cfg)
         if not refusal:
             base_head = await repo.get_state(cfg.org, ns, "git_head")
-            if not await gitrepo.has_commit(base.git_dir, base_head):
+            if not await asyncio.to_thread(os.path.isdir, base.git_dir):
+                refusal = "its clone is not on this worker"
+            elif not await gitrepo.has_commit(base.git_dir, base_head):
                 refusal = f"its commit {base_head[:12]} is not in its clone"
             elif await load_denylist(base, base_head, gitrepo.show_file) != rules:
                 refusal = "its ignore rules differ at its head"
@@ -611,7 +615,14 @@ async def _repair(
     while True:
         failed = len(result.errors)
         await _maybe_reconcile(
-            repo, cfg, head, result, budget=budget, files=room, files_only=files_only
+            repo,
+            cfg,
+            head,
+            result,
+            budget=budget,
+            files=room,
+            files_only=files_only,
+            first_index=True,
         )
         state = await repo.all_state(org, ns)
         record, owed = _reconcile_record(state), owed_in(state)

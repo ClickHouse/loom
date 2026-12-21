@@ -428,7 +428,14 @@ async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassB
     with git_text_source(plan.cfg.git_dir, plan.head):
         progress = await seed.build_step(
             plan.cfg, plan.repo, plan.head, result=result, stop_after=budget.stop_after
-        ) or await index_slice(plan.cfg, plan.repo, plan.head, stop_after=budget.stop_after)
+        )
+        if progress is None:
+            # The plan was taken before a build published the branch: no first index is owed.
+            if await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, "git_head"):
+                return
+            progress = await index_slice(
+                plan.cfg, plan.repo, plan.head, stop_after=budget.stop_after
+            )
     done = int(progress.get("done") or 0)
     total = int(progress.get("total") or 0)
     planned = min(int(settings.code_bootstrap_files_per_pass), max(0, total - before))
@@ -560,7 +567,7 @@ async def _run_repo(
     later legs need, or None when nothing more is owed this pass."""
     import os
 
-    from server.code.app.index import gitrepo, id_seed, seed_state
+    from server.code.app.index import gitrepo, id_seed, seed, seed_state
     from server.code.store.index import CodeRepo
 
     org, ns = cfg.org, cfg.namespace
@@ -623,6 +630,12 @@ async def _run_repo(
         walk=bool(watermark),
         documents=bool(state.get(REPO_DOCUMENTS_KEY)),
     )
+    if seeded.get("phase") in seed_state.RUNNING and watermark != seeded.get("head") and watermark:
+        # The watermark moved while the build ran (`code.reindex`): the build is no longer the
+        # branch's first index, and every pass would skip the bootstrap leg.
+        await seed._give_up(repo, cfg, "the watermark moved during the build")
+        plan.bootstrap, plan.walk = True, False
+        return plan
     if seeded.get("phase") in seed_state.RUNNING and watermark == seeded.get("head"):
         # A build from a base stopped after the watermark of its first index. Its end follows
         # the end of that index, which the stage says: until then the bootstrap leg finishes
@@ -989,12 +1002,12 @@ async def _backfill_missing(
     budget: PassBudget | None,
     *,
     left: int,
+    embedder: Any,
 ) -> tuple[Any, dict[str, str], dict[str, str]]:
     """A path in scope the index has no row for (the prefix list widened, or the walk
     never reached it) is ingested at head inside what is `left` of the heal budget.
     Returns the heal, the paths ingest refused, and the refusals to keep."""
     from server.code.app.index.reconcile import backfill_missing
-    from server.embedding.embedder import get_embedder
 
     backfilled, refused = await backfill_missing(
         repo,
@@ -1002,7 +1015,7 @@ async def _backfill_missing(
         head,
         found.missing,
         limit=max(0, left),
-        embedder=get_embedder(),
+        embedder=embedder,
         stop_after=budget.stop_after if budget is not None else None,
     )
     kept = dict(list({**unindexable, **refused}.items())[-_UNINDEXABLE_KEPT:])
@@ -1054,6 +1067,7 @@ async def _maybe_reconcile(
     budget: PassBudget | None = None,
     files: int | None = None,
     files_only: bool = False,
+    first_index: bool = False,
 ) -> None:
     """Once per `code_reconcile_interval_seconds` per namespace: measure the
     paths whose chunks predate their last change and heal a bounded batch.
@@ -1062,7 +1076,8 @@ async def _maybe_reconcile(
     reads it without re-running git. Failures are logged, never fatal to the
     pass. A build from a base (`seed._repair`) runs it now, over `files` paths instead of
     `code_reconcile_heal_per_pass`; `files_only` leaves the queued and the owed dependents
-    for a later call."""
+    for a later call, and `first_index` embeds by the rules of a first index
+    (`bootstrap.bootstrap_embedder`)."""
     import json
 
     if not settings.code_reconcile_enabled:
@@ -1079,6 +1094,7 @@ async def _maybe_reconcile(
             time.time() - float(detail.get("at") or 0) < settings.code_reconcile_interval_seconds
         ):
             return
+        from server.code.app.index.bootstrap import bootstrap_embedder
         from server.code.app.index.dependents import read_owed
         from server.code.app.index.reconcile import (
             find_stale_paths,
@@ -1088,6 +1104,7 @@ async def _maybe_reconcile(
         )
         from server.embedding.embedder import get_embedder
 
+        embedder = bootstrap_embedder() if first_index else get_embedder()
         prior = detail.get("unindexable") or {}
         owed = await read_owed(repo, cfg.org, cfg.namespace)
         found = await find_stale_paths(
@@ -1114,7 +1131,7 @@ async def _maybe_reconcile(
                 cfg,
                 head,
                 found.stale[:heal_budget],
-                embedder=get_embedder(),
+                embedder=embedder,
                 stop_after=budget.stop_after if budget is not None else None,
             )
             result.files_done += int(getattr(healed, "attempted", healed.files) or 0)
@@ -1128,7 +1145,7 @@ async def _maybe_reconcile(
         left = heal_budget - (healed.files if healed else 0)
         await owe_dependents(repo, cfg, owed, list(found.missing)[: max(0, left)])
         backfilled, refused, kept = await _backfill_missing(
-            repo, cfg, head, found, prior, budget, left=left
+            repo, cfg, head, found, prior, budget, left=left, embedder=embedder
         )
         # An indexed path the head tree no longer has can never
         # be healed (show_file returns None on every pass); tombstone it like the commit walk

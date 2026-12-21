@@ -596,9 +596,12 @@ async def _heal_rounds(
     from server.code.app.index.denylist import load_denylist
     from server.code.app.index.ingest import read_capped
     from server.code.app.index.round_reads import RoundReads, round_size, rounds
+    from server.embedding.embedder import get_embedder
     from server.settings import settings
 
     denylist = await load_denylist(cfg, head, show_file)
+    # No embedder: the chunks are stored as stubs, as a first index stores them.
+    model = (embedder or get_embedder()).model_name
     sem = asyncio.Semaphore(max(1, concurrency))
     size = round_size() if round_files is None else max(0, int(round_files))
     oversize: set[str] = set()  # read by their size alone: counted or left for later
@@ -613,7 +616,7 @@ async def _heal_rounds(
                 git_dir=cfg.git_dir,
                 path=path,
                 commit_sha=head,
-                embedding_model=embedder.model_name,
+                embedding_model=model,
                 denylist=denylist,
             )
         if recorded is not None:
@@ -637,7 +640,7 @@ async def _heal_rounds(
                     path=path,
                     source=source,
                     commit_sha=head,
-                    embedding_model=embedder.model_name,
+                    embedding_model=model,
                     embedder=embedder,
                     max_chunk_chars=settings.code_chunk_max_chars,
                     embed_reuse_from=cfg.embed_reuse_from,
@@ -667,7 +670,7 @@ async def _heal_rounds(
         out.no_source_paths.extend(no_source)
         async with RoundReads(repo, cfg.org, cfg.namespace) as reads:
             if size > 0:
-                await reads.prefetch(sources, denylist, embedding_model=embedder.model_name)
+                await reads.prefetch(sources, denylist, embedding_model=model)
             # A held file ends the heal, its peers cancelled before the reads close.
             await gather_or_cancel(*(_one(reads, p, sources[p]) for p in batch if p in sources))
         _count_round_reads(out, head, reads)

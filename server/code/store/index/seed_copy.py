@@ -86,6 +86,12 @@ _UNBOUND = (
 )
 
 
+def _owned(t: SeedTable) -> str:
+    """The filter that keeps a statement to the rows a build from a base writes: the fast tier
+    of a table the compiler tier shares."""
+    return f" AND {t.where}" if t.where else ""
+
+
 def _live_rows_sql(t: SeedTable) -> str:
     """The base's live rows of `t` the copy takes: the newest version of each key, not
     tombstoned, and not newer than the `ceiling` (the base's write mark of `t` at the start
@@ -210,7 +216,8 @@ class SeedCopyMixin(CodeRepoBase):
     ) -> list[tuple[str, str]]:
         """(path, owner) for each file of `base` with a chunk that holds a symbol whose one live
         row (the key has no path) names another file, the owner, or none ('') when the symbol
-        has no live row, its last owner's file deleted. The chunks are the model's, in the
+        has no live row, its last owner's file deleted, and for a file with symbols and no chunk,
+        whose ownership the copy cannot tell. The chunks are the model's, in the
         table `LOOM_CODE_VECTOR_TABLES` routes its content rows to."""
         from server.core.vectors.code_tables import code_vector_table
 
@@ -222,7 +229,10 @@ class SeedCopyMixin(CodeRepoBase):
                 f" WHERE {_BASE}) AS c LEFT JOIN"
                 f" (SELECT symbol_id, path FROM loom.code_symbols FINAL"
                 f" WHERE {_BASE} AND tier = 'treesitter') AS s USING symbol_id"
-                " WHERE c.path != s.path",
+                " WHERE c.path != s.path"
+                " UNION ALL SELECT path, '' AS owner FROM loom.code_files FINAL"
+                f" WHERE {_BASE} AND symbol_count > 0 AND path NOT IN"
+                f" (SELECT path FROM {code_vector_table(embedding_model)} FINAL WHERE {_BASE})",
                 {"org": org, "base": base},
             )
         return [(str(r["path"]), str(r["owner"])) for r in rows]
@@ -253,7 +263,7 @@ class SeedCopyMixin(CodeRepoBase):
                 params: dict[str, object] = {"org": org, "ns": ns, "v": version_now()}
                 inner = (
                     f"SELECT * FROM {t.table} FINAL WHERE org = {{org:String}}"
-                    " AND namespace = {ns:String} AND tombstoned_at IS NULL"
+                    " AND namespace = {ns:String} AND tombstoned_at IS NULL" + _owned(t)
                 )
                 row = await self._ch.query_one(f"SELECT count() AS n FROM ({inner})", params)
                 n = int(row["n"]) if row else 0
@@ -273,10 +283,12 @@ class SeedCopyMixin(CodeRepoBase):
         the fast-tier symbols): a build from a base starts only on an empty target."""
         n = 0
         with sequential_reads():
-            for table in ("loom.code_files", "loom.code_chunks", "loom.code_symbols"):
+            for t in seed_tables():
+                if t.table not in ("loom.code_files", "loom.code_chunks", "loom.code_symbols"):
+                    continue
                 row = await self._ch.query_one(
-                    f"SELECT count() AS n FROM {table} FINAL WHERE org = {{org:String}}"
-                    " AND namespace = {ns:String} AND tombstoned_at IS NULL",
+                    f"SELECT count() AS n FROM {t.table} FINAL WHERE org = {{org:String}}"
+                    " AND namespace = {ns:String} AND tombstoned_at IS NULL" + _owned(t),
                     {"org": org, "ns": ns},
                 )
                 n += int(row["n"]) if row else 0
