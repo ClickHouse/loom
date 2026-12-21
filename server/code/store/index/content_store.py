@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import functools
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -310,4 +310,40 @@ async def _with_the_stores_vectors(
         and not str(r["embed_last_error"]).startswith(UNEMBEDDED_BY_DESIGN)
         else r
         for r in new
+    ]
+
+
+async def named_rows(repo: Any, org: str, rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The `rows` of a store whose chunk a live member row of the org still names."""
+    from server.core.repo_base import query_all_sliced
+
+    pairs = sorted({(member_model(str(r["embedding_model"])), str(r["chunk_id"])) for r in rows})
+    if not pairs:
+        return []
+    found = await query_all_sliced(
+        repo._ch,
+        "SELECT embedding_model, chunk_id FROM loom.code_chunk_members FINAL "
+        "WHERE org = {org:String} AND tombstoned_at IS NULL "
+        "AND (embedding_model, chunk_id) IN {pairs:Array(Tuple(String, UUID))}",
+        {"org": org, "pairs": pairs},
+        "pairs",
+    )
+    named = {(str(f["embedding_model"]), str(f["chunk_id"])) for f in found}
+    return [
+        r for r in rows if (member_model(str(r["embedding_model"])), str(r["chunk_id"])) in named
+    ]
+
+
+async def retired_unbacked(
+    repo: Any, org: str, ns: str, path: str, model: str, wanted: Collection[str] = ()
+) -> list[dict[str, Any]]:
+    """The tombstones of the member rows of `path` that hold no store row (an interrupted
+    write) and that the file no longer wants (`wanted`: chunk ids). One it still wants is
+    written again as a new chunk, the store row with it. A deleted file's retired chunk
+    therefore cannot come back when another branch writes the same content."""
+    if not chunk_source(org, ns).shared:
+        return []
+    rows = await repo.unbacked_member_rows(org, ns, path, model)
+    return [
+        repo.tombstone_of("code_chunk_members", r) for r in rows if str(r["chunk_id"]) not in wanted
     ]

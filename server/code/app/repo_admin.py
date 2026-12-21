@@ -258,6 +258,7 @@ async def _register(
     git_proxy_identity: str = "",
     base_namespace: str = "",
     columns: Mapping[str, Any] | None = None,
+    pinned: bool = False,
 ) -> CodeRepoAddOutput:
     from server.auth.default_namespace import auth_off_subject
     from server.code.app.index import erasing
@@ -282,6 +283,14 @@ async def _register(
         if kept := kept_join_rule(row):  # widening is code.repo.set_access's, confirmed
             classification = "restricted"
             join_policy = "closed" if "closed" in (kept, join_policy) else "approval"
+        # Where the branch's chunk rows live is chosen last, on the classification it ends
+        # with: a restricted branch, and one added `pinned`, has rows of its own.
+        columns = {
+            **(columns or {}),
+            "content_store": await _content_store(
+                org, repo, shared=not (pinned or classification == "restricted")
+            ),
+        }
         # Rows a removed namespace of this name left (N-1 clears none; the purge is
         # detached), emptied only once the name is this caller's.
         await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")
@@ -522,6 +531,7 @@ async def _add_extra_branches(
                 exclude_generated=bool(input.exclude_generated),
                 scip_producer=str(input.scip_producer or ""),
                 git_proxy_identity=input.git_proxy_identity,
+                pinned=input.pinned,
             )
         except ValidationError as e:  # taken meanwhile, before any write: its own sentence
             skipped.append({"branch": branch, "reason": e.message})
@@ -629,6 +639,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         exclude_generated=bool(input.exclude_generated),
         scip_producer=str(input.scip_producer or ""),
         git_proxy_identity=proxy_identity,
+        pinned=input.pinned,
     )
     if input.branches:
         out.also, out.skipped = await _add_extra_branches(
@@ -1134,20 +1145,15 @@ def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
     }
 
 
-async def _shared_rules(
-    input: CodeRepoAddBranchInput, src: Any, *, restricted: bool
-) -> dict[str, Any]:
-    """`inherited_rules`, and the store the new branch reads its chunk content from: its
-    repository's, unless the branch is pinned or restricted, and only once every live server
-    reads the shared form."""
-    rules = inherited_rules(src)
-    if input.pinned or restricted or src.classification == "restricted":
-        return {**rules, "columns": {**rules["columns"], "content_store": ""}}
+async def _content_store(org: str, repo: str, *, shared: bool) -> str:
+    """The store a new branch of `repo` reads its chunk content from: its repository's when it
+    `shared`, only once every live server reads the shared form; "" for rows of its own."""
+    if not shared:
+        return ""
     from server.core.ch import get_client
 
     await machines.require_fleet(get_client(), content_stores.CONTENT_STORE_MIGRATION)
-    store = content_stores.store_namespace(input.org, src.repo)
-    return {**rules, "columns": {**rules["columns"], "content_store": store}}
+    return content_stores.store_namespace(org, repo)
 
 
 @pg_registry.landing()
@@ -1244,7 +1250,8 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         classification="restricted" if restricted else src.classification,
         join_policy=join_policy,
         github_token=src.github_token,
-        **await _shared_rules(input, src, restricted=restricted),
+        **inherited_rules(src),
+        pinned=input.pinned,
         remote_head=head,
         git_proxy_identity=src.git_proxy_identity,
         base_namespace=src.namespace,

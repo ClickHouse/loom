@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
+from server.code.store.index import content_store
 from server.code.store.index.base import CodeRepoBase
 from server.core.repo_base import query_all_sliced
 
@@ -35,6 +36,12 @@ class EmbedQueueMixin(CodeRepoBase):
         # A reference fixture's row is unembedded BY DESIGN: neither a stub to
         # fill nor a poisoned row to retry, under either filter.
         poison_filter += " AND NOT startsWith(embed_last_error, {unembedded:String})"
+        # A shared branch holds no chunk rows: its stubs are the store's rows of the chunks it
+        # names. Both phases read them there with their own versions (a view would stand the
+        # member's version in for the row's), and the rows come back as the store's, which is
+        # where the vector goes.
+        src = content_store.chunk_source(org, ns)
+        scope = src.namespace_sql(model=model)
         params = {
             "org": org,
             "ns": ns,
@@ -42,6 +49,7 @@ class EmbedQueueMixin(CodeRepoBase):
             "max_attempts": max_attempts,
             "limit": limit,
             "unembedded": UNEMBEDDED_BY_DESIGN,
+            **src.params(model),
         }
         # Two phases, as the memory store's find_embedding_stubs: a FINAL read
         # filters after the merge and so reads every column of the (org, namespace,
@@ -59,12 +67,10 @@ class EmbedQueueMixin(CodeRepoBase):
             else "AND argMax(embed_attempts, version) < {max_attempts:UInt16}"
             " AND argMax(embed_failed_at IS NULL, version) = 1"
         )
-        candidates = await self.chunk_query_all(
-            org,
-            ns,
+        candidates = await self._ch.query_all(
             f"""
             SELECT path, chunk_id FROM loom.code_chunks
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            WHERE org = {{org:String}} AND {scope}
               AND embedding_model = {{model:String}}
             GROUP BY path, chunk_id
             HAVING argMax(embedding_dim, version) = 0
@@ -86,7 +92,7 @@ class EmbedQueueMixin(CodeRepoBase):
             self._ch,
             f"""
             SELECT * EXCEPT (embedding) FROM loom.code_chunks FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            WHERE org = {{org:String}} AND {scope}
               AND embedding_model = {{model:String}}
               AND (path, chunk_id) IN {{keys:Array(Tuple(String, UUID))}}
               AND embedding_dim = 0 AND tombstoned_at IS NULL

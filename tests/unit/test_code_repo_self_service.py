@@ -2759,3 +2759,93 @@ async def test_a_shared_branch_waits_for_every_server_and_a_pinned_one_does_not(
             CodeRepoAddBranchInput(org=ORG, namespace="code-clickhouse", branch="26.8")
         )
     assert await _stored_store(monkeypatch, pinned=True) == ""
+
+
+async def _stores_of_add(monkeypatch: pytest.MonkeyPatch, **given: Any) -> dict[str, str]:
+    """The `content_store` of each row `code.repo.add` writes, by namespace."""
+    stored: dict[str, str] = {}
+    real_insert = admin.reg.insert_entry
+
+    async def insert_entry(**kw: Any) -> Any:
+        stored[kw["namespace"]] = str(kw["columns"]["content_store"])
+        return await real_insert(**kw)
+
+    monkeypatch.setattr(admin.reg, "insert_entry", insert_entry)
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", branches=["dev"], **given)
+    )
+    return stored
+
+
+@pytest.mark.asyncio
+async def test_the_first_index_of_an_added_repository_and_its_branches_share_its_store(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.domain.index import content_stores
+
+    stored = await _stores_of_add(monkeypatch)
+    store = content_stores.store_namespace(ORG, "acme/widgets")
+    assert stored == {
+        reg.namespace_for("acme/widgets", "main"): store,
+        reg.namespace_for("acme/widgets", "dev"): store,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_add_and_a_restricted_add_have_rows_of_their_own(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert set((await _stores_of_add(monkeypatch, pinned=True)).values()) == {""}
+
+
+@pytest.mark.asyncio
+async def test_a_restricted_add_has_rows_of_its_own(plane, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert set((await _stores_of_add(monkeypatch, classification="restricted")).values()) == {""}
+
+
+@pytest.mark.asyncio
+async def test_an_add_waits_for_every_server_and_a_pinned_add_does_not(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.errors import OverloadedError
+
+    refused = AsyncMock(side_effect=OverloadedError("rollout", retry_after_s=30))
+    monkeypatch.setattr(admin.machines, "require_fleet", refused)
+    with pytest.raises(OverloadedError):
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main")
+        )
+    assert set((await _stores_of_add(monkeypatch, pinned=True)).values()) == {""}
+
+
+@pytest.mark.asyncio
+async def test_an_add_that_takes_back_a_restricted_name_keeps_its_own_rows(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The share is chosen on the classification the add ends with: a name taken back from a
+    restricted index is restricted whatever the request said, and its rows are its own."""
+    from datetime import datetime
+
+    import server.identity.app.namespace_classification as nc
+
+    first = reg.namespace_for("acme/widgets", "main")
+    deleted = {
+        "org": ORG,
+        "namespace": first,
+        "kind": "code",
+        "active": False,
+        "classification": "restricted",
+        "join_policy": "approval",
+        "updated_at": datetime(2026, 1, 1),
+    }
+
+    async def _row(org: str, namespace: str, **_: Any) -> dict[str, Any] | None:
+        return deleted if namespace == first else None
+
+    monkeypatch.setattr("server.identity.app.registration.namespace_row", _row)
+    monkeypatch.setattr(admin, "_namespace_taken", AsyncMock(return_value=False))
+    try:
+        stored = await _stores_of_add(monkeypatch)
+    finally:
+        nc.reset()
+    assert stored[first] == ""

@@ -3264,6 +3264,7 @@ type CodeRepoAddInput struct {
 	ExcludeGenerated *bool     `json:"exclude_generated,omitempty"`
 	ScipProducer     *string   `json:"scip_producer,omitempty"`
 	Branches         *[]string `json:"branches,omitempty"`
+	Pinned           *bool     `json:"pinned,omitempty"`
 }
 
 // CodeRepoAddOutput is the response from code.repo.add.

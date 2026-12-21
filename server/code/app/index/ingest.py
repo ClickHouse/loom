@@ -546,6 +546,9 @@ async def _chunk_stage(
     )
     to_insert = [chunks[i] for i in diff.new]
     moved_rows, tombstones = await rewritten_chunks(repo, org, ns, path, embedding_model, diff)
+    tombstones += await content_store.retired_unbacked(
+        repo, org, ns, path, embedding_model, {str(c.chunk_id(seed)) for c in chunks}
+    )
     stats.chunks_moved = len(moved_rows)
     stats.chunks_kept = len(chunks) - len(to_insert) - len(moved_rows)
     stats.chunks_tombstoned = len(tombstones)
@@ -863,10 +866,10 @@ async def tombstone_file(
     stats = FileIngestStats(path=path)
     forget_header(org, ns, path)
     chunks = await repo.live_chunks_for_path(org, ns, path, embedding_model, with_embedding=True)
-    await content_store.write_chunk_rows(
-        repo, org, ns, gone=[CodeRepo.tombstone_of("code_chunks", r) for r in chunks]
-    )
-    stats.chunks_tombstoned = len(chunks)
+    gone = [CodeRepo.tombstone_of("code_chunks", r) for r in chunks]
+    gone += await content_store.retired_unbacked(repo, org, ns, path, embedding_model)
+    await content_store.write_chunk_rows(repo, org, ns, gone=gone)
+    stats.chunks_tombstoned = len(gone)
     syms = await repo.live_symbols_for_path(org, ns, path, "treesitter")
     await repo.insert_rows("code_symbols", [CodeRepo.tombstone_of("code_symbols", r) for r in syms])
     stats.symbols_tombstoned = len(syms)

@@ -15,6 +15,7 @@ import pytest
 
 from server.code.domain.index import repos
 from tests.integration._resources import unique_org
+from tests.integration.test_code_content_store_live import chunk_clone
 from tests.unit.code_fixtures import repo_config
 
 pytestmark = pytest.mark.asyncio
@@ -251,8 +252,9 @@ async def test_two_shared_branches_name_one_chunk_once(
     assert await _held(repo, STORE) <= in_store + changed, "only the changed files add rows"
 
 
+@pytest.mark.parametrize("coded", [True, False], ids=["coded", "plain"])
 async def test_a_model_routed_to_its_own_table_has_member_rows_and_store_rows(
-    env, monkeypatch: pytest.MonkeyPatch
+    env, monkeypatch: pytest.MonkeyPatch, coded: bool
 ) -> None:
     from server.core.ch import get_client
     from server.core.vectors import code_tables
@@ -262,8 +264,8 @@ async def test_a_model_routed_to_its_own_table_has_member_rows_and_store_rows(
     repo, entries, work = env
     main = entries["main"]
     ch = get_client()
-    table = "loom.code_chunks_routed_shared"
-    await ch.execute(f"CREATE TABLE IF NOT EXISTS {table} AS loom.code_chunks")
+    table = f"loom.code_chunks_routed_shared_{int(coded)}"
+    await chunk_clone(ch, table, coded=coded)
     monkeypatch.setattr(
         settings,
         "code_vector_tables",

@@ -259,7 +259,7 @@ async def _reembed(args: argparse.Namespace) -> int:
 
 async def _vector_twin(args: argparse.Namespace) -> int:
     from server.code.domain.index.prefix_twin import prefix_twins_for
-    from server.code.domain.index.repos import configured_repos
+    from server.code.domain.index.repos import configured_repos, content_store_of
     from server.code.store.index.prefix_twin import fill_twin, is_prefix_twin
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
@@ -281,6 +281,9 @@ async def _vector_twin(args: argparse.Namespace) -> int:
     targets = [(org, ns)]
     if args.all_namespaces:
         targets = [(c.org, c.namespace) for c in configured_repos() if c.org == org] or targets
+    # The rows of a shared branch are its repository's store's: the twin is filled there, once
+    # for all the branches that share it.
+    targets = sorted({(o, content_store_of(o, n) or n) for o, n in targets})
     live_total = 0
     for o, n in targets:
         t0 = time.perf_counter()

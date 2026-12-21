@@ -383,8 +383,8 @@ class SearchMixin(CodeRepoBase):
         doc_of = {str(r["symbol_id"]): (str(r["doc"]), str(r["name"])) for r in docs}
         # At the 1,000-probe ceiling the ids fill ~180 KB, over the server's 128 KiB form
         # field: read them a slice at a time and merge on the one draw order.
-        rows = await query_all_sliced(
-            self._ch,
+        # A shared branch reads its chunks through its view of the store.
+        sql, params = content_store.chunk_source(org, ns).bind(
             f"""
             SELECT path, context_text, doc_lines,
                    symbol_ids[1] AS symbol_id, cityHash64(chunk_id) AS draw
@@ -402,8 +402,8 @@ class SearchMixin(CodeRepoBase):
                 "ids": list(doc_of),
                 "continuation_prefixes": list(continuation_prefixes()),
             },
-            "ids",
         )
+        rows = await query_all_sliced(self._ch, sql, params, "ids")
         rows.sort(key=lambda r: (int(r["draw"]), str(r["symbol_id"])))
         return [
             {
@@ -421,7 +421,9 @@ class SearchMixin(CodeRepoBase):
     ) -> list[dict[str, Any]]:
         """`code.calibrate`'s distractor pool: up to `limit` live function chunks,
         documented or not, in a hash order of their ids."""
-        rows = await self._ch.query_all(
+        rows = await self.chunk_query_all(
+            org,
+            ns,
             f"""
             SELECT path, context_text {_function_chunks(model)}
             ORDER BY cityHash64(chunk_id)

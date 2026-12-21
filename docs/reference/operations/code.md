@@ -1640,6 +1640,7 @@ Add a repository's branch as a new read-only index.
 | `exclude_generated` | `bool` | `True` | Refuse generated content (Go's `// Code generated … DO NOT EDIT.` header, the `@generated` marker, the repository's `.gitattributes` linguist rules) — on unless the maintainer says otherwise |
 | `scip_producer` | `Literal['', 'go', 'typescript', 'clang', 'python', 'jvm']` | `''` | The compiler tier's producer; "" infers it from the tree's manifests (go.mod → go, tsconfig / package.json → typescript, a root CMakeLists.txt → clang, pyproject → python, a root pom.xml, Gradle build or settings file, or build.sbt → jvm) |
 | `branches` | `list[str]` | *(computed)* | More branches chosen at add time, each its own index sharing the mirror and inheriting rule, token, git proxy identity and paths; per-branch refusals come back in `skipped`, never undoing the ones registered. |
+| `pinned` | `bool` | `False` | Give the index, and the `branches` added with it, chunk rows of their own. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

@@ -2518,6 +2518,8 @@ export interface CodeRepoAddInput {
   exclude_generated?: boolean;
   scip_producer?: "" | "go" | "typescript" | "clang" | "python" | "jvm";
   branches?: string[];
+  /** Give the index, and the `branches` added with it, chunk rows of their own. By default a repository's branches share one copy of their chunk content, the first i */
+  pinned?: boolean;
 }
 
 export interface CodeRepoAddOutput {

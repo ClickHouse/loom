@@ -42,6 +42,7 @@ from server.core import governance_journal, org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ProviderUnavailableError, caller_text
+from server.core.naming import is_store_name
 from server.embedding.outage import Outage
 from server.llm import customer
 from server.settings import settings
@@ -637,13 +638,45 @@ async def _embed_rows(
             )
             if vectors:
                 landed.add((org, ns))
-    await repo.insert_rows(table, replacements)
+    await _insert_replacements(repo, table, replacements)
     result.rows_written += len(replacements)
     result.provider_unavailable += len(unanswered)
     if table == "code_chunks":
+        landed = _branches_of(landed)
         _unpublished.update(landed)
         result.chunks_landed.update(landed)
     return EmbedCall(embedded, unanswered)
+
+
+def _branches_of(landed: set[tuple[str, str]]) -> set[tuple[str, str]]:
+    """`landed` with each store replaced by the branches that read it: the counts and coverage
+    rows a store's vectors change are the branches'."""
+    from server.code.domain.index.repos import configured_repos
+
+    stores = {key for key in landed if is_store_name(key[1])}
+    return (landed - stores) | {
+        (c.org, c.namespace) for c in configured_repos() if (c.org, c.content_store) in stores
+    }
+
+
+async def _insert_replacements(repo: Any, table: str, replacements: list[dict[str, Any]]) -> None:
+    """The pass's replacement rows in one insert, except the store's: a row of a store goes in
+    under the store's lease and only when a live member row still names its chunk, since the
+    branch the stub belonged to may have been erased while the embed call was out. A store
+    held by a freeing keeps its stubs for the next pass."""
+    from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
+    from server.code.store.index import content_store
+
+    stored = [r for r in replacements if table == "code_chunks" and is_store_name(r["namespace"])]
+    held = {id(r) for r in stored}
+    await repo.insert_rows(table, [r for r in replacements if id(r) not in held])
+    for org, store in sorted({(str(r["org"]), str(r["namespace"])) for r in stored}):
+        try:
+            async with pass_lease("code_store", org, store):
+                rows = [r for r in stored if (r["org"], r["namespace"]) == (org, store)]
+                await repo.insert_rows(table, await content_store.named_rows(repo, org, rows))
+        except EntryLockHeld:
+            logger.info("code_embed_recovery: store %s/%s is held; its stubs wait", org, store)
 
 
 def _reuse_source(table: str, org: str, ns: str) -> str:

@@ -22412,6 +22412,12 @@ pub struct CodeRepoAddInput {
         deserialize_with = "present_value"
     )]
     pub branches: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub pinned: Option<bool>,
 }
 impl CodeRepoAddInput {
     pub fn new(repo: impl Into<String>) -> Self {
@@ -22428,6 +22434,7 @@ impl CodeRepoAddInput {
             exclude_generated: None,
             scip_producer: None,
             branches: None,
+            pinned: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -22475,6 +22482,10 @@ impl CodeRepoAddInput {
     }
     pub fn branches(mut self, branches: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.branches = Some(branches.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn pinned(mut self, pinned: bool) -> Self {
+        self.pinned = Some(pinned);
         self
     }
     pub async fn send(

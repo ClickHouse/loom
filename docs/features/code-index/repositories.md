@@ -711,17 +711,22 @@ finds both.
 
 ## Branches that share chunk content
 
-A branch added with `code.repo.add_branch` shares its chunk content with the repository's
-other shared branches unless it is added with `pinned: true` or is restricted. The content
-(text, vector, description) lives once in the repository's store, a namespace of the form
-`crs-<24 hex>` named by the org and the repository; the branch holds only its own lines, kind
-and commit of each chunk. A branch added before this existed, the main line the others are
-built from, and a repository's only branch keep chunk rows of their own and are read as
-before. Reads, grep, search and the status counts answer a shared branch as they answer a
-branch with rows of its own.
+A repository added with `code.repo.add` (its first index and its extra `branches`) and a
+branch added with `code.repo.add_branch` share their chunk content with the repository's
+other shared branches unless they are added with `pinned: true` (a field of both operations)
+or are restricted. The content (text, vector, description) lives once in the repository's
+store, a namespace of the form `crs-<24 hex>` named by the org and the repository; the branch
+holds only its own lines, kind and commit of each chunk. An index that exists when this
+arrives, an operator entry from the configuration included, keeps chunk rows of its own, is
+read as before and is rebuilt by nothing; `code.repo.add_branch` beside it shares, and the
+existing index stays as it is. Reads, grep, search and the status counts answer a shared
+branch as they answer a branch with rows of its own.
 
-- **Adding.** A shared branch is added once every live server runs the version that reads
-  it; until then the call answers `rollout_incomplete`, and `pinned: true` still works. The
+- **Adding.** A shared index is added once every live server runs the version that reads
+  it; until then `code.repo.add` and `code.repo.add_branch` answer `rollout_incomplete`, and
+  `pinned: true` still works. Whether an index shares is decided last, on the classification
+  the add ends with: a name taken back from a restricted index is restricted and keeps rows
+  of its own. The
   branch is indexed in full, as any branch is, and writes the store only the content it
   lacks: a chunk's id is made from the store's name, so a branch that holds a chunk another
   branch holds gives it the same id.

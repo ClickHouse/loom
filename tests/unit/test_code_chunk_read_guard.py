@@ -1,8 +1,10 @@
-"""Every read of a chunk table is classified. A statement that reads a branch's chunk rows
-goes through `chunk_query_all` / `chunk_query_one` (`content_store`), which leave a branch
-with rows of its own the statement as written and give a shared branch the view of its
-repository's store. A statement that runs another way is listed here, with why it needs no
-view, or the test fails: a new chunk read cannot read a shared branch's namespace as empty."""
+"""Every statement that reads or writes a chunk table is classified. A statement that reads a
+branch's chunk rows goes through `chunk_query_all` / `chunk_query_one` (`content_store`),
+which leave a branch with rows of its own the statement as written and give a shared branch
+the view of its repository's store; a write goes through `write_chunk_rows`. A statement that
+runs another way is listed here, with what it does for a shared branch, or the test fails: a
+new chunk statement cannot read a shared branch's namespace as empty or write a row the store
+does not hold."""
 
 from __future__ import annotations
 
@@ -17,66 +19,145 @@ from server.code.domain.index import repos
 from server.code.store.index import content_store
 
 _ROOT = Path(__file__).resolve().parents[2]
+# A chunk table named in a statement, or a builder of one.
 _CHUNK = re.compile(
-    r"code_chunks|code_vector_table|_chunk_table\(|grep_sql\.|newest_live|\{table\}|\{t\.table\}"
+    r"code_chunks|code_chunk_members|code_vector_table|_chunk_table\(|chunk_tables\(|grep_sql\.|"
+    r"_function_chunks|fill_sql"
 )
-_CALLS = {"query_all", "query_one", "execute", "command", "query"}
+# The code plane also names a table by a variable.
+_LOCAL = re.compile(r"newest_live|\{table\}|\{t\.table\}")
+# The calls that send a statement: the clients' own, the sliced read and the repository insert.
+_CALLS = {
+    "query_all",
+    "query_one",
+    "query",
+    "execute",
+    "command",
+    "stream",
+    "insert",
+    "insert_rows",
+    "query_all_sliced",
+}
 
-# "module:function" -> why the statement it runs needs no view of the store.
+# "module:function" -> what the statements it sends do for a shared branch.
 _STORE = (
-    "reads the store's partition itself, and takes the member's lines after (with_member_lines)"
+    "reads the store's partition itself, limited to the member's chunks "
+    "(`namespace_sql`), and takes the member's lines after (`with_member_lines`)"
 )
+_VIEW = "reads through the branch's view of the store (`bind`)"
 _ALL = "works over the rows of every namespace, the store's included"
+_OWN = "acts on the branch's own rows: a shared branch has none"
 _CLASSIFIED: dict[str, str] = {
+    "server/code/store/index/search.py:calibration_units": _VIEW,
     "server/code/store/index/search.py:vector_search_chunks": _STORE,
     "server/code/store/index/search.py:vector_shortlist_ids": _STORE,
+    "server/code/store/index/search.py:exact_rerank_by_ids": _STORE,
+    "server/code/store/index/embed_queue.py:pending_embed_chunks": (
+        "reads the store's rows of the chunks the member names, with their own versions "
+        "(`namespace_sql`): the rows it returns are the store's, and the vector goes back to them"
+    ),
     "server/code/store/index/embed_queue.py:pending_embed_keys": _ALL,
     "server/code/store/index/embed_queue.py:live_stub_keys": _ALL,
     "server/code/store/index/embed_queue.py:pending_embed_rows_by_keys": _ALL,
     "server/code/store/index/compaction.py:distinct_keys": _ALL,
     "server/code/store/index/compaction.py:optimize_final": _ALL,
-    "server/code/store/index/prefix_twin.py:fill_twin": _ALL,
-    "server/code/store/index/search.py:exact_rerank_by_ids": _STORE,
+    "server/code/store/index/prefix_twin.py:fill_twin": (
+        "fills the twin of the namespace it is given: the command names the store of a shared "
+        "branch, the pin its own namespace after the copy"
+    ),
     "server/code/store/index/content_store.py:_with_the_stores_vectors": "reads the store's own rows",
     "server/code/store/index/content_store.py:own_chunk_rows": "binds the branch's view itself",
-    "server/code/store/index/content_store.py:drop_chunk_rows": "deletes the branch's own rows",
+    "server/code/store/index/content_store.py:drop_chunk_rows": _OWN,
+    "server/code/store/index/content_store.py:write_chunk_rows": (
+        "the write: member rows and the store's rows of new chunks for a shared branch"
+    ),
+    "server/code/store/index/content_store.py:named_rows": (
+        "reads the member rows of the org that name the store rows it is given"
+    ),
+    "server/code/store/index/files.py:unbacked_member_rows": (
+        "reads the branch's own member rows whose store row is missing, so that the file's "
+        "reconcile retires them (a member row alone does not show in a view)"
+    ),
+    "server/code/store/index/base.py:_fenced_insert": "the insert itself: routes rows to their table",
+    "server/code/app/index/scip_delta.py:_publish": "writes symbols and edges, never chunks",
     "server/code/app/index/store_sweep.py:_free": "frees the store's own rows",
     "server/code/app/index/store_sweep.py:free_org": "lists the stores themselves",
+    "server/code/app/index/store_sweep.py:_named_by_members": (
+        "asks whether a member row names a chunk of the store"
+    ),
+    "server/code/workers/embed_recovery.py:_insert_replacements": (
+        "writes the vector back to the row it was read from: the store's row for a store, "
+        "under the store's lease and only for chunks a member names"
+    ),
 }
+
+
+def _name(func: ast.expr) -> str:
+    return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+
+
+def _text(fn: ast.AST, arg: ast.expr) -> str:
+    """What the statement's first argument says: its own text, and the text of every value its
+    name is given in the function."""
+    parts = [ast.unparse(arg)]
+    if isinstance(arg, ast.Name):
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign) and any(
+                isinstance(n, ast.Name) and n.id == arg.id
+                for t in (node.targets if isinstance(node, ast.Assign) else [node.target])
+                for n in ast.walk(t)
+            ):
+                parts.append(ast.unparse(node.value) if node.value else "")
+        if arg.id == "table" and "table" in {a.arg for a in fn.args.args}:
+            parts.append("{table}")  # a table the caller names
+    return "\n".join(parts)
 
 
 def _statements() -> Iterator[str]:
     for path in sorted((_ROOT / "server").rglob("*.py")):
         rel = path.relative_to(_ROOT).as_posix()
-        if not rel.startswith(("server/code/", "server/cli/code")):
-            continue
         src = path.read_text(encoding="utf-8")
-        if not _CHUNK.search(src):
-            continue
+        local = rel.startswith(("server/code/", "server/cli/code"))
         for fn in ast.walk(ast.parse(src)):
             if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
             for node in ast.walk(fn):
-                if (
+                if not (
                     isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Attribute)
-                    and node.func.attr in _CALLS
-                    and re.search(r"(^|\.)_?ch$", ast.unparse(node.func.value))
-                    and _CHUNK.search(ast.get_source_segment(src, node) or "")
+                    and (
+                        (isinstance(node.func, ast.Attribute) and node.func.attr in _CALLS)
+                        or (isinstance(node.func, ast.Name) and node.func.id in _CALLS)
+                    )
+                    and node.args
                 ):
+                    continue
+                # `query_all_sliced(client, sql, ...)`: the statement is the second argument.
+                sql = node.args[1] if _name(node.func) == "query_all_sliced" else node.args[0]
+                stmt = _text(fn, sql)
+                if _CHUNK.search(stmt) or (local and _LOCAL.search(stmt)):
                     yield f"{rel}:{fn.name}"
 
 
-def test_every_statement_that_reads_a_chunk_table_is_classified() -> None:
+def test_every_statement_that_reads_or_writes_a_chunk_table_is_classified() -> None:
     unclassified = sorted(set(_statements()) - _CLASSIFIED.keys())
     assert not unclassified, (
-        "a statement reads a chunk table without `chunk_query_*`; route it through "
-        f"content_store or classify it with a reason: {unclassified}"
+        "a statement reads or writes a chunk table without `chunk_query_*` or "
+        "`write_chunk_rows`; route it through content_store or classify it with what it does "
+        f"for a shared branch: {unclassified}"
     )
 
 
 def test_a_classified_entry_names_a_statement_that_exists() -> None:
     assert not sorted(_CLASSIFIED.keys() - set(_statements()))
+
+
+def test_a_statement_sent_by_a_sliced_read_or_built_by_a_function_is_seen() -> None:
+    """The forms the guard once missed: `query_all_sliced(client, sql, ...)` and a statement
+    built by a function that names the table (`_function_chunks`)."""
+    found = set(_statements())
+    assert "server/code/store/index/embed_queue.py:pending_embed_chunks" in found
+    assert "server/code/store/index/search.py:calibration_units" in found
+    assert "server/code/store/index/content_store.py:write_chunk_rows" in found
 
 
 def test_a_branch_with_rows_of_its_own_reads_the_statement_it_was_given() -> None:

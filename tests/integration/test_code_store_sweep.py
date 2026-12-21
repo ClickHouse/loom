@@ -279,8 +279,9 @@ async def test_the_store_of_a_repository_whose_last_shared_branch_was_pinned_is_
     assert await _store_ids(repo) == set()
 
 
+@pytest.mark.parametrize("coded", [True, False], ids=["coded", "plain"])
 async def test_free_org_finds_a_store_whose_rows_sit_in_a_mapped_table(
-    repo: Any, monkeypatch: pytest.MonkeyPatch
+    repo: Any, monkeypatch: pytest.MonkeyPatch, coded: bool
 ) -> None:
     """A model mapped to its own table holds its rows there alone: the stores of an org are
     found from every chunk table."""
@@ -289,8 +290,8 @@ async def test_free_org_finds_a_store_whose_rows_sit_in_a_mapped_table(
     from server.core.vectors import code_tables
     from server.settings import settings
 
-    table = "loom.code_chunks_routed_sweep"
-    await repo._ch.execute(f"CREATE TABLE IF NOT EXISTS {table} AS loom.code_chunks")
+    table = f"loom.code_chunks_routed_sweep_{int(coded)}"
+    await live.chunk_clone(repo._ch, table, coded=coded)
     monkeypatch.setattr(
         settings, "code_vector_tables", json.dumps({MODEL: {"table": table, "dim": 0}})
     )
@@ -333,3 +334,127 @@ async def test_a_prefix_twin_of_a_shared_branch_is_read_and_kept_through_its_mod
         assert await store_sweep.free_store(ORG, STORE) == 0, "the member rows name the twin's row"
     finally:
         code_tables.reset()
+
+
+async def test_an_ordinary_namespace_that_starts_with_crs_is_not_freed_beside_a_real_store(
+    repo: Any,
+) -> None:
+    """Only the full reserved name is a store: a namespace `crs-app` holds live chunks of its
+    own, and none of them has a member row."""
+    await repo.insert_rows("code_chunks", [_row("crs-app", 0, "a.py", 1, "mine")])
+    await repo.insert_rows("code_chunks", [_row(STORE, 2, "a.py", 1, "two")])
+
+    assert await store_sweep.free_org(ORG) == 1, "the store's unnamed row"
+
+    kept = await repo._ch.query_all(
+        "SELECT chunk_id FROM loom.code_chunks FINAL WHERE org = {o:String}"
+        " AND namespace = 'crs-app'",
+        {"o": ORG},
+    )
+    assert [str(r["chunk_id"]) for r in kept] == [IDS[0]]
+
+
+async def test_a_store_that_no_repository_of_the_org_names_is_left(repo: Any) -> None:
+    """A namespace of the reserved form that is no listed repository's store and holds no
+    chunk a member row names is not freed."""
+    stranger = content_stores.store_namespace(ORG, "someone/else")
+    await repo.insert_rows("code_chunks", [_row(stranger, 1, "a.py", 1, "one")])
+
+    assert await store_sweep.free_org(ORG) == 0
+    left = await repo._ch.query_all(
+        "SELECT chunk_id FROM loom.code_chunks FINAL WHERE org = {o:String} AND namespace = {s:String}",
+        {"o": ORG, "s": stranger},
+    )
+    assert len(left) == 1
+
+
+async def test_free_org_frees_a_table_the_vector_mapping_no_longer_names(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model indexed into a second table and then unmapped: its store rows are still in that
+    table, which the schema lists and the mapping does not."""
+    import json
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    table = f"loom.code_chunks_retired_{ORG[-8:].replace('-', '_')}"
+    await live.chunk_clone(repo._ch, table, coded=False)
+    monkeypatch.setattr(
+        settings, "code_vector_tables", json.dumps({MODEL: {"table": table, "dim": 0}})
+    )
+    code_tables.reset()
+    try:
+        await repo.insert_rows("code_chunks", [_row(STORE, 2, "a.py", 1, "two")])
+        monkeypatch.setattr(settings, "code_vector_tables", "")
+        code_tables.reset()
+        assert await store_sweep.free_org(ORG) == 1
+        left = await repo._ch.query_one(
+            f"SELECT count() AS n FROM {table} WHERE org = {{o:String}}", {"o": ORG}
+        )
+        assert left["n"] == 0
+    finally:
+        code_tables.reset()
+        await repo._ch.execute(f"DROP TABLE IF EXISTS {table}")
+
+
+@pytest.mark.parametrize("erased", [True, False], ids=["branch erased", "branch kept"])
+async def test_a_stub_embedded_across_its_branchs_erasure_is_not_written_back(
+    repo: Any, monkeypatch: pytest.MonkeyPatch, erased: bool
+) -> None:
+    """The recovery pass reads a store's stubs, the provider call is out, and the branch the
+    stub belongs to is erased: the vector must not bring the erased chunk back to the store.
+    A branch that still names the chunk gets its vector."""
+    import asyncio
+
+    from server.code.workers import embed_recovery as rec
+
+    stub = {**_row(A, 0, "a.py", 1, "secret"), "embedding": [], "embedding_dim": 0}
+    await write_chunk_rows(repo, ORG, A, new=[stub])
+    rows = await repo.pending_embed_chunks(ORG, A, MODEL, 3, 10)
+    assert [r["namespace"] for r in rows] == [STORE]
+
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def group_vectors(
+        _repo: Any, _org: Any, _ns: Any, _src: Any, group: Any, *_a: Any
+    ) -> Any:
+        started.set()
+        await release.wait()
+        return rec._Staged(group, {i: [1.0, 0.0] + [0.0] * 3070 for i in range(len(group))}, {}, [])
+
+    async def clip(texts: list[str], _embedder: Any) -> list[str]:
+        return texts
+
+    monkeypatch.setattr(rec, "_group_vectors", group_vectors)
+    monkeypatch.setattr(rec.org_registry, "takes_work", lambda org, refused: True)
+    monkeypatch.setattr("server.code.app.index.embed_text.clip_for_embedding", clip)
+    call = asyncio.create_task(
+        rec._embed_rows(
+            repo,
+            "code_chunks",
+            rows,
+            object(),
+            text_of=lambda r: str(r["content"]),
+            max_attempts=3,
+            result=rec.CodeEmbedRecoveryResult(),
+            calls=rec.OrgCalls(),
+            refused=[],
+        )
+    )
+    await started.wait()
+    if erased:  # the branch's member rows leave with its purge, and the freeing runs
+        await repo._ch.execute(
+            "DELETE FROM loom.code_chunk_members WHERE org = {o:String} AND namespace = {n:String}",
+            {"o": ORG, "n": A},
+        )
+        await store_sweep.free_store(ORG, STORE)
+    release.set()
+    await call
+
+    row = await repo._ch.query_all(
+        "SELECT embedding_dim FROM loom.code_chunks FINAL WHERE org = {o:String}"
+        " AND namespace = {s:String}",
+        {"o": ORG, "s": STORE},
+    )
+    assert [r["embedding_dim"] for r in row] == ([] if erased else [3072])

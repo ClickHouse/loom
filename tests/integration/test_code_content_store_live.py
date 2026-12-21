@@ -4,6 +4,7 @@ chunk table as a branch with rows of its own does, and shares the content rows."
 from __future__ import annotations
 
 import os
+import re
 from typing import Any
 
 import pytest
@@ -44,6 +45,31 @@ def _row(ns: str, i: int, path: str, start: int, text: str, commit: str = "a" * 
         embed_error="",
         unembedded=False,
         indexed_commit=commit,
+    )
+
+
+async def chunk_clone(ch: Any, table: str, *, coded: bool) -> None:
+    """`table`, a clone of `loom.code_chunks`: with the coded vector column, which a session
+    creates only with `enable_quantized_codec` (skipped where the server does not take the
+    codec), or with the plain layout."""
+    if coded:
+        try:
+            await ch.execute(
+                f"CREATE TABLE IF NOT EXISTS {table} AS loom.code_chunks",
+                settings={"enable_quantized_codec": 1},
+            )
+        except Exception as e:
+            if "Quantized" not in str(e):
+                raise
+            pytest.skip("this server does not take the Quantized codec")
+        return
+    made = await ch.query_one(
+        "SELECT create_table_query AS q FROM system.tables"
+        " WHERE database = 'loom' AND name = 'code_chunks'"
+    )
+    plain = re.sub(r" CODEC\(Quantized\([^)]*\)[^)]*\)", "", made["q"])
+    await ch.execute(
+        plain.replace("CREATE TABLE loom.code_chunks", f"CREATE TABLE IF NOT EXISTS {table}", 1)
     )
 
 
@@ -160,3 +186,129 @@ async def test_a_pinned_branch_reads_its_rows_as_it_read_the_store(
     monkeypatch.setattr(repos, "_content_stores", {})
     assert (await repo._ch.query_one(own, {"o": ORG}))["n"] == 2
     assert await _live(repo, "shared4") == before
+
+
+async def test_a_shared_branchs_stubs_are_the_stores_rows_under_their_own_versions(
+    repo: Any,
+) -> None:
+    """The recovery scan and `loom code backfill --phase embed` read a shared branch's stubs
+    in the store, by the store row's version, and write the vector to the store row: the
+    member's version must not stand in for it."""
+    ns, store = "pending", "crs-" + "a" * 24
+    repos._content_stores[(ORG, ns)] = store
+    stub = {**_row(ns, 0, "a.py", 1, "zero"), "embedding": [], "embedding_dim": 0}
+    await write_chunk_rows(repo, ORG, ns, new=[{**stub, "version": 5}])
+
+    pending = await repo.pending_embed_chunks(ORG, ns, MODEL, 3, 10)
+    assert [(r["namespace"], str(r["chunk_id"]), r["version"]) for r in pending] == [
+        (store, IDS[0], 5)
+    ]
+
+    # the vector lands on the store row, newer than the member's row
+    await repo.insert_rows("code_chunks", [{**_row(store, 0, "a.py", 1, "zero"), "version": 7}])
+    assert await repo.pending_embed_chunks(ORG, ns, MODEL, 3, 10) == []
+
+
+async def test_calibration_reads_a_shared_branch_as_one_with_rows_of_its_own(repo: Any) -> None:
+    from server.code.store.index.rows import build_row
+
+    texts = {0: "alpha one", 1: "beta two"}
+    repos._content_stores[(ORG, "cal-shared")] = "crs-" + "b" * 24
+    for ns, write in (("cal-own", False), ("cal-shared", True)):
+        rows = [_row(ns, i, "a.py", 1 + i * 5, t) for i, t in texts.items()]
+        if write:
+            await write_chunk_rows(repo, ORG, ns, new=rows)
+        else:
+            await repo.insert_rows("code_chunks", rows)
+        await repo.insert_rows(
+            "code_symbols",
+            [
+                build_row(
+                    "code_symbols",
+                    org=ORG,
+                    namespace=ns,
+                    path="a.py",
+                    symbol_id=f"s{i}",
+                    name=f"f{i}",
+                    kind="function",
+                    doc_comment=f"doc {i}",
+                    tier="treesitter",
+                )
+                for i in texts
+            ],
+        )
+
+    both = ("cal-own", "cal-shared")
+    pool = [await repo.calibration_pool(ORG, ns, MODEL, limit=10) for ns in both]
+    assert pool[0] == pool[1] and len(pool[0]) == 2
+    units = [await repo.calibration_units(ORG, ns, MODEL, limit=10) for ns in both]
+    assert units[0] == units[1] and len(units[0]) == 2
+
+
+async def test_the_twin_command_fills_the_store_of_a_shared_index(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import argparse
+    import json
+    from unittest.mock import AsyncMock
+
+    from server.cli import code_maintenance
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    ns, store = "twin", "crs-" + "d" * 24
+    repos._content_stores[(ORG, ns)] = store
+    await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero")])
+    label = f"prefix:3:{MODEL}"
+    monkeypatch.setattr(
+        settings,
+        "code_vector_tables",
+        json.dumps({label: {"table": "loom.code_chunks_prefix", "dim": 3}}),
+    )
+    code_tables.reset()
+    monkeypatch.setattr(code_maintenance, "connect_code_plane", AsyncMock())
+    monkeypatch.setattr(code_maintenance, "_compact_after_bulk", AsyncMock())
+    monkeypatch.setattr(code_maintenance, "_identity", lambda args: (ORG, ns))
+    try:
+        args = argparse.Namespace(embedding_model=label, all_namespaces=False)
+        assert await code_maintenance._vector_twin(args) == 0
+        row = await repo._ch.query_one(
+            "SELECT count() AS n FROM loom.code_chunks_prefix FINAL WHERE org = {o:String}"
+            " AND namespace = {s:String} AND embedding_model = {l:String}",
+            {"o": ORG, "s": store, "l": label},
+        )
+        assert row["n"] == 1
+    finally:
+        code_tables.reset()
+
+
+async def test_a_member_row_without_its_store_row_is_retired_with_its_file(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write cut short after the member row: the file's deletion must retire it, or the
+    chunk of a deleted file reads again once another branch writes the same content."""
+    from server.code.app.index.ingest import tombstone_file
+
+    store = "crs-" + "e" * 24
+    for ns in ("unbacked-a", "unbacked-b"):
+        monkeypatch.setitem(repos._content_stores, (ORG, ns), store)
+    row = _row("unbacked-a", 0, "a.py", 1, "zero")
+    await repo.insert_rows("code_chunk_members", [content_store._member_row(row)])
+    assert await _live(repo, "unbacked-a") == [], "the join hides it"
+
+    await tombstone_file(repo, ORG, "unbacked-a", path="a.py", embedding_model=MODEL)
+    await write_chunk_rows(repo, ORG, "unbacked-b", new=[{**row, "namespace": "unbacked-b"}])
+
+    assert await _live(repo, "unbacked-a") == []
+    assert await _live(repo, "unbacked-b") == [("a.py", 1, 3, "zero")]
+
+
+async def test_a_file_that_still_wants_a_chunk_without_its_store_row_keeps_it_to_write(
+    repo: Any,
+) -> None:
+    ns = "unbacked-c"
+    repos._content_stores[(ORG, ns)] = "crs-" + "f" * 24
+    row = _row(ns, 1, "a.py", 6, "one")
+    await repo.insert_rows("code_chunk_members", [content_store._member_row(row)])
+    assert await content_store.retired_unbacked(repo, ORG, ns, "a.py", MODEL, {IDS[1]}) == []
+    assert len(await content_store.retired_unbacked(repo, ORG, ns, "a.py", MODEL)) == 1

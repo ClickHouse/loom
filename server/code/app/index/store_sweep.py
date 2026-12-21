@@ -34,12 +34,14 @@ import logging
 import time
 from typing import Any
 
+from server.code.app.index import retire
 from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
 from server.code.domain.index import content_stores, repos
 from server.code.store.index import CodeRepo, content_store
 from server.core import ch as ch_core
 from server.core import governance_journal
 from server.core.ch import sequential_reads
+from server.core.naming import store_name_sql
 
 logger = logging.getLogger("loom.code_index.store_sweep")
 
@@ -70,6 +72,11 @@ async def _dropped(ch: Any, org: str, store: str) -> list[str]:
     with sequential_reads():
         rows = await CodeRepo(ch).registry_rows()
     now = time.monotonic()
+    # A branch that is no longer an active one with rows of its own, or left the registry, is
+    # forgotten: a later pin starts its hour again.
+    own = {(r["org"], str(r["namespace"])) for r in rows if r["active"] and not r["content_store"]}
+    for key in [k for k in _own_since if k not in own]:
+        del _own_since[key]
     dropped: list[str] = []
     for r in rows:
         if r["org"] != org or not r["active"]:
@@ -82,6 +89,20 @@ async def _dropped(ch: Any, org: str, store: str) -> list[str]:
         elif now - _own_since.setdefault(key, now) >= _RECENT_S:
             dropped.append(key[1])
     return sorted(dropped)
+
+
+async def store_tables(ch: Any) -> list[str]:
+    """Every table that holds, or held, chunk rows of a store: the code tables keyed by
+    namespace that retiring a repository purges (`retire.code_tables_keyed_by_namespace`)
+    which have a chunk id and a model, whatever the vector mapping says today."""
+    keyed = await retire.code_tables_keyed_by_namespace(ch)
+    rows = await ch.query_all(
+        "SELECT table FROM system.columns WHERE database = currentDatabase()"
+        " AND table IN {tables:Array(String)} AND name IN ('chunk_id', 'embedding_model')"
+        " GROUP BY table HAVING count() = 2",
+        {"tables": [t.removeprefix("loom.") for t in keyed]},
+    )
+    return sorted(f"loom.{r['table']}" for r in rows if r["table"] != "code_chunk_members")
 
 
 async def free_store(org: str, store: str, *, ch: Any | None = None) -> int:
@@ -100,7 +121,7 @@ async def _free(ch: Any, org: str, store: str) -> int:
     dropped = await _dropped(ch, org, store)
     params = {"org": org, "store": store, "dropped": dropped}
     freed = 0
-    for table in content_store.chunk_tables():
+    for table in await store_tables(ch):
         row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {_UNNAMED}", params)
         if n := int(row["n"]) if row else 0:
             await ch.execute(f"DELETE FROM {table} WHERE {_UNNAMED}", params)
@@ -119,19 +140,42 @@ async def _free(ch: Any, org: str, store: str) -> int:
 
 
 async def free_org(org: str, *, ch: Any | None = None) -> int:
-    """`free_store` of every store `org` holds rows in."""
+    """`free_store` of every store `org` holds rows in. A namespace is a store only by its full
+    reserved name, and only when it is the store of a repository the registry lists for the
+    org, or a live member row names a chunk of it."""
     ch = ch or ch_core.get_client()
+    tables = await store_tables(ch)
+    with sequential_reads():
+        rows = await CodeRepo(ch).registry_rows()
+    known = {content_stores.store_namespace(org, str(r["repo"])) for r in rows if r["org"] == org}
     stores: set[str] = set()
-    for (
-        table
-    ) in content_store.chunk_tables():  # a model mapped to its own table holds its rows there alone
-        rows = await ch.query_all(
+    for table in tables:  # a model mapped to its own table holds its rows there alone
+        found = await ch.query_all(
             f"SELECT DISTINCT namespace FROM {table}"
-            " WHERE org = {org:String} AND startsWith(namespace, 'crs-')",
+            f" WHERE org = {{org:String}} AND {store_name_sql()}",
             {"org": org},
         )
-        stores |= {str(r["namespace"]) for r in rows}
-    return sum([await free_store(org, store, ch=ch) for store in sorted(stores)])
+        stores |= {str(r["namespace"]) for r in found}
+    freed = 0
+    for store in sorted(stores):
+        if store in known or await _named_by_members(ch, org, store, tables):
+            freed += await free_store(org, store, ch=ch)
+    return freed
+
+
+async def _named_by_members(ch: Any, org: str, store: str, tables: list[str]) -> bool:
+    """Whether a live member row of `org` names a chunk of `store`."""
+    for table in tables:
+        row = await ch.query_one(
+            "SELECT 1 AS one FROM loom.code_chunk_members FINAL"
+            " WHERE org = {org:String} AND tombstoned_at IS NULL"
+            f" AND (embedding_model, chunk_id) IN (SELECT {content_store.MODEL_OF}, chunk_id"
+            f" FROM {table} WHERE org = {{org:String}} AND namespace = {{store:String}}) LIMIT 1",
+            {"org": org, "store": store},
+        )
+        if row:
+            return True
+    return False
 
 
 async def sweep_when_due() -> None:
@@ -141,6 +185,8 @@ async def sweep_when_due() -> None:
     stores = sorted(
         {(c.org, content_stores.store_namespace(c.org, c.repo)) for c in repos.registry_repos()}
     )
+    for key in [k for k in _freed if k not in stores]:  # a repository that left the registry
+        del _freed[key]
     for org, store in stores:
         if time.monotonic() - _freed.get((org, store), -_DAY_S) < _DAY_S:
             continue

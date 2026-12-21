@@ -27,9 +27,9 @@ A shared row represents a payload both branches can use. The member row carries 
 
 ### Adding a branch
 
-A new branch shares by default where its access rules allow it. It is built in full by the ingest, as any branch is, and writes the store only the content it lacks, plus its member rows. A chunk's id is made from the store's name, not the branch's, so two shared branches give a chunk they both hold the same id and the store holds it once. A restricted branch keeps rows of its own. A shared branch can be published once every serving build can read it. The fleet check uses `machines.require_fleet`.
+A new index shares by default where its access rules allow it, whether it is a repository's first (`code.repo.add`), one of the extra `branches` of that call or a branch added with `code.repo.add_branch`; `pinned` on either operation gives it rows of its own. The choice is made once, in the registration, after the final classification and under the account claim. It is built in full by the ingest, as any branch is, and writes the store only the content it lacks, plus its member rows. A chunk's id is made from the store's name, not the branch's, so two shared branches give a chunk they both hold the same id and the store holds it once. A restricted branch keeps rows of its own. A shared branch can be published once every serving build can read it. The fleet check uses `machines.require_fleet`.
 
-An upgrade leaves existing entries serving from their local rows. The first shared branch creates the store. Storage adoption and pinning preserve the repository's trunk selection and memory ownership. Background adoption of branches that already have local rows is a separate step in the series.
+An upgrade leaves existing entries serving from their local rows, an operator entry from the configuration among them. The first shared index creates the store. Storage adoption and pinning preserve the repository's trunk selection and memory ownership. Background adoption of branches that already have local rows is a separate step in the series.
 
 ### Writing a chunk
 
@@ -69,7 +69,7 @@ Existing branches keep serving while builds N-1 and N overlap under the [rolling
 A repository `team/app` has `develop` as its remote default and one indexed entry, `code-app-develop`, on `develop`. A team note is saved in `code-app-develop` as a lesson.
 
 1. **Upgrade.** The entry keeps its rows, its note and its links. `content_store` is empty, so nothing is read from a store and no store exists.
-2. **A release branch.** `code.repo.add_branch` adds `release-2.4`. It shares: the store `crs-…` is created, the build indexes it in full, writes the content rows the store lacks and the member rows. Its namespace, `code-app-release-2-4`, holds its graph, grants and memories. The trunk is still `develop`, which sorts first of the two names.
+2. **A release branch.** `code.repo.add_branch` adds `release-2.4` beside the existing entry, which keeps its rows. It shares: the store `crs-…` is created, the build indexes it in full, writes the content rows the store lacks and the member rows. Its namespace, `code-app-release-2-4`, holds its graph, grants and memories. The trunk is still `develop`, which sorts first of the two names.
 3. **A second shared branch.** `feature-x` is added the same way. Its member rows name some of the chunks `release-2.4` also names, and the store holds each of them once.
 4. **Pin.** `code.repo.pin` on `release-2.4` copies its chunks into rows of `code-app-release-2-4`, switches its reads there and clears `content_store`. The namespace, graph, grants and memories are the ones it had. An outside grant can take effect once serving reads use the isolated route.
 5. **Removal while another member serves.** `code.repo.remove` erases `code-app-release-2-4`: its rows, its memories and its member rows. The freeing pass then deletes store rows that no member names and keeps every row `feature-x` names. The note in `code-app-develop` is untouched.

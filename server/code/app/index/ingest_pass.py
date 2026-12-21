@@ -24,7 +24,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
-from server.code.app.index import erasing, history_bound, shards, tier_lags
+from server.code.app.index import erasing, history_bound, shards, store_sweep, tier_lags
 from server.code.app.index.entry_lock import entry_fenced, entry_lease_ttl_s, fencing
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
@@ -63,6 +63,8 @@ async def run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
     with record_pass("code_ingest") as rec, governance_journal.not_journalled("code.reindex"):
         with derived_once():  # each entry is asked whether it is restricted
             await _run(result, org, namespace)
+        if not (org and namespace):
+            await store_sweep.sweep_when_due()  # once a day; a failure is its own log line
         # Only when the pass ran to its end: a cancelled pass may have lost its lease. In
         # Postgres mode a pass that is not a code.refresh recorded the tier health of each
         # entry it held a lease for under that lease (`_give_up`).

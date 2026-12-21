@@ -1098,8 +1098,8 @@ row of each new chunk, also when the store has it; a moved chunk writes its memb
 names; a member row counts whatever its branch, except the branches whose own rows replaced
 the store, so a branch registered while it runs is named by what it wrote. It reads no writer's clock: a DELETE changes only the parts that exist when it is
 submitted and reads the members as it runs, so a row it can take was inserted after its member
-row, and a row inserted later is not its to take. A test lists every statement that reads a
-chunk table without that function (`tests/unit/test_code_chunk_read_guard.py`).
+row, and a row inserted later is not its to take. A test lists every statement that reads or writes a
+chunk table without that function, whatever the call that sends it (`tests/unit/test_code_chunk_read_guard.py`).
 
 Every column is in the generated [schema reference](../reference/schema.md). A trace or
 outcome row records who made the call: its session, client and principal

@@ -337,6 +337,14 @@ class CodeRepoAddInput(BaseModel):
     # inheriting rule, token, git proxy identity and paths; per-branch refusals come
     # back in `skipped`, never undoing the ones registered.
     branches: list[str] = Field(default_factory=list, max_length=12)
+    pinned: bool = Field(
+        False,
+        description=(
+            "Give the index, and the `branches` added with it, chunk rows of their own. By "
+            "default a repository's branches share one copy of their chunk content, the "
+            "first index included; a restricted index always has rows of its own."
+        ),
+    )
 
 
 class CodeRepoRemoteBranchesInput(ReplyChars):

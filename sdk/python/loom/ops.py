@@ -11696,6 +11696,7 @@ class CodeRepoAddInput(TypedDict, total=False):
     exclude_generated: NotRequired[bool]
     scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python", "jvm"]]
     branches: NotRequired[list[str]]
+    pinned: NotRequired[bool]
 
 
 class CodeRepoAddBody(TypedDict, total=False):
@@ -11713,6 +11714,7 @@ class CodeRepoAddBody(TypedDict, total=False):
     exclude_generated: NotRequired[bool]
     scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python", "jvm"]]
     branches: NotRequired[list[str]]
+    pinned: NotRequired[bool]
 
 
 class CodeRepoAddOutput(TypedDict, total=False):
