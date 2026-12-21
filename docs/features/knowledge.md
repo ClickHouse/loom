@@ -4564,8 +4564,8 @@ knowledge without a rerank call. The legs then fetch at least
 `LOOM_KNOWLEDGE_SEARCH_RERANK_TOP` hits (30), and the reranker reads each one's context
 (title, description, breadcrumb; at most half the excerpt) and text,
 `LOOM_KNOWLEDGE_SEARCH_RERANK_EXCERPT_CHARS` characters (800), and orders them before
-sections collapse and the page is cut. `builtin:local` reads and orders at most the
-first 30, and fewer when the time left is short, which it names
+sections collapse and the page is cut. `builtin:local` orders at most the first 30, and
+scores fewer when the time left is short, which it names
 `rerank:local: partly_reranked (first K of N scored)` in `degraded`
 ([local reranker turns](../operations/deployment.md#providers)). The rest follow in
 fused order. `reranked_by` on the response names the reranker that produced the order;

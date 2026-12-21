@@ -166,7 +166,8 @@ def ordered_count(candidates: list[RerankCandidate], order: list[RerankCandidate
     through = 1 + max((i for i, c in enumerate(order) if c.rank_score is not None), default=-1)
     if through:
         return through
-    if [c.memory_key for c in order] == [c.memory_key for c in candidates]:
+    # by identity (`RerankCandidate`): two rows can share a key
+    if order == candidates:
         return 0
     return len(order)
 

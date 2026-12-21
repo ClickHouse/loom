@@ -210,11 +210,11 @@ short head is named and the sizing are in
   `search.query` section's deadline, which moves out while the request waits on a
   provider or a live source.
 - **The fit.** Once an inference of the alias has finished in the process, a search
-  scores only the run of first candidates that the last one's rate says will end the
-  hand-off, 50 ms (`HANDOFF_S`), before its end, the hand-off being the time its scores
-  take to reach it, started when it takes the slot (`_Turns.fits`), and keeps the rest
-  after them in fused order. A waiter is fitted again once it holds the slot, at the
-  rate the inference it waited for wrote.
+  scores only the run of first candidates that the last inference's rate says will end
+  50 ms (`HANDOFF_S`) before its end, counted from when it takes the slot
+  (`_Turns.fits`). The hand-off is the time its scores take to reach it. It keeps the
+  rest after them in fused order. A waiter is fitted again once it holds the slot, at
+  the rate the inference it waited for wrote.
 - **Who waits.** One search waits at a time. A search of another org than the running
   inference's takes the wait from a search of the inference's org (a `search.query`
   section waiting for its other section's inference included), and the search it
