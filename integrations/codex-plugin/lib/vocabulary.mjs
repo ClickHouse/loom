@@ -12,14 +12,14 @@
 // tests/fixtures/vocabulary-match.json. Where the prompt's recall runs, the server's own
 // decision wins, since only it knows the governed definitions it printed (a term whose
 // line shows no code ref gives way to one, `shadowed`); a shadowed line comes back when
-// this session never got the whole definition that won. `namespace.try_ontology`
+// this agent context was not given the whole definition that won. `namespace.try_ontology`
 // answers a prompt the manifest cannot: one cut at its byte bounds, or a start that
 // could not read the vocabulary at all (a stub match file).
 
 import fs from "node:fs";
 import path from "node:path";
 
-import { postBoundedResult, resolveServerUrl } from "./loom-client.mjs";
+import { okBody, postBoundedResult, refusedToken, resolveServerUrl } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import {
   readJsonFile,
@@ -46,6 +46,7 @@ export const SEEN_MAX = 200;
 const MATCH_FILE = "vocabulary-match";
 const PATHS_FILE = "vocabulary-paths";
 const SEEN_FILE = "vocabulary-seen";
+const HELD_FILE = "vocabulary-held";
 
 // --- matching ------------------------------------------------------------------
 
@@ -313,28 +314,48 @@ export function forgetVocabulary(sessionId) {
   removeFile(sessionStatePath(PATHS_FILE, sessionId));
 }
 
-/** The ids `agentKey` holds in the seen file's object `all`. */
-function seenIn(all, agentKey) {
+/** The strings `agentKey` holds in `all`, the object of a file kept per agent context. */
+function idsOf(all, agentKey) {
   const ids = Object.hasOwn(all, agentKey) ? all[agentKey] : [];
   return Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : [];
 }
 
+/** Add `ids` to what `agentKey` holds in the session's `file`, the last SEEN_MAX kept. */
+function addIds(file, sessionId, agentKey, ids) {
+  if (!ids.length) return;
+  const all = readSessionState(file, sessionId);
+  const held = [...new Set([...idsOf(all, agentKey), ...ids])];
+  writeSessionState(file, sessionId, { ...all, [agentKey]: held.slice(-SEEN_MAX) });
+}
+
 /** The ids of the terms the agent context `agentKey` was told in this session. */
 export function readSeen(sessionId, agentKey) {
-  return seenIn(readSessionState(SEEN_FILE, sessionId), agentKey);
+  return idsOf(readSessionState(SEEN_FILE, sessionId), agentKey);
 }
 
-/** Add `ids` to what `agentKey` holds, the last SEEN_MAX kept. */
+/** Add `ids` to the terms `agentKey` was told. */
 export function addSeen(sessionId, agentKey, ids) {
-  if (!ids.length) return;
-  const all = readSessionState(SEEN_FILE, sessionId);
-  const held = [...new Set([...seenIn(all, agentKey), ...ids])];
-  writeSessionState(SEEN_FILE, sessionId, { ...all, [agentKey]: held.slice(-SEEN_MAX) });
+  addIds(SEEN_FILE, sessionId, agentKey, ids);
 }
 
-/** Forget what every agent context was told: a compaction drops it from the context. */
+/** The citations of the records the prompt recall gave the agent context `agentKey`
+ *  whole (renderRecall's `whole`). Only such a definition stands in for the term it
+ *  shadows: the recall's own seen list also holds the records it cut or left to the
+ *  file hook, and outlives a compaction. */
+export function readHeld(sessionId, agentKey) {
+  return idsOf(readSessionState(HELD_FILE, sessionId), agentKey);
+}
+
+/** Add `citations` to the records `agentKey` was given whole. */
+export function addHeld(sessionId, agentKey, citations) {
+  addIds(HELD_FILE, sessionId, agentKey, citations);
+}
+
+/** Forget what every agent context was told and given whole: a compaction drops it
+ *  from the context. */
 export function forgetSeen(sessionId) {
   removeFile(sessionStatePath(SEEN_FILE, sessionId));
+  removeFile(sessionStatePath(HELD_FILE, sessionId));
 }
 
 /** What a session start leaves for the session's hooks from its pack's answer `res`
@@ -342,14 +363,15 @@ export function forgetSeen(sessionId) {
  *  could not decide (no answer, a manifest this plugin cannot read, or a vocabulary the
  *  server could not read: `dropped`) a stub stands in. Otherwise the namespace delivers
  *  no term here, or the server does not know the field (an older one names it in
- *  `ignored_args`): no file. Off (`on` false), no file either. Every start forgets
- *  what the agent contexts were told. */
-export function startVocabulary(sessionId, res, { on = true } = {}) {
+ *  `ignored_args`): no file. Off (`on` false), or a pack the server refused the token
+ *  (`refused`, refusedToken), which it refuses on every later request too: no file
+ *  either. Every start forgets what the agent contexts were told and given. */
+export function startVocabulary(sessionId, res, { on = true, refused = false } = {}) {
   forgetSeen(sessionId);
   const manifest = on ? res?.vocabulary_manifest : null;
   if (manifest?.version === 1 && Array.isArray(manifest.entries) && manifest.first) {
     writeVocabulary(sessionId, manifest);
-  } else if (on && (!res || manifest || res.section_meta?.vocabulary?.dropped === true)) {
+  } else if (on && !refused && (!res || manifest || res.section_meta?.vocabulary?.dropped === true)) {
     writeVocabularyStub(sessionId);
   } else {
     forgetVocabulary(sessionId);
@@ -400,17 +422,19 @@ export function mayName(index, abs) {
 }
 
 /** `namespace.try_ontology` for `text` (sentQuery's, at most 2,000 characters) less the
- *  terms `seen` holds, within `boundMs`: {text, served, entries}, {gone: true} for a
- *  server without the op (404), null when it did not answer. */
+ *  terms `seen` holds, within `boundMs`: {text, served, entries}; {gone: true} where the
+ *  server will answer no try of this session: it has no such op (404) or refuses the
+ *  token (401, 403), as it will again, where a timeout may pass; null when it did not
+ *  answer. */
 export async function askVocabulary(scope, text, seen, token, boundMs) {
   const res = await postBoundedResult(
     "namespace.try_ontology",
     { org: scope.org, namespace: scope.namespace, prompt: text, seen: seen.slice(-SEEN_MAX) },
     { token, serverUrl: resolveServerUrl(), timeoutMs: boundMs },
   );
-  if (res.status === 404) return { gone: true };
-  const body = res.status >= 200 && res.status < 300 ? res.body : null;
-  if (!body || typeof body !== "object") return null;
+  if (res.status === 404 || refusedToken(res.status)) return { gone: true };
+  const body = okBody(res);
+  if (!body) return null;
   const matched = Array.isArray(body.matched) ? body.matched : [];
   return {
     text: typeof body.text === "string" ? body.text : "",
@@ -459,15 +483,16 @@ export function reconcileShadowed(decided, held) {
 }
 
 /** The vocabulary of one prompt or one subagent's task. `res`: the pack the recall got
- *  (undefined when it did not run), `held`: the citations of the definitions the session
- *  was given, `local`: localVocabulary's answer, `ask`: the try request, for a caller
- *  that may make one, `isStub()`: whether the session's match file is a stub, asked on
- *  a 404 alone. The server's decision first; else, where `local` says so (or there is no
- *  `local`), `ask()`; else the local block. {block: {text, served} | null, seenIds,
- *  asked, forget}: `seenIds` are the terms the agent context now holds (the served ones
- *  and the shadowed ones it holds the definition of), `forget` that the namespace
- *  delivers nothing (`none`, `entries: 0`, or a 404 to a stub). A 404 beside a manifest
- *  is no answer: an older replica gave it, and a newer one answered the start. */
+ *  (undefined when it did not run), `held`: the citations of the definitions the agent
+ *  context was given whole, `local`: localVocabulary's answer, `ask`: the try request,
+ *  for a caller that may make one, `isStub()`: whether the session's match file is a
+ *  stub, asked on a `gone` answer alone. The server's decision first; else, where
+ *  `local` says so (or there is no `local`), `ask()`; else the local block. {block:
+ *  {text, served} | null, seenIds, asked, forget}: `seenIds` are the terms the agent
+ *  context now holds (the served ones and the shadowed ones it holds the definition of),
+ *  `forget` that the namespace delivers nothing here (`none`, `entries: 0`, or `gone` to
+ *  a stub). `gone` beside a manifest is no answer: a 404 came from an older replica, and
+ *  a newer one answered the start. */
 export async function promptVocabulary({ local = null, res, held = new Set(), ask = null, isStub = () => false } = {}) {
   const decided = serverVocabulary(res);
   if (decided?.none) return { block: null, seenIds: [], asked: false, forget: true };
