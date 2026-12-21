@@ -20,9 +20,10 @@ passed, and the next batch started in its namespace ends it and deletes its part
 finished while its sender keeps uploading it.
 
 Under the Postgres authority a batch is a `code_paths` job (`pg_paths_jobs`): a start
-holds the namespace's advisory lock in the transaction that asks both bounds and creates
-the job, and a part is stored under the job's upload lease and recorded under its row lock
-(`_ingest_job`). No start or part lease is taken there.
+holds the namespace's advisory lock in the transaction that asks both bounds, ends the
+namespace's left jobs and creates the job, and a part is stored under the job's upload
+lease and recorded under its row lock (`_ingest_job`). No start or part lease is taken
+there.
 
 The org and the namespace of every row written here are the ones the transport
 authorized the caller as a writer on. Nothing reads either from the header or a payload.
@@ -240,24 +241,27 @@ def _waiting_window() -> dict[str, datetime]:
     }
 
 
-def _no_room(org: str, ns: str, waiting: list[str]) -> OverloadedError:
-    return OverloadedError(
-        f"{quoted_scope(org, ns)} holds {len(waiting)} shipments not applied yet "
-        f"({', '.join(waiting)}); finish one of them, or start this one once one is "
-        "applied, or an hour after the last part of one you cannot finish",
-        retry_after_s=_WAITING_RETRY_S,
-    )
-
-
 async def _require_room_to_start(repo: CodeRepo, org: str, ns: str) -> None:
     """Refuse a new batch while the namespace holds `WAITING_BATCHES_MAX` batches that
-    wait to be applied. Asked under the start lease, so two starts cannot both pass it."""
+    wait to be applied (`_check_namespace_room`). Asked under the start lease, so two
+    starts cannot both pass it."""
     with sequential_reads():
         waiting = await repo.waiting_paths_batches(
             org, ns, WAITING_BATCHES_MAX, **_waiting_window()
         )
+    _check_namespace_room(org, ns, waiting)
+
+
+def _check_namespace_room(org: str, ns: str, waiting: list[str]) -> None:
+    """Refuse when `waiting`, the namespace's batches that wait to be applied, already
+    number `WAITING_BATCHES_MAX`. Under either authority."""
     if len(waiting) >= WAITING_BATCHES_MAX:
-        raise _no_room(org, ns, waiting)
+        raise OverloadedError(
+            f"{quoted_scope(org, ns)} holds {len(waiting)} shipments not applied yet "
+            f"({', '.join(waiting)}); finish one of them, or start this one once one is "
+            "applied, or an hour after the last part of one you cannot finish",
+            retry_after_s=_WAITING_RETRY_S,
+        )
 
 
 async def _require_org_room(repo: CodeRepo, org: str, size: int) -> None:
@@ -273,9 +277,9 @@ async def _require_org_room(repo: CodeRepo, org: str, size: int) -> None:
 
 
 def _check_org_room(waiting: int, size: int) -> None:
-    """Refuse a part 0 of `size` bytes that would take the `waiting` bytes of the parts of
-    the org's waiting batches past `code_paths_org_waiting_max_bytes`. Under either
-    authority."""
+    """Refuse a part 0 of `size` bytes when `waiting + size` would exceed
+    `code_paths_org_waiting_max_bytes`, `waiting` being what the parts of the org's waiting
+    batches hold. Under either authority."""
     cap = settings.code_paths_org_waiting_max_bytes
     if waiting + size > cap:
         raise OverloadedError(
@@ -295,15 +299,19 @@ async def _drop_left_batches(repo: CodeRepo, org: str, ns: str, batch_id: str) -
     start lease, so a part another replica stored a moment ago keeps its batch waiting."""
     with sequential_reads():
         left = await repo.left_paths_batches(org, ns, **_waiting_window())
+    await repo.drop_paths_batches(org, ns, left, _left_error(batch_id))
+
+
+def _left_error(batch_id: str) -> str:
+    """The error a left batch is failed with when `batch_id` starts in its namespace."""
     # In `caller_text`'s shape, which code.paths_status shows: its text, not its code, says
     # that a newer batch ended it.
-    error = errors.caller_text(
+    return errors.caller_text(
         ValidationError(
             f"the batch was left short of a part, and batch {batch_id} started after it; its "
             "parts are deleted"
         )
     )
-    await repo.drop_paths_batches(org, ns, left, error)
 
 
 async def _start(
@@ -536,6 +544,7 @@ def _part_check(
 
 
 async def _begin_job_part(
+    repo: CodeRepo,
     org: str,
     ns: str,
     input: CodePathsIngestInput,
@@ -545,7 +554,13 @@ async def _begin_job_part(
 ) -> pg_paths_jobs.Begun:
     """Step one of `_ingest_job`: the job leased for the part and held to `check`,
     started by part 0 of `size` bytes when missing, where the bounds on what waits to be
-    applied are asked."""
+    applied are asked. A start ends the namespace's left jobs, and their parts are then
+    deleted where each was placed, the ClickHouse delete not waited on."""
+
+    def room(waiting: list[str], org_waiting: int) -> None:
+        _check_namespace_room(org, ns, waiting)
+        _check_org_room(org_waiting, size)
+
     parts_at = None
     if header is not None and settings.document_object_store == "s3":
         # refused here when the key of its last possible part does not fit
@@ -555,20 +570,18 @@ async def _begin_job_part(
         window_s=PARTS_WINDOW_DAYS * 86400.0,
         idle_s=UPLOAD_IDLE.total_seconds(),
     )
-    try:
-        begun = await pg_paths_jobs.begin_part(
-            org,
-            ns,
-            input.batch_id,
-            input.seq,
-            header,
-            check,
-            room=lambda waiting, _left: _check_org_room(waiting, size),
-            limits=limits,
-            parts_at=parts_at,
-        )
-    except pg_paths_jobs.Full as e:
-        raise _no_room(org, ns, e.waiting) from None
+    begun = await pg_paths_jobs.begin_part(
+        org,
+        ns,
+        input.batch_id,
+        input.seq,
+        header,
+        check,
+        room=room,
+        limits=limits,
+        left_error=_left_error(input.batch_id),
+        parts_at=parts_at,
+    )
     if begun is None:
         raise ValidationError(
             f"upload part 0 of batch {input.batch_id}, which carries its header, before part "
@@ -577,6 +590,10 @@ async def _begin_job_part(
         )
     if begun.state == "cancelled":
         raise _batch_gone(input.batch_id)
+    in_clickhouse = [j.batch_id for j in begun.left if j.parts_in == "clickhouse"]
+    if in_clickhouse:
+        await repo.delete_paths_parts(org, ns, in_clickhouse)
+    await scip_objects.delete_job_parts(j.parts_at for j in begun.left if j.parts_in == "bucket")
     return begun
 
 
@@ -596,7 +613,7 @@ async def _ingest_job(
     payload_hash = hashlib.sha256(data).hexdigest()
     check = _part_check(batch_id, seq, payload_hash, header)
     started = time.monotonic()
-    begun = await _begin_job_part(org, ns, input, header, check, len(data))
+    begun = await _begin_job_part(repo, org, ns, input, header, check, len(data))
     if begun.stored:
         received, total = begun.received, begun.total_parts
         return CodePathsIngestOutput(

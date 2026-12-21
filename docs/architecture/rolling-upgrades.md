@@ -12936,7 +12936,7 @@ in ClickHouse as before.
      gate checks both directions on both ops.
 
 593. **Shipped indexes are jobs under the Postgres authority** (Postgres migration
-     `138_job_headers.sql`, `loom.job_headers`). Under the Postgres authority N keeps a
+     `140_job_headers.sql`, `loom.job_headers`). Under the Postgres authority N keeps a
      `code.paths_ingest` batch as a `loom.jobs` row of kind `code_paths`, with a hash row
      per part (rule 408) and its header in `loom.job_headers`; it writes no
      `code_paths_batches` row and takes no start or part lease for a batch. No build before

@@ -10,7 +10,3 @@ KIND = "code_paths"
 # The TTL of loom.code_paths_batches under the ClickHouse authority: a job is deleted this
 # long after its enqueue, whatever its state.
 RETENTION_DAYS = 30  # not a setting: ClickHouse-only keeps the same TTL
-# How long a stored part lasts: the TTL of loom.code_paths_parts, and the bucket's lifecycle
-# rule for a part kept there. A left job's parts count against its org's bound this long
-# after its last part.
-PARTS_LIFE_DAYS = 7  # not a setting: ClickHouse-only keeps the same TTL

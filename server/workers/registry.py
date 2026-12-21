@@ -1681,8 +1681,13 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
         "server.memory.workers.webhook_deliver",
     ),
     "server.memory.app.extraction_queue.sweep_jobs": ("server.memory.workers.extraction_queue",),
-    "server.core.jobs.delete_quiet": ("server.code.store.index.pg_scip_jobs",),
+    "server.core.jobs.delete_quiet": ("server.code.store.index.upload_jobs",),
+    "server.code.store.index.upload_jobs.sweep": (
+        "server.code.store.index.pg_scip_jobs",
+        "server.code.store.index.pg_paths_jobs",
+    ),
     "server.code.store.index.pg_scip_jobs.sweep": ("server.code.workers.pg_retention_sweep",),
+    "server.code.store.index.pg_paths_jobs.sweep": ("server.code.workers.pg_retention_sweep",),
     "server.memory.app.projection_failures.sweep_repairs": (
         "server.memory.workers.projection_repair",
     ),

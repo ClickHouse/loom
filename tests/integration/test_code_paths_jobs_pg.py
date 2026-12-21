@@ -2,10 +2,10 @@
 with the ClickHouse side in memory: a `code.paths_ingest` batch is a `code_paths` job
 started under the namespace's advisory lock, its header written once beside it, each part
 recorded under the job's upload lease with no lease taken; the bounds on what a namespace
-and an org may hold waiting; the status, with a batch id and without; the retention sweep,
-the org deletion, the bucket placement, sized for a shipment's last part, beside a
-`code_scip` job of the same batch id, and an erasure's fence
-(server/code/store/index/pg_paths_jobs.py, server/code/app/paths_ingest.py)."""
+and an org may hold waiting, and a start ending its namespace's left jobs; the status, with
+a batch id and without; the retention sweep, the org deletion, the bucket placement, sized
+for a shipment's last part, beside a `code_scip` job of the same batch id, and an erasure's
+fence (server/code/store/index/pg_paths_jobs.py, server/code/app/paths_ingest.py)."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
+import asyncpg
 import pytest
 
 from server.code.api.models_ingest import CodeScipIngestInput
@@ -59,6 +60,7 @@ class _ClickHouse:
     def __init__(self) -> None:
         self.parts: dict[tuple[str, str], dict[int, str]] = {}
         self.writes = 0
+        self.deleted: list[tuple[str, list[str]]] = []
         self.hold: asyncio.Event | None = None  # a part write waits here when set
         self.held = asyncio.Event()
 
@@ -70,6 +72,11 @@ class _ClickHouse:
             self.held.set()
             await self.hold.wait()
         self.parts.setdefault((ns, batch_id), {})[seq] = payload_hash
+
+    async def delete_paths_parts(self, org: str, ns: str, batch_ids: list[str]) -> None:
+        self.deleted.append((ns, batch_ids))
+        for batch_id in batch_ids:
+            self.parts.pop((ns, batch_id), None)
 
     async def insert_scip_part(self, *args: Any) -> None:
         return None
@@ -206,8 +213,8 @@ async def _leave(batch: str, ns: str = NS) -> None:
 
 
 class _HeldCommit:
-    """Holds the first Postgres transaction whose statements all ran open, before its
-    commit, until `release` is set: of two that queue on one lock, the one that holds it."""
+    """Keep the first transaction open after its last statement, before the commit, until
+    `release` is set."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.reached = asyncio.Event()
@@ -227,16 +234,21 @@ class _HeldCommit:
 
 async def _waits_on_a_lock(*uploads: asyncio.Task[Any]) -> None:
     """Return once a statement of the test's database waits on a lock; fail when one of
-    `uploads` ends first, which it does when nothing made it wait."""
-    for _ in range(500):
-        assert not any(u.done() for u in uploads), "an upload did not wait"
-        waiting = await pg.fetchval(
-            "SELECT count(*) FROM pg_stat_activity "
-            "WHERE datname = current_database() AND wait_event_type = 'Lock'"
-        )
-        if waiting:
-            return
-        await asyncio.sleep(0.02)
+    `uploads` ends first, which it does when nothing made it wait. Reads on a connection of
+    its own: the held transaction and the upload behind it may take every pooled one."""
+    conn = await asyncpg.connect(settings.pg_dsn)
+    try:
+        for _ in range(500):
+            assert not any(u.done() for u in uploads), "an upload did not wait"
+            waiting = await conn.fetchval(
+                "SELECT count(*) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            )
+            if waiting:
+                return
+            await asyncio.sleep(0.02)
+    finally:
+        await conn.close()
     raise AssertionError("no statement waits on a lock")
 
 
@@ -528,36 +540,77 @@ async def test_a_job_starts_under_the_orgs_bound_and_can_then_be_finished(
     assert (await _upload(_id(32), 0, head, payloads)).parts_received == 1
 
 
-async def test_the_parts_an_orgs_left_jobs_hold_are_bounded_until_they_expire(
+async def test_a_start_ends_its_namespaces_left_jobs(
     env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """While the parts of the org's jobs left before they were applied hold
-    `code_paths_org_waiting_max_bytes`, no job starts in any namespace of it; a left job
-    counts until its parts have expired, seven days after its last part."""
+    """The parts of a left job hold no namespace back, whatever the org's setting. The next
+    job that starts in its namespace fails it and deletes its parts, so a sender that lost
+    the parts it cut frees their room by starting over. A refused start ends nothing, and a
+    job that waits is not ended: a complete one, and one started hours ago whose last part
+    is recent."""
     head, payloads = _shipment(30)
     other_head, other_payloads = _shipment(30, OTHER_NS)
-    await _upload(_id(33), 0, head, payloads)
-    await _leave(_id(33))  # no part for two hours: its sender left it
-    cap = len(payloads[0])
+    left, new, uploading, next_y, fifth, sixth = (_id(n) for n in range(80, 86))
+    await _upload(left, 0, head, payloads)
+    await _leave(left)
+    cap = len(payloads[0])  # what the left job holds
     monkeypatch.setattr(settings, "code_paths_org_waiting_max_bytes", cap)
-    for upload in (
-        _upload(_id(34), 0, head, payloads),
-        _upload(_id(34), 0, other_head, other_payloads, OTHER_NS),
-    ):
-        with pytest.raises(OverloadedError) as full:
-            await upload
-        assert full.value.message == (
-            f"this org's shipments that were left before they were applied hold {cap} bytes "
-            f"of parts, at least {cap} (LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES); start this "
-            "one once those parts expire, seven days after their upload"
-        )
-    assert await pg.fetchval("SELECT count(*) FROM loom.jobs") == 1
-    await pg.execute(
-        "UPDATE loom.jobs SET created_at = now() - interval '8 days', payload = payload"
-        " || jsonb_build_object('touched', now() - interval '8 days') WHERE id = $1",
-        _job_id(_id(33)),
+    await _upload(uploading, 0, other_head, other_payloads, OTHER_NS)
+    with pytest.raises(OverloadedError, match="would take them past"):
+        await _upload(new, 0, head, payloads)
+    assert (await _job(left))["state"] == "ready" and env.ch.deleted == []
+
+    monkeypatch.setattr(settings, "code_paths_org_waiting_max_bytes", 1 << 30)
+    assert (await _upload(new, 0, head, payloads)).parts_received == 1
+    assert env.ch.deleted == [(NS, [left])] and (NS, left) not in env.ch.parts
+    ended = await _status(left)
+    assert ended.status == "failed"
+    assert ended.error == (
+        f"VALIDATION_FAILED: the batch was left short of a part, and batch {new} started "
+        "after it; its parts are deleted"
     )
-    assert (await _upload(_id(34), 0, head, payloads)).parts_received == 1
+    with pytest.raises(ValidationError) as refused:
+        await _upload(left, 1, head, payloads)
+    assert refused.value.to_detail()["code"] == "BATCH_CONFLICT"
+    assert refused.value.message == f"batch {left} is already failed"
+
+    for seq in range(1, len(payloads)):
+        await _upload(new, seq, head, payloads)
+    await _leave(new)  # complete: it waits for the apply however long ago its last part
+    await pg.execute(
+        "UPDATE loom.jobs SET created_at = now() - interval '2 hours', payload = payload"
+        " || jsonb_build_object('touched', now() - interval '10 minutes') WHERE id = $1",
+        _job_id(uploading, ns=OTHER_NS),
+    )
+    await _upload(next_y, 0, other_head, other_payloads, OTHER_NS)
+    await _upload(fifth, 0, head, payloads)
+    assert (await _job(uploading, ns=OTHER_NS))["state"] == "ready"
+    assert (await _job(new))["state"] == "ready"
+    assert len(env.ch.deleted) == 1
+    await _leave(uploading, OTHER_NS)  # its last part an hour ago too: its sender left it
+    await _upload(sixth, 0, other_head, other_payloads, OTHER_NS)
+    assert (await _job(uploading, ns=OTHER_NS))["state"] == "failed"
+    assert env.ch.deleted[1:] == [(OTHER_NS, [uploading])]
+
+
+async def test_a_start_deletes_the_objects_of_a_left_bucket_job(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bucket = FakeS3()
+    monkeypatch.setattr(object_store, "_client", lambda: bucket)
+    monkeypatch.setattr(settings, "document_s3_bucket", "parts")
+    monkeypatch.setattr(settings, "document_s3_prefix", "loom/originals")
+    monkeypatch.setattr(settings, "document_object_store", "s3")
+    head, payloads = _shipment(30)
+    left = _id(87)
+    await _upload(left, 0, head, payloads)
+    prefix = _prefix((await _job(left))["payload"]["parts_at"])
+    assert sum(k.startswith(prefix) for k in bucket.keys()) == 1
+    await _leave(left)
+    await _ship(_id(88))
+    assert (await _job(left))["state"] == "failed"
+    assert not any(k.startswith(prefix) for k in bucket.keys())
+    assert env.ch.writes == 0 and env.ch.deleted == []
 
 
 async def test_the_status_without_a_batch_id_shows_the_newest_job_and_the_entry(

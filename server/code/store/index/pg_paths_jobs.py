@@ -18,8 +18,8 @@ is `ready` and not due until it has recorded every part; it is then due at its
 `created_at`, so a claim would take a namespace's oldest created due job first (its serial
 key). An upload records a part under a lease of its own, kept in `fenced_until`, which an
 erasure's fence reports in every state. A start is held to what a namespace and an org may
-hold of the jobs not applied yet (`Limits`, `Room`); a started job is refused no part for
-room."""
+hold of the jobs that wait to be applied (`Limits`, `Room`), and ends the namespace's jobs
+their senders left (`_END_LEFT`); a started job is refused no part for room."""
 
 from __future__ import annotations
 
@@ -30,13 +30,12 @@ from typing import Any
 from uuid import UUID
 
 from server.code.domain.index.path_snapshot import PathsHeader
-from server.code.domain.index.paths_jobs import KIND, PARTS_LIFE_DAYS, RETENTION_DAYS
+from server.code.domain.index.paths_jobs import KIND, RETENTION_DAYS
 from server.code.domain.index.scip_jobs import job_id
 from server.code.store.index import upload_jobs
 from server.core import governance_journal, jobs, pg
 
 _KEEP_S = RETENTION_DAYS * 86400.0
-_PARTS_LIFE_S = PARTS_LIFE_DAYS * 86400.0
 
 # The job as an upload finds it, locked: its state, payload and age.
 _LOCK = """
@@ -55,7 +54,7 @@ SELECT coalesce((SELECT payload_hash FROM loom.job_part_hashes
 """
 # Held to the transaction's end: a namespace's starts run one at a time, so each one's
 # `created_at` is later than every job of the namespace already committed, and each counts
-# the waiting jobs the ones before it created.
+# the waiting jobs the ones before it created and ends the left ones.
 _START_LOCK = (
     "SELECT pg_advisory_xact_lock(hashtextextended("
     "'loom.code_paths/' || $1::text || '/' || $2::text, 0))"
@@ -78,16 +77,21 @@ SELECT payload->>'batch_id' AS batch_id FROM loom.jobs
 WHERE org = $1 AND kind = $2 AND namespace = $5 AND {_UNAPPLIED} AND {_WAITS}
 ORDER BY created_at, id LIMIT $6
 """
-# The bytes the recorded parts of the org's unapplied jobs hold, split between the jobs that
-# wait and the ones that wait no longer, which count until $5 seconds after their last part,
-# when the parts have expired.
-_ORG_BYTES = f"""
-SELECT coalesce(sum((payload->>'bytes')::bigint) FILTER (WHERE {_WAITS}), 0) AS waiting,
-    coalesce(sum((payload->>'bytes')::bigint) FILTER (WHERE NOT ({_WAITS})), 0) AS left_bytes
-FROM loom.jobs
-WHERE org = $1 AND kind = $2 AND {_UNAPPLIED}
-  AND coalesce((payload->>'touched')::timestamptz, created_at)
-    > clock_timestamp() - make_interval(secs => $5)
+# The bytes the recorded parts of the org's waiting jobs hold.
+_ORG_WAITING = f"""
+SELECT coalesce(sum((payload->>'bytes')::bigint), 0) FROM loom.jobs
+WHERE org = $1 AND kind = $2 AND {_UNAPPLIED} AND {_WAITS}
+"""
+# The namespace's jobs their senders left, failed with the error $6: ready, not taken, short
+# of a part and no longer waiting. A claim takes a job only once it is complete, so it never
+# took one of these. Each start ends them all, so a namespace holds few.
+_END_LEFT = f"""
+UPDATE loom.jobs SET state = 'failed', token = token + 1, last_error = $6,
+    lease_until = clock_timestamp(), finished_at = clock_timestamp(),
+    updated_at = clock_timestamp()
+WHERE org = $1 AND kind = $2 AND namespace = $5 AND state = 'ready' AND NOT payload ? 'cursor'
+  AND (payload->>'received')::int < (payload->>'total_parts')::int AND NOT ({_WAITS})
+RETURNING payload
 """
 # A new job, ready and not due, with its header row; nothing when the id is taken.
 _START = """
@@ -166,14 +170,14 @@ class Found:
 
 # Refuses a part the job does not take (raises), or says whether its content is recorded.
 Check = Callable[[Found], bool]
-# Refuses a start (raises), given the bytes of the org's waiting jobs and of the jobs their
-# senders left.
-Room = Callable[[int, int], None]
+# Refuses a start (raises), given the batch ids of the namespace's first waiting jobs and
+# the bytes the org's waiting jobs hold.
+Room = Callable[[list[str], int], None]
 
 
 @dataclasses.dataclass(frozen=True)
 class Limits:
-    """What a start counts: a namespace holds at most `waiting` waiting jobs. A job waits
+    """What a start reads: up to `waiting` of the namespace's waiting jobs. A job waits
     (`_WAITS`) while started in the last `window_s` seconds, and complete or started or
     given a part in the last `idle_s`."""
 
@@ -182,20 +186,21 @@ class Limits:
     idle_s: float
 
 
-class Full(Exception):
-    """The namespace holds its most waiting jobs; `waiting` names their batches."""
+@dataclasses.dataclass(frozen=True)
+class Left:
+    """A job a start ended: its batch and where its parts are stored."""
 
-    def __init__(self, waiting: list[str]) -> None:
-        super().__init__(f"{len(waiting)} waiting batches")
-        self.waiting = waiting
+    batch_id: str
+    parts_in: str
+    parts_at: str
 
 
 @dataclasses.dataclass(frozen=True)
 class Begun:
     """A job taking a part: its id and state, whether this upload created it, whether the
     part is recorded with this content already (nothing to store), where its parts go
-    (`bucket` under the prefix `parts_at`, or `clickhouse`), its counts, and the end of the
-    upload lease taken on it (None when none was taken)."""
+    (`bucket` under the prefix `parts_at`, or `clickhouse`), its counts, the end of the
+    upload lease taken on it (None when none was taken), and the left jobs its start ended."""
 
     job: UUID
     state: str
@@ -206,6 +211,7 @@ class Begun:
     received: int
     total_parts: int
     lease_end: datetime | None
+    left: list[Left]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -267,16 +273,19 @@ async def begin_part(
     *,
     room: Room,
     limits: Limits,
+    left_error: str,
     parts_at: str | None,
 ) -> Begun | None:
     """The batch's job under an upload lease of `UPLOAD_LEASE_S` from now (`upload_jobs`),
     in one transaction under its row lock, held to `check`. A missing job is started with
-    `header` (part 0's) when `limits` and `room` let it; None when there is no job and no
-    `header`. A cancelled job (an erasure fenced it) and a part `check` finds recorded with
-    this content take no lease. A job created here keeps its parts under the bucket prefix
-    `parts_at`, or in ClickHouse for None."""
+    `header` (part 0's) when `room` lets it, and its start fails the namespace's left jobs
+    with `left_error`; None when there is no job and no `header`. A cancelled job (an
+    erasure fenced it) and a part `check` finds recorded with this content take no lease. A
+    job created here keeps its parts under the bucket prefix `parts_at`, or in ClickHouse
+    for None."""
     job = _id(batch_id, namespace)
     bounds = (org, KIND, float(limits.window_s), float(limits.idle_s))
+    left: list[Left] = []
     async with pg.transaction() as conn:
         found = await _locked(conn, org, job, namespace, seq)
         created = False
@@ -287,10 +296,9 @@ async def begin_part(
             if found is None:
                 args = (*bounds, namespace, int(limits.waiting))
                 waiting = [str(r["batch_id"]) for r in await conn.fetch(_WAITING, *args)]
-                if len(waiting) >= limits.waiting:
-                    raise Full(waiting)
-                held = await conn.fetchrow(_ORG_BYTES, *bounds, _PARTS_LIFE_S)
-                room(int(held["waiting"]), int(held["left_bytes"]))
+                room(waiting, int(await conn.fetchval(_ORG_WAITING, *bounds)))
+                ended = await conn.fetch(_END_LEFT, *bounds, namespace, left_error)
+                left = [_left(dict(r["payload"])) for r in ended]
                 new = _new_payload(batch_id, header, parts_at)
                 start = (org, job, KIND, namespace, new, header.canonical())
                 created = await conn.fetchval(_START, *start) is not None
@@ -307,6 +315,7 @@ async def begin_part(
             received=int(found.payload["received"]),
             total_parts=found.total_parts,
             lease_end=None,
+            left=left,
         )
         if begun.state == "cancelled":
             return begun
@@ -314,6 +323,14 @@ async def begin_part(
             return dataclasses.replace(begun, stored=True)
         lease_end = await conn.fetchval(_LEASE, org, job, float(upload_jobs.UPLOAD_LEASE_S))
     return dataclasses.replace(begun, lease_end=lease_end)
+
+
+def _left(payload: dict[str, Any]) -> Left:
+    return Left(
+        batch_id=str(payload["batch_id"]),
+        parts_in=str(payload["parts_in"]),
+        parts_at=str(payload.get("parts_at") or ""),
+    )
 
 
 async def drop_unrecorded(org: str, begun: Begun) -> None:

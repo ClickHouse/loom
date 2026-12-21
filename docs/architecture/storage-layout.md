@@ -628,19 +628,21 @@ table. Requirements, as the module meets them:
   lease. Under the same lock a start finds the namespace's waiting jobs under two (ready or
   running with no apply cursor in the payload, started in the last six days, and either
   complete or started or given a part in the last hour) and the org under
-  `code_paths_org_waiting_max_bytes`, from the payloads' bytes: its waiting jobs with this
-  part 0, and the unapplied jobs their senders left, which count until seven days after
-  their last part. A started job is refused no part for room. A part is taken as a
-  compiler-tier part is, and placed the same way: the upload lease (`fenced_until`) under
-  the job's row lock; the erasure ledger asked again under it; the part stored in the bucket
-  under the job's own prefix or in ClickHouse `code_paths_parts`; then recorded under the
-  row lock, where a part of a batch the apply has taken, or started more than six days ago,
-  is refused. A job is due once it has recorded every part, at its `created_at`.
-  `code_pg_retention_sweep` deletes the jobs 30 days after their enqueue, a job counting its
-  header row and hash rows toward the statement's bound, and then the prefix each deleted
-  bucket job recorded. Under the ClickHouse authority the batches stay in
-  `code_paths_batches` and `code_paths_parts`. A batch staged there is not carried when a
-  deployment moves to the Postgres authority: its indexer ships the entry again.
+  `code_paths_org_waiting_max_bytes`, from the payloads' bytes of its waiting jobs with this
+  part 0. A start that passes both ends the namespace's jobs their senders left (ready,
+  short of a part, and no longer waiting): each is failed with an error naming the new
+  batch, and its parts are then deleted where it placed them. A started job is refused no
+  part for room. A part is taken as a compiler-tier part is, and placed the same way: the
+  upload lease (`fenced_until`) under the job's row lock; the erasure ledger asked again
+  under it; the part stored in the bucket under the job's own prefix or in ClickHouse
+  `code_paths_parts`; then recorded under the row lock, where a part of a batch the apply
+  has taken, or started more than six days ago, is refused. A job is due once it has
+  recorded every part, at its `created_at`. `code_pg_retention_sweep` deletes the jobs 30
+  days after their enqueue, a job counting its header row and hash rows toward the
+  statement's bound, and then the prefix each deleted bucket job recorded. Under the
+  ClickHouse authority the batches stay in `code_paths_batches` and `code_paths_parts`. A
+  batch staged there is not carried when a deployment moves to the Postgres authority: its
+  indexer ships the entry again.
 
 `memory_code_link_queue` is not merged: in Postgres mode the journal already orders
 every write, so from wave 2 the code-link worker reads the journal from its
