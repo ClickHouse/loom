@@ -179,6 +179,7 @@ def _added(org: str, raw: str, branch: str = "main") -> repos.RepoConfig:
         ("acme/api", "git@acme:api.git"),
         ("https://git.example/acme/api__team", "https://git.example/acme/api-team"),
         ("https://git.example/~acme/api", "https://git.example/acme/api"),
+        ("https://[2001:db8::1]/acme/api", "https://[2001::db8:1]/acme/api"),
     ],
 )
 def test_two_repositories_of_one_org_have_two_mirrors(remotes: tuple[str, ...]) -> None:
