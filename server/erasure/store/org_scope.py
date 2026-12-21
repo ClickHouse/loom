@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from typing import Any, Literal
 from urllib.parse import quote
 
-from server.core import ch_names, object_store, pg, pg_code_repos, pg_mirrors
+from server.core import ch_names, key_rewrite, object_store, pg, pg_code_repos, pg_mirrors
 from server.core.cell_ch import databases
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
@@ -657,6 +657,8 @@ async def delete_pg_batch(
     if row["n"] and batch.table == pg_code_repos.TABLE:
         # Marked, so every process drops the org's entries and tokens at its next read.
         await pg_code_repos.mark(conn, org)
+    if row["n"] and batch.table == "loom.content_keys":
+        await key_rewrite.count_delete(conn, org)
     left = None if row["left_s"] is None else float(row["left_s"])
     last = None if row["last"] is None else [str(v) for v in row["last"]]
     return int(row["n"]), left, last

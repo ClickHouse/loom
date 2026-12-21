@@ -451,12 +451,16 @@ async def _erase_page(
         # In the rows' transaction, so the key goes with them. The ciphertext they leave in
         # freed pages and backups stays readable until the key's partition is rewritten and
         # the backups and WAL archived before then expire (storage-authority.md).
-        if await conn.execute(DELETE_CONTENT_KEYS_SQL, *args[:3]) != "DELETE 0":
+        keys_deleted = await conn.execute(DELETE_CONTENT_KEYS_SQL, *args[:3]) != "DELETE 0"
+        if keys_deleted:
             await _mark_keys_deleted(conn, org)
         if last and user_id is not None:
             await _mark_step(conn, org)
-        # Last, so the counter row is the last lock taken and held only to the commit.
+        # Last, the org's counter row and then the key partition's, as a decision purge
+        # takes them, so each is held only to the commit.
         await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)
+        if keys_deleted:
+            await key_rewrite.count_delete(conn, org)
     leases = [float(x) for x in [*removed["left_s"], *earlier, *sends, *job_leases]]
     return int(heads["n"]) + shared + int(follow), leases, last
 
@@ -3781,8 +3785,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "no content; deleted with the last row of its memory (`_erase_page`) and with the org."
     ),
     "loom.content_key_rewrites": (
-        "when each content key partition was last rewritten, and the newest decision purge "
-        "that deleted a key in it; no content; erasure deletes none."
+        "when each content key partition was last rewritten, and how many transactions "
+        "deleted a key in it; no content; erasure deletes none."
     ),
     "loom.content_seal": "whether a boot sealed the rows stored plain; no tenant data.",
     "loom.pg_migrations": "the migration ledger; no tenant data.",

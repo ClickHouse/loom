@@ -5,24 +5,24 @@
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 -- The last rewrite of each key partition (`content_keys_<part>`): `started_at` is when the
--- rewrite began and `covers` its snapshot's xmin then, recorded once it finished (both NULL
--- before the first). An erasure that deleted keys asks for a rewrite after its delete
--- committed, and one that began later serves it, so erasures waiting on one partition share
--- a rewrite. `purged_by` is the newest transaction of a decision purge that deleted keys in
--- the partition: one below `covers` had ended when the rewrite began, so the purge's next
--- call needs no rewrite. No content.
+-- rewrite began (NULL before the first), recorded once it finished. An erasure that deleted
+-- keys asks for a rewrite after its delete committed, and one that began later serves it, so
+-- erasures waiting on one partition share a rewrite. `deletes` counts the transactions that
+-- deleted keys in the partition, each adding one, and `covered` is the count the last
+-- finished rewrite read before its copy began: a decision purge call rewrites only while
+-- `deletes` is above it. No content.
 CREATE TABLE IF NOT EXISTS loom.content_key_rewrites (
     part integer PRIMARY KEY CHECK (part >= 0 AND part < 64),
     started_at timestamptz,
-    covers xid8,
-    purged_by xid8
+    deletes bigint NOT NULL DEFAULT 0,
+    covered bigint NOT NULL DEFAULT 0
 );
 
 -- Set once a boot has sealed every memory row stored plain and rewritten the tables
 -- that held them; no boot seals after that. No content.
 CREATE TABLE IF NOT EXISTS loom.content_seal (
     id boolean PRIMARY KEY DEFAULT true CHECK (id),
-    sealed_at timestamptz NOT NULL
+    done_at timestamptz NOT NULL
 );
 
 -- Set in the transaction of an erasure page that deleted a content key: the saga's

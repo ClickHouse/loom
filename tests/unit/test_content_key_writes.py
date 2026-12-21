@@ -212,7 +212,7 @@ async def test_the_boot_seal_seals_every_table_of_memory_rows_then_rewrites_them
     assert statements[-2:] == [
         "VACUUM FULL loom.memory_current, loom.memory_journal, loom.memory_revisions, "
         "loom.shared_current",
-        "INSERT INTO loom.content_seal (sealed_at) VALUES (now()) ON CONFLICT DO NOTHING",
+        "INSERT INTO loom.content_seal (done_at) VALUES (now()) ON CONFLICT DO NOTHING",
     ]
 
 
@@ -226,6 +226,8 @@ class _Session:
         self.last, self.files, self.busy = last, files, busy
         self.asked = datetime(2026, 1, 1, 12, 0, 0)
         self.clock = (self.asked + timedelta(seconds=5 * n) for n in itertools.count())
+        # The partition's count of key deletes, one more at each run's start.
+        self.deletes = itertools.count(3)
         self.recorded: list[tuple[Any, ...]] = []
         self.statements: list[str] = []
         # Whether a pg_repack still runs on the partition, what one left on it at each look
@@ -266,11 +268,11 @@ class _Session:
         assert sql == key_rewrite._FILENODE and args == ("loom.content_keys_7",)
         return self.files.pop(0)
 
-    async def fetchrow(self, sql: str, *args: Any) -> tuple[datetime, str]:
-        """A run's start: the clock and the snapshot's xmin."""
+    async def fetchrow(self, sql: str, *args: Any) -> tuple[datetime, int]:
+        """A run's start: the clock and the partition's count of key deletes."""
         self.statements.append(sql)
-        assert "pg_snapshot_xmin(pg_current_snapshot())" in sql
-        return next(self.clock), "1000"
+        assert sql == key_rewrite._REWRITE_START and args == (7,)
+        return next(self.clock), next(self.deletes)
 
     async def execute(self, sql: str, *args: Any) -> None:
         import asyncpg
@@ -337,7 +339,7 @@ async def test_a_rewrite_runs_pg_repack_and_records_when_it_started(
     _on(monkeypatch, session)
     await key_rewrite.rewrite("o")
     assert rewriting == ["loom.content_keys_7"]
-    assert session.recorded == [(7, session.asked + timedelta(seconds=5), "1000")]
+    assert session.recorded == [(7, session.asked + timedelta(seconds=5), 3)]
     # Nothing was left on the partition: no exclusive lock, nothing dropped.
     assert not any("LOCK TABLE" in s or "DROP" in s for s in session.statements)
 
@@ -434,8 +436,9 @@ async def test_a_rewrite_runs_pg_repack_again_until_it_rewrites_the_partition(
     await key_rewrite.rewrite("o")
     assert ran == ["loom.content_keys_7"] * 3
     assert session.dropped() == 1
-    # The clock read at the ask, then at each run's start: the third's is recorded.
-    assert session.recorded == [(7, session.asked + timedelta(seconds=15), "1000")]
+    # The clock read at the ask, then at each run's start: the third's is recorded with the
+    # count of key deletes it read.
+    assert session.recorded == [(7, session.asked + timedelta(seconds=15), 5)]
 
 
 async def test_a_rewrite_whose_runs_all_fail_drops_what_the_last_left_and_fails(
@@ -487,7 +490,7 @@ async def test_a_run_that_swapped_in_and_could_not_drop_has_rewritten_the_partit
     assert ran == ["loom.content_keys_7"]
     assert not any(s.startswith(("LOCK TABLE", "DROP TRIGGER")) for s in session.statements)
     assert session.dropped() == 1 and session.left == []
-    assert session.recorded == [(7, session.asked + timedelta(seconds=5), "1000")]
+    assert session.recorded == [(7, session.asked + timedelta(seconds=5), 3)]
 
 
 async def test_a_swapped_in_run_whose_old_file_cannot_be_dropped_fails_the_rewrite(

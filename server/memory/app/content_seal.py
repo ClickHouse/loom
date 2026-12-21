@@ -56,7 +56,7 @@ async def seal_at_boot() -> int:
             tables = ", ".join(f"loom.{t.table}" for t in pg_content_keys.STORED)
             await conn.execute(f"VACUUM FULL {tables}")
             await conn.execute(
-                "INSERT INTO loom.content_seal (sealed_at) VALUES (now()) ON CONFLICT DO NOTHING"
+                "INSERT INTO loom.content_seal (done_at) VALUES (now()) ON CONFLICT DO NOTHING"
             )
     log.info("sealed %d memory rows stored plain under their content keys", sealed)
     return sealed

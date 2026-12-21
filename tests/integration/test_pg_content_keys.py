@@ -634,19 +634,24 @@ async def test_after_an_erasure_and_its_rewrite_no_page_holds_the_key(
     assert await pg_ledger.keys_deleted("o", sagas["n"])
     assert await pg_ledger.keys_deleted("o", str(uuid.uuid4()))
     assert await _keys(conn) == set()
-    # Deleted, the key is still in the partition's dead row.
+    # Deleted, the key is still in the partition's dead row, and the page counted its
+    # delete: a decision purge of the key rewrites the partition before its edges.
     assert await _pages_holding(admin, part, key) == 1
+    assert await key_rewrite.rewrite_owed("o")
     await key_rewrite.rewrite("o")
     assert await _pages_holding(admin, part, key) == 0
-    assert await conn.fetchval("SELECT count(*) FROM loom.content_key_rewrites") == 1
+    assert not await key_rewrite.rewrite_owed("o")
+    counts = await conn.fetch("SELECT deletes, covered FROM loom.content_key_rewrites")
+    assert [tuple(r) for r in counts] == [(1, 1)]
 
 
 async def test_a_decision_purge_owes_a_rewrite_until_one_begins_after_its_delete(
     conn: Any, dsn: str, repacking: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The decision purge's delete of a key marks the key's partition in its transaction; a
-    rewrite that began after that transaction ended covers it, and a purge that deleted no
-    key marks nothing."""
+    """The decision purge's delete of a key counts on the key's partition in its
+    transaction; a rewrite that began after that commit covers it, even while a transaction
+    that began before the purge is still open, and a purge that deleted no key counts
+    nothing."""
     import asyncpg
 
     from server.core import key_rewrite
@@ -673,14 +678,24 @@ async def test_a_decision_purge_owes_a_rewrite_until_one_begins_after_its_delete
     async def purge() -> None:
         await pg_memory.delete_pg_memory_keys("o", [("n", str(OTHER_ID))], rows=rows)
 
-    assert not await key_rewrite.purged_since_rewrite("o")
-    await purge()
-    assert ("n", OTHER_ID) not in await _keys(conn)
-    assert await key_rewrite.purged_since_rewrite("o")
-    await key_rewrite.rewrite("o")
-    assert not await key_rewrite.purged_since_rewrite("o")
-    await purge()
-    assert not await key_rewrite.purged_since_rewrite("o")
+    # Another partition's pg_repack copy, its transaction open from before the purge until
+    # after the rewrite: pg_repack does not wait for it, and the count does not either.
+    other = await asyncpg.connect(dsn, server_settings={"application_name": "pg_repack"})
+    copy = other.transaction()
+    await copy.start()
+    try:
+        await other.fetchval("SELECT pg_current_xact_id()")
+        assert not await key_rewrite.rewrite_owed("o")
+        await purge()
+        assert ("n", OTHER_ID) not in await _keys(conn)
+        assert await key_rewrite.rewrite_owed("o")
+        await key_rewrite.rewrite("o")
+        assert not await key_rewrite.rewrite_owed("o")
+        await purge()
+        assert not await key_rewrite.rewrite_owed("o")
+    finally:
+        await copy.rollback()
+        await other.close()
 
 
 async def _activity(admin: Any, where: str) -> bool:

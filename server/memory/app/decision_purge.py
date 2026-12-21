@@ -116,11 +116,12 @@ async def purge_decisions(
                 ready = await _purge_group(org, namespace, group, vectors=vectors, due_by=due_by)
             if ready:
                 clean.append((namespace, ready))
-    if clean and pg.enabled() and await key_rewrite.purged_since_rewrite(org):
-        # The keys' content keys went with their rows, in this call or an earlier one: no
-        # edge reads `deleted` before a rewrite of their partition has dropped them, so a
-        # rewrite that fails leaves the keys to the caller's next call. One rewrite serves
-        # every group, and a call whose keys an earlier rewrite covered runs none.
+    if clean and pg.enabled() and await key_rewrite.rewrite_owed(org):
+        # The keys' content keys went with their rows, in this call, an earlier one or an
+        # erasure page: no edge reads `deleted` before a rewrite of their partition has
+        # dropped them, so a rewrite that fails leaves the keys to the caller's next call.
+        # One rewrite serves every group, and none runs while the last one covered each key
+        # delete in the partition.
         await key_rewrite.rewrite(org)
     confirmed = 0
     for namespace, ready in clean:

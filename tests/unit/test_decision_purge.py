@@ -61,10 +61,10 @@ class _World:
         self.waits: list[float] = []
         self.focused: list[tuple[str, str, list[str]]] = []  # focus_resting calls
         self.focus_fails = False
-        # The ids whose content key a Postgres delete took, and whether one went since the
-        # partition's last rewrite began.
+        # The ids whose content key a Postgres delete took, and whether a key of the
+        # partition was deleted since its last rewrite began (`key_rewrite.rewrite_owed`).
         self.keys_gone: set[tuple[str, str]] = set()
-        self.purged = False
+        self.owed = False
 
 
 @pytest.fixture
@@ -198,7 +198,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.heads = {k: h for k, h in w.heads.items() if (k[1], h.memory_id) not in gone}
         if gone - w.keys_gone:
             w.keys_gone |= gone
-            w.purged = True
+            w.owed = True
         return len(pairs)
 
     async def pg_heads(keys: list, **kw: Any) -> dict:
@@ -228,13 +228,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         note("pg_record_heads")
         return {k for k in keys if k in w.record_heads}
 
-    async def purged_since_rewrite(org: str) -> bool:
+    async def rewrite_owed(org: str) -> bool:
         note("key_rewrite_owed")
-        return w.purged
+        return w.owed
 
     async def rewrite(org: str) -> None:
         note("key_rewrite")
-        w.purged = False
+        w.owed = False
 
     monkeypatch.setattr(app, "memory_rows_by_identity_keys", heads)
     for name, fn in {
@@ -266,7 +266,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(app.pg_records, "decision_record_ids", pg_record_ids)
     monkeypatch.setattr(app.pg_records, "purge_decision_heads", purge_record_heads)
     monkeypatch.setattr(app.pg_records, "decision_heads", pg_record_heads)
-    monkeypatch.setattr(app.key_rewrite, "purged_since_rewrite", purged_since_rewrite)
+    monkeypatch.setattr(app.key_rewrite, "rewrite_owed", rewrite_owed)
     monkeypatch.setattr(app.key_rewrite, "rewrite", rewrite)
     monkeypatch.setattr(app.pg, "enabled", lambda: True)
     monkeypatch.setattr(app.decision_reviews, "delete_by_memory_ids", delete_reviews)
@@ -813,3 +813,15 @@ async def test_a_call_rewrites_once_for_all_its_groups_and_a_covered_call_not_at
     world.log.clear()
     assert await app.purge_decisions(ORG, keys, cause="erasure", pass_id="p", vectors="now") == 3
     assert "key_rewrite_owed" in world.log and "key_rewrite" not in world.log
+
+
+async def test_keys_an_erasure_page_deleted_first_are_rewritten_out_before_their_edges(
+    world: _World,
+) -> None:
+    """A namespace erasure's page took the rows and content keys before the purge
+    reached them, and counted its key delete: the purge deletes no key itself and still
+    rewrites the partition before it writes the edges."""
+    world.owed = True
+    keys = [_key("team", "decision:a")]
+    assert await app.purge_decisions(ORG, keys, cause="erasure", pass_id="p", vectors="now") == 1
+    assert world.log.index("key_rewrite") < world.log.index("set_edge_state")
