@@ -944,15 +944,18 @@ async def _listed_on(asked: SearchInput, answer: PageAnswer, note: RecentNote) -
     and the refs `answer` served left room in the knowledge section's `top_k`: the
     knowledge section runs from the cursor under the first call's arguments `asked`, over
     the scope the caller reads now, and its cursor is the next page's. When it does not
-    run, or fails, the listing keeps its cursor. A source the first call named that is
-    gone selects nothing (`build_plan`'s `continued`) and changes the scope's digest.
-    Nothing is read for a first call that did not search the knowledge section."""
+    run the listing keeps its cursor. When it fails the listing ends there, its coverage
+    naming the leg that failed: a next page from the same cursor would repeat the
+    failure, and the caller searches again. A source the first call named that is gone
+    selects nothing (`build_plan`'s `continued`) and changes the scope's digest. Nothing
+    is read for a first call that searched no documents, whose note holds neither a
+    cursor nor a scope."""
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.memory.app.loom_search.fanout import SERVED_APPLIED, search_sections
     from server.memory.app.loom_search.plan import build_plan
     from server.memory.app.loom_search.sections import BudgetDeadline
 
-    if asked.sections is not None and "knowledge" not in asked.sections:
+    if note.cursor is None and not note.scope:
         return _ListedOn(note)
     room = asked.top_k - len(answer.served.get("knowledge", ()))
     leg = asked.model_copy(update={"top_k": max(room, 1), "sections": ["knowledge"], "live": False})
@@ -963,8 +966,9 @@ async def _listed_on(asked: SearchInput, answer: PageAnswer, note: RecentNote) -
     if note.cursor is not None and room > 0:
         payload, coverage = await search_sections(plan, BudgetDeadline())
         section = payload["knowledge"]
-        if "next_cursor" in section:  # the section served a page in date order
-            note = note._replace(cursor=section.pop("next_cursor"))
+        # A page in date order sets `next_cursor`, None at the listing's end; a failed
+        # run sets none.
+        note = note._replace(cursor=section.pop("next_cursor", None))
         applied = tuple(payload.get(SERVED_APPLIED, []))
     changed = None
     if plan.knowledge is not None and isinstance(plan.knowledge[0], RepoSearchRequest):
@@ -1004,7 +1008,8 @@ def _listing_coverage(answer: PageAnswer, fresh: Coverage | None, *, view: Any) 
     """The coverage of a listing's page: that of the knowledge section's run past the
     cursor (`fresh`, None when it did not run), its knowledge leg counting the refs'
     hits too, and a leg per other section whose refs it read, as a version 3 page names
-    them (`page_coverage`)."""
+    them (`page_coverage`). A run that served keeps its leg when the read of the
+    knowledge refs raised, `partial` for the refs it left unread."""
     if fresh is None:
         return page_coverage(answer, view=view)
     cov = fresh.model_copy(deep=True)
@@ -1012,11 +1017,16 @@ def _listing_coverage(answer: PageAnswer, fresh: Coverage | None, *, view: Any) 
     cov.legs = []
     for section in PARKABLE:
         hits = len(answer.served.get(section, ()))
-        if (leg := answer.unread.get(section)) is not None:
-            coverage_add_leg(cov, leg.model_copy(update={"hits": hits}))
+        unread = answer.unread.get(section)
+        if section == "knowledge" and knowledge is not None and knowledge.state in SERVED_STATES:
+            update: dict[str, Any] = {"hits": hits + (knowledge.hits or 0)}
+            if unread is not None and knowledge.state == "searched":
+                update |= {"state": "partial", "reason": unread.reason}
+            coverage_add_leg(cov, knowledge.model_copy(update=update))
+        elif unread is not None:
+            coverage_add_leg(cov, unread.model_copy(update={"hits": hits}))
         elif section == "knowledge" and knowledge is not None:
-            served = knowledge.hits if knowledge.state in SERVED_STATES else 0
-            coverage_add_leg(cov, knowledge.model_copy(update={"hits": hits + (served or 0)}))
+            coverage_add_leg(cov, knowledge.model_copy(update={"hits": hits}))
         elif section in answer.served:
             coverage_add_leg(cov, LegCoverage(leg=section, state="searched", hits=hits))
     coverage_withhold(cov, "changed_since_page", answer.failed)

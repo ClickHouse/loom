@@ -1502,6 +1502,40 @@ def _knowledge_hit_lines(
     return lines
 
 
+def _knowledge_lines(
+    section: dict[str, Any],
+    hits: list[dict[str, Any]],
+    arguments: dict[str, Any],
+    *,
+    indexed_said: bool,
+) -> list[str]:
+    """The documents of the text: the shown `hits` under their header, the notes a reply
+    says once of them (the indexed note left out when the memory section printed it,
+    `indexed_said`), then a line when the section's `cut.next` lists more documents, also
+    under a page whose every hit the agent-rule filter dropped: the listing goes on."""
+    lines: list[str] = []
+    if hits:
+        lines.append("\n" + HITS_HEADER)
+        cited = [_discussion(h) for h in hits]
+        labels = [_discussion_labels(h, d) for h, d in zip(hits, cited, strict=True)]
+        # The labels a meeting's or chat's hit prints are explained once, under the header.
+        if legend := served_label.legend(labels):
+            lines.append(legend)
+        # A knowledge hit carries its whole chunk as `content`; bodies="none" keeps the
+        # line to its source, as the structured result drops the chunk.
+        show_body = arguments.get("bodies") != "none"
+        for h, d, hit_labels in zip(hits, cited, labels, strict=True):
+            lines.extend(_knowledge_hit_lines(h, d, hit_labels, show_body=show_body))
+        once = mark_notes.once_per_reply(hits)
+        if indexed_said:  # said once per reply: the memory section printed it
+            once = once.replace(code_change.INDEXED + ".", "").strip()
+        if once:
+            lines.append(once)
+    if section.get("cut"):
+        lines.append(KNOWLEDGE_CUT_LINE)
+    return lines
+
+
 def search_answer(
     payload: dict[str, Any],
     arguments: dict[str, Any],
@@ -1575,27 +1609,11 @@ def search_answer(
         )
         indexed_said = any(code_change.INDEXED in line for line in memory_lines)
         lines.extend(memory_lines)
-    if know_hits:
-        lines.append("\n" + HITS_HEADER)
-        shown_hits = know_hits[:top_k]
-        cited = [_discussion(h) for h in shown_hits]
-        labels = [_discussion_labels(h, d) for h, d in zip(shown_hits, cited, strict=True)]
-        # The labels a meeting's or chat's hit prints are explained once, under the header.
-        if legend := served_label.legend(labels):
-            lines.append(legend)
-        # A knowledge hit carries its whole chunk as `content`; bodies="none" keeps the
-        # line to its source, as the structured result drops the chunk.
-        show_body = arguments.get("bodies") != "none"
-        for h, d, hit_labels in zip(shown_hits, cited, labels, strict=True):
-            lines.extend(_knowledge_hit_lines(h, d, hit_labels, show_body=show_body))
-        once = mark_notes.once_per_reply(know_hits[:top_k])
-        if indexed_said:  # said once per reply: the memory section printed it
-            once = once.replace(code_change.INDEXED + ".", "").strip()
-        if once:
-            lines.append(once)
-    # Also under a page whose every hit the agent-rule filter dropped: the listing goes on.
-    if payload["knowledge"].get("cut"):
-        lines.append(KNOWLEDGE_CUT_LINE)
+    lines.extend(
+        _knowledge_lines(
+            payload["knowledge"], know_hits[:top_k], arguments, indexed_said=indexed_said
+        )
+    )
     lines.extend(_conversation_lines(conv, conv_hits[:top_k], arguments, namespace))
     live_hits = (payload.get("live") or {}).get("results") or []
     if live_hits:

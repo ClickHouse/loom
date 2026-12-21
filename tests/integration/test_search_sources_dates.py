@@ -335,6 +335,9 @@ async def test_a_listing_says_whether_it_changed_since_its_first_page(
         await _searchable(
             http, "search.query", {**first, "top_k": 3}, lambda o: _uris(o["knowledge"]), 3
         )
+        # A write time is kept to the second: a write in the second the first page is read
+        # counts as a change, so that page is read in a later one.
+        await asyncio.sleep(1.1)
         out = await _post(http, "search.query", first)
 
         async def page(answer: dict[str, Any]) -> dict[str, Any]:
@@ -348,9 +351,6 @@ async def test_a_listing_says_whether_it_changed_since_its_first_page(
 
         second = await page(out)
         assert (_uris(second["knowledge"]), second.get("set_changed")) == (["doc/1"], False)
-        # A write time is kept to the second: one in the second the first page was read is
-        # not told apart from one that page read.
-        await asyncio.sleep(1.1)
         await _write(http, at, [_entry("doc/new", "tide", 50, tags=["source:alpha"])])
         await _searchable(
             http, "search.query", {**first, "top_k": 4}, lambda o: _uris(o["knowledge"]), 4

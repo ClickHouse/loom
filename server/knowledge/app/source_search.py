@@ -44,8 +44,8 @@ async def collect_leg(
     """Close one ranked discovery stream when its admitted pool fills or it ends
     (`_first_admitted`). A pool that fills names its last copy in `filled`: the stream
     was closed there, so copies may follow it. `written_after` keeps the recent leg's
-    copies written after that time (`recent_statement`), for whether a listing changed
-    since it was read.
+    copies written in that time's second or after (`recent_statement`), for whether a
+    listing changed since it was read.
 
     With a tally open, the leg also counts the copies of the sources whose listing is
     past the bound (`ReadPlan.stale_sources`) from a statement of its own, closed at
@@ -110,9 +110,9 @@ def _statement(
     written_after: datetime | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The discovery statement of `leg` over the copies of `sources` in their mirrors,
-    ended at `limit` rows when one is given, of copies written after `written_after`
-    when one is given. The literal leg's keeps the copies holding one of the query's
-    literal terms."""
+    ended at `limit` rows when one is given, of copies written in the second of
+    `written_after` or after when one is given. The literal leg's keeps the copies
+    holding one of the query's literal terms."""
     # served: hidden_text.served
     mirrors = tuple(sorted({ns for ns, _sid in sources}))
     # A mirror copy of a source assigned to a worker subject is judged by its own list's
@@ -167,7 +167,8 @@ async def _first_admitted(
     ordered by date (`query.after`) a copy counts only when the date and the address it
     is served under sort after the position (`search_order.copy_position`): a copy at the
     position's own address and second is left out whatever its version, as one answered
-    or shadowed there. `written_after` keeps the copies written after that time."""
+    or shadowed there. `written_after` keeps the copies written in that time's second
+    or after."""
     after = query.after if leg == "recent" else None
     ordinary = ordinary or set()
     out: list[Admitted] = []

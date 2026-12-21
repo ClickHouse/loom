@@ -296,13 +296,14 @@ def scope_digest(request: SearchRequest) -> str:
 async def written_since(
     request: SearchRequest, plan: source_access.ReadPlan, listed_at: datetime
 ) -> bool | None:
-    """Whether a document the search by date `request` lists was written after
-    `listed_at`, when its first page was read: one read of its order statement over its
-    namespaces' own documents, ended at the first row (`recent_statement`'s
-    `written_after`), and when none, the same statement over the copies in their
-    mirrors that `plan` reads, ended at the first copy the caller's access admits
-    (`source_search.collect_leg`). None when a mirror could not be read, which is noted
-    in `degraded`."""
+    """Whether a document the search by date `request` lists was written in the second
+    of `listed_at`, when its first page was read, or after: write times hold whole
+    seconds, so a write earlier in that second reads as one too. One read of its order
+    statement over its namespaces' own documents, ended at the first row
+    (`recent_statement`'s `written_after`), and when none, the same statement over the
+    copies in their mirrors that `plan` reads, ended at the first copy the caller's
+    access admits (`source_search.collect_leg`). None when a mirror could not be read,
+    which is noted in `degraded`."""
     input = request.input
     if request.selects_nothing() or not request.namespaces:
         return False

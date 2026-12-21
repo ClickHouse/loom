@@ -14,6 +14,7 @@ from server.memory.domain.sensitivity import reads_high
 from server.settings import settings
 
 SOURCE_KIND = "assistant_turn"
+_HEADROOM = 4  # not a setting: headroom for dropped hits
 
 # A supporter row keeps this much of the assistant quote as said and of the user turn
 # before it.
@@ -36,7 +37,7 @@ def hits_to_ask(top_k: int) -> int:
     """How many knowledge hits a read asks for again when hits were dropped from its
     first `top_k` (another bot's rule, a noise section), so that `top_k` remain, within
     knowledge.search's cap (`search_top_k_max`)."""
-    return min(top_k * 4, settings.search_top_k_max)  # not a setting: headroom for dropped hits
+    return min(top_k * _HEADROOM, settings.search_top_k_max)
 
 
 def _folded(text: str) -> str:

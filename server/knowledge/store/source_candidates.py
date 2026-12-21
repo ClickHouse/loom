@@ -208,16 +208,18 @@ def recent_statement(
     caller compares the copies of that second once they are admitted.
 
     `held` makes the ordinary pass a statement that counts its withheld copies
-    (`assigned_source.counted_columns`). `written_after` keeps only the rows written
-    after it, the first condition: with a `page_k` of 1, whether a document changed since
-    a listing was read at that time. A row is stored no earlier than its write
-    (`created_at` >= `ingested_at`), so the bound on `created_at` prunes the partitions
-    written before it."""
+    (`assigned_source.counted_columns`). `written_after` keeps only the rows written in
+    its second or after, the first condition: with a `page_k` of 1, whether a document
+    changed since a listing was read at that time. Both write times hold whole seconds,
+    so a row written later in that second is kept, and one written earlier in it reads
+    as a change too. A row is stored no earlier than its write (`created_at` >=
+    `ingested_at`), so the bound on `created_at` prunes the partitions written before
+    it."""
     params = _named(params)
     position = ""
     if written_after is not None:
-        position = "created_at > {written:DateTime} AND ingested_at > {written:DateTime} AND "
-        params["written"] = written_after
+        position = "created_at >= {written:DateTime} AND ingested_at >= {written:DateTime} AND "
+        params["written"] = written_after.replace(microsecond=0)
     columns, rows = counted_columns(held)
     constants, limit, tail = columns, "LIMIT {page_k:UInt32}" + rows, ""
     if page_k is None:
@@ -319,9 +321,9 @@ def statement(
 ) -> tuple[str, dict[str, Any]]:
     """Use trusted shared chunk filters; a Postgres head never depends on CH ACL keys.
     `after` is the position a later page of the `recent` leg continues from, `list_all`
-    makes that leg a listing, and `written_after` keeps its rows written after that time
-    (`recent_statement`). `limit` ends the stream at that many rows, which ClickHouse
-    then sorts as a top N; None streams every candidate."""
+    makes that leg a listing, and `written_after` keeps its rows written in that time's
+    second or after (`recent_statement`). `limit` ends the stream at that many rows,
+    which ClickHouse then sorts as a top N; None streams every candidate."""
     where, params = list(where), dict(params)
     if access_keys is not None:
         params["acl_keys"] = access_keys

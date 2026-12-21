@@ -11,9 +11,10 @@ Prompt text is captured at the most restrictive consent of every namespace read,
 code scope's repository namespace and every planned tracker namespace included, before
 any section runs.
 
-The request's limits, its order (`search_order.order_for`) and its source filter are
-settled first: a query with no word lists newest first under a filter, and a source
-name the caller cannot read is refused before any section runs.
+The request's order (`search_order.order_for`) and its source filter are settled
+first: a query with no word lists newest first under a filter, and a source name the
+caller cannot read is refused before any section runs. Its limits are checked by the
+handler, before a first call is planned or served at another time.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from server.code.app.repo_scope import repo_namespace_in_scope
 from server.core.errors import ValidationError
 from server.core.read_envelope import Applied
 from server.identity.app.request_scope import request_scope
-from server.knowledge.app import repo_docs, source_filter
+from server.knowledge.app import repo_docs
 from server.knowledge.app.source_access import ReadPlan, prepare
 from server.knowledge.domain.search_order import Order, listing_filters, order_for, recent_words
 from server.memory.api.models_loom_search import SearchInput, SectionName
@@ -91,10 +92,10 @@ async def build_plan(
     page its `page` names as the handler read it (`parked`), in the order `served` (the
     handler's, computed here when not given). A later page of a listing ordered by date
     (`continued`) continues its knowledge search from the `knowledge.search` cursor
-    `cursor`, by date, under the limits its first call was admitted with, and selects
-    what is left of its sources: a source gone since its first page selects nothing
-    instead of being refused. An `all_mine` search also reads the caller's memory-kind
-    namespaces; when they cannot be resolved it narrows to `namespace`, never widens.
+    `cursor`, by date, and selects what is left of its sources: a source gone since its
+    first page selects nothing instead of being refused. An `all_mine` search also reads
+    the caller's memory-kind namespaces; when they cannot be resolved it narrows to
+    `namespace`, never widens.
 
     The tracker search is prepared here when the request selects it, so its targets
     share the consent; its error is kept for the tracker section to report. A caller
@@ -108,12 +109,10 @@ async def build_plan(
     from server.knowledge.app.knowledge_search import resolve_scope
     from server.observability.capture_consent import narrow_to
 
-    if continued:
-        # Neither a limit lowered since its first call nor the order rule refuses a page.
-        order, order_applied, listing = served or continued_order(input, "recent")
-    else:
-        source_filter.check_limits(top_k=input.top_k, sources=input.sources, kinds=input.kinds)
-        order, order_applied, listing = served or served_order(input)
+    if served is None:
+        # A page continues its first call's order: the order rule refuses none.
+        served = continued_order(input, "recent") if continued else served_order(input)
+    order, order_applied, listing = served
     sections = set(input.sections or SECTION_NAMES)
     # A live hit is undated and carries no tag: under a window, required or excluded tags
     # or a later page the live sources are not asked, nor under `reviewed_only`.

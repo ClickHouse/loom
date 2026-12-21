@@ -1,12 +1,13 @@
 """Which `search.query` sections a source filter, a query with no word and an order by
 date leave out, and in which order each section checks them: `filtered_out`, then
-`no_query`, then `order_recent`. A source filter with no section that applies it is
-refused before any read."""
+`no_query`, then `order_recent`. A source filter with no section that applies it, and a
+request past a limit, are refused before any read."""
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -15,7 +16,7 @@ from server.core.errors import ValidationError
 from server.knowledge.api.models_conversations import CONVERSATION_TOP_K_MAX
 from server.knowledge.app.source_filter import SourceSelection
 from server.memory.api.models_loom_search import SearchInput
-from server.memory.app.loom_search import fanout, plan
+from server.memory.app.loom_search import fanout, handler, plan
 from server.memory.app.loom_search.sections import SearchPlan
 from tests.unit._search_plan import plan_of, search_plan
 
@@ -204,19 +205,28 @@ def test_a_request_past_a_limit_is_refused_naming_its_setting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a `top_k`, or a list of sources or kinds, past its setting is served,
-    or the refusal does not name the field, the setting, its value and what was sent."""
+    at another time (`known_as_of`) too, or read before it is refused, or the refusal
+    does not name the field, the setting, its value and what was sent."""
+    from server.memory.app.search import past_time
     from server.settings import settings
 
+    async def unread(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a refused request was read")
+
+    monkeypatch.setattr(handler, "build_plan", unread)
+    monkeypatch.setattr(past_time, "search_at", unread)
     monkeypatch.setattr(settings, "search_sources_max", 2)
+    past = {"known_as_of": datetime(2026, 1, 5, tzinfo=UTC)}
     cases = [
         ({"top_k": settings.search_top_k_max + 1}, "top_k", "search_top_k_max"),
+        ({"top_k": settings.search_top_k_max + 1, **past}, "top_k", "search_top_k_max"),
         ({"sources": ["a", "b", "c"]}, "sources", "search_sources_max"),
         ({"kinds": ["a", "b", "c"]}, "kinds", "search_sources_max"),
     ]
     for fields, field, setting in cases:
         input = SearchInput(org="acme", namespace="home", query="deploy", **fields)
         with pytest.raises(ValidationError) as refused:
-            asyncio.run(plan.build_plan(input))
+            asyncio.run(handler.handle_search(input))
         detail = refused.value.to_detail()
         assert detail["reason"] == "limit_exceeded"
         assert (detail["field"], detail["setting"]) == (field, setting)

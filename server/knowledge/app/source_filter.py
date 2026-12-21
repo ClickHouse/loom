@@ -9,7 +9,7 @@ readable source has selects nothing and is not refused. A source's documents car
 `source:<name>` in its own namespace and `source-id:<id>` in its namespace's live mirror
 (`sources.home`). A registry row names no mirror, so the live mirrors of the selected
 mirrored sources' namespaces are read once, as the sync reads them
-(`mirrors.live_mirrors`). The filter keeps a row whose namespace and one of whose tags
+(`mirrors.homed_all`). The filter keeps a row whose namespace and one of whose tags
 make such a pair: a name is unique only in its namespace, so a tag alone would keep
 another namespace's source of that name. No source name reaches a statement. A source a
 worker paused is still selected: pausing stops its syncs, not its documents.
@@ -17,14 +17,13 @@ worker paused is still selected: pausing stops its syncs, not its documents.
 
 from __future__ import annotations
 
-import dataclasses
 import difflib
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from server.core.errors import NEAREST_SOURCES_MAX, LimitExceededError, unknown_source
 from server.knowledge.app import mirrors
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, has_home, home
+from server.knowledge.domain.sources import KnowledgeSource, has_home, home
 from server.knowledge.store import sources as store
 from server.settings import settings
 
@@ -83,30 +82,9 @@ async def resolve(
     def wanted(src: KnowledgeSource) -> bool:
         return (not named or src.name in named) and (not of_kind or src.kind in of_kind)
 
-    chosen = await _homed(org, [s for s in active if wanted(s)])
+    chosen = await mirrors.homed_all(org, [s for s in active if wanted(s)])
     homes = sorted({home(s) for s in chosen if has_home(s)})
     return SourceSelection(chosen, tuple(homes), frozenset(s.namespace for s in chosen))
-
-
-async def _homed(org: str, chosen: list[KnowledgeSource]) -> tuple[KnowledgeSource, ...]:
-    """`chosen`, each mirrored source naming its namespace's live mirror, where its copies
-    live (`mirrors.homed`), from one read for all of them; one in a namespace with no live
-    mirror is left without, so it holds no copy."""
-    namespaces = sorted({s.namespace for s in chosen if _unhomed(s)})
-    if not namespaces:
-        return tuple(chosen)
-    live = await mirrors.live_mirrors(org, namespaces)
-    return tuple(
-        dataclasses.replace(s, mirror=live[s.namespace])
-        if _unhomed(s) and s.namespace in live
-        else s
-        for s in chosen
-    )
-
-
-def _unhomed(src: KnowledgeSource) -> bool:
-    """A mirrored source that names no mirror, as its registry row reads."""
-    return src.access == MIRRORED_ACCESS and not src.mirror
 
 
 __all__ = ["SourceSelection", "check_limits", "resolve"]

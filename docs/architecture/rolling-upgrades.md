@@ -13253,16 +13253,20 @@ in ClickHouse as before.
      and named in `applied`, where N-1 refuses them with `ORDER_RECENT_NEEDS_LEXICAL`
      and `ORDER_RECENT_NO_RERANK`, which N no longer has. A cursor's digest gains the new
      fields only when they are set, so a cursor either build issued without them reads on
-     the other. A `search.query` that N orders by date names the page of its next
-     documents in `knowledge.cut.next`, a version 4 list in `loom.context_blobs` holding
-     the parked refs, the `knowledge.search` cursor and the scope's digest under the
-     caller's identity, which the erasure of a namespace or a user covers as it covers a
-     version 3 list. A reply cut to its budget parks its dropped hits in a version 4 list
-     too, one with no cursor when the search read no documents, so only a build that
-     reads a search by date serves its page. N-1 answers a version 4 page `page_expired`,
-     and the caller runs the search again. The page of a query with no word sends that
-     empty `query`, which N-1 refuses with 422 `VALIDATION_FAILED` on `query` before it
-     reads any list. After a rollback the lists expire after `search_page_ttl_s`.
+     the other, except for a search by date with `contains` whose query words are all
+     shorter than three bytes, such as `UI`: N-1 matches the literal alone and N the
+     short words too, so N lists fewer documents and each build refuses the other's
+     cursor with `CURSOR_FILTERS_CHANGED`. A `search.query` that N orders by date names
+     the page of its next documents in `knowledge.cut.next`, a version 4 list in
+     `loom.context_blobs` holding the parked refs, the `knowledge.search` cursor and the
+     scope's digest under the caller's identity, which the erasure of a namespace or a
+     user covers as it covers a version 3 list. A reply cut to its budget parks its
+     dropped hits in a version 4 list too, one with no cursor when the search read no
+     documents, so only a build that reads a search by date serves its page. N-1 answers
+     a version 4 page `page_expired`, and the caller runs the search again. The page of a
+     query with no word sends that empty `query`, which N-1 refuses with 422
+     `VALIDATION_FAILED` on `query` before it reads any list. After a rollback the lists
+     expire after `search_page_ttl_s`.
      `tests/unit/test_parked_recent.py` checks that N writes and serves a version 4 list,
      and the mixed-version gate checks N-1's answers to `sources`, to an empty `query`, to
      a hybrid search by date and to both pages (`search_filters_across`).

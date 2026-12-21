@@ -378,7 +378,8 @@ class SearchOutput(BaseModel):
     abstain_code: str | None = None
     # On a later page of a search ordered by date: true when a document it lists was
     # written, or its scope (namespaces, sources) changed, since the first page was read,
-    # so the pages may miss or repeat a document; false when neither. Absent otherwise.
+    # so the pages may miss or repeat a document; false when neither. Write times hold
+    # whole seconds, so a write in the second that page was read counts. Absent otherwise.
     set_changed: bool | None = None
     # The `memory.search` result plus the scoped repository's decisions, rendered as a
     # reader block, without the hits the calibration flagged below its threshold

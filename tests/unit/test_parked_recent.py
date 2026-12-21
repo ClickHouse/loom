@@ -197,12 +197,20 @@ def test_the_scope_digest_names_what_a_listing_reads() -> None:
 
 def test_the_change_check_reads_one_row_written_after_the_listing() -> None:
     """Fails when the check's statement does not bound the write time first, so it reads
-    partitions written before the listing, or reads more than one row."""
+    partitions written before the listing; when it misses a row written later in the
+    second the listing was read, which a write time of whole seconds stores as that
+    second; or when it reads more than one row."""
     sql, params = source_candidates.recent_statement(
-        ["org = {org:String}"], {"org": ORG}, page_k=1, written_after=LISTED, list_all=True
+        ["org = {org:String}"],
+        {"org": ORG},
+        page_k=1,
+        written_after=LISTED.replace(microsecond=700_000),
+        list_all=True,
     )
     prewhere = sql.split("PREWHERE", 1)[1].split("WHERE", 1)[0].strip()
-    assert prewhere == "created_at > {written:DateTime} AND ingested_at > {written:DateTime} AND 1"
+    assert prewhere == (
+        "created_at >= {written:DateTime} AND ingested_at >= {written:DateTime} AND 1"
+    )
     assert params["written"] == LISTED and params["page_k"] == 1
 
 
@@ -315,6 +323,72 @@ async def test_a_page_whose_refs_fill_top_k_keeps_the_cursor(
     assert len(page.knowledge["results"]) == 3
     [row] = blobs
     assert row["blob"]["cursor"] == CURSOR and row["blob"]["refs"] == []
+
+
+async def test_a_page_whose_run_past_the_cursor_fails_names_no_next_page(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """Fails when a page whose knowledge run past the cursor failed parks the same cursor
+    again and names it as the next page, so a caller following `cut.next` meets the
+    failure on every page, or when its coverage does not name the leg unavailable."""
+    _Listing(monkeypatch)
+
+    async def failed(plan_: Any, deadline: Any) -> tuple[dict[str, Any], Coverage]:
+        cov = Coverage(complete=False, summary="")
+        cov.legs.append(LegCoverage(leg="knowledge", state="unavailable", reason="TIMEOUT"))
+        section = {"results": [], "error": "the search timed out"}
+        return {"knowledge": section, fanout.SERVED_APPLIED: []}, cov
+
+    monkeypatch.setattr(fanout, "search_sections", failed)
+    page = await parked.search_query_recent_page(_call(), ("page/x", 0, _blob([])))
+    assert page is not None and page.coverage is not None
+    assert page._recent is not None and page._recent.cursor is None
+    assert "cut" not in page.knowledge and blobs == []
+    [knowledge] = [leg for leg in page.coverage.legs if leg.leg == "knowledge"]
+    assert (knowledge.state, knowledge.hits) == ("unavailable", 0)
+
+
+async def test_a_page_whose_refs_fail_keeps_the_documents_its_run_served(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """The read of a page's parked knowledge refs raises, and its run past the cursor
+    serves. Fails when the coverage names the leg unavailable with no hit beside the
+    documents the run served, or reads the page as complete."""
+    _Listing(monkeypatch)
+
+    async def raises(section: str, asked: Any, blob: Any, refs: Any) -> Any:
+        raise RuntimeError("the keyed read failed")
+
+    monkeypatch.setattr(parked, "_serve_section", raises)
+    with degradations.scoped() as notes:
+        page = await parked.search_query_recent_page(
+            _call(), ("page/x", 0, _blob([_ref("doc://a")]))
+        )
+    assert page is not None and page.coverage is not None
+    assert [h["source_uri"] for h in page.knowledge["results"]] == ["doc://z"]
+    [knowledge] = [leg for leg in page.coverage.legs if leg.leg == "knowledge"]
+    assert (knowledge.state, knowledge.hits) == ("partial", 1) and knowledge.reason
+    assert page.coverage.complete is False
+    assert any("page_section_unread" in note for note in notes)
+
+
+async def test_a_page_of_a_listing_that_searched_no_documents_plans_no_search(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """A listing whose first page could not resolve its knowledge scope, so its list
+    holds neither a cursor nor a scope. Fails when its page plans a search, a namespace
+    fan-out and source access reads whose answer it cannot use, or says whether the
+    listing changed."""
+    _Listing(monkeypatch)
+
+    async def no_plan(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a page with no cursor and no scope planned a search")
+
+    monkeypatch.setattr(plan, "build_plan", no_plan)
+    blob = {**_blob([_ref("doc://a")], cursor=None), "scope": ""}
+    page = await parked.search_query_recent_page(_call(), ("page/x", 0, blob))
+    assert page is not None and page.set_changed is None
+    assert [h["source_uri"] for h in page.knowledge["results"]] == ["doc://a"]
 
 
 async def test_a_page_says_when_its_listing_changed(
@@ -454,7 +528,7 @@ async def test_a_copy_written_since_the_first_page_changes_the_listing(
     request, read = _scoped(), ReadPlan(ORG)
     assert await parked_reads.written_since(request, read, LISTED) is True
     assert seen == [("recent", 1, LISTED, ((NS, "source:team-wiki"),))]
-    assert "created_at > {written:DateTime}" in statements[0]
+    assert "created_at >= {written:DateTime}" in statements[0]
     copies[0] = []
     assert await parked_reads.written_since(request, read, LISTED) is False
     read.failed = True
@@ -475,7 +549,7 @@ def test_the_mirror_pass_reads_only_copies_written_after_the_listing() -> None:
         written_after=LISTED,
     )
     prewhere = sql.split("PREWHERE", 1)[1].split("WHERE", 1)[0]
-    assert prewhere.strip().startswith("created_at > {written:DateTime}")
+    assert prewhere.strip().startswith("created_at >= {written:DateTime}")
     assert params["written"] == LISTED
 
 
@@ -534,12 +608,14 @@ async def test_a_page_reads_in_the_order_its_first_call_was_served_in(
 ) -> None:
     """A first call with no word and no filter, which an older build served by relevance.
     Fails when its memory page, its page of parked documents, or a later page of a listing
-    runs the order rule again and refuses it midway, or reads in another order; or when
-    the memory page skips its memory section as a query with no word, so it serves no
-    memory hit."""
+    runs the order rule again and refuses it midway, or reads in another order; when the
+    memory page is refused for a `top_k` past a setting lowered since its first call; or
+    when the memory page skips its memory section as a query with no word, so it serves
+    no memory hit."""
     from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+    from server.settings import settings
 
-    asked = SearchInput(org=ORG, namespace=NS, query="?", sections=["memory"])
+    asked = SearchInput(org=ORG, namespace=NS, query="?", sections=["memory"], top_k=20)
     refs_page = parked._knowledge_input(asked, {"v": parked.PAGE_VERSION_REFS})
     assert refs_page.order == "relevance"
     listing = parked._knowledge_input(_call(), {"v": parked.PAGE_VERSION_RECENT})
@@ -566,6 +642,7 @@ async def test_a_page_reads_in_the_order_its_first_call_was_served_in(
         assert (inp.query, inp.page) == ("?", "page/x@0")
         return MemorySearchOutput(results=[hit], embedding_model="fake", term_leg="empty")
 
+    monkeypatch.setattr(settings, "search_top_k_max", 10)
     monkeypatch.setattr(parked, "read_page", read)
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", fan_out)
     monkeypatch.setattr(plan, "repo_namespace_in_scope", nothing)
@@ -616,4 +693,4 @@ async def test_a_later_page_of_a_listing_is_not_refused_by_a_lowered_limit(
     built = await plan.build_plan(leg, cursor=CURSOR, continued=True)
     assert (built.order, built.order_applied, resolved) == ("recent", None, [False])
     with pytest.raises(LimitExceededError):
-        await plan.build_plan(leg)
+        await handler.handle_search(leg)

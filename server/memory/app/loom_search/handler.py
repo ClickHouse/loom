@@ -17,6 +17,7 @@ from server.core.read_envelope import (
 )
 from server.core.request_work import mirror_marked
 from server.knowledge.app import bm25 as knowledge_bm25
+from server.knowledge.app import source_filter
 from server.knowledge.domain.search_match import check_every_token
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
@@ -107,11 +108,17 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     if input.match == "all":
         check_every_token(knowledge_bm25.tokenize(input.query))
     # A page continues the call that parked it in the order that call was served in, and
-    # runs no order rule: the build that served it may have taken a query with no word and
-    # no filter, which any other call is refused for. A memory page continues a search by
-    # relevance, the one order that searches memory, whatever words its query holds; a
-    # listing's page continues one by date (`parked.search_query_recent_page`).
-    served = continued_order(input, "relevance") if input.page.strip() else served_order(input)
+    # runs neither the limits nor the order rule: a setting may have been lowered since,
+    # and the build that served it may have taken a query with no word and no filter,
+    # which any other call is refused for. A memory page continues a search by relevance,
+    # the one order that searches memory, whatever words its query holds; a listing's
+    # page continues one by date (`parked.search_query_recent_page`). A first call is
+    # checked here, before the short path of a time field too.
+    if input.page.strip():
+        served = continued_order(input, "relevance")
+    else:
+        source_filter.check_limits(top_k=input.top_k, sources=input.sources, kinds=input.kinds)
+        served = served_order(input)
     # A time field reads the version history of the addressed namespace by its own
     # short path: nothing below serves a request that carries one.
     instants = past_time.instants_of(

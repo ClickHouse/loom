@@ -309,8 +309,10 @@ An answer names the call that reads more in a `next`, which a client makes as it
   `top_k`. Its page lists the next ones, newest first, past `top_k` to the end. A reply cut to its budget names one
   `cut.next` instead, which reads the hits it left out and then the next documents. A later page answers
   `set_changed: true` when a document it lists was written, a mirrored copy among them, or the sources and namespaces it
-  reads changed, since the first page: the pages may then miss or repeat a document. A source removed since the first
-  page is no longer listed, and its name is not refused.
+  reads changed, since the first page: the pages may then miss or repeat a document. Write times hold whole seconds, so
+  a write in the second the first page was read counts. A source removed since the first page is no longer listed, and
+  its name is not refused. A page whose search past the last document listed fails names no next page, and its
+  coverage names the documents unavailable: run the search again.
 
 A page is readable for `LOOM_SEARCH_PAGE_TTL_S` seconds (1,800 by default), and only by the caller who made it. A page
 that is unknown, expired or made by another caller answers no hits with `abstain_code: "page_expired"` and runs no
