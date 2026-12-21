@@ -1049,17 +1049,16 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     inference faster can still keep its order. Waiting on that chance, it would keep
     other searches from the wait. A search the rate refuses starts no inference, which
     would end past its deadline or its fixed cut less 500 ms and hold the slot from the
-    next search. A search that finds the slot free starts its inference whatever the
-    rate, so the rate stays current. An alias slower than the rerank timeout fails as
-    such. When its caller cuts it first (a `code.search` stage or fan-out, a
-    `context.pack` section, memory search's re-read and retry, an assistant tool call),
-    the caller stops waiting with no provider failure, and the inference runs on and
-    holds the slot until it ends. Only the checks the search makes before the inference
-    stop it. When its caller's cut is already due, it starts none and names `busy` in
-    `degraded`. When its text at the rate fits the time from the rerank's call to its
-    deadline (below) but not the time left, it starts none and names
-    `rerank:local: input_order_kept (timeout spent before inference)`. Neither counts a
-    provider failure.
+    next search. A search that finds the slot free starts its inference, so the rate
+    stays current, unless its caller's cut is already due (`busy` in `degraded`) or the
+    checks before the inference left less time than the rate needs
+    (`rerank:local: input_order_kept (timeout spent before inference)`). The second
+    applies only when the time from the rerank's call to its deadline (below) would have
+    been enough. Neither counts a provider failure. An alias slower than the rerank
+    timeout fails as such. When its caller cuts the search before the inference ends (a
+    `code.search` stage or fan-out, a `context.pack` section, memory search's re-read
+    and retry, an assistant tool call), the caller stops waiting with no provider
+    failure, and the inference runs on and holds the slot until it ends.
   - **The cut.** A search's deadline is its rerank timeout from the rerank's call, so
     the checks it makes before the inference count against it. In `code.search` it is
     what `deadline_ms` leaves the stage when that ends first. That deadline cuts the
