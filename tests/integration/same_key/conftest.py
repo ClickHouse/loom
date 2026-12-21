@@ -24,6 +24,17 @@ def org() -> str:
     return unique_org("same-key")
 
 
+@pytest.fixture(autouse=True)
+async def legacy_links(org: str, ch: Any) -> None:
+    """The cases here read their namespace as before the relink sweep, as a namespace
+    that held links before its link format was recorded reads: a namespace this build
+    writes first is read under the support test from its first write on
+    (`test_graph_born_keyed.py`)."""
+    from tests.integration.same_key._rows import _legacy_namespace
+
+    await _legacy_namespace(org)
+
+
 @pytest.fixture
 def newest_wins(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.app import projections

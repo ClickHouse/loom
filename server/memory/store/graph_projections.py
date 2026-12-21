@@ -5,14 +5,15 @@ process, in the store of the deployment's authority.
 authority: a projection is a row keyed by a random token, deleted at its end whatever its
 begin answered, and a namespace's writes raise its `generation` by one, stamped by the
 Postgres clock (docs/architecture/rolling-upgrades.md, "The entity graph's marks in
-Postgres").
+Postgres"); its link format is the row's `link_format`, set once.
 
 `loom.graph_projections` (`KeeperLayout`) under the ClickHouse authority: every stamp is
 the ClickHouse server's clock (`now64(3)`), so no Loom host's clock decides when a walk
 is stale or when a row goes stale. The table is a KeeperMap: a projection holds one of
 `SLOTS` keys of its namespace, claimed by a strict INSERT and deleted at its end, or left
 to go stale when its begin is uncertain; one more key holds the namespace's last graph
-write, raised by a version-checked UPDATE. A walk reads only its namespace's keys, by
+write, raised by a version-checked UPDATE, and one its link format, claimed once by a
+strict INSERT. A walk reads only its namespace's keys, by
 primary key, from the one Keeper every replica shares (read-after-write across replicas
 needs the Keeper's `quorum_reads`: docs/architecture/clickhouse.md).
 """
@@ -39,6 +40,13 @@ SLOTS = 32
 # Tries of a version-checked raise that loses to a concurrent one.
 _RAISE_TRIES = 8
 _SEP = "\x1f"
+
+# A namespace's link format: the format every row link of it has had since its first
+# one, or `LEGACY` when it held links before its format was recorded. `LINK_FORMAT` is
+# links that carry their row's sort key (`191_graph_link_row_key.sql`); a later format
+# takes the next number, and a namespace recorded at an older one reads as `LEGACY`.
+LINK_FORMAT = 1
+LEGACY = 0
 
 
 @dataclass(frozen=True)
@@ -106,6 +114,26 @@ class KeeperLayout:
     @staticmethod
     def _write_key(org: str, namespace: str) -> str:
         return f"{org}{_SEP}{namespace}{_SEP}w"
+
+    @staticmethod
+    def _format_key(org: str, namespace: str) -> str:
+        return f"{org}{_SEP}{namespace}{_SEP}f"
+
+    # The link format is stored one up in `finished`: a key at 0 is a projection in
+    # flight, which the stale-slot sweep deletes (`leases`).
+    _FORMAT = f"SELECT finished FROM {TABLE} WHERE token = {{token:String}}"
+
+    async def link_format(self, ch: _CHClient, org: str, namespace: str) -> int | None:
+        row = await ch.query_one(self._FORMAT, {"token": self._format_key(org, namespace)})
+        return int(row["finished"]) - 1 if row else None
+
+    async def claim_link_format(self, ch: _CHClient, org: str, namespace: str, value: int) -> int:
+        """A strict insert: of two claims the first wins, and the other reads its value."""
+        key = self._format_key(org, namespace)
+        if await self._insert(ch, org, namespace, key, finished=value + 1):
+            return value
+        found = await self.link_format(ch, org, namespace)
+        return LEGACY if found is None else found
 
     async def _read(self, ch: _CHClient, org: str, namespace: str) -> tuple[datetime, list[Any]]:
         keys = [self._slot(org, namespace, i) for i in range(SLOTS)]
@@ -302,6 +330,25 @@ class PostgresLayout:
         if unique:
             await pg.execute(self._NOTE, [o for o, _ in unique], [n for _, n in unique])
 
+    _FORMAT = "SELECT link_format FROM loom.graph_writes WHERE org = $1 AND namespace = $2"
+    # A namespace with no write yet gets its row at generation 0, which a snapshot reads
+    # as before its first write; the write that claimed raises it.
+    _CLAIM_FORMAT = """
+        INSERT INTO loom.graph_writes AS w (org, namespace, generation, written_at, link_format)
+        VALUES ($1, $2, 0, clock_timestamp(), $3)
+        ON CONFLICT (org, namespace) DO UPDATE
+        SET link_format = coalesce(w.link_format, EXCLUDED.link_format)
+        RETURNING link_format
+    """
+
+    async def link_format(self, org: str, namespace: str) -> int | None:
+        row = await pg.fetchrow(self._FORMAT, org, namespace)
+        return None if row is None or row["link_format"] is None else int(row["link_format"])
+
+    async def claim_link_format(self, org: str, namespace: str, value: int) -> int:
+        row = await pg.fetchrow(self._CLAIM_FORMAT, org, namespace, value)
+        return int(row["link_format"])
+
     async def snapshot(self, org: str, namespace: str, *, stale_s: float) -> Snapshot:
         row = await pg.fetchrow(self._SNAPSHOT, org, namespace, float(stale_s))
         return Snapshot(
@@ -360,6 +407,23 @@ async def snapshot(
     if pg.enabled():
         return await _pg_layout.snapshot(org, namespace, stale_s=stale_s)
     return await _layout.snapshot(ch or _default_client(), org, namespace, stale_s=stale_s)
+
+
+async def link_format(org: str, namespace: str, *, ch: _CHClient | None = None) -> int | None:
+    """The namespace's recorded link format (`LINK_FORMAT`, `LEGACY`), None for none."""
+    if pg.enabled():
+        return await _pg_layout.link_format(org, namespace)
+    return await _layout.link_format(ch or _default_client(), org, namespace)
+
+
+async def claim_link_format(
+    org: str, namespace: str, value: int, *, ch: _CHClient | None = None
+) -> int:
+    """Record `value` as the namespace's link format unless one is recorded: the one
+    recorded, which every claim of the namespace answers alike."""
+    if pg.enabled():
+        return await _pg_layout.claim_link_format(org, namespace, value)
+    return await _layout.claim_link_format(ch or _default_client(), org, namespace, value)
 
 
 def _reset_for_tests() -> None:

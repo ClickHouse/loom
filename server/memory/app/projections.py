@@ -33,7 +33,7 @@ from server.identity.domain.ontology_notes import named_set
 from server.identity.domain.relation_map import IDENTITY
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app import conflicts as _conflicts
-from server.memory.app import graph_write_marks
+from server.memory.app import graph_support, graph_write_marks
 from server.memory.app.projection_errors import TriplesInsertFailed, TriplesRepairFailed
 from server.memory.domain.graph_quality import (
     MAX_TRIPLES_PER_ROW,
@@ -225,6 +225,7 @@ async def write_entity_edges(
         # once its UPDATE is queued (`end_edges`). Waited, so they are readable when the
         # edges go in; a replay's repeat collapses in the ReplacingMergeTree.
         if edge_rows:
+            await graph_support.claim(input.org, input.namespace, ch=ch)
             await ch.insert("loom.entity_edge_rows", edge_rows, settings=async_insert_settings())
         await asyncio.gather(
             ch.insert(
@@ -597,6 +598,8 @@ async def write_entity_triples(
     order_ended_before_dated(triples, ended)
 
     if inserted_at is None:
+        if triple_rows:
+            await graph_support.claim(input.org, input.namespace, ch=ch)
         try:
             await _insert_triples(
                 triples, triple_memories, triple_rows, dedup_token=dedup_token, ch=ch

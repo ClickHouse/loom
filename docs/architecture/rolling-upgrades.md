@@ -19916,6 +19916,31 @@ in ClickHouse as before.
      `tests/unit/test_memory_code_plane_reads.py` checks N's side; the mixed-version gate
      does not check this rule.
 
+825. **A namespace's graph link format** (`164_graph_writes_link_format.sql` under the
+     Postgres authority; one more key per namespace in `loom.graph_projections` under
+     the ClickHouse authority, with no migration): before its first row link into a
+     namespace, N records the namespace's link format once, `LINK_FORMAT` when it holds
+     no key link or row link yet and `LEGACY` when it does
+     (`server/memory/app/graph_support.py`), and N's graph reads gated by rules 126 and
+     199 test a namespace at `LINK_FORMAT` against its rows before a `graph_relink`
+     sweep has gone past it. The premise is that no build writing a link without its
+     row's sort key serves beside N: keyed links come with rule 199's migration, which
+     no 1.4 build carries, and the first release after 1.4 is a full stop. N-1 never
+     reads the key or the column, writes keyed links, and reads a namespace as before
+     the sweep until the sweep has gone past it, as it did; a namespace N-1 wrote first
+     during a rollout holds links when N claims it, so it is `LEGACY` and waits for the
+     sweep. The KeeperMap key stores the format one up in `finished`, so the sweep of
+     stale projection slots, which deletes keys at 0, leaves it. Under the Postgres
+     authority the claim inserts the namespace's `loom.graph_writes` row at generation
+     0 when it has none, which a walk reads as before the namespace's first write, and
+     sets `link_format` only where it is NULL. A format N does not know reads as
+     `LEGACY`. A rollback leaves the key and the column: N-1 ignores both.
+     `tests/integration/test_graph_born_keyed.py` checks the reads, the race of two
+     first writes and that a relink pass finds nothing to link or key in a namespace N
+     recorded at `LINK_FORMAT`, `tests/unit/test_graph_projections_layouts.py` each
+     authority's statements, and `tests/unit/test_graph_relink_plan.py` the gate and the
+     claim; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

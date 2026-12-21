@@ -1233,10 +1233,22 @@ for a pair a row's key names and the row does not hold, is no value of the row: 
 row of the key name would stand behind a pair it never named. So a pair that only a
 value written before rows were linked named is not read at a past time when that value
 was replaced before the worker linked its row. A namespace is read this way once a
-sweep of the relink worker that keys links has gone past it (`graph_support.applies`,
+sweep of the relink worker that keys links has gone past it (`graph_support.swept`,
 read from the furthest of the worker's newest `loom.worker_status` rows and kept per
-process); before that it follows every open pair. A read of that row that fails fails the walk or the path, and the next
-one reads it again: a row that could not be read never answers as before the sweep.
+process), or from its first link when every link of it carries its row's key
+(`graph_support.born_keyed`); before either it follows every open pair. The write path
+records a namespace's link format once, before its first row link
+(`graph_support.claim`): the current format when the namespace holds no key link or row
+link yet, legacy when it does. Every link this build writes carries its row's key, and
+no build that writes one without it serves beside this one
+([rolling upgrades](rolling-upgrades.md), rule 825), so a namespace recorded at the
+current format needs no sweep. Of two first writes the first claim wins. A claim that fails records nothing,
+and the next write claims again. The format is one more key in `loom.graph_projections`
+under the ClickHouse authority and `link_format` on the namespace's `loom.graph_writes`
+row under the Postgres authority, and a process keeps a recorded format for good and the
+absence of one for 30 seconds. A legacy namespace waits for the sweep. A read of the
+cursor row or of the format that fails fails the walk or the path, and the next one
+reads it again: a row that could not be read never answers as before the sweep.
 A pass queues a status row with its cursor, dropped if its insert fails, and the table
 keeps a row for 30 days. A pass whose loop handed it no cursor reads the stored one
 before it starts a sweep at zero, and fails when that read fails: a cursor that could

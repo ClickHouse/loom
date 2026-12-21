@@ -339,6 +339,117 @@ async def test_a_cursor_that_cannot_be_read_raises_and_is_read_again_by_the_next
     assert reads == [plan.WORKER, plan.WORKER]
 
 
+class _Formats:
+    """The link formats recorded (`graph_projections`), and the reads of them."""
+
+    def __init__(self, **recorded: int) -> None:
+        self.recorded = dict(recorded)
+        self.reads: list[str] = []
+        self.claims: list[tuple[str, int]] = []
+
+    async def link_format(self, org: str, namespace: str, **_: object) -> int | None:
+        self.reads.append(namespace)
+        return self.recorded.get(namespace)
+
+    async def claim(self, org: str, namespace: str, value: int, **_: object) -> int:
+        self.claims.append((namespace, value))
+        return self.recorded.setdefault(namespace, value)
+
+
+@pytest.fixture
+def formats(monkeypatch: pytest.MonkeyPatch) -> _Formats:
+    from server.memory.store import graph_projections
+
+    async def no_sweep(worker: str, **_: object) -> list[str]:
+        return []
+
+    fake = _Formats()
+    monkeypatch.setattr(status_store, "read_resume_cursors", no_sweep)
+    monkeypatch.setattr(graph_projections, "link_format", fake.link_format)
+    monkeypatch.setattr(graph_projections, "claim_link_format", fake.claim)
+    return fake
+
+
+@pytest.mark.relink_cursor
+async def test_a_namespace_keyed_from_its_first_link_is_gated_before_any_sweep(
+    formats: _Formats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a namespace recorded at the current link format reads as before the
+    # sweep, one that is legacy, at a format this build does not know or unrecorded
+    # does not, or a recorded format is read again.
+    from server.memory.store import graph_projections
+
+    formats.recorded.update(born=graph_projections.LINK_FORMAT, old=graph_projections.LEGACY)
+    formats.recorded["later"] = graph_projections.LINK_FORMAT + 1
+    assert await graph_support.applies("acme", "born")
+    assert not await graph_support.applies("acme", "old")
+    assert not await graph_support.applies("acme", "later")
+    assert not await graph_support.applies("acme", "none")
+    for _ in range(2):
+        assert await graph_support.applies("acme", "born")
+        assert not await graph_support.applies("acme", "old")
+    assert formats.reads == ["born", "old", "later", "none"]
+
+    # A namespace with none recorded is read again once the refresh period passed.
+    formats.recorded["none"] = graph_projections.LINK_FORMAT
+    assert not await graph_support.applies("acme", "none")
+    monkeypatch.setattr(graph_support, "_REFRESH_SECONDS", 0.0)
+    assert await graph_support.applies("acme", "none")
+
+
+@pytest.mark.relink_cursor
+async def test_a_first_write_claims_the_format_the_namespaces_links_allow_once(
+    formats: _Formats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a namespace that holds links is claimed keyed, an empty one is not, or a
+    # process probes or claims a namespace whose format it already read.
+    from server.memory.store import graph_projections
+    from server.memory.store import graph_relink as relink_store
+
+    held = {"old": True, "new": False}
+    probes: list[str] = []
+
+    async def holds_links(ch: object, *, org: str, namespace: str) -> bool:
+        probes.append(namespace)
+        return held[namespace]
+
+    monkeypatch.setattr(relink_store, "holds_links", holds_links)
+    for _ in range(2):
+        await graph_support.claim("acme", "old", ch=object())
+        await graph_support.claim("acme", "new", ch=object())
+    assert formats.claims == [
+        ("old", graph_projections.LEGACY),
+        ("new", graph_projections.LINK_FORMAT),
+    ]
+    assert probes == ["old", "new"]
+    assert await graph_support.applies("acme", "new")
+    assert not await graph_support.applies("acme", "old")
+    assert formats.reads == ["old", "new"]  # the claims' reads; applies read nothing
+
+
+@pytest.mark.relink_cursor
+async def test_a_claim_that_fails_records_nothing_and_the_next_write_claims_again(
+    formats: _Formats, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Fails when a claim that could not reach the store fails the write, or leaves the
+    # namespace read as keyed, or is never tried again.
+    from server.memory.store import graph_relink as relink_store
+
+    tries: list[str] = []
+
+    async def holds_links(ch: object, *, org: str, namespace: str) -> bool:
+        tries.append(namespace)
+        if len(tries) == 1:
+            raise ConnectionError("store down")
+        return False
+
+    monkeypatch.setattr(relink_store, "holds_links", holds_links)
+    await graph_support.claim("acme", "n", ch=object())
+    assert "acme/n not recorded: ConnectionError" in caplog.text and formats.claims == []
+    await graph_support.claim("acme", "n", ch=object())
+    assert len(tries) == 2 and len(formats.claims) == 1
+
+
 async def test_the_cursor_read_raises_where_a_loops_read_starts_afresh() -> None:
     # Fails when the read a graph read's switch and the relink pass use swallows a
     # store that cannot answer, or when a worker's loop stops starting afresh on one.

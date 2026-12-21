@@ -29,9 +29,15 @@ class _Keeper:
         self.lose_raises = 0
         self.fail_insert: Exception | None = None
 
-    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def query_one(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
         if "system.tables" in sql:
             return {"engine": "KeeperMap"}
+        if "token = {token:String}" in sql:  # one key, by primary key
+            key = (params or {})["token"]
+            self.reads.append([key])
+            return {"finished": self.keys[key][1]} if key in self.keys else None
         assert "token IN {tokens:Array(String)}" in sql  # by key, never a scan
         tokens = (params or {})["tokens"]
         self.reads.append(tokens)
@@ -155,6 +161,24 @@ async def test_a_keeper_snapshot_reads_the_slots_and_the_write() -> None:
     assert len(ch.reads[0]) == gp.SLOTS + 1
 
 
+@pytest.mark.asyncio
+async def test_a_keeper_link_format_is_claimed_once_and_never_stored_as_a_slot_in_flight() -> None:
+    # Fails when a second claim overwrites the first, answers its own value, or a format
+    # is stored at 0, which the sweep of stale slots deletes.
+    ch = _Keeper()
+    assert await gp.link_format("o", "n", ch=ch) is None
+    assert await gp.claim_link_format("o", "n", gp.LINK_FORMAT, ch=ch) == gp.LINK_FORMAT
+    assert await gp.claim_link_format("o", "n", gp.LEGACY, ch=ch) == gp.LINK_FORMAT
+    assert await gp.link_format("o", "n", ch=ch) == gp.LINK_FORMAT
+    assert ch.keys["o\x1fn\x1ff"][1] == gp.LINK_FORMAT + 1
+    assert await gp.claim_link_format("o", "m", gp.LEGACY, ch=ch) == gp.LEGACY
+    assert ch.keys["o\x1fm\x1ff"][1] > 0
+    assert ch.sql == ["INSERT", "INSERT", "INSERT"]
+    # A walk's snapshot reads its slots and its write key, never the format key.
+    await gp.snapshot("o", "n", stale_s=15, ch=ch)
+    assert "o\x1fn\x1ff" not in ch.reads[-1]
+
+
 class _Postgres:
     """Records each pooled statement and its arguments."""
 
@@ -255,6 +279,27 @@ async def test_a_postgres_snapshot_reads_the_clock_the_generation_and_the_live_t
     postgres.row = {"now": NOW, "generation": None, "written_at": None, "busy": []}
     snap = await gp.snapshot("o", "n", stale_s=15)
     assert (snap.generation, snap.written, snap.busy) == (0, None, frozenset())
+
+
+@pytest.mark.asyncio
+async def test_a_postgres_link_format_is_set_once_on_the_namespaces_write_row(
+    postgres: _Postgres,
+) -> None:
+    # Fails when a claim overwrites a recorded format, raises the write generation, or a
+    # namespace with no format recorded reads as one.
+    postgres.row = {"link_format": gp.LINK_FORMAT}
+    assert await gp.claim_link_format("o", "n", gp.LEGACY) == gp.LINK_FORMAT
+    [(sql, args)] = postgres.calls
+    assert args == ("o", "n", gp.LEGACY)
+    assert "VALUES ($1, $2, 0, clock_timestamp(), $3)" in sql
+    assert "SET link_format = coalesce(w.link_format, EXCLUDED.link_format)" in sql
+    assert "generation = " not in sql.split("ON CONFLICT")[1]
+    postgres.row = {"link_format": None}
+    assert await gp.link_format("o", "n") is None
+    assert postgres.calls[-1] == (
+        "SELECT link_format FROM loom.graph_writes WHERE org = $1 AND namespace = $2",
+        ("o", "n"),
+    )
 
 
 @pytest.mark.asyncio
