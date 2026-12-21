@@ -21,7 +21,7 @@ from typing import Any, Final, NamedTuple
 
 from server.auth import authz, machines
 from server.auth import context as auth_context
-from server.core import ch
+from server.core import ch, governance_journal
 from server.core.errors import HoldsUnreadableError, OverloadedError
 from server.core.logging_config import log_value
 from server.erasure.domain.held_scope import ERASABLE_PAGE, FilterOverflow
@@ -733,12 +733,13 @@ async def _attempt(
     """One run of `page`: the documents its runner left and whether it asked for an
     index rebuild; None when the runner failed, which leaves every row waiting.
     FilterOverflow passes through."""
+    docs = [str(r["source_uri"]) for r in page]
     due: set[str] = set()
     token = _INDEX_DUE.set(due)
     try:
-        await runner.run(
-            org, namespace, [str(r["source_uri"]) for r in page], erasure_id=erasure_id, rows=page
-        )
+        # The erasure's record covers what its release deletes, as it covers its saga's.
+        with governance_journal.journalled_by("erasure.request"):
+            await runner.run(org, namespace, docs, erasure_id=erasure_id, rows=page)
         left: set[str] = set()
     except ReleaseLeft as e:
         left = set(e.left)
@@ -788,7 +789,9 @@ async def _rebuild(
         by_writer[str(r["user_id"]) if r["scope_type"] == "user_id" else ""].append(r)
     left: set[tuple[str, str]] = set()
     try:
-        await saga_steps.rebuild_document_index(org, [namespace])
+        # A step of the released erasures, as their runners' are (`_attempt`).
+        with governance_journal.journalled_by("erasure.request"):
+            await saga_steps.rebuild_document_index(org, [namespace])
         for user_id, rs in by_writer.items():
             uris = sorted({str(r["source_uri"]) for r in rs})
             counts = await store.released_vectors_left(org, namespace, uris, user_id=user_id)

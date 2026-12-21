@@ -97,6 +97,7 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.datasets:forget_snapshot": "knowledge.reingest",
     "server.knowledge.store.discussion_turns:delete_revisions": "knowledge.reingest",
     "server.knowledge.store.document_drafts:delete": "erasure.request",
+    "server.knowledge.store.document_purge:_purge_retracted": "knowledge.source.held",
     "server.knowledge.store.document_purge:_purge_slice": "knowledge.document_purge",
     "server.knowledge.store.gaps:delete_build": "erasure.fence",
     "server.knowledge.store.gaps:delete_builds": "knowledge.gaps_off",

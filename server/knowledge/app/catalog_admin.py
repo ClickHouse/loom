@@ -491,6 +491,22 @@ async def cards_of(
     return out
 
 
+async def repository_summaries(
+    org: str, namespace: str, card_keys: Sequence[str], *, op: str
+) -> dict[str, SourceCardSummary] | None:
+    """{card key: the card as a list shows it} of the repository sets `card_keys` of
+    `namespace` (`repo:<id>`, no source id), a set with no card answering the blank one;
+    None when the cards could not be read."""
+    if not card_keys:
+        return {}
+    try:
+        rows = await catalog_store.read_shown_cards(org, namespace, [(k, "") for k in card_keys])
+    except Exception as e:  # noqa: BLE001 — the cards must not fail the sets' answer
+        degradations.partial(op, "cards_unread", e)
+        return None
+    return {k: summary_for(_fields(rows.get((k, ""))), admin=False) for k in card_keys}
+
+
 async def _tags_pending(
     srcs: Sequence[KnowledgeSource], rows: Mapping[str, Mapping[str, Any] | None], *, op: str
 ) -> dict[str, bool]:
