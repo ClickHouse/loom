@@ -2131,10 +2131,10 @@ class ProviderRefusedError(LoomServerError):
     (`EmbedderKeyMissing`), or the `local` embedder lacks its `fastembed` package
     (`EmbedderExtraMissing`), and nothing was sent. Every later call fails the same way
     until an operator fixes the key, the package or the model name, so a resend changes
-    nothing. `provider` and `model`
-    name the call, `provider_status` is what the provider answered and `provider_code` the
-    error code its body gave, each left out when there is none; the message never carries
-    the provider's own text, which can quote part of the key."""
+    nothing. `provider` and `model` name the call, `provider_status` is what the provider
+    answered and `provider_code` the error code its body gave, each left out when there is
+    none; the message never carries the provider's own text, which can quote part of the
+    key."""
 
     code = "PROVIDER_REFUSED"
     status_code = 503

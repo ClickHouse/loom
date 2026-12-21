@@ -1345,11 +1345,14 @@ def _doctor_models_served() -> _Served:
     embedder and which keys it holds; no key's value leaves this function. Read whatever
     the environment's embedder is, as the saved one replaces it. Where the gateway check
     refuses the saved configuration the server keeps the environment's settings, holds
-    model work and starts without the embedder check, so they are graded as served."""
+    model work and starts without the embedder check, so they are graded as served. That
+    check reads live settings, so the deployment's runtime overrides are adopted first
+    (`_doctor_tier_failures`), whichever doctor line asks first, as the server reads them."""
     from server.insights.app.provider_credentials import open_configuration
     from server.insights.app.provider_runtime import gateway_refusal, setup_embedder
     from server.insights.domain.provider_setup import saved_configuration
 
+    _doctor_tier_failures()  # first: it adopts the runtime overrides
     rows = _doctor_saved_configurations()
     if isinstance(rows, str):
         return _Served(None, unread=rows)

@@ -152,22 +152,34 @@ def test_the_local_embedder_without_fastembed_refuses_naming_the_extra(
     assert any("fastembed" in r.getMessage() for r in caplog.records if r.levelno == logging.ERROR)
 
 
-@pytest.mark.parametrize("model", ["local", "local:bge-base"])
+@pytest.mark.parametrize(
+    ("provider", "model"),
+    [("", "local"), ("", "local:bge-base"), ("local", "BAAI/bge-small-en-v1.5")],
+)
 def test_an_embedding_call_without_fastembed_refuses_as_the_boot_does(
-    monkeypatch: pytest.MonkeyPatch, fastembed_installed: Callable[[bool], None], model: str
+    monkeypatch: pytest.MonkeyPatch,
+    fastembed_installed: Callable[[bool], None],
+    provider: str,
+    model: str,
 ) -> None:
     """Building the local embedder without its package raises the boot's refusal, answered
     PROVIDER_REFUSED and printed by a `loom` command as one line with exit 2, as a missing
     key is. Fails with the build checking the keys alone (an ImportError from the
-    embedder's constructor)."""
+    embedder's constructor), and, for a local provider's model named otherwise, with the
+    refusal naming the stored label `local` where the boot names the configured model."""
     from server.cli.dispatch import one_line_exit
 
+    monkeypatch.setattr(settings, "embedding_provider", provider)
     monkeypatch.setattr(settings, "embedding_model", model)
     fastembed_installed(False)
     embedder.reset()
     with pytest.raises(embedder.EmbedderExtraMissing) as refused:
         embedder.get_embedder()
-    assert str(refused.value) == str(boot.embedder_refusal())
+    boot_refusal = boot.embedder_refusal()
+    assert boot_refusal is not None
+    assert str(refused.value) == str(boot_refusal)
+    assert refused.value.extra == boot_refusal.extra
+    assert refused.value.extra["model"] == model
     assert "local-embedder extra" in str(refused.value)
     assert one_line_exit(refused.value) == (2, str(refused.value))
 

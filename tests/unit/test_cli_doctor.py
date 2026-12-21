@@ -535,6 +535,32 @@ def test_a_saved_configuration_the_gateway_refuses_is_graded_as_the_server_holds
 
 
 @pytest.mark.doctor_models_read
+def test_a_saved_configuration_a_runtime_override_lets_through_is_graded_as_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gateway check reads live settings, such as `model_endpoint_insecure_allowed`, which
+    the server reads with the deployment's runtime overrides. Fails when the doctor grades
+    the saved configuration, as its session line does first, before it adopts them
+    (`_doctor_tier_failures`): the configuration the server applies would read as refused."""
+    from server.cli import doctor
+    from server.settings import settings
+
+    client = _ConfigurationCH([_saved_row(monkeypatch)])
+    _keyless_environment(monkeypatch, client)
+    adopted: list[bool] = []
+    monkeypatch.setattr(doctor, "_doctor_tier_failures", lambda: adopted.append(True))
+    monkeypatch.setattr(
+        type(settings),
+        "gateway_refusal",
+        lambda self, values, **_: "" if adopted else "the endpoint is plain HTTP",
+    )
+
+    served = doctor._doctor_models_served()
+    assert adopted
+    assert (served.models_served, served.refused) == (False, "")
+
+
+@pytest.mark.doctor_models_read
 @pytest.mark.parametrize(
     ("model", "key"),
     [

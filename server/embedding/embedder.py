@@ -292,8 +292,8 @@ def embedder_refused(
     (`saved_embedder_gap`'s cause and fix), as the environment's key does not replace one
     it saves empty, and from `embedder_gap` otherwise. Building the served model raises it
     (`_served`), and the boot refuses with it (`boot.embedder_refusal`), each passing the
-    saved embedder it grades. A model whose key is missing is its stored label too:
-    `served_model_label` changes only a fake or local model's name."""
+    saved embedder it grades and naming the configured model, not its stored label
+    (`served_model_label`, which reads `local` for a local provider's other names)."""
     if saved is not None and (gap := saved_embedder_gap(saved)) is not None:
         _, cause, fix = gap
         message = f"{cause[:1].upper()}{cause[1:]}. {fix}"
@@ -385,15 +385,15 @@ def served_model_label(name: str) -> str:
 
 
 def _served(name: str) -> Embedder:
-    name = served_model_label(name)
-    provider = provider_for(name)
+    label = served_model_label(name)
+    provider = provider_for(label)
     if (reason := cannot_embed(provider)) is not None:
         raise embedder_refused(name, provider, reason, applied_saved_embedder())
     if provider == "fake":
         from server.embedding.fake import FakeNGramEmbedder
 
         return FakeNGramEmbedder(dim=settings.embedding_dim)
-    return _build(name, provider)
+    return _build(label, provider)
 
 
 def reset() -> None:
