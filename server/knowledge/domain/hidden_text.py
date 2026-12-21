@@ -26,7 +26,9 @@ if TYPE_CHECKING:
     from server.knowledge.domain.extract.artifact import Locator
 
 LABELLED_ONLY: frozenset[str] = frozenset({"hidden_slide", "hidden_sheet"})  # served, labelled
-DETECTED: frozenset[str] = frozenset(
+# The reasons an extractor marks a block with (`docs/reference/extractor-contract.md`), and
+# the only ones an extractor's response may carry (`validate.parse_artifact`'s default).
+EXTRACTED: frozenset[str] = frozenset(
     {
         "vanish",
         "spec_vanish",
@@ -40,15 +42,16 @@ DETECTED: frozenset[str] = frozenset(
         "opacity_zero",
         "color_matches_background",
         "render_mode_invisible",
-        # The write-path screen's (`server/knowledge/domain/screen.py`): an HTML or
-        # Markdown comment, an element its markup hides, and a held secret's placeholder.
-        "markup_comment",
-        "invisible_markup",
-        "secret_held",
     }
 )
-# The reasons the screen recomputes on every write of a text, never carried from a head.
+# The write-path screen's (`server/knowledge/domain/screen.py`): an HTML or Markdown
+# comment, an element its markup hides, and a held secret's placeholder. The screen marks
+# a write's spans and the blocks of the artifact the server stores with them, and a later
+# write of the same text drops them to mark it again (`screening.combined`).
 SCREEN_REASONS: frozenset[str] = frozenset({"markup_comment", "invisible_markup", "secret_held"})
+# The reasons default reads leave out of what they serve, and the blocks of an artifact
+# the server stored may carry.
+DETECTED: frozenset[str] = EXTRACTED | SCREEN_REASONS
 # A held secret's placeholder: never served to agents, and no person shows it to them (it
 # holds no text of the value, which is sealed apart).
 HELD = "secret_held"
@@ -176,10 +179,12 @@ def label(reason: str) -> str:
     return f"[hidden in the original: {_LABELS.get(reason, 'hidden text')}]"
 
 
-def check_block_attrs(attrs: Mapping[str, Any], kind: str) -> tuple[str, str] | None:
+def check_block_attrs(
+    attrs: Mapping[str, Any], kind: str, reasons: Collection[str]
+) -> tuple[str, str] | None:
     """The (attrs key, rule) a block's hidden-text attrs break, None when they hold: a
-    `hidden_text` that is not an object of exactly `reason` and `place`, an unknown
-    reason, a place that is not a string of at most PLACE_CHARS_MAX characters, or a
+    `hidden_text` that is not an object of exactly `reason` and `place`, a reason not in
+    `reasons`, a place that is not a string of at most PLACE_CHARS_MAX characters, or a
     hidden heading (its text would title the sections under it)."""
     if "hidden_text" not in attrs:
         return None
@@ -187,8 +192,8 @@ def check_block_attrs(attrs: Mapping[str, Any], kind: str) -> tuple[str, str] | 
     if not isinstance(mark, dict) or set(mark) != {"reason", "place"}:
         return "hidden_text", "is not an object of reason and place"
     reason, place = mark["reason"], mark["place"]
-    if not isinstance(reason, str) or reason not in DETECTED:
-        return "hidden_text.reason", f"{str(reason)[:40]!r} is not a hidden-text reason"
+    if not isinstance(reason, str) or reason not in reasons:
+        return "hidden_text.reason", f"{str(reason)[:40]!r} is not a reason this artifact may carry"
     if not isinstance(place, str) or len(place) > PLACE_CHARS_MAX:
         return "hidden_text.place", f"is not a string of at most {PLACE_CHARS_MAX} characters"
     if kind == "heading":

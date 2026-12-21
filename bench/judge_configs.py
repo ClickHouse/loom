@@ -242,6 +242,8 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "against human labels; calls no model",
     "bench.docparse.downstream": "judges retrieval hits by the answer's words; calls no model",
     "bench.documents_scale": "judges measured rates against fixed bars; calls no model",
+    "bench.documents_scale_load": "judges each load entry's rates, latencies and errors "
+    "against fixed bars; calls no model",
     "bench.documents_scale_remedy": "judges each cell's p95, with the served overhead added, "
     "and its recall@10 against fixed bars; calls no model",
     "bench.goal_records": "reads stored run records and their judged labels; calls no model",
@@ -258,6 +260,8 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "bench.read_surface": "grades through the longmemeval judge with its plan's --judge-model",
     "bench.rejudge": "grades through the longmemeval judge with each --judge model",
     "bench.relevance_gate": "a relevance filter under test, not a grader",
+    "bench.temporal_adr_e2e": "compares each answer with the check's expected records; "
+    "calls no model",
 }
 
 

@@ -19,7 +19,7 @@ def test_the_ops_that_retain_no_payload() -> None:
     # private source; an instance transfer's parts carry whole orgs' rows; an org's
     # create, and an update that reissues it, answer its owner claim, a secret; an org's
     # sign-in connection is set with its client secret; an org's SCIM token is answered
-    # once.
+    # once; an access explanation's arguments name a person's address and an item.
     assert {op.name for op in ALL_OPERATIONS if op.retains_no_payload} == {
         KNOWLEDGE_SOURCE_LIVE,
         "knowledge.source.worker_resources",
@@ -31,6 +31,7 @@ def test_the_ops_that_retain_no_payload() -> None:
         "org.update",
         "org.scim.issue",
         "org.sso.set",
+        "knowledge.access.explain",
     }
     assert retains_no_payload(KNOWLEDGE_SOURCE_LIVE)
     assert not retains_no_payload("knowledge.search")
