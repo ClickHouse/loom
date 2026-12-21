@@ -13042,7 +13042,13 @@ in ClickHouse as before.
      (`[2001:db8::1]:8443/owner/name`), for a registry row and for an operator's
      entry whose remote is such a URL, and N-1 writes it without them. Each build
      compares the keys it derives itself, in the duplicate check of an add and where
-     it groups the branches of one repository, so a replica agrees with itself. The
+     it groups the branches of one repository, so a replica agrees with itself. One
+     key is compared with a text another process wrote: the shape `code.paths_status`
+     answers, and `code.paths_ingest` holds a header to (`shape.repo`), is the key of
+     the build that serves the call. So for an operator's `external` entry whose
+     remote names its host in brackets, a header built to the other build's key is
+     refused (422 `INDEXER_MISMATCH`) until the indexer instance and every replica
+     run N; a staged batch keeps the header it was started with. The
      mirror of a registry entry is named from its org and that key, so the mirror of
      an entry whose remote is such a URL has another name on N than on N-1. N-1 can
      hold one kind of such entry: a branch `code.repo.add_branch` added from an operator's
@@ -13096,13 +13102,20 @@ in ClickHouse as before.
      code and words, a remote that holds one anywhere else, written or
      percent-encoded, in a URL and in `login@host:path`, and an SSH URL whose login
      holds a percent-encoded `/` or `:`. N-1 takes such a remote where its host is a
-     name. The coding-agent plugins read no host from a remote with a square bracket
-     outside the brackets of its host, and take it as no candidate for a lookup, from
-     the plugin version that carries the rule. No fleet gate. After a rollback N-1
+     name. N reads a row N-1 stored with such a remote by the same key and id, adds
+     no branch from it (`REMOTE_REFUSED`), builds no URL of the Forgejo API and no
+     pull request or issue link for it, and reads its provider from its name (`git`
+     where N-1 answers `gitlab`); both builds hand git the remote as stored. The
+     lookup of the coding-agent plugins
+     reads no host from a remote with a square bracket outside the brackets of its
+     host, and takes it as no candidate, from the plugin version that carries the
+     rule; the reduction that gives a capture its `repo:<id>` is unchanged, and reads
+     such a remote by the text after its last `@`. No fleet gate. After a rollback N-1
      reads the rows N stored as above and registers no further repository on such a
      host.
-     `tests/unit/test_code_remote_spec.py`, `tests/unit/test_code_repo_self_service.py`
-     and `tests/unit/test_code_repo_remote_branches.py` check N's side, and
+     `tests/unit/test_code_remote_spec.py`, `tests/unit/test_code_repo_self_service.py`,
+     `tests/unit/test_code_repo_remote_branches.py` and
+     `tests/unit/test_code_path_snapshot.py` check N's side, and
      `integrations/claude-code-plugin/tests/fork-upstream.test.mjs` the plugins; the
      mixed-version gate does not check this rule.
 
