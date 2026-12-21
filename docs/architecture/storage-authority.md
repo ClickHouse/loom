@@ -552,15 +552,15 @@ triggers guard the journal through its parent ([cells](cells.md)).
 
 ### Content keys
 
-A stored memory row, a head's, a revision's, a journal payload's or a shared head's, holds
-its content sealed. A sealed row keeps its metadata plain and replaces the fields a
-redaction clears (`value`, `value_json`, `evidence`, `rejection_reason`, `entities`,
-`concepts`) with `enc`, their JSON as AES-256-GCM ciphertext, and `value_len`, the longer of
-`value` and `value_json` in characters, for the head filter on `max_value_chars`, which runs
-in SQL. The key is one random 32-byte row of `loom.content_keys` per memory in its namespace
-(`key_id` is the `memory_id`): a namespace restored from another's snapshot keeps the memory
-ids, and its rows are sealed under its own keys. The table is hash-partitioned by `org` into
-64, so an org's keys share one partition.
+A stored memory row, a head's, a journal payload's or a shared head's, holds its content
+sealed. A sealed row keeps its metadata plain and replaces the fields a redaction clears
+(`value`, `value_json`, `evidence`, `rejection_reason`, `entities`, `concepts`) with `enc`,
+their JSON as AES-256-GCM ciphertext, and `value_len`, the longer of `value` and
+`value_json` in characters, for the head filter on `max_value_chars`, which runs in SQL. The
+key is one random 32-byte row of `loom.content_keys` per memory in its namespace (`key_id`
+is the `memory_id`): a namespace restored from another's snapshot keeps the memory ids, and
+its rows are sealed under its own keys. The table is hash-partitioned by `org` into 64, so
+an org's keys share one partition.
 
 Postgres alone makes a key (`server/memory/store/pg_content_keys.py`). A commit, once it
 holds its heads' locks, inserts the key of each memory it writes with `gen_random_bytes(32)`
@@ -572,19 +572,19 @@ transaction, so no stale copy can bring back a key an erasure deleted. A redacti
 the row it clears plain: it holds no content.
 
 Every reader of a stored row selects the row's key beside it, in the same statement, and
-opens the row in Python (`server/memory/domain/content_keys.py`); a sealed row read
-without its key fails the read, and a plain row is served as stored. A row lock that
-waited on a commit returns the row that commit wrote, while the key subquery still reads
-the statement's snapshot, taken before the commit inserted the key: a read that locks
-heads selects again, under the lock, the key of each sealed head that came back without
-one (`pg_memory._with_keys`). A statement that reads content in SQL reads it from a
-plain row only and takes a sealed row whole to open it: the length filter reads
-`value_len`, a guidance read takes a sealed procedure's whole body, and a redaction
-removes the ciphertext as it clears the fields. The delivery claim opens a row before
-its ClickHouse insert, so ClickHouse rows stay plain.
+opens the row in Python (`server/memory/domain/content_keys.py`); a sealed row read without
+its key fails the read, and a plain row is served as stored. A row lock that waited on a
+commit returns the row that commit wrote, while the key subquery still reads the statement's
+snapshot, taken before the commit inserted the key: a read that locks heads selects again,
+under the lock, the key of each sealed head that came back without one
+(`pg_memory._with_keys`). A statement that reads content in SQL reads it from a plain row
+only and takes a sealed row whole to open it: the length filter reads `value_len`, a
+guidance read takes a sealed procedure's whole body, and a redaction removes the ciphertext
+as it clears the fields. The delivery claim opens a row before its ClickHouse insert, so
+ClickHouse rows stay plain.
 
 An erasure page deletes, in its transaction and after its rows, the key of each of its
-memories that no head, shared head or revision still holds ([erasure](#erasure)): a user's
+memories no head, shared head or journal row still holds ([erasure](#erasure)): a user's
 page leaves the rows of a memory's other identities, and their key with them. The decision
 purge (`pg_memory.delete_pg_memory_keys`, [decision lineage](decision-lineage.md#purge))
 does the same in the transaction that deletes its memories' rows, with the same statement
@@ -604,8 +604,8 @@ copy began (`covered`): every delete counted up to it committed before that read
 copy leaves it out. A caller asks for a rewrite after its delete committed and owes the
 count it reads then, and the rewrite runs nothing when `covered` has reached that count,
 checked at the ask and again after the caller takes the partition's advisory lock. So the
-callers waiting on one partition share a rewrite, a saga step or purge call whose deletes an
-earlier rewrite covered rewrites nothing, and a key an erasure page deleted before the purge
+callers waiting on one partition share a rewrite, a caller whose ask finds the partition's
+whole count covered rewrites nothing, and a key an erasure page deleted before the purge
 reached it, in a saga whose own rewrite has not run yet, is rewritten out of the file before
 its edges read `deleted`. `pg_repack` copies the live rows to a new file while writes go on
 and takes the partition's exclusive lock three times: at its start to put its trigger on the

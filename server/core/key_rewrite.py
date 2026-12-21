@@ -130,7 +130,7 @@ async def rewrite(org: str) -> None:
         oid = await conn.fetchval("SELECT $1::regclass::oid", table)
         for attempt in range(1, _REPACK_RUNS + 1):
             await _drop_left_behind(conn, table, oid)
-            covered = await conn.fetchval(_DELETES, part)
+            counted = await conn.fetchval(_DELETES, part)
             before = await conn.fetchval(_FILENODE, table)
             failure = await _pg_repack(table)
             if await conn.fetchval(_FILENODE, table) != before:
@@ -151,7 +151,7 @@ async def rewrite(org: str) -> None:
                 raise failed
             await asyncio.sleep(random.uniform(*_REPACK_PAUSE_S))
         await conn.execute(
-            "UPDATE loom.content_key_rewrites SET covered = $2 WHERE part = $1", part, covered
+            "UPDATE loom.content_key_rewrites SET covered = $2 WHERE part = $1", part, counted
         )
     log.info("content keys: %s rewritten for an erasure of org %s", table, org)
 
