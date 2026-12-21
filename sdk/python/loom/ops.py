@@ -33679,6 +33679,7 @@ class NamespaceTryOntologyInput(TypedDict, total=False):
     repo: NotRequired[str]
     seen: NotRequired[list[str]]
     entry: NotRequired[Optional["TryEntry"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TryEntry(TypedDict, total=False):
@@ -33703,6 +33704,7 @@ class NamespaceTryOntologyBody(TypedDict, total=False):
     repo: NotRequired[str]
     seen: NotRequired[list[str]]
     entry: NotRequired[Optional["TryEntry"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceTryOntologyOutput(TypedDict, total=False):

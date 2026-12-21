@@ -780,6 +780,7 @@ Show which team vocabulary terms a prompt, or a read of a file, would give an ag
 | `repo` | `str` | `''` | The repository of file_path, any form --repo takes; empty: the namespace's one repository you can read. |
 | `seen` | `list[str]` | *(computed)* | Entry ids ('<kind>/<name>') already delivered in this session, left out of both blocks, at most 200. |
 | `entry` | `TryEntry \| None` | `None` | An entry as an edit would leave it, rendered without saving anything: its line, its per-file line and their tokens. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

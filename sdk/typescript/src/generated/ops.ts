@@ -18722,6 +18722,7 @@ export interface NamespaceTryOntologyInput {
   repo?: string;
   seen?: string[];
   entry?: TryEntry | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TriedEntry {

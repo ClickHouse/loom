@@ -93317,6 +93317,12 @@ pub struct NamespaceTryOntologyInput {
         deserialize_with = "present_nullable"
     )]
     pub entry: Option<Option<TryEntry>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for NamespaceTryOntologyInput {
     fn default() -> Self {
@@ -93334,6 +93340,7 @@ impl NamespaceTryOntologyInput {
             repo: None,
             seen: None,
             entry: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -93374,6 +93381,14 @@ impl NamespaceTryOntologyInput {
     }
     pub fn entry_null(mut self) -> Self {
         self.entry = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
