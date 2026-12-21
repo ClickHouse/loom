@@ -10300,9 +10300,11 @@ in ClickHouse as before.
      override and check nothing, and an N process still live raises `egress_pending`.
      `tests/unit/test_setting_gates.py` and `tests/unit/test_observability_egress.py`
      check N's side; the mixed-version gate checks that N refuses `enforce` while N-1
-     serves and still answers `egress: off` (`egress_enforce_waits_for_the_fleet`). It
-     does not save `enforce` once N-1 stops: the mode would refuse the other cases' calls
-     on the shared processes.
+     serves and still answers `egress: off` (`egress_enforce_waits_for_the_fleet`). That
+     case does not save `enforce` once N-1 stops: left stored, the mode would refuse the
+     other cases' calls on the shared processes.
+     `egress_implicit_off_waits_for_the_fleet` saves it then and clears it before it
+     ends.
 
 492. **A registry row or a grant for a new name of another alphabet answers 422** (no
      migration, no stored form; wire change): N answers `VALIDATION_FAILED` to
@@ -13083,16 +13085,96 @@ in ClickHouse as before.
      a revoke and erasure agree on it whichever build serves.
      `tests/unit/test_bot_flags.py` and `tests/integration/test_bot_flags.py` check the
      refusals; the mixed-version gate checks that the base's bot rows read unflagged.
+     Rule 600 sets the flags.
 
-599. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
+599. **The outbound host check can list the allowlist alone**
+     (`322_egress_implicit_gate.sql`, no statement; `hosts.EGRESS_IMPLICIT_MIGRATION`;
+     the live setting `outbound_hosts_implicit`). With the setting false N lists only
+     `outbound_hosts_allowlist` and loopback, and loads `enforce` with an empty
+     allowlist ([the allowlist alone](security.md#the-allowlist-alone)). N-1 ignores the
+     setting, stored or in its startup settings (the environment or the settings file,
+     which N-1 and N pods may share), and keeps listing the hosts of the endpoint
+     settings, the inference gateway's and an approved live source's. So N's
+     `settings.set outbound_hosts_implicit=false` answers 409 `PRECONDITION_FAILED`,
+     reason `fleet_not_ready`, storing no override and no `setting.changed` row, until
+     `machines.fleet_at` says every live process runs the gate migration. `true` reads
+     no fleet, and a reset reads it only where it leaves the listing off under `enforce`
+     with no allowlist entry (below): the process that takes it started with the listing
+     off. `settings.set outbound_hosts_mode=enforce` waits for the same
+     migration, and not for the check's (rule 491), while the listing is off: stored,
+     which the N process that takes the save reads again before it answers, or off in
+     that process's startup settings (`hosts.egress_gate_migration`). Beside it N-1
+     would enforce with those hosts listed. A save or a reset of any of the three
+     settings (the mode, the allowlist, the listing) that leaves `enforce` in force with
+     no allowlist entry waits for that migration too, whichever setting it names
+     (`setting_gates.ENFORCE_ALONE`): the allowlist emptied under `enforce` is refused
+     as `enforce` saved beside an empty allowlist is, and a reset is judged on the value
+     the process that takes it started with. An allowlist save that keeps an entry is
+     not held. False set in the startup settings is not gated: set it there only once
+     every process runs N, and in every process alike. While an N-1 process is live
+     beside an N process that runs `enforce` with the listing off, N's
+     `ops.capabilities` answers `egress: pending` and its Health raises
+     `egress_pending`, whose message says a process runs no check or still lists
+     endpoint hosts. With an empty allowlist N-1 cannot hold `enforce`: it refuses to
+     start on `enforce` from its own startup settings, and it ignores a stored
+     `enforce`, which does not hold beside its own values, and runs the mode it started
+     with. That mode is `off` unless its startup settings set one, so a process rolled
+     back to N-1 beside a stored `enforce` and an empty allowlist checks no host. A
+     stored `enforce` with an empty allowlist is thus one a build before N leaves out.
+     So before a rollback to N-1, either reset `outbound_hosts_mode`, after which no
+     process enforces, or add an entry to `outbound_hosts_allowlist`, with which
+     `enforce` loads on N-1 and the rolled-back processes enforce with the endpoint
+     hosts listed, and then reset a stored `outbound_hosts_implicit`, so that the N
+     processes still running list the same hosts, but for one: with `code_git_proxy_url`
+     set, N lists the proxy's host for every sender and asks the check for it before a
+     git job on a host without the sandbox, and N-1 does neither. An N process leaves a
+     stored `enforce` out the same way where its own listing and allowlist do not admit
+     it, and its Health raises `egress_mode_ignored`
+     ([a stored mode a process leaves out](security.md#a-stored-mode-a-process-leaves-out)).
+     No wire field changes. `tests/unit/test_setting_gates.py`,
+     `tests/unit/test_observability_egress.py`, `tests/unit/test_egress_allowlist.py`
+     and `tests/unit/test_settings_overrides.py` check N's side. The mixed-version gate
+     checks that N refuses false while N-1 serves and stores nothing, and that it stores
+     false, and `enforce` with an empty allowlist beside it, once N-1 has stopped. N-1
+     is then started beside both rows: it answers ready, logs that it ignores each and
+     enforces nothing, while N answers `egress: pending`, raises `egress_pending` and
+     refuses the allowlist saved empty with the same 409
+     (`egress_implicit_off_waits_for_the_fleet`, `rolled_back_beside_the_listing_off`).
+     N+1 enforces beside both rows, and nothing once both overrides are cleared, which
+     the gate does before the next case.
+
+600. **A read-only, grants-only or strict bot is registered once every replica enforces
+     it** (`323_bot_flags_gate.sql`, no statement; `bot_flags.BOT_FLAGS_MIGRATION`). N
+     enforces `read_only`, `grants_only` and `acting_for: strict` (rule 598 refuses the
+     rest). A replica without the migration serves such a bot's token wider than its
+     flags, or refuses it 503, so N sets a narrowing flag only once `machines.fleet_at`
+     says every live replica runs the migration: until then `bots.create` answers 422
+     naming the migration, `loom bot create` exits 2, and `ops.capabilities.bot_flags`
+     and `/v1/whoami` answer `pending`; then `enforced`, each read kept 30 s. A replace
+     changes a bot's flags only when it names every flag and row attribute the bot keeps,
+     or sends `clear_flags`, and it ends the bot's earlier tokens. N mints the
+     `ceiling_bound` claim only for a strict bot's call, whose token N-1 refuses for its
+     `acting_for: strict` claim. N-1 mints a read-only bot's token with the `read_only`
+     claim beside the bot's registered roles, and N reads every role of a token that
+     carries the claim at viewer (`jwt.verify_token`), whichever build minted it, so a
+     rollback to N-1 needs no check: N-1 refuses the read-only and strict bots' tokens
+     503 and a grants-only bot's calls itself, and N serves the tokens N-1 mints within
+     their flags. A rollback past N-1 first disables every flagged bot (rule 598), as
+     `docs/operations/upgrades.md` lists them. `tests/unit/test_bot_flags.py` and
+     `tests/unit/test_account_admin_replace.py` check the gate and the replace; the
+     mixed-version gate checks the refusal, the registration once the base stops, the
+     base's answers to the flagged tokens, and N's refusal of a write by the read-only
+     bot's token the base mints.
+
+601. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
      the columns `source` and `sealed` on `loom.instance_transfers`, migration
-     `322_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
+     `324_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `143_absorb_copies.sql`; the transfer kind `absorb`; the op
      `deployment.status`): N-1 neither reads nor writes the three tables, and its ledger
      rows name their columns, so the two new columns take their empty defaults. N-1's
      `instance.transfer.get` and `instance.transfer.list` validate a row's kind against a
      `Literal` without `absorb` and would answer 500 on one (rule 3). So while any live
-     replica, in every deployment sharing the database, has a schema version below 322, or
+     replica, in every deployment sharing the database, has a schema version below 324, or
      no heartbeat has been read, `instance.absorb` answers 503 (`absorb_ready`), and no
      absorb row exists while N-1 serves. N-1 answers `deployment.status` as an op it does
      not serve. `loom deployment move` and `loom instance absorb` are N's commands: each
@@ -16368,6 +16450,15 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   whose source is then removed, and one that has no such operation answers 404, which
   is printed and not judged (`access_lists_wait_for_the_fleet`, rule 564; skipped where
   the base build has the gate);
+- while a base build without the bot flag gate serves, this build refuses to register a
+  read-only, grants-only or strict bot with a 422 naming the migration, and registers
+  each once the base build stops, reporting `bot_flags: enforced`; the base build,
+  started again, refuses the read-only and strict bots' tokens 503 `bot_flags_pending`
+  with a 30-second retry and the grants-only bot's code read and grant 403, and this build
+  serves a read by the read-only bot's token the base build issues and refuses its write,
+  a part that is printed and not judged beside a base build that reads no bot flags
+  (`flagged_bots_wait_for_the_fleet`, rule 600; skipped where the base build has the
+  gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and
