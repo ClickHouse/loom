@@ -1399,7 +1399,7 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
 
    Under the Postgres authority, an administrator creates the `pg_repack` extension in the
    database before the first process starts ([requirements](./postgres.md#requirements)):
-   the first boot seals every stored memory row under its content key and rewrites the four
+   the first boot seals every stored memory row under its content key and rewrites the three
    tables that hold them before it serves, which lengthens that boot by the time a
    `VACUUM FULL` of them takes
    ([content keys](../architecture/storage-authority.md#content-keys)). Raise the startup
@@ -1407,10 +1407,10 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    minutes: a pod stopped mid-seal keeps the pages it sealed, but starts the rewrite over.
    The volume needs room for it: the seal writes each row again, larger (the ciphertext is
    base64), beside the old row it leaves dead, and `VACUUM FULL` then writes each of
-   `loom.memory_current`, `loom.memory_journal`, `loom.memory_revisions` and
-   `loom.shared_current` anew, with its indexes, before it drops its old files. Plan free
-   space of about twice the largest of the four tables with its indexes, plus the size of
-   the other three; a volume that runs out fails the boot mid-`VACUUM FULL`.
+   `loom.memory_current`, `loom.memory_journal` and `loom.shared_current` anew, with its
+   indexes, before it drops its old files. Plan free space of about twice the largest of the
+   three tables with its indexes, plus the size of the other two; a volume that runs out
+   fails the boot mid-`VACUUM FULL`.
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
      `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's

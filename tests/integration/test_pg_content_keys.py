@@ -637,8 +637,8 @@ async def test_after_an_erasure_and_its_rewrite_no_page_holds_the_key(
         )
         with mutations.saga_scope(sagas[scope]):
             await erase([scope], None)
-    # The saga whose page deleted a key is marked in that page's transaction; one with
-    # no ledger row counts as having deleted one.
+    # The saga whose page deleted a key is marked in that page's transaction; one with no
+    # ledger row counts as having deleted one.
     assert not await pg_ledger.keys_deleted("o", sagas["empty"])
     assert await pg_ledger.keys_deleted("o", sagas["n"])
     assert await pg_ledger.keys_deleted("o", str(uuid.uuid4()))
@@ -765,8 +765,8 @@ async def test_two_rewrites_of_one_partition_both_finish(
         await _until(lambda: _asks_for_the_partition(admin))
     # It takes the lock now, then its snapshot, with the second caller in it.
     await asyncio.wait_for(asyncio.gather(first, second), 60)
-    # The second owes a delete counted after the first read the count, so it ran a
-    # rewrite of its own.
+    # The second owes a delete counted after the first read the count, so it ran a rewrite
+    # of its own.
     assert sum("rewritten" in r.getMessage() for r in caplog.records) == 2
     assert await _counts(conn) == (2, 2)
 
@@ -886,8 +886,8 @@ async def test_a_run_that_cannot_swap_exits_1_and_the_next_try_drops_what_it_lef
     await older.start()
     await conn.execute("SELECT txid_current()")
     run = asyncio.ensure_future(key_rewrite.rewrite("o"))
-    # Its copy is committed, so the transactions it waits for were listed before the
-    # read below began.
+    # Its copy is committed, so the transactions it waits for were listed before the read
+    # below began.
     await _until(lambda: _has_copy(admin, oid))
     async with admin.transaction():
         await admin.execute(f"SELECT count(*) FROM {part}")
@@ -963,9 +963,9 @@ def _canonical(answer: Any) -> str:
 async def test_the_boot_seals_the_plain_rows_once_and_rewrites_their_tables(
     conn: Any, admin: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The heads, the journal's rows, a revision an older build left and a shared head
-    copied from ClickHouse, all plain: each reader's answer is the same once they are
-    sealed, and no page of the four tables holds a plain row."""
+    """The heads, the journal's rows and a shared head copied from ClickHouse, all plain:
+    each reader's answer is the same once they are sealed, and no page of the three tables
+    holds a plain row."""
     from server.memory.app import content_seal
     from server.memory.store import pg_content_keys, pg_shared
 
@@ -984,13 +984,6 @@ async def test_the_boot_seals_the_plain_rows_once_and_rewrites_their_tables(
         return {n: sorted(a, key=_canonical) if isinstance(a, list) else a for n, a in got.items()}
 
     await conn.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, row, audit) SELECT org, namespace, 9, user_id, "
-        "memory_id, 2, content_sha256, 'user:a', 'user', row, '{}' FROM loom.memory_current "
-        "WHERE memory_id = $1",
-        MEMORY_ID,
-    )
-    await conn.execute(
         "INSERT INTO loom.shared_current (org, namespace, memory_key, memory_id, version, "
         "content_sha256, row, actor, source_class, updated_at) VALUES ('o', 'n', "
         "'definition/term', $1, 1, '', $2, 'process:boot-copy', 'imported', now())",
@@ -1007,7 +1000,7 @@ async def test_the_boot_seals_the_plain_rows_once_and_rewrites_their_tables(
     tables = [f"loom.{t.table}" for t in pg_content_keys.STORED]
     for table in tables:
         assert await _pages_holding(admin, table, b"value of k") >= 1
-    assert await content_seal.seal_at_boot() == 10
+    assert await content_seal.seal_at_boot() == 9
     for t in pg_content_keys.STORED:
         still_plain = f"SELECT count(*) FROM loom.{t.table} WHERE NOT {t.row} ? '{SEALED}'"
         assert await conn.fetchval(still_plain) == 0

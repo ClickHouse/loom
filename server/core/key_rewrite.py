@@ -118,9 +118,9 @@ async def rewrite(org: str) -> None:
         return
     table = f"loom.content_keys_{part}"
     async with pg.dedicated(session_class="long") as conn:
-        # Tried, never waited on: a session waiting in pg_advisory_lock is a transaction
-        # the holder's pg_repack waits for before its swap, and neither would finish.
-        # Held until the session closes.
+        # Tried, never waited on: a session waiting in pg_advisory_lock is a transaction the
+        # holder's pg_repack waits for before its swap, and neither would finish. Held until
+        # the session closes.
         while True:
             if await conn.fetchval("SELECT pg_try_advisory_lock($1, $2)", _LOCK_CLASS, part):
                 break

@@ -12,10 +12,9 @@ from server.memory.domain.content_keys import key_sql, open_row
 async def stored_rows(
     conn: Any, table: str, where: str, *args: Any, order: str = "seq"
 ) -> list[dict[str, Any]]:
-    """Each row of `loom.{table}` (`memory_current`, `memory_revisions` or
-    `memory_journal`) that `where` selects, in `order`: its columns as stored, with `row`
-    its stored row (the journal's payload row) opened. A revision whose row was dropped
-    keeps None."""
+    """Each row of `loom.{table}` (`memory_current` or `memory_journal`) that `where`
+    selects, in `order`: its columns as stored, with `row` its stored row (the journal's
+    payload row) opened. A journal row whose payload row was dropped keeps None."""
     records = await conn.fetch(
         f"SELECT t.*, {key_sql('t')} AS content_key FROM loom.{table} t "
         f"WHERE {where} ORDER BY {order}",

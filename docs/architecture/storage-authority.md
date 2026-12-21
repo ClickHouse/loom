@@ -653,19 +653,18 @@ stayed short: at most 59 ms under that load, and at most 197 ms with a transacti
 the partition for 400 ms every 2 s.
 
 A build before content keys stored every row plain, and so do the copy of a ClickHouse
-deployment's memory into Postgres (`loom authority migrate`) and the boot's one-time copies
-of older rows: the journal copy of each revision an older build left undelivered and the
-shared heads copied from ClickHouse. A boot under the Postgres authority that finds no mark
-in `loom.content_seal` seals them before it serves, after those copies
+deployment's memory into Postgres (`loom authority migrate`), migration 137's journal copy
+of each revision an older build left undelivered and the boot's copy of the shared heads
+from ClickHouse. A boot under the Postgres authority that finds no mark in
+`loom.content_seal` seals them before it serves, after those copies
 (`server/memory/app/content_seal.py`): under a session advisory lock, so processes booting
-together seal once, it walks the heads, the journal, the revisions and the shared heads in
-key order, a page of rows a transaction, seals each plain row under its memory's key,
-rewrites the four tables with `VACUUM FULL`, so no plain copy an update left in a freed page
-stays, and sets the mark. A boot cut short walks again and skips the sealed rows. A boot
-that finds no mark follows the [full
-stop](rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop) or the [authority
-switch](authority-migration.md), and every booting process waits on the lock before it
-serves, so no request waits on the walk or the rewrite.
+together seal once, it walks the heads, the journal and the shared heads in key order, a
+page of rows a transaction, seals each plain row under its memory's key, rewrites the three
+tables with `VACUUM FULL`, so no plain copy an update left in a freed page stays, and sets
+the mark. A boot cut short walks again and skips the sealed rows. A boot that finds no mark
+follows the [full stop](rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop) or
+the [authority switch](authority-migration.md), and every booting process waits on the lock
+before it serves, so no request waits on the walk or the rewrite.
 
 Knowledge payloads and replay answers are not sealed yet.
 

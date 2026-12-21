@@ -187,8 +187,8 @@ async def _no_transaction() -> AsyncIterator[None]:
 async def test_the_boot_seal_seals_every_table_of_memory_rows_then_rewrites_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The heads, the journal's payload rows, the revisions an older build left and the
-    shared heads; then one `VACUUM FULL` of the four, then the mark."""
+    """The heads, the journal's payload rows and the shared heads; then one `VACUUM FULL`
+    of the three, then the mark."""
     session = _SealSession()
 
     @contextlib.asynccontextmanager
@@ -197,7 +197,7 @@ async def test_the_boot_seal_seals_every_table_of_memory_rows_then_rewrites_them
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "migration_session", migration_session)
-    assert await content_seal.seal_at_boot() == len(pg_content_keys.STORED) == 4
+    assert await content_seal.seal_at_boot() == len(pg_content_keys.STORED) == 3
     updates = [(sql, args) for sql, args in session.sent if sql.startswith("UPDATE")]
     assert [sql.split()[1] for sql, _ in updates] == [
         f"loom.{t.table}" for t in pg_content_keys.STORED
@@ -209,8 +209,7 @@ async def test_the_boot_seal_seals_every_table_of_memory_rows_then_rewrites_them
     assert "SET payload = jsonb_set(t.payload, '{row}', s.row)" in journal
     statements = [sql for sql, _ in session.sent]
     assert statements[-2:] == [
-        "VACUUM FULL loom.memory_current, loom.memory_journal, loom.memory_revisions, "
-        "loom.shared_current",
+        "VACUUM FULL loom.memory_current, loom.memory_journal, loom.shared_current",
         "INSERT INTO loom.content_seal (done_at) VALUES (now()) ON CONFLICT DO NOTHING",
     ]
 
@@ -638,8 +637,8 @@ async def test_a_cut_off_pg_repack_is_interrupted_and_waited_for(
 def test_the_rewrite_step_follows_the_steps_that_delete_keys_under_postgres_only(
     steps: tuple[tuple[str, Any], ...],
 ) -> None:
-    # One statement deletes a key by name (`DELETE_CONTENT_KEYS_SQL`): the erasure page
-    # runs it in step `pg_memory.delete`, and the decision purge in
+    # One statement deletes a key by name (`DELETE_CONTENT_KEYS_SQL`): the erasure page runs
+    # it in step `pg_memory.delete`, and the decision purge in
     # `pg_memory.delete_pg_memory_keys`, whose caller rewrites the partition before it
     # confirms the purge. A new caller names its step in KEY_DELETING_STEPS.
     def files(text: str) -> list[str]:
@@ -827,10 +826,10 @@ async def test_check_pg_repack_names_a_client_that_cannot_run_without_refusing_t
 
 
 def test_the_boot_seals_after_every_copy_of_plain_rows() -> None:
-    """The boot's one-time copies store rows plain: the journal's copy of an older build's
-    revisions in `start_postgres`, and the steps of `carry_clickhouse_only_rows`, the shared
-    heads copied from ClickHouse among them. Fails when a copy runs after the seal, which is
-    that function's last statement, run after `start_postgres`."""
+    """The boot's one-time copies store rows plain: the steps of
+    `carry_clickhouse_only_rows`, the shared heads copied from ClickHouse among them. Fails
+    when a copy runs after the seal, which is that function's last statement, run after
+    `start_postgres`."""
     from server import boot
 
     wanted = ["boot.start_postgres", "boot.carry_clickhouse_only_rows"]

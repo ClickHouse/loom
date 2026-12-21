@@ -7,8 +7,8 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 -- Per key partition (`content_keys_<part>`): `deletes` counts the transactions that deleted
 -- keys in it, each adding one, and `covered` is the count the last finished rewrite read
 -- before its copy began. A caller that deleted keys asks for a rewrite after its delete
--- committed, owing the count it reads then, and none runs when `covered` has reached it,
--- so callers waiting on one partition share a rewrite. No content.
+-- committed, owing the count it reads then, and none runs when `covered` has reached it, so
+-- callers waiting on one partition share a rewrite. No content.
 CREATE TABLE IF NOT EXISTS loom.content_key_rewrites (
     part integer PRIMARY KEY CHECK (part >= 0 AND part < 64),
     deletes bigint NOT NULL DEFAULT 0,

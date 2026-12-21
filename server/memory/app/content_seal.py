@@ -2,17 +2,17 @@
 Postgres authority (storage-authority.md, "Content keys").
 
 A build before content keys stored every memory row plain, and so do the copy of a
-ClickHouse deployment's memory into Postgres (`loom authority migrate`) and the boot's
-one-time copies of older rows (the journal copies of an older build's revisions, the
-shared heads copied from ClickHouse), which run before it. A boot that finds no mark in
-`loom.content_seal` seals them, under a session advisory lock so that processes booting
-together seal once: it walks each table a memory row lives in (`pg_content_keys.STORED`)
-in key order, a page of rows a transaction, seals each plain row under its memory's key,
-then rewrites those tables (`VACUUM FULL`), so that no plain copy an update left in a freed
-page stays, and sets the mark. A boot cut short walks again from the first row and skips
-the sealed ones. A boot that finds no mark follows a full stop (upgrades.md) or the
-authority switch (authority-migration.md), and every booting process waits on the lock
-before it serves, so the rewrite's exclusive lock holds back no request.
+ClickHouse deployment's memory into Postgres (`loom authority migrate`), migration 137's
+journal copies of an older build's revisions and the boot's copy of the shared heads from
+ClickHouse, which run before it. A boot that finds no mark in `loom.content_seal` seals
+them, under a session advisory lock so that processes booting together seal once: it walks
+each table a memory row lives in (`pg_content_keys.STORED`) in key order, a page of rows a
+transaction, seals each plain row under its memory's key, then rewrites those tables
+(`VACUUM FULL`), so that no plain copy an update left in a freed page stays, and sets the
+mark. A boot cut short walks again from the first row and skips the sealed ones. A boot that
+finds no mark follows a full stop (upgrades.md) or the authority switch
+(authority-migration.md), and every booting process waits on the lock before it serves, so
+the rewrite's exclusive lock holds back no request.
 """
 
 from __future__ import annotations

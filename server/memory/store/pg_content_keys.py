@@ -91,8 +91,7 @@ def _text(*names: str) -> tuple[tuple[str, str], ...]:
     return tuple((c, "text") for c in names)
 
 
-# Every table a sealed memory row lives in: the heads, the journal, the revisions an older
-# build left and the shared heads.
+# Every table a sealed memory row lives in: the heads, the journal and the shared heads.
 STORED = (
     Stored(
         "memory_current",
@@ -104,7 +103,6 @@ STORED = (
         row="payload->'row'",
         write="payload = jsonb_set(t.payload, '{row}', s.row)",
     ),
-    Stored("memory_revisions", (*_text("org", "namespace"), ("seq", "bigint"))),
     Stored("shared_current", _text("org", "namespace", "memory_key")),
 )
 
