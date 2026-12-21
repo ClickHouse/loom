@@ -473,7 +473,7 @@ describe("inheritanceLine", () => {
 
   it("names why a branch keeps its own readers", () => {
     expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "field" })).toBe(
-      "Keeps its own readers: turned off",
+      "Keeps its own readers: set not to take them",
     );
     expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "join_policy" })).toBe(
       "Keeps its own readers: stricter join rule",

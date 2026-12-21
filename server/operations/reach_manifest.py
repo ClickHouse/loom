@@ -195,6 +195,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "code.repo.set_access": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "code.repo.set_documents": (

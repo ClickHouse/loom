@@ -7,7 +7,7 @@ would register as new already holds data or grants."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -49,9 +49,9 @@ class BranchInheritance:
 
 async def inheriting_trunk(org: str, namespace: str) -> str:
     """The trunk whose readers read the branch `namespace`, '' when it does not take them,
-    whether or not the fleet applies inheritance yet. One dictionary lookup, and the org's
-    classification snapshot, read when it lapsed: `ClassificationUnavailable` when it
-    cannot be read."""
+    whether or not the fleet applies inheritance yet. A lookup in the entry index
+    (`repos.entry_index`), and the org's classification snapshot, read when it lapsed:
+    `ClassificationUnavailable` when it cannot be read."""
     cfg, trunk = repos.entry_index().entries.get((org, namespace), (None, None))
     if cfg is None or trunk is None:
         return ""
@@ -65,7 +65,7 @@ async def inheriting_trunk(org: str, namespace: str) -> str:
 async def branch_inheritance(org: str, namespace: str) -> BranchInheritance:
     """How `code.repos` states the branch's inheritance: its stored or configured value,
     whether it takes its trunk's readers (`inherits`), or will once every live process
-    runs this release (`from_upgrade`), or keeps its own (`off`, with the reason); all
+    runs migration 324 (`from_upgrade`), or keeps its own (`off`, with the reason); all
     empty for a trunk and for an entry whose repository has none."""
     cfg, trunk = repos.entry_index().entries.get((org, namespace), (None, None))
     if cfg is None or trunk is None:
@@ -165,19 +165,23 @@ class IdentityDirectory:
             return ""
         return await inheriting_trunk(org, namespace)
 
-    def inheriting_branches(self, org: str, trunk: str) -> tuple[str, ...]:
+    def inheriting_branches(self, org: str, trunks: Iterable[str]) -> dict[str, tuple[str, ...]]:
         if not inheritance_state.applied():
-            return ()
+            return {}
         index = repos.entry_index()
-        top = index.entries.get((org, trunk))
-        if top is None:
-            return ()
-        given = namespace_classification.branch_access(top[0])
-        return tuple(
-            cfg.namespace
-            for cfg in index.branches.get((org, trunk), ())
-            if inheritance.inherits(namespace_classification.branch_access(cfg), given)
-        )
+        found: dict[str, tuple[str, ...]] = {}
+        for trunk in trunks:
+            branches = index.branches.get((org, trunk))
+            if not branches:
+                continue
+            trunk_access = namespace_classification.branch_access(index.entries[(org, trunk)][0])
+            if taking := tuple(
+                cfg.namespace
+                for cfg in branches
+                if inheritance.inherits(namespace_classification.branch_access(cfg), trunk_access)
+            ):
+                found[trunk] = taking
+        return found
 
     async def fanout_namespaces(
         self, org: str, namespaces: list[str], kinds: str | None = None

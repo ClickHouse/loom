@@ -874,8 +874,8 @@ def auth_off(world: _World, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         async def trunk_of(self, org: str, namespace: str) -> str:
             return ""  # no branch takes a trunk's readers
 
-        def inheriting_branches(self, org: str, trunk: str) -> tuple[str, ...]:
-            return ()
+        def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+            return {}
 
     async def restricted(org: str, namespace: str) -> bool:
         return namespace in state.restricted

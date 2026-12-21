@@ -964,10 +964,12 @@ classified as its trunk is, its join rule is no stricter than the trunk's, and i
 - An operator entry takes `"inherits_trunk_access": true` or `false`. An entry that
   leaves it out takes its trunk's readers unless it is restricted or its join rule is
   stricter.
-- A branch registered before this release is decided once by the code-repos refresher by
-  the same rule. Until then it keeps its own readers.
-- Branches take their trunk's readers only once every Loom process runs this release
-  ([upgrades](../../operations/upgrades.md#branches-take-their-trunks-readers)).
+- A branch registered before the column existed is undecided, and the code-repos
+  refresher decides it once by the same rule. Until then it keeps its own readers.
+- To keep a branch's readers its own, give it a join rule stricter than its trunk's, or
+  another classification, with `code.repo.set_access`.
+- Branches take their trunk's readers only once every live Loom process runs migration
+  324 ([upgrades](../../operations/upgrades.md#branches-take-their-trunks-readers)).
 
 `code.repos` lists each branch's `inherits_trunk_access`, `inheritance` (`inherits`,
 `from_upgrade` or `off`) and, for `off`, `inheritance_blocked_by`, and the repository's card

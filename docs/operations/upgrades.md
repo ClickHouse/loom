@@ -578,26 +578,32 @@ A repository branch is read by whoever reads its trunk unless it is classified d
 its join rule is stricter, or its `inherits_trunk_access` is false
 ([branch inheritance](../architecture/branch-inheritance.md)). Migration
 `324_branch_inheritance.sql` adds the column, and under the Postgres memory authority
-`143_code_repos_inheritance.sql` adds it to the head. Every branch registered before the
-upgrade reads as undecided, which keeps its own readers. The code-repos refresher then
-decides each one once: false for a restricted branch and for one whose join rule is
-stricter than its trunk's, true for the rest.
+`143_code_repos_inheritance.sql` adds it to the head, with `144_namespaces_code.sql`
+indexing the code namespaces the authorization gate's snapshot reads. Every branch
+registered before the upgrade reads as undecided, which keeps its own readers. The
+code-repos refresher then decides each one once: false for a restricted branch and for one
+whose join rule is stricter than its trunk's, true for the rest.
 
-No process applies inheritance until every live process runs this release
+No process applies inheritance until every live process runs migration 324
 (`machines.fleet_at`): during the rollout a branch reads as before, and `code.repos` shows
 `inheritance: from_upgrade` for each branch that will take its trunk's readers once the
 rollout completes. Review that list before the last old replica stops. For a branch that
 must keep its own readers:
 
-- added from the Repositories page, remove it and add it again with
-  `code.repo.add_branch` and `inherits_trunk_access: false`;
+- added from the Repositories page, give it a join rule stricter than its trunk's, or
+  another classification, with `code.repo.set_access`; it keeps its index and lists
+  `inheritance_blocked_by: join_policy` or `classification`. Removing the branch and
+  adding it again with `code.repo.add_branch` and `inherits_trunk_access: false` also
+  works, but `code.repo.remove` retires the namespace and erases its links, sources and
+  memories, and `code.repo.add_branch` needs a platform admin;
 - configured in `LOOM_CODE_REPOS_JSON`, set `"inherits_trunk_access": false` on its
   entry before the upgrade. An entry on a branch other than `master` or `main` that is its
   repository's trunk takes `"trunk": true`.
 
 A value other than true or false for either key skips the entry, logged and counted in
-`loom.code.repos_config_errors`. A rollback below this release stops inheritance at each
-process's next registry read; the column and the decided values stay for the next upgrade.
+`loom.code.repos_config_errors`. A rollback to a build without migration 324 stops
+inheritance at each process's next registry read; the column and the decided values stay
+for the next upgrade.
 
 ## Tracker bindings per org
 

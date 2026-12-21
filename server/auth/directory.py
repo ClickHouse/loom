@@ -16,7 +16,7 @@ on an unreadable directory denies on it too.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Protocol
@@ -104,9 +104,10 @@ class NamespaceDirectory(Protocol):
         branch inheritance. Raises `ClassificationUnavailable` like `is_restricted`."""
         ...
 
-    def inheriting_branches(self, org: str, trunk: str) -> tuple[str, ...]:
-        """The branches that take `trunk`'s readers, as `trunk_of` would answer from the
-        org's cached snapshot: none without one. No I/O."""
+    def inheriting_branches(self, org: str, trunks: Iterable[str]) -> dict[str, tuple[str, ...]]:
+        """Each of `trunks` whose branches take its readers, with those branches, as
+        `trunk_of` would answer from the org's cached snapshot: none without one. One read
+        of the repository entries for all of them, and no store read."""
         ...
 
     async def fanout_namespaces(

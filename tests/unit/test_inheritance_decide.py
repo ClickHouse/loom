@@ -1,9 +1,10 @@
 """The code-repos refresher's step that decides each undecided registry branch once
-(`server.code.app.index.inheritance_decide`), and the journal records of its write
-(`CodeRepo.decide_inheritance`)."""
+(`server.code.app.index.inheritance_decide`), when the refresher runs it, and the journal
+records of its write (`CodeRepo.decide_inheritance`)."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -17,7 +18,7 @@ from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
 from server.code.store.index import CodeRepo
 from server.core import governance_journal, leases
-from server.core.errors import GovernanceOutboxUnavailable
+from server.core.errors import GovernanceOutboxUnavailable, GrantBusyError
 from server.core.governance_journal import Change
 from server.identity.app import namespace_classification as nc
 from tests.unit.code_fixtures import repo_config
@@ -54,10 +55,11 @@ class _Store:
     async def code_repo_row(self, org: str, ns: str) -> dict[str, Any] | None:
         return self.rows.get(ns)
 
-    async def decide_inheritance(self, org: str, ns: str, value: int) -> bool:
-        if ns in self.fail:
+    async def decide_inheritance(self, row: dict[str, Any], value: int) -> bool:
+        if row["namespace"] in self.fail:
             raise RuntimeError("down")
-        self.decided.append((ns, value))
+        self.decided.append((row["namespace"], value))
+        self.rows[row["namespace"]]["inherits_trunk_access"] = value
         return True
 
 
@@ -70,7 +72,8 @@ class _World:
         self.leases: list[str] = []
         self.busy = False
         self.events: list[tuple[str, str, Any]] = []
-        self.claims: list[str] = []
+        self.claims: list[tuple[str, Any]] = []
+        self.held: set[str] = set()  # account claims another writer holds
         monkeypatch.setattr(repos, "config_entries", lambda: list(self.entries))
         monkeypatch.setattr(repos, "_index", None)
         monkeypatch.setattr(nc, "restricted_set", self._restricted_set)
@@ -83,6 +86,8 @@ class _World:
         self.entries = list(entries)
         self.store.rows = {
             c.namespace: {
+                "org": c.org,
+                "namespace": c.namespace,
                 "active": True,
                 "inherits_trunk_access": inheritance.UNDECIDED
                 if c.inherits_trunk_access is None
@@ -107,8 +112,10 @@ class _World:
         yield
 
     @contextlib.asynccontextmanager
-    async def _claim(self, org: str, namespace: str) -> AsyncIterator[None]:
-        self.claims.append(namespace)
+    async def _claim(self, org: str, namespace: str, **kw: Any) -> AsyncIterator[None]:
+        if namespace in self.held:
+            raise GrantBusyError("another change to the account is running")
+        self.claims.append((namespace, kw.get("wait_s")))
         yield
 
     async def _emit(self, event: str, **kw: Any) -> str:
@@ -133,7 +140,8 @@ async def test_a_standard_branch_with_an_equal_join_takes_its_trunks_readers(
     world.branches(_trunk(), _registry())
     assert await inheritance_decide.run() == 1
     assert world.store.decided == [(BRANCH, inheritance.YES)]
-    assert world.leases == [inheritance_decide.LEASE] and world.claims == [BRANCH]
+    # A writer holding the claim is not waited for (`wait_s=0`).
+    assert world.leases == [inheritance_decide.LEASE] and world.claims == [(BRANCH, 0)]
     assert world.events == [
         ("code.repo.inheritance_decided", BRANCH, {"inherits_trunk_access": True})
     ]
@@ -170,12 +178,31 @@ async def test_a_removed_row_is_not_decided(world: _World) -> None:
     assert world.store.decided == []
 
 
-async def test_a_join_rule_not_read_yet_leaves_the_branch_undecided(world: _World) -> None:
-    """A directory row the snapshot does not hold yet would close the branch for good."""
-    del world.policies[BRANCH]
+@pytest.mark.parametrize("unread", [BRANCH, TRUNK])
+async def test_a_join_rule_not_read_yet_leaves_the_branch_undecided(
+    world: _World, unread: str
+) -> None:
+    """A directory row the snapshot does not hold, not yet registered or not of kind
+    `code`, would close the branch for good; no replica takes the lease for it."""
+    del world.policies[unread]
     world.branches(_trunk(), _registry())
     assert await inheritance_decide.run() == 0
-    assert world.store.decided == [] and world.claims == []
+    assert world.store.decided == [] and world.claims == [] and world.leases == []
+
+
+async def test_a_branch_whose_claim_another_writer_holds_is_left_for_the_next_pass(
+    world: _World,
+) -> None:
+    other = "code-api-next"
+    world.policies[other] = "open"
+    world.branches(_trunk(), _registry(), _registry(namespace=other, branch="next"))
+    world.held = {BRANCH}
+    assert await inheritance_decide.run() == 1
+    assert world.store.decided == [(other, inheritance.YES)]
+    world.held = set()
+    # The snapshot, not read again here, still reads both undecided; the store holds one.
+    assert await inheritance_decide.run() == 1
+    assert world.store.decided == [(other, inheritance.YES), (BRANCH, inheritance.YES)]
 
 
 async def test_a_trunk_a_decided_branch_and_a_branch_with_no_trunk_take_no_lease(
@@ -221,28 +248,36 @@ class _Journal:
 
 
 class _CH:
-    def __init__(self, journal: _Journal) -> None:
+    def __init__(self, journal: _Journal, undecided: int = 1) -> None:
         self.journal = journal
+        self.undecided = undecided  # the rows the count before the write finds
         self.statements: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+        assert "inherits_trunk_access = {undecided:UInt8}" in sql
+        return {"n": self.undecided}
 
     async def execute(self, sql: str, params: dict[str, Any]) -> None:
         self.journal.log.append(("write", None))
         self.statements.append((sql, params))
 
 
+# The row the decider read undecided under the account claim.
+STORED = {
+    "org": ORG,
+    "namespace": BRANCH,
+    "active": True,
+    "inherits_trunk_access": inheritance.UNDECIDED,
+}
+
+
 @pytest.fixture
 def journal(monkeypatch: pytest.MonkeyPatch) -> _Journal:
-    """The journal's records, over one undecided stored row."""
+    """The journal's records of a decision of `STORED`."""
     found = _Journal()
-    stored = {
-        "org": ORG,
-        "namespace": BRANCH,
-        "active": True,
-        "inherits_trunk_access": inheritance.UNDECIDED,
-    }
 
     async def _stored(table: str, keyed: Any, pg_conn: Any) -> list[dict[str, Any]]:
-        return [stored]
+        raise AssertionError("the journal compares the row the decider read, not a new read")
 
     monkeypatch.setattr(governance_journal, "record", found.record)
     monkeypatch.setattr(governance_journal, "outbox_store", lambda: "clickhouse")
@@ -262,7 +297,7 @@ async def test_a_decision_is_journalled_around_its_write(
     """A yes opens the branch to its trunk's readers, recorded after the write; a no
     closes it, recorded before."""
     ch = _CH(journal)
-    assert await CodeRepo(ch).decide_inheritance(ORG, BRANCH, value)  # type: ignore[arg-type]
+    assert await CodeRepo(ch).decide_inheritance(STORED, value)  # type: ignore[arg-type]
     assert [effect for effect, _ in journal.log] == effects
     (change,) = [c for _, c in journal.log if c is not None]
     assert (change.kind, change.org, change.namespace) == ("code_repos", ORG, BRANCH)
@@ -280,5 +315,64 @@ async def test_a_refused_restrictive_record_leaves_the_row_undecided(journal: _J
     journal.refuse = True
     ch = _CH(journal)
     with pytest.raises(GovernanceOutboxUnavailable):
-        await CodeRepo(ch).decide_inheritance(ORG, BRANCH, inheritance.NO)  # type: ignore[arg-type]
+        await CodeRepo(ch).decide_inheritance(STORED, inheritance.NO)  # type: ignore[arg-type]
     assert ch.statements == []
+
+
+async def test_a_namespace_with_no_undecided_row_writes_nothing(journal: _Journal) -> None:
+    """The decision answers whether it wrote: a row decided since, by a writer that holds no
+    claim, is left as it is."""
+    ch = _CH(journal, undecided=0)
+    assert not await CodeRepo(ch).decide_inheritance(STORED, inheritance.YES)  # type: ignore[arg-type]
+    assert ch.statements == []
+
+
+async def test_the_refresher_asks_the_fleet_before_serving_and_decides_only_in_its_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Deciding every undecided branch of every org would hold up the start of the replica
+    that wins the lease, the moment a rollout waits on it."""
+    from server.code.app.index import (
+        ingest_trigger,
+        inheritance_state,
+        sandbox,
+        tier_health,
+    )
+    from server.knowledge.app import anchor_lag
+    from server.memory.app import code_link_lag, event_coverage_gaps
+
+    steps: list[str] = []
+
+    def step(name: str, answer: Any = None) -> Any:
+        async def called(*_: Any, **__: Any) -> Any:
+            steps.append(name)
+            return answer
+
+        return called
+
+    monkeypatch.setattr(reg, "refresh_db_repos", step("read"))
+    monkeypatch.setattr(inheritance_state, "refresh_fleet", step("fleet"))
+    monkeypatch.setattr(inheritance_decide, "run", step("decide", 1))
+    for module, name in (
+        (tier_health, "refresh_failing"),
+        (ingest_trigger, "refresh"),
+        (code_link_lag, "refresh"),
+        (anchor_lag, "refresh"),
+        (event_coverage_gaps, "refresh"),
+    ):
+        monkeypatch.setattr(module, name, step("other"))
+    monkeypatch.setattr(sandbox, "probe_where_owed", step("other"))
+    monkeypatch.setattr(reg.settings, "code_repos_refresh_seconds", 0)
+    task = await reg.start_refresher()
+    try:
+        assert [s for s in steps if s != "other"] == ["read", "fleet"]
+        for _ in range(100):
+            if "decide" in steps:
+                break
+            await asyncio.sleep(0.05)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    # A decision is followed by another registry read, so the snapshot holds it.
+    loop = [s for s in steps if s != "other"][2:]
+    assert loop[:4] == ["read", "fleet", "decide", "read"]

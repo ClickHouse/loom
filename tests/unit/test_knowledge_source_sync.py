@@ -3315,6 +3315,7 @@ def test_only_a_trunk_source_tags_its_documents_with_the_repository(
             namespace=namespace,
             git_branch=branch,
             git_remote="https://github.com/acme/app",
+            trunk=False,
         )
 
     entries = [entry("code-acme-app", "main"), entry("code-acme-app-dev", "dev")]

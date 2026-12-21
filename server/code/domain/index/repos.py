@@ -517,10 +517,10 @@ def config_entry(org: str, namespace: str) -> RepoConfig | None:
 class EntryIndex:
     """`config_entries()` by (org, namespace), each with its repository's trunk (None for
     a trunk, and for an entry whose repository has none), and each trunk's other entries:
-    one dictionary lookup where a check would walk every entry. One repository is one org
-    and one `repo_key`, whatever mirror each entry fetches into: a branch added from the
-    page beside an operator's entry has a mirror of its own, and a fork is another
-    repository."""
+    a lookup finds an entry's trunk or a trunk's branches with no walk over the entries.
+    One repository is one org and one `repo_key`, whatever mirror each entry fetches into:
+    a branch added from the page beside an operator's entry has a mirror of its own, and a
+    fork is another repository."""
 
     entries: Mapping[tuple[str, str], tuple[RepoConfig, RepoConfig | None]]
     branches: Mapping[tuple[str, str], tuple[RepoConfig, ...]]
@@ -533,7 +533,10 @@ _index: tuple[tuple[RepoConfig, ...], EntryIndex] | None = None
 def entry_index() -> EntryIndex:
     """The `EntryIndex` of `config_entries()`, with the same limits. It is built again
     only when the entries differ from those the last one was built from: a registry read
-    that changed them, or a configuration that did."""
+    that changed them, or a configuration that did. Each call still derives the entries,
+    as `config_entries()` does (outside a `derived_once` block, a parse of the
+    configuration and a `stat` of every clone directory), and compares them with the
+    held ones; a caller that asks about several namespaces reads the index once."""
     global _index
     entries = tuple(config_entries())
     held = _index
@@ -767,9 +770,10 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
         git_dir, git_remote = _entry_clone_fields(e, ns, repo_name, base)
         proxy_identity = _entry_git_proxy_identity(e, ns, errors)
         indexer = _entry_indexer(e, ns, errors)
-        inheritance = _entry_inheritance(e, ns, errors)
-        if indexer is None or proxy_identity is None or inheritance is None:
+        trunk_access = _entry_trunk_access(e, ns, errors)
+        if indexer is None or proxy_identity is None or trunk_access is None:
             continue
+        marked_trunk, inherits = trunk_access
         # An externally indexed entry holds no clone, but entries on one `git_dir` are
         # read as branches of one repository (`trunk_entry`, the blame siblings): its
         # directory is checked as any entry's.
@@ -821,8 +825,8 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 git_proxy_identity=proxy_identity,
                 forge=_entry_forge(e),
                 indexer=indexer,
-                trunk=inheritance[0],
-                inherits_trunk_access=inheritance[1],
+                trunk=marked_trunk,
+                inherits_trunk_access=inherits,
             )
         )
         repos[-1] = _own_token_only(repos[-1], str(e.get("github_token") or ""))
@@ -970,7 +974,7 @@ def _entry_indexer(e: dict[str, Any], ns: str, errors: dict[str, str]) -> str | 
     return None
 
 
-def _entry_inheritance(
+def _entry_trunk_access(
     e: dict[str, Any], ns: str, errors: dict[str, str]
 ) -> tuple[bool, bool | None] | None:
     """An entry's `(trunk, inherits_trunk_access)`, the second None when it sets no key;
@@ -1070,5 +1074,12 @@ def repo_members(
             for c in (configured_repos() if entries is None else entries)
             if c.org == org and c.repo == repo
         ),
-        key=lambda c: (_trunk_rank(str(c.git_branch or "")), c.namespace),
+        key=_member_rank,
     )
+
+
+def _member_rank(cfg: RepoConfig) -> tuple[tuple[int, Any], str]:
+    """`repo_members`' order: `_trunk_rank`, where an entry marked `trunk` ranks as
+    `master` does, then the namespace. The page, which reads no mark, lists a marked entry
+    where its branch name puts it."""
+    return ((0, ()) if is_trunk(cfg) else _trunk_rank(str(cfg.git_branch or "")), cfg.namespace)

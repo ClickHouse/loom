@@ -1,8 +1,8 @@
 """A branch's `inherits_trunk_access` against the live store: a row written without a value
-reads undecided, the refresher's decision lands only on a row still undecided, and a
-writer that copies the row whole keeps the decided value. The path every process takes to
-a config is read back each time (`registry_rows`, `row_to_config`). Skips without
-LOOM_CH_HOST."""
+reads undecided, the refresher's decision lands only on a row still undecided and says
+whether it wrote, and a writer that copies the row whole keeps the decided value. The path
+every process takes to a config is read back each time (`registry_rows`, `row_to_config`).
+Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -51,6 +51,15 @@ async def _add(org: str, ns: str, **kw: Any) -> None:
     )
 
 
+async def _decide(repo: Any, org: str, ns: str, value: int) -> bool:
+    """The decision of the row as the refresher reads it first, under sequential reads."""
+    from server.core.ch import sequential_reads
+
+    with sequential_reads():
+        row = await repo.code_repo_row(org, ns)
+        return bool(await repo.decide_inheritance(row, value))
+
+
 async def test_an_undecided_row_is_decided_once(world: Any) -> None:
     from server.code.domain import inheritance
 
@@ -58,10 +67,10 @@ async def test_an_undecided_row_is_decided_once(world: Any) -> None:
     ns = f"code-inherit-{tag}"
     await _add(org, ns)
     assert (await _read(repo, org, ns)).inherits_trunk_access is None
-    assert await repo.decide_inheritance(org, ns, inheritance.YES)
+    assert await _decide(repo, org, ns, inheritance.YES)
     assert (await _read(repo, org, ns)).inherits_trunk_access is True
-    # A second decision finds no undecided row and changes nothing.
-    await repo.decide_inheritance(org, ns, inheritance.NO)
+    # A second decision finds no undecided row and writes nothing.
+    assert not await _decide(repo, org, ns, inheritance.NO)
     assert (await _read(repo, org, ns)).inherits_trunk_access is True
 
 
@@ -71,7 +80,7 @@ async def test_a_branch_set_not_to_inherit_is_never_decided(world: Any) -> None:
     repo, org, tag = world
     ns = f"code-inherit-off-{tag}"
     await _add(org, ns, inherits_trunk_access=inheritance.NO)
-    await repo.decide_inheritance(org, ns, inheritance.YES)
+    assert not await _decide(repo, org, ns, inheritance.YES)
     assert (await _read(repo, org, ns)).inherits_trunk_access is False
 
 
@@ -82,7 +91,7 @@ async def test_a_whole_row_writer_keeps_the_decided_value(world: Any) -> None:
     repo, org, tag = world
     ns = f"code-inherit-kept-{tag}"
     await _add(org, ns)
-    await repo.decide_inheritance(org, ns, inheritance.NO)
+    assert await _decide(repo, org, ns, inheritance.NO)
     cfg = await _read(repo, org, ns)
     current = await repo.code_repo_row(org, ns)
     await reg.upsert_access(

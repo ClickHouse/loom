@@ -347,7 +347,7 @@ function codeTarget(code: CodeFacet, st: JoinState): CodeRepoSummary | undefined
 
 /** Why a branch keeps its own readers, as its inheritance line ends. */
 const KEEPS_OWN_BECAUSE: Record<Exclude<InheritanceBlockedBy, "">, string> = {
-  field: "turned off",
+  field: "set not to take them",
   undecided: "decided at the next registry refresh",
   classification: "classified differently",
   join_policy: "stricter join rule",

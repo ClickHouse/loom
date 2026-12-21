@@ -104,7 +104,7 @@ async def test_no_branch_names_a_trunk_before_the_fleet_runs_the_release(
     found = IdentityDirectory()
     await nc.restricted_set(ORG)
     assert await found.trunk_of(ORG, DEV) == ""
-    assert found.inheriting_branches(ORG, TRUNK) == ()
+    assert found.inheriting_branches(ORG, [TRUNK]) == {}
 
 
 async def test_an_unread_classification_is_no_answer(world: _World) -> None:
@@ -116,8 +116,7 @@ async def test_an_unread_classification_is_no_answer(world: _World) -> None:
 async def test_a_trunk_lists_only_the_branches_that_take_its_readers(world: _World) -> None:
     found = IdentityDirectory()
     await nc.restricted_set(ORG)
-    assert found.inheriting_branches(ORG, TRUNK) == (DEV,)
-    assert found.inheriting_branches(ORG, DEV) == ()
+    assert found.inheriting_branches(ORG, [TRUNK, DEV, "team"]) == {TRUNK: (DEV,)}
 
 
 async def test_code_repos_states_each_branchs_inheritance(
@@ -147,8 +146,8 @@ class _Branches:
     def __init__(self, branches: dict[str, tuple[str, ...]]) -> None:
         self.branches = branches
 
-    def inheriting_branches(self, org: str, trunk: str) -> tuple[str, ...]:
-        return self.branches.get(trunk, ())
+    def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+        return {t: self.branches[t] for t in trunks if t in self.branches}
 
 
 async def test_each_readable_trunk_is_followed_by_the_branches_the_gate_admits(
@@ -168,3 +167,22 @@ async def test_no_directory_lists_no_branch(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(context, "directory", unwired)
     out = await context._with_branches(None, ORG, [TRUNK], _Gate({TRUNK, DEV}))  # type: ignore[arg-type]
     assert out == [TRUNK]
+
+
+def test_each_arm_of_the_heads_snapshot_read_has_a_partial_index() -> None:
+    """Fails when the head's snapshot read names an arm no partial index of
+    `loom.namespaces` holds: Postgres then reads every namespace row of the org through the
+    primary key at each refill, every TTL, per org and replica."""
+    from pathlib import Path
+
+    from server.core.schema import pg_online_index
+
+    root = Path(__file__).resolve().parents[2] / "schemas" / "pg_migrations"
+    code = pg_online_index.parse((root / "144_namespaces_code.sql").read_text())
+    assert code is not None and (code.table, code.columns) == ("namespaces", ("org",))
+    restricted = "classification = 'restricted' OR join_policy = 'closed'"
+    assert (
+        f"ON loom.namespaces (org)\nWHERE {restricted};"
+        in (root / "095_namespaces.sql").read_text()
+    )
+    assert nc._RESTRICTED_OR_CLOSED == f"org = $1 AND ({restricted} OR {code.predicate})"

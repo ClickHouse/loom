@@ -29,7 +29,7 @@ ORG = "acme"
 
 
 def _cfg(ns: str, repo: str, branch: str) -> Any:
-    return SimpleNamespace(org=ORG, namespace=ns, repo=repo, git_branch=branch)
+    return SimpleNamespace(org=ORG, namespace=ns, repo=repo, git_branch=branch, trunk=False)
 
 
 def _docs_namespace(repo: str) -> str:

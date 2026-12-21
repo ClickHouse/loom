@@ -90,7 +90,7 @@ export interface CodeRepoSummary {
   pr_decisions?: CodeRepoPrDecisions | null;
   /** Whether this branch takes its trunk's readers: its stored or configured value, null on a
    *  trunk and on a branch not decided yet. `inheritance` says whether it does (`inherits`),
-   *  will once every replica runs the release (`from_upgrade`) or keeps its own readers
+   *  will once every live process runs migration 324 (`from_upgrade`) or keeps its own readers
    *  (`off`, why in `inheritance_blocked_by`); "" on a trunk and on a row the caller may not
    *  read. All three are absent from a server without branch inheritance. */
   inherits_trunk_access?: boolean | null;

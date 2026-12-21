@@ -375,8 +375,9 @@ async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
     """Every process loads the registry before it serves and re-reads it every
     ``code_repos_refresh_seconds``, so an added repository or a new restriction
     reaches every replica within that time, whichever ops it serves. Each read is
-    followed by the fleet check that turns branch inheritance on and the step that
-    decides undecided branches (`inheritance_state`, `inheritance_decide`). The same timer
+    followed by the fleet check that turns branch inheritance on (`inheritance_state`),
+    and each one after the first by the step that decides undecided branches
+    (`inheritance_decide`), so deciding them never delays the start. The same timer
     re-reads what the health problems report of the entries: the failing code-index
     tiers, how many entries nothing indexes, the repositories whose memory links or
     document anchors trail their index, and why out-of-date checks do not run for some.
@@ -394,14 +395,14 @@ async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
     from server.memory.app import code_link_lag, event_coverage_gaps
 
     async def _decide() -> None:
-        """Whether this release's branch inheritance applies, then the undecided branches
+        """Whether the fleet applies branch inheritance, then the undecided branches
         decided, read again when one was. Never raises."""
         await inheritance_state.refresh_fleet(ch)
         if await inheritance_decide.run(ch):
             await refresh_db_repos(force=True, ch=ch)
 
     await refresh_db_repos(force=True, ch=ch)
-    await _decide()
+    await inheritance_state.refresh_fleet(ch)
     await tier_health.refresh_failing(ch)
     await ingest_trigger.refresh(ch)
     await code_link_lag.refresh(ch)

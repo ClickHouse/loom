@@ -10,7 +10,7 @@ its mirror without the sealed token.
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from server.code.domain.inheritance import UNDECIDED
@@ -142,21 +142,35 @@ class CodeReposMixin(CodeRepoBase):
 
         await governance_journal.governed_write("loom.code_repos", [row], write)
 
-    async def decide_inheritance(self, org: str, ns: str, value: int) -> bool:
-        """The undecided row's `inherits_trunk_access` set to `value`, every other column
-        kept; False when the namespace holds no undecided row. The caller holds the
-        account claim every writer of the whole row holds (`account_change`), and has read
-        the row undecided under it."""
+    async def decide_inheritance(self, row: Mapping[str, Any], value: int) -> bool:
+        """`row`, a namespace's registry row read undecided, written again with
+        `inherits_trunk_access` set to `value`, every other column kept; False when the
+        namespace holds no undecided row, which writes nothing. The caller holds the
+        account claim every writer of the whole row holds (`account_change`) and read
+        `row` under it with sequential reads, so the journal compares that row."""
+        org, ns = str(row["org"]), str(row["namespace"])
         return await governance_journal.governed_write(
             "loom.code_repos",
             [{"org": org, "namespace": ns}],
             lambda: self._decide_inheritance(org, ns, value),
+            stored=[row],
             sets={"inherits_trunk_access": value},
         )
 
     async def _decide_inheritance(self, org: str, ns: str, value: int) -> bool:
         if pg.enabled():
             return await pg_code_repos.decide_inheritance(org, ns, value)
+        params = {"org": org, "ns": ns, "undecided": UNDECIDED}
+        held = await self._ch.query_one(
+            """
+            SELECT count() AS n FROM loom.code_repos FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND inherits_trunk_access = {undecided:UInt8}
+            """,
+            params,
+        )
+        if not held or not int(held.get("n") or 0):
+            return False
         # Filtered in a subquery: a REPLACE alias is visible to the WHERE of its own
         # SELECT, which would then test the new value.
         await self._ch.execute(
@@ -170,7 +184,7 @@ class CodeReposMixin(CodeRepoBase):
                   AND inherits_trunk_access = {undecided:UInt8}
             )
             """,
-            {"org": org, "ns": ns, "value": value, "undecided": UNDECIDED, "v": time.time_ns()},
+            {**params, "value": value, "v": time.time_ns()},
         )
         return True
 

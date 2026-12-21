@@ -197,8 +197,9 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
     (`authz.CachedGate`), so the list never names what a read would refuse:
     a claim capped at a revoked grant (`authz.claim_cap`) drops out there. Each
     repository branch that takes a readable candidate's readers
-    (`directory().inheriting_branches`) joins the list after it, where the gate lets
-    the token read it too.
+    (`directory().inheriting_branches`) joins the list where the gate lets the token
+    read it too: the scoped and delegated lists keep it after its trunk, and the flat
+    list stays sorted.
 
     `subject` lets dev mode pass an explicit identity when no JWT is present.
     """
@@ -293,14 +294,16 @@ async def _with_branches(
     """`readable`, each followed by the branches that take its readers and are not in it
     already, where the gate lets `auth` read them."""
     try:
-        branches = directory().inheriting_branches
+        branches = directory().inheriting_branches(org, readable)
     except ClassificationUnavailable:  # no directory: no branch is known to take any
+        return readable
+    if not branches:
         return readable
     out: list[str] = []
     seen = set(readable)
     for ns in readable:
         out.append(ns)
-        found = [b for b in branches(org, ns) if b not in seen]
+        found = [b for b in branches.get(ns, ()) if b not in seen]
         seen.update(found)
         out += await _gate_readable(auth, org, found, gate)
     return out
