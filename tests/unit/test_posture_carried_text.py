@@ -397,6 +397,122 @@ async def test_a_bisect_rerank_is_judged_by_each_linked_tracker_whose_prs_it_ran
     assert len(sent) == 1
 
 
+@pytest.fixture
+def bisect_op(embedder, sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """code.bisect_candidates on `code-open` through its handler, for issue 106262 on one
+    file: `bound` is the repository's tracker, which holds the issue, and `linked` its other
+    linked trackers; each holds one merged PR on the file, titled by its tracker. The
+    embedder and the rerank's model are on the wire."""
+    import server.llm.client as llm_client
+    import server.tracker.store.source as store_source
+    from server.code.api.models_history import CodeBisectCandidatesInput
+    from server.code.app import bisect
+    from server.tracker.app import binding
+    from tests.unit import test_code_bisect_frameless as fl
+
+    world = SimpleNamespace(bound="qa-open", linked=[])
+
+    async def bound(org: str, code_ns: str, *, hides_answer: bool = True) -> str:
+        return str(world.bound)
+
+    async def readable(org: str, code_ns: str, *, hides_answer: bool = True) -> list[str]:
+        return [world.bound, *world.linked]
+
+    async def no_fix(org: str, tracker_ns: str, number: int, *, repo: Any = None) -> None:
+        return None
+
+    class _Tracker(fl._Source):
+        async def window_prs(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+            return []  # an empty first window: the scan's pool stands
+
+    def tracker(org: str, ns: str) -> Any:
+        number = 700 if ns == world.bound else 800
+        pr = {**fl._prs()[0], "pr_number": number, "title": f"a change in {ns}"}
+        return _Tracker(fl._issue(), prs=[{**pr, "matched_paths": [fl.SRC]}], stats=fl.STATS)
+
+    monkeypatch.setattr(bisect, "CodeRepo", lambda: fl._Repo())
+    monkeypatch.setattr(bisect, "require_code_intel", lambda: None)
+    monkeypatch.setattr(bisect, "schedule_code_trace", lambda **kw: None)
+    monkeypatch.setattr(bisect.lk, "fix_candidate", no_fix)
+    monkeypatch.setattr(binding, "authorized_tracker_namespace", bound)
+    monkeypatch.setattr(binding, "authorized_tracker_namespaces", readable)
+    monkeypatch.setattr(store_source, "TrackerSource", tracker)
+    monkeypatch.setattr(
+        llm_client, "get_llm_client_for_model", lambda m: WireLLM(sent, '{"ranking": []}')
+    )
+
+    async def run(**kw: Any) -> Any:
+        asked = {"issue_number": 106262, "paths": [fl.SRC], "marks": False, "limit": 5, **kw}
+        inp = CodeBisectCandidatesInput(org=ORG, namespace="code-open", **asked)
+        with customer.for_org(ORG, namespace="code-open"), degradations.unit():
+            return await bisect.handle_code_bisect_candidates(inp)
+
+    world.run = run
+    return world
+
+
+def _prompts(seen: list[httpx.Request]) -> list[httpx.Request]:
+    """The answering model's requests among what reached the wire."""
+    return [r for r in seen if str(r.url) == LLM_URL]
+
+
+async def test_a_bisect_holds_its_rerank_over_a_restricted_linked_trackers_prs(
+    bisect_op, sent
+) -> None:
+    """Through the handler: the scan reads each linked tracker the caller's grant admits,
+    and the rerank's prompt holds the titles of the PRs it kept. A restricted one holds the
+    rerank, the fused order stands and the request answers; an ordinary one is sent."""
+    bisect_op.linked = ["secret"]
+    held = await bisect_op.run(text="my report", rerank=True)
+    assert {c["pr_number"] for c in held.candidates} == {700, 800}
+    assert _prompts(sent) == [] and held.fusion["rerank"]["status"] == "failed"
+    bisect_op.linked = ["qa-two"]
+    await bisect_op.run(text="my report", rerank=True)
+    assert len(_prompts(sent)) == 1
+
+
+async def test_a_bisect_of_a_restricted_trackers_issue_with_no_text_is_held(
+    bisect_op, sent
+) -> None:
+    """Through the handler: given an issue number and no text, the report the fusion embeds
+    is the bound tracker's issue text. A restricted tracker holds the request (503
+    MODEL_ENDPOINT_INSECURE) with nothing sent; the caller's own text, or an ordinary
+    tracker's issue, is embedded."""
+    bisect_op.bound = "secret"
+    with pytest.raises(ModelEndpointInsecure):
+        await bisect_op.run()
+    assert sent == []
+    await bisect_op.run(text="my report")
+    bisect_op.bound = "qa-open"
+    await bisect_op.run()
+    texts = _texts(sent)
+    assert len(texts) == 2 and texts[0] == "my report" and "KeyCondition" in texts[1]
+
+
+async def test_a_bisects_ranking_stages_are_passed_the_reports_namespaces(
+    bisect_op, monkeypatch
+) -> None:
+    """What `_run_bisect` passes the ranking stages: the report's namespaces, which judge the
+    wider window's embedding of it, and the pool's trackers, which judge the rerank. The
+    wider window embeds the report only after the first window embedded it under the same
+    namespaces, so no request on the wire shows a wrong report scope there."""
+    from server.code.app import bisect
+
+    passed: list[tuple[list[tuple[str, str]], list[tuple[str, str]]]] = []
+    rank_pool = bisect._rank_pool
+
+    async def spied(*args: Any, **kw: Any) -> Any:
+        passed.append((list(kw["report_scope"]), list(kw["pool_scope"])))
+        return await rank_pool(*args, **kw)
+
+    monkeypatch.setattr(bisect, "_rank_pool", spied)
+    bisect_op.linked = ["qa-two"]
+    await bisect_op.run()
+    await bisect_op.run(text="my report")
+    pool = [(ORG, "qa-open"), (ORG, "qa-two")]
+    assert passed == [([(ORG, "qa-open")], pool), ([], pool)]
+
+
 async def test_a_bisects_wider_window_embeds_the_issue_text_judged_by_the_tracker(
     embedder, sent, monkeypatch
 ) -> None:

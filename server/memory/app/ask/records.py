@@ -31,13 +31,13 @@ async def _append_tracker_facts(
 
         tracker_ns = await authorized_tracker_namespace(code_org, code_ns, hides_answer=False)
         facts = await tracker_facts_for_numbers(code_org, tracker_ns, numbers) if tracker_ns else {}
-        for num in numbers:
-            line = tracker_fact_line(num, facts.get(num) or {})
-            if line:
-                # the answer quotes the tracker's record (`endpoint_posture.quotes`)
-                endpoint_posture.quotes(code_org, tracker_ns, records="tracker")
-                lines.append(line)
-                keys.append(record_keys.record_key(record_keys.TRACKER_ITEM, tracker_ns, num))
+        found = [(n, line) for n in numbers if (line := tracker_fact_line(n, facts.get(n) or {}))]
+        if found:
+            # the answer quotes the tracker's records, noted before the first line is added
+            endpoint_posture.quotes(code_org, tracker_ns, records="tracker")
+        for num, line in found:
+            lines.append(line)
+            keys.append(record_keys.record_key(record_keys.TRACKER_ITEM, tracker_ns, num))
     except Exception as e:  # noqa: BLE001 — additive: the answer stands without the facts
         degradations.partial("memory.ask", "tracker_facts_dropped", e)
         logger.debug("memory.ask qa facts skipped: %s", e)

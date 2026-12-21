@@ -1197,9 +1197,12 @@ history of numbered items is read this way, the tracker's records or none by who
 so neither cache that every reader of the repository shares keeps one: `code.search`
 does not store in its memo a search whose history looked up numbered items, and
 `code.ask` does not keep in its answer cache an answer built on such a history, nor an
-abstain on one, which a caller with the grant could have been answered past. The memo's
-version (3) and the answer cache's policy (`policy-4`) are in their keys, so a row or an
-entry an earlier build stored is not served.
+abstain on one, which would be served to a caller whose grant reads the record that
+answers the question. This holds for a repository with no linked tracker too: a replica
+that has not yet read the repository list or the links answers as for an unlinked
+repository (`binding.operator_repositories`), so one call cannot tell that no tracker is
+linked. The memo's version (3) and the answer cache's policy (`policy-4`) are in their
+keys, so a row or an entry an earlier build stored is not served.
 
 The bot registry is not a listing of what a namespace holds. `/v1/admin/bots.list`, for a
 token that wields `platform_admin`, shows the bots of the orgs that admit the caller, and

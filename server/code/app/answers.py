@@ -198,7 +198,7 @@ async def _answer_fresh(
     # side section only code.search callers see. A number question with no anchored code
     # excerpt is still answerable from them, so an empty unit list abstains only when
     # the history is empty too.
-    history = history_lines(getattr(retrieval, "history", None) or {})
+    history = history_lines(retrieval.history or {})
     # NONE is only a proposal, not stronger evidence than the repository index. This
     # extra check costs retrieval only for suspected off-repository questions and keeps
     # a repository-specific expansion prompt from rejecting another indexed stack.
@@ -490,7 +490,7 @@ def _tracker_scope(org: str, retrieval: CodeSearchResult) -> list[tuple[str, str
     the namespace they were read from (`history_tracker`), never the binding as it stands
     now, which may have changed since; [] when no item holds one. Records with no
     namespace named are judged restricted."""
-    if not holds_tracker_records(getattr(retrieval, "history", None)):
+    if not holds_tracker_records(retrieval.history):
         return []
     return [(org, retrieval.history_tracker or endpoint_posture.UNNAMED)]
 
