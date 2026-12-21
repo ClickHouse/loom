@@ -1200,9 +1200,17 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await L.delete_procedure_runs_by_key(ORG, NS, "k1", ch=ch)
     await R.delete_llm_response_cache_by_key(ORG, "k1", ch=ch)
     await R.delete_ask_precedents_by_key(ORG, "k1", ch=ch)
-    # `loom restore-carry apply`'s dry run: the rows of keys an earlier entry counted left.
-    for count in (R.delete_llm_response_cache_by_key, R.delete_ask_precedents_by_key):
+    # `loom restore-carry apply`'s dry run: the rows of keys an earlier entry counted left,
+    # and a list longer than one form field holds, bound in several parameters.
+    counts = (
+        R.delete_llm_response_cache_by_key,
+        R.delete_code_answers_by_key,
+        R.delete_ask_precedents_by_key,
+    )
+    for count in counts:
         await count(ORG, "k1", apply=False, besides=["k0"], ch=ch)
+    many = [f"k{i:06}" * 40 for i in range(300)]
+    await R.delete_llm_response_cache_by_key(ORG, "k1", apply=False, besides=many, ch=ch)
     await R.profile_keys_built_from(ORG, NS, "u1", _UUID, ch=ch)
     key = (ORG, NS, AGENT, "u1", "s1", "k1")
     await R.redact_versions(

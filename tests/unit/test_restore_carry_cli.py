@@ -2566,6 +2566,7 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
             "scrub_head": head,
             # Receivers heard of the redaction the record carries.
             "announce": False,
+            "restored": True,
         }
         (audit,) = [a for op, a in copy.audits if op == "memory.redact"]
         assert audit["subject"]["redacted_by"] == "human:erin" and audit["namespace"] == "n"

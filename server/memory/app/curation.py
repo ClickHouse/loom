@@ -868,6 +868,7 @@ async def redact_version_with_copies(
     gated: bool = True,
     scrub_head: bool = False,
     announce: bool = True,
+    restored: bool = False,
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
@@ -878,8 +879,11 @@ async def redact_version_with_copies(
     redacted version again, the write that replaced it lost with the restore, scrubs it in
     place with its derived rows. With `announce` False (`loom restore-carry` for every
     redaction it carries) receivers hear of nothing: they heard of the redaction when it
-    was made. Returns the answer and the later versions of the key scrubbed with the named
-    one, which `loom restore-carry` ends with it."""
+    was made. With `restored` (`loom restore-carry` again) the key's memory.set chunks are
+    judged by the copy's heads, not by the chunks it holds live, which a backup that copied
+    the chunk table after the memory tables holds of a later write (`_copy_set_chunks`).
+    Returns the answer and the later versions of the key scrubbed with the named one, which
+    `loom restore-carry` ends with it."""
     import server.memory.store as memory_repo
 
     # All versions of a memory share one memory_id, so "is this the live head"
@@ -941,6 +945,7 @@ async def redact_version_with_copies(
             reason=reason,
             redacted_by=redacted_by,
             announce=announce,
+            restored=restored,
         )
 
 
@@ -957,6 +962,7 @@ async def _scrub_version(
     reason: str,
     redacted_by: str,
     announce: bool,
+    restored: bool,
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`redact_version_with_copies`'s writes, once nothing refuses it."""
     import server.memory.store as memory_repo
@@ -1005,8 +1011,12 @@ async def _scrub_version(
         through=through,
         redacted_sha=target.content_sha256,
         live_sha=_live_sha(head_now),
-        set_chunks_kept=await _kept_set_chunks(
-            org, target.namespace, target.agent, target.user_id, target.memory_key
+        set_chunks_kept=(
+            await _copy_set_chunks(target_key, head_now)
+            if restored
+            else await _kept_set_chunks(
+                org, target.namespace, target.agent, target.user_id, target.memory_key
+            )
         ),
     )
     await memory_repo.run_scrubs(scrubs, apply=True)
@@ -1226,12 +1236,19 @@ async def _scrub_profile_derivatives(
 
 
 async def _scrub_shared_copies(
-    key: IdentityKey, content_sha256: str, head_now: MemoryRow | None, *, apply: bool = True
+    key: IdentityKey,
+    content_sha256: str,
+    head_now: MemoryRow | None,
+    *,
+    apply: bool = True,
+    restored: bool = False,
 ) -> tuple[bool, set[str]]:
     """Scrub the shared copies promoted from `key` that hold the redacted text, hashed
     `content_sha256`, or that an earlier run scrubbed, and their search rows; return
     whether any of those rows held text, and the copies' keys. Without `apply`, counted and
-    left."""
+    left. The namespace's write mark moves once copies are matched, or with `restored`
+    (`loom restore-carry` in a restored copy, which serves no answer yet) only when a row
+    held text: a second apply writes nothing."""
     import server.memory.store as memory_repo
 
     if head_now is not None and head_now.content_sha256 == content_sha256:
@@ -1245,7 +1262,7 @@ async def _scrub_shared_copies(
     if not shared:
         return False, set()
     held = await memory_repo.scrub_shared_copies(org, namespace, source, shared, apply=apply)
-    if apply:
+    if apply and (any(held.values()) or not restored):
         # A mutation moves no write mark: an answer from before the scrub is not reused.
         await namespace_write_marks.bump(org, namespace, "memory")
     return any(held.values()), {c.memory_key for c in shared}
@@ -1307,7 +1324,9 @@ async def scrub_absent_version(
         found = any((await memory_repo.run_scrubs(scrubs, apply=apply)).values())
     keys: set[str] = set()
     if shared:
-        held, keys = await _scrub_shared_copies(key, content_sha256, head, apply=apply)
+        held, keys = await _scrub_shared_copies(
+            key, content_sha256, head, apply=apply, restored=True
+        )
         found = found or held
     if suggestions and content_sha256 != _live_sha(head):
         args = (org, namespace, memory_key, memory_id, content_sha256)

@@ -2799,6 +2799,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         gated=False,
         scrub_head=held["head"],
         announce=False,
+        restored=True,
     )
     if out.refused_head:  # a head the batch's read did not see
         return "failed: the version is the copy's head since it was read; run again"
