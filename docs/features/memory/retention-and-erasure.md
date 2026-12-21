@@ -116,7 +116,7 @@ or the person deletes it. Sent back as history, such text is never evidence for 
 answer ([support](../../architecture/assistant.md#support)).
 
 One worker removes data on a timer: `namespace_gc` erases namespaces of
-`kind = 'bench'` (matched by `LOOM_NAMESPACE_BENCH_PREFIXES` at auto-registration) with
+`kind = 'bench'` (matched by `LOOM_NAMESPACE_BENCH_PREFIXES` at a token's first write) with
 no write for `LOOM_NAMESPACE_GC_IDLE_HOURS`, through an erasure saga. It never touches
 other kinds. See [namespaces and sharing](../namespaces-and-sharing.md).
 

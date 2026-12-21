@@ -607,17 +607,17 @@ async def admitted(op: Operation, auth: AuthInfo | None, target: Target, *, tran
     unauthorized or rate-limited write registers nothing; an op that skips the namespace
     check registers nothing here, its handler authorizes what it names). The registration
     raises NewNameRefused for a new name of another alphabet than the rule's
-    (`namespace_autoregister.refuse_new_name`), which each transport answers. Nothing with
-    auth off. Both are waits the op's budget does not price (`request_work.gate_wait`)."""
-    if auth is None:
-        return
+    (`namespace_autoregister.refuse_new_name`), which each transport answers. A call
+    without a token leaves only the registration, and only on a single-user server. Both
+    are waits the op's budget does not price (`request_work.gate_wait`)."""
     from server.identity.app.namespace_autoregister import maybe_autoregister
     from server.identity.app.restricted_access import note_restricted_access
 
     with request_work.gate_wait():
-        await note_restricted_access(
-            auth, op=op.name, org=target.org, namespace=target.namespace, transport=transport
-        )
+        if auth is not None:
+            await note_restricted_access(
+                auth, op=op.name, org=target.org, namespace=target.namespace, transport=transport
+            )
         await maybe_autoregister(op, org=target.org, namespace=target.namespace, auth=auth)
 
 

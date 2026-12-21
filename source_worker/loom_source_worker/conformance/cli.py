@@ -10,10 +10,10 @@ spec pins its fixtures by (`--fixtures-digest`).
 The spec is read as the source it serves: `--namespace` and `--item` name what its
 assignment names, which a reader that serves only the namespaces and items its profile
 lists checks (the `table` reader). A recording whose manifest names its own `scope` is
-read as that item. A read mapping is qualified on its recording alone, since its live
-stage runs on its host's turn; one the complexity budget or the format refuses prints
-the reason a host's run stops on it, and one with no block prints its digest and that
-it loads. It reads no settings file, calls no Loom op and prints no fixture or upstream
+read as that item. A spec first passes the checks of `spec-check`, and one that does not
+prints each finding. A read mapping is qualified on its recording alone, since its live
+stage runs on its host's turn, and one with no block prints its digest and that it
+loads. It reads no settings file, calls no Loom op and prints no fixture or upstream
 text: a reason is a code. Exit 0 when every claimed word is proven, a mapping with no
 block included, since it claims none; 1 when one failed; 2 for a usage error, a spec
 that cannot be read or is refused, a profile with no `conformance` block, or a mapping
@@ -30,12 +30,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple, NoReturn
 
-from .._startup import read_file
+from .. import spec_check
 from ..host_backend import READER, HostBackend
-from ..mapping import Mapping, digest, load
-from ..mapping_budget import MAX_SPEC_BYTES, MappingRefused
+from ..mapping import digest
+from ..mapping_budget import MAX_SPEC_BYTES
 from ..mapping_read import unsupported
-from ..service_backend import PROFILE_BYTES, ServiceBackend, parse_profile
+from ..service_backend import PROFILE_BYTES, ServiceBackend
+from ..spec_check import Finding
 from ..sync_binding import SyncBinding
 from ..sync_types import ReaderError
 from .fixtures import FixtureRefused, fixtures_digest
@@ -81,8 +82,9 @@ class _Unclaimed(NamedTuple):
     spec_digest: str
 
 
-def _usage(message: str) -> int:
-    print(f"{PROG}: error: {message}", file=sys.stderr)
+def _usage(*messages: str) -> int:
+    for message in messages:
+        print(f"{PROG}: error: {message}", file=sys.stderr)
     return 2
 
 
@@ -120,32 +122,26 @@ async def _report(subject: Subject, stage: Stage) -> CapabilityResult:
     return await qualify(subject, stage=stage, deadline=deadline, now=lambda: datetime.now(UTC))
 
 
-async def _profile_report(args: argparse.Namespace, stage: Stage) -> CapabilityResult | str:
-    """The report of the profile, or why it cannot be qualified."""
+async def _profile_report(
+    args: argparse.Namespace, stage: Stage
+) -> CapabilityResult | list[Finding] | str:
+    """The report of the profile, the findings of the checks it fails, or why it cannot
+    be qualified."""
     try:
-        profile = parse_profile(read_file(args.profile, PROFILE_BYTES))
-        backend = ServiceBackend([profile])
-    except (OSError, ValueError, TypeError, RecursionError):
+        raw = spec_check.read(args.profile, PROFILE_BYTES)
+    except OSError:
         return "the profile cannot be read"
+    profile, findings = spec_check.check_profile(raw)
+    if profile is None:
+        return findings
+    backend = ServiceBackend([profile])
     try:
         subject = backend.qualification_plan(_binding(args, profile.reader, profile.digest))
         if subject is None:
-            return "the profile holds no conformance block, or its reader does not run here"
+            return "the profile holds no conformance block"
         return await _report(subject, stage)
     finally:
         await backend.aclose()
-
-
-def _read_mapping(path: Path) -> Mapping:
-    """The mapping at `path`; a file past the budget's size is refused by its rule
-    before it is read."""
-    try:
-        raw = read_file(path, MAX_SPEC_BYTES)
-    except OSError:
-        if path.is_file() and path.stat().st_size > MAX_SPEC_BYTES:
-            raise MappingRefused("size", "$") from None
-        raise
-    return load(raw)
 
 
 async def _offline(*_: object) -> NoReturn:
@@ -153,21 +149,20 @@ async def _offline(*_: object) -> NoReturn:
     raise ReaderError("tool_not_allowed")
 
 
-async def _mapping_report(args: argparse.Namespace) -> CapabilityResult | _Unclaimed | str:
-    """The offline report of the mapping, its digest when it claims no word, or why it
-    cannot be qualified. A host backend that holds the mapping and allows no connection
-    builds the subject a host's turn qualifies, so only the recording is read."""
+async def _mapping_report(
+    args: argparse.Namespace,
+) -> CapabilityResult | _Unclaimed | list[Finding] | str:
+    """The offline report of the mapping, its digest when it claims no word, the
+    findings of the checks it fails, or why it cannot be qualified. A host backend that
+    holds the mapping and allows no connection builds the subject a host's turn
+    qualifies, so only the recording is read."""
     try:
-        mapping = _read_mapping(args.mapping)
-    except MappingRefused as e:
-        return str(e)
-    except ValueError as e:
-        # The reason a host's run stops on the file. It echoes no value: the format's
-        # errors hide their input, a key written twice is named by its key path, and
-        # bad JSON names none.
-        return f"the mapping is refused: {e}"
+        raw = spec_check.read(args.mapping, MAX_SPEC_BYTES)
     except OSError:
         return "the mapping cannot be read"
+    mapping, findings = spec_check.check_mapping(raw)
+    if mapping is None:
+        return findings
     if missing := unsupported(mapping):
         return f"this worker does not run {', '.join(missing)}"
     spec_digest = digest(mapping)
@@ -195,13 +190,15 @@ def run(args: argparse.Namespace) -> int:
     if args.mapping is not None:
         if stage == "live":
             return _usage("a read mapping qualifies live on its host's turn")
-        result = asyncio.run(_mapping_report(args))
+        spec, result = args.mapping, asyncio.run(_mapping_report(args))
     elif args.profile is not None:
-        result = asyncio.run(_profile_report(args, stage))
+        spec, result = args.profile, asyncio.run(_profile_report(args, stage))
     else:
         return _usage("name the spec: --profile FILE or --mapping FILE")
     if isinstance(result, str):
         return _usage(result)
+    if isinstance(result, list):
+        return _usage(*(f"{spec}: {finding.line()}" for finding in result))
     if isinstance(result, _Unclaimed):
         if args.json:
             print(json.dumps({"conformance": None, "spec_digest": result.spec_digest}))

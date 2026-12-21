@@ -2565,6 +2565,7 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 - [Code index overview](../features/code-index/overview.md) (languages and tiers),
   [freshness](../features/code-index/freshness.md),
   [history and PRs](../features/code-index/history-and-prs.md).
+- [Repositories with several branches](repository-branches.md) (shared chunk storage, the trunk and repository memories).
 - [Code index operations](../operations/code-index-operations.md).
 - [Adding language support](../development/adding-language-support.md).
 - [ClickHouse](clickhouse.md), [operations reference](../reference/operations.md#code).

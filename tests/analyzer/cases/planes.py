@@ -2003,6 +2003,14 @@ async def _skill_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await skills_repo.remove_below(ORG, NS, "deploy-notes", 4, ch=ch)
 
 
+async def _ontology_code_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The code refs of a namespace's entries that are not retired, which a code ref
+    written without its repository resolves against."""
+    from server.identity.store import ontology
+
+    await ontology.read_live_code_refs(ORG, NS, ch=ch)
+
+
 async def _skill_fetches(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The request ledger's answered `skill.get` rows of one published hash, which
     `skill.usage` counts."""
@@ -3793,6 +3801,9 @@ def cases() -> list[Case]:
     )
     out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
     out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
+    out.append(
+        Case("ontology_code_refs", "server.identity.store.ontology", _ontology_code_refs, {})
+    )
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(
         Case(

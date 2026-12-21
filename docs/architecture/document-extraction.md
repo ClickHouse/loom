@@ -73,11 +73,12 @@ schema version, the format asked for, each block's type, a unique id and a paren
 block share its keys and per-chunk work stays linear), locator spans that are ranges, coverage counts within their
 total, strings that are valid Unicode, numbers that are JSON (no `NaN` or `Infinity`; signed 64-bit integers (-2^63 to
 2^63-1), other numbers within a double), each table's shape (a unique id, at most 16,384 typed columns named in at most
-500 characters, rows as long as its columns of scalars or cell errors, and a sheet and rows that are a locator), and
-nesting depth in `attrs` and `options` (16; the reference TOML parser leaves out the `attrs.value` of a value nested
-deeper than 8, whose text the block keeps). `complete` is recomputed from the counts, failures and losses, and an
-artifact whose flag disagrees is refused. A field the contract does not name is dropped. The server addresses the
-artifact by the SHA-256 of its own serialization, not the service's bytes.
+500 characters, rows as long as its columns of scalars or cell errors, and a sheet and rows that are a locator), each
+block's hidden-text mark (exactly a `reason` from the contract's twelve and a `place` of at most 200 characters, never
+on a heading), and nesting depth in `attrs` and `options` (16; the reference TOML parser leaves out the `attrs.value` of
+a value nested deeper than 8, whose text the block keeps). `complete` is recomputed from the counts, failures and
+losses, and an artifact whose flag disagrees is refused. A field the contract does not name is dropped. The server
+addresses the artifact by the SHA-256 of its own serialization, not the service's bytes.
 
 **Isolation in the reference extractor.** Every `/v1` call carries `Authorization: Bearer <token>`; the service
 refuses to start without a token of at least 16 characters. Each extraction runs in a child process, and on Linux,
@@ -1047,19 +1048,19 @@ transient fault puts the job back to `pending` with `retrying` until `LOOM_KNOWL
 fails it `retries_exhausted`. The cases are
 `tests/unit/test_knowledge_ingest.py::test_a_fault_on_the_next_revision_fails_typed_and_the_earlier_one_keeps_serving`.
 
-| Fault                                                                                           | Job ends                                   |
-| ----------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| Extractor unreachable                                                                           | retried, then `failed` `retries_exhausted` |
-| Extractor slower than `LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S`                                       | retried, then `failed` `retries_exhausted` |
-| Extractor answers compressed (any `Content-Encoding`)                                           | retried, then `failed` `retries_exhausted` |
-| Extractor refuses the source past its own time limit                                            | `failed` `timeout`                         |
-| No extractor configured, or the service has no parser for it                                    | `failed` `format_unavailable`              |
-| Artifact over `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`                                      | `failed` `resource_limit`                  |
-| Artifact not JSON, out of contract, a block under a missing parent, a locator past the original | `failed` `invalid_artifact`                |
-| Object store fails the original's read or the artifact's write                                  | retried, then `failed` `retries_exhausted` |
-| Embedder down or past its deadline                                                              | retried, then `failed` `retries_exhausted` |
-| Embedder defect (any other error)                                                               | `failed` `internal`                        |
-| The store refuses the document row after the chunks                                             | `failed` `internal`                        |
+| Fault                                                                                                                                                                                                                                   | Job ends                                   |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| Extractor unreachable                                                                                                                                                                                                                   | retried, then `failed` `retries_exhausted` |
+| Extractor slower than `LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S`                                                                                                                                                                               | retried, then `failed` `retries_exhausted` |
+| Extractor answers compressed (any `Content-Encoding`)                                                                                                                                                                                   | retried, then `failed` `retries_exhausted` |
+| Extractor refuses the source past its own time limit                                                                                                                                                                                    | `failed` `timeout`                         |
+| No extractor configured, or the service has no parser for it                                                                                                                                                                            | `failed` `format_unavailable`              |
+| Artifact over `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`                                                                                                                                                                              | `failed` `resource_limit`                  |
+| Artifact not JSON, out of contract, a block under a missing parent, a locator past the original, a block marked with a [screen](../features/knowledge.md#secret-screening) reason (`markup_comment`, `invisible_markup`, `secret_held`) | `failed` `invalid_artifact`                |
+| Object store fails the original's read or the artifact's write                                                                                                                                                                          | retried, then `failed` `retries_exhausted` |
+| Embedder down or past its deadline                                                                                                                                                                                                      | retried, then `failed` `retries_exhausted` |
+| Embedder defect (any other error)                                                                                                                                                                                                       | `failed` `internal`                        |
+| The store refuses the document row after the chunks                                                                                                                                                                                     | `failed` `internal`                        |
 
 An original gone from the store fails `original_gone` (in the same file).
 `tests/integration/test_knowledge_ingest_faults_live.py` runs the extractor down, a block under a missing parent, the

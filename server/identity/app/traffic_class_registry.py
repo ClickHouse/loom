@@ -100,22 +100,24 @@ async def registry_class(org: str | None, namespace: str | None, *, ch: Any | No
         return ""
 
 
-def note_registered(org: str, namespace: str, row: dict[str, Any]) -> None:
+def note_registered(org: str, namespace: str, row: dict[str, Any], *, cache: bool = True) -> None:
     """A registration this process just wrote. Drop the entry, which voids a read under way
     (it may have begun before the write); under ClickHouse-only then cache the row's class,
     so the next request does not re-read a row we have in hand. Under the Postgres authority
     the drop alone: another write's notice may have arrived since, and an
-    autoregistration's row may have lost to an explicit one."""
+    autoregistration's row may have lost to an explicit one. `cache=False`, the drop alone
+    too: a call without a token reads only this cache and never fills it, so a class cached
+    from its own registration would hold for the cache's lifetime and then fall back."""
     if not org or not namespace:
         return
     _cache.pop((org, namespace))
-    if not pg.enabled():
+    if cache and not pg.enabled():
         _cache.put((org, namespace), class_from_registry_row(row), _cache.before_read(org))
 
 
 def namespace_prefix_hint(namespace: str | None) -> str:
     """`bench` when the namespace is under one of the registry's bench
-    prefixes — the kind the first-write hook would register it as — so the
+    prefixes — the kind a token's first write registers it as — so the
     very first request into a fresh bench namespace is classed before its
     row exists. '' otherwise."""
     if not namespace:

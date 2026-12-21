@@ -17331,6 +17331,7 @@ type NamespaceListOntologyInput struct {
 	Kind       Optional[string] `json:"kind,omitempty"`
 	Status     Optional[string] `json:"status,omitempty"`
 	Origin     Optional[string] `json:"origin,omitempty"`
+	Names      *[]string        `json:"names,omitempty"`
 }
 
 // NamespaceListOntologyOutput is the response from namespace.list_ontology.
@@ -17459,6 +17460,9 @@ type NamespaceRegisterOntologyInput struct {
 	Kind           string                          `json:"kind"`
 	Name           string                          `json:"name"`
 	Description    *string                         `json:"description,omitempty"`
+	UsageNotes     Optional[string]                `json:"usage_notes,omitempty"`
+	CodeRefs       Optional[[]string]              `json:"code_refs,omitempty"`
+	Transitive     Optional[bool]                  `json:"transitive,omitempty"`
 	Status         *string                         `json:"status,omitempty"`
 	Cardinality    *string                         `json:"cardinality,omitempty"`
 	Inverse        Optional[string]                `json:"inverse,omitempty"`
@@ -17916,21 +17920,27 @@ type ObserveRecordOutput struct {
 
 // OntologyEntry is a model used by Loom operations.
 type OntologyEntry struct {
-	Kind           string               `json:"kind"`
-	Name           string               `json:"name"`
-	Status         string               `json:"status"`
-	Description    string               `json:"description"`
-	Cardinality    *string              `json:"cardinality,omitempty"`
-	CreatedBy      string               `json:"created_by"`
-	UpdatedAt      string               `json:"updated_at"`
-	Inverse        *string              `json:"inverse,omitempty"`
-	Direction      *string              `json:"direction,omitempty"`
-	AuthorityClass *string              `json:"authority_class,omitempty"`
-	FromTypes      *[]string            `json:"from_types,omitempty"`
-	ToTypes        *[]string            `json:"to_types,omitempty"`
-	Attributes     *[]RelationAttribute `json:"attributes,omitempty"`
-	Aliases        *[]string            `json:"aliases,omitempty"`
-	Origin         *string              `json:"origin,omitempty"`
+	Kind             string               `json:"kind"`
+	Name             string               `json:"name"`
+	Status           string               `json:"status"`
+	Description      string               `json:"description"`
+	Cardinality      *string              `json:"cardinality,omitempty"`
+	CreatedBy        string               `json:"created_by"`
+	UpdatedAt        string               `json:"updated_at"`
+	Inverse          *string              `json:"inverse,omitempty"`
+	Direction        *string              `json:"direction,omitempty"`
+	AuthorityClass   *string              `json:"authority_class,omitempty"`
+	FromTypes        *[]string            `json:"from_types,omitempty"`
+	ToTypes          *[]string            `json:"to_types,omitempty"`
+	Attributes       *[]RelationAttribute `json:"attributes,omitempty"`
+	Aliases          *[]string            `json:"aliases,omitempty"`
+	Origin           *string              `json:"origin,omitempty"`
+	UsageNotes       *string              `json:"usage_notes,omitempty"`
+	CodeRefs         *[]string            `json:"code_refs,omitempty"`
+	CodeRefsDeclared *[]string            `json:"code_refs_declared,omitempty"`
+	CodeRefsHidden   *int64               `json:"code_refs_hidden,omitempty"`
+	Transitive       *bool                `json:"transitive,omitempty"`
+	Rejected         *bool                `json:"rejected,omitempty"`
 }
 
 // OpCapability is a model used by Loom operations.

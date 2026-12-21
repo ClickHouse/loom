@@ -6217,7 +6217,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "admin",
         "stable",
-        80,
+        250,
         True,
         False,
     ),
@@ -8182,6 +8182,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "protected_prefixes": "document_rules",
     },
     "namespace.list_mine": {"include_review_counts": ""},
+    "namespace.register_ontology": {"code_refs": "", "transitive": "", "usage_notes": ""},
+    "namespace.list_ontology": {"names": ""},
     "knowledge.source.add": {
         "repo": "",
         "members_notified": "",
@@ -32394,6 +32396,7 @@ class NamespaceListOntologyInput(TypedDict, total=False):
     kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
     status: NotRequired[Optional[Literal["accepted", "pending", "tombstoned"]]]
     origin: NotRequired[Optional[Literal["seed", "namespace"]]]
+    names: NotRequired[list[str]]
 
 
 class NamespaceListOntologyBody(TypedDict, total=False):
@@ -32403,6 +32406,7 @@ class NamespaceListOntologyBody(TypedDict, total=False):
     kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
     status: NotRequired[Optional[Literal["accepted", "pending", "tombstoned"]]]
     origin: NotRequired[Optional[Literal["seed", "namespace"]]]
+    names: NotRequired[list[str]]
 
 
 class NamespaceListOntologyOutput(TypedDict, total=False):
@@ -32427,6 +32431,12 @@ class OntologyEntry(TypedDict, total=False):
     attributes: NotRequired[list["RelationAttribute"]]
     aliases: NotRequired[list[str]]
     origin: NotRequired[Literal["seed", "namespace"]]
+    usage_notes: NotRequired[str]
+    code_refs: NotRequired[list[str]]
+    code_refs_declared: NotRequired[list[str]]
+    code_refs_hidden: NotRequired[int]
+    transitive: NotRequired[bool]
+    rejected: NotRequired[bool]
 
 
 class RelationAttribute(TypedDict, total=False):
@@ -32646,6 +32656,9 @@ class NamespaceRegisterOntologyInput(TypedDict, total=False):
     kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
     name: Required[str]
     description: NotRequired[str]
+    usage_notes: NotRequired[Optional[str]]
+    code_refs: NotRequired[Optional[list[str]]]
+    transitive: NotRequired[Optional[bool]]
     status: NotRequired[Literal["accepted", "pending", "tombstoned"]]
     cardinality: NotRequired[Literal["", "one", "many"]]
     inverse: NotRequired[Optional[str]]
@@ -32672,6 +32685,9 @@ class NamespaceRegisterOntologyBody(TypedDict, total=False):
     kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
     name: Required[str]
     description: NotRequired[str]
+    usage_notes: NotRequired[Optional[str]]
+    code_refs: NotRequired[Optional[list[str]]]
+    transitive: NotRequired[Optional[bool]]
     status: NotRequired[Literal["accepted", "pending", "tombstoned"]]
     cardinality: NotRequired[Literal["", "one", "many"]]
     inverse: NotRequired[Optional[str]]
