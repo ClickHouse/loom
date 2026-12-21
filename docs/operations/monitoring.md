@@ -1059,10 +1059,11 @@ response is 429 `RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers.
 | `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | 10 / 1 per minute               |
 | `default`                   | everything else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | 50 / 10 per second              |
 
-Requests are classed as `production`, `interactive` or `bench` (the token's claim, from
-`loom mint-token --traffic-class` or an assistant answer token, which carries the class of
-its answer, else the namespace's registration, else the request's hint); a request without a token is not classed by the registration, so its class does
-not depend on what other callers ran before it. The response header `X-Loom-Traffic-Class`
+Requests are classed as `production`, `interactive`, `bench` or `background`: by the
+token's claim (`loom mint-token --traffic-class`, or on an assistant answer token the class
+of its answer), else the namespace's registration, else the request's hint. A request
+without a token is not classed by the registration, so its class does not depend on what
+other callers ran before it. The response header `X-Loom-Traffic-Class`
 names the class and its source (`interactive;source=default`). Bench traffic gets its
 own, smaller buckets (`LOOM_RATELIMIT_CLASS_FRACTIONS`) and lower ClickHouse priority,
 so a benchmark cannot spend production's budget. Limits are enforced per replica; see

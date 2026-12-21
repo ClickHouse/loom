@@ -6,9 +6,8 @@ harnesses from one wire. The harnesses can be most of the LLM spend, most
 `memory.search` latency, so every lever — rate buckets, ClickHouse per-query
 settings, LLM tier eligibility, the cost ledger — needs to tell them apart.
 
-`traffic_class ∈ {production, interactive, bench}` is resolved once per
-request, in this order, and published on a request-scoped ContextVar (a claim, a
-namespace tag or a hint that names `background` is taken as well):
+`traffic_class ∈ {production, interactive, bench, background}` is resolved once per
+request, in this order, and published on a request-scoped ContextVar:
 
     1. the verified token's `traffic_class` claim (the operator's override, or the
        class of the answer an assistant answer token serves);
