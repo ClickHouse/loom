@@ -1,8 +1,8 @@
 /**
  * Settings → Structure → a term's dialog: a save sends the stored description, cardinality
  * and status with the fields the person changed, a refusal shows on its field in words built
- * from its detail, a code ref field suggests without judging, and Add term refuses a name
- * already used.
+ * from its detail, a code ref field suggests without judging, Add term refuses a name
+ * already used, and the line an agent reads is rendered from the form as it stands.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -10,11 +10,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   RELATION_DEFAULTS,
   listOntologyNames,
+  previewOntologyEntry,
   refFiles,
   refSymbols,
   registerOntologyTerm,
   type OntologyEntry,
   type OntologyRef,
+  type TryPreview,
+  type VocabularyDelivery,
 } from "../api/structure";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast } from "../components/Toast";
@@ -30,6 +33,7 @@ vi.mock("../api/structure", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/structure")>()),
   registerOntologyTerm: vi.fn(),
   listOntologyNames: vi.fn(),
+  previewOntologyEntry: vi.fn(),
   refFiles: vi.fn(),
   refSymbols: vi.fn(),
 }));
@@ -84,9 +88,9 @@ async function choose(label: string, option: string) {
   await userEvent.click(within(list).getByText(option));
 }
 
-function open(entry: OntologyEntry | null, entries: OntologyEntry[] = []) {
+function open(entry: OntologyEntry | null, entries: OntologyEntry[] = [], delivery: VocabularyDelivery | null = null) {
   const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn() };
-  render(<TermDialog scope={scope} entry={entry} entries={entries} {...props} />);
+  render(<TermDialog scope={scope} entry={entry} entries={entries} delivery={delivery} {...props} />);
   return props;
 }
 
@@ -98,9 +102,28 @@ const sent = () => vi.mocked(registerOntologyTerm).mock.calls[0][2];
 const refused = (detail: Record<string, unknown>) =>
   new ApiError({ status: 422, code: "VALIDATION_ERROR", message: "refused", detail });
 
+/** A line the server rendered for a term, delivered and with no code refs unless given. */
+const line = (extra: Partial<TryPreview> = {}): { preview: TryPreview; budget_tokens: number } => ({
+  preview: {
+    line: "- Customer (entity type): A paying account.",
+    tokens: 12,
+    code: "none",
+    file_line: "",
+    file_tokens: 0,
+    delivered: true,
+    why: "",
+    code_only: false,
+    code_refs: [],
+    code_refs_declared: [],
+    ...extra,
+  },
+  budget_tokens: 250,
+});
+
 beforeEach(() => {
   vi.mocked(registerOntologyTerm).mockResolvedValue({ registered: true });
   vi.mocked(listOntologyNames).mockResolvedValue([]);
+  vi.mocked(previewOntologyEntry).mockResolvedValue(line());
 });
 afterEach(() => {
   cleanup();
@@ -828,6 +851,208 @@ describe("TermDialog", () => {
     it("offers no follow-the-seed for a namespace relation of its own name", () => {
       open({ ...seedFixes, name: "supersedes", origin: "namespace" });
       expect(screen.queryByRole("button", { name: "Follow the seed" })).toBeNull();
+    });
+  });
+
+  describe("the line an agent reads", () => {
+    /** Longer than the dialog's wait before it renders the line again. */
+    const PAST_WAIT = { timeout: 2000 };
+    const customer = term("entity_type", "Customer", { description: "A paying account." });
+    const shown = () => screen.getByText("- Customer (entity type): A paying account.");
+    const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    /** The entry the last preview sent. */
+    const asked = () => must(vi.mocked(previewOntologyEntry).mock.lastCall, "a preview")[1];
+
+    it("renders the line from the form under its own heading, with its tokens against the block", async () => {
+      open(customer);
+      expect(screen.getByRole("heading", { name: "The line an agent reads", level: 3 })).toBeInTheDocument();
+      // No heading of the dialog reads as a one-word variant of "What agents see".
+      const headings = screen.getAllByRole("heading").map((h) => h.textContent ?? "");
+      expect(headings.filter((h) => h.startsWith("What the agent"))).toEqual([]);
+      expect(screen.getByText("Rendering…")).toBeInTheDocument();
+      expect(previewOntologyEntry).not.toHaveBeenCalled();
+      await waitFor(() => expect(shown()).toBeInTheDocument(), PAST_WAIT);
+      expect(shown().tagName).toBe("PRE");
+      expect(previewOntologyEntry).toHaveBeenCalledExactlyOnceWith(
+        scope,
+        { kind: "entity_type", name: "Customer", status: "accepted", description: "A paying account." },
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
+      expect(screen.getByText("12 of the 250 tokens a prompt's block holds")).toBeInTheDocument();
+      expect(screen.queryByText("When an agent opens one of its files")).toBeNull();
+      expect(screen.queryByText(/^Not delivered to agents/)).toBeNull();
+    });
+
+    it("says to write a name first, and asks nothing before one", async () => {
+      open(null);
+      expect(screen.getByText("Write a name to see the line.")).toBeInTheDocument();
+      await pause(700);
+      expect(previewOntologyEntry).not.toHaveBeenCalled();
+      fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Customer" } });
+      await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(1), PAST_WAIT);
+      expect(asked()).toEqual({ kind: "entity_type", name: "Customer", status: "accepted", description: "" });
+    });
+
+    it("waits for the form to settle, and keeps the last line marked Updating… while the next renders", async () => {
+      open(customer);
+      await waitFor(() => expect(shown()).toBeInTheDocument(), PAST_WAIT);
+      let answer: (v: Awaited<ReturnType<typeof previewOntologyEntry>>) => void = () => {};
+      vi.mocked(previewOntologyEntry).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      fireEvent.change(screen.getByLabelText("Usage notes"), { target: { value: "Revenue" } });
+      fireEvent.change(screen.getByLabelText("Usage notes"), { target: { value: "Revenue is in cents." } });
+      expect(screen.getByText("Updating…")).toBeInTheDocument();
+      expect(shown()).toBeInTheDocument();
+      expect(previewOntologyEntry).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(2), PAST_WAIT);
+      expect(asked()).toMatchObject({ name: "Customer", usage_notes: "Revenue is in cents." });
+      act(() => answer(line({ line: "- Customer (entity type): A paying account. Revenue is in cents." })));
+      expect(await screen.findByText("- Customer (entity type): A paying account. Revenue is in cents.")).toBeVisible();
+      expect(screen.queryByText("Updating…")).toBeNull();
+    });
+
+    it("puts the server's check of a new ref on its field and keeps the last good line", async () => {
+      vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) => {
+        if ((entry.code_refs ?? []).length < 2) return line();
+        throw refused({
+          reason: "ref_path_missing",
+          index: 2,
+          repo: "acme/app",
+          path: "src/x.py",
+          head: "3f2a9c1e0b7d",
+        });
+      });
+      open({ ...customer, code_refs: ["acme/app:src/f0.py"], code_refs_declared: ["0a1b2c3d4e:src/f0.py"] });
+      await waitFor(() => expect(shown()).toBeInTheDocument(), PAST_WAIT);
+      await userEvent.click(screen.getByRole("button", { name: "Add code ref" }));
+      fireEvent.change(refField(2), { target: { value: "acme/app:src/x.py" } });
+      const words = "src/x.py is not in acme/app at 3f2a9c1e0b7d.";
+      await waitFor(() => expect(refField(2)).toHaveAccessibleDescription(words), PAST_WAIT);
+      expect(asked().code_refs).toEqual(["0a1b2c3d4e:src/f0.py", "acme/app:src/x.py"]);
+      expect(refField(1)).not.toHaveAccessibleDescription(words);
+      expect(screen.getByText("Fix code ref 2 to update this.")).toBeInTheDocument();
+      expect(shown()).toBeInTheDocument();
+      expect(screen.queryByText("Updating…")).toBeNull();
+      expect(screen.getByText(`Code ref 2: ${words}`)).toHaveAttribute("aria-live", "polite");
+    });
+
+    it("leaves a ref field not written yet out of the line", async () => {
+      open({ ...customer, code_refs: ["acme/app:src/f0.py"], code_refs_declared: ["0a1b2c3d4e:src/f0.py"] });
+      await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(1), PAST_WAIT);
+      await userEvent.click(screen.getByRole("button", { name: "Add code ref" }));
+      await pause(700);
+      expect(previewOntologyEntry).toHaveBeenCalledTimes(1);
+      expect(asked().code_refs).toBeUndefined();
+    });
+
+    it("hides the line on a server without it, and says any other failure", async () => {
+      vi.mocked(previewOntologyEntry).mockRejectedValueOnce(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
+      open(customer);
+      await waitFor(
+        () => expect(screen.queryByRole("heading", { name: "The line an agent reads" })).toBeNull(),
+        PAST_WAIT,
+      );
+      fireEvent.change(screen.getByLabelText("Usage notes"), { target: { value: "x" } });
+      await pause(700);
+      expect(previewOntologyEntry).toHaveBeenCalledTimes(1);
+      cleanup();
+      vi.mocked(previewOntologyEntry).mockRejectedValueOnce(
+        new ApiError({ status: 503, code: "vocabulary_unread", message: "The vocabulary could not be read." }),
+      );
+      open(customer);
+      expect(await screen.findByText(/^Couldn't render the preview: /, {}, PAST_WAIT)).toBeInTheDocument();
+    });
+
+    it.each([
+      [
+        "a term with no code refs",
+        term("entity_type", "order"),
+        [],
+        "order is a common word: agents get this line when a prompt writes it as code (`order`, Order mid-sentence, order.id). To match it in plain prose, add an alias of two or more words.",
+      ],
+      [
+        "a term with code refs",
+        term("entity_type", "order"),
+        ["acme/app:src/order.py"],
+        "order is a common word: agents get this line when a prompt writes it as code (`order`, Order mid-sentence, order.id) or the agent opens one of its files. To match it in plain prose, add an alias of two or more words.",
+      ],
+      [
+        "an attribute",
+        term("attribute", "order"),
+        [],
+        "order is a common word: agents get this line when a prompt writes it as code (`order`, Order mid-sentence, order.id). To match it in plain prose, register it as an attribute named in two or more words.",
+      ],
+    ])("says only code names a common word, for %s", async (_what, entry, refs, words) => {
+      vi.mocked(previewOntologyEntry).mockResolvedValue(
+        line({ code_only: true, code_refs: refs, code: refs.length ? "full" : "none" }),
+      );
+      open(entry);
+      expect(await screen.findByText(words, {}, PAST_WAIT)).toBeInTheDocument();
+    });
+
+    it("drops the common-word sentence once Aliases holds a name of two words", async () => {
+      vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) =>
+        line({ code_only: !(entry.aliases ?? []).some((a) => a.includes(" ")) }),
+      );
+      open(term("entity_type", "order"));
+      expect(await screen.findByText(/^order is a common word: /, {}, PAST_WAIT)).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText("Aliases"), { target: { value: "purchase order" } });
+      await waitFor(() => expect(screen.queryByText(/^order is a common word: /)).toBeNull(), PAST_WAIT);
+      expect(asked().aliases).toEqual(["purchase order"]);
+    });
+
+    it("says why agents would not be told it, and what they read of refs that do not fit", async () => {
+      vi.mocked(previewOntologyEntry).mockResolvedValue(
+        line({
+          delivered: false,
+          why: "pending",
+          code: "count",
+          code_refs: ["acme/app:src/a.py", "acme/app:src/b.py", "acme/app:src/c.py"],
+          file_line: "- Customer (entity type): A paying account. Code: 3 refs",
+        }),
+      );
+      open({ ...customer, status: "pending" });
+      expect(
+        await screen.findByText("Not delivered to agents: it is pending; accept it.", {}, PAST_WAIT),
+      ).toBeVisible();
+      expect(asked().status).toBe("pending");
+      expect(screen.getByText("Its code refs do not fit; agents read 'Code: 3 refs' and look them up.")).toBeVisible();
+      const file = screen.getByRole("figure", { name: "When an agent opens one of its files" });
+      expect(file).toHaveTextContent("- Customer (entity type): A paying account. Code: 3 refs");
+    });
+
+    it.each<[string, Partial<OntologyEntry>, VocabularyDelivery | null, string]>([
+      ["delivered", { delivered: true }, null, "Saved Customer. Reaches new sessions within a minute."],
+      [
+        "pending",
+        { delivered: false, status: "pending" },
+        null,
+        "Saved Customer. Not delivered to agents: it is pending; accept it.",
+      ],
+      [
+        "empty",
+        { delivered: false },
+        null,
+        "Saved Customer. Not delivered to agents: it has no usage notes or code refs.",
+      ],
+      [
+        "off",
+        { delivered: false, usage_notes: "x" },
+        { enabled: false, deliverable: 0, capped: 0 },
+        "Saved Customer. Not delivered to agents: delivery is off on this server.",
+      ],
+      [
+        "capped",
+        { delivered: false, usage_notes: "x" },
+        { enabled: true, deliverable: 40, capped: 2 },
+        "Saved Customer. Not delivered to agents: it is past the delivery limit.",
+      ],
+      ["served before delivery", {}, null, "Saved Customer."],
+    ])("says on save whether agents are told the term (%s)", async (_what, stored, delivery, words) => {
+      vi.mocked(registerOntologyTerm).mockResolvedValueOnce({ registered: true, entry: { ...customer, ...stored } });
+      open(customer, [], delivery);
+      await userEvent.type(screen.getByLabelText("Usage notes"), "x");
+      await save();
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(words, "ok"));
     });
   });
 

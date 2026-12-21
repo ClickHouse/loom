@@ -18,6 +18,7 @@ import {
   type RelationAuthority,
   type RelationFields,
   type TermChanges,
+  type VocabularyDelivery,
 } from "../api/structure";
 import { docsText, type DocsTextKey } from "../lib/docsText";
 import { humanizeError } from "../lib/errorWords";
@@ -35,6 +36,13 @@ import { described, fieldError } from "../components/ui/fieldError";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { refParts, refStateLine } from "../views/structure/CodeRefChip";
 import { CodeRefField, type RefRepo, refRepos } from "../views/structure/CodeRefField";
+import {
+  LinePreview,
+  type PreviewAsk,
+  notDeliveredWhy,
+  useLinePreview,
+  whyWords,
+} from "../views/structure/LinePreview";
 import { NOTE_MAX, NoteCount } from "../views/structure/NoteCount";
 
 const t = docsText;
@@ -236,6 +244,19 @@ function takenWords(name: string, other: OntologyEntry): string {
   return heldBy(name, other) === "alias" ? t("ui.structure.taken_alias", words) : t("ui.structure.taken_fold", words);
 }
 
+/** A save's toast: a term left possibly stale says how to clear the flag; else whether agents
+ *  are told it, and why not. A server that does not deliver terms says neither. */
+function savedWords(
+  name: string,
+  saved: OntologyEntry | null | undefined,
+  delivery: VocabularyDelivery | null,
+): string {
+  if (saved?.possibly_stale) return t("ui.structure.saved_stale", { name });
+  if (saved?.delivered === undefined) return t("ui.structure.saved", { name });
+  if (saved.delivered) return t("ui.structure.saved_delivered", { name });
+  return t("ui.structure.saved_not_delivered", { name, why: whyWords(notDeliveredWhy(saved, delivery)) });
+}
+
 /**
  * Settings → Structure: one term's dialog, for every kind. In create mode (`entry` null, from
  * Add term) a Kind select and the name come first, and a name already used is refused
@@ -248,7 +269,8 @@ function takenWords(name: string, other: OntologyEntry): string {
  * changed: a kept code ref in its id form, a new one as typed. A refusal shows on its field,
  * built from the refusal's parts, and the focus moves there so the words are read; a server
  * that ignored a field keeps the dialog open and the list is read again, as the rest was
- * stored.
+ * stored. Under the fields, the line an agent reads is rendered by the server from the form
+ * as it stands, which checks a new or edited code ref as a save would, on its field.
  */
 export function TermDialog({
   scope,
@@ -258,12 +280,16 @@ export function TermDialog({
   onSaved,
   onOpenOther,
   onCloseAutoFocus,
+  delivery = null,
 }: {
   scope: { org: string; namespace: string };
   /** The term edited; null to add one. */
   entry: OntologyEntry | null;
   /** The page's list, every status: a new name is checked against it. */
   entries: readonly OntologyEntry[];
+  /** Whether agents are told the namespace's terms, as the list last said: a save that
+   *  leaves the term undelivered says why. */
+  delivery?: VocabularyDelivery | null;
   onClose: () => void;
   /** The list is read again; `saved` is the term as a save stored it, when it answered one. */
   onSaved: (saved?: OntologyEntry | null) => void;
@@ -432,6 +458,28 @@ export function TermDialog({
     return { line: humanizeError(e) };
   };
 
+  // The line an agent reads, from the form as it stands: what a save would send of the fields
+  // that make it, with the refs not written yet left out (a save refuses them on their field).
+  const written = refs.filter((r) => r.text.trim());
+  const writtenRefs = written.map(sentRef);
+  const ask: PreviewAsk | null = name
+    ? {
+        entry: {
+          kind,
+          name,
+          status: form.status,
+          description: form.description,
+          ...(form.usage_notes !== loaded.usage_notes ? { usage_notes: form.usage_notes } : {}),
+          ...(same(writtenRefs, entry?.code_refs_declared ?? []) ? {} : { code_refs: writtenRefs }),
+          ...(kind === "relation_verb" && form.transitive !== loaded.transitive ? { transitive: form.transitive } : {}),
+          ...(kind !== "attribute" && !same(list(aliases), loaded.aliases) ? { aliases: list(aliases) } : {}),
+        },
+        refKeys: written.map((r) => r.key),
+      }
+    : null;
+  const preview = useLinePreview(scope, ask, refWords);
+  const checkedAt = preview.refused ? refs.findIndex((r) => r.key === preview.refused?.refKey) : -1;
+
   // Focus after Add code ref goes to the new field; after Remove code ref N, to the field
   // that takes its place, else the one before, else Add code ref; after a refusal on a
   // field, to that field, so its words are read with it (the dialog's line is an alert).
@@ -461,9 +509,7 @@ export function TermDialog({
     try {
       const answer = await registerOntologyTerm(scope, term, sent);
       if (!mounted.current) return;
-      // A save keeps a changed ref's flag: the toast says how to clear it.
-      const stale = answer.entry?.possibly_stale === true;
-      toast(t(stale ? "ui.structure.saved_stale" : "ui.structure.saved", { name: term.name }), "ok");
+      toast(savedWords(term.name, answer.entry, delivery), "ok");
       onSaved(answer.entry);
       onClose();
     } catch (e) {
@@ -680,7 +726,11 @@ export function TermDialog({
                         id={refId(r)}
                         n={i + 1}
                         value={r.text}
-                        error={refused.ref?.[r.key] ?? (followed?.state === "missing" ? missingWords(i) : undefined)}
+                        error={
+                          refused.ref?.[r.key] ??
+                          (followed?.state === "missing" ? missingWords(i) : undefined) ??
+                          (i === checkedAt ? preview.refused?.words : undefined)
+                        }
                         note={followed && refNote(followed)}
                         action={
                           followed?.state === "renamed" &&
@@ -702,6 +752,11 @@ export function TermDialog({
                       />
                     );
                   })}
+                  {/* The server's check of a new or edited ref, said once as it lands on its field. */}
+                  <span className="sr-only" aria-live="polite">
+                    {checkedAt >= 0 &&
+                      t("ui.structure.ref_checked", { n: String(checkedAt + 1), words: preview.refused?.words ?? "" })}
+                  </span>
                   {refused.refs && (
                     <p id={`${id}refs-error`} className="m-0 text-xs text-danger">
                       {refused.refs}
@@ -913,6 +968,7 @@ export function TermDialog({
               {seed && <p className="text-sm text-text-muted">{t("ui.structure.relation_seed_copy")}</p>}
             </section>
           )}
+          <LinePreview state={preview} name={name} kind={kind} fixRef={checkedAt >= 0 ? checkedAt + 1 : null} />
           {refused.line && <Alert role="alert" state="danger" text={refused.line} />}
         </div>
         <ModalFooter>

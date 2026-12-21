@@ -755,6 +755,105 @@ export const DOCS_TEXT = {
   "ui.structure.ref_changed": "{state}. Saving keeps this flag; after saving, use Still accurate to clear it.",
   "ui.structure.ref_use_now": "Use new location",
   "ui.structure.ref_use_now_named": "Use new location for code ref {n}",
+  // Delivery to agents: the list's notes, a row's word, the save and accept toasts, and why a
+  // term is not delivered (the try op's `why`, worded as the CLI words it).
+  "ui.structure.delivered": "Delivered to agents",
+  "ui.structure.delivery_off":
+    "Delivery to agents is off on this server; an operator turns it on (vocabulary_section_tokens).",
+  "ui.structure.delivery_capped":
+    "{n} terms are past the delivery limit and not delivered; retire some, or ask an operator to raise the limit.",
+  "ui.structure.delivery_capped_one":
+    "1 term is past the delivery limit and not delivered; retire some, or ask an operator to raise the limit.",
+  "ui.structure.accepted_delivered": "Accepted {name}. Agents are told it when it comes up.",
+  "ui.structure.saved_delivered": "Saved {name}. Reaches new sessions within a minute.",
+  "ui.structure.saved_not_delivered": "Saved {name}. Not delivered to agents: {why}.",
+  "ui.structure.why.pending": "it is pending; accept it",
+  "ui.structure.why.retired": "it is retired",
+  "ui.structure.why.no_notes_or_refs": "it has no usage notes or code refs",
+  "ui.structure.why.delivery_off": "delivery is off on this server",
+  "ui.structure.why.over_cap": "it is past the delivery limit",
+  "ui.structure.why.over_budget": "its line is longer than a prompt's block holds",
+  // How a prompt writes a common word as code, which the common-word guard lets match.
+  "ui.structure.code_forms": "`{key}`, {Key} mid-sentence, {key}.id",
+  // The term dialog's line: what an agent reads for the term as the form leaves it.
+  "ui.structure.preview.heading": "The line an agent reads",
+  "ui.structure.preview.no_name": "Write a name to see the line.",
+  "ui.structure.preview.rendering": "Rendering…",
+  "ui.structure.preview.updating": "Updating…",
+  "ui.structure.preview.fix_ref": "Fix code ref {n} to update this.",
+  "ui.structure.preview.failed": "Couldn't render the preview: {error}",
+  "ui.structure.preview.tokens": "{tokens} of the {budget} tokens a prompt's block holds",
+  "ui.structure.preview.tokens_off": "{tokens} tokens",
+  "ui.structure.preview.count": "Its code refs do not fit; agents read 'Code: {n} refs' and look them up.",
+  "ui.structure.preview.count_one": "Its code ref does not fit; agents read 'Code: 1 ref' and look it up.",
+  "ui.structure.preview.file_line": "When an agent opens one of its files",
+  "ui.structure.preview.not_delivered": "Not delivered to agents: {why}.",
+  "ui.structure.ref_checked": "Code ref {n}: {words}",
+  "ui.structure.code_only":
+    "{name} is a common word: agents get this line when a prompt writes it as code ({forms}) or the agent opens one of its files. To match it in plain prose, add an alias of two or more words.",
+  "ui.structure.code_only_no_refs":
+    "{name} is a common word: agents get this line when a prompt writes it as code ({forms}). To match it in plain prose, add an alias of two or more words.",
+  "ui.structure.code_only_attribute":
+    "{name} is a common word: agents get this line when a prompt writes it as code ({forms}) or the agent opens one of its files. To match it in plain prose, register it as an attribute named in two or more words.",
+  "ui.structure.code_only_attribute_no_refs":
+    "{name} is a common word: agents get this line when a prompt writes it as code ({forms}). To match it in plain prose, register it as an attribute named in two or more words.",
+  // Try a prompt: what agents would be told for a prompt, then for a file the agent opens.
+  "ui.structure.try.heading": "Try a prompt",
+  "ui.structure.try.prompt": "Prompt",
+  "ui.structure.try.prompt_count": "{n} / 2000 · Ctrl+Enter or Cmd+Enter tries it",
+  "ui.structure.try.path": "File path",
+  "ui.structure.try.path_hint": "A repository-relative path an agent opens",
+  "ui.structure.try.path_none": "No term has code refs yet.",
+  "ui.structure.try.repo": "Repository",
+  "ui.structure.try.repo_choose": "Choose a repository",
+  "ui.structure.try.repo_required": "Choose the repository of this file.",
+  "ui.structure.try.try": "Try",
+  "ui.structure.try.trying": "Trying…",
+  "ui.structure.try.empty": "Write a prompt or a file path.",
+  "ui.structure.try.matched": "{n} terms match: {names} ({tokens} of {budget} tokens)",
+  "ui.structure.try.matched_one": "1 term matches: {names} ({tokens} of {budget} tokens)",
+  "ui.structure.try.left_out": "{n} left out: {left}",
+  "ui.structure.try.none_delivered": "No term is delivered; {left_out}.",
+  "ui.structure.try.no_match": "No term matches this prompt.",
+  "ui.structure.try.adds": "Opening {path} then adds {n} terms: {names}.",
+  "ui.structure.try.adds_one": "Opening {path} then adds 1 term: {names}.",
+  "ui.structure.try.adds_none": "Opening {path} then adds no term.",
+  "ui.structure.try.points": "{n} terms point at {path}: {names}.",
+  "ui.structure.try.points_one": "1 term points at {path}: {names}.",
+  "ui.structure.try.points_none": "No term points at {path}.",
+  "ui.structure.try.off": "Delivery is off on this server.",
+  "ui.structure.try.off_detail": "Delivery is off on this server (vocabulary_section_tokens is 0).",
+  "ui.structure.try.no_terms": "This namespace delivers no term yet.",
+  "ui.structure.try.no_terms_detail":
+    "This namespace delivers no term yet: give an accepted term usage notes or code refs.",
+  "ui.structure.try.first_prompt": "As the first prompt of a session: nothing was delivered before it.",
+  "ui.structure.try.first_file": "As the first file an agent opens in a session: nothing was delivered before it.",
+  "ui.structure.try.after_prompt": "After this prompt",
+  "ui.structure.try.then_opens": "When the agent then opens {path}",
+  "ui.structure.try.opens": "When the agent opens {path}",
+  "ui.structure.try.reads": "What the agent reads ({tokens} of {budget} tokens)",
+  "ui.structure.try.reads_file": "What the agent reads ({tokens} tokens; at most 3 terms a file)",
+  "ui.structure.try.no_text": "Agents get no vocabulary text for this prompt.",
+  "ui.structure.try.no_file_text": "Agents get no vocabulary text for this file.",
+  "ui.structure.try.no_file_text_after": "Agents get no vocabulary text for this file beyond what the prompt gave.",
+  "ui.structure.try.by_name": "its name",
+  "ui.structure.try.by_alias": "its alias {alias}",
+  "ui.structure.try.by_file": "points at this file",
+  "ui.structure.try.term": "{name}: {how}, {tokens} tokens",
+  "ui.structure.try.left_out_heading": "Left out",
+  "ui.structure.try.reason.common_word_guard": "common word",
+  "ui.structure.try.reason.over_budget": "over the budget",
+  "ui.structure.try.reason.entry_cap": "past the 5-term limit",
+  "ui.structure.try.skip_over_budget": "{name}: over the {budget}-token budget of a prompt",
+  "ui.structure.try.skip_entry_cap": "{name}: past the 5-term limit of a prompt",
+  "ui.structure.try.skip_common":
+    "{key} is a common word: it matches only written as code ({forms}). To match {name} in plain prose, add an alias of two or more words.",
+  "ui.structure.try.skip_common_attribute":
+    "{key} is a common word: it matches only written as code ({forms}). To match {name} in plain prose, register it as an attribute named in two or more words.",
+  "ui.structure.try.skip_common_named":
+    "{key} is a common word: it matches only written as code ({forms}); in plain prose, a prompt names {name} by another of its names.",
+  "ui.structure.try.footnote":
+    "Governed definitions can win for a term without code refs; Try a prompt does not search memories. Loom does not record which terms a coding-agent plugin delivered on a person's machine; Try a prompt shows what it would deliver.",
 } as const;
 
 export type DocsTextKey = keyof typeof DOCS_TEXT;
@@ -767,9 +866,10 @@ export function docsText(key: DocsTextKey, fields: Record<string, string> = {}):
 /** A key worded for a count, with an `_one` form for one thing. */
 type CountedKey = { [K in DocsTextKey]: `${K}_one` extends DocsTextKey ? K : never }[DocsTextKey];
 
-/** The string under `key` for `n` things: its `_one` form for one, else `key` with `{n}`. */
-export function docsCount(key: CountedKey, n: number): string {
-  return n === 1 ? docsText(`${key}_one` as DocsTextKey) : docsText(key, { n: fmtInt(n) });
+/** The string under `key` for `n` things: its `_one` form for one, else `key` with `{n}`;
+ *  `fields` fills the other names of both. */
+export function docsCount(key: CountedKey, n: number, fields: Record<string, string> = {}): string {
+  return n === 1 ? docsText(`${key}_one` as DocsTextKey, fields) : docsText(key, { ...fields, n: fmtInt(n) });
 }
 
 /** How many hex characters of a commit every surface prints. */
