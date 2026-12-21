@@ -28,9 +28,10 @@ Nothing is written until every live replica runs the table's migration
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, get_args
@@ -61,7 +62,7 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import sources as source_store
-from server.knowledge.store.catalog import StatRow, stat_row
+from server.knowledge.store.catalog import ShownStat, StatRow, stat_row
 from server.observability.metrics import record_source_clock_lag
 from server.settings import settings
 
@@ -381,6 +382,79 @@ def standing(body: str) -> Standing:
         else None
     )
     return Standing(_generation(found.get("items")), counts)
+
+
+# A generation's namespace, source id and kind, which its `computed_at` completes to the
+# key its rows are read by.
+GenerationOf = tuple[str, str, catalog_store.StatKind]
+
+
+async def latest_and_pinned[T](
+    read: Callable[[datetime | None], Awaitable[T]], pin: datetime | None
+) -> tuple[T, T]:
+    """What `read` answers of the newest rows, and of the newest written at or before
+    `pin` (the same with none), read at once."""
+    if pin is None:
+        latest = await read(None)
+        return latest, latest
+    return await asyncio.gather(read(None), read(pin))
+
+
+@dataclass(frozen=True, slots=True)
+class HeldRows:
+    """What `read_held` serves: the rows, in key order, and the generations it read whole.
+    A STATS_READ_MAX cut (`cut`) leaves out every row of the (namespace, source id) the
+    row past the bound belongs to and of each later one, and none of their generations is
+    whole."""
+
+    rows: list[ShownStat]
+    whole: frozenset[GenerationOf]
+    cut: bool = False
+
+
+def _identity(r: ShownStat) -> tuple[str, str, str, str, str]:
+    """What a row stands for in its generation: its item and its access list."""
+    return (r["namespace"], r["source_id"], r["kind"], r["item_key"], r["access_json"])
+
+
+async def read_held(
+    org: str, read: Mapping[GenerationOf, datetime], now: Mapping[GenerationOf, datetime]
+) -> HeldRows:
+    """The rows of the generations `read` names that the generations standing `now` still
+    hold: every row of one that still stands, none of one with no generation now, and of
+    one replaced since, the rows whose item and access list its successor holds too. A
+    later page of a catalogue reads its first page's generations, so its entries sort by
+    the same counts, and serves none of their rows the newest no longer holds: an item
+    removed since, or an access list its copies no longer carry, admits no reader. One
+    read when no generation was replaced."""
+    replaced = {g: at for g, at in now.items() if read.get(g, at) != at}
+    found = catalog_store.read_stats(org, [(*g, at) for g, at in read.items()])
+    successors: list[ShownStat] = []
+    if replaced:
+        newer = catalog_store.read_stats(org, [(*g, at) for g, at in replaced.items()])
+        rows, successors = await asyncio.gather(found, newer)
+    else:
+        rows = await found
+    # Rows come in key order: the (namespace, source id) of the row past the bound, and
+    # every later one, may be cut.
+    cuts = [
+        (part[-1]["namespace"], part[-1]["source_id"])
+        for part in (rows, successors)
+        if len(part) > catalog_store.STATS_READ_MAX
+    ]
+    cut_from = min(cuts, default=None)
+    kept = {_identity(r) for r in successors}
+
+    def whole(g: tuple[str, str, str]) -> bool:
+        return g in now and (cut_from is None or g[:2] < cut_from)
+
+    def served(r: ShownStat) -> bool:
+        row = _identity(r)
+        return whole(row[:3]) and (row[:3] not in replaced or row in kept)
+
+    return HeldRows(
+        [r for r in rows if served(r)], frozenset(g for g in read if whole(g)), cut=bool(cuts)
+    )
 
 
 def _generation_json(g: Generation | None) -> dict[str, Any]:

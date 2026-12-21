@@ -7336,7 +7336,7 @@ export interface PushedSet {
   namespace: string;
   tag: string;
   documents: number;
-  newest_at?: string | null;
+  newest_at: string; // date-time
 }
 
 export interface KnowledgeCatalogOutput {

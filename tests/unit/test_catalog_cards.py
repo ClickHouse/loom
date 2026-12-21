@@ -8,7 +8,7 @@ import base64
 import dataclasses
 import json
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pydantic
@@ -31,7 +31,14 @@ from server.knowledge.api.models_catalog import (
     KnowledgeCatalogOutput,
 )
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerQualification
-from server.knowledge.app import catalog, catalog_probe, conformance, sync_health
+from server.knowledge.app import (
+    catalog,
+    catalog_page,
+    catalog_probe,
+    conformance,
+    lifecycle,
+    sync_health,
+)
 from server.knowledge.app.catalog_sets import SetsRead
 from server.knowledge.domain import kinds
 from server.knowledge.domain.assigned_source import (
@@ -1223,7 +1230,7 @@ REPO = "repo:0123456789"
 HEADER_FIELDS = ("type", "name", "namespace", "kind", "engine", "owner", "state")
 
 
-def _set_row(kind: Any, tag: str, n: int, newest: datetime | None) -> dict[str, Any]:
+def _set_row(kind: Any, tag: str, n: int, newest: datetime) -> dict[str, Any]:
     return dict(
         stat_row(
             ORG,
@@ -1244,7 +1251,7 @@ def _with_sets(world: _World) -> None:
     world.sets = SetsRead(
         rows={
             NS: [
-                _set_row("pushed", "archive:old", 40, None),
+                _set_row("pushed", "archive:old", 40, NOW - timedelta(days=9)),
                 _set_row("pushed", "archive:chat", 40, NOW - timedelta(days=1)),
                 _set_row("pushed", "team:notes", 90, NOW - timedelta(days=3)),
                 _set_row("repo_set", REPO, 3, NOW),
@@ -1269,7 +1276,7 @@ def test_the_document_sets_follow_the_sources(world: _World) -> None:
     assert [(s.tag, s.documents) for s in out.pushed_sets] == [
         ("team:notes", 90),
         ("archive:chat", 40),  # the newest first
-        ("archive:old", 40),  # no dated document: last
+        ("archive:old", 40),
     ]
     assert [c.name for c in out.sources] == ["chat", "private"]
     only = _ask(kinds=["repository"])
@@ -1421,19 +1428,15 @@ def test_a_later_page_orders_by_the_counts_its_first_page_read(
     monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 2)
     first = _ask(fields=["items"])
     assert [c.name for c in first.sources] == ["chat", "private"] and first.next is not None
-    later = NOW - timedelta(minutes=1)
-    world.stats += [
-        {
-            **r,
-            "computed_at": later,
-            "documents": 100 if r["item_key"] == "channel:a" else r["documents"],
-        }
-        for r in world.stats
-        if r["source_id"] == SHARED.source_id and r["kind"] in ("item", "count")
-    ]
-    body = json.loads(_clocks(SHARED, NS)["body"])
-    body["items"]["at"] = body["counts"]["at"] = later.isoformat()
-    world.stats.append({**_clocks(SHARED, NS), "computed_at": later, "body": json.dumps(body)})
+    _refreshed(
+        world,
+        SHARED,
+        NS,
+        [
+            {**r, "documents": 100 if r["item_key"] == "channel:a" else r["documents"]}
+            for r in _generation_of(world, SHARED)
+        ],
+    )
     second = _ask(fields=["items"], cursor=first.next.arguments["cursor"])
     assert [i.key for c in second.sources for i in c.items] == ["channel:p", "channel:b"]
     assert second.set_changed is None and WRITTEN in world.pins
@@ -1441,6 +1444,173 @@ def test_a_later_page_orders_by_the_counts_its_first_page_read(
     fresh = _ask(fields=["items"])
     assert [i.key for i in _card(fresh, "chat").items] == ["channel:a", "channel:b", "channel:c"]
     assert _card(fresh, "chat").documents == 110
+
+
+LATER = NOW - timedelta(minutes=1)  # when a refresh after a chain's first page wrote
+
+
+def _generation_of(world: _World, src: KnowledgeSource) -> list[dict[str, Any]]:
+    """The item and count rows of `src` that stand at WRITTEN."""
+    return [
+        r
+        for r in world.stats
+        if r["source_id"] == src.source_id
+        and r["kind"] in ("item", "count")
+        and r["computed_at"] == WRITTEN
+    ]
+
+
+def _refreshed(
+    world: _World, src: KnowledgeSource, at: str, rows: list[dict[str, Any]], when: datetime = LATER
+) -> None:
+    """A refresh of `src` at `when`: `rows` as its new item and count generations, and the
+    clocks row that names them."""
+    world.stats += [{**r, "computed_at": when} for r in rows]
+    body = json.loads(_clocks(src, at)["body"])
+    body["items"]["at"] = body["counts"]["at"] = when.isoformat()
+    world.stats.append({**_clocks(src, at), "computed_at": when, "body": json.dumps(body)})
+
+
+def _chain(first: KnowledgeCatalogOutput, **over: Any) -> list[KnowledgeCatalogOutput]:
+    """`first` and every page after it, following `next` to the end."""
+    pages = [first]
+    while (nxt := pages[-1].next) is not None:
+        pages.append(_ask(cursor=nxt.arguments["cursor"], **over))
+    return pages
+
+
+def _with_time(cursor: str, at_ms: int) -> str:
+    """`cursor` with its time edited to `at_ms`, as a client may send it."""
+    fields = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+    digest = fields.pop("f")
+    del fields["v"]
+    return cursor_envelope.pack({**fields, "t": at_ms}, digest)
+
+
+def test_a_later_page_serves_nothing_the_newest_generations_no_longer_hold(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After the first page, a refresh drops channel:c from the chat source and moves the
+    copies of channel:p off the member's access list: later pages sort by the first
+    page's counts but serve neither, and say the answer changed."""
+    world.admitted = frozenset({M_LIST})
+    monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 2)
+    first = _ask(fields=["items"])
+    assert [c.name for c in first.sources] == ["chat", "private"]
+    whole = _entries(_ask(fields=["items"], cursor=first.next.arguments["cursor"]))  # type: ignore[union-attr]
+    assert ("item", "private", "channel:p") in whole
+    _refreshed(
+        world,
+        SHARED,
+        NS,
+        [r for r in _generation_of(world, SHARED) if r["item_key"] != "channel:c"],
+    )
+    _refreshed(
+        world,
+        PRIVATE,
+        MIRROR,
+        [r for r in _generation_of(world, PRIVATE) if r["access_json"] != M_LIST],
+    )
+    pages = _chain(first, fields=["items"])
+    served = [e for page in pages[1:] for e in _entries(page)]
+    assert served == [("item", "chat", "channel:b"), ("item", "chat", "channel:a")]
+    assert all(page.set_changed is True for page in pages[1:])
+    # The member's list is no longer judged: the copies it stood for are gone.
+    assert all((MIRROR, PRIVATE.source_id, M_LIST) not in asked for asked in world.plans[-1].asked)
+    monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 100)
+    fresh = _ask(fields=["items"])
+    assert [i.key for i in _card(fresh, "chat").items] == ["channel:b", "channel:a"]
+    assert _card(fresh, "private").items == []
+
+
+def test_a_cursor_with_an_edited_time_serves_nothing_a_fresh_read_hides(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The member's access list no longer holds channel:p's copies. A cursor whose time a
+    client moved back to the generation that still named the list serves what the honest
+    cursor serves, and not channel:p."""
+    world.admitted = frozenset({M_LIST})
+    _refreshed(
+        world,
+        PRIVATE,
+        MIRROR,
+        [r for r in _generation_of(world, PRIVATE) if r["access_json"] != M_LIST],
+    )
+    monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 2)
+    first = _ask(fields=["items"])
+    cursor = first.next.arguments["cursor"]  # type: ignore[union-attr]
+    honest = _ask(fields=["items"], cursor=cursor)
+    forged = _ask(fields=["items"], cursor=_with_time(cursor, catalog_page.epoch_ms(WRITTEN)))
+    assert WRITTEN in world.pins
+    assert _entries(forged) == _entries(honest)
+    assert ("item", "private", "channel:p") not in _entries(forged)
+    assert forged.set_changed is None
+
+
+def test_a_cursor_older_than_a_chain_may_run_is_refused_as_invalid(world: _World) -> None:
+    """A chain's first page may lie CHAIN_MAX_S behind the newest stats a later page reads,
+    and no further."""
+    world.platform = True
+    with bind_budget(ReplyBudget(4500, "call")):
+        cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
+        oldest = catalog_page.epoch_ms(WRITTEN) - catalog.CHAIN_MAX_S * 1000
+        assert _ask(cursor=_with_time(cursor, oldest)).sources
+        with pytest.raises(CursorInvalidError):
+            _ask(cursor=_with_time(cursor, oldest - 1))
+        # A refresh long after the first page ends its chain too.
+        _refreshed(
+            world,
+            SHARED,
+            NS,
+            _generation_of(world, SHARED),
+            WRITTEN + timedelta(seconds=catalog.CHAIN_MAX_S + 1),
+        )
+        with pytest.raises(CursorInvalidError):
+            _ask(cursor=cursor)
+
+
+def test_the_least_budget_a_refusal_names_serves_a_page_sent_as_reply_chars(
+    world: _World,
+) -> None:
+    """The arguments `next` carries hold the call's `reply_chars`: the least budget is
+    measured with the widest a call may send, so sent back as `reply_chars` it serves."""
+    world.platform = True
+    with bind_budget(ReplyBudget(1, "call")), pytest.raises(ReplyBudgetTooSmallError) as caught:
+        _ask(reply_chars=1)
+    least = caught.value.to_detail()["min_reply_chars"]
+    with bind_budget(ReplyBudget(least, "call")):
+        page = _ask(reply_chars=least)
+    assert _entries(page) == [("card", "source", "chat")]
+    assert page.next is not None and page.next.arguments["reply_chars"] == least
+    assert units.reply_chars(page.model_dump(mode="json")) <= least
+
+
+def test_an_archive_date_reached_or_a_replacement_reached_is_no_card_edit(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A card's lifecycle is versioned by what its row holds: the archive date coming
+    into force, or a replacement's namespace coming into the caller's reach, between two
+    pages changes no entry; an edited replacement list does."""
+    world.platform = True
+    world.cards[("chat", SHARED.source_id)] = {
+        "archived_on": date(2026, 3, 3),
+        "preferred_sources": [f"{OTHER}/wiki"],
+    }
+    monkeypatch.setattr(lifecycle, "utc_now", lambda: NOW)
+    with bind_budget(ReplyBudget(4500, "call")):
+        first = _ask()
+        assert _card(first, "chat").lifecycle.model_dump() == {
+            "status": "current",
+            "archived_on": date(2026, 3, 3),
+            "preferred": [],
+        }
+        cursor = first.next.arguments["cursor"]  # type: ignore[union-attr]
+        monkeypatch.setattr(lifecycle, "utc_now", lambda: NOW + timedelta(days=1))
+        world.readable.add(OTHER)
+        assert _ask().sources[0].lifecycle.status == "archived"  # type: ignore[union-attr]
+        assert _ask(cursor=cursor).set_changed is None
+        world.cards[("chat", SHARED.source_id)]["preferred_sources"] = [f"{OTHER}/docs"]
+        assert _ask(cursor=cursor).set_changed is True
 
 
 def test_a_cursor_forged_past_the_latest_time_is_refused_as_invalid(world: _World) -> None:

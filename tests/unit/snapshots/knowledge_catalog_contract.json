@@ -623,8 +623,8 @@
       "required": true
     },
     "pushed_sets[].newest_at": {
-      "type": "null | string",
-      "required": false
+      "type": "string",
+      "required": true
     },
     "pushed_sets[].tag": {
       "type": "string",

@@ -6,7 +6,7 @@ channels and has one more waiting for its notice, and a mirrored chat source wit
 private channel waiting; and 20 pushed sets and a repository set. Read whole, then page
 by page under a reply budget, every entry comes once and in order; a chain keeps the
 counts its first page read, says when the answer changed, and is bound to its caller and
-its filters."""
+its filters; the least budget a refusal names serves a page."""
 
 from __future__ import annotations
 
@@ -247,6 +247,36 @@ async def test_a_page_after_a_source_was_added_says_the_answer_changed(
     entries = _served(pages)
     assert len(entries) == len(set(entries))
     assert ("card", "source", "aaa-added") not in entries  # it sorts before the cursor
+
+
+async def test_the_least_budget_a_refusal_names_serves_a_page(
+    served: Any, mint_test_token: Any
+) -> None:
+    """`reply_chars` sent back at the `min_reply_chars` a refusal named serves a page,
+    whose `next` carries that `reply_chars`."""
+    org, ns = unique_org("catalog-least"), "support"
+    await catalog_deployment(
+        org,
+        ns,
+        sources=3,
+        described_items=2,
+        undescribed_items=4,
+        pushed_sets=2,
+        follow_channels=0,
+        pending=(),
+    )
+    viewer = _token(mint_test_token, org, ns)
+    body = {"org": org, "namespace": ns}
+    refused = await post(served, viewer, {**body, "reply_chars": 1})
+    assert refused.status_code == 422, refused.text[:300]
+    detail = refused.json()["detail"]
+    assert detail["reason"] == "reply_budget_too_small", detail
+    least = int(detail["min_reply_chars"])
+    page = await post(served, viewer, {**body, "reply_chars": least})
+    assert page.status_code == 200, page.text[:300]
+    assert len(page.text) <= least
+    answer = page.json()
+    assert _entries(answer) and answer["next"]["arguments"]["reply_chars"] == least
 
 
 async def test_a_cursor_serves_only_its_caller_its_filters_and_its_org(

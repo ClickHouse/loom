@@ -18,9 +18,11 @@ channels waiting for their notice, the described items, the other items, the sum
 lines and the pushed sets. A page takes them in that order under the reply budget, and a
 cut page's `next` carries a cursor that reads on after its last entry. Every page of one
 chain reads the stats rows its first page read (those written at or before the newest it
-read), so the counts an item sorts by do not move between pages; a page whose entries
-differ from the first page's answers `set_changed`, and never serves an entry at or
-before its cursor again.
+read), so the counts an item sorts by do not move between pages, and serves of them only
+the rows the newest generations still hold, so an item removed or an access list changed
+since admits no reader. A page whose entries differ from the first page's answers
+`set_changed`, and never serves an entry at or before its cursor again. A cursor whose
+first page read stats more than CHAIN_MAX_S older than the newest is refused.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ import functools
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, cast
 
 from server.auth import authz, sharing
 from server.auth.context import current_auth, principal_of
@@ -43,7 +45,7 @@ from server.core.ch import sequential_reads
 from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.diagnostics import private_work
-from server.core.errors import ReplyBudgetTooSmallError
+from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError
 from server.core.read_envelope import (
     Cut,
     LegCoverage,
@@ -83,6 +85,7 @@ from server.knowledge.app import (
 from server.knowledge.app import source_access as access
 from server.knowledge.app.catalog_page import Line
 from server.knowledge.app.catalog_sets import SetsRead
+from server.knowledge.app.catalog_stats import GenerationOf
 from server.knowledge.app.source_access import AccessSet
 from server.knowledge.domain import card_tags, catalog_fill, kinds, modes
 from server.knowledge.domain.catalog_card import (
@@ -112,14 +115,18 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as source_store
-from server.knowledge.store.catalog import Clocked, GenerationKey, ShownStat, StatKind
+from server.knowledge.store.catalog import Clocked, ShownStat, StatKind
 from server.observability import degradations
 from server.observability.metrics import record_catalog_request
 from server.operations.base import Role
+from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
 from server.settings import settings
 
 OP = "knowledge.catalog"
 CATALOG_ENTRIES_MAX = 5_000  # not a setting: the entries one page carries
+# not a setting: how far the stats a chain's first page read may lie behind the newest a
+# later page reads; an older cursor is refused, so no chain serves old counts for long.
+CHAIN_MAX_S = 3_600
 NAMESPACES_AT_ONCE = 4  # not a setting: namespaces one answer reads at once
 DOCUMENTS_SET = "documents"  # a document source's one data set
 REPOSITORY_KIND = "repository"  # a repository document set's kind
@@ -209,53 +216,59 @@ class _Stats:
 @dataclass(frozen=True, slots=True)
 class _StatsRead:
     """A namespace's sources' stats: {source id: its stats}, whether STATS_READ_MAX cut
-    the read, and the newest clocks row's time."""
+    the read, and the newest clocks row's time now."""
 
     stats: dict[str, _Stats] = field(default_factory=dict)
     cut: bool = False
     newest: datetime | None = None
 
 
+def _generations(
+    namespace: str, clocked: Mapping[tuple[str, str], Clocked], want: _Want, now: datetime
+) -> dict[GenerationOf, datetime]:
+    """The generations the clocks rows name that a card reads: none of a kind no part
+    asks for, nor one that no longer stands at `now`, whose rows the TTL may have taken in
+    part."""
+    out: dict[GenerationOf, datetime] = {}
+    for (_, sid), (_, body) in clocked.items():
+        st = catalog_stats.standing(body)
+        named = {"item": st.items, "count": st.count_generation}
+        for kind in want.kinds:
+            if (held := catalog_stats.stands(named[kind], now)) is not None:
+                out[(namespace, sid, kind)] = held.at
+    return out
+
+
 async def _read_stats(
     org: str, namespace: str, source_ids: Sequence[str], want: _Want, pin: datetime | None
 ) -> _StatsRead:
-    """The stats of `source_ids` in `namespace`: two statements, the newest clocks rows
-    (written at or before `pin` for a later page) and then the rows of the generations
-    they name, by key. The sources a cut at STATS_READ_MAX reaches answer their clocks
-    alone, with no item and no count, never a partial figure."""
-    clocked = await catalog_store.newest_clocks_of(org, [namespace], source_ids, at_or_before=pin)
+    """The stats of `source_ids` in `namespace`: the newest clocks rows, then the rows of
+    the generations they name, by key. A later page reads the generations the newest
+    clocks rows written at or before `pin` name, so its entries sort by the counts its
+    first page read, and serves of their rows only those the generations standing now
+    hold too (`catalog_stats.read_held`), so no page admits a reader through an item or
+    an access list gone since. The sources a cut at STATS_READ_MAX reaches answer their
+    clocks alone, with no item and no count, never a partial figure."""
+
+    async def clocks(at: datetime | None) -> dict[tuple[str, str], Clocked]:
+        return await catalog_store.newest_clocks_of(org, [namespace], source_ids, at_or_before=at)
+
+    latest, clocked = await catalog_stats.latest_and_pinned(clocks, pin)
     now = utc_now()
-    standing = {sid: catalog_stats.standing(body) for (_, sid), (_, body) in clocked.items()}
-    # The generations each card reads: none of a kind no part asks for, nor one that no
-    # longer stands, whose rows the TTL may have taken in part.
-    counts = {
-        sid: catalog_stats.stands(st.count_generation, now) if "count" in want.kinds else None
-        for sid, st in standing.items()
-    }
-    keys: list[GenerationKey] = []
-    for sid, st in standing.items():
-        if "item" in want.kinds and (items := catalog_stats.stands(st.items, now)) is not None:
-            keys.append((namespace, sid, "item", items.at))
-        if (counted := counts[sid]) is not None:
-            keys.append((namespace, sid, "count", counted.at))
-    rows = await catalog_store.read_stats(org, keys)
-    cut = len(rows) > catalog_store.STATS_READ_MAX
-    # Rows come in source order: the source of the row past the bound, and every later
-    # one, may be cut.
-    cut_from = rows[-1]["source_id"] if cut else None
+    read = _generations(namespace, clocked, want, now)
+    held = await catalog_stats.read_held(
+        org, read, read if pin is None else _generations(namespace, latest, want, now)
+    )
     out = {
-        sid: _Stats(
-            body,
-            counted=counts[sid] is not None and (cut_from is None or sid < cut_from),
-        )
+        sid: _Stats(body, counted=(namespace, sid, "count") in held.whole)
         for (_, sid), (_, body) in clocked.items()
     }
-    for r in rows:
-        if cut_from is None or r["source_id"] < cut_from:
-            held = out[r["source_id"]]
-            (held.items if r["kind"] == "item" else held.counts).append(r)
-    newest = max((at for at, _ in clocked.values()), default=None)
-    return _StatsRead(out, cut, as_aware_utc(newest) if newest is not None else None)
+    for r in held.rows:
+        stats = out[r["source_id"]]
+        (stats.items if r["kind"] == "item" else stats.counts).append(r)
+    # The newest row now, which a later page's cursor time is checked against.
+    newest = max((at for at, _ in latest.values()), default=None)
+    return _StatsRead(out, held.cut, as_aware_utc(newest) if newest is not None else None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -816,7 +829,8 @@ class _Read:
     # The namespaces each coverage reason concerns, of the parts left unread.
     unread: dict[str, set[str]] = field(default_factory=dict)
     lint_ignored: bool = False
-    # The newest stats row read: the time a later page is pinned to.
+    # The newest stats row now: the time a first page pins its chain to, and a later
+    # page checks its cursor's time against (`_check_chain`).
     newest: datetime | None = None
 
     def left(self, reason: str, namespace: str) -> None:
@@ -1048,7 +1062,8 @@ async def _sets(
             namespace=r["namespace"],
             tag=r["item_key"],
             documents=int(r["documents"]),
-            newest_at=as_aware_utc(r["newest_at"]) if r["newest_at"] is not None else None,
+            # A pushed row's date is its count's newest `dated_at`, a column never null.
+            newest_at=as_aware_utc(cast("datetime", r["newest_at"])),
         )
         for ns in (namespaces if not input.kinds else ())
         for r in by_kind.get((ns, "pushed"), [])
@@ -1088,9 +1103,14 @@ def _without_entries(
     generations: str,
 ) -> int:
     """What a page takes without its entries, as `units.reply_chars` measures a reply:
-    with the longest cut and `next` it can carry."""
+    with the longest cut and `next` it can carry, their `reply_chars`, when the request
+    sends one, at the widest a call may send, so the least budget a refusal names serves
+    the page when it is sent back as `reply_chars`."""
     cursor = "0" * catalog_fill.longest_cursor(every, at_ms, generations)
-    nxt = NextCall(op=OP, arguments=_arguments(input, cursor))
+    arguments = _arguments(input, cursor)
+    if "reply_chars" in arguments:
+        arguments["reply_chars"] = REPLY_CHARS_WIRE_MAX
+    nxt = NextCall(op=OP, arguments=arguments)
     skeleton = output.model_copy(
         update={
             "truncated": True,
@@ -1134,6 +1154,18 @@ def _page(
         ) from None
 
 
+def _check_chain(position: CatalogPosition, newest: datetime | None) -> None:
+    """Refuse a cursor whose first page read stats more than CHAIN_MAX_S older than the
+    newest a later page reads: its time is the client's to send, and the counts it pins
+    would be that old."""
+    latest = catalog_page.epoch_ms(newest)
+    if latest is not None and latest - position.at_ms > CHAIN_MAX_S * 1000:
+        raise CursorInvalidError(
+            "Start again without a cursor. The cursor's first page read the catalogue more"
+            f" than {CHAIN_MAX_S // 60} minutes before its newest refresh."
+        )
+
+
 async def _answer(input: KnowledgeCatalogInput) -> KnowledgeCatalogOutput:
     auth = current_auth()
     namespaces = await _namespaces(input)
@@ -1154,6 +1186,8 @@ async def _answer(input: KnowledgeCatalogInput) -> KnowledgeCatalogOutput:
         _sets(input, namespaces, pin, want),
     )
     read.add(sets)
+    if position is not None:
+        _check_chain(position, read.newest)
     cards = list(read.cards)
     for provider in _providers:
         cards += await provider.cards(input.org, namespaces)
@@ -1170,7 +1204,9 @@ async def _answer(input: KnowledgeCatalogInput) -> KnowledgeCatalogOutput:
     if position is not None:
         at_ms, first = position.at_ms, position.generations
     else:
-        at_ms, first = catalog_page.epoch_ms(read.newest) or 0, generations
+        # The newest stats row read, or this read's time when it read none, so a later
+        # page reads no row written after it.
+        at_ms, first = catalog_page.epoch_ms(read.newest or utc_now()), generations
     out = KnowledgeCatalogOutput(
         coverage=present_coverage([leg], empty=not every, view="summary"),
         ignored_args=["lint"] if read.lint_ignored else None,

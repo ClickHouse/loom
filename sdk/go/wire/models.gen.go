@@ -20115,10 +20115,10 @@ type PushStatusOutput struct {
 
 // PushedSet is a model used by Loom operations.
 type PushedSet struct {
-	Namespace string           `json:"namespace"`
-	Tag       string           `json:"tag"`
-	Documents int64            `json:"documents"`
-	NewestAt  Optional[string] `json:"newest_at,omitempty"`
+	Namespace string `json:"namespace"`
+	Tag       string `json:"tag"`
+	Documents int64  `json:"documents"`
+	NewestAt  string `json:"newest_at"`
 }
 
 // QueryAggregate is a model used by Loom operations.

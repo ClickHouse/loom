@@ -42686,8 +42686,7 @@ pub struct PushedSet {
     pub namespace: String,
     pub tag: String,
     pub documents: Integer,
-    #[serde(default = "default_pushed_set_newest_at")]
-    pub newest_at: Option<String>,
+    pub newest_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -121875,9 +121874,6 @@ fn default_knowledge_catalog_output_sources() -> Vec<CatalogCard> {
 }
 fn default_knowledge_catalog_output_repository_sets() -> Vec<CatalogCard> {
     serde_json::from_str("[]").expect("schema default")
-}
-fn default_pushed_set_newest_at() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_catalog_output_pushed_sets() -> Vec<PushedSet> {
     serde_json::from_str("[]").expect("schema default")

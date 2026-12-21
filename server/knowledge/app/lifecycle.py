@@ -151,16 +151,19 @@ async def card_lifecycles(
     ]
     reachable = await reached((ref for held in refs for ref in held), reach)
     today = utc_now().date()
-    return [
-        None
-        if row is None or row.get("archived_on") is None
-        else CardLifecycle(
+    out: list[CardLifecycle | None] = []
+    for row, held in zip(rows, refs, strict=True):
+        if row is None or row.get("archived_on") is None:
+            out.append(None)
+            continue
+        found = CardLifecycle(
             status="archived" if domain.in_force(row["archived_on"], today) else "current",
             archived_on=row["archived_on"],
             preferred=served_of(held, reachable),
         )
-        for row, held in zip(rows, refs, strict=True)
-    ]
+        found._named = tuple(held)
+        out.append(found)
+    return out
 
 
 async def card_lifecycle(

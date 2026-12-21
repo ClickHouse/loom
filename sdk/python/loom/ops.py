@@ -18641,7 +18641,7 @@ class PushedSet(TypedDict, total=False):
     namespace: Required[str]
     tag: Required[str]
     documents: Required[int]
-    newest_at: NotRequired[Optional[str]]
+    newest_at: Required[str]  # date-time as ISO-8601 text
 
 
 class KnowledgeCitationsCheckInput(TypedDict, total=False):

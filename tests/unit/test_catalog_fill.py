@@ -73,7 +73,7 @@ def _mixed() -> list[Entry]:
     repo = _card(NS, "repo:0123456789", kind="repository_set")
     other = _card(OTHER, "drive")
     return [
-        Entry("pushed", pushed_sort_key(NS, 5, None, "archive:old"), 10),
+        Entry("pushed", pushed_sort_key(NS, 5, 1_000, "archive:old"), 10),
         Entry("pushed", pushed_sort_key(NS, 5, 2_000, "archive:chat"), 10),
         Entry("summary", summary_sort_key(NS, "chat"), 10),
         _item(chat, "channel:a", 3),
@@ -105,7 +105,7 @@ def test_the_entries_come_in_the_fixed_order_of_the_six_phases() -> None:
         ("undescribed", "page:1"),  # the most documents first
         ("undescribed", "channel:a"),
         ("summary", "chat"),
-        ("pushed", "archive:chat"),  # the newest first, a set with no date last
+        ("pushed", "archive:chat"),  # the newest first
         ("pushed", "archive:old"),
     ]
     assert [p[0] for p in (e.place for e in page.kept)] == sorted(
@@ -315,7 +315,7 @@ def _entries(drawn: list[tuple[str, int, int, int, int, int]]) -> list[Entry]:
         elif phase == "summary":
             entry = Entry(phase, summary_sort_key(ns, f"c{n}"), size)
         else:
-            entry = Entry(phase, pushed_sort_key(ns, x, x if x >= 0 else None, f"t{n}"), size)
+            entry = Entry(phase, pushed_sort_key(ns, x, x, f"t{n}"), size)
         out.setdefault((entry.phase, entry.key), entry)
         if entry.card is not None:
             out.setdefault(("cards", head.key), Entry("cards", head.key, 7, card))

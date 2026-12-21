@@ -74,15 +74,20 @@ def _stores(
     markers: dict[str, tuple[datetime, str]],
     rows: list[dict[str, Any]],
     asked: list[Any] | None = None,
+    *,
+    newer: dict[str, tuple[datetime, str]] | None = None,
 ) -> None:
+    """The stats store: `markers`, and `newer`, a later `sets` row of a namespace."""
+
     async def newest_sets(org: str, nss: Any, *, at_or_before: datetime | None = None) -> Any:
         if asked is not None:
             asked.append(("markers", at_or_before))
-        return {  # naive, as the client reads a DateTime64 column
-            ns: (at.replace(tzinfo=None), body)
-            for ns, (at, body) in markers.items()
-            if ns in nss and (at_or_before is None or at <= at_or_before)
-        }
+        out: dict[str, tuple[datetime, str]] = {}
+        for ns, (at, body) in [*markers.items(), *(newer or {}).items()]:
+            if ns in nss and (at_or_before is None or at <= at_or_before):
+                if ns not in out or out[ns][0] < at.replace(tzinfo=None):
+                    out[ns] = (at.replace(tzinfo=None), body)  # naive, as the client reads it
+        return out
 
     async def read_stats(org: str, keys: Any) -> Any:
         if asked is not None:
@@ -221,6 +226,35 @@ def test_a_pinned_read_starts_no_refresh_and_reads_what_stood_then(
     read = asyncio.run(catalog_sets.read(ORG, [NS, OTHER], at_or_before=old))
     assert [r["documents"] for r in read.rows[NS]] == [1]
     assert read.pending == (OTHER,) and started == []
+
+
+def test_a_pinned_read_serves_only_the_sets_the_newest_generation_holds(
+    monkeypatch: pytest.MonkeyPatch, now: datetime, started: list[tuple[str, str]]
+) -> None:
+    """A later page counts by the generation its first page read, and serves none of its
+    sets the newest generation no longer holds, such as a tag whose documents were deleted
+    since; one read of rows when the generation that stood then still stands."""
+    old, new = now - timedelta(hours=2), now - timedelta(minutes=1)
+    rows = [
+        _set_row(NS, "pushed", "archive:chat", 1, old),
+        _set_row(NS, "pushed", "archive:gone", 5, old),
+        _set_row(NS, "pushed", "archive:chat", 2, new),
+    ]
+    asked: list[Any] = []
+    _stores(
+        monkeypatch, {NS: _marker(NS, old, old)}, rows, asked, newer={NS: _marker(NS, new, new)}
+    )
+    read = asyncio.run(catalog_sets.read(ORG, [NS], at_or_before=old))
+    assert [(r["item_key"], r["documents"]) for r in read.rows[NS]] == [("archive:chat", 1)]
+    assert read.newest == new and started == []
+    assert [a for a in asked if a[0] == "rows"] == [
+        ("rows", [(NS, SETS_SOURCE, "pushed", old), (NS, SETS_SOURCE, "repo_set", old)]),
+        ("rows", [(NS, SETS_SOURCE, "pushed", new), (NS, SETS_SOURCE, "repo_set", new)]),
+    ]
+    asked.clear()
+    read = asyncio.run(catalog_sets.read(ORG, [NS], at_or_before=new))
+    assert [(r["item_key"], r["documents"]) for r in read.rows[NS]] == [("archive:chat", 2)]
+    assert len([a for a in asked if a[0] == "rows"]) == 1
 
 
 def test_a_failed_read_names_the_namespaces_unread(

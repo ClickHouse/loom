@@ -67,7 +67,7 @@ _SHAPES: Final[dict[Phase, tuple[type, ...]]] = {
     "described": (int, int, int, str, str),
     "undescribed": (int, int, int, str, str),
     "summary": (int, str),
-    "pushed": (int, int, int, int, str),
+    "pushed": (int, int, int, str),
 }
 
 Key = tuple[str | int, ...]
@@ -117,9 +117,9 @@ def summary_sort_key(ns_rank: int, source: str) -> Key:
     return (ns_rank, source)
 
 
-def pushed_sort_key(ns_rank: int, documents: int, newest_ms: int | None, tag: str) -> Key:
+def pushed_sort_key(ns_rank: int, documents: int, newest_ms: int, tag: str) -> Key:
     """The most documents first, then the newest."""
-    return (ns_rank, -documents, int(newest_ms is None), -(newest_ms or 0), tag)
+    return (ns_rank, -documents, -newest_ms, tag)
 
 
 def entry_cost(chars: int) -> int:
@@ -200,7 +200,7 @@ def entries_digest(entries: Iterable[Entry]) -> str:
 class CatalogPosition:
     phase: int  # the rank of the phase of the last entry served
     key: Key  # the last entry's key
-    at_ms: int  # the newest stats time the first page read, ms; 0 for none
+    at_ms: int  # the newest stats time the first page read, ms; its read's time for none
     generations: str  # the first page's `entries_digest`
 
     @property

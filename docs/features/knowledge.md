@@ -2230,14 +2230,20 @@ out of every answer. An item or waiting channel whose card the page does not ser
 brings the card's header: its `type`, `namespace`, `name`, `kind`, `engine`, `owner` and
 `state`, every other field left at its default, and `continued: true`, so a client adds
 the entries to the card an earlier page served. Every page reads the counts its first
-page read, so the order holds while the catalogue refreshes; a page whose entries differ
-from the first page's, such as after a source was added, or after a card's description,
-tags, authority, examples or archive date or an item's description or tags changed, says
+page read, so the order holds while the catalogue refreshes, and serves of them only what
+the newest refresh still holds: an item, a document set, or the copies under an access
+list, gone since, is left out, so a later page shows nothing a new read would hide. A
+page whose entries differ from the first page's, such as after a source was added or an
+entry was left out this way, or after a card's description, tags, authority, examples,
+archive date or replacements or an item's description or tags changed, says
 `set_changed: true`, and still serves no entry an earlier page served. A cursor is bound
 to its request and its caller: sent with other filters or by another caller it is
-refused `CURSOR_FILTERS_CHANGED`, and one the server did not make `CURSOR_INVALID`. A
-budget too small for the first entry is refused with `reply_budget_too_small`, which
-names `sources`, `kinds`, `fields` and `include_items` to narrow by.
+refused `CURSOR_FILTERS_CHANGED`. One the server did not make, or one whose first page
+read the catalogue more than an hour before its newest refresh, is refused
+`CURSOR_INVALID`: start again without it. A budget too small for the first entry is
+refused with `reply_budget_too_small`, which names `sources`, `kinds`, `fields` and
+`include_items` to narrow by; sent back as `reply_chars`, its `min_reply_chars` serves
+the first page.
 
 An item of a source shown to every reader of its namespace shows in full to each of them.
 An item of a mirrored source shows as its copies' access lists allow:

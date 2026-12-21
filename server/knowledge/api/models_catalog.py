@@ -13,6 +13,7 @@ from pydantic import (
     AfterValidator,
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     StringConstraints,
     model_serializer,
@@ -91,6 +92,9 @@ class CardLifecycle(BaseModel):
     archived_on: date | None = None
     # The sources that replace it, as namespace/name, only those the caller reaches.
     preferred: list[str] = Field(default_factory=list)
+    # Every replacement the card row names, the caller's reach aside: with `archived_on`,
+    # what an edit of the card changes of its lifecycle. Never served.
+    _named: tuple[str, ...] = PrivateAttr(default=())
 
 
 class SourceCardSummary(BaseModel):
@@ -508,7 +512,7 @@ class PushedSet(BaseModel):
     documents: int
     # The newest date of those documents, a document's ingest time standing for the date
     # it does not record.
-    newest_at: datetime | None = None
+    newest_at: datetime
 
 
 class KnowledgeCatalogOutput(Envelope):

@@ -11,10 +11,12 @@ naming the generation of `pushed` and `repo_set` rows that stands and whether th
 failed, those rows rewritten only when they changed or daily, as a source's are
 (`catalog_stats`). `read` answers the newest generation at once: a namespace with none,
 or one older than SETS_FRESH_S, starts a refresh and the read does not wait for it, so
-the catalogue keeps its latency. A replica starts one refresh of a namespace every
-SETS_FRESH_S at most, whatever the reads between, and the lease spaces them across
-replicas. A replica counts SETS_AT_ONCE namespaces at a time, so a read that reaches many
-stale namespaces queues their counts rather than scanning them all at once.
+the catalogue keeps its latency. A later page of a catalogue reads the generation its
+first page read and serves of it only the sets the newest generation still holds. A
+replica starts one refresh of a namespace every SETS_FRESH_S at most, whatever the reads
+between, and the lease spaces them across replicas. A replica counts SETS_AT_ONCE
+namespaces at a time, so a read that reaches many stale namespaces queues their counts
+rather than scanning them all at once.
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ from server.core.ch import set_query_tag, statement_timeout
 from server.core.datetimes import as_aware_utc, parse_iso_aware, to_whole_ms, utc_now
 from server.core.slots import LoopSemaphores, loop_semaphore
 from server.knowledge.app import catalog_stats
-from server.knowledge.app.catalog_stats import Generation
+from server.knowledge.app.catalog_stats import Generation, GenerationOf
 from server.knowledge.domain.catalog_card import RESERVED_PREFIX_START, RESERVED_PREFIXES
 from server.knowledge.domain.sources import (
     REPO_DOCUMENTS_ACTOR,
@@ -42,7 +44,7 @@ from server.knowledge.domain.sources import (
     json_object,
 )
 from server.knowledge.store import catalog as catalog_store
-from server.knowledge.store.catalog import SETS_SOURCE, ShownStat, StatRow, stat_row
+from server.knowledge.store.catalog import SETS_SOURCE, Clocked, ShownStat, StatRow, stat_row
 from server.observability import degradations
 from server.workers.holds import Held
 
@@ -53,6 +55,8 @@ SETS_TIMEOUT_S = 30  # not a setting: one count statement's bound
 PUSHED_TOP = 20  # not a setting: the pushed sets one namespace lists
 REPO_SETS_MAX = 1000  # not a setting: the repository sets one namespace lists
 SETS_AT_ONCE = 2  # not a setting: the counts one replica runs at once, each a FINAL scan
+# The kinds of a namespace's set rows, each generation holding both.
+SET_KINDS: tuple[catalog_store.StatKind, ...] = ("pushed", "repo_set")
 # A tag Loom writes on a copy itself, or a page property's facet: no pushed set.
 RESERVED_RE = "^(" + "|".join(map(re.escape, (*RESERVED_PREFIXES, RESERVED_PREFIX_START))) + ")"
 # The writers whose documents are a source's or a repository's, never a pushed set.
@@ -70,10 +74,11 @@ class SetsRead:
 
     # {namespace: its `pushed` and `repo_set` rows}, of the generation that stands.
     rows: dict[str, list[ShownStat]] = field(default_factory=dict)
-    # The newest `sets` row read, the time a later page is pinned to; None for none.
+    # The newest `sets` row now: the time a first page pins its chain to, and a later
+    # page checks its cursor's time against; None for none.
     newest: datetime | None = None
-    # Namespaces whose sets were never counted, or not within the table's TTL: their
-    # refresh started, and a later read lists them.
+    # Namespaces with no generation standing: never counted, or last counted more than
+    # STANDS_MAX_S ago. An unpinned read starts their refresh, and a later read lists them.
     pending: tuple[str, ...] = ()
     # Namespaces whose sets could not be read, or whose count failed with no generation
     # standing.
@@ -120,45 +125,63 @@ def _start(org: str, namespace: str) -> None:
     create_deferred_task(refresh(org, namespace), name="catalog-sets")
 
 
+def _standing(marker: Clocked | None, now: datetime) -> tuple[Generation | None, bool]:
+    """The generation a namespace's `sets` row names that stands at `now`, None for none,
+    and whether the count that wrote the row failed."""
+    if marker is None:
+        return None, False
+    held, failed = _marker(marker[1])
+    return catalog_stats.stands(held, now), failed
+
+
+def _generations(namespace: str, standing: Generation | None) -> dict[GenerationOf, datetime]:
+    if standing is None:
+        return {}
+    return {(namespace, SETS_SOURCE, kind): standing.at for kind in SET_KINDS}
+
+
 async def read(org: str, namespaces: Sequence[str], *, at_or_before: datetime | None) -> SetsRead:
-    """The sets of `namespaces` that stand: the newest generation, or the newest written
-    `at_or_before` for a later page. An unpinned read starts a refresh of each namespace
+    """The sets of `namespaces` that stand: the newest generation, or for a later page the
+    one the newest `sets` row written `at_or_before` names, of whose rows it keeps those
+    the newest generation still holds (`catalog_stats.read_held`), so a tag no document
+    carries now is served by no page. An unpinned read starts a refresh of each namespace
     with no generation or one older than SETS_FRESH_S, and never waits for it."""
     if not namespaces:
         return SetsRead()
+
+    async def markers_at(at: datetime | None) -> dict[str, Clocked]:
+        return await catalog_store.newest_sets(org, namespaces, at_or_before=at)
+
     try:
-        markers = await catalog_store.newest_sets(org, namespaces, at_or_before=at_or_before)
+        latest, markers = await catalog_stats.latest_and_pinned(markers_at, at_or_before)
     except Exception as e:  # noqa: BLE001 — the sets must not fail the cards
         degradations.partial(OP, "sets_unread", e)
         return SetsRead(unread=tuple(namespaces))
     now = utc_now()
-    written_at = {ns: as_aware_utc(at) for ns, (at, _) in markers.items()}
-    keys: list[catalog_store.GenerationKey] = []
+    written_at = {ns: as_aware_utc(at) for ns, (at, _) in latest.items()}
+    read_gens: dict[GenerationOf, datetime] = {}
+    current: dict[GenerationOf, datetime] = {}
     pending: list[str] = []
     unread: list[str] = []
     for ns in namespaces:
-        written = written_at.get(ns)
-        held, failed = _marker(markers[ns][1]) if written else (None, False)
-        standing = catalog_stats.stands(held, now)
+        standing, failed = _standing(markers.get(ns), now)
         if standing is None:
             (unread if failed else pending).append(ns)
-        else:
-            keys += [
-                (ns, SETS_SOURCE, "pushed", standing.at),
-                (ns, SETS_SOURCE, "repo_set", standing.at),
-            ]
+        read_gens |= _generations(ns, standing)
+        current |= _generations(ns, _standing(latest.get(ns), now)[0])
+        written = written_at.get(ns)
         if at_or_before is None and (
             written is None or now - written >= timedelta(seconds=SETS_FRESH_S)
         ):
             _start(org, ns)
     try:
-        rows = await catalog_store.read_stats(org, keys)
+        held = await catalog_stats.read_held(org, read_gens, current)
     except Exception as e:  # noqa: BLE001 — the sets must not fail the cards
         degradations.partial(OP, "sets_unread", e)
         counted = tuple(ns for ns in namespaces if ns not in pending)
         return SetsRead(pending=tuple(pending), unread=counted)
     out: dict[str, list[ShownStat]] = {}
-    for r in rows:
+    for r in held.rows:
         out.setdefault(r["namespace"], []).append(r)
     newest = max(written_at.values(), default=None)
     return SetsRead(out, newest, tuple(pending), tuple(unread))
