@@ -77,7 +77,9 @@ class _Saved:
         row = self.bots.get(name)
         return None if row is None or (active_only and not row.get("active", True)) else row
 
-    async def save(self, m: Any, *, by: str, active: bool = True) -> None:
+    async def save(
+        self, m: Any, *, by: str, active: bool = True, replaces: str | None = None
+    ) -> None:
         self.writes.append(m)
         self.bots[m["name"]] = dict(m)
 
