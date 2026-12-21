@@ -247,6 +247,30 @@ async def test_a_copy_the_copy_holds_is_read_from_it_with_the_store_s_bound(
     assert taken == [[SharedCopy("k-shared", 4, 9, json.dumps(SECRET))]]
 
 
+async def test_a_copy_an_earlier_entry_took_keeps_the_store_s_bound(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An earlier entry of the key took the copy the store scrubbed, which the copy now
+    holds scrubbed, and lacks the later promotion that bounds it: a later entry, of another
+    text, matches it by its marker and keeps the store's next shared version, so that
+    promotion's search row stays, and names no copy taken."""
+    seen["copies"] = [SharedCopy("k-shared", 4, 0, REDACTED_VALUE)]
+    taken: list[list[SharedCopy]] = []
+
+    async def scrub_copies(
+        org: str, namespace: str, source: str, copies: Any, *, apply: bool
+    ) -> dict[str, int]:
+        taken.append(list(copies))
+        return {"loom.memory_embeddings": 0}
+
+    monkeypatch.setattr(memory_repo, "scrub_shared_copies", scrub_copies)
+    used: set[tuple[str, int]] = set()
+    bounds = [("k-shared", 4, 9)]
+    await _scrub(True, shared_carried=[], shared_bounds=bounds, shared_used=used)
+    assert taken == [[SharedCopy("k-shared", 4, 9, REDACTED_VALUE)]]
+    assert used == set()
+
+
 async def test_only_the_carried_copies_the_scrub_takes_are_named_taken(
     seen: dict[str, Any],
 ) -> None:

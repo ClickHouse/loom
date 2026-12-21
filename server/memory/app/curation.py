@@ -870,6 +870,7 @@ async def redact_version_with_copies(
     announce: bool = True,
     restored: bool = False,
     shared_carried: Sequence[tuple[str, int, int]] = (),
+    shared_bounds: Sequence[tuple[str, int, int]] = (),
     kept_records: Collection[str] = (),
     shared_used: set[tuple[str, int]] | None = None,
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
@@ -885,7 +886,8 @@ async def redact_version_with_copies(
     was made. With `restored` (`loom restore-carry` again) the key's memory.set chunks are
     judged by the copy's heads, not by the chunks it holds live, which a backup that copied
     the chunk table after the memory tables holds of a later write (`_copy_set_chunks`),
-    `shared_carried` names shared copies of the key the copy may hold no row of
+    `shared_carried` names shared copies of the key the copy may hold no row of and
+    `shared_bounds` those an earlier call took, each with the store's bound
     (`_scrub_shared_copies`, which puts in `shared_used` those it takes), and
     `kept_records` the typed records of the key the store's redaction kept, though the
     copy's history may lack the version they were written with (`_purge_kind_records`).
@@ -954,6 +956,7 @@ async def redact_version_with_copies(
             announce=announce,
             restored=restored,
             shared_carried=shared_carried,
+            shared_bounds=shared_bounds,
             kept_records=kept_records,
             shared_used=shared_used,
         )
@@ -974,6 +977,7 @@ async def _scrub_version(
     announce: bool,
     restored: bool,
     shared_carried: Sequence[tuple[str, int, int]],
+    shared_bounds: Sequence[tuple[str, int, int]],
     kept_records: Collection[str],
     shared_used: set[tuple[str, int]] | None,
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
@@ -1041,6 +1045,7 @@ async def _scrub_version(
         head_now,
         restored=restored,
         carried=shared_carried,
+        bounds=shared_bounds,
         used=shared_used,
     )
     from server.memory.app.definition_review import redact_candidates
@@ -1278,6 +1283,7 @@ async def _scrub_shared_copies(
     apply: bool = True,
     restored: bool = False,
     carried: Sequence[tuple[str, int, int]] = (),
+    bounds: Sequence[tuple[str, int, int]] = (),
     used: set[tuple[str, int]] | None = None,
 ) -> tuple[bool, set[str]]:
     """Scrub the shared copies promoted from `key` that hold the redacted text, hashed
@@ -1288,9 +1294,10 @@ async def _scrub_shared_copies(
     held text: a second apply writes nothing. `carried` names, by key, version and next
     shared version, the copies the store scrubbed, which a backup that copied the shared
     tables before their promotion holds no row of, and their search rows it may hold: each
-    the copy holds no row of is taken as one scrubbed, and a matched copy it names keeps
-    the store's next version as its bound, which a later promotion the copy lacks moved.
-    `used` gets the (key, version) of each copy of `carried` it takes either way."""
+    the copy holds no row of is taken as one scrubbed. A matched copy that `carried` or
+    `bounds` (those of the key's copies an earlier call took) names keeps the store's next
+    version as its bound, which a later promotion the copy lacks moved. `used` gets the
+    (key, version) of each copy of `carried` it takes either way."""
     import server.memory.store as memory_repo
     from server.memory.store.redaction import SharedCopy
 
@@ -1298,7 +1305,8 @@ async def _scrub_shared_copies(
         return False, set()
     org, namespace, source = key[0], key[1], promotion_source(*key)
     copies = await memory_repo.shared_copies(org, namespace, source)
-    bound = {(k, v): after for k, v, after in carried}  # the store's: it may know a later one
+    # The store's: it may know a later one.
+    bound = {(k, v): after for k, v, after in (*bounds, *carried)}
     shared = [
         c._replace(next_shared_version=bound.get((c.memory_key, c.version), c.next_shared_version))
         for c in copies
@@ -1309,7 +1317,8 @@ async def _scrub_shared_copies(
         SharedCopy(k, v, after, REDACTED_VALUE) for k, v, after in carried if (k, v) not in in_copy
     ]
     if used is not None:
-        used.update((c.memory_key, c.version) for c in shared if (c.memory_key, c.version) in bound)
+        named = {(k, v) for k, v, _ in carried}
+        used.update((c.memory_key, c.version) for c in shared if (c.memory_key, c.version) in named)
     if not shared:
         return False, set()
     held = await memory_repo.scrub_shared_copies(org, namespace, source, shared, apply=apply)
@@ -1329,6 +1338,7 @@ async def scrub_absent_version(
     shared: bool = True,
     suggestions: bool = True,
     shared_carried: Sequence[tuple[str, int, int]] = (),
+    shared_bounds: Sequence[tuple[str, int, int]] = (),
     shared_used: set[tuple[str, int]] | None = None,
 ) -> tuple[bool, set[str]]:
     """What `memory.redact` scrubs of a version of `key` by the key or by its text, hashed
@@ -1339,8 +1349,9 @@ async def scrub_absent_version(
     not, or the version's (`key_derivative_scrubs`), a memory.set chunk judged by the
     copy's heads (`_copy_set_chunks`); with `shared`, the shared copies promoted from the
     key that hold the version's text, and their search rows, those the store scrubbed
-    (`shared_carried`, those taken put in `shared_used`) included (`_scrub_shared_copies`);
-    with `suggestions`, the link
+    (`shared_carried`, those taken put in `shared_used`) included, each bounded as the
+    store bounds it (`shared_bounds` too) (`_scrub_shared_copies`); with `suggestions`, the
+    link
     and kind suggestions bound to the version's text. The last two leave a text the head
     holds too. Without `apply`, counted and left. Returns whether any held text, and the
     keys of the shared copies matched, whose cached answers and precedents the caller
@@ -1386,6 +1397,7 @@ async def scrub_absent_version(
             apply=apply,
             restored=True,
             carried=shared_carried,
+            bounds=shared_bounds,
             used=shared_used,
         )
         found = found or held

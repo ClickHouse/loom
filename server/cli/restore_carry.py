@@ -2672,11 +2672,11 @@ class _KeyHead(NamedTuple):
 
 async def _derived_held(run: _Apply, entries: list[dict[str, Any]]) -> set[tuple[str, ...]]:
     """Of the keys of `entries`, which the copy holds no row of, those it may hold rows
-    derived from (`_headless`): a live search row or an active typed record of its writer
-    below the tombstone that bounds the entry's retirement, a live memory.set chunk of
-    its user or of none, or a procedure's run by the key's last delete, the last two read
-    only for a kind's key or a procedure's, by the types of the rows its deletes
-    removed. `retire_headless` reads each again, by the key's types."""
+    derived from (`_headless`): a live search row below the tombstone that bounds the
+    entry's retirement, a live memory.set chunk of its user or of none, an active typed
+    record of its writer below that tombstone, or a procedure's run by the key's last
+    delete, the last two read only for a kind's key or a procedure's, by the types of the
+    rows its deletes removed. `retire_headless` reads each again, by the key's types."""
     from server.core.repo_base import query_all_sliced
     from server.memory.domain.memory_types import KIND_TYPES
     from server.memory.domain.set_chunk_session import set_chunk_session_id
@@ -3088,6 +3088,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         announce=False,
         restored=True,
         shared_carried=_shared_left(run, e),
+        shared_bounds=run.shared.get(_entry_key(e), []),
         kept_records=e["head_records"],
         shared_used=used,
     )
@@ -3196,6 +3197,7 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
             shared=shared,
             suggestions=suggestions,
             shared_carried=_shared_left(run, e) if shared else [],
+            shared_bounds=run.shared.get(_entry_key(e), []) if shared else [],
             shared_used=used,
         )
         run.taken.update(_taken_by(e))
@@ -3211,7 +3213,9 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
 def _shared_left(run: _Apply, e: dict[str, Any]) -> list[tuple[str, int, int]]:
     """The shared copies of the entry's key the store scrubbed, as the record names them,
     (key, version, next shared version), less those an earlier entry of this run took, or
-    would have: they are the key's, which each of its entries reaches."""
+    would have: they are the key's, which each of its entries reaches. Each entry still
+    bounds a copy it finds scrubbed by the store's next version, the record's whole list
+    (`shared_bounds`): the copy may lack the later promotion that set it."""
     return [c for c in run.shared.get(_entry_key(e), []) if _copy_taken(e, c[:2]) not in run.taken]
 
 

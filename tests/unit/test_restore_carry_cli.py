@@ -2686,6 +2686,7 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
             "announce": False,
             "restored": True,
             "shared_carried": [],
+            "shared_bounds": [],
             "kept_records": [],
             "shared_used": set(),
         }
@@ -2742,7 +2743,7 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_scrubs_what_its_key_and
     # One read of each key a run: the entry's own, then the shared copy's.
     each = [(name, "o", k) for k in ("k", "shared-k") for name in held]
     flags = {"derived": True, "shared": True, "suggestions": True, "shared_carried": []}
-    flags |= {"shared_used": set()}
+    flags |= {"shared_bounds": [], "shared_used": set()}
     assert _run(path, apply=False, ch=copy.ch) == 0
     out = capsys.readouterr().out
     assert f"{line}would issue, {only}\n" in out and f"{copied}{skipped}" in out
@@ -2891,7 +2892,8 @@ def test_the_shared_copies_the_store_scrubbed_are_taken_once_a_run(
 ) -> None:
     """The copy lacks v4 and v5 of k, of two texts, and each entry names the shared copy
     the store scrubbed: the first entry's scrub takes it, in the dry run as in the apply,
-    and the second's leaves it, so each finds what the other would."""
+    and the second's leaves it, so each finds what the other would. Both keep the store's
+    bound of it: the second finds it scrubbed in the copy once the first took it."""
     import server.memory.store as memory_repo
 
     async def none(*_: Any, **__: Any) -> int:
@@ -2910,6 +2912,7 @@ def test_the_shared_copies_the_store_scrubbed_are_taken_once_a_run(
         copy.absent.clear()
         assert _run(path, apply=apply, ch=copy.ch) == 0
         assert [f["shared_carried"] for *_, f in copy.absent] == [[("s1", 3, 5)], []]
+        assert [f["shared_bounds"] for *_, f in copy.absent] == [[("s1", 3, 5)]] * 2
 
 
 def test_a_redaction_of_a_decision_s_version_the_copy_lacks_deletes_the_records_it_ties(
