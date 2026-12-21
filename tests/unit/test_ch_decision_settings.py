@@ -61,7 +61,6 @@ from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
 from server.memory.app import decision_people_read, decision_versions_read
 from server.memory.store import MemoryRow, history
-from server.settings import settings
 
 OFF = {"use_query_condition_cache": 0}
 
@@ -593,7 +592,7 @@ async def test_a_retired_repository_is_asked_again_by_a_decision_read(
     reconcile pass deletes its ref rows: current, and with the condition cache off."""
     client = _SettingsRecorder()
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
-    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr("server.settings.settings.code_self_service_enabled", True)
     assert not await ontology_refs._added_again("acme", "code-gone")
     [(_sql, sent)] = client.sent
     assert (sent["use_query_condition_cache"], sent["select_sequential_consistency"]) == (0, 1)
