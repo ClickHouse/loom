@@ -176,8 +176,9 @@ def test_a_strict_caller_acts_for_a_person_within_its_own_roles(
     """Fails when a strict bot acting for a person reads past that person's grants (no
     `creator`: the gate would admit by the bot's own claim) or past its own roles."""
     from server.auth import gateway
+    from server.transport import http as http_mod
 
-    monkeypatch.setattr(_settings(), "trusted_callers", "sa:gateway")
+    monkeypatch.setattr(http_mod.settings, "trusted_callers", "sa:gateway")
     bot = _strict()
     acting = gateway.effective_auth(bot, " alice@example.com ")
     assert (acting.subject, acting.impersonated_by) == ("alice@example.com", "sa:gateway")
@@ -191,8 +192,9 @@ def test_a_strict_caller_acts_for_a_person_within_its_own_roles(
 
 def test_an_attribution_caller_acts_for_a_person_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.auth import gateway
+    from server.transport import http as http_mod
 
-    monkeypatch.setattr(_settings(), "trusted_callers", "sa:gateway")
+    monkeypatch.setattr(http_mod.settings, "trusted_callers", "sa:gateway")
     acting = gateway.effective_auth(_auth(), "alice@example.com")
     assert (acting.subject, acting.impersonated_by) == ("alice@example.com", "sa:gateway")
     assert (acting.creator, acting.ceiling_bound) == ("", False)
@@ -202,18 +204,13 @@ def test_a_strict_caller_acts_for_nobody_with_a_delegated_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.auth import gateway
+    from server.transport import http as http_mod
 
-    monkeypatch.setattr(_settings(), "trusted_callers", "sa:gateway")
+    monkeypatch.setattr(http_mod.settings, "trusted_callers", "sa:gateway")
     with pytest.raises(PermissionError, match="with its own token, not a delegated one"):
         gateway.effective_auth(_strict(creator="bob"), "alice@example.com")
     # Without the header a strict caller is itself.
     assert gateway.effective_auth(_strict(creator="bob"), "").subject == "sa:gateway"
-
-
-def _settings() -> Any:
-    from server.settings import settings
-
-    return settings
 
 
 def test_agent_event_carries_impersonated_by() -> None:

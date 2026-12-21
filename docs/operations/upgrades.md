@@ -2106,8 +2106,10 @@ Under the Postgres memory authority, the same query without `FINAL`. If it retur
 do not roll back yet: that build serves such a bot without its flags. Disable each one
 (`loom bot disable`) or replace it with `--clear-flags`, wait for the revocation cutoff,
 then roll back. A rollback to the release that added the flags, or a later one, needs no
-check: it refuses these bots' tokens with a 503 or refuses a grants-only bot's calls itself
-([rolling upgrades](../architecture/rolling-upgrades.md), rules 590 and 591).
+check: it refuses these bots' tokens with a 503 or refuses a grants-only bot's calls itself,
+and a newer replica still serving reads every role of a read-only bot's token that build
+issues at viewer ([rolling upgrades](../architecture/rolling-upgrades.md), rules 590 and
+591).
 
 Before rolling back to a build older than the release that issues delegation tokens, set
 `auth_delegation_enabled` to false and wait `auth_delegation_token_ttl_s` (at most 15

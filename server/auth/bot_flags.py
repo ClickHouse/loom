@@ -8,15 +8,16 @@ not know a claim key refuses the token, so each is read from the bot's row
 (`for_subject`).
 
 This build enforces `read_only`, `grants_only` and `acting_for` (`ENFORCED`). A
-read-only bot's tokens hold every role at viewer (`server.auth.oauth`). A grants-only
-bot grants and revokes for persons up to its maximum role (`check_grant_change`), its
-content read is answered as a missing namespace, and every other call is refused 403
-`grants_only` (`refusal`). A strict bot acting for a person reads only what that person
-may read, within its own roles (`server.auth.gateway.effective_auth`). A token carrying
-any other flag, or a key or value this build cannot read, is refused when it is
-authenticated with 503 `AUTH_UNAVAILABLE`, reason `bot_flags_pending`
-(`check_enforced`), so a replica never serves a bot wider than its flags allow. No flag
-is set before every replica enforces it (`state`).
+read-only bot's token is read with every role at viewer, whichever build minted it
+(`server.auth.jwt.verify_token`). A grants-only bot grants and revokes for persons up
+to its maximum role (`check_grant_change`), its content read is answered as a missing
+namespace, and every other call is refused 403 `grants_only` (`refusal`). A strict bot
+acting for a person reads only what that person may read, within its own roles
+(`server.auth.gateway.effective_auth`). A token carrying any other flag, or a key or
+value this build cannot read, is refused when it is authenticated with 503
+`AUTH_UNAVAILABLE`, reason `bot_flags_pending` (`check_enforced`), so a replica never
+serves a bot wider than its flags allow. No flag is set before every replica enforces
+it (`state`).
 """
 
 from __future__ import annotations
