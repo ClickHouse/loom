@@ -12867,19 +12867,22 @@ in ClickHouse as before.
      digest a build without field profiles computes.
 
 590. **Who wrote a passage and how its writer knows it** (`318_provenance_columns.sql`;
-     `ifc.PROVENANCE_MIGRATION`): the migration adds `author_kind` to `loom.documents`
-     and `loom.chunks`, `evidence_class` to `loom.documents`, `loom.memory` and
-     `loom.memory_versions` (with the insert trigger's query), and `exclude_authors` to
-     `loom.knowledge_source_controls`, every one with a default N-1 reads past. N writes
-     a kind or a class other than '' only once `machines.fleet_at_cached` says every live
-     replica runs the migration: N-1 rewrites a Postgres head or a memory row without the
-     keys it does not know, so a value written before the gate would be lost. Until then
-     N writes '' and an update keeps what the row holds. An admin's `exclude_authors` on
-     `knowledge.source.update` waits for the same gate and answers 503 `OVERLOADED`
-     (`reason: "rollout_incomplete"`) until it holds. Every source reads the column
-     default, `['answer_app']`, and N applies a source's list only from the same gate,
-     so before it N copies the answer app's posts as N-1 does: two builds taking turns
-     on a source never rewrite each other's copies of a thread. A copy the list empties
+     `ifc.PROVENANCE_MIGRATION`): the migration adds `author_kind` to `loom.documents`,
+     `loom.chunks` and `loom.knowledge_ingestions`, `evidence_class` to `loom.documents`,
+     `loom.memory` and `loom.memory_versions` (with the insert trigger's query), and
+     `exclude_authors` to `loom.knowledge_source_controls`, every one with a default N-1
+     reads past. N decides a kind or a class only once `machines.fleet_at_cached` says
+     every live replica runs the migration: N-1 rewrites a Postgres head, a memory row or
+     a queued job without the keys it does not know, so a value written before the gate
+     would be lost. A write reads the gate once. Until it holds, new text stores '', and a
+     write that keeps a document's text, an update and a restated memory keep what the
+     row holds. An ingestion takes the kind decided when its job was queued, '' for a job
+     N-1 queued or saved. An admin's `exclude_authors` on `knowledge.source.update` waits
+     for the same gate and answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`)
+     until it holds. Every source reads the column default, `['answer_app']`, and N
+     applies a source's list only from the same gate, so before it N copies the posts
+     marked `loom_answer` as N-1 does: two builds taking turns on a source never rewrite
+     each other's copies of a thread. A copy the list empties
      is removed with the cause `excluded_author`, which only a build past the gate
      writes, so no N-1 meets it in a removal record or a `knowledge.restore` answer.
      N-1 serves no `author_kind` on a hit, no provenance on `knowledge.get` and no

@@ -10,6 +10,10 @@ ALTER TABLE loom.documents
     ADD COLUMN IF NOT EXISTS `evidence_class` LowCardinality(String) DEFAULT '';
 ALTER TABLE loom.chunks
     ADD COLUMN IF NOT EXISTS `author_kind` LowCardinality(String) DEFAULT '';
+-- An ingestion's author kind is decided when the job is queued, where the uploader's token
+-- is read: the worker that publishes the job holds no request.
+ALTER TABLE loom.knowledge_ingestions
+    ADD COLUMN IF NOT EXISTS `author_kind` LowCardinality(String) DEFAULT '';
 ALTER TABLE loom.memory
     ADD COLUMN IF NOT EXISTS `evidence_class` LowCardinality(String) DEFAULT '';
 ALTER TABLE loom.memory_versions
@@ -31,7 +35,7 @@ SELECT
     client_op_id, evidence_class
 FROM loom.memory;
 -- The authors a chat source leaves out of the copies it writes: member and bot ids, and
--- `answer_app` for the posts Loom's own answer app makes, which every source leaves out
--- unless an admin clears the list.
+-- `answer_app` for the posts whose message metadata event type is `loom_answer`, which
+-- every source leaves out unless an admin clears the list.
 ALTER TABLE loom.knowledge_source_controls
     ADD COLUMN IF NOT EXISTS `exclude_authors` Array(String) DEFAULT ['answer_app'];

@@ -10796,7 +10796,7 @@ export interface KnowledgeSourceInspectOutput {
   secret_policy?: string;
   /** How many allow patterns the source keeps: identifiers that look like credentials and are kept as written. The patterns themselves are not answered. */
   secret_allow_pattern_count?: number;
-  /** Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for the answer app's posts; null for anyone else */
+  /** Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for posts marked `loom_answer`; null for others. */
   exclude_authors?: string[] | null;
   /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
@@ -10904,7 +10904,7 @@ export interface KnowledgeSourceEntry {
   secret_policy?: string;
   /** How many allow patterns the source keeps: identifiers that look like credentials and are kept as written. The patterns themselves are not answered. */
   secret_allow_pattern_count?: number;
-  /** Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for the answer app's posts; null for anyone else */
+  /** Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for posts marked `loom_answer`; null for others. */
   exclude_authors?: string[] | null;
   /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";

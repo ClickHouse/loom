@@ -290,7 +290,7 @@ async def history(
     limit: int = 0,
 ) -> Page:
     """One page of a channel's messages from `oldest` (to `latest` when given), newest
-    first, each with its metadata (which marks the answer app's posts); `inclusive` counts
+    first, each with its metadata (which marks a post `loom_answer`); `inclusive` counts
     both bounds and is sent only with both. `limit` 0 asks for the most a page holds."""
     _checked(CHANNEL_ID_RE, channel, "channel")
     _checked(_TS_RE, oldest, "oldest")

@@ -1,6 +1,6 @@
-"""A chat source leaves the authors it excludes out of its copies: the answer app's posts
-by default, and any member or bot id an admin names; a thread the app started keeps the
-replies people wrote."""
+"""A chat source leaves the authors it excludes out of its copies: the posts whose metadata
+marks them `loom_answer` by default, and any member or bot id an admin names; a thread such
+a post started keeps the replies people wrote."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ def _render(messages: list[dict[str, Any]], entries: tuple[str, ...]) -> slack.R
     )
 
 
-def test_the_answer_apps_post_is_left_out_by_default() -> None:
+def test_a_post_marked_loom_answer_is_left_out_by_default() -> None:
     post = _app_post(0, "Refunds take five days.")
     assert slack.excluded_author(post, (ANSWER_APP_AUTHOR,))
     assert sc.Controls(SID).exclude_authors == (ANSWER_APP_AUTHOR,)

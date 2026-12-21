@@ -572,8 +572,8 @@ _EXCLUDE_AUTHORS = (
     "(Documents → the source → Privacy and retention…) or with `loom call "
     "knowledge.source.update org=<org> namespace=<ns> name=<source> "
     "exclude_authors=answer_app exclude_authors=<id>` (the SDK CLI): the list replaces the "
-    "stored one, so it names `answer_app` to keep the answer app's posts out. Tell the user "
-    f"which authors to leave out. {_NO_WORKAROUND}"
+    "stored one, so it names `answer_app` to keep the posts marked `loom_answer` out. Tell "
+    f"the user which authors to leave out. {_NO_WORKAROUND}"
 )
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {

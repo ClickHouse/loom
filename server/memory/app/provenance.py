@@ -130,8 +130,9 @@ def setter_actor() -> str:
 
 async def stored_evidence_class(declared: str | None) -> str | None:
     """The evidence class a write stores for a writer's `declared` one: as declared once
-    every live process stores the column (`PROVENANCE_MIGRATION`), else '' (an older build
-    rewriting the row would drop it). None (not sent) stays None."""
-    if not declared:
-        return declared
-    return declared if await fleet_at_cached(PROVENANCE_MIGRATION) else ""
+    every live process stores the column (`PROVENANCE_MIGRATION`); None, which keeps the
+    row's, when the writer sends none and until then (an older build rewriting the row
+    would drop it, and a row written before holds '')."""
+    if declared is None or not await fleet_at_cached(PROVENANCE_MIGRATION):
+        return None
+    return declared

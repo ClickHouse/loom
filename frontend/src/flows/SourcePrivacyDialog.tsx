@@ -34,7 +34,6 @@ import { isRecord } from "../lib/guards";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import {
   allDocumentsOnly,
-  allowPatterns,
   ANSWER_APP_AUTHOR,
   excludedAuthors,
   effectiveRetentionLine,
@@ -44,6 +43,7 @@ import {
   kindLabel,
   linksConfirmLine,
   linksToast,
+  nonBlankLines,
   okChannelNames,
   optoutConfirmBody,
   optoutConfirmTitle,
@@ -770,7 +770,7 @@ function SecretsSection({
   const [clear, setClear] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const typed = allowPatterns(patterns);
+  const typed = nonBlankLines(patterns);
   const sendPatterns = clear || typed.length > 0;
   const save = async () => {
     setBusy(true);
@@ -845,8 +845,8 @@ function SecretsSection({
   );
 }
 
-/** A chat source's excluded authors: the answer app's posts, on by default, and the member
- *  and bot ids typed one per line. A changed list applies from the next sync pass. */
+/** A chat source's excluded authors: the posts marked `loom_answer`, on by default, and the
+ *  member and bot ids typed one per line. A changed list applies from the next sync pass. */
 function AuthorsSection({
   org,
   namespace,
@@ -893,7 +893,7 @@ function AuthorsSection({
     <section className="space-y-3">
       <SectionHeading label="Exclude authors" level={3} />
       <Switch
-        label="Leave out the answer app's posts"
+        label="Leave out posts marked loom_answer in their metadata"
         checked={app}
         disabled={busy}
         onCheckedChange={(v) => setApp(v === true)}

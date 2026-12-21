@@ -1245,10 +1245,8 @@ async def _publish(
     now = datetime.now(UTC).replace(tzinfo=None)
     version = documents_repo.version_past(documents_repo.version_of(prior))
     visible = prior.hidden_visible if prior is not None else []
-    from server.knowledge.app.writes import writer_author_kind
-
-    # The uploader's: '' until every live process stores author kinds.
-    kind = await writer_author_kind(str(job["actor"])) or ""
+    # The uploader's, as its queueing decided it ('' for a job an older build queued).
+    kind = str(job.get("author_kind") or "")
     rows = _chunk_rows(
         job,
         parsed,

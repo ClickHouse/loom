@@ -496,7 +496,7 @@ async def test_an_unchanged_write_judged_a_draft_that_sends_only_an_empty_replac
     stamp = {**STAMP, "agent": "ci-bot", "user_id": "-", "source_class": "direct"}
     links = LinkPlan(replaces=())
     out = await writes._rebuild(
-        body, links, route="knowledge.add", review_route="knowledge.add", stamp=stamp
+        body, links, route="knowledge.add", review_route="knowledge.add", stamp=stamp, kind=None
     )
     assert isinstance(out, Settled) and (out.outcome, out.live.revision) == ("unchanged", 4)
     reads.assert_not_awaited()

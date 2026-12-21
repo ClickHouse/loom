@@ -336,7 +336,7 @@ _RETENTION_UNREADABLE = (
 )
 _EXCLUDE_AUTHORS_VIEW = (
     "Namespace admins only, for a chat source: the authors its copies leave out, member "
-    "and bot ids and `answer_app` for the answer app's posts; null for anyone else."
+    "and bot ids and `answer_app` for posts marked `loom_answer`; null for others."
 )
 
 
@@ -1941,8 +1941,8 @@ class KnowledgeSourceUpdateInput(BaseModel):
         max_length=EXCLUDE_AUTHORS_MAX,
         description="Namespace admins only, for a chat source, sent with no other change but "
         "the secret policy fields: the member and bot ids whose messages the source leaves "
-        "out of its copies, and `answer_app` for the answer app's posts (the default). [] "
-        "keeps every message from the next pass; null leaves it as stored.",
+        "out of its copies, and `answer_app` for posts marked `loom_answer` (the default). "
+        "[] keeps every message from the next pass; null leaves it as stored.",
     )
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; null leaves it as stored."

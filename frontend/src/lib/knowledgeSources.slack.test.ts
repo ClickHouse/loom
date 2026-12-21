@@ -344,7 +344,7 @@ describe("a slack source that follows Slack", () => {
 });
 
 describe("excludedAuthors", () => {
-  it("sends the answer app's entry first, then each typed id once", () => {
+  it("sends the loom_answer entry first, then each typed id once", () => {
     expect(excludedAuthors(true, "U0123ABCD\n\nB0BUILD01\nU0123ABCD")).toEqual([
       "answer_app",
       "U0123ABCD",

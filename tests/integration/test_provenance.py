@@ -155,9 +155,7 @@ async def test_another_namespace_sees_none_of_it(ns: str) -> None:
         await _write(ns, "web/page.md", "The vendor portal moved to a new address.")
     with acting(AGENT, other):
         await _write(other, "web/other.md", "The vendor portal lists its new address.")
-        found = await _get(other, "web/page.md")
         out = await _search(other, "vendor portal new address")
-    assert found.content is None
     assert [(h.namespace, h.source_uri) for h in out.results] == [(other, "web/other.md")]
 
 

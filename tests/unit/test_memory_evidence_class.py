@@ -77,17 +77,21 @@ def test_memory_versions_carries_the_column() -> None:
     assert m and "evidence_class" in {t.strip() for t in m.group(1).split(",")}
 
 
-@pytest.mark.parametrize(("ready", "stored"), [(True, "reported"), (False, "")])
+@pytest.mark.parametrize(
+    ("ready", "stored", "cleared"), [(True, "reported", ""), (False, None, None)]
+)
 def test_a_class_is_stored_only_once_every_process_stores_it(
-    monkeypatch: pytest.MonkeyPatch, ready: bool, stored: str
+    monkeypatch: pytest.MonkeyPatch, ready: bool, stored: str | None, cleared: str | None
 ) -> None:
+    """Before then a write states no class, so a revision keeps the row's (None)."""
+
     async def fleet(_: int) -> bool:
         return ready
 
     monkeypatch.setattr(provenance, "fleet_at_cached", fleet)
     assert asyncio.run(provenance.stored_evidence_class("reported")) == stored
     assert asyncio.run(provenance.stored_evidence_class(None)) is None
-    assert asyncio.run(provenance.stored_evidence_class("")) == ""
+    assert asyncio.run(provenance.stored_evidence_class("")) == cleared
 
 
 def test_a_read_answers_the_class_and_leaves_out_an_unstated_one() -> None:
@@ -117,3 +121,24 @@ def test_a_restatement_that_states_no_class_keeps_the_live_one(
     assert asyncio.run(write._evidence_class(body, None)) == ""  # a new value states none
     stated = body.model_copy(update={"evidence_class": "reported"})
     assert asyncio.run(write._evidence_class(stated, live)) == "reported"
+
+
+def test_before_every_process_stores_the_class_a_restatement_keeps_the_live_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app import write
+
+    async def fleet(_: int) -> bool:
+        return False
+
+    monkeypatch.setattr(provenance, "fleet_at_cached", fleet)
+    body = MemorySetInput(
+        org="acme",
+        namespace="team",
+        agent="a",
+        memory_key="policy",
+        value="Refunds take five days.",
+        evidence_class="reported",
+    )
+    assert asyncio.run(write._evidence_class(body, _row(evidence_class="firsthand"))) == "firsthand"
+    assert asyncio.run(write._evidence_class(body, None)) == ""

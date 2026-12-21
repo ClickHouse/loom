@@ -33,6 +33,8 @@ The dashboard shows them as one line above a document's text, such as "Imported 
 | `include`          | every hit where it ranks                                                  | the whole document                                                                                                                                                 |
 | `exclude`          | hits that bots or agents wrote are left out                               | a chat's or meeting's bot and agent turns are cut from `content`, and a document a machine wrote is served without its text; `machine_omitted` counts what was cut |
 
+`knowledge.get` at a past time (`revision` or `known_as_of`) refuses `exclude` with 422 `PAST_TIME_UNSUPPORTED`: it serves the document whole.
+
 The order is applied before the page is cut, so a person's passage ranked below ten bot passages is on the first page. A search ordered by date (`order: "recent"`) keeps its order under `demote`; `exclude` still leaves the hits out.
 
 ```bash
@@ -43,7 +45,7 @@ loom call knowledge.search namespace=team query="refund policy" machine_authored
 
 A chat source leaves the messages of the authors in its `exclude_authors` list out of the copies it writes. The list holds member and bot ids, and `answer_app` for an answer app's posts: messages whose metadata event type is `loom_answer`. An app that answers in a channel from Loom posts with that metadata (`metadata.event_type = "loom_answer"`) for the entry to match; an app that posts without it is left out by its bot id instead. Every source starts with `["answer_app"]`, so an answer the app posted is not read back as evidence. A thread the app started keeps the replies people wrote. A thread only the app wrote is not copied, and a copy stored before is removed with the cause `excluded_author`.
 
-A namespace admin sets the list with `knowledge.source.update`, or under **Exclude authors** in the source's privacy dialog. It holds at most 100 entries of letters, digits and `_`, each at most 64 characters, and replaces the stored list. `[]` keeps every author, the answer app's posts included. A person sets this field: agents cannot send it over MCP.
+A namespace admin sets the list with `knowledge.source.update`, or under **Exclude authors** in the source's privacy dialog. It holds at most 100 entries of letters, digits and `_`, each at most 64 characters, and replaces the stored list. `[]` keeps every author, the posts marked `loom_answer` included. A person sets this field: agents cannot send it over MCP.
 
 ```bash
 loom call knowledge.source.update namespace=team name=support exclude_authors=answer_app exclude_authors=B0BUILD01

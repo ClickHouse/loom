@@ -169,20 +169,19 @@ async def turn_map_of(org: str, row: DocumentRow, *, with_turns: bool) -> discus
 async def document_discussion(
     org: str,
     row: DocumentRow,
+    tm: discussion.TurnMap | None,
     *,
     include_turns: bool,
     start: int = 0,
-    read: asyncio.Future[discussion.TurnMap | None] | None = None,
 ) -> DiscussionDocument | None:
-    """The meeting or chat fields of `row`'s revision; with `include_turns`, the page of
-    its turns from index `start` (`turns_start`). None for a document that is no meeting
-    or chat; `section` with no turns for one whose revision has no map. The map is the one
-    `read` holds, a read of it with its turns that the caller started, else read here. A
-    failed map read raises."""
+    """The meeting or chat fields of `row`'s revision from `tm`, its turn map as
+    `turn_map_of` read it (with its turns for `include_turns`); with `include_turns`, the
+    page of its turns from index `start` (`turns_start`). None for a document that is no
+    meeting or chat; `section` with no turns for one whose revision has no map (`tm`
+    None)."""
     kind = kind_of(row)
     if not kind:
         return None
-    tm = await (read or turn_map_of(org, row, with_turns=include_turns))
     by = transcribed_by_out(media.transcribed_by_of(row.format, json_object(row.metadata)))
     if tm is None:
         return DiscussionDocument(

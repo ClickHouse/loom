@@ -3722,7 +3722,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_ingestions
     `source_class` LowCardinality(String) DEFAULT '',
     `created_at` DateTime64(3) DEFAULT now64(3),
     `updated_at` DateTime64(3) DEFAULT now64(3),
-    `version` UInt64
+    `version` UInt64,
+    `author_kind` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, ingestion_id)

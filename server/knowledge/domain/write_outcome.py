@@ -136,8 +136,10 @@ class Proposed:
     # The class a write that decides it stores (one that sends `derived_from`); '' keeps
     # the live document's.
     source_class: str = ""
-    # How the writer knows the text, as it declares it; '' is unknown.
-    evidence_class: str = ""
+    # How the writer knows the text, as it declares it ('' unknown); None keeps the live
+    # document's: a draft's, which carries none, and any write before every live process
+    # stores the class.
+    evidence_class: str | None = None
     # The write carries an original's bytes.
     sends_original: bool = False
     # Their sha256; '' when absent or unreadable.
@@ -152,9 +154,9 @@ def holds_fields(prior: Head, proposed: Proposed) -> bool:
     write shares: the same title and text, character for character (the content hash
     folds whitespace and compatibility characters, so a re-indented block would match),
     description, tags in order, metadata, the class the write decides, if it does (its
-    chunks carry it too), and the evidence class. `is_unchanged` adds the original to it;
-    an unguarded replacing load checks it alone, whatever original `prior` holds
-    (`writes._leaves_as_is`)."""
+    chunks carry it too), and the evidence class it states, if it does. `is_unchanged`
+    adds the original to it; an unguarded replacing load checks it alone, whatever
+    original `prior` holds (`writes._leaves_as_is`)."""
     return (
         prior.superseded_at is None
         and prior.title == proposed.title
@@ -163,7 +165,7 @@ def holds_fields(prior: Head, proposed: Proposed) -> bool:
         and list(prior.tags) == list(proposed.tags)
         and json_object(prior.metadata) == dict(proposed.metadata)
         and proposed.source_class in ("", prior.source_class)
-        and prior.evidence_class == proposed.evidence_class
+        and proposed.evidence_class in (None, prior.evidence_class)
     )
 
 

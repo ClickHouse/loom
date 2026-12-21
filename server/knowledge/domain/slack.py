@@ -140,8 +140,9 @@ _LINK_TEAM_RE = re.compile(r"[TE][A-Z0-9]{1,20}")
 # A conversation's id: a channel's, a private group's or a direct message's.
 CONVERSATION_RE = re.compile(r"[CDG][A-Z0-9]{6,20}")
 SLACKBOT = "USLACKBOT"  # Slackbot's member id: its posts are never written
-# The metadata event type of the posts Loom's answer app makes in a channel, and the
-# `exclude_authors` entry that leaves them out of a source's copies (the default list).
+# The message metadata event type that marks a post as an answer read from Loom, and the
+# `exclude_authors` entry that leaves every post so marked out of a source's copies (the
+# default list).
 ANSWER_APP_EVENT = "loom_answer"
 ANSWER_APP_AUTHOR = "answer_app"
 # At most this many `exclude_authors` entries, each `answer_app` or a member or bot id.
@@ -504,7 +505,7 @@ def readable(message: Mapping[str, Any]) -> bool:
 
 def excluded_author(message: Mapping[str, Any], entries: Collection[str]) -> bool:
     """Whether a source whose `exclude_authors` are `entries` leaves the message out: a
-    post of the answer app (its metadata's event type) under the `answer_app` entry, or a
+    post marked `loom_answer` (its metadata's event type) under the `answer_app` entry, or a
     message of a member or bot an entry names."""
     meta = message.get("metadata")
     if (

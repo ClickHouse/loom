@@ -1157,8 +1157,8 @@ class KnowledgeGetInput(ReplyResume):
     # needs include_turns. Unset reads the first page.
     turns_cursor: str | None = Field(default=None, max_length=TURNS_CURSOR_CHARS)
     # Text bots or agents wrote: `exclude` leaves out a meeting or chat document's turns
-    # they wrote, and the text of a document one of them wrote; `demote` (the default)
-    # and `include` serve the whole document.
+    # they wrote, and the text of a document one of them wrote, at the current revision
+    # only; `demote` (the default) and `include` serve the whole document.
     machine_authored: MachineAuthored = "demote"
 
     # Agent drafts

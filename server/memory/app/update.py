@@ -811,10 +811,12 @@ def _status_columns(conflict_result: Any) -> tuple[str, dict[str, Any]]:
     return duplicate_of_id, status_cols
 
 
-async def _writer_columns(existing: MemoryRow, pipeline: bool, input: Any) -> dict[str, str]:
+async def _writer_columns(
+    existing: MemoryRow, pipeline: bool, evidence_class: str | None
+) -> dict[str, str]:
     """The columns that say who wrote a revision of `existing` and under which request:
-    its `actor`, a caller's `client_op_id` and `evidence_class` (one it does not send keeps
-    the row's, `stored_evidence_class`), and a pipeline's `source_class`.
+    its `actor`, a caller's `client_op_id` and the `evidence_class` it sends (one it does
+    not send keeps the row's, `stored_evidence_class`), and a pipeline's `source_class`.
 
     A caller's version is the reviser's, not the original writer's, keeps the row's
     class, and records the request's idempotency key (`idempotency.client_op_id`, "" for
@@ -823,9 +825,7 @@ async def _writer_columns(existing: MemoryRow, pipeline: bool, input: Any) -> di
     becomes `derived`, since the text is no longer what they stated, and every other
     class is kept, so an `external` row stays on probation."""
     if not pipeline:
-        evidence = await app_provenance.stored_evidence_class(
-            getattr(input, "evidence_class", None)
-        )
+        evidence = await app_provenance.stored_evidence_class(evidence_class)
         return {
             "actor": app_provenance.writer_actor(fallback=existing.actor),
             "client_op_id": idempotency.client_op_id(),
@@ -1453,7 +1453,8 @@ async def _write_revision(
         version=new_version,
         updated_at=memory_repo.written_now(),
         run_id=revision_run_id,
-        **await _writer_columns(existing, pipeline, input),
+        # memory.update's input sends no class: its revision keeps the row's.
+        **await _writer_columns(existing, pipeline, getattr(input, "evidence_class", None)),
         **_revised_trace(existing, new_value),
         **_saved_support(input, existing, pipeline),
         tombstoned_at=None,

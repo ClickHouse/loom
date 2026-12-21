@@ -764,10 +764,12 @@ async def _verdict_generations(w: _SetWrite) -> dict[tuple[str, str], int]:
 async def _evidence_class(input: MemorySetInput, restated: MemoryRow | None) -> str:
     """The evidence class a set stores: the caller's (`stored_evidence_class`), else, on a
     restatement of the live value, the class that value holds, so a reinforcement that
-    states none keeps what its first writer stated; else ''."""
-    if not input.evidence_class and restated is not None:
+    states none, or one before every live process stores the class, keeps what its first
+    writer stated; else ''."""
+    declared = await stored_evidence_class(input.evidence_class)
+    if not declared and restated is not None:
         return restated.evidence_class
-    return await stored_evidence_class(input.evidence_class) or ""
+    return declared or ""
 
 
 async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> MemorySetOutput:

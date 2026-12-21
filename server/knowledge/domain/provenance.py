@@ -23,6 +23,12 @@ DeclaredAuthorKind = Literal["", "bot", "agent"]
 # How a read treats text bots or agents wrote: ranked after the rest, as any other, or
 # left out.
 MachineAuthored = Literal["demote", "include", "exclude"]
+# The refusal of `machine_authored: exclude` on a read of a document at a past time, which
+# cuts nothing.
+EXCLUDE_PAST_TIME = (
+    "knowledge.get leaves out what bots and agents wrote of the document as it is now: send "
+    "machine_authored=exclude without revision or known_as_of"
+)
 
 
 def writer_kind(*, machine_principal: bool, known: bool) -> str:
@@ -121,6 +127,7 @@ def without_ranges(served: Served, ranges: Sequence[tuple[int, int]]) -> Served:
 
 
 __all__ = [
+    "EXCLUDE_PAST_TIME",
     "DeclaredAuthorKind",
     "MachineAuthored",
     "chunk_author_kinds",

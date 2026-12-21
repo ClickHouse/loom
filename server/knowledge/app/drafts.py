@@ -1180,7 +1180,9 @@ async def _writes_revision(row: DraftRow, prior: DocumentRow | None) -> bool:
 
     if drafts.creates(row) or not drafts.carries_links(row):
         return True
-    settled = writes.settle_text(await _body(row), prior, _author_stamp(row))
+    stamp = _author_stamp(row)
+    kind = await writes.writer_author_kind(stamp["actor"])
+    settled = writes.settle_text(await _body(row), prior, stamp, kind=kind)
     return settled is None or not _relinks(row, settled)
 
 
@@ -1529,14 +1531,16 @@ async def _prepared(
 
     body, screened = await writes.screened_body(await _body(draft))
     links = await _links(body)
+    stamp = _author_stamp(draft)
     p = await writes.prepare_text(
         body,
         route="knowledge.upsert",
-        stamp=_author_stamp(draft),
+        stamp=stamp,
         links=links,
         publish=publish,
         carry_original=not screened.drop_original,
         screened=screened,
+        writer_kind=await writes.writer_author_kind(stamp["actor"]),
     )
     return p, links
 

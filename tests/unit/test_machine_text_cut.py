@@ -1,7 +1,8 @@
 """`knowledge.get` with `machine_authored="exclude"`: the turns bots or agents wrote are
-cut from a chat's text through the hidden-passage cut (`provenance.without_ranges`), the
-map read once and shared with `discussion`, and a document with no map to cut by is
-served without its text when a machine wrote it."""
+cut from a chat's text through the hidden-passage cut (`provenance.without_ranges`), by
+the map `discussion` was read from, read once with its turns; a document with no map to
+cut by is served without its text when a machine wrote it, and a read at a past time
+refuses the option."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.app import discussion_hits, document_reads
 from server.knowledge.domain import provenance
 from server.knowledge.domain.discussion import Turn, TurnMap
@@ -107,62 +109,84 @@ def _row(content: str, author_kind: str, metadata: dict[str, Any]) -> DocumentRo
     )
 
 
-def _cut(row: DocumentRow, maps: list[Any]) -> tuple[Any, Any]:
-    """`_without_machine_text` over `row`'s output, the turn map read answering each of
-    `maps` in turn (an exception raises), and the read it hands on."""
+def _cut(row: DocumentRow, turn_map: TurnMap | None) -> Any:
+    """`row`'s output with `machine_authored="exclude"` cut by `turn_map`, the map the
+    read's `_discussion` came with (None: none, or its read failed)."""
+    output = document_reads._get_output(row, row.source_uri, paged=True)
+    document_reads._without_machine_text(_get_input(row), output, row, turn_map)
+    return output
+
+
+def _get_input(row: DocumentRow, **over: Any) -> KnowledgeGetInput:
+    fields: dict[str, Any] = {"org": "acme", "namespace": "team", "source_uri": row.source_uri}
+    return KnowledgeGetInput(**(fields | {"machine_authored": "exclude"} | over))
+
+
+def test_a_chat_s_bot_turns_are_cut_and_counted() -> None:
+    output = _cut(_row(CHAT, "person", {"source_kind": "slack"}), _map())
+    assert "refunds" not in output.content and "Ana: hi" in output.content
+    assert output.content.endswith("Ben: thanks")
+    assert output.machine_omitted == 1 and output.body_total == len(output.content)
+
+
+def _discussion(row: DocumentRow, maps: list[Any], **over: Any) -> tuple[Any, Any, list[bool]]:
+    """`_discussion` of a get of `row`, its map read answering each of `maps` in turn (an
+    exception raises); with the `with_turns` of each read."""
+    reads: list[bool] = []
 
     async def turn_map_of(org: str, row: DocumentRow, *, with_turns: bool) -> TurnMap | None:
-        assert with_turns  # the cut needs each turn's author
+        reads.append(with_turns)
         got = maps.pop(0)
         if isinstance(got, Exception):
             raise got
         return got
 
-    async def run() -> tuple[Any, Any]:
-        output = document_reads._get_output(row, row.source_uri, paged=True)
-        read = await document_reads._without_machine_text("acme", output, row)
-        return output, read
-
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(discussion_hits, "turn_map_of", turn_map_of)
-        return asyncio.run(run())
+        found, turn_map = asyncio.run(document_reads._discussion(_get_input(row, **over), row, 0))
+    return found, turn_map, reads
 
 
-def test_a_chat_s_bot_turns_are_cut_and_counted() -> None:
-    output, read = _cut(_row(CHAT, "person", {"source_kind": "slack"}), [_map()])
-    assert "refunds" not in output.content and "Ana: hi" in output.content
-    assert output.content.endswith("Ben: thanks")
-    assert output.machine_omitted == 1 and output.body_total == len(output.content)
-    assert read is not None and read.done() and read.result() == _map()
-
-
-def test_the_map_is_read_once_for_the_cut_and_the_discussion() -> None:
+def test_the_map_is_read_once_with_its_turns_for_the_cut_and_the_discussion() -> None:
     row = _row(CHAT, "person", {"source_kind": "slack"})
-    maps: list[Any] = [_map()]
-    output, read = _cut(row, maps)
-    got = asyncio.run(
-        discussion_hits.document_discussion("acme", row, include_turns=False, read=read)
-    )
-    assert got is not None and got.kind == "chat" and maps == []
+    found, turn_map, reads = _discussion(row, [_map()])
+    assert found is not None and found.kind == "chat" and not found.turns
+    assert turn_map == _map() and reads == [True]
+    # Without the cut, the map is read without its turns, as for any other get.
+    _, _, reads = _discussion(row, [_map()], machine_authored="demote")
+    assert reads == [False]
 
 
 @pytest.mark.parametrize("found", [None, RuntimeError("map unread")])
 def test_a_chat_with_no_map_falls_back_to_the_document_s_kind(found: Any) -> None:
-    output, read = _cut(_row(CHAT, "bot", {"source_kind": "slack"}), [found])
+    row = _row(CHAT, "bot", {"source_kind": "slack"})
+    _, turn_map, _ = _discussion(row, [found])
+    assert turn_map is None  # a failed read degrades the get, as `discussion` does
+    output = _cut(row, turn_map)
     assert output.content == "" and output.machine_omitted == 1
-    assert read is not None  # `_discussion` answers a failed read: the get degrades
 
 
 def test_a_chat_people_wrote_with_no_map_is_served_whole() -> None:
-    output, _ = _cut(_row(CHAT, "person", {"source_kind": "slack"}), [None])
+    output = _cut(_row(CHAT, "person", {"source_kind": "slack"}), None)
     assert output.content == CHAT and output.machine_omitted == 0
 
 
 def test_a_document_a_machine_wrote_is_served_without_its_text() -> None:
-    output, read = _cut(_row("release notes", "agent", {}), [])
-    assert (output.content, output.machine_omitted, read) == ("", 1, None)
+    row = _row("release notes", "agent", {})
+    assert _discussion(row, []) == (None, None, [])  # no meeting or chat: no map is read
+    output = _cut(row, None)
+    assert (output.content, output.machine_omitted) == ("", 1)
 
 
 def test_a_person_s_document_is_left_whole() -> None:
-    output, read = _cut(_row("release notes", "person", {}), [])
-    assert (output.content, output.machine_omitted, read) == ("release notes", 0, None)
+    output = _cut(_row("release notes", "person", {}), None)
+    assert (output.content, output.machine_omitted) == ("release notes", 0)
+
+
+def test_a_read_at_a_past_time_refuses_exclude() -> None:
+    from server.core.errors import PastTimeUnsupportedError
+
+    row = _row("release notes", "agent", {})
+    with pytest.raises(PastTimeUnsupportedError, match="machine_authored=exclude"):
+        asyncio.run(document_reads.handle_knowledge_get(_get_input(row, revision=1)))
+    document_reads._check_machine(_get_input(row, machine_authored="demote"), past=True)

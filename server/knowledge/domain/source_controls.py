@@ -133,8 +133,9 @@ class Controls:
     secret_policy: str = ""
     # RE2 patterns of identifiers that look like credentials and are not.
     secret_allow_patterns: tuple[str, ...] = ()
-    # The authors a chat source leaves out of its copies: member and bot ids, and the
-    # answer app's posts (`slack.excluded_author`), which the default leaves out.
+    # The authors a chat source leaves out of its copies: member and bot ids, and the posts
+    # whose metadata event type is `loom_answer` (`slack.excluded_author`), which the
+    # default leaves out.
     exclude_authors: tuple[str, ...] = (ANSWER_APP_AUTHOR,)
 
     def cutoff(self, now: datetime) -> datetime | None:

@@ -1463,15 +1463,18 @@ def _knowledge_hit_lines(
     the original hid, the age of an imported copy and, under a shown body, a transcript's
     low-confidence words, read from the whole `content` its spans count in. `d` is the
     meeting or chat it cites (`_discussion`); `labels` follow the address in the bracket:
-    who speaks in it, when and where (`_discussion_labels`). The title and passage of a
-    hit copied from outside Loom are fenced (`_untrusted`)."""
+    who speaks in it, when and where (`_discussion_labels`). A hit copied from outside Loom
+    has its labels, title and passage fenced together after the bare address
+    (`_untrusted`), since its speakers' names are its upstream's text too, and its
+    low-confidence words on their own."""
     uri = h.get("source_uri") or "-"
     excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
     guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
     # The document's title, link and source date, then the passage.
     shown = " ".join(part for part in (document_part(h), excerpt) if part)
-    if h.get("source_class") in UNTRUSTED_CLASSES:
-        shown = _untrusted(shown)
+    copied = h.get("source_class") in UNTRUSTED_CLASSES
+    if copied:
+        shown, labels = _untrusted(f"{labels.strip()} {shown}".strip()), ""
     # what changed in the code its section describes, before the guidance
     note = str(h.get("stale_note") or "")
     lines = [f"  - [{uri}{labels}] {shown}".rstrip() + note + guidance]
@@ -1483,7 +1486,7 @@ def _knowledge_hit_lines(
         # how old its text may be, and the id that reads the current document.
         lines.append(f"    {imported_line(synced, _now())}")
     if show_body and d is not None and (unsure := low_confidence_line(d, h.get("content") or "")):
-        lines.append(f"    {unsure}")
+        lines.append(f"    {_untrusted(unsure) if copied else unsure}")
     return lines
 
 
