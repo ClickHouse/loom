@@ -1862,8 +1862,9 @@ settings:
   # `external` (code.paths_ingest). Off: the operation refuses every part. [restart]
   # code_paths_apply_enabled: false
 
-  # Max bytes the stored parts of one org's shipments that wait to be applied may hold;
-  # a part that would pass it is refused with a retry. [live]
+  # Max bytes the stored parts of one org's shipments that wait to be applied may hold,
+  # and those of its shipments left unapplied: a new shipment is refused with a retry
+  # past it. [live]
   # code_paths_org_waiting_max_bytes: 4294967296
 
   # --- compiler-tier indexes (SCIP) ---

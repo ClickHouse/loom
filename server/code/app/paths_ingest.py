@@ -10,11 +10,13 @@ A namespace's batches are started one at a time, under a lease, each created a s
 or more after the one before, so they are taken in that order. A part is stored under
 a lease of its own, so two uploads of one part end as one stored part.
 
-What an org stages is bounded: a namespace holds at most `WAITING_BATCHES_MAX` batches
-that wait to be applied, and the parts of an org's waiting batches hold at most
-`code_paths_org_waiting_max_bytes`. A batch waits while every part of it is stored or its
-sender still uploads it (`_waiting_window`): one its sender left counts against neither
-bound once `UPLOAD_IDLE` has passed.
+What an org stages is bounded where a batch starts: a namespace holds at most
+`WAITING_BATCHES_MAX` batches that wait to be applied, and a new batch is refused while the
+parts of the org's waiting batches, or those of the batches their senders left, hold
+`code_paths_org_waiting_max_bytes` (`_require_org_room`). A batch waits while every part of
+it is stored or its sender still uploads it (`_waiting_window`): one its sender left moves
+from the waiting count to the left one once `UPLOAD_IDLE` has passed. A started batch is
+never refused a part for room, so it can always be finished.
 
 The org and the namespace of every row written here are the ones the transport
 authorized the caller as a writer on. Nothing reads either from the header or a payload.
@@ -78,13 +80,15 @@ PARTS_WINDOW_DAYS = 6  # not a setting: it follows from the staging tables' two 
 # abandoned, which stops counting once `UPLOAD_IDLE` has passed.
 WAITING_BATCHES_MAX = 2  # not a setting: what one sender needs, and no more
 # How long a batch that lacks a part waits for its sender. A sender uploads a batch's parts
-# one after another, each in seconds; a batch that took no part for this long was left (its
-# sender lost the parts it cut) and counts against neither bound. Its sender can still
-# finish it inside the parts window, and it counts again from its next part.
+# one after another, each in seconds, and no part of a started batch is refused for room: a
+# batch that took no part for this long was left (its sender lost the parts it cut), and its
+# parts count as left ones. Its sender can still finish it inside the parts window, and it
+# waits again from its next part.
 UPLOAD_IDLE = timedelta(hours=1)  # not a setting: far longer than a part's upload
-# How long a refused start or part waits before its retry: a waiting batch takes about an
-# apply pass to leave the count.
-_WAITING_RETRY_S = 60
+# How long a refused start waits before its retry: a waiting batch leaves the count once it
+# is applied, about an apply pass, or `UPLOAD_IDLE` after its last part when its sender left
+# it, and the bound is read at each call.
+_WAITING_RETRY_S = 60  # not a setting: about an apply pass
 
 
 def start_lease_name(org: str, ns: str) -> str:
@@ -244,16 +248,45 @@ async def _require_room_to_start(repo: CodeRepo, org: str, ns: str) -> None:
         )
 
 
+async def _require_org_room(repo: CodeRepo, org: str, size: int) -> None:
+    """Refuse a new batch whose part 0 would take the parts of the org's waiting batches
+    past `code_paths_org_waiting_max_bytes`, or while the parts of its batches that were
+    left before they were applied hold that much. Asked once, when part 0 starts the batch:
+    its later parts are never refused for room, so it can be finished, and its bytes leave
+    the count once it is applied. The org passes the bound by what the batches it started
+    still upload, and by those of other namespaces started at the same moment, under other
+    leases. Left parts leave the count as they expire, seven days after their upload."""
+    cap = settings.code_paths_org_waiting_max_bytes
+    with sequential_reads():
+        waiting, left = await repo.unapplied_paths_bytes(org, **_waiting_window())
+    if waiting + size > cap:
+        raise OverloadedError(
+            f"this org's shipments that wait to be applied hold {waiting} bytes, and this "
+            f"one's part 0 would take them past {cap} (LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES); "
+            "start it once a shipment is applied, or an hour after the last part of one its "
+            "sender left",
+            retry_after_s=_WAITING_RETRY_S,
+        )
+    if left >= cap:
+        raise OverloadedError(
+            f"this org's shipments that were left before they were applied hold {left} bytes "
+            f"of parts, at least {cap} (LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES); start this one "
+            "once those parts expire, seven days after their upload",
+            retry_after_s=_WAITING_RETRY_S,
+        )
+
+
 async def _start(
-    repo: CodeRepo, org: str, ns: str, batch_id: str, header: PathsHeader, began: int
+    repo: CodeRepo, org: str, ns: str, batch_id: str, header: PathsHeader, size: int, began: int
 ) -> PathsBatch | None:
     """Start the batch under the namespace's start lease: None once this call wrote its
     row, else the row another upload of its part 0 wrote meanwhile. A namespace's
     batches are ordered by creation time, to the second: two starts that read the
     newest time together would share one, and a delta could then be taken before the
     batch it follows. Nothing starts without the lease (`_leased`), in a namespace that
-    holds its most waiting batches (`_require_room_to_start`), or in one erased since
-    the upload began (`_require_not_erased_since`)."""
+    holds its most waiting batches (`_require_room_to_start`), in an org whose batches hold
+    too many bytes (`_require_org_room`), or in a namespace erased since the upload began
+    (`_require_not_erased_since`). `size` is the bytes of part 0."""
     async with _leased(
         start_lease_name(org, ns),
         _START_LEASE_TTL_S,
@@ -264,6 +297,7 @@ async def _start(
             batch = await repo.get_paths_batch(org, ns, batch_id)
         if batch is None:
             await _require_room_to_start(repo, org, ns)
+            await _require_org_room(repo, org, size)
             await _require_not_erased_since(org, ns, began)
             await repo.insert_paths_batch(
                 org,
@@ -294,7 +328,8 @@ async def _batch_of(
     with sequential_reads():
         batch = await repo.get_paths_batch(org, ns, batch_id)
     if batch is None and header is not None:
-        batch = await _start(repo, org, ns, batch_id, header, began)
+        size = len(input.payload.encode("utf-8"))
+        batch = await _start(repo, org, ns, batch_id, header, size, began)
         if batch is None:
             return header.total_parts, "pending"
     if batch is None:
@@ -365,24 +400,6 @@ async def _require_taking_parts(repo: CodeRepo, org: str, ns: str, batch_id: str
         )
 
 
-async def _require_org_room(repo: CodeRepo, org: str, size: int) -> None:
-    """Refuse a part that would take the parts of the org's waiting batches past
-    `code_paths_org_waiting_max_bytes`. The bytes leave the count as the apply takes their
-    batches, or once a batch's sender has left it. Parts of other namespaces stored at the
-    same moment are stored under other leases, so the org can pass the bound by the parts in
-    flight, a few megabytes each, and by a left batch its sender comes back to."""
-    cap = settings.code_paths_org_waiting_max_bytes
-    with sequential_reads():
-        held = await repo.waiting_paths_bytes(org, **_waiting_window())
-    if held + size > cap:
-        raise OverloadedError(
-            f"this org's shipments that wait to be applied hold {held} bytes, and this part "
-            f"would take them past {cap} (LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES); retry once "
-            "a shipment is applied",
-            retry_after_s=_WAITING_RETRY_S,
-        )
-
-
 async def _store_part(
     repo: CodeRepo, org: str, ns: str, input: CodePathsIngestInput, status: str, began: int
 ) -> None:
@@ -392,9 +409,8 @@ async def _store_part(
     part that both found it missing would both insert it, and a reader of the newer of
     two rows could then read another part than the one it counted. Under that lease,
     too, no part is stored in a namespace erased since the upload began
-    (`_require_not_erased_since`), for a batch that is being applied or is past the
-    days in which it takes parts (`_require_taking_parts`), or past the org's bound on
-    waiting bytes (`_require_org_room`)."""
+    (`_require_not_erased_since`), or for a batch that is being applied or is past the
+    days in which it takes parts (`_require_taking_parts`)."""
     batch_id, seq = input.batch_id, input.seq
     payload_hash = hashlib.sha256(input.payload.encode("utf-8")).hexdigest()
     if await _stored(repo, org, ns, input, payload_hash):
@@ -410,7 +426,6 @@ async def _store_part(
         if not await _stored(repo, org, ns, input, payload_hash):
             await _require_not_erased_since(org, ns, began)  # an erasure is the answer first
             await _require_taking_parts(repo, org, ns, batch_id, seq)
-            await _require_org_room(repo, org, len(input.payload.encode("utf-8")))
             await repo.insert_paths_part(org, ns, batch_id, seq, input.payload, payload_hash)
 
 

@@ -1847,7 +1847,7 @@
           "default": 4294967296,
           "minimum": 1,
           "type": "integer",
-          "description": "Max bytes the stored parts of one org's shipments that wait to be applied may hold; a part that would pass it is refused with a retry."
+          "description": "Max bytes the stored parts of one org's shipments that wait to be applied may hold, and those of its shipments left unapplied: a new shipment is refused with a retry past it."
         },
         "code_pr_backfill_months": {
           "default": 12,

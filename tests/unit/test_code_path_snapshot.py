@@ -125,6 +125,11 @@ _RECEIVER_SET = frozenset(
 _ENUM_VALUE = re.compile(r"'([^']*)' = -?\d+")
 
 
+def _written_columns(table: str) -> dict[str, str]:
+    """The columns of `table` a writer carries: a MATERIALIZED one is computed by the table."""
+    return schema_ddl.columns(table, materialized=False)
+
+
 def _census_problems(columns_of: Callable[[str], dict[str, str]]) -> list[str]:
     """What keeps the record models from matching the index tables of `columns_of`."""
     problems = []
@@ -149,12 +154,12 @@ def test_every_index_column_is_shipped_or_set_by_the_receiver() -> None:
     every shipped entry, and a value added to one of its enums would refuse the sender's
     records: each column of the eight tables is a record field or one the receiver sets, and
     each enum column takes its field's values."""
-    assert _census_problems(schema_ddl.columns) == []
+    assert _census_problems(_written_columns) == []
 
 
 def test_the_census_finds_a_new_column_and_a_new_enum_value() -> None:
     def planted(table: str) -> dict[str, str]:
-        columns = schema_ddl.columns(table)
+        columns = _written_columns(table)
         if table != "code_chunks":
             return columns
         kind = columns["kind"].replace("'other' = 5", "'other' = 5, 'planted' = 6")

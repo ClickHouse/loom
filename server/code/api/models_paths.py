@@ -64,7 +64,9 @@ class CodePathsStatusInput(_CodeIdentity):
     @field_validator("batch_id")
     @classmethod
     def _batch_uuid(cls, v: str) -> str:
-        return v and _checked_batch_id(v)
+        if v:
+            _checked_batch_id(v)
+        return v
 
 
 class CodePathsStatusOutput(BaseModel):

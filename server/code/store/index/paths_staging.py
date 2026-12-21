@@ -4,7 +4,7 @@ the parts of each, until a batch is merged into the index tables or expires.
 A batch row's first version is written when part 0 arrives, with the shipment's header.
 The header and a stored part never change. Every statement binds its values and filters
 on the sort-key prefix (org, namespace, batch_id), or on the org alone for the bytes an
-org's waiting batches hold.
+org's unapplied batches hold.
 """
 
 from __future__ import annotations
@@ -178,14 +178,16 @@ class PathsStagingMixin(CodeRepoBase):
         )
         return [str(r["batch_id"]) for r in rows]
 
-    async def waiting_paths_bytes(
+    async def unapplied_paths_bytes(
         self, org: str, *, started_after: datetime, touched_after: datetime
-    ) -> int:
-        """The payload bytes of the stored parts of the org's batches that wait
-        (`_WAITING`)."""
+    ) -> tuple[int, int]:
+        """(waiting, left): the payload bytes of the stored parts of the org's batches the
+        apply has not taken, split between the batches that wait (`_WAITING`) and the ones
+        that wait no longer, which their senders left or which passed the parts window."""
         row = await self._ch.query_one(
             f"""
-            SELECT sum(p.bytes) AS held
+            SELECT sumIf(p.bytes, {_WAITING}) AS waiting,
+                   sumIf(p.bytes, NOT ({_WAITING})) AS left_bytes
             FROM loom.code_paths_batches AS b FINAL
             INNER JOIN (
                 SELECT namespace, batch_id, sum(payload_bytes) AS bytes,
@@ -194,11 +196,11 @@ class PathsStagingMixin(CodeRepoBase):
                 WHERE org = {{org:String}}
                 GROUP BY namespace, batch_id
             ) AS p ON p.namespace = b.namespace AND p.batch_id = b.batch_id
-            WHERE b.org = {{org:String}} AND {_WAITING}
+            WHERE b.org = {{org:String}} AND b.status = 'pending' AND b.cursor = ''
             """,
             {"org": org, "started_after": started_after, "touched_after": touched_after},
         )
-        return int(row["held"] or 0) if row else 0
+        return (int(row["waiting"] or 0), int(row["left_bytes"] or 0)) if row else (0, 0)
 
     async def insert_paths_part(
         self, org: str, ns: str, batch_id: str, seq: int, payload: str, payload_hash: str

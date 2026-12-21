@@ -520,7 +520,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_CODE_PATHS_APPLY_ENABLED` | `bool` | `False` |  | Take the index another Loom instance ships for an entry whose `indexer` is `external` (code.paths_ingest). Off: the operation refuses every part. |
-| `LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES` | `int` | `4294967296` | live | Max bytes the stored parts of one org's shipments that wait to be applied may hold; a part that would pass it is refused with a retry. |
+| `LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES` | `int` | `4294967296` | live | Max bytes the stored parts of one org's shipments that wait to be applied may hold, and those of its shipments left unapplied: a new shipment is refused with a retry past it. |
 
 ### Compiler-tier indexes (SCIP)
 
