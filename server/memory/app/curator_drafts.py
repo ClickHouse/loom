@@ -8,8 +8,11 @@ the walk left it. The first step that ends a question gives it its code:
 
 5. the material a call would be shown was shown before, and the question was decided
    on it: `unchanged`, and no call;
-6. one call, answered with one JSON object of an answer, a value and the quotes the
-   value rests on (`curator_prompts.parse_draft`); the value must not read as sensitive;
+6. the material's document is not one that may be a copy of a rolling source, which
+   Loom keeps only for its window (a Drive copy, or one whose row is not read, ends as
+   `rolling_source`, and no call); then one call, answered with one JSON object of an
+   answer, a value and the quotes the value rests on (`curator_prompts.parse_draft`);
+   the value must not read as sensitive;
 7. each quote stands in the passage it names and in the cited revision of the document
    (`check_citations`);
 8. the gap may still be drafted from, or the report is still open
@@ -51,7 +54,7 @@ from server.core.datetimes import UNIX_EPOCH, to_naive_utc
 from server.core.errors import LoomServerError
 from server.core.naming import is_reserved_name
 from server.knowledge.api.models_citations import Citation, CitationRef
-from server.knowledge.app import report_questions
+from server.knowledge.app import hit_documents, report_questions
 from server.knowledge.app.citations import check_citations
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.citations import compared_text
@@ -393,9 +396,19 @@ async def _drafted(
     material: Material,
     work: curator_opinions.ModelWork,
 ) -> str:
-    """Steps 6 to 10 for one question: the code it ends with. A failed call, a call out
-    of time and a store that does not answer end the question for this pass only. A
-    hold on the org's model calls and an erasure are raised to the step."""
+    """Steps 6 to 10 for one question: the code it ends with. Material that may be a copy
+    of a rolling source, or whose document row is not read, ends it before any call. A
+    failed call, a call out of time and a store that does not answer end the question
+    for this pass only. A hold on the org's model calls and an erasure are raised to the
+    step."""
+    key = (at.namespace, material.key)
+    try:
+        found = await hit_documents.rolling_rows(at.org, [key])
+    except Exception as e:  # noqa: BLE001 — one question's failed read must not fail the pass
+        pass_context.note_failure(e, "draft")
+        return codes.QUESTION_STORE_BUSY
+    if found.get(key) is not False:
+        return codes.QUESTION_ROLLING_SOURCE
     try:
         text = await _ask(at.org, at.namespace, question.text, material, at.capture, work)
     except customer.HOLDS:

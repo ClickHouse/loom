@@ -258,6 +258,7 @@ contract and the words it is proven to keep, and refuses the first check that fa
 | `rung_unproven`        | a rung none of whose word sets is proven; `detail.missing` names the cheapest set's unproven words and the message every way to prove it             |
 | `terms_ceiling`        | a rung above what the terms allow, `rolling(60)` under terms bounded to 30 days for example                                                          |
 | `cache_ttl_over_bound` | a `cache` sent with a `ttl_s` above the permissions bound the change leaves, or a stored one of a declared data set when the change moves that bound |
+| `rolling_days`         | a rung for a data set of a rolling Drive source, whose mode is `rolling(rolling_days)`: set `kind_options.rolling_days` instead ([rolling sources](source-governance.md#rolling-sources)); clearing a choice is not refused |
 
 An unproven rung on a worker source says to qualify the source and set the rung again; on
 a native kind it names the kind and the highest rung its release proves. A new

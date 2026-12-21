@@ -109,6 +109,12 @@ export interface KnowledgeSourceSync {
   /** With `revoked_since`: when the source's copies are deleted for good unless the token
    *  is rotated first; "" otherwise. Absent from an older server. */
   revoked_purge_at?: string;
+  /** Drive only: when the source's rolling window began to apply; "" for a source that is
+   *  not rolling and before every server keeps the window. Absent from an older server. */
+  rolling_since?: string;
+  /** Drive only: the copies derived again before their window ended, since the source
+   *  began rolling. Absent from an older server. */
+  rederived_total?: number;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -567,6 +573,11 @@ export interface KnowledgeSourceKindOptions {
   author_tags?: boolean | null;
   /** gdrive: whether each file's copy ends with its comments; absent from an older server. */
   include_comments?: boolean | null;
+  /** gdrive: how many days each derived copy is kept; absent from an older server. */
+  rolling_days?: number | null;
+  /** gdrive: whether a copy is derived again before its window ends; absent from an older
+   *  server. */
+  rolling_rederive?: boolean | null;
   /** slack: who reads the copies of the private channels it reads; absent for public channels. */
   private_channels?: { access: PrivateAccess } | null;
   /** slack: a person stated that the namespace's readers are its private channels' audience. */
@@ -617,9 +628,67 @@ export function commentsChoice(s: Pick<KnowledgeSource, "kind" | "kind_options">
 }
 
 /** Whether a source has a mining switch: a shared source its namespace reads, on a server
- *  that states the value. A mirrored or assigned source is never mined. */
-export function hasMiningSwitch(s: Pick<KnowledgeSource, "credential_mode" | "access" | "mine_decisions">): boolean {
-  return s.credential_mode === "shared" && s.access === "namespace" && s.mine_decisions !== undefined;
+ *  that states the value. A mirrored, assigned or rolling source is never mined. */
+export function hasMiningSwitch(
+  s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access" | "mine_decisions" | "worker_subject">,
+): boolean {
+  return s.credential_mode === "shared" && s.access === "namespace" && s.mine_decisions !== undefined && !isRolling(s);
+}
+
+/** The least and most days a rolling Drive source keeps each derived copy without a terms
+ *  attestation, and the window of one that sets none. */
+export const ROLLING_DAYS_MIN = 2;
+export const ROLLING_DAYS_MAX = 30;
+export const ROLLING_DEFAULT_DAYS = 28;
+export const ROLLING_DAYS_LABEL = "Keep derived copies (days)";
+export const ROLLING_DAYS_HELP = `${ROLLING_DAYS_MIN} to ${ROLLING_DAYS_MAX} days, at most ${ROLLING_DAYS_MAX}. A copy older than this is removed.`;
+export const ROLLING_DAYS_PROBLEM = `Keep derived copies ${ROLLING_DAYS_MIN} to ${ROLLING_DAYS_MAX} days.`;
+export const ROLLING_REDERIVE_LABEL = "Re-derive before they expire";
+export const ROLLING_REDERIVE_HELP =
+  "On: each copy is fetched and derived again before its window ends. Off: it is removed instead, and comes back when its file changes.";
+/** Why a rolling source has no mining switch. */
+export const ROLLING_NOT_MINED = "Off: rolling sources are not mined";
+/** What a connected or crawl Drive source keeps: the defaults, which it cannot change. */
+export const ROLLING_DEFAULT_LINE = `Copies kept ${ROLLING_DEFAULT_DAYS} days and re-derived before they expire: the default for this source type`;
+
+/** Whether a source keeps each derived copy only for its rolling window: every Drive source
+ *  the sync writes, not one assigned to a worker subject. */
+export function isRolling(s: Pick<KnowledgeSource, "kind" | "worker_subject">): boolean {
+  return s.kind === "gdrive" && !s.worker_subject;
+}
+
+/** A shared Drive source's window as stored; null for any other source, and from a server
+ *  that does not answer it. */
+export function rollingChoice(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options">,
+): { days: number; rederive: boolean } | null {
+  const days = isRolling(s) ? s.kind_options?.rolling_days : undefined;
+  if (typeof days !== "number") return null;
+  return { days, rederive: s.kind_options?.rolling_rederive !== false };
+}
+
+/** Whether the days field holds a window a source without an attestation may keep. */
+export function rollingDaysValid(text: string): boolean {
+  const t = text.trim();
+  if (!/^\d+$/.test(t)) return false;
+  const n = Number(t);
+  return n >= ROLLING_DAYS_MIN && n <= ROLLING_DAYS_MAX;
+}
+
+/** What a rolling source keeps, for its details: its window, whether copies are derived
+ *  again, and how many were; a connected or crawl source's defaults. "" for any other. */
+export function rollingLine(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options" | "credential_mode"> & {
+    sync?: { rederived_total?: number } | null;
+  },
+): string {
+  if (!isRolling(s)) return "";
+  const choice = rollingChoice(s);
+  const count = s.sync?.rederived_total ? `; ${fmtInt(s.sync.rederived_total)} re-derived` : "";
+  if (choice === null) return s.credential_mode === "shared" ? "" : `${ROLLING_DEFAULT_LINE}${count}`;
+  const days = `${fmtInt(choice.days)} ${choice.days === 1 ? "day" : "days"}`;
+  const then = choice.rederive ? "and re-derived before they expire" : "then removed";
+  return `Copies kept ${days} ${then}${count}`;
 }
 
 /** A document a source wrote, as knowledge.source.inspect lists it. */

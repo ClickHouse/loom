@@ -21,7 +21,7 @@ from server.core.evidence import AuthorRef, clean_iso
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import copy_freshness, synced_from
 from server.knowledge.app.synced_from import Hit
-from server.knowledge.domain import media, source_fields
+from server.knowledge.domain import media, rolling, source_fields
 from server.knowledge.domain.discussion import discussion_kind, link_source_of
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import documents
@@ -49,7 +49,8 @@ async def fill(org: str, hits: list[_SearchHit]) -> dict[tuple[str, str], PageDo
     from its live document, the item's author as its `locator`'s (which
     `discussion_hits.attach_discussion` replaces with the authors of the passages a hit
     cites), then `synced_from` from the same rows, and whether it is a meeting or a chat
-    (`_discussion_kind`, '' for a hit with no row), the recording source that gates
+    (`_discussion_kind`, '' for a hit with no row), whether it may be a copy of a rolling
+    source (`_rolling`, left None for a hit with no row), the recording source that gates
     its recording link (`_link_source`) and a machine transcript's transcriber
     (`_transcribed_by`). The stored link and date are served through
     `source_fields.served`: a link that is not https, or a text that is no time, is None;
@@ -74,6 +75,7 @@ async def fill(org: str, hits: list[_SearchHit]) -> dict[tuple[str, str], PageDo
             continue
         meta = metas[key]
         hit._discussion_kind = discussion_kind(meta)
+        hit._rolling = rolling.may_be_rolling(meta)
         hit._link_source = link_source_of(row["namespace"], meta)
         hit._transcribed_by = media.transcribed_by_of(row["format"], meta)
         hit.title = row["title"]
@@ -84,6 +86,30 @@ async def fill(org: str, hits: list[_SearchHit]) -> dict[tuple[str, str], PageDo
         _with_author(hit, meta.get(source_fields.AUTHOR_KEY))
     await synced_from.fill(org, hits, found, metas)
     return found
+
+
+async def rolling_rows(org: str, keys: Sequence[tuple[str, str]]) -> dict[tuple[str, str], bool]:
+    """Whether the live row at each stored address of `keys` may be a copy of a rolling
+    source (`rolling.may_be_rolling`), for a reader that keeps text derived from it past
+    its request; an address with no row read (`page_rows`) has no entry, which such a
+    reader counts as rolling. A failed read raises."""
+    rows = await page_rows(org, list(dict.fromkeys(keys)))
+    return {
+        (r["namespace"], r["source_uri"]): rolling.may_be_rolling(json_object(r["metadata"]))
+        for r in rows
+    }
+
+
+async def any_rolling(org: str, hits: Sequence[_SearchHit]) -> bool:
+    """Whether any of `hits` may be a copy of a rolling source: each hit's `_rolling`, read
+    here once (`rolling_rows`) for a hit whose row no read gave yet; a hit whose row is
+    not found counts as rolling. A failed read raises."""
+    unread = [h for h in hits if h._rolling is None]
+    if unread:
+        found = await rolling_rows(org, [stored_at(h) for h in unread])
+        for hit in unread:
+            hit._rolling = found.get(stored_at(hit))
+    return any(h._rolling is not False for h in hits)
 
 
 def _with_author(hit: _SearchHit, author: object) -> None:
@@ -116,4 +142,4 @@ async def source_states(org: str, hits: Sequence[Hit]) -> dict[tuple[str, str], 
         return unread
 
 
-__all__ = ["fill", "page_rows", "source_states", "stored_at"]
+__all__ = ["any_rolling", "fill", "page_rows", "rolling_rows", "source_states", "stored_at"]

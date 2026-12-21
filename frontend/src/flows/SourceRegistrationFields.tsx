@@ -26,6 +26,7 @@ import {
   RECORDING_LINKS_HELP,
   RECORDING_LINKS_LABEL,
   retentionNotReady,
+  ROLLING_NOT_MINED,
   sharedOnlyKind,
   slackChannelCap,
   STORE_WORDS,
@@ -464,17 +465,19 @@ export function SourceRegistrationFields({
               <SourceFields form={form} set={set} />
             )}
             {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
-            {/* A connected account's copies are mirrored, which are never mined: no switch. */}
+            {/* A connected account's copies are mirrored, which are never mined: no switch.
+                A Drive source is rolling, which is never mined either: the switch stays off. */}
             {form.credentialMode === "shared" && (
               <div>
                 <Switch
                   label={MINE_DECISIONS_LABEL}
-                  checked={form.mineDecisions}
+                  checked={form.kind !== "gdrive" && form.mineDecisions}
+                  disabled={form.kind === "gdrive"}
                   onCheckedChange={(on) => set("mineDecisions", on === true)}
                   aria-describedby="ksrc-mining-help"
                 />
                 <p id="ksrc-mining-help" className="mt-1 text-xs text-text-muted">
-                  {MINE_DECISIONS_HELP}
+                  {form.kind === "gdrive" ? ROLLING_NOT_MINED : MINE_DECISIONS_HELP}
                 </p>
               </div>
             )}

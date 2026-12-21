@@ -366,6 +366,14 @@ operation.
   and `--no-rate-budget`; `loom call knowledge.source.update`. Its `rate` shows in the
   Library's Rate column, `loom knowledge source inspect` and `knowledge.catalog`
   ([a source's upstream rate](#a-sources-upstream-rate)).
+- A Drive source's rolling window (`kind_options.rolling_days` and `rolling_rederive` on
+  `knowledge.source.update`): in the dashboard, a shared Drive source's Edit items, with
+  **Keep derived copies (days)** and **Re-derive before they expire**;
+  `loom knowledge source update --rolling-days N` and
+  `--kind-option rolling_rederive=false`; `loom call knowledge.source.update`; over MCP,
+  through `loom_op`. `loom knowledge source list` prints each rolling source's window
+  and re-derived count, and a connected or crawl Drive source's details show the
+  defaults it keeps ([rolling Drive sources](#rolling-drive-sources)).
 - A Slack source's follow item: `loom knowledge source add --item-json` or
   `loom knowledge source update --item-json` with
   `{"type": "follow", "include": [...], "exclude": [...]}`, which takes no attestation;
@@ -3330,6 +3338,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `links_invalid`          | Links it did not store because an attribute, an address or the validity was not of its declared type, or their asserter was outside the writer's classes or of no known kind.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `links_capped`           | Links it did not store because their item already holds `LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX` links; strong links are kept first.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `links_refused`          | Links the namespace's [relation registry](../architecture/links.md#relation-registry) refused, by reason: `relation_unknown`, `relation_retired`, `endpoint_type`, `self_link`. `loom knowledge source list` prints a source's link counts on stderr when any is not zero.                                                                                                                                                                                                                                                                                                                                                                                 |
+| `rolling_since`, `rederived_total` | `gdrive`: when the source's rolling window began to apply ("" for a source that is not rolling, and until every Loom process keeps the window), and the copies derived again before their window ended since then ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                       |
 | `checks_held`            | Files a [required regression suite](regression-suites.md#a-document) holds, the first 20: each `source_uri` with the suite, its revision, what its results say and the `content_sha256` to record results for. A held file is not fetched again until the suite passes that hash or stops covering the address, or the file changes. A token narrowed to a user or session reads no state and no counts. Empty when none is held.                                                                                                                                                                                                                          |
 | `checks_held_total`      | How many files a required suite holds, those past the first 20 included.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `error`                  | What failed and its HTTP status (`listing: http_500`), never the store's response text; for a turn that did not fail, what it noted: why it is incomplete (`pass bound reached`, `listing: incomplete search`, `listing: an item listed nothing`), an item or file it could not read (`item 2: http_404`), or the new files it held back at the bound (`too_many_documents: 3 new files past 500000`). The dashboard reads a turn that ended `ok` with a note here and no `cut_reason` as "Synced with a note".                                                                                                                                            |
@@ -3423,6 +3432,29 @@ any other. A meeting transcript export carries no comments. From the command lin
 **Comments** checkbox for a shared Drive source. During a rolling upgrade a call that
 sends it answers 503 `OVERLOADED` until every Loom process runs the build that reads
 comments (rule 526).
+
+#### Rolling Drive sources
+
+A Drive source keeps each copy it derives from a file for at most `rolling_days` days,
+its window: 28 by default, 2 to 30, or up to 365 for a source holding an org admin's
+terms attestation; a longer window without one is refused with `BAD_CONFIG` naming the
+30-day limit. Before a copy's window ends the sync worker fetches the file again,
+converts and embeds it with no stored vector reused, writes it as a new version and
+purges the versions below it; `rolling_rederive: false` turns that off (strict mode).
+Each copy carries `source_terms: rolling` and `derived_at` in its metadata, and
+`sync.rederived_total` counts the copies derived again. A rolling source is never mined
+for decisions: `mine_decisions: true` is refused for one, an add that sends none stores
+false, and `loom decisions extract` refuses a copy of one. A `memory.ask` over a Drive
+passage is never answered from the response cache and stores no precedent, and the
+curator drafts no answer from a Drive copy. A connected or crawl Drive source takes the
+defaults, 28 days with re-derivation on, and no `kind_options`. From the command line it
+is `loom knowledge source update --rolling-days N` and
+`--kind-option rolling_rederive=false`; the dashboard's Edit items has **Keep derived
+copies (days)** and **Re-derive before they expire** for a shared Drive source, and a
+source's details show the window and the re-derived count. During a rolling upgrade a
+call that sends either option answers 503 `OVERLOADED` until every Loom process runs
+the build that keeps the window, and the clock starts then (rule 608). How the clock
+works: [rolling sources](../architecture/source-governance.md#rolling-sources).
 
 ### Source failures and the worker's health
 

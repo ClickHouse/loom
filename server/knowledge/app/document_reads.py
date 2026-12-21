@@ -84,6 +84,7 @@ from server.knowledge.domain import (
     list_filters,
     list_order,
     mark_notes,
+    rolling,
     source_fields,
 )
 from server.knowledge.domain.chunk_metadata import read_structure
@@ -149,6 +150,22 @@ BAD_RESUME = (
     "returned, unchanged"
 )
 Key = tuple[str, str]  # (namespace, source_uri)
+
+
+async def rolling_window(
+    org: str, namespace: str, metadata: Mapping[str, Any]
+) -> rolling.Rolling | None:
+    """The window a document's copy is under (`rolling.document_rolling`): its
+    `source_terms` stamp, or for an unstamped Drive copy its source's, the one its
+    `source_name` names in `namespace`. The source is read only when the copy may be
+    rolling (`rolling.may_be_rolling`); a failed read raises."""
+    if not rolling.may_be_rolling(metadata):
+        return None
+    from server.knowledge.store import sources as source_store
+
+    name = str(metadata.get("source_name") or "")
+    src = await source_store.get_source(org, namespace, name) if name else None
+    return rolling.document_rolling(metadata, src)
 
 
 async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None]:

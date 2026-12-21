@@ -239,6 +239,28 @@ async def test_a_slack_copy_reads_back_its_counts_and_keys() -> None:
         assert doc["import_job"] == ""
 
 
+@pytest.mark.asyncio
+async def test_a_copy_reads_back_when_it_was_derived() -> None:
+    """Fails when a rolling source's turn cannot tell a copy's age: each read of the
+    copies answers the `derived_at` its write stamped, and "" for a copy with none."""
+    derived = "2026-03-02T09:00:00+00:00"
+    ch = LocalCH(
+        ddl("documents"),
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _row("angle", DOCS["angle"]),
+        _row("rolled", "# R\n\nKept for a window.\n").replace(
+            '"source_revision": "r1"}', f'"source_revision": "r1", "derived_at": "{derived}"}}'
+        ),
+    )
+    for rows in (
+        await store.source_revisions("o", "ns", source_tag("drive"), searchable_only=False, ch=ch),
+        await store.every_copy("o", "ns", source_tag("drive"), ch=ch),
+    ):
+        assert {r["file_id"]: r["derived_at"] for r in rows} == {"rolled": derived, "angle": ""}
+
+
 def _uri(name: str) -> str:
     return f"https://docs.example.com/document/d/{name}/edit"
 

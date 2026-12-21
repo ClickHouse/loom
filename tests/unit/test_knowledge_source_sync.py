@@ -163,6 +163,9 @@ class _World:
         self.cost_rows: list[dict[str, Any]] = []
         # The source lease the current turn holds; a test loses it by setting `held` false.
         self.lease = SimpleNamespace(held=True)
+        # Whether every replica keeps a rolling window, and each read of it.
+        self.rolling_fleet = True
+        self.fleet_reads: list[int] = []
 
     # store
     async def all_active_sources(self) -> list[KnowledgeSource]:
@@ -213,6 +216,7 @@ class _World:
                 else "",
                 "access_json": d.get("access_json", ""),
                 "searchable": "1" if d.get("chunks", True) else "",
+                "derived_at": d["metadata"].get("derived_at", ""),
             }
             for uri, d in self.docs.items()
             if d["actor"] == SYNC_WORKER_ACTOR
@@ -333,6 +337,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return "tok"
 
     monkeypatch.setattr(gdrive, "access_token", _token)
+
+    async def _fleet_at(_ch: Any, migration: int) -> bool:
+        w.fleet_reads.append(migration)
+        return w.rolling_fleet
+
+    monkeypatch.setattr(source_sync.machines, "fleet_at", _fleet_at)
     client = httpx.AsyncClient(transport=httpx.MockTransport(w.answer))
     monkeypatch.setattr(gdrive, "get_client", lambda: client)
 
@@ -476,6 +486,11 @@ def _mock_mining(monkeypatch: pytest.MonkeyPatch, w: _World) -> None:
     monkeypatch.setattr(cost_event, "emit_worker_cost_event_for", _cost)
 
 
+# A terms attestation with no `rolling_days`: the source keeps its copies as any source
+# does, so a test that is not about the rolling window sees none of it (`_rolling`).
+ATTESTED = {"terms_attestation": {"at": "2026-01-01T00:00:00+00:00", "sha256": "0" * 64}}
+
+
 def _source(name: str = "decks", **kw: Any) -> KnowledgeSource:
     config = kw.pop(
         "config", {"folder_ids": [FOLDER], "include": ["docs", "slides", "pdf", "pptx"]}
@@ -489,6 +504,7 @@ def _source(name: str = "decks", **kw: Any) -> KnowledgeSource:
         config=config,
         items=kw.pop("items", None) or items_from_config("gdrive", config),
         credential_enc=kw.pop("credential_enc", seal("knowledge_sources.credential", KEY)),
+        kind_options=kw.pop("kind_options", ATTESTED),
         **kw,
     )
 
@@ -601,7 +617,9 @@ def test_a_written_file_carries_its_creation_time_and_first_owner(world: _World)
         _file("doc1", DOCS, REV1, createdTime=created, owners=owners),
         _file("doc2", DOCS, REV2, owners=[{"displayName": "ann@example.com"}]),
     ]
-    world.sources[0] = dataclasses.replace(world.sources[0], kind_options={"author_tags": True})
+    world.sources[0] = dataclasses.replace(
+        world.sources[0], kind_options={**ATTESTED, "author_tags": True}
+    )
     asyncio.run(source_sync.run_sync())
     by_uri = {inp.source_uri: inp for inp, _ in world.upserts}
     first = by_uri["https://docs.example.com/document/d/doc1/edit"]
@@ -5564,7 +5582,7 @@ def _commented(world: _World, *, on: bool = True) -> None:
     world.sources = [
         _source(
             config={"folder_ids": [FOLDER], "include": ["docs"]},
-            kind_options={"include_comments": True} if on else {},
+            kind_options={**ATTESTED, "include_comments": True} if on else ATTESTED,
         )
     ]
     world.files = [_file("doc1", DOCS, REV1)]
@@ -5728,3 +5746,238 @@ def test_a_whole_native_listing_reads_the_sources_fields(
     run = source_sync.Pass(source_sync._budget(), left=5)
     asyncio.run(source_sync._sync_turn(src, run, source_sync.PassResult()))
     assert recorded == ([(src.name, 3)] if read else [])
+
+
+# A rolling source: every copy is derived again before its window ends.
+T0 = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
+DOC1 = "https://docs.example.com/document/d/doc1/edit"
+DOC2 = "https://docs.example.com/document/d/doc2/edit"
+
+
+class _Rolling:
+    """A rolling source's turn time, the head revision each write leaves, the vector reuse
+    each write asked for, the holds, and the purges and counts its turns made."""
+
+    def __init__(
+        self,
+        world: _World,
+        monkeypatch: pytest.MonkeyPatch,
+        source: KnowledgeSource | None = None,
+        **kind_options: Any,
+    ) -> None:
+        from server.knowledge.app.document_state import HeadFacts
+
+        self.now = T0
+        self.revisions: dict[str, int] = {}
+        self.reuse: list[bool] = []
+        self.held: set[str] = set()
+        self.purges: list[dict[str, Any]] = []
+        self.purge_error: Exception | None = None
+        self.counted: Counter[str] = Counter()
+        world.sources = [source or _source(kind_options=kind_options)]
+        upsert = writes.handle_knowledge_upsert
+
+        async def _upsert(inp: Any, *a: Any, **kw: Any) -> Any:
+            self.revisions[inp.source_uri] = self.revisions.get(inp.source_uri, 0) + 1
+            self.reuse.append(kw["reuse_vectors"])
+            return await upsert(inp, *a, **kw)
+
+        async def _heads(org: str, ns: str, keys: Any) -> dict[str, HeadFacts]:
+            return {
+                uri: HeadFacts(1, False, None, "-", "d", self.revisions[uri], {}, ())
+                for uri in keys
+                if uri in self.revisions
+            }
+
+        async def _purge(org: str, ns: str, uris: Any, **kw: Any) -> Any:
+            if self.purge_error is not None:
+                raise self.purge_error
+            self.purges.append(
+                {"uris": list(uris), "below": kw["below_revision"], "vectors": kw["vectors"]}
+            )
+            assert kw["due_by"] > self.now
+            return source_sync.document_purge.PurgeResult(done=list(uris), left=[], statements=1)
+
+        async def _held_set(org: str, ns: str) -> HeldSet:
+            return HeldSet({}, {u: (1,) for u in self.held})
+
+        def _count(*, rederived: int = 0, gone: int = 0) -> None:
+            self.counted.update(rederived=rederived, gone=gone)
+
+        monkeypatch.setattr(writes, "handle_knowledge_upsert", _upsert)
+        monkeypatch.setattr(source_sync, "utc_now", lambda: self.now)
+        monkeypatch.setattr(source_sync.document_state, "head_facts", _heads)
+        monkeypatch.setattr(source_sync.document_purge, "purge_documents", _purge)
+        monkeypatch.setattr(legal_holds, "held_set", _held_set)
+        monkeypatch.setattr(source_sync.metrics, "record_rolling", _count)
+
+    def at(self, days: float) -> None:
+        self.now = T0 + timedelta(days=days)
+
+
+def _looked_up(world: _World) -> list[str]:
+    """The files read one by one, out of a listing, and not for their content."""
+    return [
+        r.url.path.rsplit("/", 1)[-1]
+        for r in world.requests
+        if re.fullmatch(r"/drive/v3/files/[^/]+", r.url.path)
+        and r.url.path.rsplit("/", 1)[-1] not in (FOLDER, OTHER)
+        and r.url.params.get("alt") != "media"
+    ]
+
+
+def test_a_rolling_copy_is_derived_again_before_its_window_ends(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a rolling source's copy outlives its window: the turn 26 days after a
+    copy was derived (a 28-day window, a 48-hour margin) fetches it again at the same
+    revision, writes it with a new derivation time and no stored vector, and purges the
+    versions below the new head, their vectors in the purge window."""
+    r = _Rolling(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    stamped = world.docs[DOC1]["metadata"]
+    assert (stamped["source_terms"], stamped["derived_at"]) == ("rolling", T0.isoformat())
+    assert r.reuse == [False] and r.purges == []  # the first version has none below it
+    detail = _detail(world)
+    assert detail["rolling_since"] == T0.isoformat()
+    assert detail["rolling_applied"] == {"days": 28, "rederive": True}
+    assert world.fleet_reads == [source_sync.GDRIVE_ROLLING_MIGRATION]
+
+    r.at(25)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.revisions == {DOC1: 1}  # not due yet
+
+    r.at(26)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.revisions == {DOC1: 2} and r.reuse == [False, False]
+    assert world.docs[DOC1]["metadata"]["derived_at"] == r.now.isoformat()
+    assert r.purges == [{"uris": [DOC1], "below": {DOC1: 2}, "vectors": "window"}]
+    detail = _detail(world)
+    assert (detail["rederived_total"], detail["rolling_purge_below"]) == (1, {})
+    assert detail["rolling_since"] == T0.isoformat()  # the clock keeps its start
+    assert r.counted["rederived"] == 1
+
+
+def test_an_incremental_turn_looks_up_the_due_copies_its_listing_left_out(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a copy whose file no longer changes is never derived again: a listing
+    of changes leaves it out, so the turn reads each due copy's file on its own and
+    derives it again; a file that is gone is left, and counted, for the window's
+    removal. The next such read waits a quarter of the span from due to removal."""
+    r = _Rolling(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, REV1), _file("doc2", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+
+    def _doc1(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/export"):
+            return httpx.Response(200, text="# Design\n\nWe chose the planner.")
+        return httpx.Response(200, json=_file("doc1", DOCS, REV1, parents=[FOLDER]))
+
+    world.file_answers.update(doc1=_doc1, doc2=httpx.Response(404))
+    world.requests.clear()
+    r.at(26.5)
+    asyncio.run(source_sync.run_sync())
+    assert "modifiedTime >" in _listings(world)[0]
+    assert _looked_up(world) == ["doc1", "doc2"]
+    assert r.revisions == {DOC1: 2, DOC2: 1}
+    assert r.purges == [{"uris": [DOC1], "below": {DOC1: 2}, "vectors": "window"}]
+    assert (r.counted["rederived"], r.counted["gone"]) == (1, 1)
+    assert _detail(world)["rolling_swept_at"] == r.now.isoformat()
+
+    world.requests.clear()
+    r.at(26.5 + 0.2)  # under (27 - 26) / 4 days later
+    asyncio.run(source_sync.run_sync())
+    assert _looked_up(world) == []
+
+
+def test_a_held_address_is_not_purged_and_leaves_the_queue(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the versions a hold keeps are purged under a re-derived head, or when
+    the address stays queued and is purged after the hold is gone, outside the window
+    governance applies."""
+    r = _Rolling(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    r.held = {DOC1}
+    r.at(26)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.revisions == {DOC1: 2}
+    assert r.purges == [] and _detail(world)["rolling_purge_below"] == {}
+
+
+def test_a_failed_purge_keeps_its_queue_for_the_next_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a purge that fails loses the address: the queue keeps the head's
+    revision and the next turn purges below it."""
+    r = _Rolling(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    r.purge_error = RuntimeError("store busy")
+    r.at(26)
+    asyncio.run(source_sync.run_sync(full=True))
+    revision, queued_at = _detail(world)["rolling_purge_below"][DOC1]
+    assert (revision, queued_at) == (2, r.now.isoformat())
+    r.purge_error = None
+    r.at(26.1)
+    asyncio.run(source_sync.run_sync())
+    assert r.purges == [{"uris": [DOC1], "below": {DOC1: 2}, "vectors": "window"}]
+    assert _detail(world)["rolling_purge_below"] == {}
+
+
+def test_a_strict_window_never_derives_a_copy_again(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source with `rolling_rederive` off fetches an unchanged copy again:
+    in strict mode a copy is kept until its window ends and no longer."""
+    r = _Rolling(world, monkeypatch, rolling_rederive=False)
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    assert _detail(world)["rolling_applied"] == {"days": 28, "rederive": False}
+    r.at(26.5)
+    world.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.revisions == {DOC1: 1} and _looked_up(world) == [] and r.purges == []
+
+
+def test_below_the_gate_a_rolling_source_moves_no_clock(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a replica derives copies again or purges while an older replica still
+    serves: below the gate a turn writes no `rolling_since`, derives nothing again and
+    purges nothing, though its writes are stamped and reuse no vector."""
+    r = _Rolling(world, monkeypatch)
+    world.rolling_fleet = False
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    assert world.docs[DOC1]["metadata"]["source_terms"] == "rolling" and r.reuse == [False]
+    r.at(26.5)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.revisions == {DOC1: 1} and r.purges == []
+    detail = _detail(world)
+    assert "rolling_since" not in detail and "rolling_purge_below" not in detail
+    assert world.fleet_reads == [source_sync.GDRIVE_ROLLING_MIGRATION] * 2  # once a pass
+
+
+def test_a_source_kept_as_any_source_stamps_nothing_and_clears_its_clock(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source that is not rolling (its terms attested, no `rolling_days`)
+    stamps its copies rolling, embeds them again, reads the gate, or keeps the clock it
+    had while rolling."""
+    r = _Rolling(world, monkeypatch, **ATTESTED)
+    world.states["decks"] = {
+        "state_value": "",
+        "detail": json.dumps({"rolling_since": T0.isoformat(), "rolling_applied": {"days": 9}}),
+    }
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    stamped = world.docs[DOC1]["metadata"]
+    assert "source_terms" not in stamped and "derived_at" not in stamped
+    assert r.reuse == [True] and world.fleet_reads == []
+    detail = _detail(world)
+    assert (detail["rolling_since"], detail["rolling_applied"]) == ("", {})

@@ -2461,6 +2461,8 @@ async def _copy_rows(
         "JSONExtractString(metadata, 'source_listing_sha256') AS listing_sha256, "
         # The archive import job that wrote the copy; '' for one live sync wrote.
         "JSONExtractString(metadata, 'source_import_job') AS import_job, "
+        # When a rolling source's copy was derived; '' for any other copy.
+        "JSONExtractString(metadata, 'derived_at') AS derived_at, "
         f"{access}{checks} FROM loom.documents FINAL {_TAGGED_COPIES} AND {where} "
         "ORDER BY source_uri",
         params=params,
@@ -2503,6 +2505,7 @@ async def _with_liveness(
             "first_message_at": str(r.get("first_message_at") or ""),
             "listing_sha256": str(r.get("listing_sha256") or ""),
             "import_job": str(r.get("import_job") or ""),
+            "derived_at": str(r.get("derived_at") or ""),
             "inline_pictures": "1" if r.get("inline_pictures") else "",
             "stored_content_sha256": str(r.get("stored_content_sha256") or ""),
         }

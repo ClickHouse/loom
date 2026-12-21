@@ -1,0 +1,218 @@
+"""A rolling source's window: how long Loom keeps a copy derived from one of the source's
+items, and when each copy is derived again so that none outlives the window
+(docs/architecture/source-governance.md#rolling-sources). Pure: no I/O.
+
+Every Drive source the sync worker writes is rolling (`rolling_of`): each copy is kept at
+most `rolling_days` days. A copy is derived again (fetched, converted and embedded with no
+stored vector reused) once it is `Clock.rederive_age` old, and one that is not is removed
+at `Clock.expire_age`, a day before the window ends, so the purge that follows a removal
+is done by then. The clock starts when a window begins to apply (`rolling_since`): a copy
+derived before that is due at a point of the first `rederive_age` its address picks
+(`spread`), so the copies a source already holds are derived again over that span rather
+than at once.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Final, Literal
+
+from server.core.datetimes import parse_iso_aware
+from server.knowledge.domain.source_fields import TERMS_KEY
+from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
+
+# not a setting: a copy removed for privacy is gone within it (the purge worker's pass
+# plus the vector purge's bound, `PURGE_DUE_BY`)
+PURGE_LEAD: Final = timedelta(hours=24)
+DEFAULT_DAYS: Final = 28  # a rolling source's window when it sets none
+CEILING_DAYS: Final = 30  # the most days a Drive source's terms keep a copy
+MIN_DAYS: Final = 2  # not a setting: the window less PURGE_LEAD must be a day or more
+MAX_ATTESTED_DAYS: Final = 365  # not a setting: wire contract with a terms attestation
+# The `source_terms` stamp of a copy derived under a rolling window.
+TERMS: Final = "rolling"
+# The source's options, in its `kind_options`.
+DAYS_KEY: Final = "rolling_days"
+REDERIVE_KEY: Final = "rolling_rederive"
+ATTESTATION_KEY: Final = "terms_attestation"
+# The clock's keys in the source's sync state.
+SINCE_KEY: Final = "rolling_since"
+APPLIED_KEY: Final = "rolling_applied"
+# When a turn that lists only changed items last looked for the due copies it left out.
+SWEPT_KEY: Final = "rolling_swept_at"
+# What a source that is no longer rolling keeps of the clock.
+CLEARED: Final[Mapping[str, Any]] = {SINCE_KEY: "", APPLIED_KEY: {}, SWEPT_KEY: ""}
+
+Due = Literal["keep", "rederive", "purge"]
+
+
+@dataclass(frozen=True, slots=True)
+class Rolling:
+    """A rolling window: copies kept at most `days` days, and derived again before then
+    unless `rederive` is off (strict mode)."""
+
+    days: int
+    rederive: bool
+
+
+def attested(options: Mapping[str, Any]) -> bool:
+    """Whether a source's `kind_options` hold a terms attestation, stored as `{at, sha256}`."""
+    found = options.get(ATTESTATION_KEY)
+    return isinstance(found, Mapping) and bool(found.get("at"))
+
+
+def rolling_of(src: KnowledgeSource) -> Rolling | None:
+    """The window of a source the sync worker writes: every Drive source is rolling, with
+    `rolling_days` (default `DEFAULT_DAYS`) and `rolling_rederive` (default on) from its
+    `kind_options`. None for another kind, a source assigned to a worker subject, and an
+    attested source that sets no `rolling_days`, which keeps its copies as any source."""
+    return None if is_worker_source(src) else window_of(src.kind, src.kind_options)
+
+
+def window_of(kind: str, options: Mapping[str, Any]) -> Rolling | None:
+    """`rolling_of` for a source of `kind` with `options` that is no worker's."""
+    if kind != "gdrive":
+        return None
+    days = options.get(DAYS_KEY)
+    if type(days) is not int:
+        if attested(options):
+            return None
+        days = DEFAULT_DAYS
+    return Rolling(days, options.get(REDERIVE_KEY) is not False)
+
+
+def spread(uri: str, span: timedelta) -> timedelta:
+    """A point of `[0, span)` that `uri` picks: the same for an address on every call, and
+    even over the span across addresses."""
+    seconds = max(1, int(span.total_seconds()))
+    return timedelta(seconds=int(hashlib.sha256(uri.encode()).hexdigest()[:16], 16) % seconds)
+
+
+@dataclass(frozen=True, slots=True)
+class Clock:
+    """A rolling source's clock in one turn: its window, when the window began to apply
+    (`since`), how long before the window ends a copy is derived again (`margin`), and the
+    turn's time."""
+
+    rolling: Rolling
+    since: datetime
+    margin: timedelta
+    now: datetime
+
+    @property
+    def expire_age(self) -> timedelta:
+        """The age a copy is removed at, so that it is gone by the window's end."""
+        return timedelta(days=self.rolling.days) - PURGE_LEAD
+
+    @property
+    def rederive_age(self) -> timedelta:
+        """The age a copy is derived again at: the margin before the window ends, never
+        below half the expire age."""
+        return max(timedelta(days=self.rolling.days) - self.margin, self.expire_age / 2)
+
+    @property
+    def sweep_every(self) -> timedelta:
+        """How often a turn that lists only changed items reads every copy for the due
+        ones it did not list: four times between a copy's due time and its removal."""
+        return (self.expire_age - self.rederive_age) / 4
+
+    def sweep_due(self, swept_at: datetime | None) -> bool:
+        """Whether such a turn reads every copy now, after the last at `swept_at`."""
+        return swept_at is None or self.now - swept_at >= self.sweep_every
+
+    def legacy(self, derived_at: datetime | None) -> bool:
+        """Whether a copy was derived before the window began to apply, or names no time."""
+        return derived_at is None or derived_at < self.since
+
+    def due_at(self, derived_at: datetime | None, uri: str) -> datetime:
+        """When the copy at `uri` derived at `derived_at` is due to be derived again: a
+        legacy copy at its point of the first `rederive_age` after `since`."""
+        if derived_at is None or self.legacy(derived_at):
+            return self.since + spread(uri, self.rederive_age)
+        return derived_at + self.rederive_age
+
+    def due(self, derived_at: datetime | None, uri: str) -> Due:
+        """`purge` once the copy is `expire_age` old (a legacy copy counted from `since`),
+        `rederive` once it is due (`due_at`) in a window that derives again, else
+        `keep`."""
+        start = self.since if derived_at is None or self.legacy(derived_at) else derived_at
+        if self.now - start >= self.expire_age:
+            return "purge"
+        if self.rolling.rederive and self.now >= self.due_at(derived_at, uri):
+            return "rederive"
+        return "keep"
+
+
+def clock(
+    detail: Mapping[str, Any], rolling: Rolling, *, margin_h: int, now: datetime
+) -> tuple[Clock, dict[str, Any]]:
+    """The clock of a source whose sync state is `detail`, and the state keys to write ({}
+    when unchanged). The window begins to apply at `now` when the state names no start or
+    no applied window, or when the window is shorter than the applied one, so a shorter
+    window spreads its copies again; a longer one keeps the start."""
+    now = now.replace(microsecond=0)
+    since = parse_iso_aware(detail.get(SINCE_KEY))
+    applied = detail.get(APPLIED_KEY)
+    applied = applied if isinstance(applied, Mapping) else {}
+    window = {"days": rolling.days, "rederive": rolling.rederive}
+    keys: dict[str, Any] = {}
+    prior = applied.get("days")
+    if since is None or type(prior) is not int or rolling.days < prior:
+        since = now
+        keys[SINCE_KEY] = now.isoformat()
+    if dict(applied) != window:
+        keys[APPLIED_KEY] = window
+    return Clock(rolling, since, timedelta(hours=margin_h), now), keys
+
+
+def may_be_rolling(metadata: Mapping[str, Any]) -> bool:
+    """Whether a document may be a copy of a rolling source: one stamped `source_terms:
+    rolling`, or any Drive copy, since one derived before the stamp existed carries none.
+    A reader that keeps text derived from a document past its request treats such a copy
+    as rolling and keeps none of it."""
+    return metadata.get(TERMS_KEY) == TERMS or metadata.get("source_kind") == "gdrive"
+
+
+def document_rolling(metadata: Mapping[str, Any], src: KnowledgeSource | None) -> Rolling | None:
+    """The window a document's copy is under, from its metadata and `src`, the source its
+    `source_name` names (None when none is registered): a stamped copy is rolling, under
+    its source's window or else the default; an unstamped Drive copy is under its source's
+    window, and the default when its source is gone or is now of another kind; any other
+    is under none."""
+    if not may_be_rolling(metadata):
+        return None
+    if src is not None and src.kind != metadata.get("source_kind"):
+        src = None  # a source added again under the name: not the one that wrote the copy
+    window = rolling_of(src) if src is not None else None
+    if metadata.get(TERMS_KEY) == TERMS or src is None:
+        return window or Rolling(DEFAULT_DAYS, True)
+    return window
+
+
+__all__ = [
+    "APPLIED_KEY",
+    "ATTESTATION_KEY",
+    "CEILING_DAYS",
+    "CLEARED",
+    "DAYS_KEY",
+    "DEFAULT_DAYS",
+    "MAX_ATTESTED_DAYS",
+    "MIN_DAYS",
+    "PURGE_LEAD",
+    "REDERIVE_KEY",
+    "SINCE_KEY",
+    "SWEPT_KEY",
+    "TERMS",
+    "Clock",
+    "Due",
+    "Rolling",
+    "attested",
+    "clock",
+    "document_rolling",
+    "may_be_rolling",
+    "rolling_of",
+    "spread",
+    "window_of",
+]

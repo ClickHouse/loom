@@ -100,6 +100,9 @@ class KindSpec:
     # person preview cannot find the person's items of the kind by email or upstream id,
     # and answers each such source as `no_author_ids`.
     authors_unkeyed: bool = False
+    # A rule over a source's options as stored after a change, for one that bounds an
+    # option by another; ValueError naming what it refuses. None for a kind without one.
+    check: Callable[[Mapping[str, Any]], None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
