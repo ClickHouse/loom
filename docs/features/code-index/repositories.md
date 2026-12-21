@@ -1032,13 +1032,13 @@ states itself. Any other is sent and printed as given, and only when it holds no
 sent nowhere and printed nowhere: a `--repo` or
 a `--source-repo` exits 2 with a line that holds none of the value and names the forms
 that work, and `loom why`, `loom catch-up` and `loom runs` read a checkout whose origin
-is such a value as one with no origin that names a repository. In a checkout whose
-origin would be sent as read and holds an `@`, the three exit 2 with a line that holds
-none of the origin and names `--repo` with a `repo:<id>` or a code namespace. Name the
+is such a value as one with no origin that names a repository. Name the
 repository by
 `--repo repo:<id>` or `--repo` with its code namespace, or by its host and path or its
 `owner/name` when they hold no `@`, `?`, `#` or `\`: a repository whose path has one part has
-no id, and `--repo host/name` names it. `loom why` and
+no id, and `--repo host/name` names it. In a checkout whose
+origin would be sent as read and holds an `@`, the three exit 2 with a line that holds
+none of the origin and names `--repo` with a `repo:<id>` or a code namespace. `loom why` and
 `loom catch-up` take the code namespace as `--namespace` too; `--namespace` of
 `loom runs` names the namespaces whose runs are listed, and no repository.
 The repository options of `loom holds` (`--repository`, `--add-repository`,

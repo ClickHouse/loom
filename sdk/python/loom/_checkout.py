@@ -392,7 +392,7 @@ def differs(checkout: Checkout, rel: str, commit: str) -> bool:
 def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool:
     """Whether a command's paths and commit come from `checkout`: `repo` names the
     checkout's origin, or neither `repo` nor `namespace` is given. A `repo` that names a
-    host names the origin when a command sends one text for both (`repo_reference`,
+    host names the origin when both have one host and path (`host_and_path`,
     `Checkout.remote`): the same host and the same parts of the path, in the same
     number. One that names none, an owner/name, names it when it is the last two parts
     of the origin's path, unless its owner holds a `:`, which written alone reads as a
