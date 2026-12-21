@@ -14944,6 +14944,7 @@ async def test_knowledge_catalog_of_a_mirrored_namespace_out_of_reach_answers_as
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
     from server.knowledge.store import catalog as store
     from tests.integration import _mirrored_copy
+    from tests.integration._catalog import counted_sync
     from tests.integration._consolidation import process_stores
 
     org, tag = unique_org("leak-catalog"), uuid.uuid4().hex[:6]
@@ -15035,6 +15036,12 @@ async def test_knowledge_catalog_of_a_mirrored_namespace_out_of_reach_answers_as
     assert [(i["name"], i["documents"]) for i in card["items"]] == [(item_name, 4)], seen.text[:300]
 
     viewer_b = person(f"viewer-{tag}@example.com", ns_b)
+    # B's document sets counted first, so both answers read the same.
+    counted_sync(
+        lambda: _post(
+            control_plane_url, viewer_b, "knowledge.catalog", {"org": org, "namespace": ns_b}
+        )
+    )
     theirs = _post(
         control_plane_url,
         viewer_b,

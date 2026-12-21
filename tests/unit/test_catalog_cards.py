@@ -14,7 +14,14 @@ import pydantic
 import pytest
 
 from server.auth.jwt import AuthInfo
+from server.code.domain import units
 from server.core import gcra
+from server.core.errors import (
+    CursorFiltersChangedError,
+    CursorInvalidError,
+    ReplyBudgetTooSmallError,
+)
+from server.core.read_envelope import ReplyBudget, bind_budget
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.api.models_catalog import (
     CATALOG_FIELDS,
@@ -24,6 +31,7 @@ from server.knowledge.api.models_catalog import (
 )
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerQualification
 from server.knowledge.app import catalog, catalog_probe, conformance, sync_health
+from server.knowledge.app.catalog_sets import SetsRead
 from server.knowledge.domain import kinds
 from server.knowledge.domain.assigned_source import (
     AssignedItem,
@@ -207,6 +215,8 @@ class _World:
     cards_fail: bool = False
     probes_fail: bool = False
     probe_reads: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
+    pins: list[datetime | None] = field(default_factory=list)  # each clocks read's pin
+    sets: SetsRead = field(default_factory=SetsRead)
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> _World:
         async def list_sources(org: str, namespace: str) -> list[KnowledgeSource]:
@@ -215,15 +225,26 @@ class _World:
         async def read_states_of(org: str, keys: Any) -> Any:
             return {k: {"detail": json.dumps(self.states[k])} for k in keys if k in self.states}
 
-        async def newest_clocks_of(org: str, nss: Any, ids: Any) -> Any:
+        async def newest_clocks_of(
+            org: str, nss: Any, ids: Any, *, at_or_before: datetime | None = None
+        ) -> Any:
             self.stats_reads.append((list(nss), ("clocks",)))
+            self.pins.append(at_or_before)
             if self.mirror_fails and MIRROR in nss:
                 raise RuntimeError("the mirror read failed")
-            return {
-                (r["namespace"], r["source_id"]): (r["computed_at"], r["body"])
-                for r in self.stats
-                if r["kind"] == "clocks" and r["namespace"] in nss and r["source_id"] in ids
-            }
+            newest: dict[tuple[str, str], tuple[datetime, str]] = {}
+            for r in self.stats:
+                key = (r["namespace"], r["source_id"])
+                if r["kind"] != "clocks" or key[0] not in nss or key[1] not in ids:
+                    continue
+                if at_or_before is not None and r["computed_at"] > at_or_before:
+                    continue
+                if key not in newest or newest[key][0] < r["computed_at"]:
+                    newest[key] = (r["computed_at"], r["body"])
+            return newest
+
+        async def read_sets(org: str, nss: Any, *, at_or_before: datetime | None) -> SetsRead:
+            return self.sets
 
         async def read_stats(org: str, keys: Any) -> Any:
             if not keys:
@@ -293,6 +314,7 @@ class _World:
         monkeypatch.setattr(catalog.source_store, "list_sources", list_sources)
         monkeypatch.setattr(catalog.source_store, "read_states_of", read_states_of)
         monkeypatch.setattr(catalog.catalog_store, "newest_clocks_of", newest_clocks_of)
+        monkeypatch.setattr(catalog.catalog_sets, "read", read_sets)
         monkeypatch.setattr(catalog.catalog_store, "read_stats", read_stats)
         monkeypatch.setattr(catalog.catalog_store, "newest_of", newest_of)
         monkeypatch.setattr(
@@ -819,30 +841,40 @@ def test_the_full_card_is_the_catalogs_card_of_one_source(world: _World) -> None
     assert asyncio.run(catalog.full_card(ORG, NS, "absent")) is None
 
 
-def test_a_registered_provider_adds_its_cards_in_namespace_and_name_order(
+def test_a_registered_providers_cards_follow_the_sources_by_type(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class _Sets:
+    """A registration follows the sources of its namespace, a repository set goes in
+    `repository_sets`, and a card of a namespace the answer does not read is left out."""
+
+    def card(kind: Any, name: str, namespace: str = NS) -> CatalogCard:
+        return CatalogCard(
+            type=kind,
+            name=name,
+            namespace=namespace,
+            kind="repository",
+            engine="native",
+            owner="namespace",
+            state="current",
+        )
+
+    class _Provider:
         async def cards(self, org: str, namespaces: Any) -> list[CatalogCard]:
             return [
-                CatalogCard(
-                    type="repository_set",
-                    name="api",
-                    namespace=NS,
-                    kind="repository",
-                    engine="native",
-                    owner="namespace",
-                    state="current",
-                )
+                card("repository_set", "api"),
+                card("registration", "aaa"),
+                card("registration", "elsewhere", OTHER),
             ]
 
     monkeypatch.setattr(catalog, "_providers", [])
-    catalog.register_provider(_Sets())
-    assert [(c.type, c.name) for c in _ask().sources] == [
-        ("repository_set", "api"),
+    catalog.register_provider(_Provider())
+    out = _ask()
+    assert [(c.type, c.name) for c in out.sources] == [
         ("source", "chat"),
         ("source", "private"),
+        ("registration", "aaa"),
     ]
+    assert [(c.type, c.name) for c in out.repository_sets] == [("repository_set", "api")]
 
 
 @pytest.mark.parametrize(
@@ -951,13 +983,36 @@ def test_names_and_kinds_filter_the_sources(world: _World) -> None:
     assert _ask(kinds=["gdrive"]).sources == []
 
 
-def test_the_items_bound_cuts_the_answer(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(catalog, "CATALOG_ITEMS_MAX", 2)
+def test_the_entries_bound_ends_a_page_that_reads_on_by_cursor(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page holds CATALOG_ENTRIES_MAX entries: the cards, then the items by documents
+    across cards, each item's card copied `continued` on a page that does not serve it."""
+    monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 2)
     world.platform = True
-    out = _ask()
-    assert sum(len(c.items) for c in out.sources) == 2
-    assert out.truncated and out.cut is not None
-    assert (out.cut.reason, out.cut.dropped) == ("cap", 2)
+    first = _ask()
+    assert [(c.name, c.items, c.continued) for c in first.sources] == [
+        ("chat", [], False),
+        ("private", [], False),
+    ]
+    assert first.truncated and first.cut is not None and first.next is not None
+    assert (first.cut.reason, first.cut.remaining, first.cut.next) == ("cap", 4, first.next)
+    assert first.next.op == "knowledge.catalog" and first.next.arguments["namespace"] == NS
+    second = _ask(cursor=first.next.arguments["cursor"])
+    assert [(c.name, [i.key for i in c.items], c.continued) for c in second.sources] == [
+        ("private", ["channel:p"], True),
+        ("chat", ["channel:b"], True),
+    ]
+    assert second.next is not None and second.set_changed is None
+    third = _ask(cursor=second.next.arguments["cursor"])
+    assert [(c.name, [i.key for i in c.items]) for c in third.sources] == [
+        ("chat", ["channel:c", "channel:a"])
+    ]
+    assert third.next is None and third.cut is None and not third.truncated
+    # A later page reads the stats its first page read: those written at or before it.
+    assert set(world.pins[-1:]) == {WRITTEN}
+    assert "continued" not in first.sources[0].model_dump(mode="json")
+    assert second.sources[0].model_dump(mode="json")["continued"] is True
 
 
 def test_the_answer_carries_no_registration_secret(world: _World) -> None:
@@ -1073,3 +1128,280 @@ def test_a_failed_probe_read_says_so_and_the_cards_stand(world: _World) -> None:
     assert chat.probe is None and [e.query for e in chat.examples][:1] == ["open incidents"]
     [leg] = (out.coverage or pytest.fail("no coverage")).legs
     assert (leg.state, leg.reason) == ("partial", "sources_unread")
+
+
+# ---- the answer's entries: waiting channels, summary lines, document sets and pages
+
+
+def _waiting(
+    src: KnowledgeSource, at: str, key: str, since: datetime | None, private: bool = False
+) -> dict[str, Any]:
+    return _row(
+        src,
+        "item",
+        at,
+        item_key=key,
+        item_name=key.removeprefix("channel:"),
+        item_private=private,
+        follow_state="pending_notice",
+        confirmation="pending_notice",
+        pending_since=since,
+    )
+
+
+def _with_waiting(world: _World) -> None:
+    world.stats += [
+        _waiting(SHARED, NS, "channel:w", NOW - timedelta(hours=1)),
+        _waiting(SHARED, NS, "channel:u", None),
+        _waiting(PRIVATE, MIRROR, "channel:q", NOW - timedelta(hours=2), private=True),
+    ]
+
+
+def test_a_waiting_channel_is_listed_apart_with_its_age_and_never_as_an_item(
+    world: _World,
+) -> None:
+    _with_waiting(world)
+    out = _ask()
+    chat = _card(out, "chat")
+    assert [(w.item_key, w.private, w.age_s) for w in chat.pending_notice] == [
+        ("channel:w", False, 3600),
+        ("channel:u", False, None),  # its start was not recorded: it sorts last
+    ]
+    assert chat.pending_notice[0].pending_since == NOW - timedelta(hours=1)
+    assert (chat.pending_notice[0].namespace, chat.pending_notice[0].source) == (NS, "chat")
+    assert [i.key for i in chat.items] == ["channel:b", "channel:c", "channel:a"]
+    assert _card(out, "private").pending_notice == []  # a private one: admins alone
+    world.admin = {NS}
+    admin = _card(_ask(), "private").pending_notice
+    assert [(w.item_key, w.private, w.age_s) for w in admin] == [("channel:q", True, 7200)]
+    alone = _card(_ask(fields=["pending_notice"]), "chat")
+    assert [w.item_key for w in alone.pending_notice] == ["channel:w", "channel:u"]
+    assert alone.items == [] and alone.documents is None
+
+
+FOLLOWING = dataclasses.replace(
+    SHARED, items=[{"type": "follow", "patterns": ["*"]}, {"type": "channel", "id": "a"}]
+)
+
+
+def test_a_follow_mode_sources_followed_channels_are_one_summary_line(world: _World) -> None:
+    """Its own channel item and a described followed channel are listed; the channels it
+    follows are counted in one line, unless the request names that source alone."""
+    world.sources[NS] = [FOLLOWING, PRIVATE]
+    world.cards[("chat", SHARED.source_id)] = {"item_descriptions": {"channel:c": "Policies."}}
+    out = _ask()
+    assert out.summary == [f"{NS}/chat: follows 2 channels"]
+    assert [i.key for i in _card(out, "chat").items] == ["channel:c", "channel:a"]
+    alone = _ask(sources=["chat"])
+    assert alone.summary == []
+    assert [i.key for i in _card(alone, "chat").items] == ["channel:c", "channel:b", "channel:a"]
+    assert _ask(sources=["chat", "private"]).summary == [f"{NS}/chat: follows 2 channels"]
+    assert _ask(sources=["chat"], include_items=False).summary == [
+        f"{NS}/chat: 3 items, 12 documents"
+    ]
+
+
+def test_without_items_each_source_is_one_line_of_what_the_reader_sees(world: _World) -> None:
+    out = _ask(include_items=False)
+    assert out.summary == [f"{NS}/chat: 3 items, 12 documents"]  # the private item is hidden
+    assert all(c.items == [] for c in out.sources)
+    world.platform = True
+    assert _ask(include_items=False).summary == [
+        f"{NS}/chat: 3 items, 12 documents",
+        f"{NS}/private: 1 item, 13 documents",
+    ]
+    assert _ask(include_items=False, fields=["mode"]).summary == []
+
+
+REPO = "repo:0123456789"
+
+
+def _set_row(kind: Any, tag: str, n: int, newest: datetime | None) -> dict[str, Any]:
+    return dict(
+        stat_row(
+            ORG,
+            NS,
+            "",
+            home_namespace=NS,
+            source_name="",
+            kind=kind,
+            computed_at=WRITTEN,
+            item_key=tag,
+            documents=n,
+            newest_at=newest,
+        )
+    )
+
+
+def _with_sets(world: _World) -> None:
+    world.sets = SetsRead(
+        rows={
+            NS: [
+                _set_row("pushed", "archive:old", 40, None),
+                _set_row("pushed", "archive:chat", 40, NOW - timedelta(days=1)),
+                _set_row("pushed", "team:notes", 90, NOW - timedelta(days=3)),
+                _set_row("repo_set", REPO, 3, NOW),
+            ]
+        },
+        newest=WRITTEN,
+    )
+    world.cards[(REPO, "")] = {"description": "API guides.", "tags": ["family:api"]}
+
+
+def test_the_document_sets_follow_the_sources(world: _World) -> None:
+    _with_sets(world)
+    out = _ask()
+    [repo] = out.repository_sets
+    assert (repo.type, repo.name, repo.kind, repo.documents) == (
+        "repository_set",
+        REPO,
+        "repository",
+        3,
+    )
+    assert (repo.description, repo.tags, repo.owner) == ("API guides.", ["family:api"], "namespace")
+    assert [(s.tag, s.documents) for s in out.pushed_sets] == [
+        ("team:notes", 90),
+        ("archive:chat", 40),  # the newest first
+        ("archive:old", 40),  # no dated document: last
+    ]
+    assert [c.name for c in out.sources] == ["chat", "private"]
+    only = _ask(kinds=["repository"])
+    assert [c.name for c in only.repository_sets] == [REPO]
+    assert only.pushed_sets == [] and only.sources == []
+    for narrowed in (_ask(kinds=["slack"]), _ask(sources=["chat"])):
+        assert narrowed.repository_sets == [] and narrowed.pushed_sets == []
+
+
+def test_sets_not_counted_yet_leave_the_catalog_leg_partial(world: _World) -> None:
+    world.sets = SetsRead(pending=(NS,))
+    assert world.sets.pending
+    leg = next(iter(_ask().coverage.legs))  # type: ignore[union-attr]
+    assert (leg.state, leg.reason, leg.namespaces) == ("partial", "sets_pending", [NS])
+    world.sets = SetsRead(unread=(NS,))
+    leg = next(iter(_ask().coverage.legs))  # type: ignore[union-attr]
+    assert (leg.state, leg.reason) == ("partial", "sets_unread")
+
+
+def _entries(out: KnowledgeCatalogOutput) -> list[tuple[str, ...]]:
+    """What a page serves, each entry once: a card it serves (not a `continued` copy),
+    each item and waiting channel, each line and each pushed set."""
+    found: list[tuple[str, ...]] = []
+    for card in [*out.sources, *out.repository_sets]:
+        if not card.continued:
+            found.append(("card", card.type, card.name))
+        found += [("pending", card.name, w.item_key) for w in card.pending_notice]
+        found += [("item", card.name, i.key) for i in card.items]
+    found += [("line", line) for line in out.summary]
+    found += [("pushed", s.tag) for s in out.pushed_sets]
+    return found
+
+
+def _paged(chars: int, **over: Any) -> list[KnowledgeCatalogOutput]:
+    pages: list[KnowledgeCatalogOutput] = []
+    cursor = None
+    with bind_budget(ReplyBudget(chars, "call")):
+        for _ in range(50):
+            pages.append(_ask(cursor=cursor, **over) if cursor else _ask(**over))
+            if (nxt := pages[-1].next) is None:
+                return pages
+            cursor = nxt.arguments["cursor"]
+    raise AssertionError("the chain did not end")
+
+
+def test_following_next_under_a_budget_serves_the_whole_answer_once(world: _World) -> None:
+    world.platform = True
+    _with_waiting(world)
+    _with_sets(world)
+    whole = _entries(_ask())
+    pages = _paged(5000)
+    assert len(pages) >= 3
+    served = [e for page in pages for e in _entries(page)]
+    assert len(served) == len(set(served)) and sorted(served) == sorted(whole)
+    for page in pages:
+        assert units.reply_chars(page.model_dump(mode="json")) <= 5000
+        assert page.set_changed is None
+    for page in pages[:-1]:
+        assert page.truncated and page.cut is not None and page.cut.next == page.next
+        assert page.cut.reason == "reply_budget" and page.cut.remaining
+    assert pages[-1].cut is None
+    # Each page after the first reads the stats the first page read.
+    assert {p for p in world.pins if p is not None} == {WRITTEN}
+
+
+def test_a_budget_too_small_for_the_first_entry_names_the_least_that_serves_it(
+    world: _World,
+) -> None:
+    world.platform = True
+    with bind_budget(ReplyBudget(1000, "call")), pytest.raises(ReplyBudgetTooSmallError) as caught:
+        _ask()
+    detail = caught.value.to_detail()
+    assert detail["reason"] == "reply_budget_too_small"
+    assert detail["narrow"] == list(catalog.NARROW) and detail["min_reply_chars"] > 1000
+    with bind_budget(ReplyBudget(detail["min_reply_chars"], "call")):
+        page = _ask()
+    assert _entries(page) == [("card", "source", "chat")] and page.next is not None
+
+
+def test_a_page_after_the_answer_changed_says_so_and_serves_nothing_twice(
+    world: _World,
+) -> None:
+    world.platform = True
+    with bind_budget(ReplyBudget(4500, "call")):
+        first = _ask()
+    assert first.next is not None
+    # A source added after the first page: one sorts before the cursor, one after it.
+    added = [dataclasses.replace(FOLDERS, name=n, source_id=f"id-{n}") for n in ("alpha", "docs")]
+    world.sources[NS] = [added[0], SHARED, added[1], PRIVATE]
+    with bind_budget(ReplyBudget(4500, "call")):
+        second = _ask(cursor=first.next.arguments["cursor"])
+    assert second.set_changed is True
+    assert not set(_entries(first)) & set(_entries(second))
+    assert ("card", "source", "alpha") not in _entries(second)
+    assert _entries(second)[0] == ("card", "source", "docs")
+
+
+def test_a_later_page_orders_by_the_counts_its_first_page_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refresh after the first page writes a generation with other counts: the chain
+    keeps reading the first page's, a new read the new one."""
+    world.platform = True
+    monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 2)
+    first = _ask(fields=["items"])
+    assert [c.name for c in first.sources] == ["chat", "private"] and first.next is not None
+    later = NOW - timedelta(minutes=1)
+    world.stats += [
+        {
+            **r,
+            "computed_at": later,
+            "documents": 100 if r["item_key"] == "channel:a" else r["documents"],
+        }
+        for r in world.stats
+        if r["source_id"] == SHARED.source_id and r["kind"] in ("item", "count")
+    ]
+    body = json.loads(_clocks(SHARED, NS)["body"])
+    body["items"]["at"] = body["counts"]["at"] = later.isoformat()
+    world.stats.append({**_clocks(SHARED, NS), "computed_at": later, "body": json.dumps(body)})
+    second = _ask(fields=["items"], cursor=first.next.arguments["cursor"])
+    assert [i.key for c in second.sources for i in c.items] == ["channel:p", "channel:b"]
+    assert second.set_changed is None and WRITTEN in world.pins
+    monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 100)
+    fresh = _ask(fields=["items"])
+    assert [i.key for i in _card(fresh, "chat").items] == ["channel:a", "channel:b", "channel:c"]
+    assert _card(fresh, "chat").documents == 110
+
+
+def test_a_cursor_is_refused_to_another_caller_and_to_other_filters(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.platform = True
+    with bind_budget(ReplyBudget(4500, "call")):
+        cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
+    with pytest.raises(CursorFiltersChangedError):
+        _ask(cursor=cursor, include_items=False)
+    with pytest.raises(CursorInvalidError):
+        _ask(cursor=cursor[:-4])
+    other = dataclasses.replace(AUTH, subject="kim")
+    monkeypatch.setattr(catalog, "current_auth", lambda: other)
+    with pytest.raises(CursorFiltersChangedError):
+        _ask(cursor=cursor)

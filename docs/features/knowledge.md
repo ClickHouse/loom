@@ -2153,7 +2153,8 @@ loom knowledge source update --namespace support --name tickets \
 
 `knowledge.catalog` answers each active source of the namespaces a caller reads as one
 card: what it holds and how far to rely on it (its [card](#source-cards)), its items, how
-it is read and how current it is. An agent reads it to choose where to search.
+it is read and how current it is, and then the namespaces' document sets. An agent reads
+it to choose where to search.
 
 - `namespace`, and up to 20 more `namespaces`: one the caller cannot read is left out
   and named nowhere, as one that does not exist. `sources` and `kinds` keep only the
@@ -2173,16 +2174,61 @@ it is read and how current it is. An agent reads it to choose where to search.
   as the Library row shows it, except a connected source's; anyone else's holds null.
   A word's `reason`, why it is unproven, is shown to a namespace admin and is `''` for
   any other reader.
-- Items come described first by name, then by documents, then by name. An item answers
-  its key, name, follow state, confirmation, listing state, description and tags, its
-  copies' count and date range, and `content_state` (`behind` past the content bound). A
-  chat channel's `tags` end with the `channel:<name>` facet its copies carry, so a search
-  can be kept to the channel the card lists.
+- An item answers its key, name, follow state, confirmation, listing state, description
+  and tags, its copies' count and date range, and `content_state` (`behind` past the
+  content bound). A chat channel's `tags` end with the `channel:<name>` facet its copies
+  carry, so a search can be kept to the channel the card lists.
   Copies are counted per item only where a copy's address names its item, as a chat
   channel's does; another item, such as a folder, answers its count and dates as null,
   and its copies count toward its source's `documents` alone.
-- An answer carries at most 5,000 items: past that `truncated` is true and `cut` says
-  how many were left out (`reason` `cap`).
+- A channel a follow item matched that waits for its notice is in the card's
+  `pending_notice`, never among its items, with `pending_since`, when it began to wait,
+  and `age_s`. A waiting channel of a source shown to every reader of its namespace shows
+  to each of them; one of a mirrored source (`private`) shows to a namespace or platform
+  admin alone. It leaves the list at the first catalogue refresh after its notice is
+  confirmed.
+- A follow-mode chat source lists its own channel items and the followed channels a
+  description names. The other channels it follows are counted in one `summary` line,
+  such as `support/chat: follows 500 channels`. A request whose `sources` names that
+  source alone lists each channel it reads as an item instead, which is how to learn a
+  channel's `key` to describe it. With `include_items: false`, each source's items are
+  counted in one line, such as `support/handbook: 12 items, 340 documents`.
+- With no `sources`, the answer also lists each namespace's document sets, counted over
+  the documents every reader of the namespace may read (no access list, no user):
+  - `repository_sets`: one card (`type` `repository_set`, `kind` `repository`) for each
+    repository whose documents `code.repo.set_documents` writes into the namespace,
+    named by its `repo:<id>` tag, with its `documents` and its card's description and
+    tags. `kinds` keeps them when it names `repository`.
+  - `pushed_sets`: the 20 tags with the most documents among those no source and no
+    repository wrote, a tag Loom writes itself (such as `source:`) aside, each with its
+    `documents` and the date of its newest document (`newest_at`). `kinds` leaves them
+    out.
+
+  A namespace's sets are counted in the background, at most once every 15 minutes, and a
+  read never waits for a count. Until the first count is kept, `coverage` names the
+  `catalog` leg `partial` with the reason `sets_pending`; when the sets could not be read,
+  with `sets_unread`.
+
+An answer is a list of entries in one order: the cards (per namespace, the sources by
+name, then registrations, then repository sets), the waiting channels (the longest
+waiting first), the described items, the other items (each the most documents first),
+the summary lines, and the pushed sets (per namespace, the most documents first). A page
+holds at most 5,000 entries and, under a reply budget (`reply_chars`, or an MCP
+connection's), the entries that fit; over HTTP with no `reply_chars` it is the whole
+answer up to 5,000 entries. A cut page is `truncated`: `cut` names why (`reply_budget`,
+`transport_ceiling`, or `cap` at 5,000 entries) and how many entries remain, and `next`,
+the same call as `cut.next`, reads on with the request's own fields and a `cursor`. A
+page takes the entries after the cursor in order and stops at the first that does not
+fit, so following `next` to the end serves each entry once. An item or waiting channel
+whose card the page does not serve brings a copy of the card, with the same fields and
+`continued: true`. Every page reads the counts its first page read, so the order holds
+while the catalogue refreshes; a page whose entries differ from the first page's, such
+as after a source was added or a card's description changed, says `set_changed: true`,
+and still serves no entry an earlier page served. A cursor is bound to its request and
+its caller: sent with other filters or by another caller it is refused
+`CURSOR_FILTERS_CHANGED`, and one the server did not make `CURSOR_INVALID`. A budget too
+small for the first entry is refused with `reply_budget_too_small`, which names
+`sources`, `kinds`, `fields` and `include_items` to narrow by.
 
 An item of a source shown to every reader of its namespace shows in full to each of them.
 An item of a mirrored source shows as its copies' access lists allow:

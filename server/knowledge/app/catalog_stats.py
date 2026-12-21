@@ -39,9 +39,9 @@ from server.auth import machines
 from server.core import ch
 from server.core.datetimes import as_aware_utc, parse_iso_aware
 from server.core.errors import BackendUnavailableError
-from server.knowledge.app import catalog_tags
+from server.knowledge.app import catalog_tags, slack_sources
 from server.knowledge.app.catalog_tags import Owner
-from server.knowledge.domain import catalog_card, modes, slack
+from server.knowledge.domain import catalog_card, modes, slack, slack_follow
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.source_contract import (
     ClockName,
@@ -52,6 +52,7 @@ from server.knowledge.domain.source_contract import (
 from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     KnowledgeSource,
+    follow_item,
     is_worker_source,
     item_key,
     json_object,
@@ -97,12 +98,17 @@ class Item:
     name: str
     follow_state: str = ""
     content_at: datetime | None = None
+    confirmation: str = catalog_card.CONFIRMED
+    pending_since: datetime | None = None
 
 
-def items_of(src: KnowledgeSource, detail: Mapping[str, Any]) -> list[Item]:
+def items_of(
+    src: KnowledgeSource, detail: Mapping[str, Any], *, notice_sha256: str = ""
+) -> list[Item]:
     """The items the source is configured with, each named by its `name` or id, a chat
     source's channels by the name, status and last recent listing its sync state holds;
-    an item with no `<type>:<id>` key (a filter) is none."""
+    an item with no `<type>:<id>` key (a filter) is none. Then a chat source's followed
+    channels (`followed_items`), `notice_sha256` naming its current notice."""
     channels = detail.get("slack_channels") if src.kind == CHAT_KIND else None
     out: dict[str, Item] = {}
     for raw in src.items:
@@ -120,7 +126,65 @@ def items_of(src: KnowledgeSource, detail: Mapping[str, Any]) -> list[Item]:
             )
         else:
             out[key] = Item(key, name)
+    follow = follow_item(src.items) if src.kind == CHAT_KIND else None
+    if follow is not None and isinstance(channels, Mapping):
+        confirmed = detail.get("follow_confirmed")
+        for item in followed_items(channels, follow, confirmed, notice_sha256):
+            out.setdefault(item.key, item)
     return list(out.values())
+
+
+def followed_items(
+    channels: Mapping[str, Any], follow: Mapping[str, Any], confirmed: Any, notice_sha256: str
+) -> list[Item]:
+    """The channels a follow item follows, by id: each one it reads or the follow limit
+    left out, and each one waiting for its notice (`slack_follow.waits`, the rule every
+    reader of them applies: its patterns still match and no confirmation of the current
+    notice, `notice_sha256`, was given since it began to wait), with when it began. A
+    confirmed one is read from the next sync turn on, so it waits no longer here; one the
+    patterns no longer match is dropped by the next resolution, nothing of it read."""
+    rule = slack_follow.FollowItem.of(follow)
+    given = slack_follow.confirmations(confirmed)
+    out: list[Item] = []
+    for cid, raw in sorted(channels.items()):
+        if not isinstance(raw, Mapping) or raw.get("follow") not in slack_follow.FOLLOWED:
+            continue
+        entry = slack.channel_entry(dict(raw))
+        state = entry["follow"]
+        if state == catalog_card.PENDING_NOTICE:
+            if slack_follow.waits(entry, given.get(cid), rule, notice_sha256):
+                out.append(
+                    Item(
+                        catalog_card.CHANNEL_ITEM + cid,
+                        entry["name"] or cid,
+                        follow_state=state,
+                        confirmation=catalog_card.PENDING_NOTICE,
+                        pending_since=parse_iso_aware(entry["pending_since"]),
+                    )
+                )
+                continue
+            if not slack_follow.still_matches(entry, rule):
+                continue
+        out.append(
+            Item(
+                catalog_card.CHANNEL_ITEM + cid,
+                entry["name"] or cid,
+                follow_state=state if state == "follow_capped" else entry["status"],
+                content_at=slack.parse_ts(entry["since"]),
+            )
+        )
+    return out
+
+
+async def _notice_sha256(src: KnowledgeSource, detail: Mapping[str, Any]) -> str:
+    """The hash of the notice a confirmation of the source's followed channels names now,
+    read only for a chat source with a follow item that holds a confirmation; '' for any
+    other, which no confirmation names."""
+    if src.kind != CHAT_KIND or follow_item(src.items) is None:
+        return ""
+    if not detail.get("follow_confirmed"):
+        return ""
+    return await slack_sources.follow_notice_sha256(src, dict(detail))
 
 
 def bounds_for(src: KnowledgeSource) -> LagBounds:
@@ -524,6 +588,7 @@ async def refresh(
     before = standing(newest[1]) if newest else Standing()
     detail = await _state(src, at)
     clocks = clocks_of(src, detail, listed_at=await _listed_at(src, at), now=now)
+    notice = await _notice_sha256(src, detail)
 
     def row(kind: catalog_store.StatKind, **columns: Any) -> StatRow:
         return stat_row(
@@ -545,12 +610,13 @@ async def refresh(
             item_name=i.name,
             item_private=mirrored,
             follow_state=i.follow_state,
-            confirmation="confirmed",
+            confirmation=i.confirmation,
+            pending_since=i.pending_since,
             listing_state=listed,
             content_at=i.content_at,
             content_state=content_state(i.content_at, clocks.content, now),
         )
-        for i in items_of(src, detail)
+        for i in items_of(src, detail, notice_sha256=notice)
     ]
     out: list[StatRow] = []
     item_digest = digest(items)

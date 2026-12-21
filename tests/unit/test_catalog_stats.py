@@ -445,3 +445,64 @@ def test_the_row_builder_holds_every_column_of_the_table() -> None:
         stat_row(
             ORG, NS, "src", home_namespace=NS, source_name="s", kind="item", computed_at=NOW, size=1
         )
+
+
+def test_a_follow_items_channels_are_items_and_the_waiting_ones_say_since_when(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A followed channel read or past the follow limit is an item; one waiting for its
+    notice is an item waiting since it began, until a confirmation of the current notice
+    given since; one the patterns no longer match is none; a channel item of its own is
+    listed once."""
+    notices: list[str] = []
+
+    async def follow_notice_sha256(src: KnowledgeSource, detail: Any) -> str:
+        notices.append(src.name)
+        return "n" * 64
+
+    monkeypatch.setattr(catalog_stats.slack_sources, "follow_notice_sha256", follow_notice_sha256)
+    since = "2026-03-01T10:00:00Z"
+    stores.detail = {
+        "slack_channels": {
+            "CA": {"name": "alpha", "follow": "reading", "since": _ts(NOW - timedelta(hours=1))},
+            "CB": {"name": "beta", "follow": "follow_capped"},
+            "CW": {"name": "welcome", "follow": "pending_notice", "pending_since": since},
+            "CO": {"name": "old", "follow": "pending_notice", "pending_since": since},
+            "CN": {"name": "renewed", "follow": "pending_notice", "pending_since": since},
+            "CX": {"name": "gone-x", "follow": "pending_notice", "pending_since": since},
+            "CS": {"name": "stopped", "follow": "stopped"},
+            "CI": {"name": "own", "follow": "reading"},
+        },
+        "follow_confirmed": {
+            "CO": {"at": "2026-03-01T11:00:00Z", "notice_sha256": "o" * 64},  # another notice
+            "CN": {"at": "2026-03-01T11:00:00Z", "notice_sha256": "n" * 64},
+        },
+    }
+    src = source(
+        kind="slack",
+        items=[
+            {"type": "follow", "include": ["*"], "exclude": ["gone-*"]},
+            {"type": "channel", "id": "CI", "name": "own"},
+        ],
+    )
+    _refresh(src)
+    items = {r["item_key"]: r for r in stores.rows("item")}
+    assert sorted(items) == [
+        "channel:CA",
+        "channel:CB",
+        "channel:CI",
+        "channel:CN",
+        "channel:CO",
+        "channel:CW",
+    ]
+    waiting = {k for k, r in items.items() if r["confirmation"] == "pending_notice"}
+    assert waiting == {"channel:CO", "channel:CW"}
+    assert items["channel:CW"]["pending_since"] == datetime.fromisoformat(since)
+    assert items["channel:CW"]["follow_state"] == "pending_notice"
+    assert (items["channel:CN"]["confirmation"], items["channel:CN"]["pending_since"]) == (
+        "confirmed",
+        None,
+    )
+    assert items["channel:CB"]["follow_state"] == "follow_capped"
+    assert items["channel:CA"]["content_at"].replace(microsecond=0) == NOW - timedelta(hours=1)
+    assert notices == ["chat"]

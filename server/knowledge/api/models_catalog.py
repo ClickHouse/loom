@@ -7,13 +7,20 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime
-from typing import Annotated, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 
-from pydantic import AfterValidator, BaseModel, Field, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    model_serializer,
+)
 
 from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import Envelope, SourceState
+from server.core.read_envelope import Envelope, NextCall, SourceState
 from server.knowledge.domain.catalog_card import (
     DESCRIPTION_MAX,
     EXAMPLES_MAX,
@@ -29,6 +36,7 @@ from server.knowledge.domain.catalog_card import (
     SourceAuthority,
     hidden_char,
 )
+from server.knowledge.domain.catalog_fill import MAX_CURSOR_CHARS
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.knowledge.domain.modes import ClockState, QualityTier, RungName
 from server.operations.reply_shape import ReplyChars
@@ -317,6 +325,23 @@ class CatalogItem(BaseModel):
     content_state: str | None = None
 
 
+class PendingItem(BaseModel):
+    # The namespace of the source.
+    namespace: str
+    # The source's name.
+    source: str
+    # The channel's item key, channel:<id>.
+    item_key: str
+    # Its name as the source reads it.
+    name: str
+    # Whether its copies would be kept from other readers: only admins see such a one.
+    private: bool = False
+    # When it began to wait for its notice; null when that was not recorded.
+    pending_since: datetime | None = None
+    # Seconds it has waited, judged when read; null when its start was not recorded.
+    age_s: int | None = None
+
+
 class ExampleResult(BaseModel):
     # The example's place in the list the card shows, from 0.
     example: int
@@ -405,8 +430,14 @@ class CatalogCard(BaseModel):
     # The source's data sets and their modes; [] when `fields` leaves them out.
     data_sets: list[DataSetView] = Field(default_factory=list)
     # The items the caller may see, described ones first; [] when `include_items` is
-    # false or `fields` leaves `items` out.
+    # false or `fields` leaves `items` out. A follow-mode chat source's channels that no
+    # description names are counted in `summary` instead, unless `sources` names that
+    # source alone.
     items: list[CatalogItem] = Field(default_factory=list)
+    # The channels waiting for their notice, the longest waiting first: a public one to
+    # every reader, a private one to admins only; [] when `fields` leaves `pending_notice`
+    # out.
+    pending_notice: list[PendingItem] = Field(default_factory=list)
     # Whether some copies may not carry the card's tags yet; null for a mirrored source or
     # when it could not be read.
     tags_pending: bool | None = None
@@ -429,11 +460,22 @@ class CatalogCard(BaseModel):
     # connected source, when `fields` leaves `rate` out, or when the budget store did not
     # answer.
     rate: KnowledgeSourceRate | None = None
+    # True on a copy of a card an earlier page served, carrying this page's items or
+    # waiting channels of it; left out when false.
+    continued: bool = False
+
+    @model_serializer(mode="wrap")
+    def _continued_when_set(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        out: dict[str, Any] = handler(self)
+        if not self.continued:
+            out.pop("continued", None)
+        return out
 
 
 class KnowledgeCatalogInput(ReplyChars):
     """Each source's card in the namespaces you read: what it holds, its items, how it is
-    read and how current it is. A mirrored item shows only to readers its copies admit."""
+    read and how current it is, then the repository and pushed document sets. A mirrored
+    item shows only to readers its copies admit. A cut answer's `next` reads on."""
 
     org: str
     # The namespace to read.
@@ -450,8 +492,31 @@ class KnowledgeCatalogInput(ReplyChars):
     include_items: bool = True
     # Namespace admins only: add the stored card's lint findings to each card.
     lint: bool = False
+    # The `cursor` of an earlier answer's `next`: reads on after the last entry it served.
+    cursor: str | None = Field(default=None, min_length=1, max_length=MAX_CURSOR_CHARS)
+
+
+class PushedSet(BaseModel):
+    # The namespace whose documents carry the tag.
+    namespace: str
+    # The tag: a set of documents written to the namespace that no source or repository
+    # wrote.
+    tag: str
+    # Its documents every reader of the namespace may read.
+    documents: int
+    # The newest date of those documents; null when none is dated.
+    newest_at: datetime | None = None
 
 
 class KnowledgeCatalogOutput(Envelope):
-    # One card a source, in namespace and name order.
+    # One card a source, then a registration, in namespace and name order.
     sources: list[CatalogCard] = Field(default_factory=list)
+    # One card a repository's document set, in namespace and name order.
+    repository_sets: list[CatalogCard] = Field(default_factory=list)
+    # Each namespace's largest pushed sets, the most documents first.
+    pushed_sets: list[PushedSet] = Field(default_factory=list)
+    # One line a source whose items are not listed one by one, such as
+    # "<namespace>/<source>: follows 500 channels".
+    summary: list[str] = Field(default_factory=list)
+    # The call that reads on when the answer was cut; the same as `cut.next`.
+    next: NextCall | None = None

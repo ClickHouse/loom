@@ -1,0 +1,314 @@
+"""A namespace's document sets as the catalogue counts and reads them (`catalog_sets`):
+the two counting statements, the background refresh a read starts and never waits for,
+and the generation of rows a refresh keeps."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from collections.abc import Coroutine
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.knowledge.app import catalog_sets
+from server.knowledge.domain.catalog_card import RESERVED_PREFIXES
+from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store.catalog import SETS_SOURCE, stat_row
+from tests.unit.ch_fake import RecordingCH
+
+ORG, NS, OTHER = "acme", "support", "finance"
+NOW = datetime(2026, 3, 2, 12, 0, tzinfo=UTC)
+HOSTILE = "x' OR 1=1 --"
+
+
+@pytest.fixture
+def now(monkeypatch: pytest.MonkeyPatch) -> datetime:
+    monkeypatch.setattr(catalog_sets, "utc_now", lambda: NOW)
+    return NOW
+
+
+@pytest.fixture
+def started(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """The refreshes a read starts, by name and the coroutine's own name; none runs."""
+    out: list[tuple[str, str]] = []
+
+    def create_deferred_task(coro: Coroutine[Any, Any, Any], *, name: str) -> None:
+        out.append((name, coro.cr_frame.f_locals["namespace"]))
+        coro.close()
+
+    monkeypatch.setattr(catalog_sets, "create_deferred_task", create_deferred_task)
+    return out
+
+
+def _marker(namespace: str, written: datetime, generation: datetime) -> tuple[datetime, str]:
+    body = {"sets": {"at": generation.isoformat(), "digest": "d"}}
+    return written, json.dumps(body)
+
+
+def _set_row(namespace: str, kind: Any, tag: str, n: int, at: datetime) -> dict[str, Any]:
+    return dict(
+        stat_row(
+            ORG,
+            namespace,
+            SETS_SOURCE,
+            home_namespace=namespace,
+            source_name="",
+            kind=kind,
+            computed_at=at,
+            item_key=tag,
+            documents=n,
+            newest_at=at - timedelta(days=1),
+        )
+    )
+
+
+def _stores(
+    monkeypatch: pytest.MonkeyPatch,
+    markers: dict[str, tuple[datetime, str]],
+    rows: list[dict[str, Any]],
+    asked: list[Any] | None = None,
+) -> None:
+    async def newest_sets(org: str, nss: Any, *, at_or_before: datetime | None = None) -> Any:
+        if asked is not None:
+            asked.append(("markers", at_or_before))
+        return {  # naive, as the client reads a DateTime64 column
+            ns: (at.replace(tzinfo=None), body)
+            for ns, (at, body) in markers.items()
+            if ns in nss and (at_or_before is None or at <= at_or_before)
+        }
+
+    async def read_stats(org: str, keys: Any) -> Any:
+        if asked is not None:
+            asked.append(("rows", sorted(keys)))
+        wanted = set(keys)
+        return [
+            r
+            for r in rows
+            if (r["namespace"], r["source_id"], r["kind"], r["computed_at"]) in wanted
+        ]
+
+    monkeypatch.setattr(catalog_store, "newest_sets", newest_sets)
+    monkeypatch.setattr(catalog_store, "read_stats", read_stats)
+
+
+async def test_the_counting_statements_bind_every_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    ch = RecordingCH().on("FROM loom.documents FINAL", []).install(monkeypatch)
+    await catalog_store.pushed_sets(
+        HOSTILE, HOSTILE, reserved=catalog_sets.RESERVED_RE, actors=["worker:a"], top=20
+    )
+    await catalog_store.repo_sets(HOSTILE, HOSTILE, root="repo-doc:", actor="worker:b", limit=9)
+    pushed, repos = ch.statements("FROM loom.documents FINAL")
+    for s in (pushed, repos):
+        assert HOSTILE not in s.sql and "repo-doc:" not in s.sql
+        assert "access_json = ''" in s.sql and "user_id = '-'" in s.sql
+        assert "superseded_at IS NULL" in s.sql
+        assert (s.params["org"], s.params["ns"]) == (HOSTILE, HOSTILE)
+    assert "NOT match(x, {reserved:String})" in pushed.sql
+    assert "actor NOT IN {actors:Array(String)}" in pushed.sql
+    assert (pushed.params["actors"], pushed.params["top"]) == (["worker:a"], 20)
+    assert pushed.params["reserved"] == catalog_sets.RESERVED_RE
+    assert "startsWith(source_uri, {root:String})" in repos.sql
+    assert (repos.params["root"], repos.params["actor"]) == ("repo-doc:", "worker:b")
+    assert (repos.params["tag"], repos.params["limit"]) == ("repo:", 9)
+
+
+async def test_the_sets_markers_read_is_pinned_when_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    ch = RecordingCH().on(f"FROM {catalog_store.TABLE_STATS}", []).install(monkeypatch)
+    await catalog_store.newest_sets(ORG, [NS, OTHER, NS])
+    await catalog_store.newest_sets(ORG, [NS], at_or_before=NOW)
+    free, pinned = ch.statements(f"FROM {catalog_store.TABLE_STATS}")
+    assert "computed_at <= {at:DateTime64(3, 'UTC')}" not in free.sql
+    assert "computed_at <= {at:DateTime64(3, 'UTC')}" in pinned.sql and pinned.params["at"] == NOW
+    assert (free.params["nss"], free.params["limit"]) == ([OTHER, NS], 2)
+    assert free.params["none"] == SETS_SOURCE and "kind = 'sets'" in free.sql
+
+
+def test_the_reserved_pattern_leaves_out_every_tag_loom_writes_and_a_page_property() -> None:
+    reserved = re.compile(catalog_sets.RESERVED_RE)
+    assert RESERVED_PREFIXES
+    for prefix in RESERVED_PREFIXES:
+        assert reserved.search(f"{prefix}x"), prefix
+    assert reserved.search("prop-status:done")
+    for tag in ("archive:chat", "team:support", "x-source:y", "sourcery"):
+        assert not reserved.search(tag), tag
+
+
+def test_a_namespace_never_counted_is_pending_and_starts_one_refresh(
+    monkeypatch: pytest.MonkeyPatch, now: datetime, started: list[tuple[str, str]]
+) -> None:
+    asked: list[Any] = []
+    _stores(monkeypatch, {}, [], asked)
+    read = asyncio.run(catalog_sets.read(ORG, [NS], at_or_before=None))
+    assert (read.pending, read.unread, read.rows, read.newest) == ((NS,), (), {}, None)
+    assert started == [("catalog-sets", NS)]
+    assert asked == [("markers", None), ("rows", [])]
+
+
+def test_a_fresh_generation_is_served_and_starts_no_refresh(
+    monkeypatch: pytest.MonkeyPatch, now: datetime, started: list[tuple[str, str]]
+) -> None:
+    at = now - timedelta(minutes=5)
+    rows = [
+        _set_row(NS, "pushed", "archive:chat", 1000, at),
+        _set_row(NS, "repo_set", "repo:a", 3, at),
+    ]
+    _stores(monkeypatch, {NS: _marker(NS, at, at)}, rows)
+    read = asyncio.run(catalog_sets.read(ORG, [NS], at_or_before=None))
+    assert read.pending == () and read.newest == at and started == []
+    assert sorted((r["kind"], r["item_key"]) for r in read.rows[NS]) == [
+        ("pushed", "archive:chat"),
+        ("repo_set", "repo:a"),
+    ]
+
+
+def test_a_stale_generation_is_served_while_a_refresh_starts(
+    monkeypatch: pytest.MonkeyPatch, now: datetime, started: list[tuple[str, str]]
+) -> None:
+    """A marker older than SETS_FRESH_S names the generation that still stands: it is
+    served, and the read starts a refresh without waiting for it."""
+    written = now - timedelta(seconds=catalog_sets.SETS_FRESH_S)
+    generation = now - timedelta(hours=5)  # unchanged since: only the marker was rewritten
+    rows = [_set_row(NS, "pushed", "archive:chat", 7, generation)]
+    _stores(monkeypatch, {NS: _marker(NS, written, generation)}, rows)
+    read = asyncio.run(catalog_sets.read(ORG, [NS], at_or_before=None))
+    assert [r["documents"] for r in read.rows[NS]] == [7]
+    assert started == [("catalog-sets", NS)] and read.newest == written
+
+
+def test_a_pinned_read_starts_no_refresh_and_reads_what_stood_then(
+    monkeypatch: pytest.MonkeyPatch, now: datetime, started: list[tuple[str, str]]
+) -> None:
+    old, new = now - timedelta(hours=2), now - timedelta(minutes=1)
+    rows = [_set_row(NS, "pushed", "a", 1, old), _set_row(NS, "pushed", "a", 2, new)]
+    markers = {NS: _marker(NS, old, old)}
+    _stores(monkeypatch, markers, rows)
+    read = asyncio.run(catalog_sets.read(ORG, [NS, OTHER], at_or_before=old))
+    assert [r["documents"] for r in read.rows[NS]] == [1]
+    assert read.pending == (OTHER,) and started == []
+
+
+def test_a_failed_read_names_the_namespaces_unread(
+    monkeypatch: pytest.MonkeyPatch, now: datetime, started: list[tuple[str, str]]
+) -> None:
+    noted: list[tuple[str, str]] = []
+
+    async def fails(*_a: Any, **_kw: Any) -> Any:
+        raise RuntimeError("the stats read failed")
+
+    monkeypatch.setattr(catalog_store, "newest_sets", fails)
+    monkeypatch.setattr(
+        catalog_sets.degradations, "partial", lambda op, reason, *a: noted.append((op, reason))
+    )
+    read = asyncio.run(catalog_sets.read(ORG, [NS, OTHER], at_or_before=None))
+    assert (read.unread, read.pending, started) == ((NS, OTHER), (), [])
+    assert noted == [("knowledge.catalog", "sets_unread")]
+
+
+class _Refresh:
+    """The refresh's stores: the fleet gate, the lease and the two counts."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.fleet = True
+        self.lease: object | None = object()
+        self.leases: list[tuple[str, float]] = []
+        self.before: tuple[datetime, str] | None = None
+        self.pushed = [{"tag": "archive:chat", "documents": 1000, "newest_at": NOW}]
+        self.repos = [{"tag": "repo:0123456789", "documents": 3, "newest_at": None}]
+        self.written: list[dict[str, Any]] = []
+        self.fails = False
+        self.noted: list[str] = []
+
+        async def require_stats_fleet() -> bool:
+            return self.fleet
+
+        async def take(name: str, *, ttl_s: float) -> object | None:
+            self.leases.append((name, ttl_s))
+            return self.lease
+
+        async def pushed_sets(org: str, ns: str, **kw: Any) -> Any:
+            if self.fails:
+                raise RuntimeError("the count timed out")
+            return self.pushed
+
+        async def repo_sets(org: str, ns: str, **kw: Any) -> Any:
+            return self.repos
+
+        async def newest_sets(org: str, nss: Any, **kw: Any) -> Any:
+            return {NS: self.before} if self.before else {}
+
+        async def write_stats(rows: Any) -> None:
+            self.written += [dict(r) for r in rows]
+
+        monkeypatch.setattr(catalog_sets.catalog_stats, "require_stats_fleet", require_stats_fleet)
+        monkeypatch.setattr(catalog_sets.leases, "take", take)
+        monkeypatch.setattr(catalog_store, "pushed_sets", pushed_sets)
+        monkeypatch.setattr(catalog_store, "repo_sets", repo_sets)
+        monkeypatch.setattr(catalog_store, "newest_sets", newest_sets)
+        monkeypatch.setattr(catalog_store, "write_stats", write_stats)
+        monkeypatch.setattr(
+            catalog_sets.degradations, "partial", lambda op, reason, *a: self.noted.append(reason)
+        )
+
+    def run(self) -> None:
+        asyncio.run(catalog_sets.refresh(ORG, NS))
+
+
+def test_a_refresh_keeps_the_sets_and_a_marker_naming_their_generation(
+    monkeypatch: pytest.MonkeyPatch, now: datetime
+) -> None:
+    world = _Refresh(monkeypatch)
+    world.run()
+    assert world.leases == [(f"catalog-sets:{ORG}:{NS}", catalog_sets.SETS_FRESH_S)]
+    rows = {(r["kind"], r["item_key"]): r for r in world.written}
+    assert set(rows) == {("pushed", "archive:chat"), ("repo_set", "repo:0123456789"), ("sets", "")}
+    assert {r["computed_at"] for r in world.written} == {NOW}
+    assert {(r["namespace"], r["source_id"], r["home_namespace"]) for r in world.written} == {
+        (NS, SETS_SOURCE, NS)
+    }
+    assert rows[("pushed", "archive:chat")]["documents"] == 1000
+    assert rows[("repo_set", "repo:0123456789")]["newest_at"] is None
+    marker = json.loads(rows[("sets", "")]["body"])["sets"]
+    assert marker["at"] == NOW.isoformat() and marker["digest"]
+    assert world.noted == []
+
+
+def test_an_unchanged_count_writes_the_marker_alone(
+    monkeypatch: pytest.MonkeyPatch, now: datetime
+) -> None:
+    world = _Refresh(monkeypatch)
+    world.run()
+    digest = json.loads(next(r for r in world.written if r["kind"] == "sets")["body"])["sets"]
+    earlier = now - timedelta(hours=1)
+    world.before = (earlier, json.dumps({"sets": {**digest, "at": earlier.isoformat()}}))
+    world.written.clear()
+    world.run()
+    assert [r["kind"] for r in world.written] == ["sets"]
+    assert json.loads(world.written[0]["body"])["sets"]["at"] == earlier.isoformat()
+
+
+def test_nothing_is_counted_before_the_fleet_runs_the_tables_migration(
+    monkeypatch: pytest.MonkeyPatch, now: datetime
+) -> None:
+    world = _Refresh(monkeypatch)
+    world.fleet = False
+    world.run()
+    assert (world.leases, world.written) == ([], [])
+
+
+def test_a_held_lease_counts_nothing(monkeypatch: pytest.MonkeyPatch, now: datetime) -> None:
+    world = _Refresh(monkeypatch)
+    world.lease = None
+    world.run()
+    assert len(world.leases) == 1 and world.written == []
+
+
+def test_a_failed_refresh_says_so_and_keeps_the_rows_that_stand(
+    monkeypatch: pytest.MonkeyPatch, now: datetime
+) -> None:
+    world = _Refresh(monkeypatch)
+    world.fails = True
+    world.run()
+    assert world.written == [] and world.noted == ["sets_unread"]
