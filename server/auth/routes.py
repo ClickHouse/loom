@@ -113,8 +113,8 @@ async def whoami(request: Request) -> dict[str, object]:
     subject), the flags it carries, in the shape `bots.list` answers.
     `acting_for_mode`: when the request acts for a subject, how: `strict` (it reads
     only what that subject may read, within the caller's roles) or `attribution`.
-    `ceiling`: for a bot's token, or one acting strictly, the roles that bound every
-    call (`[{"namespace", "role"}]`).
+    `ceiling`: for a bot's token, or one acting strictly, that carries namespace roles,
+    those roles, which bound every call (`[{"namespace", "role"}]`).
     `act`: the bot a delegation token reads as the person for, or the caller acting for
     the subject under the header; `delegation_id`: a delegation token's consent.
     When no token is present (auth_required=False dev mode), returns
@@ -189,7 +189,7 @@ async def whoami(request: Request) -> dict[str, object]:
         body["act"] = act
     if info.delegation_id:
         body["delegation_id"] = info.delegation_id
-    if info.subject.startswith("sa:") or acting.ceiling_bound:
+    if acting.ns_roles and (info.subject.startswith("sa:") or acting.ceiling_bound):
         body["ceiling"] = [{"namespace": ns, "role": role} for ns, role in acting.ns_roles]
     if info.ns_roles:
         body["ns_roles"] = dict(info.ns_roles)

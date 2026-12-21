@@ -145,8 +145,8 @@ def register_bot_cli(sub: Any) -> None:
     p_create.add_argument(
         "--clear-flags",
         action="store_true",
-        help="With --replace: drop the flags and attributes the bot carries that this command "
-        "leaves out",
+        help="Over a saved bot (--replace, or a disabled one of the name): drop the flags and "
+        "attributes it carries that this command leaves out",
     )
     p_create.set_defaults(func=_cmd_create)
     p_list = bot.add_parser("list", help="Every bot, active or disabled.")

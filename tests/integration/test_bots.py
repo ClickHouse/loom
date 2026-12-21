@@ -4,7 +4,8 @@ file reads and writes as `sa:<name>` on hour-long tokens, and disabling it
 ends both its current token and any new one. A bot allowed day-long tokens
 gets one when its request asks, and revoking its subject ends it at once. A read-only
 bot reads at viewer wherever it is registered, and a replace that would drop its flag is
-refused unless it clears it."""
+refused unless it clears it. A grants-only bot is answered with the flags and their
+wording `bots.list` shows."""
 
 from __future__ import annotations
 
@@ -248,3 +249,32 @@ def test_a_read_only_bot_reads_and_a_replace_keeps_its_flag_unless_cleared(
     )
     assert cleared.status_code == 200, cleared.text
     assert cleared.json()["label"] == "" and cleared.json()["flags"]["read_only"] is False
+
+
+def test_a_grants_only_bot_is_answered_with_the_flags_bots_list_shows(
+    base: str, ch_client: Any
+) -> None:
+    """Fails when `bots.create` answers a grants-only bot's flags, its maximum role or their
+    wording apart from what `bots.list` shows for it (`loom bot list` words them as both
+    do, `bot_flags.label`)."""
+    org, ns, name = unique_org("bots"), f"bot-{uuid.uuid4().hex[:6]}", f"g{uuid.uuid4().hex[:6]}"
+    _namespace(ch_client, org, ns)
+    body = {
+        "name": name,
+        "org": org,
+        "namespace_roles": [f"{ns}=admin"],
+        "generate_key": True,
+        "grants_only": True,
+        "grants_only_max_role": "writer",
+    }
+    created = _admin(base, "/v1/admin/bots.create", body, roles=["platform_admin"])
+    assert created.status_code == 200, created.text
+    answer = created.json()
+    assert answer["label"] == "grants only (max writer)"
+    assert (answer["flags"]["grants_only"], answer["flags"]["grants_only_max_role"]) == (
+        True,
+        "writer",
+    )
+    listing = _admin(base, "/v1/admin/bots.list", {}, roles=["platform_admin"]).json()["bots"]
+    [listed] = [b for b in listing if b["name"] == name]
+    assert (listed["flags"], listed["label"]) == (answer["flags"], answer["label"])

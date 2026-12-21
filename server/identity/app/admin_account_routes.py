@@ -267,8 +267,9 @@ class BotInput(_Input):
     # Where a person who answers its consent link is sent back; https, matched exactly.
     redirect_uris: list[str] = Field([], max_length=10)
     replace: bool = False
-    # With replace: drop the flags and attributes the saved bot carries that this body
-    # leaves out, which a replace otherwise refuses.
+    # Over a saved bot (replace, or a disabled one of the name): drop the flags and
+    # attributes it carries that this body leaves out, which a save over it otherwise
+    # refuses.
     clear_flags: bool = False
 
 

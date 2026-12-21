@@ -541,9 +541,11 @@ async def authorize(
 
 
 def bot_flags_gate(op: Operation, auth: AuthInfo, target: Target, *, transport: str) -> None:
-    """A grants-only bot's answer, before anything is read or provisioned for the call:
-    a content read refused as a missing namespace, any other op 403 `grants_only`
-    (`bot_flags.refusal`). Raised before `authorize_op`, so no next step is added."""
+    """A grants-only bot's answer, before anything is read or provisioned for the call
+    (`bot_flags.refusal`): the grant ops pass to their own checks, the person erasure's
+    ops are refused 403 `grants_only` by name, a content read as a missing namespace, and
+    every other op 403 `grants_only`. Raised before `authorize_op`, so no next step is
+    added."""
     refused = bot_flags.refusal(auth, op, target.org or auth.org, target.namespace)
     if refused is None:
         return
