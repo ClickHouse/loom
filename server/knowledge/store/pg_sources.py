@@ -159,7 +159,7 @@ async def coverage_rows(org: str, namespaces: Sequence[str], *, limit: int) -> l
 
 
 async def org_page(
-    org: str, after: tuple[str, str], scope: pg.Scope, *, limit: int
+    org: str, scope: pg.Scope, after: tuple[str, str], *, limit: int
 ) -> list[dict[str, Any]]:
     """The org's active rows past `after` by (namespace, name), `limit` at most, in the
     namespaces `scope` admits, but for a mirror's or an inactive namespace's

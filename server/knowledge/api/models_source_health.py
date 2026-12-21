@@ -19,8 +19,8 @@ LIST_ORG_PAGE_MAX = 200  # not a setting: a wire bound clients validate against
 
 class SourceListOrgInput(BaseModel):
     """Every source of the org in the namespaces you read, a page at a time, for an org
-    admin: each document source's sync state, last sync, bound and upstream rate, or each
-    live registration's breaker and outcomes over the last day."""
+    admin. A synced row is a document source's sync state, last sync, bound and upstream
+    rate; a live row is a live registration's breaker and its outcomes over the last day."""
 
     org: str = Field(min_length=1, max_length=128)
     # synced: the document sources; live: the live registrations with a leg in the last
@@ -33,8 +33,12 @@ class SourceListOrgInput(BaseModel):
 
 
 class OrgSourceRow(BaseModel):
+    # The namespace the source is registered in.
     namespace: str
+    # The source's name, unique in its namespace.
     name: str
+    # What it reads, as `knowledge.source.list` names it: gdrive, slack, ...; a worker's
+    # registration reads `mcp`.
     kind: str
     # How current its copies are: the state coverage and the catalogue card show.
     state: SourceState = "unknown"
@@ -52,8 +56,11 @@ class OrgSourceRow(BaseModel):
 
 
 class OrgLiveRow(BaseModel):
+    # The namespace the live source is registered in.
     namespace: str
+    # The live source's name, unique in its namespace.
     name: str
+    # The engine its legs query, such as clickhouse.
     engine: str
     # open when any live process's breaker is open, half_open when any is probing.
     breaker: Literal["closed", "open", "half_open"]

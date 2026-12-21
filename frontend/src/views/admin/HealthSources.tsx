@@ -252,19 +252,28 @@ function NamespaceSources({ org }: { org: string }) {
   // Each namespace whose last read failed, with its error.
   const [failed, setFailed] = useState<Record<string, unknown>>({});
   const [readAt, setReadAt] = useState("");
-  // One controller for the tab's life: leaving it drops every read still in flight.
-  const alive = useRef<AbortController | null>(null);
+  // Each namespace's latest read: a newer read of a namespace (a poll, Retry, Show more)
+  // aborts the one before, so a late answer never overwrites a newer one. Leaving the tab
+  // aborts them all.
+  const inFlight = useRef(new Map<string, AbortController>());
   useEffect(() => {
-    const ctl = new AbortController();
-    alive.current = ctl;
-    return () => ctl.abort();
+    const held = inFlight.current;
+    return () => {
+      for (const ctl of held.values()) ctl.abort();
+    };
   }, []);
 
   const read = useCallback(
     (spaces: string[]) => {
-      const signal = alive.current?.signal;
-      void Promise.all(spaces.map((namespace) => readNamespace(org, namespace, signal))).then((results) => {
-        if (signal?.aborted) return;
+      const sent = spaces.map((namespace) => {
+        inFlight.current.get(namespace)?.abort();
+        const ctl = new AbortController();
+        inFlight.current.set(namespace, ctl);
+        return readNamespace(org, namespace, ctl.signal).then((r) => ({ ...r, signal: ctl.signal }));
+      });
+      void Promise.all(sent).then((answers) => {
+        const results = answers.filter((r) => !r.signal.aborted);
+        if (!results.length) return;
         setReads((held) => {
           const next = { ...held };
           for (const r of results) if (r.read) next[r.namespace] = r.read;

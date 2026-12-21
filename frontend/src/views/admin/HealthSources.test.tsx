@@ -540,4 +540,32 @@ describe("HealthSources for a namespace admin", () => {
     expect(line.closest("[role=status]")).toHaveTextContent("Request id req-9.");
     expect(screen.queryByRole("alert")).toBeNull();
   });
+
+  // Fails when a namespace's older read, answering last, overwrites its newer answer.
+  it("keeps a namespace's latest answer when an older read of it fails later", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    asNamespaceAdmin(["team-a", "team-b"]);
+    const down = () => new ApiError({ status: 503, code: "", message: "" });
+    let late: (e: unknown) => void = () => {};
+    let reads = 0;
+    vi.mocked(listKnowledgeSources).mockImplementation((id) => {
+      if (id.namespace === "team-a") return Promise.resolve({ sources: [entry("handbook", {})], enabled: true });
+      reads += 1;
+      if (reads === 1) return Promise.reject(down());
+      // The poll's read of team-b, answered after Retry's.
+      if (reads === 2) return new Promise((_, reject) => (late = reject));
+      return Promise.resolve({ sources: [entry("faq", {})], enabled: true });
+    });
+    vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
+    render(<HealthSources />);
+    await screen.findByText(/couldn't read the sources of team-b/);
+    await tick();
+    await waitFor(() => expect(reads).toBe(2));
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await rowOf("Synced sources", "faq");
+    await act(async () => late(down()));
+    await rowOf("Synced sources", "handbook");
+    expect(screen.queryByText(/couldn't read the sources/)).toBeNull();
+    expect(screen.getByText("faq")).toBeInTheDocument();
+  });
 });

@@ -1689,7 +1689,7 @@ A namespace's document sources, each with its sync state and who reads its copie
 
 ## `knowledge.source.list_org`
 
-Every source of the org in the namespaces you read, a page at a time, for an org admin: each document source's sync state, last sync, bound and upstream rate, or each live registration's breaker and…
+Every source of the org in the namespaces you read, a page at a time, for an org admin.
 
 `POST /v1/knowledge.source.list_org` · not served over MCP · role `org_admin` · idempotent, no replay · experimental
 

@@ -18,14 +18,15 @@ on every page, so a cursor shows nothing the caller's scope does not.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from collections import Counter
 from collections.abc import Iterable
+from typing import cast
 
 from server.auth import authz, context
 from server.core import ch
+from server.core.background import gather_or_cancel
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
@@ -52,7 +53,14 @@ _OP = "knowledge.source.list_org"
 _START = ("", "")
 # A page's rows and the (namespace, name) of its last when more follow.
 _Page = tuple[SourceListOrgOutput, tuple[str, str] | None]
-# A breaker's states, the one a live row shows first.
+# What a synced page reads at once: its sync states, its budgets (None when unread), then
+# whether the caller administers each of its namespaces.
+_PageReads = tuple[
+    dict[tuple[str, str], dict[str, str]],
+    dict[str, sync_health.RateState] | None,
+    *tuple[bool, ...],
+]
+# Breaker states, worst first: a merged live row keeps the worst one.
 _BREAKER_ORDER = ("open", "half_open", "closed")
 
 
@@ -93,12 +101,14 @@ async def _synced_page(
     if not rows:
         return SourceListOrgOutput(), None
     spaces = sorted({s.namespace for s in rows})
-    states, rates, checks = await asyncio.gather(
-        store.read_states_of(org, {(s.namespace, s.name): s.source_id for s in rows}),
-        # A connected source's budget is its owner's account connection's: read for none here.
-        sync_health.read_rates(org, [s for s in rows if s.credential_mode != "connected"], _OP),
-        asyncio.gather(
-            *(authz.row_in_scope(org, ns, Role.ADMIN, hides_answer=False) for ns in spaces)
+    # A failed state read fails the call, and stops the others: none outlives the answer.
+    states, rates, *checks = cast(
+        _PageReads,
+        await gather_or_cancel(
+            store.read_states_of(org, {(s.namespace, s.name): s.source_id for s in rows}),
+            # A connected source's budget is its owner's account connection's: none read here.
+            sync_health.read_rates(org, [s for s in rows if s.credential_mode != "connected"], _OP),
+            *(authz.row_in_scope(org, ns, Role.ADMIN, hides_answer=False) for ns in spaces),
         ),
     )
     now = utc_now()
@@ -141,9 +151,12 @@ async def _live_page(
         degradations.partial(_OP, "live_unread", type(e).__name__)
         return SourceListOrgOutput(), None
     names = sorted({leg.namespace for leg in legs})
-    kept, inactive = await asyncio.gather(
-        context.admitted(scope, names),
-        store.inactive_namespaces([(org, ns) for ns in names]),
+    kept, inactive = cast(
+        tuple[list[str], set[tuple[str, str]]],
+        await gather_or_cancel(
+            context.admitted(scope, names),
+            store.inactive_namespaces([(org, ns) for ns in names]),
+        ),
     )
     shown = set(kept) - {ns for _, ns in inactive}
     rows = [

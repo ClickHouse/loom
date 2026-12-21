@@ -84,7 +84,8 @@ async def page(
 async def resolve(org: str, ids: Sequence[UUID], *, scope: pg.Scope | None) -> None:
     """The active failures among `ids` resolved, within the caller's scope."""
     args = pg.Args(org, list(ids))
-    scoped = "".join(f" AND {term}" for term in (scope.pg_terms(args) if scope else []))
+    terms = scope.pg_terms(args) if scope is not None else []
+    scoped = "".join(f" AND {term}" for term in terms)
     await pg.execute(_RESOLVE.format(scope=scoped), *args.values)
 
 

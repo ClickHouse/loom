@@ -1,9 +1,10 @@
 """`knowledge.source.list_org` over fakes of its reads: pages bound to (op, org, rows), each
 row's state, last sync and bound as `sync_health.health_rows` judges them, the rate as
 `rate_view` shows it, the error a namespace's readers are shown, a page's state, budget
-and admin reads run at once, a budget or live read that fails reads null or empty with a
-degraded note, and a live page keeps one row per name in the active namespaces. The
-statement pages on (namespace, name) in one order. CH-free."""
+and admin reads run at once and a read that fails the call stops the others, a budget or
+live read that fails reads null or empty with a degraded note, and a live page keeps one
+row per name in the active namespaces. The statement pages on (namespace, name) in one
+order. CH-free."""
 
 from __future__ import annotations
 
@@ -356,6 +357,55 @@ async def test_a_page_reads_its_states_budgets_and_admin_checks_at_once(world: W
     assert [r.can_retry for r in out.sources] == [False, True, False]
     assert world.overlapped
     assert world.most == {"states", "rates", "admin:a", "admin:b", "admin:c"}
+
+
+async def test_a_failed_state_read_stops_the_page_s_other_reads(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.sources = [_source(ns, "x") for ns in ("a", "b")]
+    stopped: list[str] = []
+
+    async def hangs(name: str) -> bool:
+        try:
+            return await asyncio.Event().wait()
+        finally:
+            stopped.append(name)
+
+    async def fails(org: str, sources: Any) -> Any:
+        await asyncio.sleep(0)
+        raise TimeoutError("states")
+
+    monkeypatch.setattr(store, "read_states_of", fails)
+    monkeypatch.setattr(sync_health, "rate_states", lambda org, sources: hangs("rates"))
+    monkeypatch.setattr(authz, "row_in_scope", lambda org, ns, *a, **k: hangs(f"admin:{ns}"))
+    with pytest.raises(TimeoutError):
+        await _list()
+    # Stopped before the call failed, not left running past its answer.
+    assert sorted(stopped) == ["admin:a", "admin:b", "rates"]
+
+
+async def test_a_failed_scope_check_stops_the_live_page_s_directory_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.legs = [_leg("a", "warehouse")]
+    stopped: list[str] = []
+
+    async def fails(scope: Any, names: Any) -> list[str]:
+        await asyncio.sleep(0)
+        raise TimeoutError("scope")
+
+    async def hangs(pairs: Any) -> set[tuple[str, str]]:
+        try:
+            await asyncio.Event().wait()
+            return set()
+        finally:
+            stopped.append("inactive")
+
+    monkeypatch.setattr(context, "admitted", fails)
+    monkeypatch.setattr(store, "inactive_namespaces", hangs)
+    with pytest.raises(TimeoutError):
+        await _list(rows="live")
+    assert stopped == ["inactive"]
 
 
 async def test_the_answer_is_an_envelope_with_no_unread_count(world: World) -> None:

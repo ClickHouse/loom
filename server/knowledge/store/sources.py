@@ -1888,7 +1888,7 @@ async def org_sources_page(
     name) after `after`; ("", "") starts at the first. Every mirror is out of every scope;
     an inactive namespace's sources are left out."""
     if pg.enabled():
-        rows = await pg_sources.org_page(org, after, scope, limit=limit)
+        rows = await pg_sources.org_page(org, scope, after, limit=limit)
         return [_source(r) for r in rows]
     found = await (ch or _default_client()).query_all(
         _org_page_sql(scope.where),
