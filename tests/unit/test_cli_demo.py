@@ -266,6 +266,25 @@ def test_demo_on_a_server_with_no_llm_prints_hits_and_says_why(repo: Path, serve
     assert "synthesis needs a real LLM" not in out
 
 
+@pytest.mark.parametrize(
+    ("fake_llm", "health", "label"),
+    [
+        (True, {}, "fake"),
+        (False, {"llm_jobs_enabled": False, "llm_model": ""}, "none"),
+        (False, {}, "gpt-4o-mini"),
+    ],
+    ids=["fake", "none", "model"],
+)
+def test_the_first_line_names_the_llm_the_server_runs(
+    repo: Path, serve, capsys, fake_llm: bool, health: dict[str, Any], label: str
+) -> None:
+    serve(fake_llm=fake_llm, health=health)
+    assert demo._cmd_demo(_args(search_only=True)) == 0
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first.startswith("→ ") and " org=dev namespace=local token=" in first
+    assert first.endswith(f" llm={label}")
+
+
 # ---- errors are actionable ---------------------------------------------------------------------
 
 
