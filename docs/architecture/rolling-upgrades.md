@@ -13236,7 +13236,7 @@ in ClickHouse as before.
      `tests/integration/test_decision_review.py` check N's side; the mixed-version gate
      does not check this rule.
 
-594. **Searches by source, by creation date and with no query word** (no migration;
+604. **Searches by source, by creation date and with no query word** (no migration;
      wire change; `search_pages.store_page`). N's `search.query` and `knowledge.search`
      take `sources`, `kinds` and `date`, and `search.query` takes `order` and an empty
      `query`. N-1 names the three fields and `order` in `ignored_args` and searches
@@ -13416,7 +13416,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `order: "recent"` in `hybrid` mode lexical, naming the mode in `applied`, where such a
   base build refuses both; such a base build answers this build's page of a search by date
   `page_expired` with no hits, and refuses its page of a listing with no word on `query`
-  (`search_filters_across`, rule 594; a base build that knows the fields answers as this
+  (`search_filters_across`, rule 604; a base build that knows the fields answers as this
   build does);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
