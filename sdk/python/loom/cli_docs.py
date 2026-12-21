@@ -994,7 +994,8 @@ async def one_repository(agent: Agent, ref: str) -> dict[str, Any] | None:
 
 async def repository(agent: Agent, ref: str, *, cmd: str) -> dict[str, Any]:
     """The trunk row of the one repository `ref` names; an unknown or unreadable one, or a
-    reference that names several, ends the command with a line that names it as
+    reference that names several, ends the command with a line that names it by what
+    the server was asked by: its host and path (`_checkout.host_and_path`), else as
     `sent_reference` gives it. A reference the server was not asked for (`_names_none`,
     `_checkout.unnamed`) ends it with a line that holds none of the value."""
     rows = await repositories(agent, ref)
@@ -1003,7 +1004,7 @@ async def repository(agent: Agent, ref: str, *, cmd: str) -> dict[str, Any]:
     if _names_none(ref):
         warn("cli.repo_not_named", cmd=cmd)
         raise Stop(EXIT_FAILED)
-    shown = sent_reference(ref, cmd=cmd)
+    shown = _checkout.host_and_path(ref) or sent_reference(ref, cmd=cmd)
     if rows:
         names = ", ".join(r["namespace"] for r in rows)
         warn("cli.repo_ambiguous", cmd=cmd, ref=shown, names=names)

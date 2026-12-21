@@ -551,6 +551,58 @@ def test_a_file_of_a_checkout_whose_owner_holds_a_colon_is_its_repositorys_docum
     assert [b["repo"] for b in server.sent("code.repos")] == [COLON_OWNER]
 
 
+# A remote of that repository with a login. A command that sends one text for the server
+# to resolve sends such a remote nowhere: its host and path holds a `:` after its host,
+# and as read it holds an `@`.
+COLON_OWNER_REMOTE = "git@git.example:acme:team/api.git"
+SEEN = ("--document", "--seen", "a1b2c3d", "--note", "x")
+BY_COLON_OWNER_REMOTE = [
+    ("check", "--local", "docs"),  # the origin of the checkout
+    ("check", "--repo", COLON_OWNER_REMOTE),
+    ("enable", "--repo", COLON_OWNER_REMOTE),
+    ("confirm", "docs/auth.md", "--repo", COLON_OWNER_REMOTE, *SEEN),
+]
+
+
+@pytest.mark.parametrize(
+    "command", BY_COLON_OWNER_REMOTE, ids=["origin", "check", "enable", "document"]
+)
+@pytest.mark.parametrize(
+    ("rows", "said"),
+    [
+        ([], "{ref}: unknown to this server, or you cannot read it"),
+        (
+            [OWN, {**OWN, "namespace": "code-team", "primary_namespace": "code-team"}],
+            "{ref} names more than one repository (code-acme-team-api, code-team); "
+            "name one by its code namespace",
+        ),
+    ],
+    ids=["unknown", "several"],
+)
+def test_a_lookup_that_finds_no_single_repository_names_the_host_and_path_it_asked_by(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: tuple[str, ...],
+    rows: list[dict[str, Any]],
+    said: str,
+) -> None:
+    """Fails when a command that asked `code.repos` for a remote whose host and path
+    holds a `:` after its host, given as `--repo` or read from the checkout's origin,
+    says the reference names no repository where the server lists none or several for
+    it, or names the repository otherwise than by the host and path it asked by."""
+    root = tmp_path / "api"
+    checkout(root, COLON_OWNER_REMOTE, {"docs/auth.md": "# Auth\n"})
+    monkeypatch.chdir(root)
+    terminal(monkeypatch)
+    server = wired(Keyed(rows))
+    code, out, err = docs(capsys, *command)
+    assert [b["repo"] for b in server.sent("code.repos")] == [COLON_OWNER]
+    line = f"loom docs {command[0]}: {said.format(ref=COLON_OWNER)}\n"
+    assert (code, out, err) == (2, "", line)
+
+
 def test_owner_name_states_no_host_and_names_every_repository_of_that_name(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
