@@ -1947,18 +1947,20 @@ async def _delete_namespace_pages(
 # spellings) -> the rows deleted or cleared.
 _UserErase = Callable[[Any, str, Sequence[Mapping[str, Any]], set[str]], Awaitable[int]]
 
-# A user's page reads its rows through the GIN index on `person_keys` alone, planned with
-# the user's keys. A generic plan's fixed estimate for `&&` cannot tell a user named on a
-# hundred rows from one named on most of the org, and for a user named on a few percent of
-# the table a custom plan scans the table, or with the table scan off the org's primary-key
-# range, under the LIMIT: a cost that grows with the table or the org rather than with the
-# user's rows. The index read grows with the user's rows, those earlier pages cleared
-# included until a vacuum drops them. The scans are back on for the page's writes, which
-# find their rows by primary key; each setting ends with the page's transaction. The residue
-# census and the count of a user's later writes (`pg_written_after`) count a user's rows by
-# a name they hold under the same settings (`_count_named`), through `person_keys` or
-# through the index on who wrote them (`_BY_ACTOR`).
-_INDEX_ALONE = (
+# A user's page reads its rows through a bitmap read of the GIN index on `person_keys`,
+# planned with the user's keys: the settings turn off the table scan and every index scan
+# but the bitmap one, an index-only scan included. A generic plan's fixed estimate for `&&`
+# cannot tell a user named on a hundred rows from one named on most of the org, and for a
+# user named on a few percent of the table a custom plan scans the table, or with the table
+# scan off the org's primary-key range, under the LIMIT: a cost that grows with the table or
+# the org rather than with the user's rows. The bitmap read grows with the user's rows,
+# those earlier pages cleared included until a vacuum drops them. The scans are back on for
+# the page's writes, which find their rows by primary key; each setting ends with the page's
+# transaction. The residue census and the count of a user's later writes
+# (`pg_written_after`) count a user's rows by a name they hold under the same settings
+# (`_count_named`), through a bitmap read of `person_keys` or of the index on who wrote them
+# (`_BY_ACTOR`).
+_BITMAP_READ = (
     "SELECT set_config('plan_cache_mode', 'force_custom_plan', true), "
     "set_config('enable_seqscan', 'off', true), set_config('enable_indexscan', 'off', true)"
 )
@@ -1968,10 +1970,10 @@ _SCANS_BACK = (
 
 
 async def _count_named(conn: Any, sql: str, *args: Any) -> int:
-    """`sql`, a count of a user's rows found by a name they hold, read through an index
-    alone (`_INDEX_ALONE`), in a transaction of its own that ends the settings."""
+    """`sql`, a count of a user's rows found by a name they hold, through a bitmap read of
+    an index (`_BITMAP_READ`), in a transaction of its own that ends the settings."""
     async with conn.transaction():
-        await conn.execute(_INDEX_ALONE)
+        await conn.execute(_BITMAP_READ)
         return int(await conn.fetchval(sql, *args) or 0)
 
 
@@ -1991,7 +1993,7 @@ async def _delete_user_pages(
         while True:
             async with conn.transaction():
                 await _lock_alone(conn, lock_key, org)
-                await conn.execute(_INDEX_ALONE)
+                await conn.execute(_BITMAP_READ)
                 read = await conn.fetch(page, org, keys, limit)
                 await conn.execute(_SCANS_BACK)
                 kept = _cut(read)
@@ -3876,6 +3878,23 @@ def _label_actors(spellings: Sequence[str]) -> list[str]:
     return [a for a in label_actors(spellings) if not pg.unstorable(a)]
 
 
+def _names_held(org: str, spellings: Sequence[str], param: str) -> dict[str, tuple[str, list[str]]]:
+    """Each table a user step reaches by a name its rows hold rather than by user_id, with
+    the condition that finds the user's rows by the names bound as `param` and those names:
+    who wrote the row (`_BY_ACTOR`) or any name the row holds (`_BY_PERSON`). A table for
+    which no name can be stored is left out."""
+    actors = _label_actors(spellings)
+    keys = person_keys(org, (s for s in spellings if not pg.unstorable(s)))
+    out: dict[str, tuple[str, list[str]]] = {}
+    if actors:
+        for table, column in _BY_ACTOR.items():
+            out[table] = (f"{column} = ANY({param}::text[])", actors)
+    if keys:
+        for table in _BY_PERSON:
+            out[table] = (f"person_keys && {param}::text[]", keys)
+    return out
+
+
 # The Postgres heads the in-use check reads in place of their ClickHouse mirrors'
 # `namespace_census.STATE_TABLES` legs (a mirror's read would wait on the org's deliveries
 # of it), each with the condition of a row a later owner of the name would inherit and the
@@ -4075,28 +4094,13 @@ async def _residue_no_user_id_finds(conn: Any, org: str, names: list[str]) -> di
     """A user scope's rows that no user id finds, as the user's steps take them: the org's
     curator drafts whose report is gone, whatever the user id (a candidate has no user
     column), and the rows written by the user (`_BY_ACTOR`) or that name the user
-    (`_BY_PERSON`) under any spelling."""
+    (`_BY_PERSON`) under any spelling (`_names_held`)."""
     out = {
         "pg:loom.learning_candidates": sum([len(page) async for page in _orphan_drafts(conn, org)])
     }
-    actors = _label_actors(names)
-    if actors:
-        for table, column in _BY_ACTOR.items():
-            out["pg:" + table] = await _count_named(
-                conn,
-                f"SELECT count(*) FROM {table} WHERE org = $1 AND {column} = ANY($2::text[])",
-                org,
-                actors,
-            )
-    keys = person_keys(org, names)
-    if keys:
-        for table in _BY_PERSON:
-            out["pg:" + table] = await _count_named(
-                conn,
-                f"SELECT count(*) FROM {table} WHERE org = $1 AND person_keys && $2::text[]",
-                org,
-                keys,
-            )
+    for table, (held, bound) in _names_held(org, names, "$2").items():
+        sql = f"SELECT count(*) FROM {table} WHERE org = $1 AND {held}"
+        out["pg:" + table] = await _count_named(conn, sql, org, bound)
     return out
 
 
@@ -4360,18 +4364,13 @@ def _written_by_name(
     org: str, tables: Sequence[tuple[str, str]], spellings: Sequence[str]
 ) -> list[tuple[str, list[str]]]:
     """The statement counting each of `tables`, (table, write time) pairs a user step
-    reaches by a name its rows hold rather than by user_id, written after $2, and the names
-    it binds as $3: who wrote the row (`_BY_ACTOR`) or any name the row holds
-    (`_BY_PERSON`). A table for which no name can be stored has none."""
-    actors = _label_actors(spellings)
-    keys = person_keys(org, (s for s in spellings if not pg.unstorable(s)))
+    reaches by a name its rows hold rather than by user_id (`_names_held`), written after
+    $2, and the names it binds as $3. A table for which no name can be stored has none."""
+    named = _names_held(org, spellings, "$3")
     out = []
     for table, at in tables:
-        if table in _BY_ACTOR:
-            names, held = actors, f"{_BY_ACTOR[table]} = ANY($3::text[])"
-        else:
-            names, held = keys, "person_keys && $3::text[]"
-        if names:
+        if table in named:
+            held, names = named[table]
             sql = f"SELECT count(*) FROM {table} WHERE org = $1 AND {held} AND {at} > $2"
             out.append((sql, names))
     return out

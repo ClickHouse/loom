@@ -607,7 +607,7 @@ and the newest results are read there with sequential consistency.
   `schema_checks.scrub`, which still reach the results, and a Postgres restore runs it
   again from the erasure ledger. The residue census and `loom reconcile` count a user's
   definitions as the step finds them, by the user's spellings as `actor` whatever the
-  user id, through the index on `(org, actor)` alone.
+  user id, through a bitmap read of the index on `(org, actor)`.
 - The first boot copies each attached target's newest ClickHouse definition into
   Postgres before the process serves, a page of 1,000 rows at a time read with
   sequential reads (step `heads_copied:knowledge_schema_checks`,

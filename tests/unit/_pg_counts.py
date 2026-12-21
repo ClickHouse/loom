@@ -58,7 +58,7 @@ def counting(monkeypatch: pytest.MonkeyPatch) -> CountConn:
     return conn
 
 
-def on_an_index_alone(count: str, *args: Any) -> Asked:
+def on_a_bitmap_read(count: str, *args: Any) -> Asked:
     """What a count of a user's rows by a name they hold sends: `count` alone in a
-    transaction, under the settings that read it through an index alone."""
-    return [("BEGIN", ()), (steps_pg._INDEX_ALONE, ()), (count, args), ("COMMIT", ())]
+    transaction, under the settings that force a bitmap read of an index."""
+    return [("BEGIN", ()), (steps_pg._BITMAP_READ, ()), (count, args), ("COMMIT", ())]

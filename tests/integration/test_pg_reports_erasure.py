@@ -468,11 +468,11 @@ FROM generate_series(1, 100000) AS i,
 async def test_a_users_page_reads_only_the_reports_that_name_the_user(
     admin: Any, every: int
 ) -> None:
-    """Planned with the user's keys under the step's settings, it reads the GIN index alone:
-    over 100,000 reports of which every `every`th names the user, and 100,000 of another org
-    filed under the same user id, the index reads the user's rows and the page up to its row
-    bound. On a user named on a quarter of the table, a custom plan alone scans the
-    table."""
+    """Planned with the user's keys under the step's settings, it is a bitmap read of the
+    GIN index: over 100,000 reports of which every `every`th names the user, and 100,000 of
+    another org filed under the same user id, the index reads the user's rows and the page
+    up to its row bound. On a user named on a quarter of the table, a custom plan alone
+    scans the table."""
     org, other_org = unique_org("pg-reports"), unique_org("pg-reports")
     at = NOW.replace(tzinfo=UTC)
     await admin.execute(_SEED_MANY, org, "-", every, at)
@@ -483,7 +483,7 @@ async def test_a_users_page_reads_only_the_reports_that_name_the_user(
     statement = (steps_pg._REPORTS_USER_PAGE, (org, keys, limit))
     # a session of its own, as the plan sets session state
     async with pg.dedicated() as conn, conn.transaction():
-        await conn.execute(steps_pg._INDEX_ALONE)
+        await conn.execute(steps_pg._BITMAP_READ)
         nodes = await plan_nodes(conn, statement, "force_custom_plan")
     assert [n["Node Type"] for n in nodes] == ["Limit", "Bitmap Heap Scan", "Bitmap Index Scan"]
     _, heap, scan = nodes
@@ -497,10 +497,10 @@ async def test_a_users_counts_read_only_the_reports_that_name_the_user(
     admin: Any, monkeypatch: pytest.MonkeyPatch, every: int
 ) -> None:
     """The census and the failover guard count a user's reports as a page reads them,
-    through the GIN index alone: over 100,000 reports of which every `every`th names the
-    user, and 100,000 of another org filed under the same user id, the index reads the
-    user's rows. On a user named on every report of the org, a custom plan alone scans the
-    table."""
+    through a bitmap read of the GIN index: over 100,000 reports of which every `every`th
+    names the user, and 100,000 of another org filed under the same user id, the index reads
+    the user's rows. On a user named on every report of the org, a custom plan alone scans
+    the table."""
     org, other_org = unique_org("pg-reports"), unique_org("pg-reports")
     at = NOW.replace(tzinfo=UTC)
     await admin.execute(_SEED_MANY, org, "-", every, at)

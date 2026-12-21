@@ -682,11 +682,11 @@ def test_the_erasers_take_the_org_s_lock_exclusive_before_they_change_a_row(
 def test_a_user_scope_counts_the_definitions_by_who_wrote_them(
     session: _Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The residue and a failover reconcile's later writes count the rows whose actor is
-    one of the user's label spellings, which the user step rewrites: a schema check's
-    `user_id` is always '-'. Both read through an index alone, as the counts by
-    `person_keys` do, and a user id Postgres cannot store is still counted through the
-    user's other spellings."""
+    """The residue and a failover reconcile's later writes count the rows whose actor is one
+    of the user's label spellings, which the user step rewrites: a schema check's `user_id`
+    is always '-'. Both are bitmap reads of an index, as the counts by `person_keys` are,
+    and a user id Postgres cannot store is still counted through the user's other
+    spellings."""
     after = datetime(2026, 1, 1, tzinfo=UTC)
     written = asyncio.run(
         steps_pg.pg_written_after(
@@ -700,7 +700,7 @@ def test_a_user_scope_counts_the_definitions_by_who_wrote_them(
         "AND actor = ANY($3::text[]) AND at > $2"
     )
     assert args == (ORG, after, label_actors(["bo"]))
-    assert session.sql.pop() == (steps_pg._INDEX_ALONE, ())
+    assert session.sql.pop() == (steps_pg._BITMAP_READ, ())
     asyncio.run(
         steps_pg.pg_written_after(ORG, "namespace", ["a"], after, {"pg_schema_checks.erase"})
     )
@@ -720,4 +720,4 @@ def test_a_user_scope_counts_the_definitions_by_who_wrote_them(
         )
         assert residue["pg:loom.knowledge_schema_checks"] == 2
         assert [s for s in session.sql if "loom.knowledge_schema_checks" in s[0]] == [count]
-        assert session.sql[session.sql.index(count) - 1] == (steps_pg._INDEX_ALONE, ())
+        assert session.sql[session.sql.index(count) - 1] == (steps_pg._BITMAP_READ, ())
