@@ -40,7 +40,10 @@ SHARED_FIELDS: dict[str, str] = {
 # On both inputs, with no read-back: how the call itself runs.
 REQUEST_OPTIONS = frozenset({"dry_run", "preview_sha256"})
 # A namespace's own setting, which a collection does not take, with why.
-NAMESPACE_ONLY: dict[str, str] = {}
+NAMESPACE_ONLY: dict[str, str] = {
+    "classification": "restricts a namespace to callers with a direct grant there and a token "
+    "that names it; a collection is opened only by grants already",
+}
 # A field set on both that the settings dialogs show no row for, with why.
 NO_ROW: dict[str, str] = {
     "archived_down_rank_factor": "a search tuning factor set with `loom call`; the dialogs "

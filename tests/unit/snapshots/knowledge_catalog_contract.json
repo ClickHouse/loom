@@ -32,6 +32,13 @@
       "type": "boolean",
       "required": false
     },
+    "include_per_item": {
+      "type": "boolean | const | null",
+      "required": false,
+      "enum": [
+        "own"
+      ]
+    },
     "kinds": {
       "type": "array<string>",
       "required": false
@@ -85,6 +92,10 @@
     "applied[].field": {
       "type": "string",
       "required": true
+    },
+    "applied[].left_out": {
+      "type": "integer | null",
+      "required": false
     },
     "applied[].reason": {
       "type": "null | string",

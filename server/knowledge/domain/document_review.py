@@ -222,6 +222,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
             "knowledge.source.worker_resources",
             "knowledge.source.worker_preview",
             "knowledge.source.worker_assign_preview",
+            "knowledge.source.list_org",
             "knowledge.legal_hold.list",
             "knowledge.legal_hold.get",
         ),
