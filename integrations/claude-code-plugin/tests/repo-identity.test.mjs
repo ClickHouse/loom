@@ -275,6 +275,21 @@ test("a reference names the host/owner/name and the id the server derives from i
   }
 });
 
+test("the text a value of the shared table reduces to reads as itself", () => {
+  // A reference as typed, as read, and each one of the section of identities.
+  const values = [...new Set([...REFERENCE_ROWS.flat(), ...IDENTITIES.map(([reference]) => reference)])];
+  assert.ok(values.length > 150);
+  for (const value of values) {
+    const parts = identityParts(value);
+    const shown = JSON.stringify(value);
+    // Its host and path, and the first three parts of it: the `host/owner/name`.
+    // A first part that holds a `:` outside a host in brackets would read as a
+    // host and a port, or as a host and a path: such a value has no identity.
+    assert.deepEqual(identityParts(parts.join("/")), parts, shown);
+    assert.deepEqual(identityParts(parts.slice(0, 3).join("/")), parts.slice(0, 3), shown);
+  }
+});
+
 test("identityParts gives every part of a reference with an identity, and none of one without", () => {
   // Every part, not the first three: one past them decides too.
   assert.deepEqual(identityParts("https://git.example/acme/api/tree/main"), [

@@ -587,6 +587,11 @@ flowchart TD
   each source's sync turn still running (up to 30 seconds in all; a turn still running
   fails the step with `OVERLOADED`, and `erasure_recovery` retries the saga), so no sync
   writes back a document or a mined decision after the later steps erase them.
+- **Running transcriptions are cut and counted.** Right after the sources stop,
+  `media_jobs.cut` counts the scope's audio and video jobs that wait for or run their
+  transcription, its mirrors' too, as its `rows_affected`. The step that deletes the jobs
+  then cuts each running call within 15 seconds, and the call books nothing ([transcription
+  jobs](../../architecture/document-extraction.md#transcription-jobs)).
 - **Code links wait for the link worker.** `code_links.delete` takes the code-link
   worker's queue lease, so no pass publishes a cursor it read before the erasure: across
   hosts with Keeper, within one process without it. It waits up to 15 minutes for a pass
@@ -1208,7 +1213,9 @@ answers, per namespace:
 - one line per mirror of per-item sources (a Google Drive source shared per file, a
   source assigned to a worker with `access: mirrored`, or one switched to `namespace`
   while the copies it left in the mirror wait to be retired): a person erasure leaves
-  those copies, and removing the source or erasing the namespace removes them;
+  those copies, and removing the source or erasing the namespace removes them. The line
+  names a switched source in `retiring`: its copies are being retired by the switch and
+  need no action;
 - names the person may appear under, with a count and a sample turn, never a bot's;
 - titles that name the person, and the decisions that quote them, or name them without
   quoting them, and how many mentions by other speakers there are;
@@ -1224,6 +1231,13 @@ need an org admin. Over more such namespaces in the admin's view than
 `erasure_preview_org_max_namespaces` (100,000 by default), `["*"]` is refused 422
 `preview_org_too_large`, naming and counting none: preview named namespaces, 500 at a
 time, or ask a platform admin to raise the setting.
+A namespace is answered in `unchecked_namespaces`, unsearched, when the call's 20-second
+deadline passed before it, when it is past the first 500 of `["*"]`, when its chats store
+more than 100 Slack member ids beside the person's emails, when its ids would take the
+person past the 20 Slack member ids an erasure takes, when more than 1,000 of its
+documents wait for delivery to ClickHouse, or when its mirror is past the first 200 in
+which the preview counts the copies of worker sources at namespace access; one whose
+documents wait for delivery is checked when previewed again shortly.
 A `selection` from an earlier answer leaves documents or names out (`[]` leaves a
 document out); a document it does not name keeps every name matched in it, so a name
 added since is selected wherever it matches. `earlier` and `earlier_revisions` make the

@@ -20,7 +20,7 @@ from server.cli.login import SDK_COMMANDS
 from server.core.errors import ValidationError
 from server.knowledge.domain.legal_holds import Target, normalized_targets
 from tests.unit.cli_commands import parsed
-from tests.unit.test_checkout import IDENTITIES, TYPED
+from tests.unit.test_checkout import IDENTITIES, TYPED, read_one_release_behind
 from tests.unit.test_cli_curator import _wired
 
 HOLD = {
@@ -1018,7 +1018,9 @@ def test_a_removal_that_needs_confirming_names_the_repository_by_its_host_and_pa
 
 
 IN_BRACKETS = "[2001:db8::1]/acme/api"
-COLON_IN_NAME = "git.example:acme/api:v2"
+COLON_IN_NAME = "git.example/acme/api:team"
+COLON_IN_OWNER = "https://git.example:8443/acme:team/api.git"
+GIT_TWICE = "git.example/acme/api.git.git"
 
 
 @pytest.mark.parametrize(
@@ -1038,6 +1040,10 @@ COLON_IN_NAME = "git.example:acme/api:v2"
         ("ci:made-up@[2001:db8::1]/acme/api.git", IN_BRACKETS),
         ("git@git.example:1234/api.git", "git.example/1234/api"),
         (COLON_IN_NAME, COLON_IN_NAME),
+        ("git.example:acme/api:team", "git.example:acme/api:team"),
+        (COLON_IN_OWNER, COLON_IN_OWNER),
+        ("https://ci:made-up@git.example:8443/acme:team/api.git", COLON_IN_OWNER),
+        (GIT_TWICE, GIT_TWICE),
         ("git.example/acme/.git.git", "git.example/acme/.git.git"),
     ],
 )
@@ -1046,9 +1052,10 @@ def test_the_server_stores_one_target_for_a_repository_as_typed_and_as_sent(
 ) -> None:
     """Fails when a repository option changes a `repo:<id>`, an id or an owner/name;
     sends a remote or a host/owner/name as anything but its host and every part of its
-    path, a host in brackets and an owner of digits included; sends that reduction for a
-    value whose reduction the server reads as another repository (a `:` left in a part)
-    or as none (a name of `.git` alone) in place of the value read; prints another value
+    path, a host in brackets and an owner of digits included; sends that reduction for
+    a value whose reduction holds a `:` after its host, or that the server reads as
+    another repository (a name that ends in `.git` twice) or as none (a name of `.git`
+    alone), in place of the value read; prints another value
     than it sends; or when the server stores another target for the value sent than for
     the value typed (`normalized_targets`)."""
     wire = wired((200, {"placed": False, "hold": HELD_ELSEWHERE}))
@@ -1081,13 +1088,56 @@ def test_what_a_repository_option_sends_for_a_reference_names_its_target_and_no_
 
 
 @pytest.mark.parametrize(
+    ("typed", "sent"),
+    [
+        ("git.example:acme/api:team", "git.example:acme/api:team"),
+        ("git@git.example:acme/api:team", None),
+        ("git.example:acme:team/api", "git.example:acme:team/api"),
+        ("git@git.example:acme/api.git", NAMED),
+        ("git.example:acme/api", NAMED),
+    ],
+)
+def test_a_colon_in_the_path_goes_as_typed_so_each_build_reads_the_typed_repository(
+    typed: str, sent: str | None
+) -> None:
+    """Fails when a repository option sends the host and path of a value written
+    `host:path` whose path holds a `:`: the two builds that serve during an upgrade read
+    that text as two repositories, and each reads the value as written as the one it
+    names. So such a value goes as read, and one that holds an `@` is sent nowhere. A
+    host and path that holds no `:` after its host is read alike by both."""
+    assert cli_holds._repository(typed) == sent
+    named = _checkout.canonical_remote(typed)
+    assert read_one_release_behind(typed) == named
+    assert read_one_release_behind(COLON_IN_NAME) != _checkout.canonical_remote(COLON_IN_NAME)
+    if sent is not None:
+        assert _checkout.canonical_remote(sent) == read_one_release_behind(sent) == named
+
+
+@pytest.mark.parametrize("typed", sorted({row[0] for row in (*TYPED, *IDENTITIES)}))
+def test_the_host_and_path_a_repository_option_sends_reads_alike_one_release_behind(
+    typed: str,
+) -> None:
+    """Fails when a repository option sends, for a reference of the table, a host and
+    path in place of the value read that a server replica one release behind reads as
+    another repository than this build does: the reduction goes only where it holds no
+    `:` after its host, and both builds read such a text alike."""
+    read = _checkout.without_user_info(typed)
+    sent = cli_holds._repository(read)
+    if sent is None or sent == read:
+        return
+    assert ":" not in sent.partition("/")[2]
+    assert read_one_release_behind(sent) == _checkout.canonical_remote(sent)
+
+
+@pytest.mark.parametrize(
     "typed",
     [
         "https://made/up@git.example/acme/api.git",
         "https://git.example/acme/api.git?token=made-up",
         "https://git.example/acme/api.git#made-up",
         "https://ci:made-up@git.example/api.git",
-        "git@git.example:acme/api:v2",
+        "git@git.example:acme/api.git.git",
+        "git@git.example:acme/api:team",
         "/srv/git/acme/api.git",
         "git.example/acme/api\\1234",
     ],
@@ -1096,6 +1146,7 @@ def test_what_a_repository_option_sends_for_a_reference_names_its_target_and_no_
         "query",
         "fragment",
         "one-part-path",
+        "git-suffix-twice",
         "colon-in-name",
         "path-on-the-machine",
         "backslash",
@@ -1116,7 +1167,8 @@ def test_a_repository_option_that_names_no_repository_ends_the_command_before_a_
 ) -> None:
     """Fails when a repository option whose value names no host/owner/name and holds
     `://`, an `@`, a `?`, a `#` or a `\\`, or is a path on the machine, or whose value
-    holds an `@` and a reduction the server reads as another repository, is sent, or
+    holds an `@` and a reduction that holds a `:` after its host or that the server
+    reads as another repository, is sent, or
     when the command does not exit 2 with the one line that names the option and the
     forms a hold takes and holds none of the value. A value that names a repository
     beside it is not sent either."""

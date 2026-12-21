@@ -230,8 +230,9 @@ the file. For a file it cannot qualify it exits 2 and prints why:
   key's JSON path, the reason and a code
   ([draft and check a spec](../guides/document-worker-as-a-service.md#draft-and-check-a-spec)):
   `budget:<rule>` or `too_large` for the complexity budget, `missing` or `invalid` for
-  the format (a key written twice is `a key written twice at <key path>`), and a host's
-  run stops on each of these; `credential_inline` for a credential written in the file;
+  the format (a key written twice is `$.<key path>: a key written twice (invalid)`),
+  and a host's run stops on each of these; `credential_inline` for a credential written
+  in the file;
 - `this worker does not run <features>`: a host leaves the file out.
 
 `--live` takes no mapping, since a mapping qualifies live on its host's turn. The golden

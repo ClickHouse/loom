@@ -335,6 +335,9 @@ type ChainSuggestion = wire.ChainSuggestion
 // ChangedFile is a model used by Loom operations.
 type ChangedFile = wire.ChangedFile
 
+// CharRange is a model used by Loom operations.
+type CharRange = wire.CharRange
+
 // CheckFlagOut is a model used by Loom operations.
 type CheckFlagOut = wire.CheckFlagOut
 
@@ -14846,7 +14849,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
 	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}},
 	"knowledge.delete":                       {{"expected_revision", "outcome"}},
-	"knowledge.get":                          {{"draft", ""}, {"draft_id", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lines", ""}, {"turns_cursor", ""}},
+	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lines", ""}, {"reply_offset", ""}, {"turns_cursor", ""}},
 	"knowledge.citations.check":              {{"include_turns", ""}},
 	"knowledge.grep":                         {{"include_hidden", ""}},
 	"knowledge.inspect":                      {{"check_texts", ""}, {"decisions_of", ""}, {"document_budget_bytes", ""}, {"finding", ""}, {"sample_cursor", ""}, {"section_budget_bytes", ""}},

@@ -269,7 +269,7 @@
         "auth_required": {
           "default": true,
           "type": "boolean",
-          "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, and the dashboard acts as the single user. An op call without one acts as the single user under the single-user identity provider, which auth off infers; under another, it names its org. identity_provider=single-user forces auth off regardless."
+          "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, and the dashboard acts as the single user. An op call without one acts as the single user under the single-user identity provider, which auth off infers; under another, it names its org, and a code call takes code_org when that is set. identity_provider=single-user forces auth off regardless."
         },
         "background_workers": {
           "default": "auto",
@@ -3132,7 +3132,7 @@
         "default_namespace": {
           "default": "local",
           "type": "string",
-          "description": "Where an auth-off call that names no namespace lands, and the namespace the dashboard opens by default (provisioned at boot). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected."
+          "description": "Where a call without a token that names no namespace lands on a single-user server, and the namespace the dashboard opens by default (provisioned at boot). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected."
         },
         "delete_version_check_batch_size": {
           "default": 200,
@@ -7994,7 +7994,7 @@
         "ratelimit_class_fractions": {
           "default": "{\"bench\": 0.5}",
           "type": "string",
-          "description": "JSON {class: fraction}: a traffic class carved into its own bucket of the base cap × fraction, so a bench sweep never spends production's budget. Class = token `traffic_class` claim, else namespace row, else request hint, else interactive. Absent class = 1.0 (base bucket)."
+          "description": "JSON {class: fraction}: a traffic class carved into its own bucket of the base cap × fraction, so a bench sweep never spends production's budget. Class = token `traffic_class` claim, else namespace row (for a call with a token), else request hint, else interactive. Absent class = 1.0 (base bucket)."
         },
         "ratelimit_shared": {
           "default": "auto",

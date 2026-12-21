@@ -5899,6 +5899,7 @@ export interface SpeakerCodeRow {
 export interface SpeakerMirrorLine {
   code: string;
   sources: string[];
+  retiring?: string[];
   count?: number | null;
 }
 
@@ -8178,8 +8179,16 @@ export interface LineRange {
   end: number;
 }
 
+export interface CharRange {
+  start: number;
+  end?: number | null;
+}
+
 export interface KnowledgeGetInput {
   reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
   org: string;
   namespace: string;
   source_uri: string;
@@ -8187,11 +8196,19 @@ export interface KnowledgeGetInput {
   known_as_of?: string | null;
   revision?: number | null;
   lines?: LineRange | null;
+  chars?: CharRange | null;
   include_hidden?: boolean;
   include_turns?: boolean;
   turns_cursor?: string | null;
   draft?: "mine" | null;
   draft_id?: string | null;
+}
+
+export interface TextRange {
+  char_start: number;
+  char_end: number;
+  line_start?: number | null;
+  line_end?: number | null;
 }
 
 export interface RestsOnOut {
@@ -8268,12 +8285,17 @@ export interface DiscussionParticipant {
 }
 
 export interface KnowledgeGetOutput {
+  namespace?: string | null;
+  body_total?: number | null;
+  line_count?: number | null;
+  range?: TextRange | null;
+  complete?: boolean | null;
+  evidence?: "complete" | "partial" | null;
   found: boolean;
   source_uri: string;
   title?: string | null;
   description?: string | null;
   content?: string | null;
-  line_count?: number | null;
   tags?: string[] | null;
   metadata?: Record<string, unknown> | null;
   ingested_at?: string | null;
@@ -8283,6 +8305,7 @@ export interface KnowledgeGetOutput {
   format?: string | null;
   parser?: string | null;
   coverage?: Record<string, unknown> | null;
+  extraction?: Record<string, unknown> | null;
   content_sha256?: string | null;
   source_link?: string | null;
   source_modified_at?: string | null;
@@ -8316,6 +8339,9 @@ export interface KnowledgeGetOutput {
   hidden_passages?: HiddenPassageOut[];
   bidi_controls?: number;
   discussion?: DiscussionDocument | null;
+  truncated?: boolean;
+  cut?: Cut | null;
+  set_changed?: boolean | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
 }
@@ -9942,13 +9968,6 @@ export interface SearchHit {
   superseded_at?: string | null;
   restored_since?: boolean | null;
   hidden?: string;
-}
-
-export interface TextRange {
-  char_start: number;
-  char_end: number;
-  line_start?: number | null;
-  line_end?: number | null;
 }
 
 export interface SyncedFrom {
@@ -23924,7 +23943,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.formats", group: "knowledge", method: "formats", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5500, audit: false, readOnly: true },
   { name: "knowledge.gaps.draft", group: "knowledge", method: "gapsDraft", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.gaps.list", group: "knowledge", method: "gapsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
-  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"draft": "", "draft_id": "", "include_hidden": "", "include_turns": "", "lines": "", "turns_cursor": ""} },
+  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"chars": "", "draft": "", "draft_id": "", "include_hidden": "", "include_turns": "", "lines": "", "reply_offset": "", "turns_cursor": ""} },
   { name: "knowledge.grep", group: "knowledge", method: "grep", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"include_hidden": ""} },
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": "", "transcription": ""} },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },

@@ -24,7 +24,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterable, AsyncIterator, Mapping
+from collections.abc import AsyncIterable, AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -306,13 +306,16 @@ async def _declared_within(url: str, timeout_s: float) -> frozenset[str] | None:
     return formats
 
 
-async def format_availability(*, timeout_s: float = CAPABILITIES_READ_S) -> dict[str, str | None]:
-    """Each known format: the URL of the first service it can go to that declares it
-    (`_endpoints`: its own route, else the default service and the routes of the
-    media types that name it; a media type's route serves uploads of that media type),
-    '' when every such service was read and none does, or None when none declares it
-    and one could not be read. The services are read at once, within `timeout_s`."""
-    endpoints = {fmt: _endpoints(fmt) for fmt in KNOWN_FORMATS}
+async def format_availability(
+    formats: Sequence[str] = KNOWN_FORMATS, *, timeout_s: float = CAPABILITIES_READ_S
+) -> dict[str, str | None]:
+    """Each of `formats` (the known formats unless given): the URL of the first service
+    it can go to that declares it (`_endpoints`: its own route, else the default service
+    and the routes of the media types that name it; a media type's route serves uploads
+    of that media type), '' when every such service was read and none does, or None when
+    none declares it and one could not be read. The services are read at once, within
+    `timeout_s`."""
+    endpoints = {fmt: _endpoints(fmt) for fmt in formats}
     unique = sorted({url for urls in endpoints.values() for url in urls})
     read = await asyncio.gather(*(_declared_within(u, timeout_s) for u in unique))
     declared = dict(zip(unique, read, strict=True))
@@ -323,11 +326,12 @@ async def format_availability(*, timeout_s: float = CAPABILITIES_READ_S) -> dict
     return out
 
 
-async def available_formats(*, timeout_s: float = CAPABILITIES_READ_S) -> dict[str, str]:
-    """Each format some service it can go to declares, with that service's URL."""
-    return {
-        fmt: url for fmt, url in (await format_availability(timeout_s=timeout_s)).items() if url
-    }
+async def available_formats(
+    formats: Sequence[str] = KNOWN_FORMATS, *, timeout_s: float = CAPABILITIES_READ_S
+) -> dict[str, str]:
+    """Each of `formats` some service it can go to declares, with that service's URL."""
+    availability = await format_availability(formats, timeout_s=timeout_s)
+    return {fmt: url for fmt, url in availability.items() if url}
 
 
 @dataclass(frozen=True)

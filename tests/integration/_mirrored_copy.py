@@ -49,9 +49,10 @@ async def document(
     metadata: dict[str, Any] | None = None,
     source_class: str = "",
 ) -> dict[str, Any]:
-    """Write a document's row and its one chunk, published, as `actor`, with `metadata`
-    and `source_class`, and answer the row. The chunk is embedded as `embed`, or as its
-    own text, so a search for that text finds it."""
+    """Write a document's row and its one chunk, the whole text with its place in it,
+    published, as `actor`, with `metadata` and `source_class`, and answer the row. The
+    chunk is embedded as `embed`, or as its own text, so a search for that text finds
+    it."""
     from server.core import pg
     from server.core.ch import get_client
     from server.embedding import get_embedder
@@ -90,7 +91,8 @@ async def document(
                 "chunk_idx": 0,
                 "content": content,
                 "doc_version": _VERSION,
-                "chunk_metadata": json.dumps({"revision": 0}),
+                # The one chunk is the whole text: it starts at its first character.
+                "chunk_metadata": json.dumps({"revision": 0, "char_start": 0, "line_start": 1}),
                 "embedding_model": embedder.model_name,
                 "embedding_dim": len(vector),
                 "embedding": vector,

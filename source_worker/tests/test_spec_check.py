@@ -1,5 +1,5 @@
-"""`loom-source-sync spec-check`: the offline checks of a read mapping and its profile,
-what each finding names, and that the command reads only the files it is given."""
+"""`loom-source-sync spec-check`: the offline checks of a read mapping and of a service
+profile, what each finding names, and that the command reads only the files it is given."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from typing import Any, get_args
 
 import httpx
 import pytest
-from loom_source_worker import spec_check, sync_main
+from loom_source_worker import mapping_budget, spec_check, sync_main
 from loom_source_worker.mapping import digest, load
 from loom_source_worker.mapping_budget import Rule
 from loom_source_worker.service_backend import parse_profile
@@ -209,41 +209,144 @@ def test_a_mapping_over_the_size_bound_is_refused_unparsed(
 def test_a_credential_written_in_a_spec_is_named_and_never_echoed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a secret written under a credential's name, an authorization scheme's
-    value in any case or a key under any name is not refused `credential_inline`, or
-    when the output holds it."""
+    """Fails when a secret written under a credential's name, a value that starts with
+    a PEM block, or a value a request carries that starts with an authorization scheme
+    in any case, is not refused `credential_inline`, or when the output holds it. A
+    request carries a call's path parts, query values, headers, body and tool arguments,
+    the golden parameters and `enum` strings a live operation's call is filled with,
+    and a profile's reader keys at any depth; a PEM block is refused in free text
+    too."""
     mapping = _mapping()
     mapping["fetch"]["client_secret"] = _CANARY
-    mapping["fetch"]["http"]["query"] = {"secret_key": _CANARY}
+    mapping["fetch"]["http"]["query"] = {"secret_key": _CANARY, "q": f"Bearer {_CANARY}"}
     mapping["fetch"]["http"]["headers"] = {
+        "Authorization": f"Bearer {_CANARY}",
         "X-Api-Key": _CANARY,
         "Accept": f"bearer {_CANARY}",
         "X-Note": f"Basic {_CANARY}",
     }
+    mapping["list"]["http"].update(
+        method="POST",
+        path=["v1", "pages", f"bearer {_CANARY}"],
+        read_post=True,
+        body={"filter": {"key": f"-----BEGIN EXAMPLE KEY-----\n{_CANARY}"}},
+    )
     lookup = {"tool": "lookup", "definition_sha256": "0" * 64}
-    mapping["fetch"]["follow_ups"] = [
-        {"name": "meta", "call": {**lookup, "arguments": {"authorization": f"Basic {_CANARY}"}}}
+    arguments = {"authorization": f"Basic {_CANARY}", "filter": f"Basic {_CANARY}"}
+    mapping["fetch"]["follow_ups"] = [{"name": "meta", "call": {**lookup, "arguments": arguments}}]
+    pem = f"-----BEGIN EXAMPLE KEY-----\n{_CANARY}"
+    mapping["denied"] = {"is_error": True, "text_prefix": pem}
+    auth = {"type": "string", "maxLength": 200}
+    scheme = {"type": "string", "maxLength": 200, "enum": ["none", f"Bearer {_CANARY}"]}
+    query = {"auth": {"$param": "auth"}, "scheme": {"$param": "scheme"}}
+    mapping["live_ops"] = [
+        {
+            "name": "search",
+            "description": pem,
+            "call": {"path": ["v1", "search"], "query": query},
+            "parameters": {
+                "type": "object",
+                "properties": {"auth": auth, "scheme": scheme},
+                "required": ["auth"],
+                "additionalProperties": False,
+            },
+            "golden": {"auth": f"Bearer {_CANARY}"},
+        }
     ]
     path = _file(tmp_path, "mapping.json", mapping)
-    profile = _file(tmp_path, "profile.json", {**_SITEMAP, "token": _CANARY})
+    bearer = f"Bearer {_CANARY}"
+    reader = {
+        "token": _CANARY,
+        "sitemap_path": bearer,
+        "markdown_alternate": {"mode": "llms_txt", "index_path": bearer},
+    }
+    profile = _file(tmp_path, "profile.json", {**_SITEMAP, **reader})
     assert _spec_check(monkeypatch, str(path), "--profile", str(profile)) == 1
     out, err = capsys.readouterr()
     inline = "a credential's value: name a file the operator mounts instead (credential_inline)"
     for at in (
         "$.fetch.client_secret",
         "$.fetch.http.query.secret_key",
+        "$.fetch.http.query.q",
+        "$.fetch.http.headers.Authorization",
         "$.fetch.http.headers.X-Api-Key",
         "$.fetch.http.headers.Accept",
         "$.fetch.http.headers.X-Note",
         "$.fetch.follow_ups[0].call.arguments.authorization",
+        "$.fetch.follow_ups[0].call.arguments.filter",
+        "$.live_ops[0].golden.auth",
+        "$.live_ops[0].parameters.properties.scheme.enum[1]",
+        "$.live_ops[0].description",
+        "$.denied.text_prefix",
+        "$.list.http.path[2]",
+        "$.list.http.body.filter.key",
     ):
         assert f"{path}: {at}: {inline}" in out
-    assert f"{profile}: $.token: {inline}" in out
+    for at in ("$.token", "$.sitemap_path", "$.markdown_alternate.index_path"):
+        assert f"{profile}: {at}: {inline}" in out
     assert _CANARY not in out + err
 
-    pem = {**_SITEMAP, "note": f"-----BEGIN EXAMPLE KEY-----{_CANARY}"}
-    found = {(f.path, f.code) for f in _profile_findings(pem)}
-    assert ("$.note", "credential_inline") in found
+    keys = {"note": pem, "drop_leading_blockquote_prefix": pem}
+    found = {(f.path, f.code) for f in _profile_findings({**_SITEMAP, **keys})}
+    assert {(f"$.{key}", "credential_inline") for key in keys} <= found
+
+
+def test_text_no_request_carries_may_start_like_a_credential() -> None:
+    """Fails when free text the format defines is refused `credential_inline` for
+    starting with an authorization scheme's name: a matcher's `text_prefix`, an error
+    state's `action`, a live operation's `description` or a parameter's, or the text a
+    sitemap profile drops from the top of a page."""
+    mapping = _mapping()
+    mapping["error_states"] = [
+        {
+            "matcher": {"is_error": True, "text_prefix": "Bearer token expired"},
+            "state": "needs_reconnect",
+        },
+        {
+            "matcher": {"is_error": True, "text_prefix": "API disabled"},
+            "state": "upstream_disabled",
+            "action": "Basic plans: an admin turns the API on",
+        },
+    ]
+    mapping["denied"] = {"is_error": True, "text_prefix": "Basic access only"}
+    q = {"type": "string", "maxLength": 200, "description": "Basic words to look for"}
+    mapping["live_ops"] = [
+        {
+            "name": "search",
+            "description": "Basic search over pages",
+            "call": {"path": ["v1", "search"], "query": {"q": {"$param": "q"}}},
+            "parameters": {
+                "type": "object",
+                "properties": {"q": q},
+                "required": ["q"],
+                "additionalProperties": False,
+            },
+            "golden": {"q": "runbook"},
+        }
+    ]
+    assert _mapping_findings(mapping) == []
+    note = {
+        **_SITEMAP,
+        "markdown_alternate": {"mode": "suffix"},
+        "drop_leading_blockquote_prefix": "Basic plan:",
+    }
+    assert _profile_findings(note) == []
+
+
+def test_a_key_written_twice_is_named_by_its_json_path() -> None:
+    """Fails when a key written twice in a mapping or a profile is not named by its
+    JSON path, or its finding holds a value of the file."""
+    listing = '"result": "structured", "items_path"'
+    mapping = json.dumps(_MAPPING).replace(listing, f'"result": "{_CANARY}", {listing}')
+    twice = Finding("$.list.result", "a key written twice", "invalid")
+    assert check_mapping(mapping.encode()) == (None, [twice])
+    profile = json.dumps({**_SITEMAP, "markdown_alternate": {"mode": "suffix"}})
+    profile = profile.replace('"mode"', f'"mode": "{_CANARY}", "mode"')
+    twice = Finding("$.markdown_alternate.mode", "a key written twice", "invalid")
+    assert check_profile(profile.encode()) == (None, [twice])
+    spaced = json.dumps(_SITEMAP)[:-1] + f', "max pages": "{_CANARY}", "max pages": 1}}'
+    twice = Finding("$['max pages']", "a key written twice", "invalid")
+    assert check_profile(spaced.encode()) == (None, [twice])
 
 
 def test_a_profile_is_checked_by_its_format_and_its_reader() -> None:
@@ -346,6 +449,31 @@ def test_a_file_that_is_no_json_or_cannot_be_read(
     assert capsys.readouterr().out == f"{path}: $: not JSON: Expecting value at line 2 (invalid)\n"
     assert _spec_check(monkeypatch, str(tmp_path / "absent.json")) == 2
     assert "absent.json cannot be read" in capsys.readouterr().err
+
+
+def test_a_file_nested_too_deep_is_one_finding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a mapping or a profile nested deeper than a check reads is not one
+    finding at `$`, whichever step of the check reaches the depth: the credential
+    check, the mapping budget's parse or the profile's; or when another refusal of the
+    mapping format is reported as nested too deep."""
+    deep = b'{"x": ' + b"[" * 5_000 + b"]" * 5_000 + b"}"
+    too_deep = Finding("$", "the document nests too deep", "invalid")
+    assert check_mapping(deep) == check_profile(deep) == (None, [too_deep])
+
+    def recursed(*_: object) -> None:
+        raise RecursionError
+
+    monkeypatch.setattr(mapping_budget, "loads_once", recursed)
+    assert check_mapping(json.dumps(_MAPPING).encode()) == (None, [too_deep])
+    monkeypatch.setattr(spec_check, "parse_profile", recursed)
+    assert check_profile(json.dumps(_SITEMAP).encode()) == (None, [too_deep])
+
+    def refused(*_: object) -> None:
+        raise ValueError("a rule of the format")
+
+    monkeypatch.setattr(spec_check, "load", refused)
+    other = Finding("$", "a rule of the format", "invalid")
+    assert check_mapping(json.dumps(_MAPPING).encode()) == (None, [other])
 
 
 def test_the_check_reads_no_settings_file_and_opens_no_socket(

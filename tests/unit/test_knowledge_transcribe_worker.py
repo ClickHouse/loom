@@ -1,11 +1,12 @@
 """The transcribe worker and what its runs book: a deployment that routes no audio or video
-reads nothing; a pass reads the gate before the queue and the queue before any slot, once
-at every fill, runs each due job on a slot of its own, never twice, and leaves the rest
+starts nothing and reads only the queue's age; a pass reads the queue's age at most once a
+minute, behind the gate too, and the gate before the queue and the queue before any slot,
+once at every fill, runs each due job on a slot of its own, never twice, and leaves the rest
 waiting; its deadline follows the live settings; a store that cannot answer mid-pass starts
-nothing and cuts no running call, and a cancelled pass cancels its runs; a mirror's job
-runs inside the private scope, books into the mirror's private events and charges no
-namespace's cap; a booking is an awaited insert, never the best-effort queue, which a retry
-names by its token."""
+nothing and cuts no running call, and a cancelled pass cancels its runs; a mirror's job runs
+inside the private scope, books into the mirror's private events and charges no namespace's
+cap; a booking is an awaited insert, never the best-effort queue, which a retry names by its
+token."""
 
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ from server.knowledge.domain.media import MediaCapabilities
 from server.knowledge.store import transcribed_audio
 from server.knowledge.store.ingestions import Lane
 from server.knowledge.workers import transcribe
-from server.observability import budget, events, metrics
+from server.observability import budget, events, metrics, metrics_gauges
 from server.observability.events import AgentEvent
 from server.workers import cost_event, pass_context
 
@@ -78,6 +79,14 @@ class Fleet:
         self.due_fails = 0  # due reads that fail next
         self.take_fails: set[str] = set()  # slot names whose take fails
         self.read: dict[str, asyncio.Event] = {"gate": asyncio.Event(), "due": asyncio.Event()}
+        self.aged: list[tuple[str, float]] = []  # each format's reading, as the gauge was set
+
+        async def oldest_open(lane: Lane) -> Any:
+            assert lane is Lane.TRANSCRIBE
+            return {}
+
+        async def available_formats(formats: Any, **_: Any) -> dict[str, str]:
+            return {f: "http://stt" for f in formats}
 
         async def fleet_at(ch: Any, migration: int) -> bool:
             self.reads.append("gate")
@@ -122,6 +131,14 @@ class Fleet:
         monkeypatch.setattr(leases, "take", take)
         monkeypatch.setattr(ingest_run, "take_and_run", take_and_run)
         monkeypatch.setattr(org_registry, "work_refused", work_refused)
+        monkeypatch.setattr(ingest_jobs, "oldest_open", oldest_open)
+        monkeypatch.setattr(extractors, "available_formats", available_formats)
+        monkeypatch.setattr(
+            metrics_gauges,
+            "set_stt_queue_age",
+            lambda fmt, age, *, route_up, fresh_s: self.aged.append((fmt, age)),
+        )
+        monkeypatch.setattr(transcribe, "_aged_at", None)
 
 
 @pytest.fixture
@@ -141,13 +158,28 @@ def test_a_pass_reads_the_gate_before_the_queue_and_runs_nothing_behind_it(fleet
     assert fleet.reads == ["gate"] and fleet.ran == []
 
 
+def test_a_pass_reads_the_queues_age_behind_the_gate_too_at_most_once_a_minute(
+    fleet: Fleet,
+) -> None:
+    """The alert on an old queue works while an upgrade holds the gate shut, and once the
+    routes are removed: the jobs queued before then wait."""
+    fleet.ready = False
+    asyncio.run(transcribe.run_pass())
+    asyncio.run(transcribe.run_pass())
+    assert fleet.aged == [("audio", 0.0), ("video", 0.0)]
+    transcribe._aged_at = None
+    fleet.routed = False
+    asyncio.run(transcribe.run_pass())
+    assert len(fleet.aged) == 4
+
+
 def test_an_idle_pass_takes_no_slot(fleet: Fleet) -> None:
     result = asyncio.run(transcribe.run_pass())
     assert result == transcribe.TranscribeResult(started=0, ended=0, gated=False)
     assert fleet.reads == ["gate", "due"]
 
 
-def test_a_deployment_that_routes_no_audio_or_video_reads_nothing(fleet: Fleet) -> None:
+def test_a_deployment_that_routes_no_audio_or_video_starts_nothing(fleet: Fleet) -> None:
     fleet.routed = False
     fleet.due = [_job(1)]
     result = asyncio.run(transcribe.run_pass())

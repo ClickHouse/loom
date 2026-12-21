@@ -1,10 +1,12 @@
-"""Exact spelling checks shared by the worker's configuration and backends."""
+"""Exact spelling checks and JSON reading shared by the worker's configuration, its
+backends and its mappings."""
 
 from __future__ import annotations
 
 import ipaddress
 import json
 import re
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
@@ -17,6 +19,8 @@ MAX_METADATA_BYTES = 2048
 MAX_CURSOR_BYTES = 2048
 # Unicode category Cc: the C0 controls, DEL and the C1 controls.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# A key a key path writes after a dot; any other is written in brackets.
+_PLAIN_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 
 
 def has_cc_control(value: str) -> bool:
@@ -80,3 +84,76 @@ def canonical(value: Any) -> bytes:
     return json.dumps(
         value, allow_nan=False, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode()
+
+
+class WrittenTwice(ValueError):
+    """A JSON object that writes a key twice: `where` is the key path of the key, never
+    a value."""
+
+    def __init__(self, where: str) -> None:
+        super().__init__(f"a key written twice at {where}")
+        self.where = where
+
+
+class _Twice(dict[str, Any]):
+    """A JSON object that writes `key` twice."""
+
+    def __init__(self, pairs: list[tuple[str, Any]], key: str) -> None:
+        super().__init__(pairs)
+        self.key = key
+
+
+def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object's pairs as a dict, marked with the first key it writes twice. The
+    pairs are searched only when the dict holds fewer keys than they do."""
+    obj = dict(pairs)
+    if len(obj) == len(pairs):
+        return obj
+    seen: set[str] = set()
+    for name, _ in pairs:
+        if name in seen:
+            return _Twice(pairs, name)
+        seen.add(name)
+    return obj
+
+
+def key_path(where: str, key: str) -> str:
+    """The key path of `key` inside `where`, which is empty at the root: `where.key`,
+    or `where['key']` for a key that is no plain name, so a key that holds a dot or a
+    space reads as one key."""
+    if not _PLAIN_KEY.fullmatch(key):
+        return f"{where}[{key!r}]"
+    return f"{where}.{key}" if where else key
+
+
+def walk(value: Any, where: str) -> Iterator[tuple[str, Any]]:
+    """Every value inside `value`, with its key path; `where` is empty at the root."""
+    yield where, value
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            yield from walk(inner, key_path(where, key))
+    elif isinstance(value, list):
+        for n, inner in enumerate(value):
+            yield from walk(inner, f"{where}[{n}]")
+
+
+def loads_once(raw: bytes | str) -> Any:
+    """The JSON document `raw` holds, each of its keys written once: a key written twice
+    raises `WrittenTwice` at its key path, so no reader acts on one copy while another
+    reads the other. Otherwise it raises as `json.loads` does: `ValueError` for text that
+    is no JSON, `RecursionError` for a document nested too deep."""
+    twice = False
+
+    def marked(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        nonlocal twice
+        obj = _object(pairs)
+        twice = twice or isinstance(obj, _Twice)
+        return obj
+
+    document = json.loads(raw, object_pairs_hook=marked)
+    if twice:
+        # Walked only to name the key: a document that writes each key once is not.
+        for where, value in walk(document, ""):
+            if isinstance(value, _Twice):
+                raise WrittenTwice(key_path(where, value.key))
+    return document
