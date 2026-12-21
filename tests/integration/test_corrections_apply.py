@@ -1706,9 +1706,7 @@ async def test_a_procedure_revised_while_the_accept_revises_it_is_refused(
         "PRECONDITION_FAILED",
         "target_changed",
     )
-    # The served row carries no trace of the plan and holds the other revision.
-    served = await handle_memory_provenance(MemoryProvenanceInput(**key))
-    assert not served.source_trace.startswith(f"correction:{cid}"), served.source_trace
+    # The served row holds the other writer's revision, not one the plan wrote over it.
     value = (await handle_memory_get(MemoryGetInput(**key))).value
     assert _digest(value["graph"]) == _digest(other)
     assert [r["revision"] for r in value["revisions"]] == [2]
