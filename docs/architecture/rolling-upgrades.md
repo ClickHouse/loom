@@ -12745,14 +12745,16 @@ in ClickHouse as before.
      nothing new stored: the columns exist). N writes the new version with the span the
      call asks for. N-1 names the three fields in `ignored_args` and writes the same new
      version with the row's own span, so a call meant to end a memory leaves it open on
-     N-1. N's conflict check dates the version by the span it writes, as `memory.set`
-     dates its row; N-1's dates no update, so under `newest_wins` an update N-1 serves can
-     retire a peer that starts after the row's end. The Python, TypeScript, Go, Ruby and
-     Rust SDKs raise their not-applied error when the call set one (`APPLIED_FIELDS`); the
-     Java and .NET SDKs return the answer as served. A call over MCP
-     (`loom_memory_update`, `loom_op`) passes through no SDK, so its caller reads
-     `ignored_args`. A call that sends none of the fields writes the same row on both
-     builds. A keyed retry does not cross the builds. The idempotency row keys the
+     N-1. N's conflict check dates every version it writes by its span, as `memory.set`
+     dates its row, whether or not the call sends a field. N-1's dates no update, so under
+     `newest_wins` an update N-1 serves can retire a peer that starts after the row's
+     start or, for a row with only an end, at or after that end, where N keeps the peer as
+     a conflict. The Python, TypeScript, Go, Ruby and Rust SDKs raise their not-applied
+     error when the call set one (`APPLIED_FIELDS`); the Java and .NET SDKs return the
+     answer as served. A call over MCP (`loom_memory_update`, `loom_op`) passes through no
+     SDK, so its caller reads `ignored_args`. A call that sends none of the fields writes
+     the same span on both builds, and the same row unless the conflict verdict differs as
+     above. A keyed retry does not cross the builds. The idempotency row keys the
      validated input, and N's input holds the three fields with their defaults while N-1's
      does not. So a call sent to N-1 and sent again to N under the same `Idempotency-Key`
      (or `_idempotency_key`) is refused with `IDEMPOTENT_CONFLICT` while the first call's

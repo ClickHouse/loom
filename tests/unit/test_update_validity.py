@@ -176,7 +176,7 @@ def test_the_refusal_compares_the_instants_not_the_offsets(model: type) -> None:
 
 @BOTH
 def test_a_future_end_is_allowed(model: type) -> None:
-    future = datetime.now(UTC) + timedelta(days=30)
+    future = datetime(2099, 1, 1, tzinfo=UTC)
     out = revised_validity(_input(model, valid_to=future), _row(valid_at=START))
     assert out[1] == future.replace(tzinfo=None, microsecond=0)
 

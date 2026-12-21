@@ -1,8 +1,8 @@
 """Under `newest_wins`, a templated substitution retires the row it updates only when that
 row is not dated after the new one. A new row with an end and no start is dated a second
 before its end, so a value planned to start after that end stays, as a conflict to review,
-and one planned before it is retired. An update that moves only a row's end dates the
-version it writes the same way.
+and one planned before it is retired. An update dates the version it writes the same way,
+by the end it moves or by the start it keeps.
 """
 
 from __future__ import annotations
@@ -131,6 +131,41 @@ async def test_an_update_that_moves_only_the_end_keeps_a_value_planned_at_that_e
             out = await a.memory.update_by_id(new_id, valid_to=PLAN_START)
         else:
             out = await a.memory.update(NEW_KEY, valid_to=PLAN_START)
+        assert out["updated"] and out["conflict_verdict"] == "conflict"
+        rows = await _stored(ns, plan_id, new_id)
+        plan, new = rows[plan_id], rows[new_id]
+        assert plan["status"] == "conflicted" and plan["superseded_by"] == ""
+        assert new["status"] == "conflicted" and new["superseded_by"] == ""
+        assert new_id in plan["conflict_with"] and plan_id in new["conflict_with"]
+
+
+@pytest.mark.parametrize("by_id", [False, True], ids=["update", "update_by_id"])
+async def test_an_update_that_sends_no_validity_keeps_a_value_planned_after_the_row_start(
+    control_plane_url: str, mint_test_token: Any, by_id: bool
+) -> None:
+    """The row starts before the plan and the update keeps that start, so the plan is later than
+    the revision. Fails when the revision is undated, which retires the plan."""
+    ns = f"subst-dates-{uuid.uuid4().hex[:6]}"
+    async with _agent(control_plane_url, mint_test_token, ns) as a:
+        await a.namespaces.register(
+            owner_email="itest@loom", conflict_threshold=0.70, default_conflict_policy="newest_wins"
+        )
+        plan = await a.memory.set(PLAN_KEY, PLAN_VALUE, valid_at=PLAN_START, **SEMANTIC)
+        plan_id = str(plan["memory_id"])
+
+        async def indexed() -> bool:
+            hits = await a.memory.search(PLAN_VALUE, memory_type="semantic", top_k=5)
+            return any(h.memory_key == PLAN_KEY for h in hits)
+
+        await eventually(indexed, description="the plan's embedding is readable")
+        first = await a.memory.set(NEW_KEY, NEW_VALUE, valid_at=datetime(2099, 1, 1), **SEMANTIC)
+        assert first["conflict_verdict"] == "conflict"
+        new_id = str(first["memory_id"])
+        revised = f"{NEW_VALUE} Jr"
+        if by_id:
+            out = await a.memory.update_by_id(new_id, value=revised)
+        else:
+            out = await a.memory.update(NEW_KEY, value=revised)
         assert out["updated"] and out["conflict_verdict"] == "conflict"
         rows = await _stored(ns, plan_id, new_id)
         plan, new = rows[plan_id], rows[new_id]
