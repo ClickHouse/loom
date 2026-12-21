@@ -48,15 +48,19 @@ describe("structure client", () => {
   });
 
   // Fails if a degraded listing reads as whole: a ref edit would then drop the refs it hid.
-  it("marks a term whose refs a degraded listing hid, and only that one", async () => {
+  it("marks a term whose refs a degraded listing hid, and only that one, in both reads", async () => {
     const listed = [
       { kind: "entity_type", name: "Customer", status: "accepted", code_refs_hidden: 2 },
       { kind: "entity_type", name: "Invoice", status: "accepted", code_refs_hidden: 0 },
     ];
-    post.mockResolvedValueOnce({ entries: listed, degraded: ["identity:repo_registry_unread"] });
+    const degraded = ["identity: repo_registry_unread (the repository registry did not read)"];
+    post.mockResolvedValueOnce({ entries: listed, degraded });
     expect((await listOntology(id)).map((e) => e.code_refs_unread)).toEqual([true, false]);
     post.mockResolvedValueOnce({ entries: listed });
     expect((await listOntology(id)).map((e) => e.code_refs_unread)).toEqual([false, false]);
+    // The create dialog's folded match opens for editing too ("Open {term}").
+    post.mockResolvedValueOnce({ entries: listed, degraded });
+    expect((await listOntologyNames(id, ["customers"])).map((e) => e.code_refs_unread)).toEqual([true, false]);
   });
 
   // Fails if a server that ignores `names` (which answers every term) is read as names held.

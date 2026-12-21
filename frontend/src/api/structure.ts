@@ -263,6 +263,13 @@ function served(e: Partial<OntologyEntry> & Pick<OntologyEntry, "kind" | "name" 
   };
 }
 
+/** A listing answer's entries, each marked when the answer is degraded and hid some of its
+ *  refs: every read whose terms the dialog can edit goes through here. */
+function marked(r: { entries: OntologyEntry[]; degraded?: string[] }): OntologyEntry[] {
+  const unread = Boolean(r.degraded?.length);
+  return r.entries.map((e) => served({ ...e, code_refs_unread: unread && Boolean(e.code_refs_hidden) }));
+}
+
 /** Every term at every status, seed relations included, in the server's order (kind, then
  *  name): the view filters by status. */
 export async function listOntology(id: Scope, opts: RequestOpts = {}): Promise<OntologyEntry[]> {
@@ -271,20 +278,19 @@ export async function listOntology(id: Scope, opts: RequestOpts = {}): Promise<O
     { ...scope(id), status: null },
     opts.signal,
   );
-  const unread = Boolean(r.degraded?.length);
-  return r.entries.map((e) => served({ ...e, code_refs_unread: unread && Boolean(e.code_refs_hidden) }));
+  return marked(r);
 }
 
 /** The terms of every status and kind whose name or alias the server folds as one of
  *  `names` (case, `-`, `_`, spaces, CamelCase and plurals). A server that ignores `names`
  *  would answer every term: that answer throws NotAppliedError instead. */
 export async function listOntologyNames(id: Scope, names: string[], opts: RequestOpts = {}): Promise<OntologyEntry[]> {
-  const r = await post<{ entries: OntologyEntry[]; ignored_args?: string[] }>(
+  const r = await post<{ entries: OntologyEntry[]; degraded?: string[]; ignored_args?: string[] }>(
     "/v1/namespace.list_ontology",
     { ...scope(id), status: null, names },
     opts.signal,
   );
-  return requireApplied("namespace.list_ontology", r, ["names"]).entries.map(served);
+  return marked(requireApplied("namespace.list_ontology", r, ["names"]));
 }
 
 /** What a save changes of a term; a field left out keeps the stored value. */

@@ -547,8 +547,10 @@ describe("TermDialog", () => {
       expect(screen.getByText(/Code refs can't be changed now/)).toBeInTheDocument();
       expect(screen.queryByRole("combobox", { name: "Code ref 1" })).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Add code ref" })).not.toBeInTheDocument();
+      await userEvent.type(screen.getByLabelText("Usage notes"), "Billing owns it.");
       await save();
       await waitFor(() => expect(registerOntologyTerm).toHaveBeenCalledTimes(1));
+      expect(sent()).toMatchObject({ usage_notes: "Billing owns it." });
       expect(sent()).not.toHaveProperty("code_refs");
     });
 
