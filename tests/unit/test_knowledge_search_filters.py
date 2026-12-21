@@ -7,6 +7,7 @@ column the terms read.
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -14,9 +15,11 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 from pydantic import ValidationError
 
 from server.core import errors
+from server.core.ch_params import FIELD_BYTES
 from server.core.errors import DateRangeEmptyError
 from server.knowledge.api.models_knowledge import (
     KnowledgeListInput,
@@ -27,6 +30,7 @@ from server.knowledge.app import knowledge_search, source_search
 from server.knowledge.app.search import (
     HybridSearchQuery,
     _common_where,
+    filtered,
     hybrid_search,
     keys_search,
     lexical_search,
@@ -54,10 +58,12 @@ def _chunk(
     source_date: str | None = None,
     written: str = "now()",
     tags: tuple[str, ...] = (),
+    created: str | None = None,
 ) -> str:
-    """One embedded chunk of `uri`, its document dated `source_date` by its source (an
-    ISO 8601 text, as a write stores it) and written at `written` (SQL)."""
-    metadata = "{}" if source_date is None else f'{{"source_modified_at": "{source_date}"}}'
+    """One embedded chunk of `uri`, its document dated `source_date` and created `created`
+    by its source (ISO 8601 texts, as a write stores them) and written at `written` (SQL)."""
+    fields = {"source_modified_at": source_date, "source_created_at": created}
+    metadata = json.dumps({key: value for key, value in fields.items() if value is not None})
     listed = "[" + ", ".join(f"'{t}'" for t in tags) + "]"
     return (
         "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, context, "
@@ -322,6 +328,112 @@ def test_a_search_without_the_filters_carries_none_of_their_terms() -> None:
     where, params = _common_where(_q(exclude_tags=["wip"]))
     assert "NOT hasAny(tags, {exclude_tags:Array(String)})" in where
     assert params["exclude_tags"] == ["wip"] and "tags" not in params
+
+
+def test_a_source_filter_and_a_creation_range_are_terms_of_every_leg() -> None:
+    """The sources a filter selected are one term: an any-tag test over their tags, which
+    the bloom index reads, then each tag bound to the namespace it marks documents in,
+    beside the request's own tag term; and each creation bound passes a document with no
+    creation time, which the render counts after the access check: fails when the source
+    term replaces the tag term, or a bound drops an undated document before it is
+    counted."""
+    homes = (("mirror-1", "source-id:s1"), ("team", "source:team-wiki"))
+    where, params = _common_where(_q(tags=["billing"], source_homes=homes, created=RANGE))
+    assert (
+        "hasAny(tags, {src_tags:Array(String)}) AND hasAny(arrayMap(t -> (namespace, t), "
+        "tags), {src_homes:Array(Tuple(String, String))})"
+    ) in where
+    assert "hasAny(tags, {tags:Array(String)})" in where
+    assert params["src_tags"] == ["source-id:s1", "source:team-wiki"]
+    assert params["src_homes"] == list(homes)
+    created = [term for term in where if "created_" in term]
+    assert len(created) == 2
+    assert all(term.startswith("(parseDateTime64BestEffortOrNull(") for term in created)
+    assert all(" IS NULL OR " in term for term in created)
+    assert ">= {created_since:DateTime}" in created[0]
+    assert "<= {created_until:DateTime}" in created[1]
+    assert (params["created_since"], params["created_until"]) == (SINCE, UNTIL)
+    assert filtered(_q(source_homes=(("team", "source:team-wiki"),)))
+    assert filtered(_q(created=DateRange(SINCE, None)))
+    where, params = _common_where(_q(created=DateRange(None, UNTIL)))
+    assert [term for term in where if "created_" in term] == [created[1]]
+    assert "created_since" not in params and "src_homes" not in params
+
+
+def test_a_source_filter_binds_any_number_of_sources_in_parameters_that_each_fit() -> None:
+    """5,000 selected sources, one in each namespace a caller reads, are past the
+    server's default field limit of 128 KiB as one parameter. Fails when the source term
+    binds its tags or homes whole, binds one other than once, or names a parameter it
+    does not bind."""
+    homes = tuple((f"team-{i:05d}-{'x' * 24}", f"source:wiki-{i:05d}") for i in range(5000))
+    assert len(format_bind_value(list(homes)).encode()) > 128 * 1024
+    where, params = _common_where(_q(source_homes=homes))
+    [term] = [w for w in where if "src_homes" in w]
+    for name, column in (("src_tags", "tags"), ("src_homes", "arrayMap(")):
+        bound = {k: v for k, v in params.items() if k == name or k.startswith(f"{name}_")}
+        assert len(bound) > 1
+        assert all(len(format_bind_value(v).encode()) <= FIELD_BYTES for v in bound.values())
+        assert all(f"hasAny({column}" in term and f"{{{k}:Array(" in term for k in bound)
+        values = [v for value in bound.values() for v in value]
+        assert values == (sorted(t for _, t in homes) if name == "src_tags" else list(homes))
+
+
+@needs_clickhouse
+def test_a_creation_range_keeps_the_documents_created_inside_it() -> None:
+    """A document created inside the range is found, one created outside it is not, and
+    one that records no creation time passes the statement: fails when the bound reads
+    the wrong key or drops the document with no creation time before the render."""
+    found = _found(
+        _q(created=RANGE),
+        _chunk("inside", created=_iso(SINCE + timedelta(days=1))),
+        _chunk("outside", created=_iso(SINCE - timedelta(days=1)), source_date=_iso(SINCE)),
+        _chunk("no-creation-time"),
+        _chunk("not-a-time", created="soon"),
+    )
+    assert found == {"inside", "no-creation-time", "not-a-time"}
+
+
+def test_a_cursor_holds_to_the_sources_kinds_and_date_it_was_cut_for() -> None:
+    """A cursor of a search that names sources, kinds or the creation date digests them,
+    and one of a search that sends none digests as a build without the fields: fails when
+    a later page reads past a position cut for another selection, or every cursor of a
+    plain search stops holding."""
+    base = {"org": "o", "namespace": "ns", "query": "deploy", "order": "recent"}
+
+    def digest(**fields: Any) -> str:
+        return knowledge_search._cursor_digest(KnowledgeSearchInput(**base, **fields))
+
+    plain = digest()
+    assert digest(sources=[], kinds=[], date="modified") == plain
+    assert (
+        len(
+            {
+                plain,
+                digest(sources=["team-wiki"]),
+                digest(sources=["runbooks"]),
+                digest(kinds=["web"]),
+                digest(date="created"),
+            }
+        )
+        == 5
+    )
+
+
+def test_a_cursor_holds_to_the_short_words_a_search_by_date_matched() -> None:
+    """A search by date whose words are all shorter than three bytes matches them, so its
+    cursor digests them: fails when `UI`, `QA` and the listing with no word share one
+    digest, so a cursor cut for one reads on the other, or when a query with a longer
+    word stops digesting as the lexical leg's words, which cursors already issued hold."""
+    from server.knowledge.app import bm25 as knowledge_bm25
+
+    base = {"org": "o", "namespace": "ns", "order": "recent", "contains": "x-ab-12"}
+
+    def digest(query: str) -> str:
+        return knowledge_search._cursor_digest(KnowledgeSearchInput(**base, query=query))
+
+    assert len({digest("UI"), digest("QA"), digest("")}) == 3
+    worded = KnowledgeSearchInput(**base, query="UI deploy notes")
+    assert knowledge_search.query_words(worded) == knowledge_bm25.tokenize(worded.query)
 
 
 async def test_the_search_and_a_search_at_a_past_time_pass_the_excluded_tags_to_their_legs(

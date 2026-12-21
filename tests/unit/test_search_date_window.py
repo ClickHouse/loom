@@ -486,7 +486,7 @@ async def test_search_query_passes_the_window_to_memory_knowledge_and_repo_decis
         await repo_decisions.search_repo_decisions(mem_input, "repo-ns")
         raise _Stop
 
-    async def knowledge(know_input: Any, repo_namespace: str) -> Any:
+    async def knowledge(know_input: Any, repo_namespace: str, _scope: Any = None) -> Any:
         seen["knowledge"] = know_input
         return None, ReadPlan(know_input.org)
 
@@ -547,13 +547,15 @@ async def test_search_query_passes_the_window_to_the_scoped_repositorys_document
 
     asked: list[KnowledgeSearchInput] = []
 
-    async def resolve_search(inp: KnowledgeSearchInput) -> Any:
+    async def resolve_search(inp: KnowledgeSearchInput, *, scope: Any = None) -> Any:
         asked.append(inp)
         return SimpleNamespace(namespaces=(inp.namespace,))
 
     monkeypatch.setattr("server.knowledge.app.knowledge_search.resolve_search", resolve_search)
     know = loom_plan.knowledge_input(
-        SearchInput(org="o", namespace=HOME, query="what changed", **window), "all_mine"
+        SearchInput(org="o", namespace=HOME, query="what changed", **window),
+        "all_mine",
+        order="relevance",
     )
     await repo_docs.resolve_repo_search(know, repo_namespace="repo-ns")
     bounds = (window.get("since"), window.get("until"))

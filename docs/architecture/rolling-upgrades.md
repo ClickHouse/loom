@@ -13236,7 +13236,43 @@ in ClickHouse as before.
      `tests/integration/test_decision_review.py` check N's side; the mixed-version gate
      does not check this rule.
 
-604. **`code.repo.add` keeps the brackets of a host written in brackets** (no
+604. **Searches by source, by creation date and with no query word** (no migration;
+     wire change; `search_pages.store_page`). N's `search.query` and `knowledge.search`
+     take `sources`, `kinds` and `date`, and `search.query` takes `order` and an empty
+     `query`. N-1 names the three fields and `order` in `ignored_args` and searches
+     every source by each document's date, and refuses an empty `query` with 422
+     `VALIDATION_FAILED`; the SDKs raise their not-applied error on such an answer. N
+     refuses a query that holds no word and sends no filter, such as `?`, which N-1
+     serves by relevance, with 422 `ORDER_RECENT_NEEDS_A_WORD`; a page of a call N-1
+     served is read in the order N-1 served it, and no page runs the order rule again.
+     Of the limits below, only a memory page, which searches with its own call's fields,
+     runs them; its `next` sends no `top_k`, `sources` or `kinds`.
+     `search_top_k_max` starts at 100, N-1's fixed bound, so a mixed fleet refuses the
+     same `top_k`, N-1 with its pydantic body and N with `reason` `limit_exceeded`.
+     Raise it past 100 only once every replica runs N. N serves `knowledge.search` with
+     `order: "recent"` in any `search_mode` and with a reranker, each served otherwise
+     and named in `applied`, where N-1 refuses them with `ORDER_RECENT_NEEDS_LEXICAL`
+     and `ORDER_RECENT_NO_RERANK`, which N no longer has. A cursor's digest gains the new
+     fields only when they are set, so a cursor either build issued without them reads on
+     the other, except for a search by date with `contains` whose query words are all
+     shorter than three bytes, such as `UI`: N-1 matches the literal alone and N the
+     short words too, so N lists fewer documents and each build refuses the other's
+     cursor with `CURSOR_FILTERS_CHANGED`. A `search.query` that N orders by date names
+     the page of its next documents in `knowledge.cut.next`, a version 4 list in
+     `loom.context_blobs` holding the parked refs, the `knowledge.search` cursor and the
+     scope's digest under the caller's identity, which the erasure of a namespace or a
+     user covers as it covers a version 3 list. A reply cut to its budget parks its
+     dropped hits in a version 4 list too, one with no cursor when the search read no
+     documents, so only a build that reads a search by date serves its page. N-1 answers
+     a version 4 page `page_expired`, and the caller runs the search again. The page of a
+     query with no word sends that empty `query`, which N-1 refuses with 422
+     `VALIDATION_FAILED` on `query` before it reads any list. After a rollback the lists
+     expire after `search_page_ttl_s`.
+     `tests/unit/test_parked_recent.py` checks that N writes and serves a version 4 list,
+     and the mixed-version gate checks N-1's answers to `sources`, to an empty `query`, to
+     a hybrid search by date and to both pages (`search_filters_across`).
+
+605. **`code.repo.add` keeps the brackets of a host written in brackets** (no
      migration; the stored form is a registry entry's name and remote): N stores the
      name and the remote of a repository whose URL names its host, an IPv6 address,
      in brackets with the brackets. `https://[2001:db8::1]:8443/owner/name.git` and
@@ -13473,6 +13509,15 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   every section, names them in `ignored_args`, on which the Python SDK raises
   `NotAppliedError`, and still reads `phrase` where it declares it
   (`literal_filters_across`, rule 560);
+- `search.query` naming a source the caller cannot read is refused `unknown_source` by
+  this build and served by a base build without the field, which names `sources` in
+  `ignored_args`, on which the Python SDK raises `NotAppliedError`; this build lists an
+  empty `query` under a filter newest first, and serves `knowledge.search` with
+  `order: "recent"` in `hybrid` mode lexical, naming the mode in `applied`, where such a
+  base build refuses both; such a base build answers this build's page of a search by date
+  `page_expired` with no hits, and refuses its page of a listing with no word on `query`
+  (`search_filters_across`, rule 604; a base build that knows the fields answers as this
+  build does);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op,

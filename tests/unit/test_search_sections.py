@@ -9,6 +9,7 @@ them.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import math
 import time
@@ -387,7 +388,9 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     async def nothing(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    async def knowledge_scope(input: Any, repo_namespace: str) -> tuple[str, ReadPlan]:
+    async def knowledge_scope(
+        input: Any, repo_namespace: str, _scope: Any = None
+    ) -> tuple[str, ReadPlan]:
         return "knowledge", ReadPlan(input.org)
 
     async def knowledge(*_args: Any) -> str:
@@ -645,7 +648,8 @@ async def test_a_narrowed_read_and_a_blank_query_skip_what_they_cannot_answer(
     reads: _Reads,
 ) -> None:
     """Fails when a token scoped below the namespace reads conversations or the tracker,
-    which hold no bound it could apply, or a blank question searches conversations."""
+    which hold no bound it could apply, a blank question under a filter searches
+    conversations, or one with no filter is served."""
     narrowed = await search_plan(
         org=ORG,
         namespace=HOME,
@@ -658,9 +662,14 @@ async def test_a_narrowed_read_and_a_blank_query_skip_what_they_cannot_answer(
     assert _legs(cov)["conversations"] == _legs(cov)["tracker"] == ("skipped", "identity")
     assert "conversations" not in reads.asked and "tracker" not in reads.asked
 
-    blank = await search_plan(org=ORG, namespace=HOME, query=" ", namespace_scope="this")
+    blank = await search_plan(
+        org=ORG, namespace=HOME, query=" ", namespace_scope="this", tags=["ops"]
+    )
     _, cov = await fanout.search_sections(blank, NO_DEADLINE)
     assert _legs(cov)["conversations"] == ("skipped", "no_query")
+    with pytest.raises(ValidationError) as refused:
+        await search_plan(org=ORG, namespace=HOME, query=" ", namespace_scope="this")
+    assert refused.value.code == "ORDER_RECENT_NEEDS_A_WORD"
 
 
 async def test_a_failed_leg_leaves_the_answer_incomplete_and_the_others_served(
@@ -731,6 +740,43 @@ async def test_the_documents_leg_carries_its_sources_withheld_copies_and_floor_t
     assert finished.withheld == {"unverified_copy": 1}
     assert finished.trimmed == {"below_floor": 2}
     assert not finished.complete
+
+
+async def test_a_source_filter_judges_the_documents_leg_by_its_selected_sources(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search filtered to `wiki`, current, in a namespace whose `archive` fails to
+    sync. Fails when the answer lists `archive`, which could serve no hit, or reads as
+    incomplete for its state."""
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.knowledge.app import coverage_sources
+    from server.knowledge.app.knowledge_search import SearchRequest
+    from server.knowledge.app.repo_docs import RepoSearchRequest
+    from server.knowledge.app.source_access import ReadPlan
+    from server.knowledge.app.source_filter import SourceSelection
+    from server.knowledge.domain.sources import KnowledgeSource
+
+    def listed(name: str, state: Any) -> Any:
+        return coverage_sources._Listed(f"id-{name}", True, name, "wiki", state, None, None)
+
+    async def states(org: str, namespaces: list[str]) -> dict[str, tuple[Any, ...]]:
+        found = (listed("archive", "not_syncing"), listed("wiki", "current"))
+        return {ns: found if ns == HOME else () for ns in namespaces}
+
+    monkeypatch.setattr(coverage_sources, "_read", states)
+    asked = KnowledgeSearchInput(org=ORG, namespace=HOME, query="deploy day")
+    prepared = RepoSearchRequest(SearchRequest(asked, (HOME,), ()), None, "", 0.0)
+    plan = await search_plan(org=ORG, namespace=HOME, query="deploy day", namespace_scope="this")
+    plan = dataclasses.replace(plan, knowledge=(prepared, ReadPlan(ORG)))
+    _, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    every = finish_coverage(cov, empty=True, view="full")
+    assert {s.name for s in every.sources} == {"archive", "wiki"} and not every.complete
+    wiki = KnowledgeSource(org=ORG, namespace=HOME, name="wiki", kind="wiki", source_id="id-wiki")
+    selected = dataclasses.replace(plan, selection=SourceSelection.of([wiki]))
+    _, cov = await fanout.search_sections(selected, NO_DEADLINE)
+    finished = finish_coverage(cov, empty=True, view="full")
+    assert [(s.name, s.state) for s in finished.sources] == [("wiki", "current")]
+    assert finished.complete
 
 
 _NOTE_KEYS = ("connect_to_read", "source_withheld", "rechecked", "recheck_unavailable")
@@ -820,6 +866,23 @@ async def test_the_knowledge_section_takes_the_notes_of_the_search_it_serves(
     assert "_coverage_notes" not in section
 
 
+async def test_a_page_in_date_order_leaves_out_a_rule_without_a_wider_read() -> None:
+    """Fails when a search ordered by date widens past a rule it drops, whose wider read
+    serves documents past the first read's cursor that the next page lists again, or
+    when the page loses that cursor."""
+    rule = _hit("rule", "source-kind:assistant_turn", "agent:another-bot")
+    first = _noted_output([_hit("a"), rule, _hit("b")], "first")
+    first.next_cursor = "after-b"
+
+    async def widen(k: int) -> Any:
+        raise AssertionError("a page in date order asked for a wider read")
+
+    plan = dataclasses.replace(knowledge_plan("support-bot"), order="recent")
+    section, *_ = await fanout._filtered_knowledge(first, widen, plan, 3)
+    assert [h["source_uri"] for h in section["results"]] == ["a", "b"]
+    assert section["next_cursor"] == "after-b"
+
+
 @pytest.mark.parametrize(
     ("option", "applied", "archived"),
     [
@@ -865,7 +928,9 @@ async def test_the_knowledge_section_hands_its_lifecycle_to_the_answer(
     searched = KnowledgeSearchOutput(results=[_hit("a")], embedding_model="m", applied=applied)
     searched._archived_trimmed = archived
 
-    async def knowledge_scope(input: Any, repo_namespace: str) -> tuple[str, ReadPlan]:
+    async def knowledge_scope(
+        input: Any, repo_namespace: str, _scope: Any = None
+    ) -> tuple[str, ReadPlan]:
         sent.append(input.lifecycle)
         return "knowledge", ReadPlan(input.org)
 
@@ -945,7 +1010,7 @@ async def test_the_repository_search_applies_the_lifecycle_and_counts_what_it_le
 
     sent: list[tuple[str, str]] = []
 
-    async def resolve(input: KnowledgeSearchInput) -> Any:
+    async def resolve(input: KnowledgeSearchInput, *, scope: Any = None) -> Any:
         sent.append((input.namespace, input.lifecycle))
         return knowledge_search.SearchRequest(input, (input.namespace,), ())
 
