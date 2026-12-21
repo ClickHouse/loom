@@ -496,13 +496,17 @@ def test_text_beside_the_brackets_of_a_host_is_refused_whatever_the_url_split_ch
 ) -> None:
     """Fails when `parse_remote` leaves the place of a host's brackets to the URL split
     of the interpreter: one that does not check it reads the address inside brackets
-    that follow other text, and the name before them would be dropped from the entry."""
+    that follow other text, and the name before them would be dropped from the entry;
+    it reads the address alone, and a port, where text follows the brackets, and that
+    text would be dropped."""
     monkeypatch.setattr(urllib.parse, "_check_bracketed_netloc", lambda netloc: None, raising=False)
     urllib.parse.urlsplit.cache_clear()
     try:
         for value in (
             "https://git.example[2001:db8::1]/acme/api.git",
             "ssh://git@git.example[2001:db8::1]:2222/acme/api.git",
+            "https://[2001:db8::1]x/acme/api.git",
+            "ssh://git@[2001:db8::1]x:2222/acme/api.git",
         ):
             with pytest.raises(ValueError) as refused:
                 parse_remote(value)
