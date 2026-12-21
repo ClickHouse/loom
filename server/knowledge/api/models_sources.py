@@ -874,8 +874,9 @@ class KnowledgeSourceSync(BaseModel):
         description="Only for a source assigned to a worker subject: the field profile its "
         "worker's reader reads through changed after copies were made, so some may hold what "
         "the earlier one let leave. False once a full listing that reads through the new one "
-        "completes with every document it listed sent again or already current and every "
-        "copy it found absent retired, and for every other source.",
+        "completes with every document it listed sent again or already current, an absence "
+        "check that ran to its end and every copy it found absent retired, and for every "
+        "other source.",
     )
     fields: KnowledgeSourceSyncFields | None = Field(
         default=None,

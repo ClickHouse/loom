@@ -11469,6 +11469,8 @@ export interface KnowledgeSourceWorkerCounts {
   failed?: number;
   /** Documents not imported: the source is at its limit. */
   over_cap?: number;
+  /** Documents among `over_cap` that moved to an id the limit kept out while the id listed holds a copy, which stays as it was made. */
+  over_cap_moved?: number;
   /** Documents not imported: the model gateway refused the embedding call for the namespace's identity. */
   over_budget?: number;
   /** Copies the turn's complete listing no longer names, all of them: the total its `absent` observations add up to over the turn's commits; 0 until the listing comp */
@@ -11562,6 +11564,8 @@ export interface KnowledgeSourceWorkerCommitInput {
   observations?: KnowledgeSourceWorkerObservation[];
   /** With `done`, where an `absent` observation is accepted, from a turn that reported none: the turn's time cut its absence check, so a held retirement stays held;  */
   absence_cut?: boolean;
+  /** With `done`, where an `absent` observation is accepted: the turn's absence check ran to its end over a listing its reader read whole, so every copy the listing  */
+  absence_checked?: boolean;
   /** The digest of the field profile the turn's reader reads through, '' for a reader without one; a digest other than the one the source's last commit named marks i */
   fields_digest?: string | null;
   /** With `done`: the reader profile's options as the worker reads them, shown on the source; at most 16 keys of `[a-z][a-z0-9_]`, up to 40 characters, one level of  */

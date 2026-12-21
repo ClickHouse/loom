@@ -133,9 +133,6 @@ def test_a_spec_is_bounded_and_holds_together() -> None:
 def test_a_redaction_under_a_value_kept_whole_is_admitted() -> None:
     profile = _profile(["contact"], {"contact.email": "domain"})
     assert profile.keeps(("contact", "email"))
-    assert profile.redacts(("contact", "email"))
-    assert profile.redacts(("contact", "email", "x"))
-    assert not profile.redacts(("contact",))
     assert not profile.keeps(("id",))
     # A redaction at, above or inside the value.
     assert profile.redacts_within(("contact",))

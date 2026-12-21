@@ -20,6 +20,8 @@ MAX_METADATA_BYTES = 2048
 MAX_CURSOR_BYTES = 2048
 # Unicode category Cc: the C0 controls, DEL and the C1 controls.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# A control, or half of a surrogate pair (category Cs), which UTF-8 cannot write.
+_UNPRINTABLE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 # A key a key path writes after a dot; any other is written in brackets.
 _PLAIN_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 # The objects of the field profile that a mapping and a table profile hold at their root,
@@ -33,10 +35,16 @@ def has_cc_control(value: str) -> bool:
     return _CONTROL.search(value) is not None
 
 
-def escaped_controls(value: str) -> str:
-    """`value` with each character of Unicode category Cc written as `\\xNN`, so a
-    terminal shows it as text and runs no escape sequence it holds."""
-    return _CONTROL.sub(lambda found: f"\\x{ord(found.group()):02x}", value)
+def escaped_for_terminal(value: str) -> str:
+    """`value` with each character of Unicode category Cc written as `\\xNN` and each
+    half of a surrogate pair as `\\uNNNN`, so a terminal shows it as text, runs no
+    escape sequence it holds, and is never sent a string UTF-8 cannot write."""
+
+    def escaped(found: re.Match[str]) -> str:
+        code = ord(found.group())
+        return f"\\u{code:04x}" if code > 0xFF else f"\\x{code:02x}"
+
+    return _UNPRINTABLE.sub(escaped, value)
 
 
 def folded_revision(base: str, tail: str) -> str:

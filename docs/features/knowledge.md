@@ -1490,13 +1490,14 @@ the setting at 1 holds nothing.
 | `sync.copies`       | The number of copies the source held when that count was taken; 0 when nothing is held.                                       |
 | `sync.last_full_at` | When a full listing last completed. A listing that named no document leaves a held count, which is then older than this time. |
 
-Every full turn whose listing completes and names at least one document decides again,
-so a listing that recovers clears `sync.absent_held` by itself, and one that comes back
-empty leaves it. A turn whose time ended while its worker checked which copies the
-listing no longer names (`absence_cut` on its last commit) decides nothing: it keeps
-the count, and `sync.cut_reason` reads `absence_check`. A full listing that ends in a
-turn that resumed it also clears the count without comparing the copies; the next full
-turn that lists the source from its start holds again when the listing is still short.
+Every full turn whose listing completes, names at least one document and whose worker
+checked which copies it no longer names (`absence_checked` on its last commit) decides
+again, so a listing that recovers clears `sync.absent_held` by itself, and one that
+comes back empty leaves it. A turn whose time ended during that check (`absence_cut` on
+its last commit) decides nothing: it keeps the count, and `sync.cut_reason` reads
+`absence_check`. Nor does a full listing that ends in a turn that resumed it, which
+compares no copies, or one from a worker that does not say its check ran: the count
+stays until a full turn that lists the source from its start checks again.
 When the documents did leave the source, the subject that assigned it, or a platform
 admin, accepts the loss:
 
@@ -1608,9 +1609,12 @@ in the field profile alone, so a profile digest that changed for another reason,
 as a tool definition pinned again, sends nothing again and sets no mark. The mark clears
 once a full listing that reads through the new field profile completes with every
 document it listed sent again or already current, over every turn the listing spans,
-and with every copy it found absent retired. A document refused, failed, too large or
-not stored in any of those turns, an absence check the turn's time cut, or a retirement
-the share guard holds keeps the mark until the next full listing.
+and with an absence check that ran to its end and every copy it found absent retired.
+A document refused, failed, too large or not stored in any of those turns, a listing
+that ran no absence check, an absence check the turn's time cut, or a retirement the
+share guard holds keeps the mark until the next full listing. A listing resumed from a
+checkpoint runs no absence check, so a rewrite of more documents than one turn sends
+clears the mark at the next full listing after it.
 `knowledge.source.worker_profiles` lists the field profile the operator states for each
 profile in the routes file (`fields`, with `keep` and `redact`), for the administrator
 who approves it; the worker applies its own configuration whatever the statement says.

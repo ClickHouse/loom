@@ -588,13 +588,14 @@ def validate_mcp_tool_mapping(mapping: MCPToolMapping, *, policy: MCPDataPolicy)
     if profile is not None and (
         not all(profile.keeps(path) for path in read if path is not None)
         or any(
-            profile.redacts(path)
+            profile.redacts_within(path)
             for path in (mapping.id_path, mapping.revision_path)
             if path is not None
         )
     ):
         # Every path is read from the profiled object, its id must equal the asked one,
-        # and its revision must change with the document.
+        # and its revision must change with the document: a redaction at, above or
+        # inside either breaks that, or fails every read of a value it cannot reach into.
         raise MCPSourceError("config")
 
 

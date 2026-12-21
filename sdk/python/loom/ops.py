@@ -23481,6 +23481,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     error: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
     absence_cut: NotRequired[bool]
+    absence_checked: NotRequired[bool]
     fields_digest: NotRequired[Optional[str]]
     reader_options: NotRequired[
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
@@ -23500,6 +23501,7 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     too_large: NotRequired[int]
     failed: NotRequired[int]
     over_cap: NotRequired[int]
+    over_cap_moved: NotRequired[int]
     over_budget: NotRequired[int]
     absent: NotRequired[int]
     access_missing: NotRequired[int]
@@ -23584,6 +23586,7 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     error: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
     absence_cut: NotRequired[bool]
+    absence_checked: NotRequired[bool]
     fields_digest: NotRequired[Optional[str]]
     reader_options: NotRequired[
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]

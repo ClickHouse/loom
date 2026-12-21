@@ -321,8 +321,10 @@ def test_only_the_registrant_or_an_operator_may_accept(world: ops._World) -> Non
 def test_a_recovered_listing_clears_the_held_count(
     world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a full turn whose listing names every copy again leaves the held count
-    of the turn before, or a turn that lists only what changed clears it."""
+    """Fails when a full turn whose listing names every copy again and whose absence
+    check ran leaves the held count of the turn before, or when a turn that lists only
+    what changed, or a full listing resumed from a checkpoint, which ends with no
+    absence check, clears it."""
     _source(world, library, 40)
     claim = ops._claim().claim
     _report(claim, _ids(30), declared=30)
@@ -334,9 +336,15 @@ def test_a_recovered_listing_clears_the_held_count(
     ops._done(turn.claim, counts={"listed": 2})
     assert (world.detail()["absent_held"], _shown(monkeypatch).absent_held) == (30, 30)
     world.tick(FULL_INTERVAL)
+    for listing in ("partial", "complete"):
+        turn = ops._claim()
+        assert turn.source.full is True
+        ops._done(turn.claim, counts={"listed": 20}, listing=listing)
+    assert (world.detail()["absent_held"], _shown(monkeypatch).absent_held) == (30, 30)
+    world.tick(FULL_INTERVAL)
     turn = ops._claim()
     assert turn.source.full is True
-    ops._done(turn.claim, counts={"listed": 40})
+    ops._done(turn.claim, counts={"listed": 40}, absence_checked=True)
     sync = _shown(monkeypatch)
     assert (world.detail()["absent_held"], sync.absent_held, sync.copies) == (0, 0, 0)
 
@@ -357,11 +365,12 @@ def test_a_listing_that_names_nothing_keeps_the_held_count(
     ops._done(turn.claim, counts={"listed": 0})
     sync = _shown(monkeypatch)
     assert (world.detail()["absent_held"], sync.absent_held, sync.copies) == (30, 30, 40)
-    # The sentinel: the next full turn, whose listing names documents, clears it.
+    # The sentinel: the next full turn, whose listing names documents and whose absence
+    # check runs, clears it.
     world.tick(FULL_INTERVAL)
     turn = ops._claim()
     assert turn.source.full is True
-    ops._done(turn.claim, counts={"listed": 40})
+    ops._done(turn.claim, counts={"listed": 40}, absence_checked=True)
     assert world.detail()["absent_held"] == 0
 
 
@@ -435,7 +444,37 @@ def test_a_listing_whose_absence_check_left_copies_keeps_the_profile_mark(
     world.tick(FULL_INTERVAL)
     turn = ops._claim()
     assert turn.source.full is True
-    ops._done(turn.claim, counts={"listed": 40, "uploaded": 40})
+    ops._done(turn.claim, counts={"listed": 40, "uploaded": 40}, absence_checked=True)
+    assert "profile_changed" not in world.detail()
+
+
+def test_a_rewrite_that_spans_turns_keeps_the_profile_mark_until_an_absence_check_runs(
+    world: ops._World, library: ops._Library
+) -> None:
+    """Fails when the mark of a changed field profile goes with a complete full listing
+    whose absence check did not run: the last turn of a listing resumed from a
+    checkpoint, which no reader lists whole, as when a worker sends 40 documents a turn
+    and 100 are rewritten, or a listing that names no document. A copy such a listing
+    did not name keeps what the earlier profile let leave. The sentinel: the next full
+    listing, whose check ran, clears it."""
+    _source(world, library, 100)
+    ops._done(ops._claim().claim, counts={"listed": 100}, fields_digest="", absence_checked=True)
+    world.tick(FULL_INTERVAL)
+    for listed, listing in ((40, "partial"), (40, "partial"), (20, "complete")):
+        turn = ops._claim()
+        assert turn.source.full is True
+        counts = {"listed": listed, "uploaded": listed}
+        ops._done(turn.claim, counts=counts, listing=listing, fields_digest="cd" * 32)
+        assert world.detail()["profile_changed"]["from"] == ""
+    world.tick(FULL_INTERVAL)
+    turn = ops._claim()
+    assert turn.source.full is True
+    ops._done(turn.claim, counts={"listed": 0}, absence_checked=True)
+    assert world.detail()["profile_changed"]["from"] == ""
+    world.tick(FULL_INTERVAL)
+    turn = ops._claim()
+    assert turn.source.full is True
+    ops._done(turn.claim, counts={"listed": 100, "unchanged": 100}, absence_checked=True)
     assert "profile_changed" not in world.detail()
 
 

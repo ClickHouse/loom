@@ -114,17 +114,12 @@ class Row:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-def _byte_size(value: Any) -> int:
-    """What ClickHouse's `byteSize` counts for a value of a kept column: a string's bytes
-    and 9, 8 for a number or a NULL's place, an array's elements and 8, and a map or
-    object as its JSON."""
-    if value is None or isinstance(value, (bool, int, float)):
-        return 8
-    if isinstance(value, str):
-        return len(value.encode("utf-8", "surrogatepass")) + 9
-    if isinstance(value, list):
-        return sum(_byte_size(item) for item in value) + 8
-    return len(json.dumps(value).encode())
+def _json_size(values: list[Any]) -> int:
+    """The bytes of the JSON ClickHouse's `toJSONString` writes for a tuple of the kept
+    columns' `values`: compact, UTF-8 as it is, and a slash escaped. Half of a surrogate
+    pair counts the three bytes the table holds."""
+    written = json.dumps(values, ensure_ascii=False, separators=(",", ":"))
+    return len(written.replace("/", "\\/").encode("utf-8", "surrogatepass"))
 
 
 def _default(value: Any) -> Any:
@@ -259,8 +254,8 @@ class Table(httpx.AsyncBaseTransport):
             named = {COLUMNS["id"]: row.id, "title": row.title, "body": row.body, "link": row.link}
             named = {**named, "tags": row.tags, **row.extra}
             kept = [(name, named[name], alias) for name, alias in _KEPT.findall(statement)]
-            assert "byteSize(" in statement, statement
-            too_large = sum(_byte_size(value) for _, value, _ in kept) > bound
+            assert "length(toJSONString(tuple(" in statement, statement
+            too_large = _json_size([value for _, value, _ in kept]) > bound
             answer["too_large"] = int(too_large)
             answer.update({alias: _default(v) if too_large else v for _, v, alias in kept})
             return [answer]

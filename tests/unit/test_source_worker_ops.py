@@ -1043,6 +1043,7 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
                 "too_large",
                 "failed",
                 "over_cap",
+                "over_cap_moved",
                 "over_budget",
                 "absent",
                 "access_missing",

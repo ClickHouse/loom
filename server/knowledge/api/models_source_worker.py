@@ -292,6 +292,12 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     over_cap: int = Field(
         default=0, ge=0, description="Documents not imported: the source is at its limit."
     )
+    over_cap_moved: int = Field(
+        default=0,
+        ge=0,
+        description="Documents among `over_cap` that moved to an id the limit kept out while "
+        "the id listed holds a copy, which stays as it was made.",
+    )
     over_budget: int = Field(
         default=0,
         ge=0,
@@ -501,6 +507,14 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         description="With `done`, where an `absent` observation is accepted, from a turn "
         "that reported none: the turn's time cut its absence check, so a held retirement "
         "stays held; any other commit is refused.",
+    )
+    absence_checked: bool = Field(
+        False,
+        description="With `done`, where an `absent` observation is accepted: the turn's "
+        "absence check ran to its end over a listing its reader read whole, so every copy "
+        "the listing did not name was reported `absent`. Without it, as after a listing "
+        "resumed from a checkpoint, the listing clears neither a held retirement nor "
+        "`profile_changed`. Read on no other commit, nor with `absence_cut`.",
     )
     fields_digest: str | None = Field(
         None,

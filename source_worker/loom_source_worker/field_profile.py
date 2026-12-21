@@ -224,15 +224,6 @@ class FieldProfile:
         """Whether a keep path reaches the value at `steps`: it equals or lies under one."""
         return _reaches(self._trie, steps)
 
-    def redacts(self, steps: tuple[Step, ...]) -> bool:
-        """Whether a redaction changes the value at `steps`: its path equals or lies above."""
-        node: _Node | None = self._redactions
-        for step in steps:
-            if node is None or node.form is not None:
-                break
-            node = node.element if step is ELEMENT else node.names.get(step)
-        return node is not None and node.form is not None
-
     def redacts_within(self, steps: tuple[Step, ...]) -> bool:
         """Whether a redaction changes the value at `steps` or one inside it: its path
         equals, lies above or lies below. A node of the redaction trie lies on the path

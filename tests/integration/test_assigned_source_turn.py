@@ -57,6 +57,7 @@ _NO_COUNTS = dict.fromkeys(
         "too_large",
         "failed",
         "over_cap",
+        "over_cap_moved",
         "over_budget",
         "absent",
         "access_missing",

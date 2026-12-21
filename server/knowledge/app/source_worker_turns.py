@@ -811,6 +811,9 @@ async def _commit(
             turn, input, full=full, absent_before=state.absent_seen if same_turn else 0
         )
         whole = _whole_listing(turn, input, full=full)
+        # Whether every copy the listing did not name was judged: a listing whose
+        # absence check did not run, as one resumed from a checkpoint, judged none.
+        checked = whole and input.absence_checked
         absent = await _absent_share(
             turn,
             input,
@@ -839,6 +842,8 @@ async def _commit(
                 claimed_at=turn.claimed_at,
                 now=now,
                 absence_cut=input.absence_cut,
+                # A `selected` source's listing names each document it holds.
+                absence_checked=checked or turn.config.selection != "listed",
                 absent_held=absent.held > 0,
             )
         # A document reported gone, denied or absent is no longer one a suite holds.
@@ -853,8 +858,8 @@ async def _commit(
             counts=counts,
             # With revoked access every copy the source holds goes: the entry is queued.
             retired=retired + held,
-            # A listing whose absence check was cut is not whole: it clears no held count.
-            **_absent_state(absent, turn_id, listed_all=input.done and whole),
+            # A listing whose absence check did not run to its end clears no held count.
+            **_absent_state(absent, turn_id, listed_all=input.done and checked),
             **report,
         )
         if input.qualification is not None:
@@ -1042,8 +1047,9 @@ async def _absent_share(
 def _absent_state(absent: _Absent, turn_id: str, *, listed_all: bool) -> dict[str, Any]:
     """The state keys a commit of turn `turn_id` writes for the share guard.
     `listed_all` says the commit ends a turn whose listing is evidence about every copy
-    (`_whole_listing`): a listing that could not report a copy absent, an empty one
-    included, clears no held count."""
+    (`_whole_listing`) and whose absence check ran to its end (`absence_checked`): a
+    listing that could not report a copy absent, an empty one or one resumed from a
+    checkpoint included, clears no held count."""
     # The turn the count is of: a commit a build without the guard recorded leaves the
     # count of an earlier turn, which this turn does not read.
     keys: dict[str, Any] = {"absent_seen": absent.seen, "absent_turn": turn_id}

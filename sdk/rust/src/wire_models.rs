@@ -56145,6 +56145,12 @@ pub struct KnowledgeSourceWorkerCounts {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub over_cap_moved: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub over_budget: Option<Integer>,
     #[serde(
         default,
@@ -56209,6 +56215,7 @@ impl KnowledgeSourceWorkerCounts {
             too_large: None,
             failed: None,
             over_cap: None,
+            over_cap_moved: None,
             over_budget: None,
             absent: None,
             access_missing: None,
@@ -56242,6 +56249,10 @@ impl KnowledgeSourceWorkerCounts {
     }
     pub fn over_cap(mut self, over_cap: impl Into<Integer>) -> Self {
         self.over_cap = Some(over_cap.into());
+        self
+    }
+    pub fn over_cap_moved(mut self, over_cap_moved: impl Into<Integer>) -> Self {
+        self.over_cap_moved = Some(over_cap_moved.into());
         self
     }
     pub fn over_budget(mut self, over_budget: impl Into<Integer>) -> Self {
@@ -56650,6 +56661,12 @@ pub struct KnowledgeSourceWorkerCommitInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub absence_checked: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub fields_digest: Option<Option<String>>,
@@ -56706,6 +56723,7 @@ impl KnowledgeSourceWorkerCommitInput {
             error: None,
             observations: None,
             absence_cut: None,
+            absence_checked: None,
             fields_digest: None,
             reader_options: None,
             reader_stats: None,
@@ -56748,6 +56766,10 @@ impl KnowledgeSourceWorkerCommitInput {
     }
     pub fn absence_cut(mut self, absence_cut: bool) -> Self {
         self.absence_cut = Some(absence_cut);
+        self
+    }
+    pub fn absence_checked(mut self, absence_checked: bool) -> Self {
+        self.absence_checked = Some(absence_checked);
         self
     }
     pub fn fields_digest(mut self, fields_digest: impl Into<String>) -> Self {

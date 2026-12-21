@@ -18,6 +18,7 @@ from loom_source_worker.conformance import cli
 from loom_source_worker.conformance.fixtures import fixtures_digest
 from loom_source_worker.mapping import digest, load
 from loom_source_worker.spec_check import BUDGET
+from loom_source_worker.sync_types import SyncDocument
 from table_fakes import secret
 from test_host_backend import _EXAMPLE, _PAGE_COUNT, _claiming, _recording
 
@@ -331,6 +332,34 @@ def test_the_record_leaving_the_worker_is_printed_with_its_controls_escaped(
     leaving = out.splitlines()[out.splitlines().index("Leaving the worker (fixture record 1):") :]
     assert leaving[1] == "  title: Deploy\\x1b[2J runbook\\x9b"
     assert "    title: Deploy\\x1b[2J runbook\\x9b" in leaving
+
+
+def test_a_value_with_half_a_surrogate_pair_is_printed_escaped(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when the record leaving the worker stops `qualify --offline` with an encoding
+    error at a value that holds half of a surrogate pair, which UTF-8 cannot write: a
+    table's JSON answer may carry one in a title, a link or a tag, which the reader
+    passes on as it does any string. Each is printed as `\\uNNNN`, as a control
+    character is printed as `\\xNN`."""
+    document = SyncDocument(
+        id="doc-0001",
+        title="Deploy \ud800 runbook\x1b",
+        text="text",
+        link="https://docs.example.test/\udc80",
+        revision="r-1",
+        modified_at="",
+        tags=("team\udfff",),
+    )
+    for line in cli._shown(document):
+        print(line)
+    assert capsys.readouterr().out.splitlines() == [
+        "  title: Deploy \\ud800 runbook\\x1b",
+        "  link: https://docs.example.test/\\udc80",
+        "  tags: team\\udfff",
+        "  text:",
+        "    text",
+    ]
 
 
 def _profiled(tmp_path: Path, record: dict[str, Any], *, text: str = "") -> dict[str, Any]:

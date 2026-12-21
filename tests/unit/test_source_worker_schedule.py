@@ -543,30 +543,40 @@ def test_a_changed_profile_is_marked_until_a_full_listing_after_it_completes() -
     replaces the digest the oldest copies were made under or keeps the earlier listing's
     note, or the mark goes with a turn that could not have rewritten every copy: one
     claimed before the change, one that lists only what changed, one cut short, one
-    that failed, or one whose absence check left a copy as it was made because the
-    turn's time cut the check or the share guard holds the retirement."""
-    first = schedule.profile_changed({}, from_digest="a" * 64, now=NOW - timedelta(hours=2))
-    assert first == {"from": "a" * 64, "at": _iso(NOW - timedelta(hours=2))}
-    noted = {"profile_changed": {**first, "unsent": True}}
-    mark = schedule.profile_changed(noted, from_digest="b" * 64, now=NOW - timedelta(minutes=5))
-    assert mark == {"from": "a" * 64, "at": _iso(NOW - timedelta(minutes=5))}
+    that failed, one whose listing left a copy it did not name unjudged, as a listing
+    resumed from a checkpoint runs no absence check, or one whose absence check left a
+    copy as it was made because the turn's time cut the check or the share guard holds
+    the retirement."""
+    changed = NOW - timedelta(hours=2)
+    first = schedule.fields_read({"fields_digest": "a" * 64}, "b" * 64, claimed_at=changed)
+    assert first["profile_changed"] == {"from": "a" * 64, "at": changed.isoformat()}
+    noted = {**first, "profile_changed": {**first["profile_changed"], "unsent": True}}
+    again = NOW - timedelta(minutes=5)
+    mark = schedule.fields_read(noted, "c" * 64, claimed_at=again)["profile_changed"]
+    assert mark == {"from": "a" * 64, "at": again.isoformat()}
     marked = {"profile_changed": mark}
     shown = schedule.shown(marked, version=VERSION, interval=INTERVAL, now=NOW)
     assert shown["profile_changed"] is True
 
-    assert "profile_changed" not in _ended(marked)  # a full listing claimed after the mark
+    # A full listing claimed after the mark, every copy it did not name judged.
+    assert "profile_changed" not in _ended(marked, absence_checked=True)
     before = NOW - timedelta(minutes=10)
+    checked = {"absence_checked": True}
     for kept in (
-        _ended(marked, claimed_at=before),
-        _ended(marked, listing="partial"),
-        _ended(marked, error="timeout"),
-        _ended(marked, absence_cut=True),
-        _ended(marked, absent_held=True),
-        _ended({**marked, "last_full_at": _iso(NOW - timedelta(hours=1)), "turn_version": VERSION}),
+        _ended(marked),
+        _ended(marked, claimed_at=before, **checked),
+        _ended(marked, listing="partial", **checked),
+        _ended(marked, error="timeout", **checked),
+        _ended(marked, absence_cut=True, **checked),
+        _ended(marked, absent_held=True, **checked),
+        _ended(
+            {**marked, "last_full_at": _iso(NOW - timedelta(hours=1)), "turn_version": VERSION},
+            **checked,
+        ),
     ):
         assert kept["profile_changed"] == mark
     unreadable = {"profile_changed": {"from": "a" * 64, "at": "not a time"}}
-    assert _ended(unreadable)["profile_changed"] == unreadable["profile_changed"]
+    assert _ended(unreadable, **checked)["profile_changed"] == unreadable["profile_changed"]
 
 
 def test_only_another_field_profile_digest_marks_the_state() -> None:
@@ -625,6 +635,7 @@ def test_a_full_listing_that_left_a_copy_unsent_keeps_the_mark() -> None:
         noted(first, {"listed": 2, "uploaded": 2}, at=resumed),
         claimed_at=resumed,
         now=resumed + timedelta(minutes=1),
+        absence_checked=True,
     )
     assert second["profile_changed"] == mark
     # The next full listing, a full interval on, sends every document.
@@ -633,10 +644,12 @@ def test_a_full_listing_that_left_a_copy_unsent_keeps_the_mark() -> None:
         noted(second, {"listed": 5, "unchanged": 5}, at=due),
         claimed_at=due,
         now=due + timedelta(minutes=1),
+        absence_checked=True,
     )
     assert "profile_changed" not in third
 
-    for name in ("too_large", "failed", "over_budget", "access_missing", "withheld_n1"):
+    unsent = ("too_large", "failed", "over_cap_moved", "over_budget", "access_missing")
+    for name in (*unsent, "withheld_n1"):
         assert noted(marked, {name: 1})["profile_changed"]["unsent"] is True, name
     for quiet in (
         noted(marked, {"over_cap": 2}),

@@ -354,8 +354,8 @@ for. Nothing of a refused record leaves.
 A profile applies wherever a record leaves the worker:
 
 - A read mapping's `fields` (`readers/mcp_mapped.py`) reads every fetched record. Every
-  path the fetch reads lies inside `keep`, and no redaction changes the value at the id,
-  revision, date or access paths, or the mapping is refused at load. Without a
+  path the fetch reads lies inside `keep`, and no redaction lies at, above or inside the
+  id, revision, date or access paths, or the mapping is refused at load. Without a
   `text_path` the document's text is the record's rendering, one `path: value` line per
   kept value (`field_profile.render`). The listing gives the document only its id,
   revision and modified time: a listed title, link, author or creation time did not pass
@@ -368,10 +368,12 @@ A profile applies wherever a record leaves the worker:
 - A table profile's `fields` (`readers/table.py`) makes a row the record of the columns
   its keep paths name, and the row's statement selects no other content column. The
   copy's title, link, tags and text are the record's columns of those names, the text
-  its rendering when the body column is not kept as text. A row whose kept columns hold
-  more than the text bound, as ClickHouse's `byteSize` counts them, is read with none of
-  them and counts `too_large`, so no answer passes the statement's result bound. The
-  row's id, times and revision are read whatever the profile keeps.
+  its rendering when the body column is not kept as text. A row whose kept columns take
+  more than the text bound together as JSON, as ClickHouse's `toJSONString` writes them,
+  is read with none of them and counts `too_large`. The answer writes the same JSON with
+  the indentation of nested values added, so it passes the statement's result bound,
+  sixteen times the text bound, only for a value nested more than twenty levels deep.
+  The row's id, times and revision are read whatever the profile keeps.
 
 A rendering that passes the reader's text bound is refused as soon as its lines so far
 pass it, and so is a record nested deeper than 64 objects and arrays: a mapping or a
@@ -400,20 +402,26 @@ profile let leave (`server/knowledge/domain/source_worker_schedule.py`, `fields_
 A profile digest that changed with the field profile as it was sets no mark and sends
 nothing again, since a revision folds in the field profile alone. Each commit of a full
 turn claimed after the mark notes on it a document it sent no put for that may hold a
-copy (`profile_refused`, `failed`, `too_large`, `over_budget`, `access_missing` or
-`withheld_n1`), so a listing that spans turns is judged whole (`profile_noted`). The
-full listing that completes clears the mark when none of its turns noted one and its
-absence check retired every copy it found absent; one whose check the turn's time cut,
-or whose retirement the share guard holds, keeps it, and either way the note is cleared
-for the next listing.
+copy (`profile_refused`, `failed`, `too_large`, `over_budget`, `access_missing`,
+`withheld_n1`, or `over_cap_moved`: a document that moved to an id the source's limit
+kept out, whose copy at the id listed stays), so a listing that spans turns is judged
+whole (`profile_noted`). The full listing that completes clears the mark when none of
+its turns noted one and its last commit says its absence check ran to its end
+(`absence_checked`) and retired every copy it found absent. A listing that ran no check
+keeps it: one resumed from a checkpoint, as a rewrite of more documents than a turn
+sends is, names only the rest, and one that names no document reports nothing absent.
+So does one whose check the turn's time cut, or whose retirement the share guard holds,
+and either way the note is cleared for the next listing. A `selected` source names each
+document it holds and has no absence check to run.
 
 `loom-source-sync spec-check` checks the field profile of a mapping or a table profile
 as the worker loads it, and `qualify` runs the same checks first; the credential rule
 does not read `fields`, whose paths are the upstream record's. `qualify --offline` then
 prints the first recorded record of a spec with a field profile as it would leave the
-worker, control characters written as `\xNN`, and `loom-source-sync --check` prints how
-many paths each profile keeps and redacts. The worker's configuration is the only place
-a profile is enforced; the routes file may state it for an administrator to read
+worker, control characters written as `\xNN` and half of a surrogate pair as `\uNNNN`,
+and `loom-source-sync --check` prints how many paths each profile keeps and redacts.
+The worker's configuration is the only place a profile is enforced; the routes file may
+state it for an administrator to read
 ([worker provisioning](mcp-source-worker-boundary.md#worker-provisioning)).
 
 ## What it does not do

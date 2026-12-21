@@ -339,6 +339,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "over_cap_moved": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
             "profile_refused": {
               "default": 0,
               "minimum": 0,
@@ -540,6 +545,10 @@
         }
       },
       "properties": {
+        "absence_checked": {
+          "default": false,
+          "type": "boolean"
+        },
         "absence_cut": {
           "default": false,
           "type": "boolean"

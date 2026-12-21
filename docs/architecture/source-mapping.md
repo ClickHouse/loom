@@ -789,8 +789,9 @@ A turn, in order:
 7. **Done.** The last commit is `done`, with `listing: complete` when the listing reached
    its end and, when the turn failed, its `error`. From a bound reader that is a
    `ReportsOptions` it also carries `reader_options` and `reader_stats`, and it carries
-   `absence_cut` when the turn's time cut the absence check; a server that does not
-   read them names them in `ignored_args` and records the rest.
+   `absence_cut` when the turn's time cut the absence check and `absence_checked` when
+   that check ran to its end; a server that does not read them names them in
+   `ignored_args` and records the rest.
 
 The engine reports a removal only for a copy the source holds, and only on evidence:
 
@@ -828,6 +829,9 @@ end, its last page is `complete` and it named at least one document. A time-out,
 listing that was cut, a listing that is not `complete` and an empty listing report
 nothing. A turn that goes on from a pending cursor reports no absence either: its pages
 name only the rest of the listing, and the engine keeps nothing of the turn before it.
+Only a turn whose check ran to its end says so on its last commit (`absence_checked`),
+so the server takes no other complete listing as one that judged every copy it did not
+name.
 A `full` turn that starts from the checkpoint a finished listing left starts the listing
 over, so each such turn can read it whole.
 

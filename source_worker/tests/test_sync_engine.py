@@ -52,6 +52,7 @@ _NO_COUNTS = dict.fromkeys(
         "too_large",
         "failed",
         "over_cap",
+        "over_cap_moved",
         "over_budget",
         "absent",
         "access_missing",
@@ -871,12 +872,45 @@ async def test_a_listing_whose_last_page_lands_on_the_deadline_ends_complete(ful
     assert [ids for ids, _ in _asked(server)].count(None) == 0
     last = server.commits[-1]
     assert last["done"] and last.get("absence_cut", False) is full
+    assert "absence_checked" not in last
     assert server.observed() == [] and sorted(server.copies) == [*"abcd", "delisted"]
 
     upstream.fetch_s = 0.0
     report = await _turn(server, upstream, clock=clock)
     assert report.listing == "complete" and "absence_cut" not in server.commits[-1]
+    assert server.commits[-1].get("absence_checked", False) is full
     assert server.observed() == ([("delisted", "absent")] if full else [])
+
+
+async def test_only_a_listing_whose_absence_check_ran_says_so() -> None:
+    """Fails when the last commit of a full listing says its absence check ran though it
+    did not: a listing resumed from a checkpoint, as one that spans turns is, names only
+    the rest and runs none, and neither does one that names no document. The server
+    would clear a held retirement and the mark of a changed field profile while a copy
+    no listing named keeps what it holds. Fails too when a listing whose check ran does
+    not say so."""
+    upstream, server = _Upstream({key: "text " + key for key in "abcde"}), _Server()
+    server.hold("delisted", "r-1", "text delisted")
+    limits = SyncLimits(documents_per_turn=3)
+
+    first = await _turn(server, upstream, limits=limits)
+    resumed = await _turn(server, upstream, limits=limits)
+
+    assert upstream.started == [None, "2"] and len(server.writes) == 5
+    assert (first.listing, resumed.listing) == ("partial", "complete")
+    assert not any("absence_checked" in commit for commit in server.commits)
+    assert server.observed() == []
+    # The next full listing reads the source whole and reports the copy it does not name.
+    whole = await _turn(server, upstream)
+    assert upstream.started[-1] == "5" and whole.listing == "complete"
+    assert server.commits[-1]["absence_checked"] is True
+    assert server.observed() == [("delisted", "absent")]
+
+    empty, server = _Upstream({}), _Server()
+    server.hold("kept", "r-1", "text kept")
+    report = await _turn(server, empty)
+    assert report.listing == "complete" and "absence_checked" not in server.commits[-1]
+    assert server.observed() == []
 
 
 @pytest.mark.parametrize(("reads_ids", "listing"), [(True, "complete"), (False, "partial")])
@@ -1967,7 +2001,10 @@ async def test_a_document_moved_to_an_excluded_id_is_not_uploaded() -> None:
 
 async def test_a_moved_document_without_a_copy_is_not_sent_past_the_cap() -> None:
     """Fails when, after a put answered over_cap, a document that moved to an id the
-    source holds no copy of is sent, or when the copy at its listed id is retired."""
+    source holds no copy of is sent, or when the copy at its listed id is retired. Fails
+    too when that document is counted only `over_cap`, which stops only a put to an id
+    with no copy: the copy at its listed id stays as it was made, and the server would
+    read a listing under a changed field profile as one that rewrote it."""
     upstream, server = _Reporting({"fresh": "text fresh", "old": "text moved"}), _Server()
     upstream.moved = {"old": "new"}
     server.hold("old", "r-before", "text before the move")
@@ -1976,7 +2013,8 @@ async def test_a_moved_document_without_a_copy_is_not_sent_past_the_cap() -> Non
     report = await _turn(server, upstream)
 
     assert [put["document_id"] for put in server.sent("put")] == ["fresh"]
-    assert report.counts == {**_NO_COUNTS, "listed": 2, "over_cap": 2}
+    counts = {**_NO_COUNTS, "listed": 2, "over_cap": 2, "over_cap_moved": 1}
+    assert report.counts == counts and server.commits[-1]["counts"] == counts
     assert server.observed() == [] and sorted(server.copies) == ["old"]
 
 

@@ -122,6 +122,9 @@ _COUNTS = (
     "too_large",
     "failed",
     "over_cap",
+    # Those of `over_cap` that moved to an id the limit kept out while the id listed
+    # holds a copy: that copy stays as it was made.
+    "over_cap_moved",
     "over_budget",
     # The copies a full listing that completed no longer names, all of them: the server
     # measures that total against the share of a source one turn may retire.
@@ -472,6 +475,10 @@ class _Turn:
         # the last commit says so, and the server reads that listing as no evidence
         # about the copies it did not name.
         self._absence_cut = False
+        # Whether the absence check of a listing that completed ran to its end: the last
+        # commit says so, and only such a listing clears a held retirement or the mark
+        # of a changed field profile. One resumed from a checkpoint runs none.
+        self._absence_checked = False
         # Every copy the source holds, once the turn has read them all.
         self._whole: dict[str, _Copy] | None = None
         # The bound reader, when it reports its options and counts.
@@ -684,10 +691,11 @@ class _Turn:
         """Send one commit. `checkpoint` is the cursor it moves to; None keeps the
         cursor. The turn takes the cursor only when the commit landed, so a later commit
         never carries one that a failed commit asked for. The last commit carries the
-        reader's options and counts, from a reader that reports them, and `absence_cut`
-        when the deadline cut the absence check. Each commit once the reader is bound
-        names the digest of its field profile, '' for none (`fields_digest`). A server
-        that does not read these names them ignored and records the rest."""
+        reader's options and counts, from a reader that reports them, `absence_cut` when
+        the deadline cut the absence check, and `absence_checked` when that check ran to
+        its end. Each commit once the reader is bound names the digest of its field
+        profile, '' for none (`fields_digest`). A server that does not read these names
+        them ignored and records the rest."""
         if checkpoint is None:
             checkpoint = self._checkpoint
         self._seq += 1
@@ -709,6 +717,8 @@ class _Turn:
             arguments["reader_stats"] = self._reports.counters()
         if done and self._absence_cut:
             arguments["absence_cut"] = True
+        if done and self._absence_checked:
+            arguments["absence_checked"] = True
         if done and self._qualification is not None:
             arguments["qualification"] = self._qualification
         if self._fields_digest is not None:
@@ -892,6 +902,8 @@ class _Turn:
                 await self._commit(
                     listing="complete", observations=absent[start : start + OBSERVATIONS_PER_COMMIT]
                 )
+            # Each copy the listing did not name is reported, or its retirement held.
+            self._absence_checked = True
         return "complete"
 
     async def _locate(self, unnamed: set[str]) -> None:
@@ -1027,7 +1039,11 @@ class _Turn:
         at_moved = None
         if 0 < len(document.id) <= _ID_CHARS:
             at_moved = (await self._stored([document.id])).get(document.id)
+        capped = counts["over_cap"]
         stored = await self._put(document, at_moved)
+        if held and counts["over_cap"] > capped:
+            # The limit kept the move out: the copy at the listed id stays as it was made.
+            counts["over_cap_moved"] += 1
         return ("gone" if held and stored else ""), document.id
 
     async def _put(self, document: SyncDocument, held: _Copy | None) -> bool:

@@ -830,11 +830,13 @@ async def test_a_kept_body_is_the_text_and_a_row_the_profile_refuses_is_not_sent
 async def test_a_row_whose_kept_columns_pass_the_text_bound_is_too_large_alone(
     password: Path, monkeypatch: pytest.MonkeyPatch, left: str
 ) -> None:
-    """Fails when a row whose kept columns hold more than the text bound together is read
-    whole, which a column past MAX_RESULT_BYTES turns into `upstream_unavailable` at that
-    row on every turn, instead of counting that one row `too_large` with the turn going
-    on: a kept column other than the body past the bound alone, or the body and another
-    kept column each under it alone."""
+    """Fails when a row whose kept columns take more than the text bound together as JSON
+    is read whole, which an answer past MAX_RESULT_BYTES turns into `upstream_unavailable`
+    at that row on every turn, instead of counting that one row `too_large` with the turn
+    going on: a kept column other than the body past the bound alone, or the body and
+    another kept column each under it alone. The bound is the JSON the answer writes,
+    not the bytes the columns hold: an array of an enum with a long name holds a byte an
+    element and writes that name."""
     monkeypatch.setattr(table_reader, "MAX_TEXT_BYTES", 100)
     rows = _rows(2, extra={"notes": "A note."})
     rows[0].extra = {"notes": "n" * (101 if left == "notes" else 50)}
@@ -848,6 +850,9 @@ async def test_a_row_whose_kept_columns_pass_the_text_bound_is_too_large_alone(
     assert [put["document_id"] for put in loom.sent("put")] == ["row-2"]
     statement = next(text for kind, text, _ in table.sent if kind == "body")
     assert statement.count("defaultValueOfArgumentType(") == 3
+    kept = ", ".join(f"`feed`.`documents`.`{name}`" for name in ("body", "item_id", "notes"))
+    bound = f"length(toJSONString(tuple({kept}))) > {{text_bytes:UInt64}}"
+    assert statement.count(bound) == 4 and "byteSize(" not in statement
     assert {values["text_bytes"] for values in table.of("body")} == {"100"}
 
 

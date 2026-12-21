@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import NamedTuple, NoReturn
 
 from .. import spec_check
-from .._syntax import escaped_controls
+from .._syntax import escaped_for_terminal
 from ..host_backend import READER, HostBackend
 from ..mapping import digest
 from ..mapping_budget import MAX_SPEC_BYTES
@@ -181,7 +181,8 @@ async def _leaving(subject: Subject, fixtures: FixtureSet, deadline: float) -> l
 
 def _shown(document: SyncDocument) -> list[str]:
     """The put's title, link, tags and text, as the worker sends them, each control
-    character escaped: the values are the upstream's, printed to a terminal."""
+    character and half of a surrogate pair escaped: the values are the upstream's,
+    printed to a terminal."""
     sent = upload(document, with_access=False, with_dates=False)
     lines = [f"  title: {sent['title']}"]
     if sent["source_link"]:
@@ -189,7 +190,7 @@ def _shown(document: SyncDocument) -> list[str]:
     if sent["tags"]:
         lines.append(f"  tags: {', '.join(sent['tags'])}")
     lines += ["  text:", *(f"    {line}" for line in document.text.splitlines())]
-    return [escaped_controls(line) for line in lines]
+    return [escaped_for_terminal(line) for line in lines]
 
 
 def _counted(reader: Profiled) -> list[str]:

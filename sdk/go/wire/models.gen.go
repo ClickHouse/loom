@@ -11859,6 +11859,7 @@ type KnowledgeSourceWorkerCommitInput struct {
 	Error            *string                                      `json:"error,omitempty"`
 	Observations     *[]KnowledgeSourceWorkerObservation          `json:"observations,omitempty"`
 	AbsenceCut       *bool                                        `json:"absence_cut,omitempty"`
+	AbsenceChecked   *bool                                        `json:"absence_checked,omitempty"`
 	FieldsDigest     Optional[string]                             `json:"fields_digest,omitempty"`
 	ReaderOptions    Optional[map[string]json.RawMessage]         `json:"reader_options,omitempty"`
 	ReaderStats      Optional[map[string]int64]                   `json:"reader_stats,omitempty"`
@@ -11890,6 +11891,7 @@ type KnowledgeSourceWorkerCounts struct {
 	TooLarge         *int64 `json:"too_large,omitempty"`
 	Failed           *int64 `json:"failed,omitempty"`
 	OverCap          *int64 `json:"over_cap,omitempty"`
+	OverCapMoved     *int64 `json:"over_cap_moved,omitempty"`
 	OverBudget       *int64 `json:"over_budget,omitempty"`
 	Absent           *int64 `json:"absent,omitempty"`
 	AccessMissing    *int64 `json:"access_missing,omitempty"`

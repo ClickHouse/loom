@@ -821,6 +821,8 @@ async def test_a_document_its_profile_cannot_be_applied_to_is_a_schema_error(
     [
         _fields(["id", "uri"]),  # the title is read outside keep
         _fields(["id", "title", "uri"], {"id": "mask"}),  # the id is redacted
+        # A redaction inside the id: an id that holds no object fails every read.
+        _fields(["id", "title", "uri"], {"id.x": "mask"}),
     ],
 )
 def test_a_profile_its_mapping_reads_around_is_a_config_error(fields: FieldsSpec) -> None:
@@ -833,16 +835,17 @@ def test_a_profile_its_mapping_reads_around_is_a_config_error(fields: FieldsSpec
 
 
 def test_a_redacted_revision_is_a_config_error() -> None:
-    """Fails when a read whose revision path is redacted validates: its revision would
-    read `masked` after every edit."""
+    """Fails when a read whose revision path is redacted, or holds a redaction, validates:
+    its revision would read `masked` after every edit, or fail every read."""
     _, mapping = _profiled_source()
     mapping = replace(
         mapping, revision_path=("rev",), fields=_fields(["id", "title", "uri", "rev"])
     )
     validate_mcp_tool_mapping(mapping, policy=MCPDataPolicy())
-    redacted = _fields(["id", "title", "uri", "rev"], {"rev": "mask"})
-    with pytest.raises(MCPSourceError, match="^MCP source config$"):
-        validate_mcp_tool_mapping(replace(mapping, fields=redacted), policy=MCPDataPolicy())
+    for redact in ({"rev": "mask"}, {"rev.x": "mask"}):
+        redacted = _fields(["id", "title", "uri", "rev"], redact)
+        with pytest.raises(MCPSourceError, match="^MCP source config$"):
+            validate_mcp_tool_mapping(replace(mapping, fields=redacted), policy=MCPDataPolicy())
 
 
 def test_a_read_mapping_without_fields_keeps_its_approved_digest() -> None:

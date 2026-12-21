@@ -288,8 +288,8 @@ The optional fields are:
   advertises no `outputSchema`.
 - `fields`: a field profile, which names the fields of the document object that
   may leave the worker and how the kept ones are redacted first. Every path the
-  mapping reads must lie inside `keep`, and neither the ID path nor the revision
-  path is redacted. With it, `text_path` may be `[]`: the text is then the
+  mapping reads must lie inside `keep`, and no redaction lies at, above or inside
+  the ID path or the revision path. With it, `text_path` may be `[]`: the text is then the
   profiled object, one `path: value` line per kept value. A search row is not
   read through it, so a profile with one answers each search row's ID as its
   title. The

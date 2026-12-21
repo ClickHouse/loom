@@ -23,8 +23,8 @@ is reported gone and never read.
 A profile with `fields` reads a row as a record of the columns its keep paths name, and
 no other, through the field profile (`field_profile`): the copy's title, link, tags and
 text are the record's columns of those names after the profile, the text its rendering
-when the body column is not kept. A row whose kept columns hold more than
-MAX_TEXT_BYTES together, as ClickHouse's `byteSize` counts them, refuses with
+when the body column is not kept. A row whose kept columns take more than
+MAX_TEXT_BYTES together as JSON, as ClickHouse's `toJSONString` writes them, refuses with
 `too_large`, and one the profile cannot be applied to with `profile_refused`. The row's
 id, times and revision are the listing's, read whatever the profile keeps.
 """
@@ -202,13 +202,16 @@ class _Statements:
             ]
         else:
             # A profile's record: each column it keeps, the n-th as `kept_<n>`; no other
-            # content column is read. A row whose kept columns pass the text bound
-            # together is read with each at its type's default, so no answer passes
-            # MAX_RESULT_BYTES whatever a kept column holds; the body is one of them when
-            # kept, and one not kept is no copy's text, whatever its length.
+            # content column is read. A row whose kept columns, written as JSON together,
+            # pass the text bound is read with each at its type's default. The answer
+            # writes the same JSON with the indentation of nested values added, so it
+            # passes MAX_RESULT_BYTES, sixteen times the bound, only for a value nested
+            # more than twenty levels deep; `byteSize` bounds no answer, as an enum's
+            # name or an empty tuple takes more JSON than memory. The body is one of them
+            # when kept, and one not kept is no copy's text, whatever its length.
             self.kept = config.fields.profile.columns()
             kept = [column(name) for name in self.kept]
-            over = f"byteSize({', '.join(kept)}) > {{text_bytes:UInt64}}"
+            over = f"length(toJSONString(tuple({', '.join(kept)}))) > {{text_bytes:UInt64}}"
             content = [
                 f"if({over}, defaultValueOfArgumentType({value}), {value}) AS kept_{n}"
                 for n, value in enumerate(kept)
@@ -637,8 +640,8 @@ class TableReader:
             # the one document, and the rows listed after it are still read. A NULL
             # title, link, date or revision reads as none.
             raise ReaderError("protocol")
-        # The statement bounds the body, or a profile's kept columns together, by
-        # MAX_TEXT_BYTES, and `render` bounds a rendering, each by the bytes the table
+        # The statement bounds the body, or a profile's kept columns together as JSON,
+        # by MAX_TEXT_BYTES, and `render` bounds a rendering, each by the bytes the table
         # holds. Half of a surrogate pair, which an answer carries as those bytes, is no
         # text: this row's defect, as a NULL body is.
         try:
