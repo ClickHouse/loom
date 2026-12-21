@@ -1532,6 +1532,10 @@
         "live": {
           "class": "LiveOps",
           "methods": {
+            "query": [
+              "body",
+              "options"
+            ],
             "source_add": [
               "body",
               "options"

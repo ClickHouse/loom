@@ -27,6 +27,13 @@ runs it, on a host with the AppArmor profile loaded. On the others, the released
 included, index a repository through `LOOM_CODE_REPOS_JSON`
 ([quickstart](../../getting-started/quickstart.md#optional-index-a-repository-on-the-released-stack)).
 
+An entry added here over a path on the server is still fetched and indexed without the
+sandbox, unless `LOOM_CODE_SANDBOX_REQUIRED` is set: it is a branch of a repository an
+operator entry reads at that path, and its clone and fetches read the path and run as
+plain processes. It keeps the fast tier and the Go, Python and TypeScript compiler
+tiers, whose dependency installs and module downloads then run outside the egress
+proxy, and gets no C/C++ or JVM tier, which run the repository's build.
+
 A deployment that cannot run the sandbox can instead index the repositories its
 platform admins add. `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED=true` lifts the refusal and
 runs the clone and the fetches of a repository added here as plain processes, which
@@ -35,6 +42,9 @@ connect to its remote with nothing vetting the address. It loads only together w
 a principal: with auth on and MCP not in `open` mode. Such a repository gets the fast
 tier and no compiler tier
 ([without the sandbox](../../operations/code-index-operations.md#repository-job-sandbox)).
+The setting also lifts the refusal of `code.repo.add_branch` on an entry whose remote is
+a path on the server. That branch's git jobs connect to no host, and it is indexed as
+the paragraph above says with the setting on or off.
 
 Each org holds at most `LOOM_CODE_SELF_SERVICE_MAX_REPOS` (20) entries.
 
@@ -77,16 +87,16 @@ The entry stays in `embedding` until `LOOM_CODE_READY_EMBED_COVERAGE` (0.95) of 
 chunks carry a vector; until then `code.search` answers lexically
 ([freshness](freshness.md)).
 
-| Op                          | Role   | Does                                                                                                                                                             |
-| --------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings        |
-| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`                             |
-| `code.repo.add_branch`      | admin  | index another branch of a repository you maintain; it inherits remote, token, prefixes and access, and reuses its source's embeddings                            |
-| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                              |
-| `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                  |
-| `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, in its code namespace or a collection, or off ([Markdown files as documents](#markdown-files-as-documents)) |
-| `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                        |
-| `code.repo.remove_all`      | admin  | retire the listed branches of a repository you administer; `confirm` must equal the repository                                                                   |
+| Op                          | Role   | Does                                                                                                                                                                                     |
+| --------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings                                |
+| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`                                                     |
+| `code.repo.add_branch`      | admin  | index another branch of a repository you maintain, one whose remote is a path on the server included; it inherits remote, token, prefixes and access, and reuses its source's embeddings |
+| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                                                      |
+| `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                                          |
+| `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, in its code namespace or a collection, or off ([Markdown files as documents](#markdown-files-as-documents))                         |
+| `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                                                |
+| `code.repo.remove_all`      | admin  | retire the listed branches of a repository you administer; `confirm` must equal the repository                                                                                           |
 
 Arguments are in the [operations reference](../../reference/operations.md#code).
 
@@ -114,6 +124,42 @@ Rules:
   with `REPO_EXISTS`; join an index instead. A branch of an operator-configured entry
   with no first index yet is refused with `REPO_NOT_INDEXED` until `loom code backfill`
   has run for it.
+- An operator entry's remote can be a path on the server: a mirror or a checkout on its
+  disk. `code.repo.add_branch` on such an entry reads the repository at that path and
+  registers the branch over the same path, as the entry writes it; a branch of that
+  branch is added the same way. `code.repo.add` and `code.repo.remote_branches` refuse
+  a path, so no op lists the branches at one. The dashboard's **Add branch** takes the
+  branch name as typed and calls `code.repo.add_branch` with the entry's namespace, for
+  an entry over a path as for any other. The process that answers the op reads the
+  path, a relative one against its own working directory, so where only the workers
+  hold the path the op answers the sentence of a failed read
+  ([how the read is confined](../../architecture/security.md#the-gate)). A read that
+  git ends with an error answers `REMOTE_REFUSED` in a sentence that names the
+  repository, not the path, and says to ask the operator; git's own words are in the
+  server log. A read that runs out of time answers `REMOTE_REFUSED` with
+  `git remote did not answer in time; try again`.
+- The answer of such a branch gives the path as `remote`, and every viewer of the
+  branch's namespace reads it, as viewers of the entry's namespace read it for the
+  entry ([where it is shown](../../architecture/security.md#the-gate)). As `provider`
+  the answer gives the one `code.index_status` gives for the entry. It is `github`
+  where the path reads as a GitHub `owner/name`: after surrounding white space and
+  trailing `/` are dropped, two parts around one `/`, each of letters, digits, `_`, `.`
+  and `-`, with no `..` in the path and neither part `.` or `.git`, as
+  `mirrors/widgets` and `mirrors/widgets/` are. For any other path the entry's `repo`
+  is read as a remote is: `acme/widgets` and `acme.team/api` are GitHub names and
+  answer `github`, an HTTPS or SSH remote answers the provider of its host, and a
+  `repo` that reading refuses answers `git`.
+- A branch's row copies the entry's remote, so an entry takes a branch only over a
+  remote the registry holds: a path on the server, a `file:///<path>` URL, or a remote
+  that `code.repo.add` takes and that holds no credential. Over any other the call
+  answers `REMOTE_REFUSED` before any job, in a sentence that names the entry, says to
+  ask the operator and shows nothing of the remote. User info that can be a credential
+  has a sentence of its own: a user name under `https`, a password under `https` or
+  `ssh`, an `@` in the authority of a `file` URL. Every other such remote is one
+  `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one with
+  a query or a fragment, one whose path holds a dot segment, and a `file` URL with a
+  host, `localhost` included: a repository job mounts the text after `file://` as the
+  path, so the operator writes the path.
 - Where the deployment's git goes through a forward proxy, `code.repo.add` and
   `code.repo.remote_branches` take a `git_proxy_identity`, the user name the
   repository's git presents to that proxy, from a platform admin only: the caller

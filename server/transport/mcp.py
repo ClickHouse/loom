@@ -880,11 +880,11 @@ def attach(app: FastAPI) -> None:
                 return _token_refused(request, response, payload, e)
             # Open mode falls back to no-auth rather than 401 (so bridges
             # with mis-templated headers still work). Warn-log it — silent
-            # fallback to the single-user sentinel is baffling to debug.
+            # fallback to no-auth is baffling to debug.
             log.warning(
                 "mcp: bearer verification failed in open mode "
-                "(falling back to no-auth, request will resolve "
-                "as the single-user sentinel): %s",
+                "(falling back to no-auth: the request runs without "
+                "a principal): %s",
                 e,
             )
             auth = None

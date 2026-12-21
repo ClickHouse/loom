@@ -67,6 +67,8 @@ SERVED_STATES: Final[frozenset[str]] = frozenset({"searched", "partial"})
 # A leg partly searched for one of these reasons names, in `namespaces`, the readable
 # namespaces a limit left unread.
 UNREAD_REASONS: Final[frozenset[str]] = frozenset({"fanout_limit", "scope_ceiling"})
+# A coverage leg's name, at most.
+LEG_CHARS: Final = 80
 SourceState = Literal["current", "behind", "not_syncing", "paused", "unknown"]
 WithheldReason = Literal[
     "unverified_copy",
@@ -271,7 +273,7 @@ class LegCoverage(_NullsLeftOut):
     """One corpus or source a read searched: its state and why."""
 
     # memory, knowledge, profile, conversations, tracker, catalog, live, or live:<name>.
-    leg: str = Field(min_length=1, max_length=80)
+    leg: str = Field(min_length=1, max_length=LEG_CHARS)
     state: LegState
     # A `LEG_REASONS` value, or the error code of a leg that failed.
     reason: str | None = None

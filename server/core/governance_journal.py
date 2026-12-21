@@ -39,6 +39,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mappin
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from itertools import chain
 from typing import Any, Final, Literal
 
 from server.core import ch, pg
@@ -1365,12 +1366,13 @@ def _count(
     entry = (kind, table, field, value, site)
     _BYPASS[entry] += 1
     if _BYPASS[entry] == 1:
+        # SQL can contain credentials. Only a name from the inventory goes to the log.
+        tables = chain(GOVERNANCE_TABLES, TOMBSTONES, _census)
+        name = next((t for t in tables if t == table), "<unknown>")
         log.error(
-            "governance journal %s: %s %s%s from %s (request %s)",
+            "governance journal %s: %s from %s (request %s)",
             kind,
-            table,
-            field,
-            f" value {value!r}" if value else "",
+            name,
             site,
             request_id_var.get(),
         )

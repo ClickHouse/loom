@@ -58,6 +58,7 @@ parity! {
     "knowledge.source.inspect" => knowledge_source_inspect(KnowledgeSourceInspectInput),
     "knowledge.source.list" => knowledge_source_list(KnowledgeSourceListInput),
     "knowledge.vector_search_status" => knowledge_vector_search_status(VectorSearchStatusInput),
+    "live.query" => live_query(LiveQueryInput),
     "live.source.list" => live_source_list(LiveSourceListInput),
     "memory.search" => memory_search(MemorySearchInput),
     "namespace.worklist" => namespace_worklist(NamespaceWorklistInput),

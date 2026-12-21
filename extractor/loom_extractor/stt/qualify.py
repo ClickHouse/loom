@@ -295,8 +295,12 @@ def build(stt: SttConfig) -> dict[str, str]:
 
 def load(stt: SttConfig) -> Record | None:
     """The operator's record when `LOOM_EXTRACTOR_STT_QUALIFICATION_FILE` is set, else
-    the image's for the profile, None when the image has none. A file that cannot be
-    read or is not a valid record refuses the start (SystemExit naming it)."""
+    the image's for the profile on the local backend, None when the image has none (and
+    always on the openai_compatible backend, whose endpoint the image never measured). A
+    file that cannot be read or is not a valid record refuses the start (SystemExit
+    naming it)."""
+    if stt.qualification_file is None and stt.backend != "local":
+        return None
     path = stt.qualification_file or RECORD_DIR / f"{stt.profile}.json"
     try:
         raw = path.read_bytes()
@@ -315,7 +319,8 @@ def load(stt: SttConfig) -> Record | None:
 def _void(record: Record | None, stt: SttConfig) -> str:
     """Why `record` qualifies nothing on this build; "" when its rows decide."""
     if record is None:
-        return f"there is no qualification record for the {stt.profile} profile"
+        on = "" if stt.backend == "local" else f" on the {stt.backend} backend"
+        return f"there is no qualification record for the {stt.profile} profile{on}"
     if record.failed:
         return f"its qualification run failed on {record.failed} recordings"
     for name, value in build(stt).items():

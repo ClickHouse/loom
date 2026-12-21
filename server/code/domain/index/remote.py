@@ -49,6 +49,13 @@ class RemoteSpec:
     host: str
 
 
+class CredentialInUrl(ValueError):
+    """The refusal of a URL for the credential its user info can hold: `parse_remote`'s
+    for a user name under https and a password under https or ssh, and
+    `require_local_file_url`'s for an `@` in the authority of a `file` URL. A caller whose
+    requester did not name the URL catches it and words its own refusal."""
+
+
 def _clean_path(path: str) -> str:
     clean = path.strip("/")
     if clean.lower().endswith(".git"):
@@ -90,11 +97,12 @@ def parse_remote(value: str) -> RemoteSpec:
     if parsed.scheme not in {"https", "ssh"} or not parsed.hostname:
         raise ValueError("repository must use HTTPS or SSH; local and file remotes are not allowed")
     if parsed.username and parsed.scheme == "https":
-        raise ValueError(
+        raise CredentialInUrl(
             "repository URLs must not contain credentials; pass the access token separately"
         )
     if parsed.password or parsed.query or parsed.fragment:
-        raise ValueError("repository URL must not contain credentials, a query, or a fragment")
+        refusal = CredentialInUrl if parsed.password else ValueError
+        raise refusal("repository URL must not contain credentials, a query, or a fragment")
     host = parsed.hostname.lower()
     if not host.isascii() or "%" in host:
         raise ValueError("repository host must be an ASCII name (punycode for any other)")
@@ -108,6 +116,19 @@ def parse_remote(value: str) -> RemoteSpec:
         netloc = f"{parsed.username}@{netloc}"
     url = urlunsplit((parsed.scheme, netloc, f"/{path}.git", "", ""))
     return RemoteSpec(repo, url, provider, host)
+
+
+def require_local_file_url(remote: str) -> None:
+    """ValueError unless the `file` URL `remote` is one a registry row can hold: one with
+    an empty authority, `file:///<path>`. A repository job mounts the text after `file://`
+    as the path, so behind an authority, `localhost` included, it mounts no repository.
+    Every authority is refused: as `CredentialInUrl` where it holds an `@`, since what
+    stands before one can be a credential."""
+    authority = remote.removeprefix("file://").split("/", 1)[0]
+    if "@" in authority:
+        raise CredentialInUrl("a file URL must not contain user info")
+    if authority:
+        raise ValueError("a file URL names a path on this host and no host, as file:///<path>")
 
 
 # Hosts that serve one host's repositories under another name, and the hosts that take
@@ -202,13 +223,6 @@ def stated_repo_key(value: str) -> str:
         if "." not in first or not rest:
             return ""
     return repo_key(raw, "")
-
-
-def provider_for(remote: str) -> str:
-    try:
-        return parse_remote(remote).provider
-    except ValueError:
-        return "git"
 
 
 def _forgejo_repo_url(remote: str) -> tuple[str, str, str]:
