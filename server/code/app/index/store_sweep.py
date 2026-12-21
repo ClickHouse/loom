@@ -1,0 +1,153 @@
+"""Freeing a repository's store: deleting the chunk rows no branch names.
+
+A store (`content_store`) holds the chunk content its shared branches name. A branch that
+is removed, erased or pinned stops naming it, and a branch that no longer holds a chunk
+leaves its content behind; `free_store` deletes the rows nobody names. It runs when a
+branch is erased (`erasure` saga step `code_index.purge`, which a removal runs too) and once
+a day (`sweep_when_due`, from the ingest pass).
+
+It holds the store's lease (`code_store:<org>/<store>`), the lease the copy of a base into
+a shared branch holds, and deletes the rows that no live member row names. No writer's
+clock is read. A writer puts its member rows in before its store rows
+(`content_store.write_chunk_rows`), always writes the store row of a chunk it names, also when
+the store has it, and both inserts are complete when it goes on. A DELETE changes only the
+parts that exist when it is submitted, and reads the members as it runs: a store row it can
+take was inserted before it, so its member row was too and names it; a row inserted after it
+is not its to take, and the row it takes of a chunk a writer names again is replaced by the
+writer's new one. The only step that names store rows without writing them, the copy from a
+sibling, holds the lease. The statements run under `sequential_reads()`, so a replica that
+runs them has the members a writer's insert acknowledged.
+
+A member row counts whatever namespace it is in, except those of the branches `_dropped`
+names, which come from the registry rows themselves, read with a read that raises: a registry
+that cannot be read frees nothing. A branch registered after that read has no lease of the
+store, and its member rows are in before its store rows, so the statement sees them. The
+member rows of a branch that has rows of its own (a pinned one) stay while a process may
+still read the store through them: until this process has read the branch as one with rows
+of its own for `_RECENT_S`, a time on its own monotonic clock, which is longer than any
+process takes to read the registry again. A process that has not seen the branch before keeps
+them until a later freeing.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any
+
+from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
+from server.code.domain.index import content_stores, repos
+from server.code.store.index import CodeRepo, content_store
+from server.core import ch as ch_core
+from server.core import governance_journal
+from server.core.ch import sequential_reads
+
+logger = logging.getLogger("loom.code_index.store_sweep")
+
+_RECENT_S = 3600.0  # not a setting: longer than a process takes to read the registry again
+_DAY_S = 86400.0  # not a setting: the stores are freed when a branch goes and once a day
+# (org, store) -> when this process last freed it, monotonic.
+_freed: dict[tuple[str, str], float] = {}
+# (org, namespace) -> when this process first read the entry as one with rows of its own, monotonic.
+_own_since: dict[tuple[str, str], float] = {}
+
+_UNNAMED = (
+    "org = {org:String} AND namespace = {store:String}"
+    f" AND ({content_store.MODEL_OF}, chunk_id) NOT IN"
+    " (SELECT embedding_model, chunk_id FROM loom.code_chunk_members FINAL"
+    " WHERE org = {org:String} AND namespace NOT IN {dropped:Array(String)}"
+    " AND tombstoned_at IS NULL)"
+)
+
+
+async def _dropped(ch: Any, org: str, store: str) -> list[str]:
+    """The branches whose member rows no longer count. A member row counts whatever namespace
+    it is in, so a branch registered after this read, whose build writes member rows before the
+    statement runs, is named by them; a removed branch's member rows go with its purge. The
+    ones that do not count are the active branches with rows of their own that this process
+    has read so for `_RECENT_S`: a process that has not heard of a pin yet still reads the
+    store through their member rows. The rows are read with a read that raises: a registry
+    that cannot be read frees nothing."""
+    with sequential_reads():
+        rows = await CodeRepo(ch).registry_rows()
+    now = time.monotonic()
+    dropped: list[str] = []
+    for r in rows:
+        if r["org"] != org or not r["active"]:
+            continue
+        if content_stores.store_namespace(org, r["repo"]) != store:
+            continue  # another repository's: its store is freed under its own lease
+        key = (org, str(r["namespace"]))
+        if r["content_store"]:
+            _own_since.pop(key, None)
+        elif now - _own_since.setdefault(key, now) >= _RECENT_S:
+            dropped.append(key[1])
+    return sorted(dropped)
+
+
+async def free_store(org: str, store: str, *, ch: Any | None = None) -> int:
+    """Delete the rows of `store` older than now that no branch of it names, in every chunk
+    table; the rows freed. EntryLockHeld when a copy into the store runs: nothing is
+    deleted, the next call frees."""
+    ch = ch or ch_core.get_client()
+    async with pass_lease("code_store", org, store):
+        with governance_journal.not_journalled("code.reindex"), sequential_reads():
+            freed = await _free(ch, org, store)
+    _freed[(org, store)] = time.monotonic()
+    return freed
+
+
+async def _free(ch: Any, org: str, store: str) -> int:
+    dropped = await _dropped(ch, org, store)
+    params = {"org": org, "store": store, "dropped": dropped}
+    freed = 0
+    for table in content_store.chunk_tables():
+        row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {_UNNAMED}", params)
+        if n := int(row["n"]) if row else 0:
+            await ch.execute(f"DELETE FROM {table} WHERE {_UNNAMED}", params)
+            freed += n
+    if held := await ch.query_all(
+        "SELECT DISTINCT namespace FROM loom.code_chunk_members"
+        " WHERE org = {org:String} AND namespace IN {dropped:Array(String)}",
+        {"org": org, "dropped": dropped},
+    ):
+        await ch.execute(
+            "DELETE FROM loom.code_chunk_members WHERE org = {org:String}"
+            " AND namespace IN {held:Array(String)}",
+            {"org": org, "held": [str(r["namespace"]) for r in held]},
+        )
+    return freed
+
+
+async def free_org(org: str, *, ch: Any | None = None) -> int:
+    """`free_store` of every store `org` holds rows in."""
+    ch = ch or ch_core.get_client()
+    stores: set[str] = set()
+    for (
+        table
+    ) in content_store.chunk_tables():  # a model mapped to its own table holds its rows there alone
+        rows = await ch.query_all(
+            f"SELECT DISTINCT namespace FROM {table}"
+            " WHERE org = {org:String} AND startsWith(namespace, 'crs-')",
+            {"org": org},
+        )
+        stores |= {str(r["namespace"]) for r in rows}
+    return sum([await free_store(org, store, ch=ch) for store in sorted(stores)])
+
+
+async def sweep_when_due() -> None:
+    """Free the store of every repository the registry names that this process has not freed in
+    a day: a store whose last shared branch was pinned holds what the pinned branch's member
+    rows name, and is no branch's `content_store` any more."""
+    stores = sorted(
+        {(c.org, content_stores.store_namespace(c.org, c.repo)) for c in repos.registry_repos()}
+    )
+    for org, store in stores:
+        if time.monotonic() - _freed.get((org, store), -_DAY_S) < _DAY_S:
+            continue
+        try:
+            await free_store(org, store)
+        except EntryLockHeld:
+            logger.info("store %s/%s is being copied into; freed on a later pass", org, store)
+        except Exception:
+            logger.exception("freeing store %s/%s failed", org, store)

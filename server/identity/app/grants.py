@@ -172,6 +172,26 @@ def enforce_principal_target(namespace: str, subject: str) -> None:
         raise ValidationError("groups, agents and everyone hold grants on collections only")
 
 
+async def _refuse_outside_org_rule(org: str, namespace: str, subject: str) -> None:
+    """A branch that shares its repository's chunk content is read by the org's own principals
+    and nobody else (`authz._standard_code_read`: a service's end user is no member of the
+    org's code): a grant for one is refused until the branch is pinned."""
+    from server.code.store.index import CodeRepo
+    from server.core.ch import sequential_reads
+    from server.core.principals import USER, principal_id
+
+    if not principal_id(subject, USER):
+        return
+    with sequential_reads():  # a branch added a moment ago on another server counts
+        shared = await CodeRepo().content_store_of(org, namespace)
+    if shared:
+        raise ValidationError(
+            f"{namespace} shares its repository's chunk content with its other branches: "
+            "pin it first (code.repo.pin) to grant it to a service's end user",
+            code="PIN_FIRST",
+        )
+
+
 @asynccontextmanager
 async def _group_held(org: str, subject: str) -> AsyncIterator[None]:
     """For a grant to a group, the group's claim from the check that it exists
@@ -231,6 +251,7 @@ async def store_grant(
 
     await _enforce_code_ceiling(input.org, input.namespace, input.role)
     enforce_principal_target(input.namespace, input.subject)
+    await _refuse_outside_org_rule(input.org, input.namespace, input.subject)
     # A grant names a namespace without storing anything in it, so it never starts one of
     # another alphabet than the rule's.
     await refuse_new_name(input.org, input.namespace)
@@ -770,6 +791,8 @@ async def _write_revoke(
 async def handle_grants_approve(input: GrantsApproveInput) -> GrantsApproveOutput:
     """Approve or reject a pending grant. No-op if it doesn't exist."""
     enforce_principal_target(input.namespace, input.subject)
+    if input.decision == "approve":
+        await _refuse_outside_org_rule(input.org, input.namespace, input.subject)
     async with grant_change(input.org, input.namespace, input.subject):
         out = await _decide_request(input)
     if out.decision == "approve" and out.role == "admin":

@@ -34,6 +34,8 @@ from server.code.api.models_repos import (
     CodeRepoAddBranchInput,
     CodeRepoAddInput,
     CodeRepoAddOutput,
+    CodeRepoPinInput,
+    CodeRepoPinOutput,
     CodeRepoRemoteBranchesOutput,
     CodeRepoRemoveAllInput,
     CodeRepoRemoveAllOutput,
@@ -54,6 +56,7 @@ from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
 from server.code.app.repo_scope import trunk_namespace_of
 from server.code.domain import pr_decisions as pd
 from server.code.domain.anchor_globs import GlobSyntax, compile_glob
+from server.code.domain.index import content_stores
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos as code_repos
 from server.code.domain.index.remote import (
@@ -1131,6 +1134,22 @@ def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
     }
 
 
+async def _shared_rules(
+    input: CodeRepoAddBranchInput, src: Any, *, restricted: bool
+) -> dict[str, Any]:
+    """`inherited_rules`, and the store the new branch reads its chunk content from: its
+    repository's, unless the branch is pinned or restricted, and only once every live server
+    reads the shared form."""
+    rules = inherited_rules(src)
+    if input.pinned or restricted or src.classification == "restricted":
+        return {**rules, "columns": {**rules["columns"], "content_store": ""}}
+    from server.core.ch import get_client
+
+    await machines.require_fleet(get_client(), content_stores.CONTENT_STORE_MIGRATION)
+    store = content_stores.store_namespace(input.org, src.repo)
+    return {**rules, "columns": {**rules["columns"], "content_store": store}}
+
+
 @pg_registry.landing()
 async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepoAddOutput:
     require_code_intel()
@@ -1225,13 +1244,44 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         classification="restricted" if restricted else src.classification,
         join_policy=join_policy,
         github_token=src.github_token,
-        **inherited_rules(src),
+        **await _shared_rules(input, src, restricted=restricted),
         remote_head=head,
         git_proxy_identity=src.git_proxy_identity,
         base_namespace=src.namespace,
     )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out
+
+
+@pg_registry.landing()
+async def handle_code_repo_pin(input: CodeRepoPinInput) -> CodeRepoPinOutput:
+    """Give a shared branch rows of its own (`store_pin.pin`)."""
+    require_code_intel()
+    _require_self_service()
+    _require_same_org(input.org)
+    from server.code.app.index import store_pin
+    from server.code.app.index.entry_lock import EntryLockHeld
+    from server.code.domain.index.repos import repo_for_namespace
+
+    await reg.refresh_db_repos(force=True)
+    cfg: Any = repo_for_namespace(input.org, input.namespace)
+    if cfg is None:
+        raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
+    if not cfg.content_store:
+        raise ValidationError(
+            f"{input.namespace} has chunk rows of its own already", code="ALREADY_PINNED"
+        )
+    try:
+        chunks = await store_pin.pin(cfg)
+    except store_pin.NotBuilt:
+        raise ValidationError(
+            f"{input.namespace} has no first index yet; pin it once it is built", code="NOT_BUILT"
+        ) from None
+    except EntryLockHeld:
+        raise ValidationError(f"{input.namespace} is being indexed; retry", code="BUSY") from None
+    return CodeRepoPinOutput(
+        org=input.org, namespace=input.namespace, store=cfg.content_store, chunks=chunks
+    )
 
 
 async def _empty_tracker_links(org: str, namespace: str, *, detail: str) -> None:
@@ -1383,6 +1433,12 @@ async def handle_code_repo_set_access(input: Any) -> Any:
     cfg: Any = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
+    if cfg.content_store and cls == "restricted":
+        raise ValidationError(
+            f"{input.namespace} shares its repository's chunk content with its other "
+            "branches: pin it first (code.repo.pin)",
+            code="PIN_FIRST",
+        )
     if str(cfg.classification) == "restricted" and cls == "standard":
         _require_confirm(input)  # before any claim; the row read under them may say so too
     ch = get_client()

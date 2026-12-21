@@ -407,6 +407,36 @@ class CodeRepoAddBranchInput(BaseModel):
     namespace: str
     # The branch to index as a new namespace; it must exist on the remote.
     branch: str
+    pinned: bool = Field(
+        False,
+        description=(
+            "Give the branch chunk rows of its own. By default a branch of a repository "
+            "shares one copy of its chunk content with the repository's other branches; a "
+            "restricted branch always has rows of its own."
+        ),
+    )
+
+
+class CodeRepoPinInput(BaseModel):
+    """Give a branch that shares its repository's chunk content chunk rows of its own:
+    its view of the store is copied into rows of its own, and `content_store` is cleared.
+    One direction: a branch with rows of its own stays one. A reader that has not heard of
+    the change yet still reads the store correctly. A branch needs its first index
+    (NOT_BUILT) and is refused while a pass holds it (BUSY). A grant for somebody the org's
+    read rule does not admit, and a restriction, are refused on a branch that shares
+    (PIN_FIRST): pin it first."""
+
+    org: str
+    namespace: str
+
+
+class CodeRepoPinOutput(BaseModel):
+    org: str
+    namespace: str
+    # The store the branch read from until now.
+    store: str
+    # The chunk rows copied into the branch's own, over every chunk table.
+    chunks: int
 
 
 class CodeRepoRemoveInput(BaseModel):
