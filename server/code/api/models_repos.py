@@ -428,7 +428,9 @@ class CodeRepoAddBranchInput(BaseModel):
 class CodeRepoPinInput(BaseModel):
     """Give a branch that shares its repository's chunk content chunk rows of its own:
     its view of the store is copied into rows of its own, and `content_store` is cleared.
-    One direction: a branch with rows of its own stays one. A reader that has not heard of
+    An index that has rows of its own, restricted or not, is only marked `pinned`, so that
+    it is not copied into the store; nothing is read or written. One direction: a pinned
+    index stays pinned (ALREADY_PINNED). A reader that has not heard of
     the change yet still reads the store correctly. A branch needs its first index
     (NOT_BUILT) and is refused while a pass holds it (BUSY). A grant for somebody the org's
     read rule does not admit, and a restriction, are refused on a branch that shares

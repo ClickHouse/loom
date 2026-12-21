@@ -716,10 +716,11 @@ branch added with `code.repo.add_branch` share their chunk content with the repo
 other shared branches unless they are added with `pinned: true` (a field of both operations)
 or are restricted. The content (text, vector, description) lives once in the repository's
 store, a namespace of the form `crs-<24 hex>` named by the org and the repository; the branch
-holds only its own lines, kind and commit of each chunk. An index that exists when this
-arrives, an operator entry from the configuration included, keeps chunk rows of its own, is
-read as before and is rebuilt by nothing; `code.repo.add_branch` beside it shares, and the
-existing index stays as it is. Reads, grep, search and the status counts answer a shared
+holds only its own lines, kind and commit of each chunk. An index with chunk
+rows of its own that nobody pinned, such as one built before the repository had a store or an
+operator entry from the configuration, is read from those rows. The first shared branch added
+beside it also puts its chunks into the store, copied with their vectors, and each later
+commit updates them there ([existing indexes](../../architecture/repository-branches.md#existing-indexes)). Reads, grep, search and the status counts answer a shared
 branch as they answer a branch with rows of its own.
 
 - **Adding.** A shared index is added once every live server runs the version that reads
@@ -727,17 +728,20 @@ branch as they answer a branch with rows of its own.
   `pinned: true` still works. Whether an index shares is decided last, on the classification
   the add ends with: a name taken back from a restricted index is restricted and keeps rows
   of its own. The
-  branch is indexed in full, as any branch is, and writes the store only the content it
-  lacks: a chunk's id is made from the store's name, so a branch that holds a chunk another
-  branch holds gives it the same id.
+  branch is indexed in full, as any branch is. A chunk's id is made from the store's name, so
+  two branches that hold a chunk give it one id and the store holds it once.
 - **Removing and freeing.** Removing or erasing a branch deletes its member rows; what no
   other branch names is then deleted from the store, and the same freeing runs once a day.
-  Two branches that name a chunk keep it until both let go.
+  Two branches that name a chunk keep it until both let go. A restricted index that is not
+  pinned leaves the store at once, when it is restricted; a pinned one an hour after the
+  pin.
 - **Access.** A shared branch is read by the org's own principals. A restriction
   (`code.repo.set_access` to `restricted`) and a grant for a service's end user are refused
   with `PIN_FIRST`: pin the branch first.
 - **Pinning.** `code.repo.pin` copies the branch's view of the store into rows of its own
-  and clears its `content_store`. It is one way. A server that has not heard of it yet still
+  and clears its `content_store`. On an index that has rows of its own it only sets
+  `pinned`, so that the index is not copied into the store (`chunks` is 0); a restricted
+  index may be pinned too. It is one way. A server that has not heard of it yet still
   reads the store correctly. From then on the branch makes its chunk ids from its own name:
   the chunks of a file edited after the pin get new ids once, and the old ones are retired.
 - **Rolling back.** A server older than this change reads no shared branch: it finds no chunk

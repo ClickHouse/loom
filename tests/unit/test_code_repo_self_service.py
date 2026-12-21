@@ -2320,6 +2320,7 @@ async def test_a_branch_of_an_operator_entry_over_a_path_is_registered(
         "created_by": "alice@x",
         "active": True,
         "content_store": "",  # a restricted branch has rows of its own
+        "pinned": 0,
         **reg.indexing_columns(repos.repo_for_namespace(ORG, "code-widgets")),
     }
     # read back: an entry of the registry over a path, which the workers clone as they

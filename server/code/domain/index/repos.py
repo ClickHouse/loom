@@ -91,6 +91,9 @@ class RepoConfig:
     # The store namespace this branch reads its chunk content from
     # (loom.code_repos.content_store); "" for a branch with rows of its own.
     content_store: str = ""
+    # Rows of its own by choice (`pinned` on add, or `code.repo.pin`): the repository does not
+    # hold the index in its store. An operator entry is never pinned.
+    pinned: bool = False
     # Ingest denylist overrides (code/app/index/denylist.py): globs
     # never indexed for this entry; whether `contrib/` is indexed when the
     # built-in rules are on; the repo-local ignore file honoured at the

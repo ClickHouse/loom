@@ -186,8 +186,8 @@ async def _refuse_outside_org_rule(org: str, namespace: str, subject: str) -> No
         shared = await CodeRepo().content_store_of(org, namespace)
     if shared:
         raise ValidationError(
-            f"{namespace} shares its repository's chunk content with its other branches: "
-            "pin it first (code.repo.pin) to grant it to a service's end user",
+            f"{quoted_name(namespace)} shares its repository's chunk content with its other "
+            "branches: pin it first (code.repo.pin) to grant it to a service's end user",
             code="PIN_FIRST",
         )
 

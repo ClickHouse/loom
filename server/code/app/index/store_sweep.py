@@ -21,11 +21,12 @@ A member row counts whatever namespace it is in, except those of the branches `_
 names, which come from the registry rows themselves, read with a read that raises: a registry
 that cannot be read frees nothing. A branch registered after that read has no lease of the
 store, and its member rows are in before its store rows, so the statement sees them. The
-member rows of a branch that has rows of its own (a pinned one) stay while a process may
-still read the store through them: until this process has read the branch as one with rows
-of its own for `_RECENT_S`, a time on its own monotonic clock, which is longer than any
-process takes to read the registry again. A process that has not seen the branch before keeps
-them until a later freeing.
+member rows of a branch that is pinned or restricted stay while a process may still read
+the store through them: until this process has read the branch so for `_RECENT_S`, a time on
+its own monotonic clock, which is longer than any process takes to read the registry again.
+A process that has not seen the branch before keeps them until a later freeing. The member
+rows of any other index with rows of its own count: its repository holds it in the store
+(`store_fill`).
 """
 
 from __future__ import annotations
@@ -61,6 +62,20 @@ _UNNAMED = (
 )
 
 
+def _lets_go(row: dict[str, Any]) -> bool:
+    """A registry row of a branch the store does not hold: its rows are its own by choice
+    (pinned) or because it is restricted."""
+    return not row["content_store"] and (
+        bool(row.get("pinned")) or row.get("classification") == "restricted"
+    )
+
+
+def _never_shared(row: dict[str, Any]) -> bool:
+    """A restricted index that is not pinned: a shared branch is refused a restriction, so it
+    never shared and no process reads it through its member rows."""
+    return row.get("classification") == "restricted" and not row.get("pinned")
+
+
 async def _dropped(ch: Any, org: str, store: str) -> list[str]:
     """The branches whose member rows no longer count. A member row counts whatever namespace
     it is in, so a branch registered after this read, whose build writes member rows before the
@@ -74,7 +89,7 @@ async def _dropped(ch: Any, org: str, store: str) -> list[str]:
     now = time.monotonic()
     # A branch that is no longer an active one with rows of its own, or left the registry, is
     # forgotten: a later pin starts its hour again.
-    own = {(r["org"], str(r["namespace"])) for r in rows if r["active"] and not r["content_store"]}
+    own = {(r["org"], str(r["namespace"])) for r in rows if r["active"] and _lets_go(r)}
     for key in [k for k in _own_since if k not in own]:
         del _own_since[key]
     dropped: list[str] = []
@@ -84,9 +99,9 @@ async def _dropped(ch: Any, org: str, store: str) -> list[str]:
         if content_stores.store_namespace(org, r["repo"]) != store:
             continue  # another repository's: its store is freed under its own lease
         key = (org, str(r["namespace"]))
-        if r["content_store"]:
+        if not _lets_go(r):
             _own_since.pop(key, None)
-        elif now - _own_since.setdefault(key, now) >= _RECENT_S:
+        elif _never_shared(r) or now - _own_since.setdefault(key, now) >= _RECENT_S:
             dropped.append(key[1])
     return sorted(dropped)
 

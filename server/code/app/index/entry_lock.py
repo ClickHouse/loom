@@ -56,6 +56,7 @@ from server.code.app.index.repo_modes import prepare_lock_file
 from server.code.store.index.base import write_fence
 from server.core import leases
 from server.core.file_lock import lock_exclusive
+from server.core.listed_names import quoted_name
 from server.settings import settings
 
 # The shortest TTL of an entry lease (`entry_lease_ttl_s`).
@@ -129,6 +130,37 @@ def entry_lock_path(org: str, namespace: str) -> Path:
 
 def entry_lease_name(org: str, namespace: str) -> str:
     return f"scip_entry:{_part(org)}/{_part(namespace)}"
+
+
+def copy_lease_name(org: str, namespace: str) -> str:
+    """The claim on an index while it is copied into its repository's store."""
+    return f"code_store_copy:{_part(org)}/{_part(namespace)}"
+
+
+async def take_copy_claim(org: str, namespace: str) -> leases.Lease:
+    """The claim on the index, without waiting and without renewal (`EntryLockHeld` while
+    another holds it): its holder renews it after each batch, and its writes are fenced by it."""
+    return await _take_lease(org, namespace, wait=False, name=copy_lease_name(org, namespace))
+
+
+@contextlib.asynccontextmanager
+async def copy_claim(org: str, namespace: str) -> AsyncIterator[None]:
+    """Hold the claim on the index for the block, the work of an operation that changes it
+    (`code.repo.remove`, `remove_all`, `set_access`, `pin`): refused with BUSY, before the
+    block runs, while a copy holds it, and a copy does not start under the block."""
+    from server.core.errors import ValidationError
+
+    try:
+        lease = await take_copy_claim(org, namespace)
+    except EntryLockHeld:
+        raise ValidationError(
+            f"{quoted_name(namespace)} is being copied into its repository's store; retry shortly",
+            code="BUSY",
+        ) from None
+    try:
+        yield
+    finally:
+        await leases.release_shielded(lease)
 
 
 async def _acquire(path: Path, *, wait: bool) -> int | None:

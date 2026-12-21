@@ -3,7 +3,8 @@
 -- One row per (branch, chunk): the branch's own lines, kind, doc rows and indexed commit
 -- of a chunk whose content, vector and description are the store's row of the same
 -- (embedding_model, path, chunk_id). A chunk the branch no longer holds is a newer row
--- with tombstoned_at set. A branch with rows of its own has no row here.
+-- with tombstoned_at set. A branch with rows of its own has rows here when its repository
+-- holds it in the store too (it is not pinned or restricted), and none when it is.
 CREATE TABLE IF NOT EXISTS loom.code_chunk_members
 (
     `org` LowCardinality(String),
@@ -25,7 +26,11 @@ ORDER BY (org, namespace, embedding_model, path, chunk_id)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- The store a branch reads its chunk content from; '' for a branch with rows of its own.
+-- `pinned`: the branch has rows of its own by choice (added with `pinned`, or given them by
+-- `code.repo.pin`), so its repository does not hold it in the store; 0 for every other row,
+-- an index from before this column included.
 -- Additive: a pod of the previous build reads the table by column name and copies a row
 -- whole, so it keeps a value a newer pod wrote.
 ALTER TABLE loom.code_repos
-    ADD COLUMN IF NOT EXISTS `content_store` LowCardinality(String) DEFAULT '';
+    ADD COLUMN IF NOT EXISTS `content_store` LowCardinality(String) DEFAULT '',
+    ADD COLUMN IF NOT EXISTS `pinned` UInt8 DEFAULT 0;

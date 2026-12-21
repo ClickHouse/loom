@@ -573,7 +573,7 @@ Raised in `server/memory/app/session_brief.py`.
 
 #### `BUSY`
 
-Raised in `server/code/app/index/store_pin.py`, `server/code/app/repo_admin.py`.
+Raised in `server/code/app/index/entry_lock.py`, `server/code/app/index/store_pin.py`, `server/code/app/repo_admin.py`.
 
 #### `CATEGORY_NOT_FOUND`
 

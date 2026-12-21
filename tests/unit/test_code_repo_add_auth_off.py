@@ -19,6 +19,7 @@ def test_auth_off_subject(monkeypatch: pytest.MonkeyPatch, required: bool, subje
 async def test_auth_off_adder_becomes_maintainer(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.code.app.index import bootstrap
 
+    monkeypatch.setattr(repo_admin.machines, "require_fleet", AsyncMock())
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: False)
     monkeypatch.setattr(repo_admin, "current_caller", lambda: ("", None))
     monkeypatch.setattr(repo_admin, "_namespace_taken", AsyncMock(return_value=False))

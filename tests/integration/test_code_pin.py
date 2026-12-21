@@ -124,11 +124,11 @@ async def test_a_second_pin_that_carries_the_old_config_deletes_nothing(pin_env:
     assert await store_pin.pin(cfg) == 1
 
     monkeypatch.setitem(repos._content_stores, (ORG, ns), "")
-    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=_live(ns, "")))
+    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value={**_live(ns, ""), "pinned": 1}))
     with pytest.raises(ValidationError) as refused:
         await store_pin.pin(cfg)
 
-    assert "own already" in str(refused.value)
+    assert "pinned already" in str(refused.value)
     rows = await repo._ch.query_all(
         "SELECT chunk_id FROM loom.code_chunks FINAL WHERE org = {o:String} AND namespace = {n:String}",
         {"o": ORG, "n": ns},
@@ -200,3 +200,29 @@ async def test_every_prefix_width_of_a_shared_table_is_filled_again(
         assert sorted(r["embedding_model"] for r in rows) == sorted(labels)
     finally:
         code_tables.reset()
+
+
+async def test_an_index_with_rows_of_its_own_is_pinned_without_copying(pin_env: Any) -> None:
+    """It holds its rows already: the pin sets `pinned` on its registry row and reads and writes
+    no chunk. A restricted one may be pinned too; a pinned one is refused."""
+    repo, _cfg, written, monkeypatch = pin_env
+    ns = f"own-{os.urandom(4).hex()}"
+    await repo.set_state(ORG, ns, "git_head", "a" * 40)
+    await repo.insert_rows("code_chunks", [_row(ns, 0, "a.py", 1, "zero")])
+    cfg = repo_config(org=ORG, namespace=ns, repo="x/y", classification="restricted")
+    live = {"org": ORG, "namespace": ns, "content_store": "", "pinned": 0}
+    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=live))
+
+    assert await store_pin.pin(cfg) == 0
+
+    [row] = written
+    assert row["pinned"] == 1 and row["content_store"] == ""
+    rows = await repo._ch.query_all(
+        "SELECT chunk_id FROM loom.code_chunks FINAL WHERE org = {o:String} AND namespace = {n:String}",
+        {"o": ORG, "n": ns},
+    )
+    assert [str(r["chunk_id"]) for r in rows] == [IDS[0]], "its rows are as they were"
+    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value={**live, "pinned": 1}))
+    with pytest.raises(ValidationError) as refused:
+        await store_pin.pin(cfg)
+    assert "pinned already" in str(refused.value) and len(written) == 1

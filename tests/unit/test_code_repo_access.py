@@ -29,6 +29,27 @@ from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_
 ORG = "clickhouse"
 
 
+@pytest.fixture(autouse=True)
+def _no_copy_in_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The claim on an index is a lease: these tests have no lease store."""
+    from contextlib import asynccontextmanager
+
+    import server.code.app.repo_admin as h
+
+    @asynccontextmanager
+    async def free(org: str, namespace: str) -> Any:
+        yield
+
+    monkeypatch.setattr(h, "copy_claim", free)
+
+    from server.code.app.index import store_sweep
+
+    async def nothing_to_free(*a: Any, **k: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(store_sweep, "free_store", nothing_to_free)
+
+
 def _cfg(
     ns: str, *, classification: str = "restricted", public: bool = False, source: str = "config"
 ) -> Any:
@@ -1046,3 +1067,151 @@ async def test_under_postgres_a_restriction_runs_every_step_then_waits_once(monk
     steps.clear()
     out = await h.handle_code_repo_set_access(inp)
     assert out.classification == "restricted" and steps[-1] == "wait"
+
+
+@pytest.mark.asyncio
+async def test_set_access_is_refused_while_the_index_is_being_copied_into_its_store(
+    monkeypatch,
+) -> None:
+    from server.code.app import repo_admin as h
+    from server.identity.app import namespace_classification as nc
+
+    cfg = _cfg("code-weave", classification="restricted")
+    ch = _CH({"org": ORG, "namespace": "code-weave", "classification": "restricted"})
+    written: list[str] = []
+
+    async def refresh(*a, **k):
+        return []
+
+    async def upsert(c, **_):
+        written.append(c.namespace)
+
+    @asynccontextmanager
+    async def claimed(org: str, namespace: str) -> Any:
+        raise ValidationError("being copied into its repository's store", code="BUSY")
+        yield
+
+    monkeypatch.setattr(reg, "refresh_db_repos", refresh)
+    monkeypatch.setattr(reg, "upsert_access", upsert)
+    monkeypatch.setattr(
+        "server.code.domain.index.repos.repo_for_namespace",
+        lambda org, ns: cfg if ns == "code-weave" else None,
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(nc, "reset", lambda: None)
+    monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
+    monkeypatch.setattr(h, "copy_claim", claimed)
+    inp = SimpleNamespace(
+        org=ORG,
+        namespace="code-weave",
+        classification="standard",
+        join_policy="open",
+        confirm="code-weave",
+    )
+
+    with pytest.raises(ValidationError) as busy:
+        await h.handle_code_repo_set_access(inp)
+
+    assert busy.value.to_detail()["code"] == "BUSY"
+    assert written == [] and ch.inserts == [], "refused before anything changed"
+
+
+@pytest.mark.asyncio
+async def test_a_restriction_frees_the_copy_of_the_index_from_its_store_and_survives_a_failure(
+    monkeypatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.code.app import repo_admin as h
+    from server.code.app.index import store_sweep
+    from server.code.app.index.entry_lock import EntryLockHeld
+    from server.code.domain.index import content_stores
+
+    cfg = _cfg("code-weave", classification="standard")
+    store = content_stores.store_namespace(ORG, str(cfg.repo))
+    free = AsyncMock()
+    monkeypatch.setattr(store_sweep, "free_store", free)
+
+    await h._free_store_of(cfg)
+    free.assert_awaited_once_with(ORG, store)
+
+    free.side_effect = EntryLockHeld(ORG, store, "held")
+    await h._free_store_of(cfg)  # the daily freeing does it
+    free.side_effect = RuntimeError("down")
+    await h._free_store_of(cfg)  # the restriction stands
+
+
+@pytest.mark.asyncio
+async def test_set_access_frees_the_store_only_when_it_restricts(monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.code.app import repo_admin as h
+    from server.identity.app import namespace_classification as nc
+
+    freed = AsyncMock()
+    monkeypatch.setattr(h, "_free_store_of", freed)
+    written: list[str] = []
+
+    async def upsert(c, **kw):
+        written.append(kw["classification"])
+
+    async def refresh(*a, **k):
+        return []
+
+    cfg = _cfg("code-weave", classification="standard")
+    ch = _CH({"org": ORG, "namespace": "code-weave", "classification": "standard"})
+    monkeypatch.setattr(reg, "refresh_db_repos", refresh)
+    monkeypatch.setattr(reg, "upsert_access", upsert)
+    monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(nc, "reset", lambda: None)
+    monkeypatch.setattr(nc, "note_restricted", lambda *a: None)
+    monkeypatch.setattr(h, "restrict_entry", lambda c: None)
+    monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
+
+    def inp(cls: str, pol: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            org=ORG,
+            namespace="code-weave",
+            classification=cls,
+            join_policy=pol,
+            confirm="code-weave",
+        )
+
+    await h.handle_code_repo_set_access(inp("restricted", "approval"))
+    freed.assert_awaited_once_with(cfg)
+    await h.handle_code_repo_set_access(inp("standard", "open"))
+    assert freed.await_count == 1 and written == ["restricted", "standard"]
+
+
+@pytest.mark.asyncio
+async def test_pin_takes_an_index_with_rows_of_its_own_and_refuses_a_pinned_one(
+    monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from server.code.api.models_repos import CodeRepoPinInput
+    from server.code.app import repo_admin as h
+    from server.code.app.index import store_pin
+
+    cfg = _cfg("code-weave", classification="restricted")
+    pin = AsyncMock(return_value=0)
+
+    async def refresh(*a, **k):
+        return []
+
+    monkeypatch.setattr(reg, "refresh_db_repos", refresh)
+    monkeypatch.setattr(h, "require_code_intel", lambda: None)
+    monkeypatch.setattr(h, "_require_self_service", lambda: None)
+    monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
+    monkeypatch.setattr(store_pin, "pin", pin)
+
+    out = await h.handle_code_repo_pin(CodeRepoPinInput(org=ORG, namespace="code-weave"))
+    assert out.chunks == 0 and out.store == "" and pin.await_count == 1
+
+    pinned = SimpleNamespace(**{**cfg.__dict__, "pinned": True})
+    monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: pinned)
+    with pytest.raises(ValidationError) as refused:
+        await h.handle_code_repo_pin(CodeRepoPinInput(org=ORG, namespace="code-weave"))
+    assert refused.value.to_detail()["code"] == "ALREADY_PINNED" and pin.await_count == 1

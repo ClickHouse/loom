@@ -24,7 +24,14 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
-from server.code.app.index import erasing, history_bound, shards, store_sweep, tier_lags
+from server.code.app.index import (
+    erasing,
+    history_bound,
+    shards,
+    store_fill,
+    store_sweep,
+    tier_lags,
+)
 from server.code.app.index.entry_lock import entry_fenced, entry_lease_ttl_s, fencing
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
@@ -332,7 +339,7 @@ async def _serve(
         async def finish_leased(plan: RepoPass, leg: str) -> None:
             key = (plan.cfg.org, plan.cfg.namespace)
             if key in held and last_leg[key] == leg:
-                await _finish(plan, result, held)
+                await _finish(plan, result, held, budget)
                 finished.add(key)
 
         for plan in plans:
@@ -343,20 +350,23 @@ async def _serve(
         # The rest: every entry without a lease, and a leased one a budget cut left a leg.
         for plan in plans:
             if (plan.cfg.org, plan.cfg.namespace) not in finished:
-                await _finish(plan, result, held)
+                await _finish(plan, result, held, budget)
     result.elapsed_s = round(budget.elapsed(), 1)
     if result.partial:
         pass_context.set_cursor(result.resume)
 
 
 async def _finish(
-    plan: RepoPass, result: CodeIngestResult, held: dict[tuple[str, str], leases.Lease]
+    plan: RepoPass,
+    result: CodeIngestResult,
+    held: dict[tuple[str, str], leases.Lease],
+    budget: PassBudget,
 ) -> None:
     """The entry's post-steps, then its lease, when the pass holds one, given up
     (`_give_up`)."""
     pass_context.set_namespace(plan.cfg.namespace)
     with entry_fenced(plan.cfg.org, plan.cfg.namespace):
-        await _post_steps(plan, result)
+        await _post_steps(plan, result, budget)
     _ingest_served(plan.cfg, result)
     await _give_up(plan.cfg.org, plan.cfg.namespace, result, held)
 
@@ -457,7 +467,7 @@ async def _documents_leg(plan: RepoPass, result: CodeIngestResult, budget: PassB
     await repo_documents.run(plan.cfg, plan.repo, plan.head, budget, result)
 
 
-async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
+async def _post_steps(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
     """Seconds per entry, after the entry's cursors of the pass are written so a cut
     pass never loses them (`_serve` says when): the lags the pass left behind
     (`tier_lags`), the change-driven table counts for an entry whose commits moved rows
@@ -479,6 +489,7 @@ async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
         except Exception as e:  # noqa: BLE001 — never fail a pass over a cache row
             result.errors.append(f"{plan.cfg.label}: coverage: {type(e).__name__}: {e}")
     await history_bound.publish(plan.cfg, plan.repo)
+    await store_fill.fill_when_owed(plan.cfg, plan.repo, budget)  # never fails the pass
     if not (plan.self_service and plan.walk):
         return
     from server.code.app.index.bootstrap import maybe_finish_embedding

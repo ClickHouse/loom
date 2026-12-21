@@ -1,8 +1,9 @@
 """Where a branch's chunk rows are read from and written to.
 
 A branch with rows of its own (`loom.code_repos.content_store` empty: every branch added
-before, a pinned one, a restricted one, the only branch of a repository) reads and writes
-`loom.code_chunks` as always: `ChunkSource.bind` returns the statement it was given.
+before, a pinned one, a restricted one) reads and writes `loom.code_chunks` as always:
+`ChunkSource.bind` returns the statement it was given. Its repository holds it in the store
+too once it has a shared branch (`store_fill`), under member rows no read of it uses.
 
 A shared branch holds no chunk rows. Its chunk content lives once in its repository's store,
 a namespace of `loom.code_chunks` (`crs-<24 hex>`), and `loom.code_chunk_members` names the

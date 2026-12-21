@@ -75,6 +75,9 @@ def test_only_the_registry_and_the_add_read_the_raw_registry_snapshot() -> None:
     }
     assert readers <= {
         "code/app/index/repo_registry.py",
+        # The two that find a repository's shared branches among the registry rows, access
+        # rows included.
+        "code/app/index/store_fill.py",
         "code/app/index/store_sweep.py",
         "code/app/repo_admin.py",
     }, readers

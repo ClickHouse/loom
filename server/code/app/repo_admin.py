@@ -53,6 +53,7 @@ from server.code.app import pr_decisions_state
 from server.code.app.common import require_code_intel
 from server.code.app.index import repo_registry as reg
 from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
+from server.code.app.index.entry_lock import copy_claim
 from server.code.app.repo_scope import trunk_namespace_of
 from server.code.domain import pr_decisions as pd
 from server.code.domain.anchor_globs import GlobSyntax, compile_glob
@@ -290,6 +291,7 @@ async def _register(
             "content_store": await _content_store(
                 org, repo, shared=not (pinned or classification == "restricted")
             ),
+            "pinned": int(pinned),
         }
         # Rows a removed namespace of this name left (N-1 clears none; the purge is
         # detached), emptied only once the name is this caller's.
@@ -1039,7 +1041,11 @@ async def _deactivate_branch(
     sources_off: list[str] = []
     try:
         # set_access's account claim: it cannot write the row back to life; busy refuses.
-        async with sources_lease(org, namespace), account_change(org, namespace):
+        async with (
+            copy_claim(org, namespace),  # a copy into the store holds it: BUSY before any change
+            sources_lease(org, namespace),
+            account_change(org, namespace),
+        ):
             # First, under the lock a placement writes under: a namespace under legal hold
             # keeps its links, sources and registry row, so a retry after the release
             # still finds the repository.
@@ -1273,19 +1279,24 @@ async def handle_code_repo_pin(input: CodeRepoPinInput) -> CodeRepoPinOutput:
     await reg.refresh_db_repos(force=True)
     cfg: Any = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
-        raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
-    if not cfg.content_store:
         raise ValidationError(
-            f"{input.namespace} has chunk rows of its own already", code="ALREADY_PINNED"
+            f"{quoted_name(input.namespace)} is not a repository index", code="NOT_A_REPO"
+        )
+    if cfg.pinned:
+        raise ValidationError(
+            f"{quoted_name(input.namespace)} is pinned already", code="ALREADY_PINNED"
         )
     try:
         chunks = await store_pin.pin(cfg)
     except store_pin.NotBuilt:
         raise ValidationError(
-            f"{input.namespace} has no first index yet; pin it once it is built", code="NOT_BUILT"
+            f"{quoted_name(input.namespace)} has no first index yet; pin it once it is built",
+            code="NOT_BUILT",
         ) from None
     except EntryLockHeld:
-        raise ValidationError(f"{input.namespace} is being indexed; retry", code="BUSY") from None
+        raise ValidationError(
+            f"{quoted_name(input.namespace)} is being indexed; retry", code="BUSY"
+        ) from None
     return CodeRepoPinOutput(
         org=input.org, namespace=input.namespace, store=cfg.content_store, chunks=chunks
     )
@@ -1417,7 +1428,6 @@ async def handle_code_repo_set_access(input: Any) -> Any:
     require_code_intel()
     from server.code.domain.index.repos import repo_for_namespace
     from server.core.ch import get_client
-    from server.identity.app import namespace_classification as nc
 
     _require_same_org(input.org)
     cls = str(input.classification or "").strip().lower()
@@ -1442,7 +1452,7 @@ async def handle_code_repo_set_access(input: Any) -> Any:
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
     if cfg.content_store and cls == "restricted":
         raise ValidationError(
-            f"{input.namespace} shares its repository's chunk content with its other "
+            f"{quoted_name(input.namespace)} shares its repository's chunk content with its other "
             "branches: pin it first (code.repo.pin)",
             code="PIN_FIRST",
         )
@@ -1455,6 +1465,7 @@ async def handle_code_repo_set_access(input: Any) -> Any:
     # The account claim (every directory-row writer's, and an add's); the admins claims
     # order a fan-out write onto this branch before the sync below.
     async with (
+        copy_claim(input.org, input.namespace),
         account_change(input.org, input.namespace),
         admins_change(input.org, maintainers.repo_claim_key(str(cfg.repo))),
         admins_change(input.org, input.namespace),
@@ -1507,17 +1518,7 @@ async def handle_code_repo_set_access(input: Any) -> Any:
             current=current,
             ch=ch,
         )
-    with sequential_reads():  # the sync below reads this snapshot
-        await reg.refresh_db_repos(force=True, ch=ch)
-    if cls == "restricted":
-        # Joins this process's snapshot at once; a reset first would leave it nothing
-        # to join, and the next request would wait on a directory read instead.
-        nc.note_restricted(input.org, input.namespace)
-        # This host's mirror at once; every other host's at its next mirror round.
-        await asyncio.to_thread(restrict_entry, cfg)
-    else:
-        nc.reset()  # a widening drops the stale restricted entry
-    await maintainers.sync_quietly(input.org, input.namespace, ch=ch)
+    await _enforce_access(input, cfg, cls, ch)
     return CodeRepoSetAccessOutput(
         org=input.org,
         namespace=input.namespace,
@@ -1529,6 +1530,41 @@ async def handle_code_repo_set_access(input: Any) -> Any:
         directory_updated=directory_updated,
         effective_within_s=int(settings.code_repos_refresh_seconds),
     )
+
+
+async def _enforce_access(input: Any, cfg: Any, cls: str, ch: Any) -> None:
+    """What follows a written access decision: this process's snapshot and classification, the
+    mirror's mode, what a restriction takes out of the store, and the maintainers' sync."""
+    from server.code.app.index import maintainers
+    from server.identity.app import namespace_classification as nc
+
+    with sequential_reads():  # the sync below reads this snapshot
+        await reg.refresh_db_repos(force=True, ch=ch)
+    if cls == "restricted":
+        # Joins this process's snapshot at once; a reset first would leave it nothing
+        # to join, and the next request would wait on a directory read instead.
+        nc.note_restricted(input.org, input.namespace)
+        # This host's mirror at once; every other host's at its next mirror round.
+        await asyncio.to_thread(restrict_entry, cfg)
+        await _free_store_of(cfg)
+    else:
+        nc.reset()  # a widening drops the stale restricted entry
+    await maintainers.sync_quietly(input.org, input.namespace, ch=ch)
+
+
+async def _free_store_of(cfg: Any) -> None:
+    """A restricted index that is not pinned never shared, so what was copied of it leaves
+    its repository's store now (`store_sweep._dropped`). A store held elsewhere, or a failure,
+    leaves it to the daily freeing."""
+    from server.code.app.index import store_sweep
+    from server.code.app.index.entry_lock import EntryLockHeld
+
+    try:
+        await store_sweep.free_store(cfg.org, content_stores.store_namespace(cfg.org, cfg.repo))
+    except EntryLockHeld:
+        logger.info("%s: its store is held; the daily freeing takes the copy", cfg.label)
+    except Exception:
+        logger.warning("%s: freeing its copy from the store failed", cfg.label, exc_info=True)
 
 
 async def handle_code_repo_set_source(input: Any) -> Any:

@@ -30,6 +30,8 @@ def _reg(ns: str, store: str) -> dict[str, Any]:
         "repo": REPO,
         "active": True,
         "content_store": store,
+        "pinned": not store,
+        "classification": "standard",
     }
 
 

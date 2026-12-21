@@ -68,6 +68,7 @@ async def test_no_claim_is_waited_on_under_the_account_claim(
     claim is released, not inside its bound (`ensure_registered(sync=False)`)."""
     from server.code.app.index import bootstrap, registry
 
+    monkeypatch.setattr(repo_admin.machines, "require_fleet", AsyncMock())
     events: list[str] = []
 
     @asynccontextmanager

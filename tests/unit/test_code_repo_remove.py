@@ -29,6 +29,18 @@ pytestmark = pytest.mark.usefixtures("scalar_code_repo")
 ORG = "clickhouse"
 
 
+@pytest.fixture(autouse=True)
+def _no_copy_in_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The claim on an index is a lease: these tests have no lease store."""
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def free(org: str, namespace: str) -> Any:
+        yield
+
+    monkeypatch.setattr(admin, "copy_claim", free)
+
+
 class _CH:
     def __init__(self) -> None:
         self.executed: list[str] = []
@@ -1551,3 +1563,43 @@ async def test_remove_all_reports_a_branch_that_failed_after_its_registry_row(
     )
     # Erased by hand: the saga covers only what it retired wholly.
     assert _erased(widgets) == ["code-widgets-26-1", "code-widgets"]
+
+
+@pytest.mark.asyncio
+async def test_a_removal_is_refused_while_the_index_is_being_copied_into_its_store(
+    plane, monkeypatch
+) -> None:
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def claimed(org: str, namespace: str) -> Any:
+        raise ValidationError("being copied into its repository's store", code="BUSY")
+        yield
+
+    monkeypatch.setattr(admin, "copy_claim", claimed)
+    with pytest.raises(ValidationError, match="being copied"):
+        await admin.handle_code_repo_remove(
+            CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
+        )
+    assert plane.sagas == [] and not any("INSERT INTO loom.code_repos" in s for s in plane.executed)
+
+
+@pytest.mark.asyncio
+async def test_remove_all_refuses_a_branch_that_is_being_copied_and_retires_the_others(
+    widgets, monkeypatch
+) -> None:
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def claimed_in_part(org: str, namespace: str) -> Any:
+        if namespace == "code-widgets-1-2":
+            raise ValidationError("being copied into its repository's store", code="BUSY")
+        yield
+
+    monkeypatch.setattr(admin, "copy_claim", claimed_in_part)
+    out = await admin.handle_code_repo_remove_all(_remove_all())
+
+    assert [(r.namespace, r.code) for r in out.refused] == [("code-widgets-1-2", "BUSY")]
+    assert "being copied" in out.refused[0].message
+    assert [r.namespace for r in out.removed] == ["code-widgets-26-1", "code-widgets"]
+    assert _erased(widgets) == ["code-widgets-26-1", "code-widgets"], "nothing of the busy one"

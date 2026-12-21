@@ -87,7 +87,7 @@ def _wire_run(
 
     order: list[str] = []
 
-    async def refresh() -> None:
+    async def refresh(**_: Any) -> None:
         return None
 
     async def inactive() -> set[tuple[str, str]]:
@@ -106,7 +106,7 @@ def _wire_run(
         order.append(f"walk:{plan.cfg.namespace}")
         clock.now += cost
 
-    async def post(plan: Any, result: Any) -> None:
+    async def post(plan: Any, result: Any, budget: Any) -> None:
         order.append(f"post:{plan.cfg.namespace}")
 
     monkeypatch.setattr(rr, "refresh_db_repos", refresh)

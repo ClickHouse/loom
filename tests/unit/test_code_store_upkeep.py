@@ -36,7 +36,16 @@ async def test_the_ingest_pass_runs_the_daily_freeing_and_a_single_entry_refresh
 async def test_a_branch_that_left_the_registry_is_forgotten_by_the_freeing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    rows = [{"org": "o", "namespace": "kept", "repo": "r/x", "active": True, "content_store": ""}]
+    rows = [
+        {
+            "org": "o",
+            "namespace": "kept",
+            "repo": "r/x",
+            "active": True,
+            "content_store": "",
+            "pinned": True,
+        }
+    ]
 
     async def registry_rows(self: Any) -> list[dict[str, Any]]:
         return rows

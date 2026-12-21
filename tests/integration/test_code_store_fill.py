@@ -1,0 +1,737 @@
+"""An index with rows of its own is held in its repository's store once the repository has a
+shared branch: one comparison in the index's own pass, the index's reads untouched.
+Against the live ClickHouse; skips without LOOM_CH_HOST."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from typing import Any
+
+import pytest
+
+from server.code.app.index import store_fill, store_sweep
+from server.code.app.index.ingest_chunks import chunk_row
+from server.code.app.index.pass_budget import PassBudget, pass_budget
+from server.code.domain.extract.chunker import chunk_key_id
+from server.code.domain.index import content_stores, repos
+from server.code.store.index import CodeRepo, content_store
+from server.code.store.index.content_store import write_chunk_rows
+from server.code.store.index.rows import version_now
+from tests.unit.code_fixtures import repo_config
+
+MODEL = "fake-ngram-1024"
+REPO = "team/app"
+
+
+@pytest.fixture
+async def env(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    from server.core.ch import get_client
+
+    await get_client().connect()
+    org = "fill-" + os.urandom(4).hex()
+    store = content_stores.store_namespace(org, REPO)
+    own = repo_config(org=org, namespace="own", repo=REPO)
+    shared = repo_config(org=org, namespace="shared", repo=REPO, content_store=store)
+    entries = [own, shared]
+    monkeypatch.setattr(repos, "registry_repos", lambda: entries)
+    monkeypatch.setattr(repos, "_content_stores", {(org, "shared"): store})
+
+    def no_embedder(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the comparison embeds nothing")
+
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", no_embedder)
+    repo = CodeRepo()
+    await repo.set_state(org, "own", "git_head", "a" * 40)
+    return repo, org, store, own, entries
+
+
+def _own(
+    org: str,
+    path: str,
+    scope: str,
+    text: str,
+    *,
+    start: int = 1,
+    ordinal: int = 0,
+    ns: str = "own",
+    vec: float = 1.0,
+    model: str = MODEL,
+    stub: bool = False,
+) -> dict[str, Any]:
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    return chunk_row(
+        org,
+        ns,
+        model,
+        path,
+        chunk_id=chunk_key_id(ns, path, scope, digest, ordinal),
+        scope=scope,
+        kind="function",
+        start_line=start,
+        end_line=start + 2,
+        content=text,
+        content_hash=digest,
+        context_text=text,
+        context_description="",
+        context_source="structural",
+        lexemes=text,
+        symbol_ids=[],
+        doc_lines=[],
+        vector=[] if stub else [vec, 0.0, 1.0] + [0.0] * 3069,
+        embed_error="",
+        unembedded=False,
+        indexed_commit="a" * 40,
+    )
+
+
+async def _store_rows(repo: Any, org: str, store: str) -> dict[str, int]:
+    rows = await repo._ch.query_all(
+        "SELECT content, embedding_dim FROM loom.code_chunks FINAL WHERE org = {o:String}"
+        " AND namespace = {s:String} AND tombstoned_at IS NULL",
+        {"o": org, "s": store},
+    )
+    return {str(r["content"]): int(r["embedding_dim"]) for r in rows}
+
+
+async def _members(repo: Any, org: str, ns: str) -> set[tuple[str, int, int, str]]:
+    rows = await repo._ch.query_all(
+        "SELECT path, start_line, end_line, kind FROM loom.code_chunk_members FINAL"
+        " WHERE org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL",
+        {"o": org, "n": ns},
+    )
+    return {(r["path"], r["start_line"], r["end_line"], r["kind"]) for r in rows}
+
+
+async def _own_live(repo: Any, org: str) -> set[tuple[str, int, int, str]]:
+    rows = await repo._ch.query_all(
+        "SELECT path, start_line, end_line, kind FROM loom.code_chunks FINAL"
+        " WHERE org = {o:String} AND namespace = 'own' AND tombstoned_at IS NULL",
+        {"o": org},
+    )
+    return {(r["path"], r["start_line"], r["end_line"], r["kind"]) for r in rows}
+
+
+async def test_the_first_shared_branch_finds_the_existing_index_held_in_the_store(env: Any) -> None:
+    repo, org, store, own, _entries = env
+    await repo.insert_rows(
+        "code_chunks",
+        [_own(org, "a.py", "f", "alpha"), _own(org, "a.py", "g", "beta", start=5)],
+    )
+
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    assert await _store_rows(repo, org, store) == {"alpha": 3072, "beta": 3072}
+    assert await _members(repo, org, "own") == await _own_live(repo, org) != set()
+    assert await repo.get_state(org, "own", store_fill.MARKER_KEY) != ""
+
+
+async def test_a_commit_that_adds_moves_and_deletes_chunks_follows(env: Any) -> None:
+    repo, org, store, own, _entries = env
+    alpha, beta = _own(org, "a.py", "f", "alpha"), _own(org, "a.py", "g", "beta", start=5)
+    await repo.insert_rows("code_chunks", [alpha, beta])
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    moved = {**alpha, "start_line": 11, "end_line": 13, "version": version_now()}
+    await repo.insert_rows(
+        "code_chunks",
+        [
+            moved,
+            CodeRepo.tombstone_of("code_chunks", beta),
+            _own(org, "b.py", "h", "gamma", start=2),
+        ],
+    )
+    await repo.set_state(org, "own", "git_head", "b" * 40)
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    assert await _members(repo, org, "own") == await _own_live(repo, org)
+    assert set(await _store_rows(repo, org, store)) >= {"alpha", "gamma"}
+
+
+async def test_a_comparison_stopped_halfway_is_finished_by_the_next_pass(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, org, store, own, _entries = env
+    await repo.insert_rows(
+        "code_chunks", [_own(org, f"f{i}.py", "f", f"text {i}", start=1) for i in range(3)]
+    )
+    monkeypatch.setattr(store_fill, "_FILES", 1)
+    page = store_fill._page
+    calls = {"n": 0}
+
+    async def stops(*args: Any) -> int:
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise TimeoutError("killed")
+        return await page(*args)
+
+    monkeypatch.setattr(store_fill, "_page", stops)
+    await store_fill.fill_when_owed(own, repo, pass_budget())  # never raises
+    assert await repo.get_state(org, "own", store_fill.MARKER_KEY) != ""
+    assert len(await _members(repo, org, "own")) == 2, "two batches landed"
+    batches: list[list[str]] = []
+
+    async def counting(*args: Any) -> int:
+        batches.append(args[-1])
+        return await page(*args)
+
+    monkeypatch.setattr(store_fill, "_page", counting)
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+    assert batches == [["f2.py"]], "it goes on from the marker"
+    assert await _members(repo, org, "own") == await _own_live(repo, org)
+    assert len(await _store_rows(repo, org, store)) == 3
+
+
+async def test_the_freeing_keeps_what_the_existing_index_names(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, org, store, own, entries = env
+    await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    async def registry_rows(self: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "org": org,
+                "namespace": e.namespace,
+                "repo": REPO,
+                "active": True,
+                "content_store": e.content_store,
+                "pinned": False,
+                "classification": "standard",
+            }
+            for e in entries
+        ]
+
+    monkeypatch.setattr(CodeRepo, "registry_rows", registry_rows)
+    store_sweep._own_since.clear()
+    store_sweep._own_since[(org, "own")] = -7200.0
+
+    assert await store_sweep.free_store(org, store) == 0
+    assert await _store_rows(repo, org, store) == {"alpha": 3072}
+
+
+async def test_a_chunk_that_repeats_in_its_file_keeps_its_ordinal(env: Any) -> None:
+    repo, org, store, own, _entries = env
+    await repo.insert_rows(
+        "code_chunks",
+        [
+            _own(org, "a.py", "f", "same", ordinal=0),
+            _own(org, "a.py", "f", "same", start=9, ordinal=1),
+        ],
+    )
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    rows = await repo._ch.query_all(
+        "SELECT chunk_id FROM loom.code_chunks FINAL WHERE org = {o:String} AND namespace = {s:String}",
+        {"o": org, "s": store},
+    )
+    digest = hashlib.sha256(b"same").hexdigest()
+    assert {str(r["chunk_id"]) for r in rows} == {
+        chunk_key_id(store, "a.py", "f", digest, 0),
+        chunk_key_id(store, "a.py", "f", digest, 1),
+    }
+    assert len(await _members(repo, org, "own")) == 2
+
+
+@pytest.mark.parametrize("how", ["pinned", "restricted", "no shared branch"])
+async def test_an_index_that_is_not_held_in_the_store_is_not_filled(env: Any, how: str) -> None:
+    repo, org, store, own, entries = env
+    await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
+    if how == "pinned":
+        own = repo_config(org=org, namespace="own", repo=REPO, pinned=True)
+    elif how == "restricted":
+        own = repo_config(org=org, namespace="own", repo=REPO, classification="restricted")
+    else:
+        entries[:] = [own]
+
+    assert store_fill.store_of(own) == ""
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    assert await _store_rows(repo, org, store) == {}
+    assert await _members(repo, org, "own") == set()
+
+
+async def test_the_comparison_and_the_shared_branch_give_the_same_chunks_in_either_order(
+    env: Any,
+) -> None:
+    repo, org, store, own, _entries = env
+    digest = hashlib.sha256(b"alpha").hexdigest()
+    row = _own(org, "a.py", "f", "alpha")
+    shared = {
+        **row,
+        "namespace": "shared",
+        "chunk_id": chunk_key_id(store, "a.py", "f", digest, 0),
+    }
+    await repo.insert_rows("code_chunks", [row])
+    await write_chunk_rows(repo, org, "shared", new=[shared])  # add_branch first
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    rows = await repo._ch.query_all(
+        "SELECT chunk_id FROM loom.code_chunks FINAL WHERE org = {o:String} AND namespace = {s:String}",
+        {"o": org, "s": store},
+    )
+    assert [str(r["chunk_id"]) for r in rows] == [chunk_key_id(store, "a.py", "f", digest, 0)]
+    assert await _members(repo, org, "own") == await _members(repo, org, "shared")
+
+
+async def test_the_reads_of_the_existing_index_stay_the_statement_it_was_given(env: Any) -> None:
+    _repo, org, _store, _own_cfg, _entries = env
+    sql, params = "SELECT 1 FROM loom.code_chunks FINAL", {"org": org}
+    assert content_store.chunk_source(org, "own").bind(sql, params) == (sql, params)
+
+
+def _registry_of(monkeypatch: pytest.MonkeyPatch, org: str, own: dict[str, Any]) -> None:
+    async def registry_rows(self: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "org": org,
+                "namespace": "own",
+                "repo": REPO,
+                "active": True,
+                "content_store": "",
+                "pinned": False,
+                "classification": "standard",
+                **own,
+            }
+        ]
+
+    monkeypatch.setattr(CodeRepo, "registry_rows", registry_rows)
+    store_sweep._own_since.clear()
+
+
+async def test_a_pinned_index_lets_go_after_the_hour(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, org, store, own, _entries = env
+    await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+    _registry_of(monkeypatch, org, {})
+    assert await store_sweep.free_store(org, store) == 0
+
+    _registry_of(monkeypatch, org, {"pinned": True})
+    await store_sweep.free_store(org, store)  # first read so
+    assert await _store_rows(repo, org, store) == {"alpha": 3072}
+    store_sweep._own_since[(org, "own")] -= 7200
+    await store_sweep.free_store(org, store)
+    assert await _store_rows(repo, org, store) == {}
+
+
+async def test_a_restricted_index_that_is_not_pinned_leaves_the_store_at_once_and_keeps_what_a_shared_branch_names(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, org, store, own, _entries = env
+    await repo.insert_rows(
+        "code_chunks", [_own(org, "a.py", "f", "alpha"), _own(org, "a.py", "g", "beta", start=5)]
+    )
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+    await write_chunk_rows(
+        repo, org, "shared", new=[_own(org, "a.py", "g", "beta", start=5, ns=store)]
+    )
+    _registry_of(monkeypatch, org, {"classification": "restricted"})
+
+    await store_sweep.free_store(org, store)  # the first read, no hour
+
+    assert await _store_rows(repo, org, store) == {"beta": 3072}
+
+
+async def test_nothing_is_compared_while_the_index_rows_are_as_they_were(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, org, _store, own, _entries = env
+    await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    async def never(*_: Any) -> None:
+        raise AssertionError("a pass with nothing to do claims and writes nothing")
+
+    monkeypatch.setattr(store_fill, "_page", never)
+    monkeypatch.setattr(store_fill, "take_copy_claim", never)
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+    assert await repo.get_state(org, "own", store_fill.MARKER_KEY) != ""
+
+
+async def test_an_index_pinned_since_the_pass_chose_it_is_not_copied(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass's `cfg` is an old view: the registry row read under the store's lease decides."""
+    from server.code.app.index import repo_registry as reg
+
+    repo, org, store, own, _entries = env
+    await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
+    for live in ({"pinned": 1}, {"classification": "restricted"}):
+
+        async def row(*_: Any, live: dict[str, Any] = live) -> dict[str, Any]:
+            return {"org": org, "namespace": "own", **live}
+
+        monkeypatch.setattr(reg, "live_row", row)
+        await store_fill.fill_when_owed(own, repo, pass_budget())
+        assert await _store_rows(repo, org, store) == {}
+        assert await _members(repo, org, "own") == set()
+
+
+async def test_an_index_being_erased_is_not_compared_and_its_erasure_leaves_nothing(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index import erasing
+
+    repo, org, store, own, _entries = env
+    await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
+
+    async def erased(org: str, namespace: str) -> bool:
+        return True
+
+    monkeypatch.setattr(erasing, "being_erased", erased)
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+    assert await _store_rows(repo, org, store) == {}
+    monkeypatch.undo()
+
+    # Compared first, erased after: its purge takes its rows and members, and the freeing the
+    # store rows no member names: nothing of it alone is left.
+    entries = [own, repo_config(org=org, namespace="shared", repo=REPO, content_store=store)]
+    monkeypatch.setattr(repos, "registry_repos", lambda: entries)
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+    assert await _store_rows(repo, org, store) == {"alpha": 3072}
+    for table in ("loom.code_chunks", "loom.code_chunk_members"):
+        await repo._ch.execute(
+            f"DELETE FROM {table} WHERE org = {{o:String}} AND namespace = 'own'", {"o": org}
+        )
+
+    async def registry_rows(self: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "org": org,
+                "namespace": "shared",
+                "repo": REPO,
+                "active": True,
+                "content_store": store,
+            }
+        ]
+
+    monkeypatch.setattr(CodeRepo, "registry_rows", registry_rows)
+    assert await store_sweep.free_org(org) == 1
+    assert await _store_rows(repo, org, store) == {}
+    assert await _members(repo, org, "own") == set()
+
+
+async def test_a_chunk_of_another_model_is_copied_apart_from_the_one_the_store_holds(
+    env: Any,
+) -> None:
+    """Two models give a chunk one id. The store holds the chunk embedded for one model; the
+    index's row of it for that model has no vector: it must not replace the store's, and the
+    other model's row is copied."""
+    repo, org, store, own, _entries = env
+    held = _own(org, "a.py", "f", "alpha", ns=store)
+    await repo.insert_rows("code_chunks", [held])
+    await repo.insert_rows(
+        "code_chunks",
+        [_own(org, "a.py", "f", "alpha", stub=True), _own(org, "a.py", "f", "alpha", model="m2")],
+    )
+
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    rows = await repo._ch.query_all(
+        "SELECT embedding_model, embedding_dim FROM loom.code_chunks FINAL"
+        " WHERE org = {o:String} AND namespace = {s:String} AND tombstoned_at IS NULL",
+        {"o": org, "s": store},
+    )
+    assert {(r["embedding_model"], r["embedding_dim"]) for r in rows} == {
+        (MODEL, 3072),
+        ("m2", 3072),
+    }
+
+
+async def test_a_chunk_with_no_id_in_the_store_is_counted_and_the_comparison_not_finished(
+    env: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    import uuid
+
+    repo, org, store, own, _entries = env
+    odd = {**_own(org, "a.py", "g", "beta", start=5), "chunk_id": str(uuid.uuid4())}
+    await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha"), odd])
+
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    assert await _store_rows(repo, org, store) == {"alpha": 3072}
+    assert "1 chunk(s) have no id in the store" in caplog.text
+
+
+async def test_an_operation_that_holds_the_claim_keeps_a_copy_from_starting(env: Any) -> None:
+    from server.code.app.index.entry_lock import copy_claim
+
+    repo, org, store, own, _entries = env
+    await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
+
+    async with copy_claim(org, "own"):
+        await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    assert await _store_rows(repo, org, store) == {}
+    await store_fill.fill_when_owed(own, repo, pass_budget())  # the next pass does it
+    assert await _store_rows(repo, org, store) == {"alpha": 3072}
+
+
+async def test_an_operation_is_refused_while_a_copy_holds_the_claim_and_accepted_after_it_lapsed(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from server.code.app.index import entry_lock
+    from server.core.errors import ValidationError
+
+    _repo, org, _store, _own_cfg, _entries = env
+    monkeypatch.setattr(entry_lock, "_MIN_LEASE_TTL_S", 1.0)
+    monkeypatch.setattr(entry_lock.settings, "ch_timeout_write_s", 0.0)
+    claim = await entry_lock.take_copy_claim(org, "own")  # a copy that is never renewed
+
+    with pytest.raises(ValidationError) as busy:
+        async with entry_lock.copy_claim(org, "own"):
+            raise AssertionError("the operation must not run")
+    assert "being copied" in str(busy.value)
+
+    await asyncio.sleep(1.2)  # the claim lapsed
+    async with entry_lock.copy_claim(org, "own"):
+        pass
+    await claim.release()
+
+
+async def test_a_pin_is_refused_while_the_index_is_claimed(env: Any) -> None:
+    from server.code.app.index import store_pin
+    from server.code.app.index.entry_lock import copy_claim
+    from server.core.errors import ValidationError
+
+    repo, org, store, _own_cfg, _entries = env
+    cfg = repo_config(org=org, namespace="shared", repo=REPO, content_store=store)
+    await repo.set_state(org, "shared", "git_head", "a" * 40)
+    async with copy_claim(org, "shared"):
+        with pytest.raises(ValidationError):
+            await store_pin.pin(cfg)
+
+
+async def test_an_erasure_waits_while_the_index_is_claimed(env: Any) -> None:
+    from datetime import UTC, datetime
+
+    from server.code.app.index import erasing
+    from server.code.app.index.entry_lock import copy_claim
+
+    _repo, org, _store, _own_cfg, _entries = env
+    async with copy_claim(org, "own"):
+        held = await erasing._holder(org, ["own"], datetime.now(UTC))
+    assert "being copied" in held
+    assert await erasing._holder(org, ["own"], datetime.now(UTC)) == ""
+
+
+def _short_claim(monkeypatch: pytest.MonkeyPatch, ttl: float) -> None:
+    """A claim of `ttl` seconds: a batch has half of it."""
+    from server.code.app.index import entry_lock
+
+    monkeypatch.setattr(entry_lock, "_MIN_LEASE_TTL_S", ttl)
+    monkeypatch.setattr(entry_lock.settings, "ch_timeout_write_s", 0.0)
+
+
+async def _files(repo: Any, org: str, n: int) -> None:
+    await repo.insert_rows(
+        "code_chunks", [_own(org, f"f{i}.py", "f", f"text {i}", start=1) for i in range(n)]
+    )
+
+
+async def test_a_batch_that_runs_out_goes_on_at_80_percent_of_what_got_done_under_the_same_claim(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index.entry_lock import EntryLockLost
+    from server.core import leases
+
+    repo, org, store, own, _entries = env
+    await _files(repo, org, 10)
+    monkeypatch.setattr(store_fill, "_FILES", 10)
+    monkeypatch.setattr(store_fill, "_GROUP", 1)
+    page, next_batch, take = store_fill._page, store_fill._next_batch, store_fill.take_copy_claim
+    sizes: list[tuple[int, str]] = []
+    taken: list[Any] = []
+    renewals: list[bool] = []
+    released: list[Any] = []
+    calls = {"n": 0}
+
+    async def sized(repo_: Any, org_: str, ns: str, tables: list[str], marker: int, n: int) -> Any:
+        sizes.append((n, str(await repo.get_state(org, "own", store_fill.MARKER_KEY) or "")))
+        return await next_batch(repo_, org_, ns, tables, marker, n)
+
+    async def claim(*args: Any) -> Any:
+        taken.append(await take(*args))
+        renew = taken[-1].renew
+
+        async def counted() -> bool:
+            renewals.append(await renew())
+            return renewals[-1]
+
+        taken[-1].renew = counted
+        return taken[-1]
+
+    release = leases.release_shielded
+
+    async def released_once(lease: Any) -> None:
+        released.append(lease)
+        await release(lease)
+
+    async def out_at_the_fifth(*args: Any) -> int:
+        calls["n"] += 1
+        if calls["n"] == 5:  # four files are done
+            raise EntryLockLost("out of time")
+        return await page(*args)
+
+    monkeypatch.setattr(store_fill, "_next_batch", sized)
+    monkeypatch.setattr(store_fill, "_page", out_at_the_fifth)
+    monkeypatch.setattr(store_fill, "take_copy_claim", claim)
+    monkeypatch.setattr(store_fill.leases, "release_shielded", released_once)
+
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    assert [n for n, _m in sizes][:2] == [10, 3], "80% of the four files that got done"
+    assert sizes[1][1] == "", "the marker stayed where it was"
+    assert len(taken) == 1 and released == taken, "one claim, held to the end"
+    assert renewals == [True] * len(renewals) and len(renewals) >= 2
+    assert await _members(repo, org, "own") == await _own_live(repo, org)
+    assert len(await _store_rows(repo, org, store)) == 10
+
+
+async def test_a_claim_is_renewed_after_the_half_of_its_time(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from server.code.app.index import entry_lock
+
+    _repo, org, _store, _own_cfg, _entries = env
+    _short_claim(monkeypatch, 3.0)
+    claim = await entry_lock.take_copy_claim(org, "own")
+    await asyncio.sleep(1.6)
+    assert not claim.held, "the writes it fences stop"
+    assert await claim.renew(), "and it is still ours"
+    assert claim.held
+    await claim.release()
+
+
+async def test_a_batch_that_finishes_late_but_in_time_keeps_its_size(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    repo, org, store, own, _entries = env
+    _short_claim(monkeypatch, 6.0)
+    await _files(repo, org, 4)
+    monkeypatch.setattr(store_fill, "_FILES", 2)
+    monkeypatch.setattr(store_fill, "_GROUP", 1)
+    page, next_batch = store_fill._page, store_fill._next_batch
+    sizes: list[int] = []
+
+    async def sized(*args: Any) -> Any:
+        sizes.append(args[-1])
+        return await next_batch(*args)
+
+    async def slow(*args: Any) -> int:
+        await asyncio.sleep(1.2)  # a batch of two takes 2.4 s of the 3
+        return await page(*args)
+
+    monkeypatch.setattr(store_fill, "_next_batch", sized)
+    monkeypatch.setattr(store_fill, "_page", slow)
+
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    assert sizes == [2, 2, 2]
+    assert len(await _store_rows(repo, org, store)) == 4
+
+
+async def test_a_refused_renewal_ends_the_copy_for_the_pass(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import leases
+
+    repo, org, store, own, _entries = env
+    await _files(repo, org, 2)
+
+    async def refused(self: Any) -> bool:
+        return False
+
+    with monkeypatch.context() as refusing:
+        refusing.setattr(leases.Lease, "renew", refused)
+        await store_fill.fill_when_owed(own, repo, pass_budget())  # never raises
+
+    assert await _store_rows(repo, org, store) == {}
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+    assert len(await _store_rows(repo, org, store)) == 2
+
+
+async def test_a_group_that_runs_out_alone_ends_the_copy_for_the_pass(
+    env: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from server.code.app.index.entry_lock import EntryLockLost
+
+    repo, org, store, own, _entries = env
+    await _files(repo, org, 2)
+
+    async def never(*_: Any) -> int:
+        raise EntryLockLost("out of time")
+
+    monkeypatch.setattr(store_fill, "_page", never)
+
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    assert "take longer than a batch has" in caplog.text
+    assert await _store_rows(repo, org, store) == {}
+
+
+async def test_the_copy_stops_after_the_batch_the_pass_budget_ran_out_in(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, org, store, own, _entries = env
+    await _files(repo, org, 3)
+    monkeypatch.setattr(store_fill, "_FILES", 1)
+    spent = PassBudget(started=0.0, stop_after=0.0)
+
+    await store_fill.fill_when_owed(own, repo, spent)
+    assert len(await _store_rows(repo, org, store)) == 1, "every pass copies one batch"
+    await store_fill.fill_when_owed(own, repo, spent)
+    assert len(await _store_rows(repo, org, store)) == 2, "and goes on from the marker"
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+    assert len(await _store_rows(repo, org, store)) == 3
+
+
+async def test_the_twins_are_filled_in_the_batch_before_the_marker_moves(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    repo, org, store, own, _entries = env
+    label = f"prefix:3:{MODEL}"
+    await _files(repo, org, 2)
+    monkeypatch.setattr(store_fill, "_FILES", 1)
+    seen: list[tuple[str, str]] = []
+    fill = store_fill.fill_twin
+
+    async def watching(ch: Any, org_: str, ns: str, label_: str) -> int:
+        seen.append((ns, str(await repo.get_state(org, "own", store_fill.MARKER_KEY) or "")))
+        return await fill(ch, org_, ns, label_)
+
+    monkeypatch.setattr(store_fill, "fill_twin", watching)
+    with monkeypatch.context() as widths:
+        widths.setattr(
+            settings,
+            "code_vector_tables",
+            json.dumps({label: {"table": "loom.code_chunks_prefix", "dim": 3}}),
+        )
+        code_tables.reset()
+        try:
+            await store_fill.fill_when_owed(own, repo, pass_budget())
+            rows = await repo._ch.query_all(
+                "SELECT count() AS n FROM loom.code_chunks_prefix FINAL WHERE org = {o:String}"
+                " AND namespace = {s:String} AND tombstoned_at IS NULL",
+                {"o": org, "s": store},
+            )
+        finally:
+            code_tables.reset()
+
+    assert [ns for ns, _m in seen] == [store, store], "one fill in each batch"
+    assert seen[0][1] == "" and seen[1][1] != "", "the marker is behind the fill of its batch"
+    assert rows[0]["n"] == 2

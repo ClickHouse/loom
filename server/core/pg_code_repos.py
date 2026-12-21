@@ -69,6 +69,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("include_contrib_paths", "Array(String)"),
     ("ignore_file", "Nullable(String)"),
     ("content_store", "LowCardinality(String)"),
+    ("pinned", "UInt8"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
@@ -159,6 +160,7 @@ SELECT org, namespace,
        CASE WHEN active THEN git_proxy_identity ELSE '' END AS git_proxy_identity,
        CASE WHEN active THEN base_namespace ELSE '' END AS base_namespace,
        CASE WHEN active THEN content_store ELSE '' END AS content_store,
+       pinned,
        exclude_generated, scip_producer,
        CASE WHEN active THEN forge ELSE '' END AS forge,
        CASE WHEN active THEN depends_on ELSE '{}' END AS depends_on,

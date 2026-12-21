@@ -1,0 +1,327 @@
+"""Holding an index with rows of its own in its repository's store.
+
+Once a repository has a shared branch, an index of it with rows of its own that is neither
+pinned nor restricted is held in the store too, so that all the branches are peers in one place
+and the index can switch to the store later without being removed and indexed again. The ingest
+pass of the index copies it in batches of files (`fill_when_owed`):
+
+1. The pass claims the index with a lease of its own (`entry_lock.copy_lease_name`) and, once,
+   reads its registry row: pinned, restricted, shared, gone or being erased, it is not copied.
+   While the claim is held `code.repo.remove`, `remove_all`, `set_access` and `pin` on the index
+   are refused with BUSY (`entry_lock.copy_claim`), and an erasure waits (`erasing`).
+2. A batch is the files whose newest chunk row (live or tombstoned, in every chunk table
+   without the prefix twins) is newer than the marker, the oldest first; files of one version
+   are not split. It writes as any write does: the member rows, with a tombstone for each chunk
+   a file lost, then the store rows, copied inside ClickHouse per model under the id made from
+   the store's name. A row without a vector does not replace an embedded one
+   (`content_store._with_the_stores_vectors`).
+3. The claim is renewed and the batch copied, in groups of whole files, one `_page` each. A batch
+   that finishes moves the marker to its newest version, kept in `loom.code_index_state`, and
+   the size stays. The writes are fenced by the claim, which stops them half its TTL after the
+   last renewal: a batch that runs out sets the size to 80% of the files its groups got done, at
+   least one, and the same claim, which a renewal still takes, copies again from the marker;
+   a file copied twice gives the same rows. A refused renewal, a first group that runs out, or any
+   other error ends the copy for this pass and leaves the rest to the next one. The claim is
+   released when no file is newer than the marker. The size is kept in memory.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections import Counter
+from typing import Any
+
+from server.code.app.index import erasing
+from server.code.app.index import repo_registry as reg
+from server.code.app.index.entry_lock import (
+    EntryLockHeld,
+    EntryLockLost,
+    fenced,
+    take_copy_claim,
+)
+from server.code.app.index.pass_budget import PassBudget
+from server.code.domain.extract.chunker import chunk_key_id
+from server.code.domain.index import content_stores, repos
+from server.code.store.index import content_store
+from server.code.store.index.base import _fenced
+from server.code.store.index.prefix_twin import fill_twin, is_prefix_twin
+from server.code.store.index.rows import version_now
+from server.core import leases
+from server.core.datetimes import naive_utc_now
+from server.core.vectors.code_tables import code_vector_table, mapping
+
+logger = logging.getLogger("loom.code_index.store_fill")
+
+MARKER_KEY = "store_copy_version"
+_FILES = 1000  # the files of a first batch; the rule brings it down, so an index that fits
+# in 90 seconds is copied in few batches, each of which pays one scan for the next
+_GROUP = 10  # the files one `_page` writes, so that a batch that runs out knows what got done
+_COPY = 500  # chunks a copy statement names
+
+
+def store_of(cfg: Any) -> str:
+    """The store `cfg` is held in: its repository's, when `cfg` has rows of its own, is not
+    pinned or restricted and the repository has a shared branch; "" otherwise."""
+    if cfg.content_store or cfg.pinned or cfg.classification == "restricted":
+        return ""
+    if not any(
+        c.org == cfg.org and c.repo == cfg.repo and c.content_store for c in repos.registry_repos()
+    ):
+        return ""
+    return content_stores.store_namespace(cfg.org, cfg.repo)
+
+
+async def _newest(repo: Any, org: str, ns: str, tables: list[str]) -> int:
+    """The newest version among `ns`'s own chunk rows in `tables`, tombstones included."""
+    newest = 0
+    for table in tables:
+        row = await repo._ch.query_one(
+            f"SELECT max(version) AS v FROM {table} WHERE org = {{org:String}}"
+            " AND namespace = {ns:String}",
+            {"org": org, "ns": ns},
+        )
+        newest = max(newest, int(row["v"] or 0) if row else 0)
+    return newest
+
+
+async def fill_when_owed(cfg: Any, repo: Any, budget: PassBudget) -> None:
+    """The copy, when rows are newer than its marker, until the pass budget is spent. Never
+    raises: the pass goes on."""
+    if not store_of(cfg):
+        return
+    org, ns = cfg.org, cfg.namespace
+    twins = [label for label in mapping() if is_prefix_twin(label)]
+    tables = [
+        t for t in content_store.chunk_tables() if t not in {code_vector_table(x) for x in twins}
+    ]
+    try:
+        marker = int(await repo.get_state(org, ns, MARKER_KEY) or 0)
+        if not await repo.get_state(org, ns, "git_head") or marker >= await _newest(
+            repo, org, ns, tables
+        ):
+            return
+        lease = await take_copy_claim(org, ns)
+    except EntryLockHeld:
+        logger.info("%s/%s is being copied or changed elsewhere; the copy goes on later", org, ns)
+        return
+    except Exception:
+        logger.warning("copying %s/%s into its store failed", org, ns, exc_info=True)
+        return
+    try:
+        if await _claimable(cfg, repo):
+            await _copy(cfg, repo, lease, budget, tables, twins, marker)
+    except Exception:
+        logger.warning("copying %s/%s into its store failed", org, ns, exc_info=True)
+    finally:
+        await leases.release_shielded(lease)
+
+
+async def _claimable(cfg: Any, repo: Any) -> bool:
+    """Once, with the index claimed: active, with rows of its own, not pinned, restricted or
+    being erased."""
+    live = await reg.live_row(cfg, repo._ch) or {}
+    return not (
+        live.get("content_store")
+        or live.get("pinned")
+        or live.get("classification") == "restricted"
+        or await erasing.being_erased(cfg.org, cfg.namespace)
+    )
+
+
+async def _copy(
+    cfg: Any,
+    repo: Any,
+    lease: Any,
+    budget: PassBudget,
+    tables: list[str],
+    twins: list[str],
+    marker: int,
+) -> None:
+    org, ns = cfg.org, cfg.namespace
+    store = content_stores.store_namespace(org, cfg.repo)
+    size = _FILES
+    while batch := await _next_batch(repo, org, ns, tables, marker, size):
+        if not await lease.renew():
+            return  # refused: the next pass claims the index again
+        paths, done, chunks, started = [p for p, _v in batch], 0, 0, time.monotonic()
+        try:
+            with fenced(lease):
+                for i in range(0, len(paths), _GROUP):
+                    chunks += await _page(repo, org, ns, store, tables, paths[i : i + _GROUP])
+                    done = min(i + _GROUP, len(paths))
+                for label in twins:  # before the marker moves: it is never ahead of them
+                    await fill_twin(repo._ch, org, store, label)
+                marker = max(v for _p, v in batch)
+                await repo.set_state(org, ns, MARKER_KEY, str(marker))
+            logger.info(
+                "%s/%s: copied %d files, %d chunks in %.1f s",
+                org,
+                ns,
+                len(paths),
+                chunks,
+                time.monotonic() - started,
+            )
+        except EntryLockLost:  # out of time: the marker stays and the batch is made smaller
+            if not done:
+                logger.warning("%s/%s: %d files take longer than a batch has", org, ns, _GROUP)
+                return
+            size = max(1, int(done * 0.8))
+        if budget.exhausted():
+            return  # the next pass goes on from the marker
+
+
+async def _next_batch(
+    repo: Any, org: str, ns: str, tables: list[str], marker: int, size: int
+) -> list[tuple[str, int]]:
+    """The `size` files, at least, whose newest chunk row is newer than `marker`, the oldest
+    first, with every file of the last version taken."""
+    newest: dict[str, int] = {}
+    for table in tables:
+        rows = await repo._ch.query_all(
+            f"SELECT path, max(version) AS v FROM {table} WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} GROUP BY path HAVING v > {marker:UInt64}"
+            " ORDER BY v LIMIT {size:UInt32} WITH TIES",
+            {"org": org, "ns": ns, "marker": marker, "size": size},
+        )
+        for r in rows:
+            newest[str(r["path"])] = max(newest.get(str(r["path"]), 0), int(r["v"]))
+    ordered = sorted(newest.items(), key=lambda pv: (pv[1], pv[0]))
+    if len(ordered) > size:
+        last = ordered[size - 1][1]
+        ordered = [pv for pv in ordered if pv[1] <= last]
+    return ordered
+
+
+def _store_ids(
+    store: str, ns: str, rows: list[dict[str, Any]]
+) -> dict[tuple[str, str, str], str | None]:
+    """The id in the store of each of `rows`, by (model, path, own id). The row's own id was
+    made from its namespace, path, scope, content hash and an ordinal that is no column: the
+    ordinal that gives it is found among as many as the file has rows with that scope and
+    hash, and the store's id is made the same way from the store's name; None when none does."""
+    same = Counter((r["path"], r["scope"], str(r["content_hash"])) for r in rows)
+    out: dict[tuple[str, str, str], str | None] = {}
+    for r in rows:
+        key = (r["path"], r["scope"], str(r["content_hash"]))
+        out[(str(r["embedding_model"]), r["path"], str(r["chunk_id"]))] = next(
+            (
+                chunk_key_id(store, *key, n)
+                for n in range(same[key])
+                if chunk_key_id(ns, *key, n) == str(r["chunk_id"])
+            ),
+            None,
+        )
+    return out
+
+
+async def _page(
+    repo: Any, org: str, ns: str, store: str, tables: list[str], paths: list[str]
+) -> int:
+    """One batch of files: the member rows, then the store rows; the chunks copied."""
+    ch = repo._ch
+    wanted: dict[tuple[str, str, str], dict[str, Any]] = {}
+    copies: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    unmatched = 0
+    for table in tables:
+        rows = await ch.query_all(
+            "SELECT embedding_model, path, chunk_id, scope, toString(content_hash) AS content_hash,"
+            " kind, start_line, end_line, doc_lines, toString(indexed_commit) AS indexed_commit,"
+            " embedding_dim, embed_last_error"
+            f" FROM {table} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND path IN {paths:Array(String)}"
+            " AND tombstoned_at IS NULL",
+            {"org": org, "ns": ns, "paths": paths},
+        )
+        ids = _store_ids(store, ns, rows)
+        for r in rows:
+            model, own = str(r["embedding_model"]), str(r["chunk_id"])
+            if (sid := ids[(model, r["path"], own)]) is None:
+                unmatched += 1
+                continue
+            wanted[(model, str(r["path"]), sid)] = r
+            copies.setdefault((table, model), []).append((own, sid))
+    if unmatched:
+        logger.warning("%s/%s: %d chunk(s) have no id in the store", org, ns, unmatched)
+    members = await ch.query_all(
+        "SELECT * REPLACE (toString(indexed_commit) AS indexed_commit)"
+        " FROM loom.code_chunk_members FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND path IN {paths:Array(String)}"
+        " AND tombstoned_at IS NULL",
+        {"org": org, "ns": ns, "paths": paths},
+    )
+    held = {(str(m["embedding_model"]), str(m["path"]), str(m["chunk_id"])): m for m in members}
+    cols = content_store.MEMBER_COLUMNS
+    write = [
+        content_store._member_row(
+            {
+                **r,
+                "org": org,
+                "namespace": ns,
+                "chunk_id": key[2],
+                "tombstoned_at": None,
+                "created_at": naive_utc_now(),
+                "version": version_now(),
+            }
+        )
+        for key, r in wanted.items()
+        if key not in held or any(held[key][c] != r[c] for c in cols)
+    ]
+    gone = [repo.tombstone_of("code_chunk_members", m) for k, m in held.items() if k not in wanted]
+    await repo.insert_rows("code_chunk_members", [*write, *gone])
+    copied = 0
+    for (table, model), items in copies.items():
+        copied += await _copy_rows(repo, org, ns, store, table, model, paths, items, wanted)
+    return copied
+
+
+async def _copy_rows(
+    repo: Any,
+    org: str,
+    ns: str,
+    store: str,
+    table: str,
+    model: str,
+    paths: list[str],
+    items: list[tuple[str, str]],
+    wanted: dict[tuple[str, str, str], dict[str, Any]],
+) -> int:
+    """The store rows of `items` (own id, store id) of `model`, always written: a chunk
+    without a vector, where the store holds it embedded, is the store's own row written
+    again (`content_store._with_the_stores_vectors`); the rest are copied inside ClickHouse.
+    The chunks written."""
+    ch, version = repo._ch, version_now()
+    stubs = [
+        {**r, "chunk_id": sid, "version": version}
+        for (m, _path, sid), r in wanted.items()
+        if m == model and not r["embedding_dim"]
+    ]
+    kept = await content_store._with_the_stores_vectors(repo, org, store, stubs)
+    again = [r for r, s in zip(kept, stubs, strict=True) if r is not s]
+    if again:
+        await repo.insert_rows("code_chunks", again)
+    skip = {str(r["chunk_id"]) for r in again}
+    todo = [(own, sid) for own, sid in items if sid not in skip]
+    for start in range(0, len(todo), _COPY):
+        part = todo[start : start + _COPY]
+        with _fenced():
+            await ch.execute(
+                f"INSERT INTO {table} SELECT * REPLACE ({{store:String}} AS namespace,"
+                " toUUID(transform(toString(chunk_id), {src:Array(String)}, {dst:Array(String)},"
+                " toString(chunk_id))) AS chunk_id, {version:UInt64} AS version)"
+                f" FROM (SELECT * FROM {table} FINAL WHERE org = {{org:String}}"
+                " AND namespace = {ns:String} AND embedding_model = {model:String}"
+                " AND path IN {paths:Array(String)} AND tombstoned_at IS NULL"
+                " AND toString(chunk_id) IN {src:Array(String)})",
+                {
+                    "org": org,
+                    "ns": ns,
+                    "store": store,
+                    "model": model,
+                    "paths": paths,
+                    "version": version,
+                    "src": [own for own, _sid in part],
+                    "dst": [sid for _own, sid in part],
+                },
+            )
+    return len(items)

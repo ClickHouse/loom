@@ -42,6 +42,7 @@ class CodeReposMixin(CodeRepoBase):
                    if(active, git_proxy_identity, '') AS git_proxy_identity,
                    if(active, base_namespace, '') AS base_namespace,
                    if(active, content_store, '') AS content_store,
+                   pinned,
                    exclude_generated, toString(scip_producer) AS scip_producer,
                    if(active, toString(forge), '') AS forge,
                    if(active, depends_on, []) AS depends_on,

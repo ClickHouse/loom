@@ -169,6 +169,11 @@ async def _holder(org: str, namespaces: Sequence[str], recorded: datetime) -> st
             return f"a compiler-tier pass holds the entry lock of {ns!r}"
         if await leases.has_live_holder(refresh_lease_name(org, ns)):
             return f"a code.refresh pass is indexing {ns!r}"
+    from server.code.app.index.entry_lock import copy_lease_name
+
+    for ns in sorted(namespaces):
+        if await leases.has_live_holder(copy_lease_name(org, ns)):
+            return f"{ns!r} is being copied into its repository's store"
     if rows and (worker := await _pass_begun_before(recorded)):
         return f"a {worker} pass that began before the erasure may still be writing"
     return ""

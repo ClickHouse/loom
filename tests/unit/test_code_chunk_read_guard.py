@@ -82,6 +82,16 @@ _CLASSIFIED: dict[str, str] = {
     "server/code/app/index/scip_delta.py:_publish": "writes symbols and edges, never chunks",
     "server/code/app/index/store_sweep.py:_free": "frees the store's own rows",
     "server/code/app/index/store_sweep.py:free_org": "lists the stores themselves",
+    "server/code/app/index/store_fill.py:_newest": "reads the newest version of the index's own rows",
+    "server/code/app/index/store_fill.py:_next_batch": (
+        "lists the files of the index's own rows newer than the marker"
+    ),
+    "server/code/app/index/store_fill.py:_page": (
+        "reads the index's own rows and its member rows, and writes its member rows"
+    ),
+    "server/code/app/index/store_fill.py:_copy_rows": (
+        "copies the index's own rows to the store inside ClickHouse"
+    ),
     "server/code/app/index/store_sweep.py:_named_by_members": (
         "asks whether a member row names a chunk of the store"
     ),
