@@ -256,26 +256,27 @@ class _Turns:
 
     `rate` holds each alias's seconds per character in its last inference here, a head's
     characters counted as `_head_sizes` counts them, and sets how many of a search's first
-    pairs are scored (`fits`); `ends` holds when the running inference should end at its
-    alias's rate, in loop time: None while there is no rate, or no inference."""
+    pairs are scored (`fits`); `running_ends` holds when the running inference should end
+    at its alias's rate, in loop time: None while there is no rate, or no inference."""
 
     def __init__(self) -> None:
         self.slot = asyncio.Semaphore(1)
         self.holder: str | None = None
         self.seat: _Seat | None = None
         self.rate: dict[str, float] = {}
-        self.ends: float | None = None
+        self.running_ends: float | None = None
 
     def release(self) -> None:
         """Free the slot: its inference ended, or never started."""
-        self.holder = self.ends = None
+        self.holder = self.running_ends = None
         self.slot.release()
 
     def _hold(self, alias: str, chars: int, org: str) -> None:
         """Mark the slot just taken as `org`'s inference of `alias` over `chars` characters."""
         self.holder = org
         rate = self.rate.get(alias)
-        self.ends = None if rate is None else asyncio.get_running_loop().time() + rate * chars
+        now = asyncio.get_running_loop().time()
+        self.running_ends = None if rate is None else now + rate * chars
 
     def fits(
         self, alias: str, deadline: float, heads: list[int], starts: float | None = None
@@ -299,38 +300,25 @@ class _Turns:
     ) -> int:
         """Take the slot for `org`'s inference of `alias` that must end by `deadline`, in a
         rerank called at `since`, both in loop time, and return how many of the first
-        pairs, whose heads count `heads` characters, it scores. The search is fitted and
-        judged by its end (`inference_end`): `deadline`, or the caller's fixed cut less
-        CUT_RESERVE_S when that is sooner. It scores the pairs that fit the time left to
-        that end then (`fits`), and at least one for a search that found the slot free, so
-        the finished inference keeps the rate current: a model slower than the time from
-        the call to `deadline` fails as such, and a caller whose earlier stages or own cut
-        left the time to that end short of the first pair (code.search's stage,
-        `deadline_ms`, a fan-out's own timeout) stops waiting for it with no provider
-        failure, while the inference runs on and holds the slot until it ends
-        (`LocalReranker.scores`). The slot is held on return.
+        pairs, whose heads count `heads` characters, it scores; the slot is held on return.
+        "Its end" below is `inference_end(deadline)`. It scores the pairs that fit the time
+        left to its end then (`fits`), and at least one for a search that found the slot
+        free.
 
         Raises Spent, holding nothing, when the slot is free, no pair fits the time left,
         and `alias`'s last finished inference here, at its rate, says the first pair alone,
-        started at `since`, would have ended at least HANDOFF_S before that end: the checks
-        before the inference took the time it lacks.
+        started at `since`, would have ended at least HANDOFF_S before its end.
 
         Raises Busy, holding nothing:
         - the slot is free but the caller's cut is due;
         - another search holds the seat and this one may not take it (`_Turns`);
-        - before the wait: no time is left to wait; that end comes before the running
-          inference should end (`ends`); `org` is not the holder's and its wait ends before
-          `ends`; or no pair fits what is left from `ends` to that end (`fits`);
-        - during the wait: `deadline` or the caller's cut less CUT_RESERVE_S
-          (`cut_deadline.left_s`, read again every _RECHECK_S) passes, or another search
-          takes the seat;
-        - after the wait: no pair fits what is left to that end (`fits`).
-
-        The checks before the wait are bets: another org's inference does not move the
-        caller's cut, but a moving one can move out meanwhile, and the rate is the one
-        before the running inference's, not known until it ends. A search they refuse might
-        have run; seated on that chance, it would keep other searches from the seat, the
-        holder's org's next one included, which cannot take it."""
+        - before the wait: no time is left to wait; its end comes before `running_ends`;
+          `org` is not the holder's and its wait ends before `running_ends`; or no pair
+          fits what is left from `running_ends` to its end (`fits`);
+        - during the wait: `deadline` or the caller's cut less CUT_RESERVE_S passes
+          (`cut_deadline.left_s`, read again every _RECHECK_S), or another search takes the
+          seat;
+        - after the wait: no pair fits what is left to its end (`fits`)."""
         loop = asyncio.get_running_loop()
         # Run past a fixed cut, the inference would hold the slot for scores the caller has
         # thrown away; a moving cut may yet leave it the time.
@@ -348,26 +336,34 @@ class _Turns:
             if cut_deadline.left_s() <= 0:
                 raise Busy(alias)
             # Read before the slot is taken, so nothing between taking it and the return can
-            # raise and leave it held. Started, an inference refused here would be cut for the
-            # checks' time alone, holding the slot for scores nobody reads.
+            # raise and leave it held. When none fits but the first would have from the call,
+            # the checks before the inference took the time it lacks: started, it would be
+            # cut for their time alone, holding the slot for scores nobody reads.
             n = self.fits(alias, ends_by, heads)
             # `fits` finds none only with a rate and a non-empty head (`scores`' passages)
             if not n and self.rate[alias] * heads[0] <= ends_by - HANDOFF_S - since:
                 raise Spent(alias)
+            # Otherwise at least the first pair runs, so the finished inference keeps the
+            # rate current: a search that has too little time for it stops waiting at
+            # `deadline` or its caller's cut while it runs on (`LocalReranker.scores`).
             n = max(1, n)
             chars = heads[n - 1]
             await self.slot.acquire()  # free: returns without suspending
             self._hold(alias, chars, org)
             return n
-        # The holder's org is judged against `ends` by its own end alone, not its wait, since
-        # the running inference may be its own request's other section's, a provider wait
-        # that moves a moving cut out.
+        # These checks are bets: a moving cut can move out meanwhile, and the rate is the
+        # one before the running inference's, not known until it ends. A search they refuse
+        # might have run; seated on that chance, it would keep other searches from the seat,
+        # the holder's org's next one included, which cannot take it.
         left = wait_left()
-        until = ends_by if org == self.holder else loop.time() + left
+        # The latest the running inference may end for this search's turn: its wait's end,
+        # or for the holder's org its own end alone, since the running inference may be its
+        # own request's other section's, a provider wait that moves a moving cut out.
+        turn_by = ends_by if org == self.holder else loop.time() + left
         if (
             left <= 0
-            or (self.ends is not None and until < self.ends)
-            or not self.fits(alias, ends_by, heads, self.ends)
+            or (self.running_ends is not None and turn_by < self.running_ends)
+            or not self.fits(alias, ends_by, heads, self.running_ends)
         ):
             raise Busy(alias)
         if (seated := self.seat) is not None:
@@ -472,12 +468,13 @@ class LocalReranker:
         estimate says ends by the inference's end once the slot is taken (`_Turns.admit`),
         at least one, and of those the ones scored before the inference stops short of that
         end (`score`). The end is `deadline`, or the caller's fixed cut less CUT_RESERVE_S
-        when that is sooner (`inference_end`); a moving cut does not bound the inference
-        (`BudgetDeadline`). `passages` is not empty. Only the inference is a provider wait.
-        Raises Unready while the model is not loaded, Busy when the search, which addresses
-        `org`, gets no turn at the slot, Spent when it starts none for want of the time the
-        checks before it took (both `_Turns.admit`), and TimeoutError when `deadline` passes
-        during a batch, which keeps the slot until it ends."""
+        when that is sooner (`inference_end`), so a fixed cut fits and stops the inference;
+        a moving cut does not bound it (`BudgetDeadline`). `passages` is not empty. Only the
+        inference is a provider wait. Raises Unready while the model is not loaded, Busy
+        when the search, which addresses `org`, gets no turn at the slot, Spent when it
+        starts none for want of the time the checks before it took (both `_Turns.admit`),
+        and TimeoutError when `deadline` passes during a batch, which keeps the slot until
+        it ends."""
         model = self.model()
         query = query[:QUERY_CHARS]
         batch = batch_for(self._threads)

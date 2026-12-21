@@ -1070,9 +1070,8 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     timeout set the end, and `cut spent before inference` when its caller's cut did. In
     `code.search`, when its `deadline_ms` set the end, `partial_reason` names
     `rerank scored no candidate in the time left` instead. None of these counts a
-    provider failure. An alias slower than the rerank timeout fails as such. A search
-    whose earlier stages or fixed cut left it less time than its first candidate takes
-    at the rate starts all the same. When its caller cuts the search before the
+    provider failure. A search whose earlier stages or fixed cut left it less time than
+    its first candidate takes at the rate starts all the same. When its caller cuts the search before the
     inference ends (a `code.search` stage or fan-out, a `context.pack` section, memory
     search's re-read and retry, an assistant tool call), the caller stops waiting with
     no provider failure, and the inference runs on and holds the slot until it ends. A
@@ -1087,8 +1086,10 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     batches before one that would end later than 50 ms before its end, priced at the
     slowest seconds per character of the batches it ran. It keeps the scores it has,
     named as the rate's head is. A long candidate prices only its own batch. A batch
-    that runs past the deadline all the same ends the rerank, the search keeps its fused
-    order, and the inference stops after that batch.
+    that runs past the deadline all the same ends the rerank, and the search keeps its
+    fused order. When its rerank timeout set that deadline, memory search and
+    `code.search` count this as a provider failure, and `knowledge.search` names it in
+    `degraded` without one. The inference stops after that batch.
   - **The cut.** A search's deadline is its rerank timeout from the rerank's call, so
     the checks it makes before the inference count against it. In `code.search` it is
     what `deadline_ms` leaves the stage when that ends first. That deadline cuts the
