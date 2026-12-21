@@ -785,10 +785,10 @@ in ClickHouse as before.
     rollout, and the mixed-version gate does not check this rule.
 43. **A revision's delivery time** (`delivered_at` on `loom.memory_revisions`, Postgres
     migration `010_revision_delivered_at.sql`): N neither stamps nor reads it, and runs no
-    payload clearing pass; it stays in the rows older builds wrote. N is the first release
-    after 1.4, whose upgrade is a full stop, so no N-1 process clears a payload or completes
-    a delivery beside it. A rollback is the full stop's restore. No gate holds the rollout,
-    and the mixed-version gate does not check this rule.
+    payload clearing pass; migration 137 empties the rows older builds wrote. N is the first
+    release after 1.4, whose upgrade is a full stop, so no N-1 process clears a payload or
+    completes a delivery beside it. A rollback is the full stop's restore. No gate holds the
+    rollout, and the mixed-version gate does not check this rule.
 
 44. **Document sources on any namespace** (`knowledge.source.*` without the trunk
     check): N-1 still refuses `add`, `check`, `rotate` and `sync_now` on a namespace

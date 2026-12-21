@@ -134,7 +134,6 @@ _MEMORY = frozenset(
         "loom.memory_embeddings",
         "loom.memory_vectors",
         "pg:loom.memory_current",
-        "pg:loom.memory_revisions",
     }
 )
 # A memory's delete retires what it derived too: a procedure's run ledger.

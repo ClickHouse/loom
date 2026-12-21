@@ -725,7 +725,6 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert sql.startswith(dropped.format(" AND namespace = ANY($2::text[])"))
     namespace_rows = {
         "loom.memory_journal": "committed_at",
-        "loom.memory_revisions": "committed_at",
         "loom.mcp_worker_enrollment_challenges": "to_timestamp(issued_at)",
         "loom.mcp_worker_accounts": "updated_at",
         "loom.mcp_worker_source_readers": "updated_at",
@@ -739,6 +738,7 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     }
     for table, at in namespace_rows.items():
         assert f"{table} t WHERE org = $1 AND namespace = ANY($2::text[]) AND {at} > $3" in sql
+    assert "memory_revisions" not in sql
     assert jobs.NAMESPACE_ENQUEUED_AFTER in sql
     offloads = {"pg_context_offloads.delete"}
     assert asyncio.run(count("o", "user_id", "u1", after, offloads)) == 2

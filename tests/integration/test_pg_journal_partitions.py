@@ -6,19 +6,22 @@ attached again, the partitions past the horizon dropped beside an open read with
 namespace's floor raised, a delivery's row carried forward before its partition is dropped,
 a marked revision and a row delivered late carried forward, each beside a redaction or a
 purge of it, the late row also beside an org's deletion and with its stamp, an org
-deletion's batch read on from its cursor in key order, the boot's pointing of an older
-build's delivery beside a redaction, the lost-version rule across a key's memories, a
-reconcile that cannot count a write a drop took, a pending detach finished before an older
-partition's, and two passes at once."""
+deletion's batch read on from its cursor in key order, the lost-version rule across a key's
+memories, a reconcile that cannot count a write a drop took, a pending detach finished
+before an older partition's, and two passes at once."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
+import shutil
 import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -235,11 +238,6 @@ async def test_a_carry_forward_behind_a_redaction_copies_the_row_it_scrubbed(
         """UPDATE loom.memory_journal SET payload = '{"row": {"value": "the secret"}}'"""
     )
     await conn.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, row, audit) VALUES ('o', 'n', 4, 'u', "
-        "gen_random_uuid(), 1, '', 't', 'asserted', '{}', '{}')"
-    )
-    await conn.execute(
         "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
         "committed_at) VALUES ('o', 'n', 4, 1, now() + interval '1 hour', $1)",
         at,
@@ -298,12 +296,6 @@ async def test_a_redaction_behind_a_carry_forward_fences_the_delivery_it_moved(
         "payload) VALUES ('o', 'n', 4, $1, 'u', 'a', '-', 'k', $2, 1, '', 't', 'asserted', "
         """'{"row": {"value": "the secret", "memory_type": "semantic"}}')""",
         at,
-        memory_id,
-    )
-    await conn.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, row, audit) VALUES ('o', 'n', 4, 'u', $1, 1, "
-        "'', 't', 'asserted', '{}', '{}')",
         memory_id,
     )
     await conn.execute(
@@ -452,51 +444,6 @@ async def test_a_marked_revision_is_carried_forward_as_a_redaction_under_way_lef
     assert [r["value"] for r in rows] == [REDACTED_VALUE]
 
 
-async def test_the_boots_pointing_behind_a_redaction_copies_the_revision_it_scrubbed(
-    conn: Any,
-) -> None:
-    """A redaction holds the lock of a delivery an older build wrote (no `committed_at`)
-    while it scrubs the delivery's revision. The boot's pointing waits for that lock, then
-    copies the revision as the redaction left it: the delivery points at a scrubbed copy."""
-    import asyncpg
-
-    from server.memory.store import pg_memory
-
-    assert (await pg_journal_partitions.run_pass())["added"] == 49
-    await conn.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, row, audit) VALUES ('o', 'n', 4, 'u', "
-        """gen_random_uuid(), 1, '', 't', 'asserted', '{"value": "the secret"}', '{}')"""
-    )
-    await conn.execute(
-        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until) "
-        "VALUES ('o', 'n', 4, 1, now() + interval '1 hour')"
-    )
-    redaction = await asyncpg.connect(settings.pg_dsn)
-    try:
-        scrub = redaction.transaction()
-        await scrub.start()
-        await redaction.execute(
-            "SELECT 1 FROM loom.memory_deliveries WHERE (org, namespace, seq) = ('o', 'n', 4) "
-            "FOR UPDATE"
-        )
-        await redaction.execute(
-            """UPDATE loom.memory_revisions SET row = '{"value": "[redacted]"}' WHERE seq = 4"""
-        )
-        pointing = asyncio.create_task(pg_memory.point_old_deliveries())
-        await _waits(conn, pointing)
-        await scrub.commit()
-        assert await pointing == 1
-    finally:
-        await redaction.close()
-    copies = await conn.fetch(
-        "SELECT j.payload->'row'->>'value' AS value FROM loom.memory_journal j "
-        "JOIN loom.memory_deliveries d ON (d.org, d.namespace, d.seq, d.committed_at) "
-        "= (j.org, j.namespace, j.seq, j.committed_at)"
-    )
-    assert [c["value"] for c in copies] == ["[redacted]"]
-
-
 async def test_a_redaction_behind_a_marked_revisions_carry_forward_scrubs_the_copy(
     conn: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -538,15 +485,6 @@ def _purge(memory_id: uuid.UUID) -> Any:
     )
 
 
-async def _revision(conn: Any, memory_id: uuid.UUID) -> None:
-    await conn.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, row, audit) VALUES ('o', 'n', 4, 'u', $1, 1, "
-        "'', 't', 'asserted', '{}', '{}')",
-        memory_id,
-    )
-
-
 async def test_a_purge_behind_a_marked_revisions_carry_forward_deletes_the_copy(
     conn: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -560,7 +498,6 @@ async def test_a_purge_behind_a_marked_revisions_carry_forward_deletes_the_copy(
     name, at = await _past(conn, 3)
     hour = (at - timedelta(minutes=30), at + timedelta(minutes=30))
     memory_id = await _marked_secret(conn, at)
-    await _revision(conn, memory_id)
     carry = await asyncpg.connect(settings.pg_dsn)
     try:
         moving = carry.transaction()
@@ -670,7 +607,6 @@ async def test_a_late_row_a_purge_under_way_locked_is_not_carried_forward(
     assert (await pg_journal_partitions.run_pass())["added"] == 49
     name, at = await _past(conn, 3)
     memory_id = await _late_secret(conn, at)
-    await _revision(conn, memory_id)
     # Held, the usage counter keeps the purge open past its lock on the late row, before
     # it deletes the deliveries and then the journal rows.
     await conn.execute(
@@ -707,7 +643,6 @@ async def test_a_purge_behind_a_late_carry_deletes_the_copy(
     assert (await pg_journal_partitions.run_pass())["added"] == 49
     name, at = await _past(conn, 3)
     memory_id = await _late_secret(conn, at)
-    await _revision(conn, memory_id)
     carry = await asyncpg.connect(settings.pg_dsn)
     try:
         await _carry_late(carry, name)
@@ -1079,3 +1014,156 @@ async def test_two_passes_at_once_leave_each_partition_once(conn: Any) -> None:
     assert len(found) == 49
     assert set(found) >= {pg_journal.partition_name(h) for h in pg_journal.hours_ahead(now)[:-1]}
     assert not set(empty) & set(found)
+
+
+async def test_migration_137_points_the_older_builds_deliveries_then_empties_the_revisions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """On a database an older build wrote, migration 137 points each delivery at a journal
+    copy of its revision in the current hour's partition, which it adds: the key's head
+    when the revision's payload was cleared and it is still the head. One cleared and
+    superseded points at no row: its audit row goes to the outbox, it parks at its claim
+    when it owes more, and is settled when it owes nothing else. The floor takes the
+    revisions' highest seq and commit time, and the revisions are emptied."""
+    import asyncpg
+
+    from server.core.schema import pg_migrate
+    from server.memory.store import pg_memory
+    from tests.integration._pg_database import create_database, drop_database
+
+    admin_dsn = os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
+    name, dsn = await create_database(admin_dsn)
+
+    @contextlib.asynccontextmanager
+    async def _connect() -> AsyncIterator[Any]:
+        c = await asyncpg.connect(dsn)
+        try:
+            yield c
+        finally:
+            await c.close()
+
+    before = tmp_path / "before"
+    before.mkdir()
+    for f in pg_migrate.migration_files():
+        if f.name < "137":
+            shutil.copy(f, before / f.name)
+    try:
+        await pg_migrate.migrate(before, connect=_connect)
+        first, second, other = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        async with _connect() as c:
+            # Key k: version 1 (seq 1) and version 2 (seq 2), its head, both payloads
+            # cleared; key k2: version 1 (seq 3), its head, payload kept; key k3: version 1
+            # (seq 4), cleared, and version 2 (seq 5), its head.
+            revisions = [
+                (1, first, 1, "k", "the first version"),
+                (2, first, 2, "k", "the second version"),
+                (3, second, 1, "k2", "another fact"),
+                (4, other, 1, "k3", "an old fact"),
+                (5, other, 2, "k3", "a new fact"),
+            ]
+            for seq, memory_id, version, key, value in revisions:
+                await c.execute(
+                    "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, "
+                    "memory_id, version, content_sha256, actor, source_class, committed_at, "
+                    "row, audit) VALUES ('o', 'n', $1::int, 'u', $2, $3, $4, 't', 'asserted', "
+                    "now() - make_interval(mins => 10 - $1::int), $5::jsonb, $6::jsonb)",
+                    seq,
+                    memory_id,
+                    version,
+                    f"sha{seq}",
+                    json.dumps(
+                        {"agent": "a", "session_id": "-", "memory_key": key, "value": value}
+                    ),
+                    json.dumps({"row_hash": f"h{seq}"}),
+                )
+            for seq, memory_id, version, key, value in (revisions[1], revisions[2], revisions[4]):
+                await c.execute(
+                    "INSERT INTO loom.memory_current (org, namespace, agent, user_id, "
+                    "session_id, memory_key, memory_id, version, seq, content_sha256, row) "
+                    "VALUES ('o', 'n', 'a', 'u', '-', $1, $2, $3, $4, $5, $6::jsonb)",
+                    key,
+                    memory_id,
+                    version,
+                    seq,
+                    f"sha{seq}",
+                    json.dumps({"value": value, "tags": []}),
+                )
+            await c.execute(
+                "UPDATE loom.memory_revisions SET row = NULL WHERE seq = ANY('{1, 2, 4}')"
+            )
+            # Unpointed deliveries: seq 1 owes its memory row and audit row, seq 4 its audit
+            # row alone.
+            for seq, targets in ((1, 5), (2, 1), (3, 5), (4, 4)):
+                await c.execute(
+                    "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
+                    "lease_until) VALUES ('o', 'n', $1, $2, now() - interval '1 s')",
+                    seq,
+                    targets,
+                )
+            newest = await c.fetchval("SELECT max(committed_at) FROM loom.memory_revisions")
+
+        assert await pg_migrate.migrate(connect=_connect) == ["137_memory_revisions_emptied.sql"]
+
+        async with _connect() as c:
+            now = await c.fetchval("SELECT now()")
+            assert await c.fetchval(
+                "SELECT to_regclass($1) IS NOT NULL", f"loom.{pg_journal.partition_name(now)}"
+            )
+            assert await c.fetchval("SELECT count(*) FROM loom.memory_revisions") == 0
+            deliveries = {
+                int(r["seq"]): (int(r["targets"]), r["copied"])
+                for r in await c.fetch(
+                    "SELECT d.seq, d.targets, j.payload AS copied FROM loom.memory_deliveries d "
+                    "LEFT JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, "
+                    "j.committed_at) = (d.org, d.namespace, d.seq, d.committed_at) "
+                    "WHERE d.committed_at IS NOT NULL"
+                )
+            }
+            assert sorted(deliveries) == [1, 2, 3, 4]
+            assert deliveries[1] == (1, None)
+            assert deliveries[4] == (0, None)
+            # The cleared head copies its head's row; the kept payload its own, slimmed.
+            assert json.loads(deliveries[2][1]) == {
+                "row": {"value": "the second version", "tags": []},
+                "audit": {"row_hash": "h2"},
+            }
+            assert json.loads(deliveries[3][1]) == {
+                "row": {"value": "another fact", "tags": []},
+                "audit": {"row_hash": "h3"},
+            }
+            copied = await c.fetchrow(
+                "SELECT agent, session_id, memory_key, memory_id, version FROM "
+                "loom.memory_journal WHERE seq = 2"
+            )
+            assert dict(copied) == {
+                "agent": "a",
+                "session_id": "-",
+                "memory_key": "k",
+                "memory_id": first,
+                "version": 2,
+            }
+            outbox = await c.fetch("SELECT row_hash FROM loom.audit_outbox ORDER BY row_hash")
+            assert [r["row_hash"] for r in outbox] == ["h1", "h4"]
+            floor = await c.fetchrow(
+                "SELECT through_seq, through_committed_at FROM loom.memory_journal_floor "
+                "WHERE org = 'o' AND namespace = 'n'"
+            )
+            assert (floor["through_seq"], floor["through_committed_at"]) == (5, newest)
+
+        monkeypatch.setattr(settings, "pg_dsn", dsn)
+        monkeypatch.setattr(settings, "storage_authority", "postgres")
+        monkeypatch.setattr(settings, "cell", "")
+        try:
+            claimed = await pg_memory.claim_due(10, scope=("o", "n"), refused=[])
+            assert [c.seq for c in claimed] == [2, 3]
+            assert (claimed[0].row["value"], claimed[0].row["version"]) == ("the second version", 2)
+            async with _connect() as c:
+                parked = await c.fetchrow(
+                    "SELECT lease_until = 'infinity' AS parked, last_error "
+                    "FROM loom.memory_deliveries WHERE seq = 1"
+                )
+            assert tuple(parked) == (True, pg_memory.PAYLOAD_CLEARED)
+        finally:
+            await pg.close_pool()
+    finally:
+        await drop_database(admin_dsn, name)

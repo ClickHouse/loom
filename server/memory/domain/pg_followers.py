@@ -8,39 +8,28 @@ from __future__ import annotations
 
 from typing import Final
 
-# A memory's revisions, each with the seq that names its delivery: its journal rows, and the
-# revisions an older build wrote, which wait to be emptied. A revision can be in both, and
-# in the journal twice once carried forward, so a count of them is an upper bound.
-HISTORY: Final = (
-    "SELECT org, namespace, user_id, memory_id, seq FROM loom.memory_journal "
-    "UNION ALL SELECT org, namespace, user_id, memory_id, seq FROM loom.memory_revisions"
-)
-
 # The tables whose rows leave with their memories' revisions: each has the columns a
 # deletion's predicate on the revisions reads.
 FOLLOWERS: Final = ("memory_journal", "memory_vector_stage", "memory_redactions")
 
 
 def delete_deliveries_sql(where_r: str, bound: str, *, lease_left: str, audit_row: int) -> str:
-    """The statement deleting the deliveries of the revisions `where_r` (aliased `r.`)
-    selects, found by seq in the journal and in the revisions an older build left: run
-    before the journal rows that find them go. It reads each delivery's lease
-    (`lease_left`, seconds) and moves each audit row ClickHouse lacks (its delivery's
-    `audit_row` bit), from the journal row or else the old revision, to the outbox, due once
+    """The statement deleting the deliveries of the revisions whose journal rows `where_r`
+    (aliased `r.`) selects, found by seq: run before the journal rows that find them go. It
+    reads each delivery's lease (`lease_left`, seconds) and moves each audit row ClickHouse
+    lacks (its delivery's `audit_row` bit), from the journal row, to the outbox, due once
     the lease and the insert bound (`bound`) have passed: the audit trail outlives the
-    memory. Each id is kept as deletion evidence, the revisions' unconfirmed markers go, and
-    so do the old revisions themselves. Answers the deliveries' leases (`left_s`) and how
-    many old revisions it removed (`old_revisions`)."""
+    memory. Each id is kept as deletion evidence and the revisions' unconfirmed markers go.
+    Answers the deliveries' leases (`left_s`)."""
     # With no delivery removed, no publisher is left to wait for.
     quiet_at = (
         "coalesce((SELECT now() + make_interval(secs => max(left_s) + "
         f"{bound}) FROM held HAVING count(*) > 0), now())"
     )
+    # A carried-forward revision is in the journal twice.
     return (
-        f"WITH revisions AS (DELETE FROM loom.memory_revisions r WHERE {where_r} "
-        "RETURNING org, namespace, seq, memory_id, audit), "
-        "gone AS (SELECT * FROM revisions UNION ALL SELECT r.org, r.namespace, r.seq, "
-        f"r.memory_id, r.payload->'audit' FROM loom.memory_journal r WHERE {where_r}), "
+        "WITH gone AS (SELECT r.org, r.namespace, r.seq, r.memory_id, r.payload->'audit' AS audit "
+        f"FROM loom.memory_journal r WHERE {where_r}), "
         "owed AS (SELECT DISTINCT ON (org, namespace, seq) * FROM gone), "
         "held AS (DELETE FROM loom.memory_deliveries d USING owed "
         "  WHERE (d.org, d.namespace, d.seq) = (owed.org, owed.namespace, owed.seq) "
@@ -50,8 +39,7 @@ def delete_deliveries_sql(where_r: str, bound: str, *, lease_left: str, audit_ro
         "  SELECT org, namespace, audit->>'row_hash', audit, "
         f"    now() + make_interval(secs => greatest(left_s, 0) + {bound}) "
         f"  FROM held WHERE targets & {audit_row} <> 0 ON CONFLICT DO NOTHING) "
-        "SELECT (SELECT count(*) FROM revisions) AS old_revisions, "
-        "  coalesce((SELECT array_agg(left_s) FROM held), '{}') AS left_s"
+        "SELECT coalesce((SELECT array_agg(left_s) FROM held), '{}') AS left_s"
     )
 
 
@@ -107,7 +95,7 @@ DELETE_CONTENT_KEYS_SQL: Final = (
     "WHERE k.org = $1 AND k.namespace = p.namespace AND k.key_id = p.id "
     "AND NOT EXISTS (SELECT 1 FROM loom.memory_current c WHERE c.org = $1 "
     "AND c.memory_id = p.id AND c.namespace = p.namespace) "
-    f"AND NOT EXISTS (SELECT 1 FROM ({HISTORY}) r WHERE r.org = $1 "
+    "AND NOT EXISTS (SELECT 1 FROM loom.memory_journal r WHERE r.org = $1 "
     "AND r.memory_id = p.id AND r.namespace = p.namespace) "
     "AND NOT EXISTS (SELECT 1 FROM loom.shared_current s WHERE s.org = $1 "
     "AND s.memory_id = p.id AND s.namespace = p.namespace)"

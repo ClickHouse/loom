@@ -244,6 +244,7 @@ PG_EXEMPT: dict[str, str] = {
     "loom.namespaces": "the registry's head, which every path reads before the check",
     "loom.namespace_types": _CONFIG,
     "loom.memory_deliveries": "which targets a revision still owes; beside its journal row",
+    "loom.memory_revisions": "empty since migration 137; no build reads or writes it",
     "loom.memory_unconfirmed": "rows not yet seen on every replica; keys and versions",
     "loom.memory_journal_floor": (
         "the highest seq and newest commit time a namespace's journal lacks (its dropped "

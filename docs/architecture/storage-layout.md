@@ -116,9 +116,8 @@ of the Postgres half. Postgres stores no vector, so a lost vector table is rebui
 by re-embedding every row at provider cost. `memory_versions` is a system of record too:
 it holds history written before a deployment's journal existed, and it is the only copy of a
 version past the journal's horizon
-([the journal](storage-authority.md#the-journal-and-the-vector-stage)). No commit writes
-`memory_revisions` ([revision metadata](storage-authority.md#revision-metadata) says what it
-holds).
+([the journal](storage-authority.md#the-journal-and-the-vector-stage)). Migration 137
+empties `memory_revisions` ([revision metadata](storage-authority.md#revision-metadata)).
 
 `loom.memory` keeps the current text of each key in ClickHouse. It is the source of
 `memory_versions_mv`, one of the tables `insights.query` grants, and read by statements
@@ -976,7 +975,7 @@ a Postgres head that is not journaled (the mirrors, `agent_runs`, `operator_edge
 head's commit version, `conversation_threads` on the head's `updated_at`, and the record
 projections on each record version a commit wrote; the journal's projection (`memory`)
 keeps its key's own version and is reconciled after a restore by its anti-join against
-`memory_revisions`, `shared` follows `shared_current` (`shared_follow_heads`), and
+`memory_journal` rows, `shared` follows `shared_current` (`shared_follow_heads`), and
 `documents` is reconciled from `knowledge_heads`, a document with no head kept as
 restored. `sql_access` grants, its wildcards (`namespace = '*'` for one org, `org = '*'`
 for every org) included, stay in the cell: its Postgres holds them, and its ClickHouse,
@@ -1430,15 +1429,13 @@ snapshot.
   predicate starts reading moves to a column in that change. The exception is the full
   rows that heads, journals and deliveries keep so every row builder stays unchanged
   ([storage authority](storage-authority.md#rejected-layouts)): `memory_current.row`,
-  `memory_revisions.row` and `.audit`, and the `row` of `knowledge_heads`,
-  `knowledge_deliveries`, `knowledge_jobs` and `knowledge_datasets`. A field of them
-  that a predicate reads (`row->>'memory_type'` in the profile index, the originals a
-  knowledge delivery owes) becomes a typed column in the wave that next touches its
-  table: wave 3, which adds `memory_revisions.head`, owns `memory_current` and
-  `memory_revisions` and types the head fields today's request-path predicates read
-  (`tombstoned_at`, `redacted_at`, `sensitivity`, `expires_at`, `status`, `memory_type`,
-  and `created_at`, an `ORDER BY` key; `server/memory/store/pg_memory.py`). Each such
-  column on an existing table:
+  `memory_journal.payload`, and the `row` of `knowledge_heads`, `knowledge_deliveries`,
+  `knowledge_jobs` and `knowledge_datasets`. A field of them that a predicate reads (the
+  originals a knowledge delivery owes) becomes a typed column in the wave that next touches
+  its table: wave 3, which owns `memory_current`, types the head fields today's request-path
+  predicates read (`tombstoned_at`, `redacted_at`, `sensitivity`, `expires_at`, `status`,
+  `memory_type`, and `created_at`, an `ORDER BY` key; `server/memory/store/pg_memory.py`).
+  Each such column on an existing table:
   - is filled by a trigger from `row` on every write, whatever the build;
   - is read by N's predicates through `coalesce(<col>, row->><field>)` until a batched
     backfill has set it on every row;
@@ -1522,17 +1519,17 @@ snapshot.
   that uses one as a separator becomes typed columns.
 - **Checks in the schema.** States, kinds, roles and non-negative counters are `CHECK`
   constraints where the check is cheap; a state column without one today
-  (`idempotency.state`, `knowledge_jobs.state`, `memory_revisions.status`) gets it in
-  the wave that next touches its table. A check on an existing table is added
-  `NOT VALID` (new rows are checked at once) and validated with `VALIDATE CONSTRAINT` by
-  the backfill step once it has set every row (never by a boot migration file on a table
-  that grows with content), which takes only `SHARE UPDATE EXCLUSIVE`; a later file runs
-  `SET NOT NULL` only once that check is validated. A `NOT NULL` on an existing table is
-  added the same way as `CHECK (col IS NOT NULL) NOT VALID`; once that is validated,
-  `SET NOT NULL` uses it instead of scanning the table, and the check is then dropped
-  (`NOT NULL … NOT VALID` exists only from Postgres 18). So no migration scans a large
-  table under an exclusive lock. A new value follows rolling-upgrades rule 3: N's
-  migration widens the check, N's readers accept it, N+1 writes it.
+  (`idempotency.state`, `knowledge_jobs.state`) gets it in the wave that next touches its
+  table. A check on an existing table is added `NOT VALID` (new rows are checked at once)
+  and validated with `VALIDATE CONSTRAINT` by the backfill step once it has set every row
+  (never by a boot migration file on a table that grows with content), which takes only
+  `SHARE UPDATE EXCLUSIVE`; a later file runs `SET NOT NULL` only once that check is
+  validated. A `NOT NULL` on an existing table is added the same way as
+  `CHECK (col IS NOT NULL) NOT VALID`; once that is validated, `SET NOT NULL` uses it
+  instead of scanning the table, and the check is then dropped (`NOT NULL … NOT VALID`
+  exists only from Postgres 18). So no migration scans a large table under an exclusive
+  lock. A new value follows rolling-upgrades rule 3: N's migration widens the check, N's
+  readers accept it, N+1 writes it.
 - **Hot tables.** A table updated in place on the request path or by every pass of a worker
   (`scope_generations`, `leases`, `jobs`, `auth_attempts`, `idempotency`, `write_marks`,
   `graph_inflight`, `graph_writes`, `instances`, `cell_heartbeats`, `cursors`, the
@@ -1551,12 +1548,12 @@ snapshot.
 - **TTLs become sweeps.** A table that moves with a TTL keeps it as a sweep on the same
   expression, run under a lease, unless its row names another retention; a KeeperMap
   expiry (`oauth_signin_state`) becomes an `expires_at` column the same sweep reads.
-- **Partitioning only when measured.** No Postgres table is partitioned until a
-  measurement shows vacuum, a per-org dump or a per-org erasure growing badly; the
-  candidates are `memory_revisions` and `jobs`, hash-partitioned by `org`, which keeps
-  every org-led key and index; the cross-org maintenance indexes become per-partition.
-  `memory_journal` is the exception: it is partitioned by the hour of its commit from
-  its first migration, so a past hour can leave as a whole partition
+- **Partitioning only when measured.** No Postgres table is partitioned until a measurement
+  shows vacuum, a per-org dump or a per-org erasure growing badly; the candidate is `jobs`,
+  hash-partitioned by `org`, which keeps every org-led key and index; the cross-org
+  maintenance indexes become per-partition. `memory_journal` is the exception: it is
+  partitioned by the hour of its commit from its first migration, so a past hour can leave
+  as a whole partition
   ([storage authority](storage-authority.md#the-journal-and-the-vector-stage)).
 - **Foreign keys** where one row's life ends another's (a delivery and its revision, a
   supporter and its candidate), with `ON DELETE CASCADE`, and an index on the referencing
@@ -2170,7 +2167,7 @@ Postgres step the flip splits off it, which joins `PG_ONLY_STEPS`
 | `mirror_deliveries`                                                                                                                                                                                                                                    | `(org, seq)`                                                                                                                                                                                                                                                                                                                                                                                                                        | Coord                                                                                                                                                                                                                                | no content; deleted once its row lands, and with the org                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `code_repos_changes`                                                                                                                                                                                                                                   | `org`; an index on `change_seq`                                                                                                                                                                                                                                                                                                                                                                                                     | Coord                                                                                                                                                                                                                                | no content; kept when the org is deleted                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `memory_current`                                                                                                                                                                                                                                       | [storage authority](storage-authority.md#the-tables)                                                                                                                                                                                                                                                                                                                                                                                | SoR                                                                                                                                                                                                                                  | census `pg:loom.memory_current`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `memory_revisions`                                                                                                                                                                                                                                     | [storage authority](storage-authority.md#the-tables)                                                                                                                                                                                                                                                                                                                                                                                | SoR                                                                                                                                                                                                                                  | census `pg:loom.memory_revisions`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `memory_revisions`                                                                                                                                                                                                                                     | [storage authority](storage-authority.md#the-tables)                                                                                                                                                                                                                                                                                                                                                                                | Empty since migration 137, which copied what its rows still owed into the journal and the audit outbox; a later migration drops it                                                                                                   | no content (`PG_NO_MEMORY_CONTENT`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `memory_refusals`                                                                                                                                                                                                                                      | `(org, scope_kind, scope_value, user_id, kind, units, digest)`                                                                                                                                                                                                                                                                                                                                                                      | SoR, hash-only consent policy committed beside memory; no TTL                                                                                                                                                                        | no content; retained across erasure                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `memory_deliveries`                                                                                                                                                                                                                                    | [storage authority](storage-authority.md#the-tables)                                                                                                                                                                                                                                                                                                                                                                                | SoR                                                                                                                                                                                                                                  | step `pg_memory.delete`: deleted with its revision, found by seq                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `memory_unconfirmed`                                                                                                                                                                                                                                   | [storage authority](storage-authority.md#the-tables)                                                                                                                                                                                                                                                                                                                                                                                | Coord (what no confirm has yet seen on every replica)                                                                                                                                                                                | census `pg:loom.memory_unconfirmed`, step `pg_memory.delete`: a revision's markers go with it; a direct write's are swept                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
