@@ -253,8 +253,8 @@ export function AddDocumentDialog({
   const [allowPartial, setAllowPartial] = useState(false);
   // An audio or video file's transcription options, and whether a press has checked them:
   // from then on a value the server would refuse is said under its field as it is edited.
-  const [speech, setSpeech] = useState<TranscriptionForm>(TRANSCRIPTION_DEFAULTS);
-  const [speechChecked, setSpeechChecked] = useState(false);
+  const [transcriptionForm, setTranscriptionForm] = useState<TranscriptionForm>(TRANSCRIPTION_DEFAULTS);
+  const [optionsChecked, setOptionsChecked] = useState(false);
   // What a server a release behind did with an upload whose options it did not read.
   const [unapplied, setUnapplied] = useState("");
   // "upload" can be cancelled (nothing is queued yet); "queue" and "save" hold the dialog
@@ -297,9 +297,9 @@ export function AddDocumentDialog({
   const verdict = file ? fileVerdict(file, formats) : null;
   // The options go with a file the server transcribes and nothing else: on any other it
   // names them as ignored, which would read as a server that does not take them.
-  const speechShown = mode === "file" && !!verdict && !verdict.refusal && isMediaJob(verdict);
-  const speechErrors = speechShown && speechChecked ? transcriptionRefusals(speech) : {};
-  const speechRefused = () => speechShown && Object.keys(transcriptionRefusals(speech)).length > 0;
+  const optionsShown = mode === "file" && !!verdict && !verdict.refusal && isMediaJob(verdict);
+  const optionsErrors = optionsShown && optionsChecked ? transcriptionRefusals(transcriptionForm) : {};
+  const optionsRefused = () => optionsShown && Object.keys(transcriptionRefusals(transcriptionForm)).length > 0;
   // A deployment that reads no document file takes pasted text: an Add opens on Paste text,
   // once per opening, unless it came with a file or replaces a document.
   const readsNoFiles = fileKinds(formats) === "";
@@ -389,8 +389,8 @@ export function AddDocumentDialog({
     setDateError(null);
     dateIgnored.current = false;
     setAllowPartial(false);
-    setSpeech(TRANSCRIPTION_DEFAULTS);
-    setSpeechChecked(false);
+    setTranscriptionForm(TRANSCRIPTION_DEFAULTS);
+    setOptionsChecked(false);
     setUnapplied("");
     setError(null);
     setHold(null);
@@ -617,7 +617,7 @@ export function AddDocumentDialog({
   const submitFile = async (uri: string, guard: RevisionGuard) => {
     if (!file) return;
     const adds = guard.expected_revision === 0;
-    const transcription = speechShown ? transcriptionBody(speech) : undefined;
+    const transcription = optionsShown ? transcriptionBody(transcriptionForm) : undefined;
     // The job the ingest queued, for the cancel of one queued without its options.
     let queued = "";
     const ctrl = new AbortController();
@@ -733,7 +733,7 @@ export function AddDocumentDialog({
   // last one's hold and conflict, so a second refusal is a new alert.
   const send = (uri: string, guard: RevisionGuard) => {
     if (dateRefused()) return setDateError(DOCUMENT_DATE_RANGE);
-    if (speechRefused()) return setSpeechChecked(true);
+    if (optionsRefused()) return setOptionsChecked(true);
     setHold(null);
     setConflict(null);
     setError(null);
@@ -747,17 +747,17 @@ export function AddDocumentDialog({
     // sent: one press says each that is wrong.
     const linkRefused = !!sourceLink.trim() && !displayLink(sourceLink.trim());
     const dayRefused = dateRefused();
-    const optionsRefused = speechRefused();
+    const transcriptionRefused = optionsRefused();
     setDateError(dayRefused ? DOCUMENT_DATE_RANGE : null);
-    setSpeechChecked(true);
+    if (optionsShown) setOptionsChecked(true);
     if (linkRefused) {
       setHold(null);
       setError("Source link: an https link with a host and no user name, such as https://wiki.example.com/page.");
-    } else if (dayRefused || optionsRefused) {
+    } else if (dayRefused || transcriptionRefused) {
       // The line an earlier press left is not this one's: a link it refused passes now.
       setError(null);
     }
-    if (linkRefused || dayRefused || optionsRefused) return;
+    if (linkRefused || dayRefused || transcriptionRefused) return;
     typedUri.current = uri;
     // A Replace writes over the revision opened; an Add only where no document is live.
     await send(typedUri.current, replaceMode ? overRevision(opened.revision ?? 0) : CREATE_ONLY);
@@ -979,11 +979,11 @@ export function AddDocumentDialog({
                 <p aria-live="polite" className="text-sm text-text-muted empty:mb-0">
                   {reading === null ? "" : `Reading the folder… ${reading} file${reading === 1 ? "" : "s"}`}
                 </p>
-                {speechShown && (
+                {optionsShown && (
                   <TranscriptionOptions
-                    value={speech}
-                    onChange={setSpeech}
-                    errors={speechErrors}
+                    value={transcriptionForm}
+                    onChange={setTranscriptionForm}
+                    errors={optionsErrors}
                     disabled={busy !== null}
                   />
                 )}

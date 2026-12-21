@@ -199,6 +199,20 @@ describe("AddDocumentDialog transcription options", () => {
     await waitFor(() => expect(uploadKnowledgeFile).toHaveBeenCalled());
   });
 
+  // Fails when a press on a file that takes no options marks them checked: a tag half typed
+  // for the next file would be refused before any press checked it.
+  it("says nothing under the options until a press has checked them", async () => {
+    vi.mocked(uploadKnowledgeFile).mockRejectedValue(new Error("the connection closed"));
+    const { dialog } = mount();
+    const user = await pick(dialog, "spec.pdf", "application/pdf");
+    await upload(dialog, user);
+    await within(dialog).findByRole("alert");
+    await user.upload(within(dialog).getByLabelText("Choose a file to upload"), new File(["a"], "standup.m4a"));
+    const language = within(dialog).getByLabelText("Spoken language");
+    await user.type(language, "e");
+    expect(language).not.toHaveAccessibleDescription(/not a language tag/);
+  });
+
   // Fails when the dialog words a transcription's end in its own words: the code and the
   // reason are knowledge.ingest_status's, as `ingestStep` says them.
   for (const [code, message] of [
