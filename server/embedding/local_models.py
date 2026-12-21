@@ -368,10 +368,8 @@ def _checked(
     for name in names:
         path = where / name
         if not path.exists():
-            # Only the request's failures get the line, told by their type: `_fetch` also
-            # makes the directory and writes the file, and a full or unwritable disk keeps
-            # its own error. Raised unchanged: the reranker's unready note tests for
-            # `EgressRefused`.
+            # A download's failure is told by its type (`_DOWNLOAD_ERRORS`) and raised
+            # unchanged: the reranker's unready note tests for `EgressRefused`.
             try:
                 _fetch(_source(alias, family), model, name, path, staging)
             except _DOWNLOAD_ERRORS as e:
@@ -477,8 +475,10 @@ def main(argv: list[str], *, staging: Path | None = None) -> int:
             where = model_dir(alias, family, staging=staging)
         except _DOWNLOAD_ERRORS as e:
             # 1 only under the line `_checked` logged for this failure, which a traceback
-            # would bury. An error of the same type from a step that is no download (a
-            # directory on a mount that timed out) logged nothing: it keeps its traceback.
+            # would bury: a process runs `main` once, and it ends at its first failure, so
+            # a key in the set is this failure's. An error of the same type from a step
+            # that is no download (a directory on a mount that timed out) logged nothing:
+            # it keeps its traceback.
             if _logged_key(family, alias, e) not in _DOWNLOAD_FAILED_LOGGED:
                 raise
             return 1

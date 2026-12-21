@@ -1,12 +1,12 @@
 # Run with no network
 
 Loom runs where nothing may leave the machine: an air-gapped host, a CI job with the
-network off, a laptop under a policy that asks for proof. Under the settings below, and
-with no model setup saved in the dashboard, it embeds with a local model on the CPU, and
-its LLM is the fake client, which sends nothing. This page gives what to put on the disk
-while the machine still has a network, the settings that refuse the server's outbound
-calls to hosts you did not list, how to confirm them, and the senders those settings do
-not cover.
+network off, a laptop under a policy that asks for proof. Set up as this page describes,
+it embeds with a local model on the CPU, and its LLM is the fake client, which sends
+nothing. This page gives what to put on the disk while the machine still has a network,
+the settings that refuse the server's outbound calls to hosts you did not list, the
+embedder each install starts with, how to confirm the setup, and the senders those
+settings do not cover.
 
 ## What it gives
 
@@ -110,16 +110,29 @@ environment configuration** there first, which restores the startup settings
 
 Where the lines go:
 
-| Install              | Startup settings                                                                                                                |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Loom Lite            | `loom.env` in the data directory (`~/.loom/lite/loom.env`), or the environment                                                  |
-| From source          | the environment, or `.env` in the working directory                                                                             |
-| The standalone stack | `~/.loom/.env`, then `docker compose --project-directory "$HOME/.loom" up -d --force-recreate loom`, which recreates the server |
+| Install              | Startup settings                                                                                                                         |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Loom Lite            | `loom.env` in the data directory (`~/.loom/lite/loom.env`), or the environment                                                           |
+| From source          | the environment, or `.env` in the working directory                                                                                      |
+| The standalone stack | `~/.loom/.env`, then `docker compose --project-directory "$HOME/.loom" up -d --force-recreate loom`, which recreates the server          |
+| The Helm chart       | `env` in the release's values for the first three lines and `llm.provider: fake` for the last, then `helm upgrade`, which rolls the pods |
 
-Loom Lite's defaults and the stack's `.env` already name the local model as the
-embedder (`LOOM_EMBEDDING_MODEL=local`). A server from source embeds with a fake
-embedder until that line is set
-([what works without provider keys](../getting-started/models-and-keys.md#what-works-without-provider-keys)).
+**The embedder is a setting of its own.** The four lines do not choose it:
+
+- Loom Lite's defaults and the stack's `.env` already name the local model
+  (`LOOM_EMBEDDING_MODEL=local`).
+- A server from source embeds with a fake embedder until that line is set
+  ([what works without provider keys](../getting-started/models-and-keys.md#what-works-without-provider-keys)).
+- The Helm chart sets `LOOM_EMBEDDING_MODEL` and `LOOM_EMBEDDING_DIM` from
+  `embedding.model` and `embedding.dim`, by default a hosted model
+  (`text-embedding-3-large`, 3072). Under the four lines that embedder's calls are
+  refused when its key is set, and without the key it is the fake embedder. To embed
+  locally, set `embedding.model: local` and `embedding.dim: 384`, the width of
+  `bge-small`: the chart always sets the dimension, which has to be the model's. The
+  image holds that model's files in `/app/models`, so the chart needs no volume for
+  them; [providers](deployment.md#providers) says where another alias's files go. On a
+  running release a change of `embedding.*` does not roll
+  ([changing what cannot roll](kubernetes.md#changing-what-cannot-roll)).
 
 **Hosts to list.** On Loom Lite the document extractor is on loopback, so the allowlist
 stays empty. On the standalone stack the extractor is another host

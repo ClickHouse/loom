@@ -524,6 +524,22 @@ def test_a_timeout_that_is_no_download_propagates_from_fetch_with_no_line(
     assert raised.value is timed_out and _logged(caplog) == []
 
 
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+def test_fetch_where_diagnostics_are_not_public_raises_the_failure_with_no_line(
+    toy: list[str], monkeypatch: pytest.MonkeyPatch, kind: NotPublic
+) -> None:
+    """No line is logged there and no key is kept, so a return of 1 would print nothing:
+    the failed download is raised."""
+    _main_runs_nothing(monkeypatch)
+    lines = unfiltered_lines(monkeypatch, local_models.log)
+    cause = urllib.error.URLError("no route to host")
+    _fails_with(monkeypatch, cause)
+    with not_public(kind), pytest.raises(urllib.error.URLError) as raised:
+        local_models.main(["fetch", "toy"])
+    assert raised.value is cause and lines == []
+    assert local_models._DOWNLOAD_FAILED_LOGGED == set()
+
+
 def test_fetch_returns_1_for_a_failed_download_and_raises_nothing(
     toy: list[str],
     monkeypatch: pytest.MonkeyPatch,
