@@ -4744,7 +4744,11 @@ in ClickHouse as before.
      delete's second look at its address's chunks. N's answers of these ops carry
      `outcome`, `revision`, `written` and `conflict` (`outcomes` on `bulk_add`), which
      N-1's lack. Each new field has a default on the wire (null, `conflict` false), so a
-     generated SDK of N decodes an answer N-1 gave, with the fields null.
+     generated SDK of N decodes an answer N-1 gave, with the fields null. The SDKs'
+     publication helper lists each document part's revision in its marker, so it refuses
+     a part N-1 answered (`PublicationError`, outcome `unknown`) and writes no marker:
+     that set reads as absent on either build. The mixed-version gate checks the Python
+     helper beside such a base build (`publication_across`).
 
 238. **Knowledge writes take `expected_revision`** (no migration): N's `knowledge.add`,
      `upsert`, `delete` and `update_metadata`, and each `knowledge.bulk_add` entry, store

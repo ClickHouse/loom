@@ -122,7 +122,8 @@ Then it writes from each build and reads from the other, and checks:
   `outcome` nor `outcomes` (skipped where it answers `outcome` without the guard);
 - a publication the Python SDK writes on one build reads as absent on the other until
   its marker lands, then as complete with every part at revision 1, and its parts pass
-  `published_only` there;
+  `published_only` there; a part written on a base build whose document write answers
+  no `outcome` is refused by the helper as `unknown`, and N reads that set as absent;
 - a lexical `knowledge.search` on N over a namespace whose one document N-1
   added answers that document as a hit: the chunk length N ranks with is
   computed by ClickHouse for the insert of a build that does not name it;
@@ -2226,8 +2227,22 @@ class Scenario:
 
     def publication_across(self) -> None:
         """A publication the Python SDK writes on each build and reads on the other: the
-        helper sends only ops and fields both builds serve."""
+        helper sends only ops and fields both builds serve. A base build whose document
+        write answers no `outcome` does not say which revision it stored, and the marker
+        lists each part's revision: the helper refuses that part as `unknown` and N reads
+        the set, which has no marker, as absent."""
+        models = self.builds["N-1"].tree / "server" / "knowledge" / "api" / "models_knowledge.py"
+        says = models.is_file() and "outcome: Outcome" in models.read_text()
         for writer, reader in (("N-1", "N"), ("N", "N-1")):
+            if writer == "N-1" and not says:
+                outcome, absent = asyncio.run(self.unstored_across())
+                self.check(
+                    outcome == "unknown",
+                    "the helper refuses a part N-1 answers without an outcome as unknown "
+                    f"({outcome})",
+                )
+                self.check(absent, "a publication N-1 answers without an outcome reads absent on N")
+                continue
             absent, complete, kept = asyncio.run(self.published_across(writer, reader))
             self.check(
                 absent, f"a publication {writer} wrote without its marker reads absent on {reader}"
@@ -2261,6 +2276,24 @@ class Scenario:
             complete = got is not None and [p.revision for p in got.parts] == [1, 1]
             kept = await r.published_only(hits) == hits
         return absent, complete, kept
+
+    async def unstored_across(self) -> tuple[str, bool]:
+        """(the outcome the helper names for a part it wrote on N-1, `stored` when it
+        names none; whether N reads that publication as absent)."""
+        sys.path.insert(0, str(ROOT / "sdk" / "python"))
+        from loom import Agent, PublicationError
+
+        publication_id = "gate-n-1"
+        async with (
+            Agent(**self.ident, base_url=self.builds["N-1"].url, api_key=self.token) as w,
+            Agent(**self.ident, base_url=self.builds["N"].url, api_key=self.token) as r,
+        ):
+            try:
+                await w.publication(publication_id).add(f"gate://{publication_id}/a", "N-1 part a")
+                outcome = "stored"
+            except PublicationError as refused:
+                outcome = refused.outcome
+            return outcome, await r.publication(publication_id).read() is None
 
     def guarded_writes_across(self) -> None:
         """On each build, a `knowledge.upsert` and then a `knowledge.bulk_add` entry with

@@ -1802,3 +1802,116 @@ def test_phrase_is_checked_as_the_base_build_declares_it(
     scenario.literal_filter_not_applied = not_applied  # type: ignore[method-assign]
     scenario.literal_filters_across()
     assert len(scenario.failures) == failures, scenario.failures
+
+
+_ADD_WITH_OUTCOME = "    outcome: Outcome | None = None\n"
+_WHOLE = (True, True, True)
+
+
+@pytest.mark.parametrize(
+    ("declared", "unstored", "published", "failures"),
+    [
+        # A base build that answers `outcome` writes a whole publication, as N does.
+        pytest.param(_ADD_WITH_OUTCOME, None, _WHOLE, 0, id="answers-outcome"),
+        pytest.param(_ADD_WITH_OUTCOME, None, (True, False, True), 2, id="answers-outcome-torn"),
+        # One that does not gives the helper no revision: its part is refused, on N alone.
+        pytest.param("", ("unknown", True), _WHOLE, 0, id="no-outcome"),
+        pytest.param(None, ("unknown", True), _WHOLE, 0, id="no-models"),
+        pytest.param("", ("stored", True), _WHOLE, 1, id="no-outcome-part-taken"),
+        pytest.param("", ("unknown", False), _WHOLE, 1, id="no-outcome-set-read"),
+        pytest.param("", ("unknown", True), (False, True, True), 1, id="no-outcome-n-torn"),
+    ],
+)
+def test_a_publication_is_checked_as_the_base_build_answers_a_document_write(
+    tmp_path,
+    declared: str | None,
+    unstored: tuple[str, bool] | None,
+    published: tuple[bool, bool, bool],
+    failures: int,
+) -> None:
+    """Fails when a base build that answers `outcome` leaves a set torn, or when the
+    helper takes a part from one that answers none, or N reads that set."""
+    if declared is not None:
+        models = tmp_path / "server" / "knowledge" / "api" / "models_knowledge.py"
+        models.parent.mkdir(parents=True)
+        models.write_text(declared)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.failures = []
+    asked: list[tuple[str, ...]] = []
+
+    async def published_across(writer: str, reader: str) -> tuple[bool, bool, bool]:
+        asked.append((writer, reader))
+        return published
+
+    async def unstored_across() -> tuple[str, bool]:
+        asked.append(("unstored",))
+        assert unstored is not None
+        return unstored
+
+    scenario.published_across = published_across  # type: ignore[method-assign]
+    scenario.unstored_across = unstored_across  # type: ignore[method-assign]
+    scenario.publication_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    first = ("unstored",) if unstored else ("N-1", "N")
+    assert asked == [first, ("N", "N-1")]
+
+
+@pytest.mark.parametrize(
+    ("refused", "marker", "expected"),
+    [
+        pytest.param("unknown", None, ("unknown", True), id="refused-and-absent"),
+        pytest.param("conflict", None, ("conflict", True), id="refused-otherwise"),
+        pytest.param("", None, ("stored", True), id="part-taken"),
+        pytest.param("unknown", object(), ("unknown", False), id="set-read"),
+    ],
+)
+def test_a_part_the_base_build_answers_is_read_by_the_outcome_the_helper_names(
+    monkeypatch: pytest.MonkeyPatch, refused: str, marker: object, expected: tuple[str, bool]
+) -> None:
+    """Fails when the gate reads a part the helper took as refused, or a refusal as any
+    other than the one the helper names, or a set N reads as absent."""
+    monkeypatch.syspath_prepend(str(mixed_version.ROOT / "sdk" / "python"))
+    import loom
+
+    urls = {"N-1": "http://base", "N": "http://head"}
+    sent: list[tuple[str, str, str]] = []
+
+    class Publication:
+        def __init__(self, url: str, publication_id: str) -> None:
+            self.url, self.id = url, publication_id
+
+        async def add(self, uri: str, text: str) -> None:
+            sent.append((self.url, self.id, uri))
+            assert self.url == urls["N-1"] and text
+            if refused:
+                raise loom.PublicationError(uri, refused)
+
+        async def read(self) -> object:
+            sent.append((self.url, self.id, "read"))
+            assert self.url == urls["N"]
+            return marker
+
+    class Agent:
+        def __init__(self, *, base_url: str, api_key: str, **ident: str) -> None:
+            assert (api_key, ident) == ("token", {"org": "org", "namespace": "mixed"})
+            self.url = base_url
+
+        async def __aenter__(self) -> Agent:
+            return self
+
+        async def __aexit__(self, *_exc: object) -> None:
+            return None
+
+        def publication(self, publication_id: str) -> Publication:
+            return Publication(self.url, publication_id)
+
+    monkeypatch.setattr(loom, "Agent", Agent)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {label: SimpleNamespace(url=url) for label, url in urls.items()}  # type: ignore[misc]
+    scenario.ident, scenario.token = {"org": "org", "namespace": "mixed"}, "token"
+    assert mixed_version.asyncio.run(scenario.unstored_across()) == expected
+    assert sent == [
+        ("http://base", "gate-n-1", "gate://gate-n-1/a"),
+        ("http://head", "gate-n-1", "read"),
+    ]
