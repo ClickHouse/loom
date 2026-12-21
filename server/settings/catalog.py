@@ -1339,7 +1339,8 @@ class CodeSettings(BaseModel):
     # platform_admin). False: each op's own role decides.
     code_self_service_platform_admin_only: bool = False
     # Where the code ingest worker clones a self-service entry's bare mirror (one per
-    # GitHub repository, shared by its branches).
+    # repository of an org, shared by its branches) and keeps its compiler-tier checkout
+    # (one per entry).
     code_repos_root: str = "var/code_repos/self"
     # Numeric gid of the prepared var/code_repos: mirror and checkout directories in it 2770,
     # locks 0660, server and `loom code` umask 007. Unset: 0700, 0600, the caller's umask.
@@ -9255,6 +9256,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.join": 80,
     "namespace.leave": 80,
     "namespace.list": 80,
+    "namespace.list_accessible": 120,
     "namespace.list_categories": 80,
     "namespace.list_mine": 120,
     "namespace.list_ontology": 60,

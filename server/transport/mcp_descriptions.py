@@ -517,14 +517,22 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "on facts you know you wrote."
     ),
     "namespace.list_mine": (
-        "List namespaces the caller is a member of (own + granted). The "
-        "default answer to 'what are my workspaces' / 'where can I save "
-        "this'. Each row has an `is_new` flag — true when someone "
+        "List namespaces the caller is a member of (own + granted). "
+        "A scoped token may have less access than these memberships suggest. "
+        "Use namespace.list_accessible to check the token's access. "
+        "Each row has an `is_new` flag — true when someone "
         "granted access and the caller hasn't visited yet; surface "
         "those as newly shared. `in_sessions` says whether the caller "
         "took the namespace up: a memory namespace's guide and pinned "
         "memories then reach the caller's sessions, and a collection's "
         "documents the coding plugins' file hook."
+    ),
+    "namespace.list_accessible": (
+        "List namespaces the current token can read and its highest role in each. "
+        "To save a memory, look for writer or admin access. "
+        "`wildcard_role` gives the default role on standard namespaces covered by "
+        "a wildcard, including those absent from `rows`. Restricted namespaces "
+        "and collections have separate access rules."
     ),
     "namespace.mark_seen": (
         "Record a visit to a namespace, clearing its new mark. The "

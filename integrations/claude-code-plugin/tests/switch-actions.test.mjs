@@ -198,6 +198,17 @@ test("the action ends within the budget", async () => {
   );
 });
 
+test("a save timeout ends the hand-offs even if the wall clock still shows time left", async (t) => {
+  t.mock.method(Date, "now", () => NOW);
+  const h = handOffs(() => new Promise(() => {}));
+  const a = await save(h.deps, { budgetMs: 1 });
+  assert.match(a.person, /the save failed/);
+  assert.deepEqual(
+    h.calls.map(([kind]) => kind),
+    ["memory"],
+  );
+});
+
 test("a spawn that failed, or a throw, answers the failed line", async () => {
   const failed = await save(handOffs(() => result("failed")).deps);
   assert.match(failed.person, /^Loom: the save failed \(could not start the hand-off\)\./);

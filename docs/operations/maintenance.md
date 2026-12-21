@@ -607,7 +607,8 @@ On the Loom host:
   in a [zero-downtime pair](./deployment.md#zero-downtime-pair) the stopped colour is
   your rollback ([backup and recovery](./backup-and-recovery.md#the-rollback-colour)).
 - **Watch the code mirrors.** `var/code_repos` holds one bare clone per indexed
-  repository; retiring a repository deletes its mirror when no other entry uses it
+  repository, and per org for a repository added with `code.repo.add`; retiring a
+  repository deletes its mirror when no other entry uses it
   and the mirror lives under `LOOM_CODE_REPOS_ROOT`; a mirror an operator placed
   elsewhere is left alone.
 - **Keep probe output small.** On a full disk, commands that write temporary files fail

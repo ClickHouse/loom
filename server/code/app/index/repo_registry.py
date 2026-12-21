@@ -18,6 +18,8 @@ secret with a domain separator) and never returned over the wire.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import os
 import re
@@ -25,7 +27,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from server.code.domain.index.remote import parse_remote
+from server.code.domain.index.remote import parse_remote, repo_key
 from server.code.domain.index.repos import (
     WHOLE_TREE,
     RepoConfig,
@@ -45,6 +47,9 @@ logger = logging.getLogger("loom.code_index.repo_registry")
 _LOADED_AT: float = -1e12
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./-]{0,120}$")
 _NS_MAX = 63
+# The length the readable part of a mirror's directory name is cut to.
+# not a setting: a change renames every registry mirror, which each host then clones again.
+_MIRROR_NAME_MAX = 40
 
 
 def valid_repo(repo: str) -> bool:
@@ -78,18 +83,42 @@ def namespace_for(repo: str, branch: str) -> str:
     return ns[:_NS_MAX].rstrip("-")
 
 
-def git_dir_for(repo: str) -> str:
-    """One bare mirror per repository, shared by its branches."""
-    parts = repo.split("/")
-    key = "__".join(_slug(part) for part in parts)
-    return os.path.join(settings.code_repos_root, f"{key}.git")
+def _named(readable: str, *identity: str) -> str:
+    """`<readable>_<digest>`, the digest the first 32 hex characters of sha256 over the
+    JSON list of `identity`. The digest decides the name; `readable` is for the person
+    who lists the directory. A namespace and a slug of a repository's name hold no
+    underscore, so neither `checkout-<namespace>` nor the slugs of a name spell it."""
+    digest = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+    return f"{readable}_{digest[:32]}"
 
 
-def checkout_dir_for(namespace: str) -> str:
-    """The entry's own compiler-tier working tree, beside the mirrors. An entry
+def git_dir_for(org: str, repo: str, git_remote: str) -> str:
+    """One bare mirror per org and repository, shared by the repository's branches in
+    that org: `<name>_<digest>.git`, the digest over the org and `repo_key` of the name
+    and the remote the entry is fetched from, the name the key's last path part."""
+    key = repo_key(repo, git_remote)
+    name = _slug(key.rsplit("/", 1)[-1])[:_MIRROR_NAME_MAX].rstrip("-") or "repo"
+    return os.path.join(settings.code_repos_root, f"{_named(name, org, key)}.git")
+
+
+def _row_remote(r: Mapping[str, Any], repo: str) -> str:
+    """The remote a registry row's entry is fetched from: the row's own, or the one its
+    name gives for a row that holds none."""
+    return str(r.get("git_remote") or remote_for(repo))
+
+
+def row_git_dir(r: Mapping[str, Any]) -> str:
+    """`git_dir_for` of a registry row, with the remote its entry is fetched from."""
+    repo = str(r.get("repo") or "")
+    return git_dir_for(str(r.get("org") or ""), repo, _row_remote(r, repo))
+
+
+def checkout_dir_for(org: str, namespace: str) -> str:
+    """The entry's own compiler-tier working tree, beside the mirrors, one per org and
+    namespace: `checkout-<namespace>_<digest>`, the digest over the two. An entry
     without one would fall back to `code_scip_checkout_dir`, the operator entry's
     checkout, and a tier pass would check this repository out over it."""
-    return os.path.join(settings.code_repos_root, f"checkout-{namespace}")
+    return os.path.join(settings.code_repos_root, _named(f"checkout-{namespace}", org, namespace))
 
 
 def remote_for(repo: str) -> str:
@@ -156,14 +185,15 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
     classification = str(r.get("classification") or "standard")
     restricted = classification == "restricted"
     policy = str(r.get("join_policy") or ("approval" if restricted else "open"))
+    org = str(r.get("org") or "")
     repo = str(r.get("repo") or "")
     namespace = str(r.get("namespace") or "")
     return RepoConfig(
-        org=str(r.get("org") or ""),
+        org=org,
         namespace=namespace,
         repo=repo,
-        git_dir=git_dir_for(repo),
-        git_remote=str(r.get("git_remote") or remote_for(repo)),
+        git_dir=row_git_dir(r),
+        git_remote=_row_remote(r, repo),
         git_branch=str(r.get("git_branch") or "master"),
         # A row with no prefixes (or only the empty one) is the whole tree, as an operator entry
         # is: `()` would keep no path where a consumer tests `startswith(prefixes)`.
@@ -171,7 +201,7 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         github_token=decrypt_token(str(r.get("github_token_enc") or "")),
         git_proxy_identity=str(r.get("git_proxy_identity") or ""),
         org_readable=False,
-        scip_checkout_dir=checkout_dir_for(namespace),
+        scip_checkout_dir=checkout_dir_for(org, namespace),
         exclude=_strings(r.get("exclude")),
         classification=classification,
         public=(policy == "open") and not restricted,

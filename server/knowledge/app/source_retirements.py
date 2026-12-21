@@ -974,7 +974,7 @@ async def remove_removed(src: KnowledgeSource, change: Change, *, assigned: bool
     )
     if uploaded:
         homes = await mirrors.assigned_homes(src)
-        left = sum([await copies_left(dataclasses.replace(item, home=at)) for at in homes])
+        left = sum([await copies_left_at(src, at) for at in homes])
     else:
         with sequential_reads():
             left = await store.count_documents(src.org, *home(src))
@@ -997,6 +997,12 @@ async def copies_left(item: queue.Retirement) -> int:
             )
         live = await store.count_assigned_copies(item.org, item.home, item.source_id)
     return live + len(owed)
+
+
+async def copies_left_at(src: KnowledgeSource, home: str) -> int:
+    """How many live copies the assigned source `src` holds at `home`, one of the places
+    they can live (`mirrors.assigned_homes`), as `copies_left` counts them."""
+    return await copies_left(dataclasses.replace(_assigned_entry(src), home=home))
 
 
 async def copies_at(item: queue.Retirement, uris: list[str]) -> list[str]:

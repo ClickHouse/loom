@@ -1,19 +1,23 @@
 """The knowledge-plane reads of a speaker preview through their real functions, over
 recorded ClickHouse rows and faked Postgres and store row sources: the heads ClickHouse is
 still owed under each memory authority, the text a turnless `section` map is read from,
-and which Drive sources are mirrored."""
+and which sources a namespace's mirror line names."""
 
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from server.core import pg
+from server.core.ch import sequential_reads_active
 from server.knowledge.app import discussion_reads
+from server.knowledge.app import mirrors as app_mirrors
 from server.knowledge.app import speaker_documents as docs
+from server.knowledge.domain.assigned_source import assigned_prefix
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import documents as documents_store
@@ -190,6 +194,20 @@ def _source(name: str, kind: str, access: str = NAMESPACE_ACCESS) -> KnowledgeSo
     )
 
 
+def _mirrors(monkeypatch: pytest.MonkeyPatch, *found: tuple[str, str]) -> RecordingCH:
+    """The mirror registry holding each (mirror, namespace) of `found` live, answered in
+    name order as its read sorts them; a read not on every replica's writes fails."""
+
+    def live(sql: str, params: dict[str, Any]) -> list[dict[str, str]]:
+        assert sequential_reads_active() and "NOT deleted" in sql
+        return [
+            {"mirror": m, "namespace": ns} for m, ns in sorted(found) if ns in params["namespaces"]
+        ]
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    return RecordingCH().on("FROM loom.knowledge_mirrors FINAL", live).install(monkeypatch)
+
+
 async def test_only_a_source_shared_per_item_is_on_its_namespaces_mirror(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -208,17 +226,64 @@ async def test_only_a_source_shared_per_item_is_on_its_namespaces_mirror(
         detail = json.dumps({"participants": {"state": "unavailable"}})
         return {("eng", "Weekly"): {"state_value": "", "detail": detail}}
 
-    async def mirrors_of(org: str, namespaces: list[str], *, live_only: bool) -> dict[str, str]:
-        return {"acl-mirror": "eng"}
-
     monkeypatch.setattr(sources_store, "active_sources_in", active_sources_in)
     monkeypatch.setattr(sources_store, "read_states_of", read_states_of)
-    monkeypatch.setattr(docs.mirrors_store, "mirrors_of", mirrors_of)
+    _mirrors(monkeypatch, ("acl-mirror", "eng"))
     srcs = await docs.sources_of("acme", ["eng"])
     assert srcs.mirrors == {"eng": {"acl-mirror": ("Team Drive",)}}
     assert srcs.kinds[("eng", "Shared Drive")] == "gdrive"
     assert srcs.participants_unavailable == frozenset({("eng", "Weekly")})
     assert asked == [{("eng", "Weekly"): "id-Weekly"}]  # sync states of recording sources only
+
+
+async def test_a_namespace_with_two_live_mirrors_is_lined_by_the_one_the_sync_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the preview picks a namespace's mirror by a rule of its own, or off the
+    writes of other replicas: its line would name a mirror the sync keeps no copy in."""
+
+    async def active_sources_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
+        return [_source("Team Drive", "gdrive", MIRRORED_ACCESS)]
+
+    monkeypatch.setattr(sources_store, "active_sources_in", active_sources_in)
+    ch = _mirrors(monkeypatch, ("acl-b", "eng"), ("acl-a", "eng"))
+    srcs = await docs.sources_of("acme", ["eng"])
+    synced = await app_mirrors.live_mirror("acme", "eng")
+    assert synced == "acl-a"
+    assert srcs.mirrors == {"eng": {synced: ("Team Drive",)}}
+    assert len(ch.statements("loom.knowledge_mirrors")) == 2  # one read each
+
+
+async def test_a_worker_source_switched_to_the_namespace_is_lined_while_copies_are_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace whose only per-item source, one assigned to a worker and
+    switched to namespace access, answers no mirror line while copies the switch left in
+    the mirror wait to be retired, when the line stays once they are retired or names a
+    worker's source never mirrored, or when a namespace-wide source not assigned to a
+    worker is put on the line."""
+
+    def worker(name: str) -> KnowledgeSource:
+        return replace(
+            _source(name, "mcp"), credential_mode="worker", worker_subject="sa:acme:worker"
+        )
+
+    switched, never = worker("Notes"), worker("Wiki")
+    left = {("acl-mirror", assigned_prefix(switched.source_id)): 2}
+
+    async def active_sources_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
+        return [switched, never, _source("Shared Drive", "gdrive")]
+
+    def copies(sql: str, params: dict[str, Any]) -> list[dict[str, int]]:
+        assert sequential_reads_active()  # as the retirement counts them
+        return [{"n": left.get((params["ns"], params["prefix"]), 0)}]
+
+    monkeypatch.setattr(sources_store, "active_sources_in", active_sources_in)
+    _mirrors(monkeypatch, ("acl-mirror", "eng")).on("count() AS n FROM loom.documents", copies)
+    srcs = await docs.sources_of("acme", ["eng"])
+    assert srcs.mirrors == {"eng": {"acl-mirror": ("Notes",)}}
+    left.clear()  # the retirement retired them
+    assert (await docs.sources_of("acme", ["eng"])).mirrors == {}
 
 
 async def test_the_uploads_are_asked_for_by_their_empty_tag(

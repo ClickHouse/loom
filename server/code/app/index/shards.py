@@ -77,6 +77,10 @@ def host() -> str:
     return socket.gethostname()
 
 
+def _entry_namespace(entry: Any) -> str:
+    return str(entry.namespace)
+
+
 def mirror_key(cfg: Any) -> str:
     """What an entry is placed by: its mirror, which the branches of a repository share."""
     return str(cfg.git_dir or cfg.git_remote)
@@ -144,7 +148,7 @@ async def _won[T](
 async def owned[T](
     entries: Sequence[T],
     key: Callable[[T], str] = mirror_key,
-    namespace: Callable[[T], str] = lambda e: e.namespace,  # type: ignore[attr-defined]
+    namespace: Callable[[T], str] = _entry_namespace,
 ) -> list[T]:
     """The entries this pod runs, each placed by `key`: on a workers pod the ones it wins
     among the members, none while it is not one or waits for a forming cell's pods
@@ -168,7 +172,7 @@ async def owned_namespaces(pairs: Sequence[tuple[str, str]]) -> list[tuple[str, 
 async def kept[T](entries: Sequence[T]) -> list[T]:
     """The entries whose mirror this pod keeps: the ones it would win were it a member;
     elsewhere every entry."""
-    return await _won(entries, mirror_key, lambda e: e.namespace, joined=True)
+    return await _won(entries, mirror_key, _entry_namespace, joined=True)
 
 
 async def heirs(entries: Sequence[Any]) -> dict[str, str] | None:
