@@ -136,10 +136,9 @@ const stillTrue = (events: HTMLElement) => within(events).getByRole("button", { 
  *  new hash, which the write answers; a pin stores the kept tags it is sent, or else its
  *  tags. An undecided row's kept tags are its tags without `decision:proposed`, with
  *  `source_role:user`; a pin of them or an attestation decides it, and a decided row reads
- *  none. `hold`, `holdWrite`,
- *  `holdVerify` and `holdPin` keep the next read, write, attestation or pin out until the
- *  function they answer is called: a held read answers the row as it was when sent, the
- *  others land when released. */
+ *  none. `hold`, `holdWrite`, `holdVerify` and `holdPin` keep the next read, write,
+ *  attestation or pin out until the function they answer is called: a held read answers
+ *  the row as it was when sent, the others land when released. */
 function serve(start: MemoryDetail) {
   let stored = start;
   const confirm = () => (stored.recheck_at ? CONFIRMED : {});
@@ -1083,7 +1082,7 @@ describe("MemoryInspector recheck due", () => {
     expect(screen.getByText("ops")).toBeVisible();
   });
 
-  it("refuses the save of an undecided memory that a Verify decided while the save waited, keeping a tag written before", async () => {
+  it("saves an undecided memory that a Verify decided while the save waited with its tags, keeping a tag written before", async () => {
     const undecided: MemoryDetail = {
       ...MARKED,
       events: [],
@@ -1110,22 +1109,14 @@ describe("MemoryInspector recheck due", () => {
     );
     await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
     land();
-    // The attestation decided the row, which then reads no kept tags: the save that would
-    // decide it is refused and said, and the editor keeps the text for another try.
-    await waitFor(() => expect(api.verifyMemory).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith(
-        "This memory changed since it was opened. Check the current content, then try again.",
-        "info",
-      ),
-    );
-    expect(api.setMemory).toHaveBeenCalledTimes(1);
-    expect(row.stored()).toMatchObject({
-      value: undecided.value,
-      stage: "decided",
-      tags: ["source:codex", "source_role:assistant", "ops"],
-    });
-    expect(screen.getByLabelText("Memory value")).toHaveValue("PR #4127 merged; the release is unblocked");
+    // The attestation decided the row, which then reads no kept tags: the save writes the
+    // row's own tags, with the one written before it.
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(2));
+    expect(api.verifyMemory).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.setMemory).mock.calls[1][3]?.tags).toEqual(["source:codex", "source_role:assistant", "ops"]);
+    await waitFor(() => expect(row.stored().value).toBe("PR #4127 merged; the release is unblocked"));
+    expect(row.stored().tags).toEqual(["source:codex", "source_role:assistant", "ops"]);
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("changed since it was opened"), "info");
   });
 
   it("refuses a save whose read answers after the memory was deleted", async () => {
@@ -1231,7 +1222,15 @@ describe("MemoryInspector recheck due", () => {
     );
     expect(api.setMemory).toHaveBeenCalledTimes(1);
     expect(row.stored().value).toBe("PR #4127 merged; the release is unblocked");
-    // Told, the person saves again: the draft replaces the text the drawer read again.
+    // The editor shows what the row holds now above the draft, which it keeps; a save once
+    // that is shown replaces it.
+    expect(
+      await screen.findByText(
+        "This memory changed since the editor opened and now reads as below. Save new version replaces it.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByText("PR #4127 merged; the release is unblocked")).toBeVisible();
+    expect(screen.getByLabelText("Memory value")).toHaveValue(`${plain.value}, and QA signed off`);
     await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
     await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(2));
     expect(vi.mocked(api.setMemory).mock.calls[1][3]?.ifMatchSha256).toBe("abc+");
@@ -1252,6 +1251,35 @@ describe("MemoryInspector recheck due", () => {
     vi.mocked(api.getMemory).mockResolvedValueOnce(plain);
     move("release/blocker-copy");
     await screen.findByText(plain.value as string);
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "This memory changed since it was opened. Check the current content, then try again.",
+        "info",
+      ),
+    );
+    expect(api.setMemory).toHaveBeenCalledTimes(1);
+    expect(row.stored().tags).toEqual(["release"]);
+  });
+
+  it("forgets its own save once it shows it, so the saved text written back later is not its own", async () => {
+    const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"] };
+    const saved = "PR #4127 merged; the release is unblocked";
+    await openDrawer(plain);
+    const row = serve(plain);
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText("Memory value");
+    await userEvent.clear(box);
+    await userEvent.type(box, saved);
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    expect(await screen.findByText(saved)).toBeVisible();
+    // Another writer puts the old text back, and the drawer reads it after a refused tag edit.
+    row.change({ value: plain.value, content_sha256: "abc" });
+    await userEvent.type(screen.getByLabelText("Add a tag"), "q3{Enter}");
+    expect(await screen.findByText(plain.value as string)).toBeVisible();
+    // The saved text comes back by another hand: a tag edit made over the old text is refused.
+    row.change({ value: saved, content_sha256: "abc+" });
+    vi.mocked(toast).mockClear();
     await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith(

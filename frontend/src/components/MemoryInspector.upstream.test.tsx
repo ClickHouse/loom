@@ -130,6 +130,7 @@ const REPOINT_CALL = {
   reaffirm: true,
   successor_key: "assumption/x2",
 };
+const CHANGED_SINCE = "This memory changed since it was opened. Check the current content, then try again.";
 const BOX = "Rest on assumption/x2 instead of assumption/x";
 
 const bob: WhoAmI = {
@@ -256,6 +257,28 @@ describe("MemoryInspector whole-row settles of upstream notes", () => {
       expect(toast).toHaveBeenCalledWith(U.editNotSaved(["assumption/x2"], errorLine(refused)), "error"),
     );
     expect(linkEdge).toHaveBeenCalledWith("dev", REPOINT_CALL);
+  });
+
+  it("shows the text written since the editor opened when the save after a re-point is refused over it, and saves over it next", async () => {
+    vi.mocked(linkEdge).mockResolvedValue(REPOINTED);
+    vi.mocked(api.setMemory).mockResolvedValue({ version: 4, pinned: false });
+    await open();
+    const since: MemoryDetail = { ...FLAGGED, value: "we stay on Postgres 17", content_sha256: "def" };
+    vi.mocked(api.getMemory).mockResolvedValue(since);
+    await save("we moved to MySQL");
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(U.editNotSaved(["assumption/x2"], CHANGED_SINCE), "error"));
+    expect(api.setMemory).not.toHaveBeenCalled();
+    // The row was read again: its text is shown above the draft, which the editor keeps.
+    expect(
+      await screen.findByText(
+        "This memory changed since the editor opened and now reads as below. Save new version replaces it.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByText("we stay on Postgres 17")).toBeVisible();
+    expect(screen.getByLabelText("Memory value")).toHaveValue("we moved to MySQL");
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.setMemory).mock.calls[0][3]?.ifMatchSha256).toBe("def");
   });
 
   it("keeps a saved edit's write time in whole milliseconds", async () => {

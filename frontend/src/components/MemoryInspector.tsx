@@ -254,6 +254,8 @@ type SectionId = "history" | "related" | "provenance" | "lineage" | "evidence" |
 // A tag or expiry change refused because the row it would restate is not the one the
 // drawer shows or holds other text, or could not be read again (`keptRecheck`).
 const CHANGED_SINCE = "This memory changed since it was opened. Check the current content, then try again.";
+// Above the editor after its save was refused over text written since it opened.
+const EDIT_OVER = "This memory changed since the editor opened and now reads as below. Save new version replaces it.";
 
 const SECTIONS_KEY = "loom_inspector_sections_v1";
 const SECTIONS_KEPT_MS = 7 * 24 * 3600_000;
@@ -456,6 +458,8 @@ export function MemoryInspector({
   editOpen.current = editing;
   // The hash of the text the editor opened on, which its save holds the row to.
   const editedSha = useRef<string | undefined>(undefined);
+  // The text written since the editor opened, shown above it once a save was refused over it.
+  const [editOver, setEditOver] = useState<{ value: unknown } | null>(null);
   // The text this drawer's last save wrote over the text it held, by hash, with the memory
   // it showed (`shownAs`) and the form it came from: a write in turn after it restates the
   // saved text (`keptRecheck`).
@@ -1394,6 +1398,8 @@ export function MemoryInspector({
       const row = await readInTurn(() => showing() && wanted());
       if (!row) return null;
       setDetail(row);
+      // The drawer shows its own last save: the record of it has served (`savedOver`).
+      if (row.content_sha256 && row.content_sha256 === savedOver.current?.to) savedOver.current = null;
       // A row the write took away leaves no form open behind "not found".
       if (!row.found) {
         setEditing(false);
@@ -1522,6 +1528,7 @@ export function MemoryInspector({
     formSession.current += 1;
     setEditFrom(null);
     editedSha.current = detail.content_sha256;
+    setEditOver(null);
     setDraft(formatValue(detail.value));
     setKeepUndecided(false);
     setDraftRefused(false);
@@ -1553,7 +1560,7 @@ export function MemoryInspector({
   // fails with its read. Answers the fields the write keeps, and the row and tags the read
   // found.
   const keptRecheck = async (d: MemoryDetail, save?: { sha?: string; session: number }) => {
-    const sha = save ? (save.sha ?? d.content_sha256) : d.content_sha256;
+    const sha = save ? save.sha : d.content_sha256;
     const now = save ? await readMemory() : await readMemory().catch(() => null);
     const saved = savedOver.current;
     const own =
@@ -1575,6 +1582,11 @@ export function MemoryInspector({
     };
   };
 
+  // A refusal because the row went, another row of the key stands, or it holds other text.
+  const changedSince = (e: unknown) =>
+    (e instanceof Error && e.message === CHANGED_SINCE) ||
+    (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED");
+
   // A tag or expiry change refused before or by its write because the row holds other text:
   // said once, `undo` takes back what the drawer showed of the change, and the row is read
   // again to show what it holds (while `wanted` holds, as `reread` takes it). Answers the
@@ -1584,10 +1596,9 @@ export function MemoryInspector({
     undo = () => {},
     wanted?: () => boolean,
   ): Promise<false | { row: MemoryDetail | null }> => {
-    if (e instanceof Error && e.message === CHANGED_SINCE) toast(CHANGED_SINCE, "info");
-    else if (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED")
-      toastWithId(CHANGED_SINCE, "info", e);
-    else return false;
+    if (!changedSince(e)) return false;
+    if (e instanceof ApiError) toastWithId(CHANGED_SINCE, "info", e);
+    else toast(CHANGED_SINCE, "info");
     undo();
     return { row: await reread(wanted) };
   };
@@ -1719,6 +1730,8 @@ export function MemoryInspector({
     // An edge moved, or one was refused after others moved.
     if (moved === null || moved.length > 0) rereadLinks();
     if (moved === null) return;
+    // The text the editor is held to when this save was made.
+    const from = editedSha.current;
     try {
       // Parse JSON if it looks like an object/array; else keep the string.
       let nextValue: unknown = draft;
@@ -1732,22 +1745,18 @@ export function MemoryInspector({
       }
       // In turn with the drawer's other writes (`queueWrite`): a tag edit made while the save
       // is out is written after it, over the saved text.
-      const decides = !!detail.kept_tags?.length && !keepUndecided;
-      const from = editedSha.current;
       const saved = await queueWrite(async () => {
         // The row as the writes before it left it: its tags, which a scope, a pin or a failed
         // tag edit may have changed, go with the new text. A read that fails, or finds the row
         // gone, another row of the key or other text than the editor opened on, refuses the
         // save, and the write holds the row to that text: a delete after the read refuses it.
         const now = (await keptRecheck(detail, { sha: from, session })).row;
-        // The person read the text and saved it: that decides a row that reads undecided by
-        // its tags, unless they kept it undecided to reword the idea only. A row decided since
-        // (a person attested it) reads no kept tags: what the save keeps is theirs to say
-        // again, so it is refused and the row read again.
-        if (decides && !now.kept_tags?.length) throw new Error(CHANGED_SINCE);
+        // The person read the text and saved it: that decides the row its read finds undecided
+        // by its tags, unless they kept it undecided to reword the idea only. A row decided
+        // since (a pin, an attestation) reads no kept tags and keeps its own.
         const r = await setMemory(rowIdentity(identity, detail), memoryKey, nextValue, {
           memoryType: detail.memory_type || "semantic",
-          tags: decides ? now.kept_tags : now.tags,
+          tags: !keepUndecided && now.kept_tags?.length ? now.kept_tags : now.tags,
           charLimit: detail.char_limit ?? undefined,
           ifMatchSha256: now.content_sha256 || undefined,
         });
@@ -1769,6 +1778,14 @@ export function MemoryInspector({
       // no form to stand beside: its failure is toasted and leaves the open form's notice
       // alone. A closed drawer renders no more, so `editOpen` alone would still read open.
       const here = formSession.current === session && editOpen.current && showing();
+      // Refused over text written since the editor opened: that text is shown above the
+      // draft, and the editor is held to it, so a save once it is shown replaces it. A row
+      // that went closes the editor (`reread`).
+      const showOver = (row: MemoryDetail | null) => {
+        if (!row?.found || row.content_sha256 === from || formSession.current !== session || !editOpen.current) return;
+        editedSha.current = row.content_sha256;
+        setEditOver({ value: row.value });
+      };
       const hold = here ? suiteHold(e) : null;
       if (here) setEditHold(hold);
       // A suite's hold is shown under the text it refused, in place of a toast.
@@ -1776,14 +1793,12 @@ export function MemoryInspector({
       // The re-points stand: the failure says so.
       if (moved.length > 0) {
         toast(editNotSaved(moved, errorLine(e)), "error");
+        if (changedSince(e)) showOver(await reread());
         return;
       }
-      // The row went, another row of the key stands, or its text changed since the editor
-      // opened. The editor keeps the draft, held now to the text read again: the person was
-      // told to check it, and a save after that replaces it.
       const refused = await refusedAsChanged(e);
       if (refused) {
-        if (refused.row?.found && formSession.current === session) editedSha.current = refused.row.content_sha256;
+        showOver(refused.row);
         return;
       }
       if (!committedAnyway("Save failed", e)) return;
@@ -2279,6 +2294,12 @@ export function MemoryInspector({
                     <div className="space-y-2">
                       <InstructionFileWarning detail={detail} />
                       {resting && <Alert state="warning" size="small" text={editAlert(resting.n)} />}
+                      {editOver && (
+                        <div className="space-y-1">
+                          <Alert state="warning" size="small" text={EDIT_OVER} />
+                          <EncodedAwareValue raw={formatValue(editOver.value)} />
+                        </div>
+                      )}
                       <TextAreaField
                         aria-label="Memory value"
                         value={draft}
