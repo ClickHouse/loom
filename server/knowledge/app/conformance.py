@@ -11,7 +11,8 @@ are shown to the namespace's admins alone.
 A worker's done commit also carries the contract its spec declares (data sets, lag bounds,
 terms, credential mode), stored for the assigned digest beside the report. A contract of
 another digest, or none, declares one data set and no bound tighter than the
-deployment's; it proves nothing either way, since only the report proves words.
+deployment's, and one of the assigned digest this build cannot read also forbids copies;
+it proves nothing either way, since only the report proves words.
 """
 
 from __future__ import annotations
@@ -275,15 +276,17 @@ def contract_recorded(
 
 
 def declared_of(detail: Mapping[str, Any], digest: str) -> DeclaredContract | None:
-    """The stored contract declared for `digest`; None for none, another digest's and one
-    this build cannot read."""
+    """The stored contract declared for `digest`; None for none and another digest's. A
+    key this build does not know is ignored, so a contract a later build stored keeps its
+    data sets, bounds and terms here; one it still cannot read declares one data set and
+    terms that forbid copies, so it never raises a rung."""
     stored = detail.get(CONTRACT_KEY)
     if not digest or not isinstance(stored, Mapping) or stored.get("digest") != digest:
         return None
     try:
-        return DeclaredContract.model_validate(stored.get("contract"))
+        return DeclaredContract.model_validate(stored.get("contract"), extra="ignore")
     except pydantic.ValidationError:
-        return None
+        return DeclaredContract.model_validate({"terms": {"storage": "forbidden"}})
 
 
 def contract_for(
@@ -292,10 +295,10 @@ def contract_for(
     """The source's contract over `bounds`, the deployment's lag bounds for it, with `caps`,
     its words as `qualified` read them. A native kind's holds one data set with the words
     its release declares and its kind's terms; a worker source's, the contract stored for
-    its assigned digest, each declared bound only tightening `bounds` and a data set
-    declaring no word claiming every word the report claims; any other worker source's,
-    one data set, `bounds` and terms that allow copies. The words are proven only by the
-    report, read fail closed."""
+    its assigned digest as `declared_of` reads it, each declared bound only tightening
+    `bounds` and a data set declaring no word claiming every word the report claims; a
+    worker source with no contract stored for that digest, one data set, `bounds` and
+    terms that allow copies. The words are proven only by the report, read fail closed."""
     claimed = frozenset(word for word, state in caps.words.items() if state.declared)
     if not is_worker_source(src):
         spec = kinds.spec(src.kind)

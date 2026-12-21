@@ -2175,15 +2175,15 @@ it to choose where to search.
   `worker`), what kind of `owner` its copies have (`namespace`, `person` or `worker`,
   never who), its `state` as a read's coverage names it, the card's `description`,
   `tags` and `authority`, the copies the caller may read (`documents`), the tag prefixes
-  its copies carry (`facet_prefixes`, which `tags` filters on), `mode` and
-  `quality_tier`, the rung of its lowest data set, each capability word's state, its data
-  sets, its `clocks`, its [`contract`](#a-sources-contract), from which the mode, words and
-  data sets are read, and its items. Nothing of a source's configuration or credential is in it. A namespace
-  admin's card also holds the source's `rate`, its
-  [upstream budget](#a-sources-upstream-rate) as the Library row shows it, except a
-  connected source's, and `cost_30d`, its spend over the last 30 days (`window_days`) in
-  dollars: `embedding_usd`, the embedding spend, and `extraction_usd`, the model calls'
-  share, each summed from the
+  its copies carry (`facet_prefixes`, which `tags` filters on), its `mode` (the rung of
+  its lowest data set) and `quality_tier`, each capability word's state, its data sets,
+  its `clocks`, its items and, when `fields` names it, its
+  [`contract`](#a-sources-contract), from which the mode, words and data sets are read.
+  Nothing of a source's configuration or credential is in it. A namespace admin's card
+  also holds the source's `rate`, its [upstream budget](#a-sources-upstream-rate) as the
+  Library row shows it, except a connected source's, and `cost_30d`, its spend over the
+  last 30 days (`window_days`) in dollars: `embedding_usd`, the embedding spend, and
+  `extraction_usd`, the model calls' share, each summed from the
   [ledger rows booked to the source](observability/cost-and-usage.md#spend-per-source).
   `includes_mirrors` is false when a mirrored source's spend on its copies is left out:
   those rows follow items a namespace admin may not be admitted to, so only a platform
@@ -2358,7 +2358,8 @@ the stored `qualification` report of its spec and why a word is unproven; anyone
 gets `''` for the digest. The terms' `note` is `''` while the card's lint refuses it. The
 Library's Mode column shows a source's one data set's rung, or how many data sets it has.
 `contract` is null when the source's card could not be read, with the answer noted
-partial (`contract_unread`).
+partial: `contract_unread` on list and inspect, `cards_unread` on the catalogue, whose
+card then reads each data set at `none`.
 
 A namespace admin chooses each data set's rung, tightens a clock's lag bound or the
 terms copies are kept under with `knowledge.source.update`, or on assignment with

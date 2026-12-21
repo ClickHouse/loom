@@ -13319,7 +13319,10 @@ in ClickHouse as before.
      a close match of its field `items`, and writes nothing of the call: an admin sends
      the terms with an update once every replica runs N. A rollback leaves the columns and
      the sync-state key, which N-1 carries and never reads, so its list, inspect and
-     catalogue show no admin's choice, tightened bound or terms until N runs again.
+     catalogue show no admin's choice, tightened bound or terms until N runs again. N
+     reads a stored contract ignoring keys it does not know, so a contract a later build
+     stored keeps its data sets, bounds and terms after a rollback to N; one N still
+     cannot read gives one data set and terms that forbid copies.
      `tests/unit/test_contract_fields_mixed.py` checks N-1's answer to each field,
      `tests/unit/test_card_columns.py` that every card write carries the columns, and
      `tests/unit/test_declared_contract.py` how N reads a stored contract; the

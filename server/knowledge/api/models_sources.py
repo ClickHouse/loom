@@ -2798,7 +2798,8 @@ class KnowledgeSourceWorkerAssignOutput(BaseModel):
     source_id: str
     # Whether this call made the source.
     created: bool = False
-    # Whether this call wrote a row; false when the assignment was already as sent.
+    # Whether this call wrote the source's registry row, false when the assignment was
+    # already as sent; a contract change shows in `contract`.
     changed: bool = False
     switch: AccessSwitch = Field(
         "",

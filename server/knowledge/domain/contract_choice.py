@@ -6,12 +6,12 @@ deployment's deletion bound.
 
 A choice only narrows what the source proves and its spec declares: a rung whose words
 are not proven, or above what the terms allow, is refused naming why; a bound or terms
-looser than the spec's are refused; no cache of a data set the source declares keeps a
-result longer than the permission bound; and `delegated`, a reserved rung, is not built.
-A choice for a data set the source no longer declares is not read and can always be
-removed. The choice is stored on the source's card as canonical JSON. A stored choice or
-terms this build cannot read never raises a rung: an unreadable choice reads as `none`
-for every data set, and unreadable terms as `forbidden`.
+looser than the spec's are refused; no cache sent, and no stored one when the call
+moves the permission bound, keeps a result longer than that bound; and `delegated`, a
+reserved rung, is not built. A choice for a data set the source no longer declares is not
+read and can always be removed. The choice is stored on the source's card as canonical
+JSON. A stored choice or terms this build cannot read never raises a rung: an unreadable
+choice reads as `none` for every data set, and unreadable terms as `forbidden`.
 """
 
 from __future__ import annotations
@@ -171,7 +171,7 @@ def terms_json(terms: Terms) -> dict[str, Any]:
 
 def columns_of(new: CardContract, stored: CardContract) -> dict[str, str]:
     """The card columns whose part `new` changes from `stored`, as canonical JSON, so a
-    part this build could not read is never written back read."""
+    part this build could not read is written only when the call replaces it."""
     out: dict[str, str] = {}
     if new.mode_choices != stored.mode_choices and new.mode_choices is not None:
         out["mode_choices"] = _canonical({n: rung_json(r) for n, r in new.mode_choices.items()})
@@ -308,11 +308,12 @@ def validate_change(
     `delegated`; each lag bound is at most the spec's (the deletion bound also at most
     `deletion_max_s`); the terms keep no more than the spec's; then per declared data set,
     in name order, a rung sent has its words proven under `contract.capabilities` and is
-    at most what the terms allow, and a cache the card then holds, sent or stored, keeps a
-    result no longer than the permission bound. A data set given None, declared or not,
-    loses its choice; the choice of one the source no longer declares binds no check,
-    since no view reads it. `assigned` says the source can be qualified, which a refusal
-    of unproven words tells the admin to do; otherwise it names `kind`'s release."""
+    at most what the terms allow, and a cache sent, or a stored one when the call moves
+    the permission bound, keeps a result no longer than that bound. A data set given
+    None, declared or not, loses its choice; the choice of one the source no longer
+    declares binds no check, since no view reads it. `assigned` says the source can be
+    qualified, which a refusal of unproven words tells the admin to do; otherwise it names
+    `kind`'s release."""
     sent = change.modes or {}
     names = [ds.name for ds in contract.data_sets]  # in declared order, as refusals list them
     _check_names(sent, names)
@@ -354,10 +355,16 @@ def validate_change(
         new = replace(new, mode_choices=choices)
     terms = effective_terms(contract.terms, new)
     permissions_s = effective_bounds(contract.lag_bounds, new, deletion_max_s).permissions_s
+    # A stored cache is held to the bound only when this call moves it: one a bound
+    # tightened without the call (a new spec's, the deployment's) is cut by the view
+    # (`within_bound`), so it refuses no other change.
+    before_s = effective_bounds(contract.lag_bounds, stored, deletion_max_s).permissions_s
+    bound_moved = permissions_s != before_s
     for name, choice in sorted((new.mode_choices or {}).items()):
         if name not in names:
             continue  # a data set the spec dropped: no view reads its choice
-        if sent.get(name) is not None:
+        chosen = sent.get(name) is not None
+        if chosen:
             _check_rung(
                 name,
                 choice,
@@ -368,7 +375,8 @@ def validate_change(
                 assigned=assigned,
                 kind=kind,
             )
-        _check_ttl(name, choice, permissions_s)
+        if chosen or bound_moved:
+            _check_ttl(name, choice, permissions_s)
     return new
 
 

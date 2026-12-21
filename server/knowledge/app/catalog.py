@@ -691,7 +691,7 @@ def _items(
 def _card(
     src: KnowledgeSource,
     summary: SourceCardSummary,
-    stored: CardContract,
+    stored: CardContract | None,
     detail: Mapping[str, Any] | None,
     seen: _Seen,
     probes: _Probes,
@@ -701,9 +701,9 @@ def _card(
     now: datetime,
 ) -> _Built:
     """The source's card as `seen`'s reader sees it (`_items`), its contract read from
-    `stored`, its card's contract columns. With `include_items` false the items the
-    reader sees are counted in the summary line; a follow-mode source's followed channels
-    are counted there too."""
+    `stored`, its card's contract columns, None when they were not read. With
+    `include_items` false the items the reader sees are counted in the summary line; a
+    follow-mode source's followed channels are counted there too."""
     mirrored = src.access != NAMESPACE_ACCESS
     stats, viewer = seen.stats, seen.viewer
     clocks = _judged_clocks(src, stats, now)
@@ -734,8 +734,11 @@ def _card(
         tags_pending=summary.tags_pending,
     )
     if any(want.has(part) for part in _CONTRACT_PARTS):
-        # The same view list and inspect answer, the admin's choice included.
-        contract = contract_view.view(src, detail or {}, stored, admin=seen.admin)
+        # The same view list and inspect answer, the admin's choice included. Unread
+        # columns read every data set at `none`, never a guess above the choice, and show
+        # no contract, whose terms and bounds would leave the admin's out.
+        read = contract_choice.UNREAD if stored is None else stored
+        contract = contract_view.view(src, detail or {}, read, admin=seen.admin)
         if want.has("mode"):
             card.mode = contract_view.card_mode(contract)
             card.quality_tier = modes.quality_tier(
@@ -745,7 +748,7 @@ def _card(
             card.capabilities = contract.words
         if want.has("data_sets"):
             card.data_sets = contract.data_sets
-        if want.has("contract"):
+        if want.has("contract") and stored is not None:
             card.contract = contract
     if want.has("clocks"):
         card.clocks = _clocks(src, clocks, detail or {}, viewer, now)
@@ -873,8 +876,7 @@ async def _namespace_cards(
         built = _card(
             src,
             cards.summaries.get(src.name) or SourceCardSummary(),
-            # Unread cards: every data set read at `none`, never a guess above the choice.
-            cards.contracts.get(src.name, contract_choice.UNREAD),
+            cards.contracts.get(src.name),
             held.get(src.name),
             seen,
             probes or {},

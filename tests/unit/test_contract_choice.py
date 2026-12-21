@@ -247,9 +247,9 @@ def test_a_cache_longer_than_the_permission_bound_is_refused() -> None:
     ) == Rung("cache", ttl_s=900)
 
 
-# Fails when a call leaves the card holding a stored cache longer than the permission
-# bound: a bound tightened below it, or any other change while it stands above it.
-def test_a_stored_cache_longer_than_the_bound_after_the_call_is_refused() -> None:
+# Fails when a call that tightens the permission bound leaves a stored cache longer than
+# the bound it sets, unless the same call shortens or removes the cache.
+def test_a_bound_tightened_below_a_stored_cache_is_refused() -> None:
     stored = CardContract(mode_choices={"documents": Rung("cache", ttl_s=3600)})
     tightened = ContractChange(lag_bounds={"permissions": 600})
     refused = _refused(_contract(EVERY), tightened, stored=stored)
@@ -257,17 +257,24 @@ def test_a_stored_cache_longer_than_the_bound_after_the_call_is_refused() -> Non
         "cache_ttl_over_bound",
         {"data_set": "documents", "bound_s": 600},
     )
-    over = CardContract(
-        mode_choices={"documents": Rung("cache", ttl_s=3600)}, lag_bounds={"permissions": 600}
-    )
-    assert (
-        _refused(_contract(EVERY), ContractChange(terms=Terms("forbidden")), stored=over).reason
-        == "cache_ttl_over_bound"
-    )
-    # The same call may shorten the cache, or remove it.
     for modes_sent in ({"documents": Rung("cache", ttl_s=600)}, {"documents": None}):
         kept = _change(_contract(EVERY), dataclasses.replace(tightened, modes=modes_sent), stored)
         assert kept.lag_bounds == {"permissions": 600}
+
+
+# Fails when a stored cache above a bound that tightened without the call (a new spec's,
+# the deployment's) refuses a change that leaves both alone: the view cuts the cache.
+def test_a_bound_tightened_elsewhere_refuses_no_other_change() -> None:
+    tight = dataclasses.replace(_contract(EVERY), lag_bounds=LagBounds(990, 600, 3600, 86400))
+    stored = CardContract(mode_choices={"documents": Rung("cache", ttl_s=3600)})
+    for change in (ContractChange(terms=Terms("forbidden")), ContractChange(lag_bounds={})):
+        assert _change(tight, change, stored).mode_choices == stored.mode_choices
+    over = dataclasses.replace(stored, lag_bounds={"permissions": 600})
+    after = _change(_contract(EVERY), ContractChange(lag_bounds={"content": 600}), over)
+    assert after.lag_bounds == {"permissions": 600, "content": 600}
+    # A call that sets that data set's cache is held to the bound.
+    refused = _refused(tight, _modes(documents=Rung("cache", ttl_s=900)), stored=stored)
+    assert (refused.reason, refused.extra["bound_s"]) == ("cache_ttl_over_bound", 600)
 
 
 def test_a_cache_is_read_cut_to_the_bound_in_force() -> None:

@@ -523,7 +523,7 @@ class CatalogCard(BaseModel):
     # The source's data sets and their modes; [] when `fields` leaves them out.
     data_sets: list[DataSetView] = Field(default_factory=list)
     # The source's contract, as knowledge.source.list and .inspect answer it; null unless
-    # `fields` names it.
+    # `fields` names it, and when the source's card could not be read.
     contract: ContractView | None = None
     # The items the caller may see, described ones first; [] when `include_items` is
     # false or `fields` leaves `items` out. A follow-mode chat source lists the followed

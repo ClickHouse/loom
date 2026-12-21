@@ -184,3 +184,13 @@ def test_the_contract_is_on_a_card_only_when_fields_names_it(world: Any) -> None
     card = catalogue._card(catalogue._ask(), "chat")
     assert card.mode is not None and card.capabilities and card.data_sets
     assert card.contract is None
+
+
+# Fails when the catalogue answers a contract for a card whose columns it could not read,
+# whose terms and bounds would leave out the admin's, or reads a data set above `none`.
+def test_an_unread_card_answers_no_contract(world: Any) -> None:
+    world.cards_fail = True
+    card = catalogue._card(catalogue._ask(fields=["mode", "data_sets", "contract"]), "chat")
+    assert card.contract is None
+    assert card.mode is not None and card.mode.computed.name == "none"
+    assert {d.mode.computed.name for d in card.data_sets} == {"none"}

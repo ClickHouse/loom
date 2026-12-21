@@ -237,8 +237,9 @@ export interface CatalogCard {
    *  server sent and computes none of them. */
   rate: KnowledgeSourceRate | null;
   cost_30d: CostView | null;
-  /** The contract `mode`, `capabilities` and `data_sets` are read from; null on a card
-   *  that has none, such as a repository set's. */
+  /** The contract `mode`, `capabilities` and `data_sets` are read from; null unless
+   *  `fields` names `contract`, on a repository set's card, and when the source's card
+   *  could not be read. */
   contract: ContractView | null;
   /** The header of a card an earlier page served, carrying this page's items of it. */
   continued?: boolean;

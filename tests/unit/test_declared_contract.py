@@ -69,13 +69,42 @@ def test_only_a_done_commit_stores_the_contract_for_the_assigned_digest() -> Non
     assert conformance.contract_recorded(before, None, profile_digest=DIGEST, done=True) is before
 
 
+def _stored_as(contract: object) -> dict[str, Any]:
+    """`_detail()` with `contract` as the value stored for `DIGEST`, as another build may
+    have written it."""
+    return {**_detail(), conformance.CONTRACT_KEY: {"digest": DIGEST, "contract": contract}}
+
+
 def test_a_stored_contract_is_read_for_its_digest_alone() -> None:
     detail = _detail()
     assert conformance.declared_of(detail, DIGEST) == DeclaredContract.model_validate(DECLARED)
     assert conformance.declared_of(detail, OTHER) is None
     assert conformance.declared_of(detail, "") is None
-    unreadable = {conformance.CONTRACT_KEY: {"digest": DIGEST, "contract": {"data_sets": 3}}}
-    assert conformance.declared_of(unreadable, DIGEST) is None
+
+
+# Fails when a contract a later build stored with a key this build does not know reads as
+# none, which after a rollback drops its data sets and allows copies its terms bound.
+def test_a_key_this_build_does_not_know_is_ignored() -> None:
+    later = DECLARED | {
+        "data_sets": [d | {"a_later_key": 1} for d in DECLARED["data_sets"]],
+        "terms": DECLARED["terms"] | {"a_later_key": True},
+        "a_later_part": {},
+    }
+    assert _contract(_assigned(), _stored_as(later)) == _contract(_assigned(), _detail())
+
+
+# Fails when a contract stored for the assigned digest that this build cannot read reads
+# as none, whose terms allow copies: unreadable state never raises a rung.
+@pytest.mark.parametrize(
+    "raw",
+    [{"data_sets": 3}, {"terms": {"storage": "shared"}}, "not an object", None],
+    ids=["a part of another type", "a value this build does not know", "no object", "null"],
+)
+def test_a_contract_this_build_cannot_read_forbids_copies(raw: object) -> None:
+    contract = _contract(_assigned(), _stored_as(raw))
+    (only,) = contract.data_sets
+    assert only.name == DEFAULT_DATA_SET
+    assert (contract.lag_bounds, contract.terms) == (BOUNDS, Terms("forbidden"))
 
 
 # Fails when a worker source's contract is not its spec's, a declared bound loosens the

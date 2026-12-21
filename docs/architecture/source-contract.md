@@ -257,15 +257,18 @@ contract and the words it is proven to keep, and refuses the first check that fa
 | `terms_looser`         | terms looser than the spec's by storage or days (`looser_terms`); the note is not compared                                                           |
 | `rung_unproven`        | a rung none of whose word sets is proven; `detail.missing` names the cheapest set's unproven words and the message every way to prove it             |
 | `terms_ceiling`        | a rung above what the terms allow, `rolling(60)` under terms bounded to 30 days for example                                                          |
-| `cache_ttl_over_bound` | a `cache` of a declared data set, sent or stored, whose `ttl_s` is above the permissions bound the change leaves                                     |
+| `cache_ttl_over_bound` | a `cache` sent with a `ttl_s` above the permissions bound the change leaves, or a stored one of a declared data set when the change moves that bound |
 
 An unproven rung on a worker source says to qualify the source and set the rung again; on
 a native kind it names the kind and the highest rung its release proves. A new
 assignment's spec has no report yet, so any rung but `none` is refused until a turn
 qualifies it. Bounds and terms are judged against the spec's, never against an earlier
-choice, so an admin who tightened one can set it back up to the spec's. The choice of a
-data set the spec no longer declares, after a new spec or while a new assignment has no
-contract stored, is not read and binds no check, so a stale cache never blocks a change;
+choice, so an admin who tightened one can set it back up to the spec's. A stored cache
+of a declared data set is held to the permissions bound only by a change that moves that
+bound, which is refused unless the same call shortens or removes the cache; a bound
+tightened without the admin, by a new spec or the deployment's setting, cuts the cache
+in the view and refuses no change. The choice of a data set the spec no longer declares, after a new
+spec or while a new assignment has no contract stored, is not read and binds no check;
 it applies again, held to the ceilings and the permission bound, if a later spec
 declares that data set. A stored choice this build cannot read reads as `none` for every
 data set and is replaced whole by the next `modes`; unreadable terms read as `forbidden`
@@ -282,9 +285,13 @@ profile digest covers. Every done commit of a turn sends it as `contract` to a s
 whose claim answer lists `contract_declared`, and the server stores it in the source's
 sync state for the assigned digest, so a commit an older replica dropped is repaired by
 the next one. A contract of another digest, or none, gives one data set, `documents`, the
-deployment's bounds and terms that allow copies. A declared bound only tightens the
-deployment's, a data set that names no word holds every word the report claims, and a
-word this build does not know is ignored. The contract declares; only a report proves.
+deployment's bounds and terms that allow copies. A stored contract is read ignoring keys
+this build does not know, so one a later build stored keeps its data sets, bounds and
+terms after a rollback; one this build still cannot read gives one data set,
+`documents`, the deployment's bounds and terms that forbid copies. A declared bound only
+tightens the deployment's, a data set that names no word holds every word the report
+claims, and a word this build does not know is ignored. The contract declares; only a
+report proves.
 
 ## The contract view
 

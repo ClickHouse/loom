@@ -1,8 +1,8 @@
-"""A source's contract as every answer shows it (docs/architecture/source-contract.md#the-
-contract-view): how each data set is read and why, the words the source is proven to
-keep, its lag bounds, its terms and its credential mode. `knowledge.source.list`,
-`.inspect`, a contract change and the catalogue's card all answer it from this module, so
-none can disagree with another.
+"""A source's contract as every answer shows it
+(docs/architecture/source-contract.md#the-contract-view): how each data set is read and
+why, the words the source is proven to keep, its lag bounds, its terms and its credential
+mode. `knowledge.source.list`, `.inspect`, a contract change and the catalogue's card all
+answer it from this module, so none can disagree with another.
 
 Built from what each caller has already read: the source, its sync state and the contract
 columns of its card. Only a namespace admin is shown the qualification report, the spec
