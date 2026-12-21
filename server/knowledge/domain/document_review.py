@@ -152,7 +152,7 @@ _CONFIGURES = (
     "configures a source, a worker, an index or ingestion; the source's sync writer, exempt "
     "from review, writes its documents"
 )
-_READS = "reads only, behind a writer or admin role, an audit row or a model call"
+_READS = "reads only, behind a writer, admin or org admin role, an audit row or a model call"
 _HOLDS = "records, changes or releases a legal hold, which keeps documents and writes none"
 _RETENTION = (
     "sets a source's retention: the governance pass, exempt from review "
@@ -217,6 +217,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
             "knowledge.suites.list",
             "knowledge.suites.results",
             "knowledge.query_history.list",
+            "knowledge.source.list_org",
             "knowledge.source.push_status",
             "knowledge.source.worker_profiles",
             "knowledge.source.worker_resources",
