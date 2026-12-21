@@ -233,6 +233,25 @@ def test_a_delete_whose_revoke_fails_leaves_the_group_to_retry(
     assert c.get("/scim/v2/Groups/ops").status_code == 200, "still there for the retry"
 
 
+def test_a_group_deletion_revokes_as_a_writer(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The deletion passes the revoke its actor alone and no `erasure`: a deleted group's
+    revoke is a writer's, dated by the clock, which the check after a Postgres failover
+    counts."""
+    c = _client()
+    c.post("/scim/v2/Groups", json={"externalId": "ops", "members": [{"value": "bob"}]})
+    asked: list[tuple[str, str, list[str]]] = []
+
+    async def _revoked(org: str, subject: str, **keywords: Any) -> int:
+        asked.append((org, subject, sorted(keywords)))
+        return 0
+
+    monkeypatch.setattr("server.identity.app.grants.revoke_subject", _revoked)
+    assert c.delete("/scim/v2/Groups/ops").status_code == 204
+    assert asked == [(ORG, "group:ops", ["actor"])]
+
+
 def test_a_list_takes_eq_in_any_case_and_any_start(store: _Store) -> None:
     c = _client()
     c.post("/scim/v2/Groups", json={"externalId": "ops", "displayName": "Ops"})

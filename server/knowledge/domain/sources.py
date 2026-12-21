@@ -11,7 +11,9 @@ A `gdrive`, `notion` or `linear` source reads a list of items (`parse_items`);
 items (`items_from_config`) and written alongside them while every item fits in
 it (`config_from_items`). A `recording` source keeps its config and has no items. A
 `slack` source reads channel items, each stamped with the time reading started
-(`read_from`), and keeps `backfill_days` and the workspace's `team_id` in its config.
+(`read_from`), and at most one follow item, whose patterns name the joined channels it
+reads once each one's notice is confirmed; it keeps `backfill_days` and the workspace's
+`team_id` in its config.
 """
 
 from __future__ import annotations
@@ -21,9 +23,10 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from server.core.errors import BadConfigError
+from server.knowledge.domain.access_list import AccessList
 from server.settings import settings
 from server.tracker.domain.sources import SOURCE_NAME_RE
 
@@ -114,6 +117,23 @@ KIND_OPTIONS_MIGRATION = 287
 GDRIVE_FORMATS_MIGRATION = 291
 # The migration whose build first reads a Slack `backfill_days` above BACKFILL_GATED_ABOVE.
 SLACK_BACKFILL_MIGRATION = 294
+# The migration whose build first reads a Slack source's `follow` item and its
+# `confirm_channels`: an older build's sync reads every item as a channel.
+SLACK_FOLLOW_MIGRATION = 299
+# The migration whose build first reads a source assigned to a worker with
+# `MIRRORED_ACCESS`, the claim answer's `access_lists` and a `checked_at` in a stored
+# access list: each is written only once every live process runs it.
+ACCESS_LISTS_MIGRATION = 306
+# The migration whose build first reads a source assigned to a worker whose `access` was
+# switched: it withholds the copies a switch to MIRRORED_ACCESS left in the namespace,
+# retires the entries a switch queues and starts no turn while either home holds one. A
+# source is switched only once every live process runs it.
+ACCESS_SWITCH_MIGRATION = 311
+# A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
+MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
+MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
+MAX_CONFIRM_CHANNELS = 100  # not a setting: the update op's wire contract
+_GLOB_RE = re.compile(rf"[a-z0-9_*?-]{{1,{MAX_GLOB_CHARS}}}")
 
 # A source's items, at most.
 MAX_ITEMS = 300  # not a setting: the add and update ops' wire contract
@@ -136,7 +156,10 @@ ITEM_FIELDS: dict[str, dict[str, frozenset[str]]] = {
     "notion": {"page": frozenset({"id"}), "database": frozenset({"id"})},
     "linear": {"project": frozenset({"id", "slug_id"})},
     # `read_from` is accepted as list answers it and dropped: the server stamps it.
-    "slack": {"channel": frozenset({"id", "read_from"})},
+    "slack": {
+        "channel": frozenset({"id", "read_from"}),
+        "follow": frozenset({"include", "exclude"}),
+    },
 }
 # A filter's fields go into a store query (escaped by the client), so each has a
 # narrow pattern: a name fragment of printable characters and an ISO date.
@@ -256,6 +279,15 @@ class KnowledgeSource:
     # absent key takes the kind's default. A key this build does not know (a later
     # build's) is kept as stored. Stored only when set.
     kind_options: dict[str, Any] = field(default_factory=dict)
+    # A namespace administrator's declared upstream rate (`rate_budget.stored`), {} for
+    # none; stored only when set. A source assigned to a worker keeps its own in its sync
+    # detail instead.
+    rate_budget: dict[str, Any] = field(default_factory=dict)
+    # Whether search and listing show the source's org-wide and link-shared copies
+    # (`access_list.UNDISCOVERABLE_CLASSES`) to every reader their list admits, set by a
+    # namespace administrator; stored under DISCOVER_ORG_WIDE in the row's options only
+    # when on, by every kind and mode.
+    discover_org_wide: bool = False
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -313,16 +345,21 @@ def turn_lease_name(org: str, namespace: str, name: str) -> str:
 TURN_LEASE_TTL_S = 120.0  # not a setting: the erasure's wait for sync turns is derived from it
 
 
+# The prefixes of `source_tag` and `source_id_tag`, which a reader of a tag strips.
+SOURCE_TAG_PREFIX = "source:"
+SOURCE_ID_TAG_PREFIX = "source-id:"
+
+
 def source_tag(name: str) -> str:
     """The tag every document a source wrote carries."""
-    return f"source:{name}"
+    return SOURCE_TAG_PREFIX + name
 
 
 def source_id_tag(source_id: str) -> str:
     """The tag that makes a mirrored document its source's: in a mirror, ownership goes
     by the source's id, so a later source of the same name owns none of an earlier
     one's documents."""
-    return f"source-id:{source_id}"
+    return SOURCE_ID_TAG_PREFIX + source_id
 
 
 def mirror_uri(address: str, source_id: str) -> str:
@@ -391,7 +428,7 @@ def backfill_state_at(src: KnowledgeSource) -> tuple[str, str]:
 
 def source_tags(tags: list[str]) -> set[str]:
     """The `source:*` tags among `tags`."""
-    return {t for t in tags if t.startswith("source:")}
+    return {t for t in tags if t.startswith(SOURCE_TAG_PREFIX)}
 
 
 def source_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
@@ -541,8 +578,11 @@ def parse_items(kind: str, items: list[Any], where: str = "items") -> list[dict[
     """The stored form of `items` for `kind`, duplicates dropped (a later item of the
     same type and id replaces the earlier one); BadConfigError when unusable, naming
     the field the caller sent them in (`where`). It does not count them: the op does, once
-    short ids are resolved."""
-    return unique_items([_item(kind, raw, f"{where}[{n}]") for n, raw in enumerate(items)])
+    short ids are resolved. A Slack source takes one follow item at most."""
+    parsed = unique_items([_item(kind, raw, f"{where}[{n}]") for n, raw in enumerate(items)])
+    if sum(i["type"] == "follow" for i in parsed) > 1:
+        raise BadConfigError(f"{where}: one follow item per source")
+    return parsed
 
 
 def unique_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -598,6 +638,8 @@ def _item(kind: str, raw: Any, where: str) -> dict[str, Any]:
         return _project_item(raw, where)
     if item_type == "channel":
         return _channel_item(raw, where)
+    if item_type == "follow":
+        return _follow_item(raw, where)
     item_id = raw.get("id")
     if item_type in ("page", "database"):
         normal = _page_store_id(item_id) if isinstance(item_id, str) else ""
@@ -649,6 +691,36 @@ def _channel_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
             "and digits)"
         )
     return {"type": "channel", "id": value}
+
+
+def _follow_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
+    """A Slack follow item: the joined channels whose names an `include` pattern matches
+    (every one without it) and no `exclude` pattern does, each list lower-cased, each
+    pattern once, in the order given."""
+    item: dict[str, Any] = {"type": "follow"}
+    for key in ("include", "exclude"):
+        globs = raw.get(key, [])
+        if (
+            not isinstance(globs, list)
+            or len(globs) > MAX_FOLLOW_GLOBS
+            or not all(isinstance(g, str) and _GLOB_RE.fullmatch(g.strip().lower()) for g in globs)
+        ):
+            raise BadConfigError(
+                f"{where}.{key}: at most {MAX_FOLLOW_GLOBS} patterns of 1 to {MAX_GLOB_CHARS} "
+                "characters: a-z, 0-9, -, _, * and ?"
+            )
+        item[key] = list(dict.fromkeys(g.strip().lower() for g in globs))
+    return item
+
+
+def channel_items(items: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """A Slack source's channel items, in order: every item but its follow item."""
+    return [dict(i) for i in items if i.get("type") == "channel"]
+
+
+def follow_item(items: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """A Slack source's follow item, None when it holds none."""
+    return next((dict(i) for i in items if i.get("type") == "follow"), None)
 
 
 def _filter_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
@@ -810,13 +882,38 @@ def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
 
 def is_assigned(src: KnowledgeSource) -> bool:
     """Whether `src` is a source an administrator assigned to a worker subject, whose
-    copies live in the namespace itself. A row a build without the column rewrote has
-    no subject and is not one."""
+    copies live in the namespace itself, or with `MIRRORED_ACCESS` in its mirror, each
+    read by the readers its upload's access list admits. A row a build without the column
+    rewrote has no subject and is not one."""
     return (
         src.credential_mode == "worker"
-        and src.access == NAMESPACE_ACCESS
+        and src.access in (NAMESPACE_ACCESS, MIRRORED_ACCESS)
         and src.worker_subject != ""
     )
+
+
+class AccessRefused(ValueError):
+    """A write's access list does not fit its source, for `reason`: `absent` (a mirrored
+    source's write with no list), `too_many_entries` and `checked_at` (a list it cannot
+    store), `namespace_source` (a list sent for a source every reader of its namespace
+    reads)."""
+
+    def __init__(
+        self, reason: Literal["absent", "too_many_entries", "checked_at", "namespace_source"]
+    ) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def write_home(src: KnowledgeSource, access: AccessList | None) -> tuple[str, str]:
+    """Where a write of `src` carrying the list `access` lands, and the tag that makes it
+    the source's (`home`). A namespace source refuses a list and a mirrored source a write
+    without one, before its mirror is read, which the caller sets."""
+    if src.access == NAMESPACE_ACCESS and access is not None:
+        raise AccessRefused("namespace_source")
+    if src.access == MIRRORED_ACCESS and access is None:
+        raise AccessRefused("absent")
+    return home(src)
 
 
 def served(src: KnowledgeSource) -> bool:
@@ -918,13 +1015,23 @@ def access_rule(
     """The rule of `src`, the first that matches. `auth_on`: the deployment requires
     sign-in; `mirrors_on`: it serves connected and crawl sources and a worker source's
     live reads; `team_reads_on` and `copies_on`: it serves a worker source's team reads
-    and keeps its copies. An assigned source has one policy: the namespace reads the
-    copy it always keeps. A source worker's registration states `worker_access_rule`. A
+    and keeps its copies. An assigned source has one policy for each `access`: the
+    namespace reads the copy it always keeps, or a mirrored one's copy is read through its
+    upload's list. A source worker's registration states `worker_access_rule`. A
     worker row this build cannot read as one, and an `access` or mode this build does
     not write, state no rule, never `collection_wide`; a switch that stops every read
     answers `unavailable`."""
     if is_assigned(src):
-        return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
+        if src.access == NAMESPACE_ACCESS:
+            return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
+        if not auth_on:
+            return AccessRule(POLICY_UNAVAILABLE, REASON_AUTH_OFF, stores_copy=True)
+        # No group membership is read for an assigned source: a group admits nobody.
+        return AccessRule(
+            POLICY_SOURCE_PERMISSION_CHECKED,
+            stores_copy=True,
+            limits=(LIMIT_GROUPS_NOT_EXPANDED,),
+        )
     if is_worker_source(src):
         # That module imports this one.
         from server.knowledge.domain.mcp_worker_source import (
@@ -996,6 +1103,18 @@ def json_object(raw: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+# The key of a source's stored options (`options_json`) that turns `discover_org_wide`
+# on; written only as true, and only once every live process reads it
+# (`access_list.DISCOVERABILITY_MIGRATION`).
+DISCOVER_ORG_WIDE = "discover_org_wide"
+
+
+def discovers_org_wide(options_json: str) -> bool:
+    """Whether a row's stored options turn `discover_org_wide` on: true alone does, so a
+    row an older build rewrote, or one that does not read, hides what it would hide."""
+    return json_object(options_json).get(DISCOVER_ORG_WIDE) is True
+
+
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
 # set: nothing else is written or answered.
 CUT_DOCUMENTS = "documents"  # the pass's document bound was spent
@@ -1027,8 +1146,9 @@ CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely 
 # The parts of a stored sync state a reader sees, with their types. The rest
 # (`full`, `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
 # `request_idle_at`, `push_delivered_at`, `cut_at`, and a page store's `child_pages`) is
-# the worker's own bookkeeping. `checks_held` and `checks_held_total` are derived from
-# the stored record of held files (`sync_of`).
+# the worker's own bookkeeping, and an assigned source's `rate_budget` its admin's
+# declared rate, which inspect answers to an admin. `checks_held` and
+# `checks_held_total` are derived from the stored record of held files (`sync_of`).
 SYNC_FIELDS: dict[str, type] = {
     "requested_at": str,
     "last_synced_at": str,
@@ -1062,6 +1182,10 @@ SYNC_FIELDS: dict[str, type] = {
     "too_large": int,
     "comments_cut": int,
     "comments_unread": int,
+    # What the secret screen did over the last turn's writes.
+    "secrets_masked": int,
+    "secrets_held": int,
+    "documents_refused": int,
 }
 
 
@@ -1212,6 +1336,8 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
 
 
 __all__ = [
+    "ACCESS_LISTS_MIGRATION",
+    "ACCESS_SWITCH_MIGRATION",
     "ASSIGNED_SOURCE_MIGRATION",
     "BACKFILL_GATED_ABOVE",
     "BACKFILL_KEY_PREFIX",
@@ -1225,6 +1351,7 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
     "GDRIVE_DEFAULT_INCLUDE",
@@ -1273,6 +1400,7 @@ __all__ = [
     "SYNC_STATE_CONSUMER",
     "SYNC_STATE_COPY",
     "SYNC_WORKER_ACTOR",
+    "AccessRefused",
     "AccessRule",
     "KnowledgeSource",
     "WorkerSourceHistory",
@@ -1281,6 +1409,7 @@ __all__ = [
     "channel_ids",
     "check_filters",
     "config_from_items",
+    "discovers_org_wide",
     "fits_id_list",
     "governed",
     "has_home",
@@ -1329,4 +1458,5 @@ __all__ = [
     "unread_file_note",
     "valid_name",
     "worker_source_marker",
+    "write_home",
 ]

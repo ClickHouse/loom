@@ -316,7 +316,7 @@ ref `loom`, from the list it is given.
 A source in a shared namespace has no host: an operator runs the engine's turns as a
 process, `loom-source-sync` (`source_worker/loom_source_worker/sync_main.py`), over
 `ServiceBackend` (`service_backend.py`) and `HttpLoom` (`loom_client.py`), which sends
-the four turn ops to `POST /v1/{op}`. It is a second process, not a mode of the dialed
+the five turn ops to `POST /v1/{op}`. It is a second process, not a mode of the dialed
 read service, because the two hold different things:
 
 |                         | The dialed read service (`loom-source-worker`)                    | The sync worker (`loom-source-sync`)                                       |
@@ -359,6 +359,36 @@ profile's `origin`, with the credential file read before each request and sent a
 bearer token. A path that names another host is refused before a request, and a
 redirect is answered to the reader as it came and followed by nobody, so the credential
 reaches no address but the profile's own origin.
+
+**Pacing.** A turn, here as beside a host, paces its reader's steps, each a page of the
+listing, a fetch, or a removal or move check, to the turn's share of the worker
+connection's upstream budget, which Loom answers with the turn's exchanges
+([remote holders](upstream-budgets.md#remote-holders)). The share counts a step once: a
+step that sends the upstream more than one request, such as a sitemap fetch that reads a
+page's Markdown source and then the page, sends the rest at the reader's own pace. A
+rate limit of the upstream ends the turn, and its last commit carries the upstream's
+answer to Loom as a status and its rate-limit headers alone.
+
+**Qualification.** A profile may hold a `conformance` block: the capability words its
+reader claims, of the thirteen the
+[source contract](source-contract.md#capability-words) names, the absolute directory of
+the fixtures recorded from its upstream, their digest and the scopes its credential was
+granted. The block is part of the profile, so its digest moves the profile's. A claim
+answered by a server that lists `contract_v2` in its `server_features` may name
+`qualify` on the turn. The worker then runs the conformance harness on the bound profile
+before the listing, on its fixtures and then against its upstream, within the turn and a
+bound of its own. A replayed reader's profile sends through the recording, credential
+included, so no request of the fixture stage reaches the upstream. Each call of a live
+check is a step of the turn's share. A rate limit the upstream answers, a stop and a lost
+claim end the turn once the report is made, as at any step, and no live check calls the
+upstream after one. The turn's last commit carries the report as `qualification`:
+per word an outcome, a reason that is a code and the fixture directory's name, never
+upstream text. The commit answers `stored`, `other_digest` for a report of another
+profile, or nothing from a server of the release before, which names the field in
+`ignored_args`; the worker logs the answer. A harness that fails fails each claimed word
+`harness_error` and costs the turn nothing, and a worker that sees no `contract_v2`
+sends no report. How the server reads a stored report is in
+[qualification](source-contract.md#qualification).
 
 **Stopping.** The worker runs one turn at a time. `SIGTERM` ends it: a request to Loom
 in flight is awaited to its answer and no further op is sent, a wait a rate limit asked

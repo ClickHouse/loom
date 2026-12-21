@@ -35,7 +35,7 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
     ("server.knowledge.store.query_history", "_COLUMNS", "loom.query_history_sources", frozenset()),
     ("server.live.store.sources", "COLUMNS", "loom.live_sources", frozenset()),
     ("server.live.store.sources", "SPEC_COLUMNS", "loom.live_specs", frozenset()),
-    ("server.knowledge.store.reports", "COLUMNS", "loom.knowledge_reports", frozenset()),
+    ("server.knowledge.domain.reports", "COLUMNS", "loom.knowledge_reports", frozenset()),
     (
         "server.identity.store.instance_transfers",
         "COLUMNS",
@@ -44,6 +44,12 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
     ),
     ("server.knowledge.store.corrections", "COLUMNS", "loom.corrections", frozenset()),
     ("server.memory.store.copy_rules", "_COLUMNS", "loom.memory_copy_rules", frozenset()),
+    (
+        "server.memory.store.decision_proposals",
+        "COLUMNS",
+        "loom.decision_proposals",
+        frozenset(),
+    ),
     (
         "server.memory.store.session_briefs",
         "MARK_COLUMNS",

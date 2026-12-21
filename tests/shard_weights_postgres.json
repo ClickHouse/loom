@@ -4,6 +4,7 @@
   "tests/integration/test_backup_drill_pg.py": 9.02,
   "tests/integration/test_bench_drain_rate.py": 90.55,
   "tests/integration/test_blacklist.py": 4.75,
+  "tests/integration/test_broker_fleet.py": 613.33,
   "tests/integration/test_bulk_conflicts.py": 3.77,
   "tests/integration/test_capacity_observations_native.py": 16.23,
   "tests/integration/test_cell_attach.py": 130.57,

@@ -320,18 +320,25 @@ columns of `FollowRow` (`server/code/domain/anchor_rows.py`) with these names an
 The engine asks it for:
 
 - the rows to recheck: every row of a code namespace, the rows on some paths, the rows
-  last checked at some commits, the rows lost for some days, and a page of the rows no
-  pass has covered;
+  last checked at some commits, the rows that became lost at most some days ago, and a
+  page of the rows no pass has covered;
 - what each file anchor reads at the head (`FileRead`): the fingerprint of the lines
   that hold a name its subject cites, and the definitions that replace it;
 - the moves still current: a move of a row its writer replaced since the engine read it
   is dropped;
 - the writes: one new version per moved row, and the rows found unchanged written
-  covered.
+  covered. A lost row found unchanged keeps the time it was lost at, so the days it is
+  looked for in other files count from its loss, not from a full recheck.
 
 A subject keeps its own version arithmetic and decides what a move writes beyond the
 follow columns. `anchor_follow.former_of`, `baseline_moved`, `checked_at` and `anchored`
-compute the follow columns of a moved row the same way for every subject.
+compute the follow columns of a moved row, and `check_time` the `checked_at` time of a
+covered one, the same way for every subject. So do the baseline helpers:
+`baseline_prints` gives the print columns of a row baselined on a definition,
+`resolve_at` the one definition a name names at a commit among the files the index
+places that name in, and `rehashed_prints` a row's baseline and last-checked definitions
+hashed again under this build's rules. Documents' anchors take their owed baselines
+through them (`server/knowledge/app/anchor_baselines.py`).
 
 Memories' code links are the subject `code_link_recheck.MEMORY_LINKS` over
 `loom.memory_code_links`. `LinkRow` adds the memory's columns to `FollowRow`. Documents'
@@ -347,9 +354,28 @@ A pass calls the engine once per repository, under that repository's lease:
   so every head is followed in turn; one whose head a history rewrite took restarts in
   full, as after a force-push.
 - `retry_unparsed` rechecks the anchors on paths whose file did not parse, each from
-  the commit it was last checked at.
+  the commit it was last checked at. It reads their rows once, as `follow` does, so an
+  anchor one chunk moves onto a later chunk's path is not rechecked twice, and rechecks
+  and writes them 50 paths at a time in path order. A row hashed under another build's
+  rules stays parked, not compared, until its re-hash: no commit is diffed for such
+  rows alone.
 - `catch_up` covers the anchors an older build inserted, `batch` of them a call, in key
   order.
+
+`follow_to` and `retry_unparsed` take an optional deadline, `until` (a
+`time.monotonic()` value), so a pass can bound how long it holds a repository's lease.
+Each checks it between two chunks of 50 paths and stops once it has passed. A chunk
+always completes, so a call that starts past its deadline still makes progress, and one
+chunk is the most a call runs over. `follow_to` returns True when it recorded the
+indexed head before its deadline and False once the deadline has passed, so a pass that
+chains another step stops at False. A follow cut with paths left records no head, and
+the next call resumes after the last path the progress cursor holds. A follow whose last
+chunk passed the deadline, to the indexed head or to the head a pass was cut at, records
+that head, and the next call follows on from it. A cut `retry_unparsed` leaves the
+paths of the chunks it did not reach parked, with those that still do not parse, and
+records the last path it reached; the next call starts after that path and wraps round,
+so paths that stay parked at the front of the order do not take every call's time.
+Memories' links and documents' anchors pass no deadline: each call runs to the end.
 
 Each subject names the `loom.code_index_state` namespace of its cursors and the state key
 of its checked head, so two subjects never share a cursor:
@@ -357,6 +383,8 @@ of its checked head, so two subjects never share a cursor:
 - `recheck/{org}/{code namespace}`: the head being followed and the last path done,
   written every 50 paths, so a cut pass resumes;
 - `unparsed/{org}/{code namespace}`: the paths owed a recheck;
+- `unparsed_after/{org}/{code namespace}`: the last of them a retry cut at its deadline
+  reached, cleared once a retry reaches them all;
 - `seen/{org}/{code namespace}`: where the catch-up resumes;
 - the checked head, in the code namespace's own state row under the subject's mark.
 
@@ -368,9 +396,10 @@ and `doc_anchors_checked`.
 
 `RepoReads` (`server/code/app/anchor_reads.py`) makes each git read of a pass once:
 files parsed at a commit, ranges, ancestry, the files a range touched, and the
-successors a search found. A pass makes its own, so no cache crosses passes or
-subjects. The cache of the commit at which a name left its file is shared: it holds
-facts of the repository's history alone.
+successors a search found, so the chunks of a `retry_unparsed` diff a commit they share
+once. A pass makes its own, so no cache crosses passes or subjects. The cache of the
+commit at which a name left its file is shared: it holds facts of the repository's
+history alone.
 
 Its mirror searches are bounded by the subject's `MirrorLimits`: how many files a range
 may change for the mirror to be searched, and how many files may name a lost name for
@@ -537,9 +566,13 @@ A text write runs in two parts (`server/knowledge/app/writes.py`):
    the claim.
 2. **Under the claim** (`commit_text`): it reads the head again with sequential
    consistency (`heads_under_claim`: one read of every source's version, without its
-   text, and the whole row only for a source whose version moved), plans again over a
-   head that moved, then inserts the chunk rows and the document row, stamped with a
-   version past the head and the revision one past it.
+   text, and the whole row only for a source whose version moved or whose row, as read
+   before the claim, names a person as its publisher, protector or hidden-text
+   reviewer), plans again over a head that moved, then inserts the chunk rows and the
+   document row, stamped with a version past the head and the revision one past it. A
+   user erasure writes `<erased>` over such a name in place, which moves no version, so
+   the row read again is what gives the new version the names the source holds under the
+   claim; the write plans nothing again for it.
 
 `knowledge.bulk_add` does the same for its entries (`_store_bulk_under_claim`): one
 claim hold over every source it writes, one insert of every chunk and one of every row.
@@ -727,7 +760,8 @@ One claim is three statements of the lease table (a read and an insert to take i
 delete to release it), one key each, and the head read under it reads five narrow columns
 of each source by key. A write of many sources takes the same three statements per wave
 of 100 keys and one head read for all of them; the whole row is read again only for a
-source that moved. On a single-node ClickHouse a claim and the head read under it take
+source that moved and for one that names a person as its publisher, protector or
+hidden-text reviewer. On a single-node ClickHouse a claim and the head read under it take
 about 30 ms, 65 ms at the 99th percentile (`tests/integration/test_source_claim_cost.py`
 prints them), which the budgets of `knowledge.add`, `knowledge.upsert` and
 `knowledge.delete` include. The embedding, which the claim does not cover, takes longer
@@ -1129,7 +1163,32 @@ documents other people wrote that name the user as `published_by`, `protected_by
 `hidden_visible_by` (`PERSON_COLUMNS`, predicate `DOCUMENT_PERSON`): `<erased>` stands
 in for the person on every version, in the Postgres authority's heads and owed rows
 first, so the document stays protected, its revision still reads as published from a
-draft and its reviewed hidden passages stay served. A note names no one for `<erased>`
+draft and its reviewed hidden passages stay served. The rewrite takes no claim and moves
+no version, so a write that read a name under its claim before the rewrite may store it
+after. The step therefore reads the addresses it rewrites (`documents_naming`, with the
+heads Postgres locked), waits for the writes that held the claim of one of them when the
+rewrite ended (until a read finds the claims free, and at most the claim's 60 seconds
+and a margin, since a claim is never renewed and one live after that was taken by a write
+that reads the rewritten row), then looks again and rewrites again until a read finds no
+version that names the user. The rewrite counts the versions it rewrites with sequential
+consistency, as the address read does. While a document still names the user after three
+rewrites the step fails: the erasure stops there, runs no later step in that attempt, is
+retried by `erasure_recovery` and ends abandoned after 5 attempts, and the server log
+names how many addresses still name the user and their namespaces. A run of the step
+that finds no name waits for no write, a resumed one too: where the run before it
+stopped during a rewrite or the wait after it, and the resume comes within the claim's
+60 seconds and the margin of that rewrite's end, a write the stopped run met can store
+the name after the erasure, and `loom erasure-re-verify --completed-since … --resume`
+rewrites it. A write reads the
+rewritten row with sequential consistency under the ClickHouse authority; under the
+Postgres authority the head, rewritten first, answers for the name, and a source with no
+head or with a row newer than its head is read again with sequential consistency
+([storage authority](storage-authority.md#knowledge-documents)). `knowledge.move` writes
+its copy and its tombstone, and `knowledge.restore` the row it brings back, from the rows
+read under their claims. A write that replaces a live document under another address (a
+repository file's document under a new repository id) holds the claim of that address
+with its own, from its read of the former document to its insert, so the step waits for
+it too. A note names no one for `<erased>`
 (`mark_notes.actor_label`): an agent's refusal says only that the document is protected,
 and only an admin of the namespace removes the protection. Both predicates read a
 principal column (`actor`, `decided_by` and the `PERSON_COLUMNS`) as the user under any

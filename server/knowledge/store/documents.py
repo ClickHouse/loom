@@ -19,13 +19,20 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from server.core import ch_params, governance_journal
 from server.core.ch import own_write_reads, plain_reads, sequential_reads
-from server.core.errors import BackendUnavailableError, HoldsUnreadableError, LegalHoldError
+from server.core.errors import (
+    BackendUnavailableError,
+    HoldsUnreadableError,
+    LegalHoldError,
+    ValidationError,
+)
 from server.core.final_reads import keyed_by_index
 from server.core.hashing import hash_text, sha256_document_text
 from server.core.key_range import after_key_params, after_key_sql
+from server.core.naming import is_mirror_name
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
+from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.knowledge.domain import hidden_text, list_order
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.document_gate import DocumentAdmission
@@ -294,12 +301,15 @@ async def get_many_by_uris(
     read, and the newer version answers: the head serves a commit ClickHouse does not
     have yet, and ClickHouse a write of a build that commits no heads (one serving
     beside this one in a rolling upgrade, or after a rollback), which the source's next
-    commit adopts (`pg_documents.commit`). A head that owes nothing while ClickHouse
-    holds no row at its version, read with sequential consistency, was erased by such a
-    build: it is dropped, not served.
+    commit adopts (`pg_documents.commit`). At one version ClickHouse's copy answers,
+    with ERASED for a person's name the head holds so (`_erased_names`). A head that owes
+    nothing while ClickHouse holds no row at its version, read with sequential
+    consistency, was erased by such a build: it is dropped, not served.
 
     With `own_write` the read sees the caller's own acknowledged write on any replica
-    (`_first_read`)."""
+    (`_first_read`), and under the Postgres authority reads again, with sequential
+    consistency, every source with no head and every row newer than its head
+    (`_unanswered`)."""
     newest = await _newest(org, namespace, source_uris, include_superseded, ch, own_write=own_write)
     return [
         _hydrate(r) for r in newest.values() if include_superseded or r.get("superseded_at") is None
@@ -425,15 +435,14 @@ async def _newest(
         for u, h in heads.items()
         if not h.owed and int(newest.get(u, {}).get("version", 0)) < int(h.row["version"])
     ]
-    live = (u for u, r in newest.items() if r.get("superseded_at") is None)
-    headless = _headless(own_write, live, heads)
-    if unbacked or headless:
+    again = _unanswered(own_write, newest, heads)
+    if unbacked or again:
         with sequential_reads():
             confirmed = {
                 r["source_uri"]: r
-                for r in await _read(org, namespace, unbacked + headless, True, ch, columns)
+                for r in await _read(org, namespace, unbacked + again, True, ch, columns)
             }
-        _adopt(newest, headless, confirmed)
+        _adopt(newest, again, confirmed)
         for uri in unbacked:
             got = confirmed.get(uri)
             if got is not None and int(got["version"]) >= int(heads[uri].row["version"]):
@@ -451,10 +460,22 @@ async def _newest(
                 newest.pop(uri, None)
     for uri, head in heads.items():
         # At one version ClickHouse's copy answers: it differs only by a stamp made in
-        # place (an older build's erasure tombstone, an erased original).
+        # place (an older build's erasure tombstone, an erased original), and by a name
+        # a user erasure replaced, which the head answers (`_erased_names`).
         if uri not in newest or int(newest[uri]["version"]) < int(head.row["version"]):
             newest[uri] = head.row
+        elif int(newest[uri]["version"]) == int(head.row["version"]):
+            newest[uri] = _erased_names(newest[uri], head.row)
     return newest
+
+
+def _erased_names(row: dict[str, Any], head: Mapping[str, Any]) -> dict[str, Any]:
+    """`row`, ClickHouse's copy at the head's version, with ERASED in each person column
+    (`PERSON_COLUMNS`) the head holds it in. A user erasure rewrites the head before
+    ClickHouse, and a replica read without sequential consistency may not hold that
+    rewrite yet: a write would store the name again."""
+    erased = {c: ERASED for c in PERSON_COLUMNS if c in row and head.get(c) == ERASED}
+    return {**row, **erased} if erased else row
 
 
 def _first_read(own_write: bool, *, postgres: bool) -> AbstractContextManager[None]:
@@ -462,17 +483,40 @@ def _first_read(own_write: bool, *, postgres: bool) -> AbstractContextManager[No
     sees the caller's own acknowledged write on any replica: under the ClickHouse
     authority it reads with sequential consistency; under the Postgres authority the
     source's head answers for the write, so it reads without, inside a caller's
-    sequential scope too, and a live source with no head is read again (`_headless`)."""
+    sequential scope too, and a source no head answers for is read again: by a read of
+    rows every source with no head and every row newer than its head (`_unanswered`),
+    by a read of heads alone the live sources with no head (`_headless`)."""
     if not own_write:
         return nullcontext()
     return plain_reads() if postgres else own_write_reads()
 
 
+def _unanswered(
+    own_write: bool, newest: Mapping[str, Mapping[str, Any]], heads: Mapping[str, Any]
+) -> list[str]:
+    """The sources of a read's first statement that no head answers for, which an
+    own-write read of rows under the Postgres authority reads again with sequential
+    consistency: a source with no head, live or deleted, and one whose ClickHouse row
+    is newer than its head. A lagging replica may still show such a row erased, taken
+    back, or with a name a user erasure replaced in place, and a write under the
+    source's claim stores what it reads. A source the first statement did not find
+    stays missing. Empty for a read that is no own write."""
+    if not own_write:
+        return []
+    return [
+        uri
+        for uri, row in newest.items()
+        if uri not in heads or int(row["version"]) > int(heads[uri].row["version"])
+    ]
+
+
 def _headless(own_write: bool, live: Iterable[str], heads: Collection[str]) -> list[str]:
-    """The live sources no head backs, which an own-write read under the Postgres
-    authority reads again with sequential consistency: a lagging replica may still show
-    one erased or taken back. Without a head a source only moves toward deleted, absent
-    or an earlier row, so a stale deleted or absent answer is left as missing."""
+    """The live sources no head backs, which an own-write read of heads alone
+    (`revision_heads`, `document_heads`) under the Postgres authority reads again with
+    sequential consistency: a lagging replica may still show one erased or taken back.
+    Without a head a source only moves toward deleted, absent or an earlier row, so a
+    stale deleted or absent answer is left as missing there; the read of rows reads a
+    deleted one again too (`_unanswered`)."""
     if not own_write:
         return []
     return [uri for uri in live if uri not in heads]
@@ -553,7 +597,9 @@ class PageDocument(TypedDict):
     none, unchecked: a hit serves them through `source_fields.served`), who wrote it,
     its `metadata`, its version and content hash (which decide whether its parse record
     is current), its tags, format and source class (where its text is changed and how
-    far to trust it, for a read that has no hit to carry them), and who protected it."""
+    far to trust it, for a read that has no hit to carry them), who protected it, and its
+    text's revision, hidden spans and the passages a person shows to agents (where a
+    hit's text, when cut from that revision, sits in the text a read serves)."""
 
     namespace: str
     source_uri: str
@@ -568,6 +614,9 @@ class PageDocument(TypedDict):
     format: str
     source_class: str
     protected_by: str  # who protected it; '' for none
+    revision: int
+    hidden_json: str
+    hidden_visible: tuple[str, ...]
 
 
 async def page_documents(
@@ -586,7 +635,8 @@ async def page_documents(
         ch or _default_client(),
         "SELECT namespace, source_uri, title, source_link, "
         "JSONExtractString(metadata, 'source_modified_at') AS source_modified_at, "
-        "actor, metadata, version, content_sha256, tags, format, source_class, protected_by "
+        "actor, metadata, version, content_sha256, tags, format, source_class, protected_by, "
+        "revision, hidden_json, hidden_visible "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} "
         "AND (namespace, source_uri) IN {addresses:Array(Tuple(String, String))} "
@@ -609,6 +659,9 @@ async def page_documents(
             format=str(r.get("format") or ""),
             source_class=str(r.get("source_class") or ""),
             protected_by=str(r.get("protected_by") or ""),
+            revision=int(r.get("revision") or 0),
+            hidden_json=str(r.get("hidden_json") or ""),
+            hidden_visible=tuple(str(p) for p in r.get("hidden_visible") or ()),
         )
         for r in rows
     ]
@@ -741,14 +794,17 @@ async def protections(
 
 class StoredCopy(NamedTuple):
     """What a comparison reads of one live document under an address prefix: its
-    address, who wrote it, and the revision, link and commit its `metadata` names
-    (`source_revision`, `source_link`, `repo_commit`; '' for none)."""
+    address, who wrote it, and the revision, link, commit, creation date and path facet
+    levels its `metadata` names (`source_revision`, `source_link`, `repo_commit`,
+    `source_created_at`, `repo_path_segments`; '' for none)."""
 
     source_uri: str
     actor: str
     revision: str
     link: str
     commit: str
+    created: str = ""
+    path_segments: str = ""
 
 
 async def copies_under(
@@ -767,7 +823,9 @@ async def copies_under(
         "SELECT source_uri, actor, "
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
         "source_link AS link, "
-        "JSONExtractString(metadata, 'repo_commit') AS commit "
+        "JSONExtractString(metadata, 'repo_commit') AS commit, "
+        "JSONExtractString(metadata, 'source_created_at') AS created, "
+        "JSONExtractString(metadata, 'repo_path_segments') AS path_segments "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND startsWith(source_uri, {prefix:String}) AND source_uri > {after:String} "
@@ -782,6 +840,8 @@ async def copies_under(
             revision=str(r.get("source_revision") or ""),
             link=str(r.get("link") or ""),
             commit=str(r.get("commit") or ""),
+            created=str(r.get("created") or ""),
+            path_segments=str(r.get("path_segments") or ""),
         )
         for r in rows
     ]
@@ -1837,7 +1897,10 @@ def build_document_row(
     its own stores none (`hidden_json`, `hidden_checked`): they describe `existing`'s text.
     `content_sha256` is not settable: it is recomputed from the row's final title +
     content, the hash knowledge.add / upsert dedup on. A tombstone takes no permission
-    list: one passed `access_json` is refused.
+    list: one passed `access_json` is refused. A permission list is stored only in a
+    mirror, where each reader's own access decides: a row that holds one in any other
+    namespace, whose every reader would read it, is refused (422
+    `access_list_not_in_mirror`) before either authority's store is written.
     """
     unknown = set(fields) - (set(DOCUMENT_COLUMNS) - {"content_sha256"})
     if unknown:
@@ -1898,6 +1961,12 @@ def build_document_row(
     missing = [c for c in _REQUIRED_DOCUMENT_COLUMNS if c not in row]
     if missing:
         raise ValueError(f"build_document_row: missing {missing}")
+    if row["access_json"] and not is_mirror_name(row["namespace"]):
+        raise ValidationError(
+            f"a document with an access list is stored only in a mirror; {row['namespace']!r} "
+            "is an ordinary namespace, whose every reader would read it",
+            reason="access_list_not_in_mirror",
+        )
     row["content_sha256"] = sha256_document_text(f"{row['title']}\n{row['content']}")
     return cast(DocumentInsertRow, {c: row[c] for c in DOCUMENT_COLUMNS})
 

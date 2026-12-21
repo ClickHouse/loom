@@ -18,8 +18,6 @@ reads a default (`contract.diff`).
 
 from __future__ import annotations
 
-from typing import Final
-
 COLUMNS_READ: dict[str, dict[str, str]] = {
     "github_issues": {
         "id": "UUID",
@@ -314,31 +312,15 @@ CORE: dict[str, tuple[str, ...]] = {
     "core_incidents": ("source_id", "title", "created_at"),
 }
 
-# Tables whose `id` loom derives from `source_id` (`item_ids.legacy_id`): kind,
-# and whether a private twin kind exists (`<kind>_private`).
-DERIVED_IDS: dict[str, tuple[str, bool]] = {
-    "github_issues": ("github_issue", True),
-    "github_prs": ("github_pr", True),
-    "core_incidents": ("core_incident", False),
-    "support_cases": ("support_case", False),
+# Tables whose `id` loom derives (`mapping.table_sql`), each with the edge type its rows
+# are: an issue's or PR's id is `item_ids.item_id`, the others' the older formula
+# (`item_ids.legacy_id`).
+DERIVED_IDS: dict[str, str] = {
+    "github_issues": "github_issue",
+    "github_prs": "github_pr",
+    "core_incidents": "core_incident",
+    "support_cases": "support_case",
 }
-
-# Contract columns the feeds do not store: an existing feed table has no such column, so a
-# feed row or view that named it would fail. A feed view without `upstream_id` reads as a
-# source without it, whose ids follow `source_id`.
-FEED_DEFERRED_COLUMNS: Final = frozenset({"upstream_id"})
-
-# Contract tables and columns a submitted mapping may not name and a proposal leaves out: a
-# replica of the previous release refuses a stored mapping that names one (`mapping.parse`,
-# `mapping.check`) and so fails the source. A source's own views provide them, and a stored
-# mapping that names them is read.
-MAPPING_DEFERRED_TABLES: Final = frozenset({"item_aliases"})
-MAPPING_DEFERRED_COLUMNS: Final = frozenset({"upstream_id"})
-
-
-def feed_columns(table: str) -> dict[str, str]:
-    """`COLUMNS_READ[table]` without the columns a feed does not store."""
-    return {c: f for c, f in COLUMNS_READ[table].items() if c not in FEED_DEFERRED_COLUMNS}
 
 
 # Edge columns a mapping names that the statements never read: the two ends'
@@ -347,11 +329,9 @@ EDGE_REFS: dict[str, str] = {"from_ref": "String", "to_ref": "String"}
 
 
 def mappable_columns(table: str) -> dict[str, str]:
-    """The columns a person maps for `table` (derived ids and `MAPPING_DEFERRED_COLUMNS`
-    left out, an edge's end references added)."""
-    cols = {
-        c: f for c, f in COLUMNS_READ.get(table, {}).items() if c not in MAPPING_DEFERRED_COLUMNS
-    }
+    """The columns a person maps for `table` (derived ids left out, an edge's end
+    references added)."""
+    cols = dict(COLUMNS_READ.get(table, {}))
     if table in DERIVED_IDS:
         cols.pop("id", None)
     if table == "edges":

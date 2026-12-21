@@ -11,7 +11,7 @@ import type { SuiteCase, SuiteCaseKind, SuiteOrigin } from "../../api/suites";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { IconButton } from "../../components/IconButton";
 import { PageLink } from "../../components/PageLink";
-import { ChoiceGroup, fieldError, Unavailable } from "../../components/ui";
+import { ChoiceGroup, described, fieldError, Unavailable } from "../../components/ui";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import type { View } from "../../lib/state";
 import { caseErrors, LIMITS, originIdError, sameCase, sameOrigin, type CaseErrors } from "../../lib/suiteChanges";
@@ -66,12 +66,6 @@ export const discardTyped = (where: string) =>
     cancelLabel: "Keep editing",
     danger: true,
   });
-
-/** A field's error with its hint: both describe the input. */
-export function described(hint: string, error: ReturnType<typeof fieldError>) {
-  const ids = "aria-describedby" in error ? `${hint} ${error["aria-describedby"]}` : hint;
-  return { ...error, "aria-describedby": ids };
-}
 
 export function CaseFields({
   value,

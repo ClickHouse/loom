@@ -612,12 +612,12 @@ incomplete responses, unless the answer shows nothing ran. HTTP 408 and
 `AUTH_UNAVAILABLE` are retried on any operation. `RetryTimeouts::Always` does
 not enable nonidempotent operations.
 
-Calls do not follow redirects. An op call or a file download answered with
-status 301, 302, 303, 307 or 308 returns `Error::Api` with that status, one
-fixed message that names `base_url`, the code `HTTP_ERROR` and `retryable`
-false. No code, category, retry hint or detail is read from that response's
-body, and no part of the body or of the `Location` header is in the error.
-Retry and pacing defaults are:
+Calls do not follow redirects. An op call, `request_json`, a file upload or a
+file download answered with status 301, 302, 303, 307 or 308 returns
+`Error::Api` with that status, one fixed message that names `base_url`, the
+code `HTTP_ERROR` and `retryable` false. No code, category, retry hint or
+detail is read from that response's body, and no part of the body or of the
+`Location` header is in the error. Retry and pacing defaults are:
 
 - Up to 3 attempts on connection failures, HTTP 408 and HTTP 500–599.
   For a nonidempotent operation, only HTTP 408 and `AUTH_UNAVAILABLE`
@@ -756,9 +756,11 @@ a route takes the org, namespace and other fields it needs from them.
 
 `request` returns the whole response of a status below 400 with its status and
 headers; a redirect is returned, not followed, and is not the `Error::Api` an
-op call makes of one. `request_json` decodes the body
-as the requested type; an empty body decodes as an empty object and an invalid
-one is `Error::Protocol`. A status of 400 or higher is `Error::Api`. On a 429,
+op call makes of one. A status of 400 or higher is `Error::Api`.
+`request_json` decodes the body of a 2xx response as the requested type; an
+empty body decodes as an empty object and an invalid one is `Error::Protocol`.
+Every other status is `Error::Api`, which for a redirect holds the fixed
+message described under [Retries and logging](#retries-and-logging). On a 429,
 the SDK resends after the server's hint and within the client's pacing budget.
 On a 401, it can resend once with a changed token as described in
 [Authentication](#authentication). The HTTP transport does not retry requests. A refused HTTP/2 stream

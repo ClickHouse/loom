@@ -8,12 +8,12 @@ adds the source on the dashboard, the server CLI, HTTP and the SDKs.
 
 ## What is read
 
-| Read                                                                                                     | Never read                                             |
-| -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| Public channels of your workspace that you name and invite the app to                                    | Private channels, direct messages and group messages   |
-| Threads started in each channel from the time you add it, and those started up to `backfill_days` before | A channel you did not name, even when the app is in it |
-| Names and email addresses of members, when the app has `users:read` and `users:read.email`               | File contents                                          |
-|                                                                                                          | A channel shared with another organisation             |
+| Read                                                                                                     | Never read                                                                              |
+| -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Public channels of your workspace that you name and invite the app to                                    | Private channels, direct messages and group messages                                    |
+| Public channels the app is in whose names a follow item matches, each once its notice is confirmed       | A channel you did not name, even when the app is in it, unless a follow item matches it |
+| Threads started in each channel from the time you add it, and those started up to `backfill_days` before | File contents                                                                           |
+| Names and email addresses of members, when the app has `users:read` and `users:read.email`               | A channel shared with another organisation                                              |
 
 A thread started before a channel's window is never read, even when people reply to it
 later. The window can be widened or narrowed later
@@ -199,6 +199,97 @@ loom knowledge source update --namespace eng --name eng-slack \
 prints the notice and the command to run once it is posted, ending in
 `--members-notified`. Removing a channel needs no notice: give its link with
 `--remove-link`.
+
+## Follow channels by name
+
+A follow item reads the public channels the app is in whose names its patterns match,
+so a channel created later and joined by the app is followed without an edit. `include`
+and `exclude` each hold up to 20 patterns of 1 to 100 characters, lower case letters,
+digits, `-`, `_`, `*` (any run of characters) and `?` (one character); a channel is
+followed when an `include` pattern matches its name, or there is none, and no `exclude`
+pattern does. A source holds one follow item beside its channels, and the follow item
+counts as one of its 50 items.
+
+On the dashboard, **Add a source** and a source's **Edit items** have a **Follow
+channels** switch with an **Include** and an **Exclude** list, one pattern a line. A
+pattern the server would refuse is named before anything is sent, and so is a 50th
+channel beside the follow item on **Add a source**; a source that follows channels needs
+no channel link. Turning the switch off in **Edit items** removes the follow item. With
+the CLI:
+
+```bash
+loom knowledge source add --namespace eng --name eng-slack --kind slack \
+  --item-json '{"type": "follow", "include": ["eng-*"], "exclude": ["eng-social"]}' \
+  --credential-file app-token.txt
+```
+
+An add or an update of the follow item alone needs no `--members-notified`: nothing of a
+followed channel is read before its notice is confirmed. Each sync lists the channels
+the app is in, and a newly matched channel waits for its notice. `loom knowledge source
+list` counts the waiting channels, and `loom knowledge source inspect` names them, the
+first 100, with the command to run once the notice is posted in each:
+
+```bash
+loom knowledge source update --namespace eng --name eng-slack \
+  --confirm-channel C0456EFGH --confirm-channel C0789IJKL \
+  --notice-sha256 <hex> --members-notified
+```
+
+The confirmation is stored with the SHA-256 of the notice it was given for, and the next
+sync reads each confirmed channel from the time of its confirmation, with its
+`backfill_days`. When the notice changed since you posted it (a new retention, opt-out
+reaction or window), `--notice-sha256` refuses the run and prints the new notice, and a
+confirmation given for the old notice starts nothing. A channel already read goes on
+being read after the notice changes, as a channel you named does. A channel another
+admin confirmed first, or that left the follow item, refuses the run and the command for
+the others is printed. A channel not to be read is settled by removing the app from it,
+which drops it from the waiting list after two syncs with nothing read, or by an
+`exclude` pattern.
+
+On the dashboard, the source's details list the waiting channels to an admin of the
+namespace under **Channels waiting for their notice**, the longest waiting first and 50
+to a page, each with a checkbox and the time it began to wait; **Select all** chooses the
+channels of every page. **Confirm…** shows the notice with **Copy notice**, asks you to
+tick that the chosen channels' members were told, and confirms them in batches of 100,
+one after another, each sent with the notice's SHA-256. A notice that changed in between
+stops the run before the next batch and shows the new text to post; a channel another
+admin confirmed first leaves the selection. A reader below admin sees only how many
+channels wait, and the source's row on the Sources list reads **N waiting**.
+
+The namespace's work list names each waiting channel to an admin: `namespace.worklist`
+kind `channel_pending_notice`
+([the worklist](../features/namespaces-and-sharing.md#channels-waiting-for-their-notice-in-the-worklist)),
+counted on the Review queue badge and listed on its Other tab, and on the command line:
+
+```bash
+loom worklist --namespace eng --kind channel_pending_notice
+```
+
+A channel that waits longer than `knowledge_source_pending_notice_incident_days` puts its
+source in the org's [`ops.incidents`](../operations/monitoring.md#opsincidents) `sources`
+(`notice_waiting`), and the alert
+[`LoomSlackFollowBehind`](../operations/alerts.md#loomslackfollowbehind) fires on the
+gauge's `notice_overdue` check.
+
+A followed channel the app left, or that turned private or was deleted, stops after two
+syncs without it; one an `exclude` pattern now matches stops at once. Its copies are
+retired, and read again if the app rejoins while the confirmed notice still reads the
+same; one that was private waits for its notice again. A waiting channel an `exclude`
+pattern now matches leaves the waiting list, its count and the work list at once,
+nothing of it read, and can no longer be confirmed; `ops.incidents` and the alert follow
+at the next sync that lists every channel the app is in, or at the next confirmation. A
+waiting channel that is archived or shared with another organisation leaves the waiting
+list at the next sync, nothing of it read. Past `knowledge_source_follow_max_channels`
+(500 by default) channels a follow item reads or waits on, the rest are named on
+`inspect` and not read; the channels already read keep their places first, then the
+waiting ones, so lowering the limit leaves out a waiting channel before a read one. A
+read channel left out this way that turns private or is shared with another organisation
+has its copies removed as a read channel's are. A channel another Slack source of the
+namespace, added earlier for the same workspace, already reads is left to it. A sync
+that cannot list every channel the app is in follows no new channel and stops none; it
+goes on reading the confirmed channels it listed, and a channel it read that turned
+private or was deleted has its copies removed all the same. Over MCP a confirmation is
+refused, as it sends `members_notified`.
 
 ## Change how far back a source reads
 

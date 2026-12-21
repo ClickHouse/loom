@@ -18,6 +18,12 @@ within the entry's `fresh_s`. A bound the cache's owner keeps under the cap (a h
 share of it) drops with `evict`, which counts the same. `loom.cache.evictions` reports
 that count per name, so a rising one names the cache whose cap its working set outgrew.
 
+A read that fills an entry on a miss may hand `put` the cache's `generation`, taken
+before the read: a `pop`, `pop_where` or `clear` while the read ran may have dropped what
+it saw, so the put keeps nothing. The count is the cache's, not the key's: a drop voids the
+puts under way for every key, each of which then reads once more, so a cache passes it when
+its drops are rare beside its reads.
+
 Every cache registers itself; `clear_all()` empties them all, which is how the
 unit suite starts each test from cold caches.
 """
@@ -53,6 +59,7 @@ CACHE_NAMES = frozenset(
         "auth.attempts_over",
         "auth.device_polls",
         "auth.ended",
+        "auth.fleet_at",
         "auth.grants",
         "auth.inheriting_tokens",
         "auth.issuer_keys",
@@ -71,6 +78,7 @@ CACHE_NAMES = frozenset(
         "budget.namespace",
         "code.agent_use",
         "code.as_of",
+        "code.as_of_unread_logged",
         "code.barrels",
         "code.blame",
         "code.blame_wide",
@@ -175,13 +183,16 @@ CACHE_NAMES = frozenset(
         "knowledge.body_marks",
         "knowledge.catalog_tags",
         "knowledge.copy_stamps",
+        "knowledge.copy_stamps_changed",
         "knowledge.coverage_sources",
         "knowledge.coverage_sources_over_bound",
-        "knowledge.decision_links_fleet",
         "knowledge.index_skips",
+        "knowledge.owner_screen_policy",
         "knowledge.query_history_breakers",
         "knowledge.repo_docs",
+        "knowledge.screen_fleet",
         "knowledge.slack_people",
+        "knowledge.worker_screen_policy",
         "live.breakers",
         "live.fresh_sync_asked",
         "live.registration_heads",
@@ -218,7 +229,6 @@ CACHE_NAMES = frozenset(
         "memory.review_drops",
         "memory.scan_counts",
         "memory.scope_ended_runs",
-        "memory.scope_fleet",
         "memory.scope_merged",
         "memory.spelling_failures",
         "memory.summary_entities",
@@ -342,6 +352,7 @@ class TtlCache[K, V]:
         self.maxweight = int(maxweight)
         self.weight = 0  # the sum of `weigh` over the entries held
         self.evicted = 0  # live entries the bound dropped
+        self.generation = 0  # moved by each pop, pop_where and clear: see `put`
         self.is_voided: Callable[[K, V], bool] | None = None
         _CACHES.append(self)
 
@@ -400,12 +411,17 @@ class TtlCache[K, V]:
         ttl_s: float | None = None,
         fresh_s: float | None = None,
         started: float | None = None,
+        generation: int | None = None,
     ) -> None:
         """Store `value` for `ttl_s` seconds (the cache's TTL by default), counted from
         `started` when given: the `time.monotonic()` taken before the read the value comes
         from, so a slow read is not kept past its TTL, and one slower than it not at all.
+        Nothing is stored when `generation`, the cache's `generation` taken before that read,
+        is no longer current: a drop while the read ran may have invalidated what it saw.
         Expired or voided entries at the least recently used end leave first, then the bound
         drops from there."""
+        if generation is not None and generation != self.generation:
+            return
         now = time.monotonic()
         life = self.ttl_s if ttl_s is None else float(ttl_s)
         if started is not None:
@@ -437,6 +453,8 @@ class TtlCache[K, V]:
     def pop[D](self, key: K, default: D) -> V | D: ...
     def pop(self, key: K, default: Any = None) -> Any:
         """Drop `key`; its live value, or `default`."""
+        # Moved for an absent key too: a read that missed it may be filling it now.
+        self.generation += 1
         if key not in self._items:
             return default
         entry = self._drop(key)
@@ -450,6 +468,7 @@ class TtlCache[K, V]:
 
     def pop_where(self, drop: Callable[[K, V], bool]) -> None:
         """Drop every entry for which `drop(key, value)` is true. O(size): the cap bounds it."""
+        self.generation += 1
         for key in [k for k, e in self._items.items() if drop(k, e.value)]:
             self._drop(key)
 
@@ -460,6 +479,7 @@ class TtlCache[K, V]:
         return [k for k, e in self._items.items() if not self._gone(k, e, now) and keep(k)]
 
     def clear(self) -> None:
+        self.generation += 1
         self._items.clear()
         self.weight = 0
 

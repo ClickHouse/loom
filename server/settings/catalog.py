@@ -13,6 +13,7 @@ settings file, the default.
 from __future__ import annotations
 
 import functools
+import importlib.util
 import ipaddress
 import itertools
 import json
@@ -180,8 +181,14 @@ def _one_mailbox(raw: str) -> str:
     address in ASCII, which a relay without SMTPUTF8 takes."""
     if raw:
         header = EmailMessage()
-        header["From"] = raw  # refuses a line break
-        boxes = [a.addr_spec for a in header["From"].addresses]
+        try:
+            header["From"] = raw  # refuses a line break
+        except (IndexError, AttributeError):
+            # Python 3.12.0 to 3.12.3 raise these for a value that ends at its `@` or `<`,
+            # or whose display name ends in a `.` right before the `<`.
+            boxes = []
+        else:
+            boxes = [a.addr_spec for a in header["From"].addresses]
         if (
             len(boxes) != 1
             or "@" not in boxes[0]
@@ -369,9 +376,10 @@ class AuthSettings(BaseModel):
     # Seconds an issuer's signing keys keep verifying after their last successful fetch
     # while its JWKS cannot be fetched; past it that issuer's tokens answer 503.
     identity_provider_keys_stale_s: Annotated[float, LIVE] = Field(default=86400.0, ge=60)
-    # Seconds a process keeps an org's sign-in connection rows and token issuer rows, and the
-    # sets of orgs that have an enabled one, before it reads them again (Postgres authority
-    # only); a change made anywhere takes effect everywhere within it.
+    # Seconds a process keeps an org's sign-in connection rows and token issuer rows, the
+    # sets of orgs that have an enabled one, and the set of orgs that hold a live SCIM token
+    # of their own, before it reads them again (Postgres authority only); a change made
+    # anywhere takes effect everywhere within it.
     org_identity_cache_s: Annotated[float, LIVE] = Field(default=30.0, ge=1, le=120)
     # Orgs whose sign-in connection rows, and orgs whose token issuer rows, a process keeps
     # at once, none included; also how many identity providers' discovery documents and
@@ -917,6 +925,28 @@ class AuthSettings(BaseModel):
 _DATABASE_NAME = r"^[A-Za-z_][A-Za-z0-9_-]*$"
 # Databases a ClickHouse server or other applications on it own.
 _SHARED_DATABASES = frozenset({"default", "system", "information_schema"})
+# The settings profiles Loom writes itself: the analyst's two and the SQL surface's two
+# (server.insights.domain.analysis and .sql_surface, which settings may not import).
+LOOM_PROFILES = frozenset(
+    {"loom_analyst", "loom_analyst_caps", "loom_sql_surface", "loom_sql_surface_views"}
+)
+
+
+def _operator_profile(v: str, info: ValidationInfo) -> str:
+    """An operator profile Loom also writes would inherit itself or Loom's pins."""
+    if v in LOOM_PROFILES:
+        raise ValueError(
+            f"{info.field_name} names a settings profile Loom writes; name the operator's own "
+            "profile"
+        )
+    return v
+
+
+# An operator's ClickHouse settings profile, which Loom writes into SQL as a string
+# literal: a plain identifier, never one of Loom's own.
+OperatorProfile = Annotated[
+    str, Field(pattern=r"^[A-Za-z0-9_]{0,64}$"), AfterValidator(_operator_profile)
+]
 
 
 class ClickHouseSettings(BaseModel):
@@ -1073,7 +1103,9 @@ class ClickHouseSettings(BaseModel):
     ch_analysis_max_result_rows: int = Field(default=500, ge=1, le=10_000)
     # Bytes of result one statement may return; past it the statement fails (422).
     ch_analysis_max_result_bytes: int = Field(default=4_000_000, ge=1)
-    # Statements the analyst user runs at once across every org and replica.
+    # Statements the analyst user runs at once across every org and replica; a replica
+    # running that many, or one fewer while its probe waits for a slot, answers another call
+    # RATE_LIMITED.
     ch_analysis_max_concurrent: int = Field(default=8, ge=1, le=256)
     # Threads one statement may use (pinned as a MAX, so a statement cannot take the host).
     ch_analysis_max_threads: int = Field(default=4, ge=1, le=64)
@@ -1082,6 +1114,15 @@ class ClickHouseSettings(BaseModel):
     # Seconds between two probes of the analyst user in each web process; a problem
     # an admin fixes, or a repair a write makes, shows within one interval.
     ch_analysis_probe_interval_s: Annotated[float, LIVE] = Field(default=60.0, ge=5, le=3600)
+    # The operator's settings profile that insights.query's and the SQL surface's profiles
+    # inherit first, under Loom's pins and caps, which win. Empty = none.
+    ch_profile_analyst: OperatorProfile = ""
+    # Host of a second compute, on the same storage and access entities, for every statement
+    # run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty = LOOM_CH_HOST. Under
+    # the Postgres authority `loom migrate` splits the SQL surface's connections over both
+    # computes' replicas: run it after setting this or changing either compute's number of
+    # replicas.
+    ch_analyst_host: str = ""
 
     # --- traffic classes ---
     # JSON map {traffic class: ClickHouse settings} applied by
@@ -1714,6 +1755,31 @@ class CodeSettings(BaseModel):
     # 0 = every pod warms up before it joins, as a single workers pod should; the chart sets
     # 0 with workers.replicaCount 1 (0 to 3600).
     code_shard_forming_s: int = Field(default=300, ge=0, le=3600)
+    # Postgres mode, with workers pods: the shard group this workers pod serves ("" = the
+    # default group). A pod runs the entries whose namespace `code_shard_group_namespaces`
+    # lists in its group, by the rendezvous hash among the pods of that group. 1 to 32
+    # lower-case letters, digits, `.`, `_` or `-`. Restart-only.
+    code_shard_group: Annotated[str, Field(pattern=r"^(?:[a-z0-9][a-z0-9._-]{0,31})?$")] = ""
+    # Postgres mode, with workers pods: the code namespaces each shard group runs, a JSON
+    # object, e.g. {"heavy": ["code-loom"]}; set one value on every process. A namespace no
+    # group lists is in the default group; one listed twice, or a bad group name, is refused
+    # at startup. Restart-only.
+    code_shard_group_namespaces: Annotated[str, JsonObject] = ""
+
+    @field_validator("code_shard_group_namespaces")
+    @classmethod
+    def _check_shard_group_namespaces(cls, value: str) -> str:
+        groups = json.loads(value or "{}")
+        lists = list(groups.values())
+        if not all(isinstance(x, list) and all(isinstance(n, str) and n for n in x) for x in lists):
+            raise ValueError("a shard group lists code namespaces: non-empty strings")
+        listed = [n for names in lists for n in names]
+        if len(listed) != len(set(listed)):
+            raise ValueError("a code namespace is listed twice in the shard groups")
+        if not all(re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,31}", g) for g in groups):
+            raise ValueError("a shard group is 1 to 32 lower-case letters, digits, '.', '_' or '-'")
+        return value
+
     # TypeScript compiler-tier deltas: scip-typescript over an entry with
     # `scip_producer` "typescript" when git_head outruns scip_commit_ts. The
     # worker prepares dependencies with lifecycle scripts disabled; needs Node
@@ -2222,11 +2288,14 @@ class CodeSettings(BaseModel):
     # Reranker code.search and code.ask use when the request names none (same
     # values as the per-request `rerank`: a builtin or a name in
     # LOOM_RERANK_ENDPOINTS_JSON; rerank="none" turns it off). Empty = no default rerank.
+    # A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list
+    # fails the load; with no fastembed the server refuses to start.
     code_search_rerank_default: str = ""
     # Prose question kinds the default rerank applies to (`any` = all);
     # symbol-shaped or constrained searches are never default-reranked.
     code_search_rerank_kinds: str = "responsibility"
-    # How many fused units the default rerank reads.
+    # How many fused units the default rerank reads; builtin:local scores at most the
+    # first 30, the rest keeping their fused order.
     code_search_rerank_top: int = 20
     # Characters of each candidate shown to the default rerank (path and
     # signature first, then the body head).
@@ -2514,6 +2583,24 @@ class CodeSettings(BaseModel):
     code_egress_half_close_timeout_s: Annotated[float, LIVE] = Field(default=10.0, gt=0)
     # Seconds a repository job's egress tunnel may move no byte before it is closed.
     code_egress_idle_timeout_s: Annotated[float, LIVE] = Field(default=300.0, gt=0)
+    # Comma-separated hostnames or IP literals, no port, that a repository job's egress tunnel
+    # may reach on a loopback or private address, such as a self-hosted git server or package
+    # registry (never a link-local or instance-metadata address); "" = none. The tunnel's
+    # ports still apply.
+    code_egress_private_hosts: str = ""
+
+    def code_egress_private_host_set(self) -> frozenset[str]:
+        return ascii_host_set(self.code_egress_private_hosts)
+
+    @model_validator(mode="after")
+    def _check_egress_private_hosts(self) -> CodeSettings:
+        refusal = host_list_refusal(
+            "LOOM_CODE_EGRESS_PRIVATE_HOSTS", self.code_egress_private_hosts
+        )
+        if refusal:
+            raise ValueError(refusal)
+        return self
+
     # Seconds a repository job's connection waits for a free egress tunnel slot.
     code_egress_slot_wait_s: Annotated[float, LIVE] = Field(default=5.0, gt=0)
     # Seconds one embed-recovery pass may spend chaining scans before it stops for the
@@ -2605,6 +2692,11 @@ class ErasureSettings(BaseModel):
     # People one namespace keeps out at most (erasures refused at it, writes stopped past it);
     # each sync turn in flight holds the list: about 125 MiB at 10,000 and 620 MiB at 50,000.
     erasure_keep_out_max_entries: Annotated[int, LIVE] = Field(default=10_000, ge=1_000, le=50_000)
+    # Namespaces with meetings or chats an org-wide person preview accepts, counted over the
+    # requester's view; more are refused 422 preview_org_too_large.
+    erasure_preview_org_max_namespaces: Annotated[int, LIVE] = Field(
+        default=100_000, ge=10_000, le=1_000_000
+    )
 
     # ---- org deletion ----
     # Days after an org's suspension before org.delete may delete it; `immediate` with a
@@ -2912,8 +3004,13 @@ class KnowledgeSettings(BaseModel):
     # Reranker knowledge.search uses when the request names none (same values as the
     # per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON;
     # rerank="none" turns it off for a call). Empty = no default rerank.
+    # A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list
+    # fails the load; a live change naming one is refused, and a stored override a replica
+    # cannot run is ignored there. With no fastembed the server refuses to start, and a
+    # live change to builtin:local is logged once as not used.
     knowledge_search_rerank_default: Annotated[str, LIVE] = ""
-    # How many fused hits a rerank reads (the legs fetch at least this many).
+    # How many fused hits a rerank reads (the legs fetch at least this many);
+    # builtin:local scores at most the first 30, the rest keeping their fused order.
     knowledge_search_rerank_top: Annotated[int, LIVE] = Field(default=30, ge=2, le=100)
     # Characters of each hit a reranker reads: its context (title, description,
     # breadcrumb; at most half), then the chunk text. builtin:cohere reads at most 1024.
@@ -2922,6 +3019,13 @@ class KnowledgeSettings(BaseModel):
     )
     # Seconds a knowledge.search waits on its reranker before it keeps the fused order.
     knowledge_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
+    # How many passage authors, 1 to 200, a search hit's `locator.authors` lists;
+    # `locator.authors_total` counts them all.
+    knowledge_hit_authors_max: Annotated[int, LIVE] = Field(default=20, ge=1, le=200)
+    # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
+    # source's or namespace's hit score by; a namespace's archived_down_rank_factor
+    # overrides it for its hits.
+    search_archived_down_rank_factor: Annotated[float, LIVE] = Field(default=0.5, ge=0.0, le=1.0)
     # Merges keep loom.chunks' two text indexes (true) or leave both out, so literal filters
     # scan merged parts (false). Applied by `loom migrate`; set it the same on every process.
     knowledge_text_index_merges: bool = False
@@ -3061,6 +3165,19 @@ class KnowledgeSettings(BaseModel):
     # goes first.
     knowledge_query_history_max_breakers: int = Field(default=1000, ge=1, le=100000)
 
+    # ---- knowledge reports ----
+    # Under the Postgres authority, the most reports a list, fold or reported-targets count
+    # reads; past it the answer says so (truncated, too_large). A list or fold at an address
+    # named without its kind reads up to this many of each kind, then keeps this many.
+    # ClickHouse-only reads all.
+    knowledge_reports_scan_cap: Annotated[int, LIVE] = Field(default=20_000, ge=1)
+
+    # ---- knowledge corrections ----
+    # Under the Postgres authority, the most corrections one page of knowledge.corrections.list
+    # reads from its index before it applies the other filters; a page it cuts short holds
+    # fewer rows with a next_cursor. ClickHouse-only reads the namespace whole.
+    knowledge_corrections_scan_cap: Annotated[int, LIVE] = Field(default=20_000, ge=1)
+
     # ---- chunking ----
     # Tokens of the serving embedder in one window of a prose document, context included;
     # at most the embedder's limit less 10% (docs/architecture/chunking.md).
@@ -3086,10 +3203,14 @@ class KnowledgeSettings(BaseModel):
     # Seconds a no-row source's chunks must have aged before a delete retires them (a first
     # write's are younger); never less than an ingest pass plus 5 minutes of clock skew.
     knowledge_orphan_chunk_min_age_seconds: int = Field(default=3600, ge=60)
+    # What a document write does with a credential-shaped value in its text when its source
+    # sets no secret policy: redact masks it, hold seals it apart and leaves a placeholder that
+    # agent reads never serve, refuse stores no such document.
+    knowledge_secret_policy_default: Annotated[Literal["redact", "hold", "refuse"], LIVE] = "redact"
 
     # ---- server-side ingestion (knowledge.upload, knowledge.ingest) ----
-    # Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is
-    # refused with 413 before any of it is stored.
+    # Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with
+    # 413 before any of it is stored. A replica holds about five times this in memory at once.
     knowledge_upload_max_bytes: Annotated[int, LIVE] = Field(default=64 * 1024 * 1024, ge=1)
     # Seconds an upload stays ingestible; the originals sweep keeps its bytes
     # until then, and knowledge.ingest refuses it after.
@@ -3114,6 +3235,37 @@ class KnowledgeSettings(BaseModel):
     # Confidence (0 to 1) below which an uploaded transcript's words or turns are reported as
     # low confidence beside the text; marks are made when the transcript is stored.
     knowledge_transcript_low_confidence: Annotated[float, LIVE] = Field(default=0.6, ge=0.0, le=1.0)
+    # Longest audio or video a job transcribes, in seconds; longer fails too_long. The bound
+    # that holds is the lower of this and the transcriber's max_media_seconds.
+    knowledge_stt_max_media_seconds: Annotated[int, LIVE] = Field(default=14_400, ge=60, le=43_200)
+    # Largest audio or video a job transcribes, in bytes; larger fails too_large before the
+    # call. An upload is bound first by knowledge_upload_max_bytes.
+    knowledge_stt_max_media_bytes: Annotated[int, LIVE] = Field(
+        default=2 * 1024**3, ge=1024**2, le=16 * 1024**3
+    )
+    # Transcription calls running at once across the deployment; more jobs wait their turn.
+    knowledge_stt_jobs_in_flight: Annotated[int, LIVE] = Field(default=2, ge=1, le=64)
+    # A call's deadline: the longest media transcribed times this, plus 300 s; a call past
+    # it is cut and retried.
+    knowledge_stt_timeout_factor: Annotated[float, LIVE] = Field(default=1.0, ge=0.1, le=4.0)
+    # Audio seconds one namespace may transcribe in any 24 hours; past it jobs wait
+    # over_quota, and 0 transcribes nothing.
+    knowledge_stt_daily_audio_seconds: Annotated[int, LIVE] = Field(
+        default=86_400, ge=0, le=8_640_000
+    )
+    # Share of a namespace's daily spend cap transcription may use; past it jobs wait
+    # over_budget.
+    knowledge_stt_cap_share: Annotated[float, LIVE] = Field(default=0.5, ge=0.0, le=1.0)
+    # USD per audio minute of a remote transcription route; unset, a remote route is not
+    # called and its jobs fail stt_unpriced.
+    knowledge_stt_price_per_minute_usd: Annotated[float | None, LIVE] = Field(default=None, ge=0.0)
+    # The worker that transcribes audio and video jobs, beside the ingest worker.
+    knowledge_transcribe_enabled: bool = True
+    # Seconds between transcribe passes, and between the fills of a running pass.
+    knowledge_transcribe_interval_seconds: int = Field(default=5, ge=1)
+    # Seconds between transcribe passes when the last one started no call, and between the
+    # fills of a running pass once one found nothing to start.
+    knowledge_transcribe_idle_interval_seconds: int = Field(default=30, ge=1)
     # Days a mail reply and the message it answers may lie apart, in either order, and
     # still share a thread; a reply further apart starts a thread of its own. A thread whose
     # messages span more continues in a further document from the first message past it.
@@ -3296,6 +3448,18 @@ class KnowledgeSettings(BaseModel):
     # Mirrored reads require a complete listing and group observation within this
     # many seconds; missing or older evidence admits nobody.
     knowledge_source_acl_stale_seconds: int = Field(default=3600, ge=1)
+    # Most seconds a source assigned to a worker with mirrored access may trust a copy's
+    # access list after the worker read it. A larger permission_lag_bound_s is refused,
+    # and one stored above this is read as this value until it is raised again. Below
+    # twice knowledge_source_sync_interval_seconds, the least bound, every bound is
+    # refused. A runtime override of it is set by a platform admin and journalled:
+    # raising it widens.
+    knowledge_source_permission_lag_max_seconds: Annotated[int, LIVE] = Field(
+        default=21_600, ge=60, le=604_800
+    )
+    # Most aliases (extra email addresses an org admin enters for a person) one person holds,
+    # pending and verified together; an alias past it is refused.
+    knowledge_identity_alias_max_per_person: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
     # Maximum team and member rows read for one project's complete permission list.
     # A larger list refuses publication rather than granting from a partial page.
     knowledge_source_acl_max_entries: int = Field(default=10000, ge=1)
@@ -3315,6 +3479,10 @@ class KnowledgeSettings(BaseModel):
     # request started that wrote and retired nothing keeps a change notification from
     # starting the source's next turn for this long.
     knowledge_source_sync_interval_seconds: int = Field(default=900, ge=60)
+    # A source is behind once its last sync is older than its sync interval times this
+    # factor: a read's coverage, the catalogue card's state and its content clock all read
+    # that one bound.
+    knowledge_source_age_objective_factor: Annotated[float, LIVE] = Field(default=3.0, ge=1, le=100)
     # Seconds between passes that found no source to sync; one idle sleep plus one
     # pass stays under three intervals, so the worker never reads as stalled.
     knowledge_source_sync_idle_interval_seconds: int = Field(default=1800, ge=60)
@@ -3371,6 +3539,11 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_worker_copy_withhold_seconds: Annotated[int, LIVE] = Field(
         default=129600, ge=3600
     )
+    # Seconds a source's deletion clock (its last complete listing) may age before its
+    # catalogue card reads it behind, and at twice this, for a source shown to every reader
+    # of its namespace, `ops.incidents` lists a `source_contract` incident. A longer bound a
+    # source declares is clamped to it. Serving does not change.
+    knowledge_source_deletion_lag_max_seconds: Annotated[int, LIVE] = Field(default=259200, ge=3600)
     # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
     # turn tries no new file, notes how many as `too_many_documents`, and still updates
     # and retires. No upper bound: a sync turn's reads of a source's stored copies are
@@ -3398,6 +3571,14 @@ class KnowledgeSettings(BaseModel):
     # Days a Slack source's token may stay revoked before its copies are deleted for good;
     # a rotation before then deletes nothing.
     knowledge_source_revoked_purge_days: Annotated[int, LIVE] = Field(default=10, ge=1, le=14)
+    # The channels one Slack follow item reads or waits on; past it the rest are named
+    # (follow_capped) and not read, the copies of one read before kept.
+    knowledge_source_follow_max_channels: Annotated[int, LIVE] = Field(default=500, ge=1, le=5000)
+    # Days a followed Slack channel may wait for its notice before ops.incidents names its
+    # source and the Slack follow gauge's notice_overdue check rises above 0.
+    knowledge_source_pending_notice_incident_days: Annotated[int, LIVE] = Field(
+        default=3, ge=1, le=30
+    )
 
     # Phrases a source or item description on a source card may not contain,
     # comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an
@@ -3565,6 +3746,9 @@ class LiveSettings(BaseModel):
     # read unavailable: registration_refused and live.source.list shows it stale. At least
     # live_registration_recheck_s.
     live_registration_check_max_age_s: Annotated[int, LIVE] = Field(default=7200, ge=60)
+    # The operator's settings profile a live ClickHouse registration's user must have
+    # enabled, else its checklist refuses it. Empty = none.
+    ch_profile_live: OperatorProfile = ""
 
     def live_private_host_set(self) -> frozenset[str]:
         return ascii_host_set(self.live_private_hosts)
@@ -3591,8 +3775,9 @@ class LiveSettings(BaseModel):
 class McpSettings(BaseModel):
     """The MCP transport: tool listing, lean results, session runs."""
 
-    # loom_search drops knowledge hits below this cosine similarity (the
-    # conversation leg's floor, applied to the knowledge leg).
+    # loom_search's default floor: a knowledge hit under this cosine similarity is left
+    # out when the request sets no `min_similarity`. A literal match (under `literal:
+    # "auto"`, a words or key match too) is kept at any similarity.
     mcp_loom_search_knowledge_min_similarity: float = 0.30
     # loom_search's profile leg: sections the words missed pass by cosine
     # against `label\nvalue` at this hard floor. 0 = lexical only.
@@ -3606,6 +3791,11 @@ class McpSettings(BaseModel):
     # Seconds loom_search's tracker leg (similar issues and PRs) may take before
     # the answer goes without it.
     mcp_loom_search_tracker_timeout_s: Annotated[float, LIVE] = Field(default=3.0, gt=0)
+    # Most characters one MCP tool reply holds (8,000 to 1,000,000); `reply_chars` only
+    # lowers it. Common MCP clients move a text over 50,000 characters to a file, and the
+    # Codex config `loom install` writes allows a tool reply about 25,000 tokens, so it cuts
+    # a reply past about 100,000 characters.
+    mcp_reply_max_chars: Annotated[int, LIVE] = Field(default=48_000, ge=8_000, le=1_000_000)
 
     # Sub-floor rows in loom_search: "drop" serves only what clears the floor;
     # "readmit" (the memory.search default) pads top_k with below-threshold
@@ -4815,8 +5005,9 @@ class MemorySearchSettings(BaseModel):
     # person holds, so it bounds a runaway sweep rather than trimming normal ones.
     memory_search_fanout_max_namespaces: Annotated[int, LIVE] = Field(default=32, ge=1)
     # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
-    # builtin:cohere or builtin:openai) may take to answer, connect included; past it the
-    # search keeps its input order and says so in `degraded`.
+    # builtin:cohere, builtin:openai or builtin:local) may take to answer, connect
+    # included; past it the search keeps its input order and says so in `degraded`. It
+    # also bounds builtin:local for code.search.
     memory_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
     # Places a memory or knowledge search hit moves down within the served results when
     # its linked code (or a knowledge hit's section's described code) changed, was not
@@ -4862,7 +5053,8 @@ class MemorySearchSettings(BaseModel):
     memory_search_pool_multiplier_standard: Annotated[int, LIVE] = 3
     # Rerank gets the widest pool: a reranker only reorders what the first
     # stage surfaced (measured: items it should promote sat at rank 11-30).
-    # Affects rerank-enabled searches only.
+    # Affects rerank-enabled searches only; builtin:local scores at most the first 30,
+    # the rest keeping their fused order.
     memory_search_pool_multiplier_rerank: Annotated[int, LIVE] = 6
     # A deep-budget search's pool multiplier (the budget class `deep`).
     memory_search_pool_multiplier_deep: Annotated[int, LIVE] = 5
@@ -5258,6 +5450,18 @@ LOCAL_EMBEDDING_MODELS: dict[str, tuple[str, int]] = {
 }
 DEFAULT_LOCAL_EMBEDDING_MODEL = "bge-small"
 
+# `builtin:local:<alias>` cross-encoder rerankers: alias -> fastembed's model name.
+# `builtin:local` alone is DEFAULT_LOCAL_RERANK_MODEL.
+LOCAL_RERANK_MODELS: dict[str, str] = {
+    "jina-v1-tiny": "jinaai/jina-reranker-v1-tiny-en",
+    "jina-v1-turbo": "jinaai/jina-reranker-v1-turbo-en",
+}
+DEFAULT_LOCAL_RERANK_MODEL = "jina-v1-tiny"
+
+
+def _comma_list(value: str) -> tuple[str, ...]:
+    return tuple(a for a in (s.strip() for s in value.split(",")) if a)
+
 
 class ModelSettings(BaseModel):
     """Models: which model does each job.
@@ -5294,13 +5498,33 @@ class ModelSettings(BaseModel):
     # network or key; production uses text-embedding-3-* (OPENAI_API_KEY). Change
     # it together with `embedding_dim`; a new embedding space needs a full re-embed.
     embedding_model: str = "fake-ngram-3072"
-    # Where `local` models live (relative: under the working directory), one directory per
-    # alias and revision; a missing file is fetched there. The image sets it by env.
+    # Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live
+    # (relative: under the working directory), one directory per alias and revision; a
+    # missing file is fetched there. The image sets it by env.
     local_embedding_model_dir: str = "var/models"
+    # The `builtin:local` aliases this deployment serves, comma-separated (jina-v1-tiny,
+    # jina-v1-turbo); a name outside it is refused, and "" turns builtin:local off.
+    local_rerankers: str = DEFAULT_LOCAL_RERANK_MODEL
     # Texts per local ONNX inference batch; smaller values reduce peak memory.
     # Every input is still embedded, in order; this does not limit input count or length.
     # `loom code backfill --embed` embeds one text per inference whatever this says.
     local_embedding_batch_size: int = Field(default=16, ge=1)
+
+    @field_validator("local_rerankers")
+    @classmethod
+    def _check_local_rerankers(cls, value: str) -> str:
+        """Only a pinned alias may be served: its files are known by sha256."""
+        unknown = [a for a in _comma_list(value) if a not in LOCAL_RERANK_MODELS]
+        if unknown:
+            raise ValueError(
+                f"LOOM_LOCAL_RERANKERS names {', '.join(map(repr, unknown))}: builtin:local "
+                f"takes {', '.join(sorted(LOCAL_RERANK_MODELS))}"
+            )
+        return value
+
+    def local_reranker_aliases(self) -> tuple[str, ...]:
+        """`local_rerankers` as its aliases, in order."""
+        return _comma_list(self.local_rerankers)
 
     # --- memory -----------------------------------------------------------------
     # memory.ask synthesis (the strong tier when the cascade is on).
@@ -5422,11 +5646,12 @@ class NamespaceSettings(BaseModel):
     # A principal's first write into a namespace with no loom.namespaces row
     # inserts one: owner = the person whose own token wrote (none on a name
     # already in use, for a service account's or delegated token, or from a token
-    # of another org), `kind = 'bench'` under a bench prefix,
-    # `retention_days = 0` (never a TTL). No ALTER. A first write into a new name
-    # of another alphabet than lowercase letters, digits and hyphens, with no rows
-    # stored under it, answers 422; with this off, a write registers nothing, so
-    # that refusal does not apply.
+    # of another org; on a single-user server, a write without a token names the
+    # single user, granted admin), `kind = 'bench'` under a bench prefix for a
+    # token's write (never without one), `retention_days = 0` (never a TTL). No
+    # ALTER. A first write into a new name of another alphabet than lowercase
+    # letters, digits and hyphens, with no rows stored under it, answers 422; with
+    # this off, a write registers nothing, so that refusal does not apply.
     namespace_autoregister_enabled: bool = True
     # Op-name prefixes the auto-register hook ignores: ops on a namespace
     # rather than into it, the code plane (registers `kind = 'code'` itself),
@@ -5436,8 +5661,8 @@ class NamespaceSettings(BaseModel):
         "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship."
     )
     # Comma-separated name prefixes of throwaway harness namespaces: stamped
-    # `kind = 'bench'` by `namespace.register` (when no kind is given) and
-    # auto-register, and scanned by `namespaces-gc`.
+    # `kind = 'bench'` by `namespace.register` (when no kind is given) and a
+    # token's first write, and scanned by `namespaces-gc`.
     namespace_bench_prefixes: str = (
         "lme-,mb-,td-,locomo-,kcurve-,wpath-,bench-,ma-verbatim-,mab-,musique-"
     )
@@ -5966,6 +6191,68 @@ def is_builtin_cohere(name: str) -> bool:
     return name == BUILTIN_COHERE or name.startswith(BUILTIN_COHERE + ":")
 
 
+# The rerank choice that runs a pinned cross-encoder in the server process, optionally
+# `:<alias>` of LOCAL_RERANK_MODELS.
+BUILTIN_LOCAL = "builtin:local"
+
+
+def _local_rerank_named(name: str) -> str | None:
+    """The alias `builtin:local[:<alias>]` names, pinned or not ("" names the default);
+    None for a name that is not `builtin:local` or `builtin:local:<...>`."""
+    if name == BUILTIN_LOCAL:
+        return DEFAULT_LOCAL_RERANK_MODEL
+    if not name.startswith(BUILTIN_LOCAL + ":"):
+        return None
+    return name.removeprefix(BUILTIN_LOCAL + ":").strip() or DEFAULT_LOCAL_RERANK_MODEL
+
+
+def local_rerank_alias(name: str) -> str | None:
+    """The pinned alias `builtin:local[:<alias>]` names; None for an alias that is not
+    pinned and for any other name."""
+    alias = _local_rerank_named(name)
+    return alias if alias in LOCAL_RERANK_MODELS else None
+
+
+def fastembed_installed() -> bool:
+    """Whether fastembed, the `local-embedder` extra, is importable here; nothing imported."""
+    return importlib.util.find_spec("fastembed") is not None
+
+
+def local_rerank_unserved(alias: str, served: tuple[str, ...], *, package: bool = True) -> str:
+    """Why the pinned `alias` is not served here: `served` (`local_rerankers`) does not
+    list it, or, with `package`, fastembed (the `local-embedder` extra) is missing. ""
+    when it is."""
+    if not served:
+        return "builtin:local is off here: LOOM_LOCAL_RERANKERS is empty"
+    if alias not in served:
+        return (
+            f"builtin:local:{alias} is not served here: "
+            f"LOOM_LOCAL_RERANKERS lists {', '.join(served)}"
+        )
+    if package and not fastembed_installed():
+        return (
+            "builtin:local needs the fastembed package, which this install lacks: "
+            "install the server with the local-embedder extra"
+        )
+    return ""
+
+
+def local_rerank_refusal(name: str, served: tuple[str, ...], *, package: bool = True) -> str:
+    """Why `builtin:local[:<alias>]` cannot rerank on this install: an alias that is not
+    pinned, one `served` (`local_rerankers`) does not list, or, with `package`, no
+    fastembed (the `local-embedder` extra). "" when it can, and for any name that is not
+    `builtin:local[:<...>]`."""
+    alias = _local_rerank_named(name)
+    if alias is None:
+        return ""
+    if alias not in LOCAL_RERANK_MODELS:
+        return (
+            f"unknown local reranker {alias!r}: builtin:local takes "
+            f"{', '.join(sorted(LOCAL_RERANK_MODELS))} (default {DEFAULT_LOCAL_RERANK_MODEL})"
+        )
+    return local_rerank_unserved(alias, served, package=package)
+
+
 # A configured rerank endpoint's name: what a request or a namespace sends instead of a URL.
 RERANK_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
@@ -6284,6 +6571,9 @@ class ProviderSettings(ModelSettings):
     # explicit, else the evidence ("LOOM_LLM_MODEL=…", "OPENAI_API_KEY is set",
     # "nothing set"). Read through `llm_provider_source()`; not an env var.
     _llm_provider_source: str = PrivateAttr(default="LOOM_LLM_PROVIDER")
+    # A dashboard embedder can be in force while the LLM still follows the environment.
+    _dashboard_embedding: bool = PrivateAttr(default=False)
+    _dashboard_local_llm_root: str = PrivateAttr(default="")
     # Fields the env left unset and load filled in (the LLM pair, a local
     # model's width): assigning them marks them set, but they are not the env's.
     _inferred_fields: frozenset[str] = PrivateAttr(default=frozenset())
@@ -6584,6 +6874,19 @@ class ProviderSettings(ModelSettings):
     # restricted content; '{}' allows none beyond loopback.
     model_endpoint_insecure_allowed: Annotated[str, JsonObject, InsecureAllowedMap, LIVE] = "{}"
 
+    def local_llm_root(self) -> str:
+        """The server for model jobs. Ask AI keeps the deployment's live endpoint."""
+        return self._dashboard_local_llm_root or self.local_llm_base_url
+
+    def local_llm_allowed(self, url: str) -> bool:
+        """A local server set in the dashboard needs a host exception outside loopback."""
+        from server.core.hosts import is_loopback_host
+
+        host = url_host(url)
+        return is_loopback_host(host) or host in parse_insecure_allowed(
+            self.model_endpoint_insecure_allowed
+        )
+
     def model_endpoints(self) -> list[tuple[str, str]]:
         """(setting, URL) of every model endpoint these settings configure that carries
         tenant content: the API roots (`_model_roots`) and each rerank endpoint as
@@ -6591,8 +6894,12 @@ class ProviderSettings(ModelSettings):
         counts while it is the provider of model calls or of the assistant, which sends
         every turn there. Name an endpoint by its setting, never its URL, which can carry a
         credential."""
-        local = "local" in (self.llm_provider, self.assistant_provider)
+        local = self.assistant_provider == "local" or (
+            self.llm_provider == "local" and not self._dashboard_local_llm_root
+        )
         out = _model_roots(self.model_dump(include=set(_GATEWAY_CHECKED)), local=local)
+        if self._dashboard_local_llm_root:
+            out.append(("Models & keys", self._dashboard_local_llm_root))
         for name, url in self.rerank_endpoint_map().items():
             out.append((f"rerank_endpoints_json[{name}]", url))
         return out
@@ -6613,7 +6920,9 @@ class ProviderSettings(ModelSettings):
         host = url_host(url)
         return "" if host in self.gateway_hosts() else host or "(none)"
 
-    def gateway_refusal(self, changes: Mapping[str, Any] | None = None) -> str:
+    def gateway_refusal(
+        self, changes: Mapping[str, Any] | None = None, *, local_llm_root: str = ""
+    ) -> str:
         """Why these settings, with `changes` (a dashboard configuration) over
         them, would send a model call off the gateway; "" when none would."""
         why = self.gateway_required_by()
@@ -6622,6 +6931,8 @@ class ProviderSettings(ModelSettings):
         if not self.gateway_hosts():
             return f"{why} needs LOOM_INFERENCE_GATEWAY_HOSTS, the hosts model calls may go to"
         saved = dict(changes or {})
+        if local_llm_root:
+            saved["local_llm_base_url"] = local_llm_root
         v = self.model_dump(include=set(_GATEWAY_CHECKED)) | saved
         if v["llm_provider"] == "bedrock":
             return f"{why} refuses native Bedrock: use the inference gateway"
@@ -6632,7 +6943,13 @@ class ProviderSettings(ModelSettings):
         for field, url in _model_roots(v, local=v["llm_provider"] == "local"):
             host = self.off_gateway(url)
             if host:
-                what = "the saved embedding base URL" if field in saved else f"LOOM_{field.upper()}"
+                what = f"LOOM_{field.upper()}"
+                if field in saved:
+                    what = (
+                        "the saved local LLM base URL"
+                        if field == "local_llm_base_url"
+                        else "the saved embedding base URL"
+                    )
                 return f"{why} needs {what} at a host in LOOM_INFERENCE_GATEWAY_HOSTS, not {host}"
         host = self.off_gateway(v["inference_token_url"]) if v["inference_token_url"] else ""
         if host:
@@ -6672,14 +6989,17 @@ class ProviderSettings(ModelSettings):
         return "LOOM_INFERENCE_GATEWAY_REQUIRED" if self.inference_gateway_required else ""
 
     @model_validator(mode="after")
-    def _check_gateway_hosts(self) -> ProviderSettings:
+    def _check_gateway_hosts(self, info: ValidationInfo) -> ProviderSettings:
         """Every gateway host is a bare hostname, and with the gateway required
         every address Loom sends model calls to is one of them (the senders
         refuse any other too, and follow no redirect to one)."""
         refusal = host_list_refusal("LOOM_INFERENCE_GATEWAY_HOSTS", self.inference_gateway_hosts)
         if refusal:
             raise ValueError(refusal)
-        refusal = self.gateway_refusal()
+        # A live settings check rebuilds the settings from their public fields.
+        # The saved job endpoint is private and independent of the assistant's URL.
+        root = (info.context or {}).get("dashboard_local_llm_root", "")
+        refusal = self.gateway_refusal(local_llm_root=root)
         if refusal:
             raise ValueError(refusal)
         return self
@@ -7006,7 +7326,9 @@ class RuntimeSettings(BaseModel):
     # Idle connections each shared outbound HTTP client keeps for reuse.
     http_client_max_keepalive_connections: int = Field(default=20, ge=0)
     # Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a
-    # .suffix (a domain and its subdomains) or a CIDR; endpoint settings' URL hosts are listed too.
+    # .suffix (a domain and its subdomains) or a CIDR. Endpoint settings' URL hosts are listed
+    # too, and an approved live source's hosts are listed for its org's live calls, even once
+    # removed here.
     outbound_hosts_allowlist: Annotated[str, LIVE] = ""
     # off: no check. report: a call to an unlisted host is logged and sent. enforce: it is
     # refused (EGRESS_REFUSED); needs a list, and waits until every process runs the check.
@@ -7249,10 +7571,8 @@ class StorageSettings(BaseModel):
     # document source write's lock, on a session kept idle up to 5 minutes; a regression
     # suite write; the capacity read) and a CLI command's work at once; more wait.
     pg_dedicated_max_sessions: int = Field(default=4, ge=1)
-    # Postgres sessions a process opens outside the pool for work with no statement
-    # timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy
-    # and its census count, the boot migration, a pre-copy pass's lock) at once; more
-    # wait.
+    # Postgres sessions a process opens outside the pool for work the pool's statement
+    # timeout would cut short (docs/operations/postgres.md lists them) at once; more wait.
     pg_dedicated_long_max_sessions: int = Field(default=1, ge=1)
     # pg_pool_max_size of the workers child this process starts (server/workers/child.py):
     # 0 = this process's own, else at least 2.
@@ -7272,6 +7592,20 @@ class StorageSettings(BaseModel):
     # ADMISSION_CONTENDED; memory.consolidate and a background writer leave the keys for
     # their next pass.
     pg_admission_rounds: int = Field(default=3, ge=1)
+    # Under the Postgres authority, the connection limit of the SQL surface's Postgres role
+    # for the whole cell: each session lives for one read of a grant source by a SQL user's
+    # query. Changed by the next `loom migrate`.
+    sql_surface_pg_connections: int = Field(default=32, ge=2)
+    # host:port at which ClickHouse reaches Postgres for the SQL surface; "" = LOOM_PG_DSN's
+    # host and port.
+    sql_surface_pg_host: str = ""
+    # Password of the SQL surface's Postgres role when an admin set it up, because Loom's
+    # own role cannot create roles, or lacks the ADMIN option on the role that exists; Loom
+    # then never alters that role. "" = Loom makes or alters the role itself.
+    sql_surface_pg_password: str = ""
+    # PEM of the CA that signed Postgres's certificate, for ClickHouse's connection; "" =
+    # the file LOOM_PG_DSN's sslrootcert names.
+    sql_surface_pg_ca_pem: str = ""
     # Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a
     # ClickHouse send, an intake check, a shared-row write, the digest) or a
     # `memory.redact` waits for any one lock before answering a retryable 503, so a long
@@ -7339,11 +7673,12 @@ class StorageSettings(BaseModel):
     # lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it
     # answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows
     # of its own for, and how long a knowledge write holds its document's delivery, a
-    # session digest its delivery rows, and a shared copy's promotion, demote or vector
-    # repair its `shared.publish` job for its own send (a demote adds its wait for the sends
-    # it scrubbed; a promotion or demote whose send outlasts the lease answers
-    # PUBLICATION_PENDING). At least 5, so a memory write waits at least 5 seconds before it
-    # answers PUBLICATION_PENDING.
+    # session digest its delivery rows, a shared copy's promotion, demote or vector repair
+    # its `shared.publish` job, and a record write or retirement its `record.publish` job,
+    # for its own send (a demote adds its wait for the sends it scrubbed; a promotion,
+    # demote or record write whose send outlasts the lease answers PUBLICATION_PENDING). At
+    # least 5, so a memory write waits at least 5 seconds before it answers
+    # PUBLICATION_PENDING.
     pg_publish_lease_seconds: int = Field(default=5, ge=5)
     # Seconds the knowledge delivery worker holds a knowledge document's delivery, and a
     # security mirror's sender its claimed rows, before another may take them; also the
@@ -7486,15 +7821,26 @@ class StorageSettings(BaseModel):
         return v
 
 
+def _upper_bound(model: type[BaseModel], field: str) -> int:
+    """The `le` bound `field` of `model` declares."""
+    from annotated_types import Le
+
+    bound: Any = next(m.le for m in model.model_fields[field].metadata if isinstance(m, Le))
+    return int(bound)
+
+
 def retention_cache_cap_s() -> int:
     """The longest a writer may keep a retention stamp it read: the upper bound of
     `namespace_retention_cache_ttl_s`, whatever its value now. A restamp's eligibility
     delay counts on it."""
-    from annotated_types import Le
+    return _upper_bound(StorageSettings, "namespace_retention_cache_ttl_s")
 
-    field = StorageSettings.model_fields["namespace_retention_cache_ttl_s"]
-    bound: Any = next(m.le for m in field.metadata if isinstance(m, Le))
-    return int(bound)
+
+def alias_max_cap() -> int:
+    """The most aliases one person can hold: the upper bound of
+    `knowledge_identity_alias_max_per_person`, whatever its value now, since lowering the
+    setting keeps the aliases held past it. A read of a tie's aliases is bounded by it."""
+    return _upper_bound(KnowledgeSettings, "knowledge_identity_alias_max_per_person")
 
 
 # ===== Task ===================================================================
@@ -8182,6 +8528,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # as namespace.register's `document_rules` shape. Not measured.
     "collection.document_rules_set": 150,
     "collection.list": 80,
+    # A settings write: the fleet's schema versions when a lifecycle field is sent, the
+    # account lock, the row read and one insert. Not measured.
+    "collection.settings_set": 800,
     "collection.move": 80,
     "conflicts.allowlist_list": 80,
     "conflicts.allowlist_remove": 80,
@@ -8366,12 +8715,25 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "instance.transfer.delete": 200,
     "instance.bundle.put_part": 2000,
     "instance.bundle.get_part": 2000,
+    # The registry, the mirror and the item's rows, then for one item the person's
+    # directory rows, the namespace's classification and repository entry, the grant, the
+    # org's admin rows, and each copy's listing, registration, memberships and list owner:
+    # keyed reads, each with sequential consistency.
+    "knowledge.access.explain": 1000,
     # The source's claim (three Keeper round trips) and the head read again under it add
     # about 30 ms, 65 ms at p99, on a single-node ClickHouse
     # (tests/integration/test_source_claim_cost.py); the same holds for upsert and delete.
     "knowledge.add": 115,
     "knowledge.bulk_add": 2000,
     "knowledge.bulk_delete": 500,
+    # Per namespace read: the registry, the cards, the sync states, the copies' state rows
+    # and the newest stats generation, keyed reads of the key's prefix; a mirrored source
+    # adds the mirror's plan (its listings and the reader's groups, decision statements)
+    # and its stats rows. One mirrored source at the 20,000 access-list bound, on a
+    # single-node ClickHouse: its stats read 53 ms (20,736 rows, 9.75 MiB), its group read
+    # 12 ms, and judging its lists about 380 ms of Python; at 5,000 lists 25 ms, 12 ms and
+    # 91 ms. The whole request is not measured.
+    "knowledge.catalog": 500,
     # The usual call: one namespace, and at most one document's bound of text (512 KiB)
     # compared. Under the ClickHouse authority that is an identifier read and a text read,
     # each with sequential consistency (about 10 ms of Keeper round trip each on a
@@ -8524,6 +8886,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One read of the named copies, the list's row and one knowledge.bulk_delete of
     # at most 100 documents. Not measured.
     "knowledge.source.exclude": 5000,
+    # A list reads at most 5 pages of 201 held rows, each with one served-copies read, one
+    # head read and on a mirror one admission check. A release or a purge reads the fleet
+    # and the item and adds one document rewrite; a purge also reads the holds and sends
+    # the document purge's keyed deletes. Not measured.
+    "knowledge.source.held": 5000,
     # The fleet read, one batch read of the upload parts, two lease claims, a few keyed
     # reads of the source, its jobs and the org's jobs, and three inserts. Not measured.
     "knowledge.source.import_archive": 3000,
@@ -8544,20 +8911,34 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The caller's rows and states in two reads; then, for each due source until one
     # starts a turn, the retirement read, a lease attempt, the state read under the
     # lease, and a count of the source's copies when that read shows the source is due
-    # or a release when it shows it is not.
+    # or a release when it shows it is not. A claim with `budget_want_rps` adds one
+    # reservation: a read and a write of the upstream budget's row, up to 1 s of store
+    # wait at most.
     "knowledge.source.worker.claim": 800,
     # Up to 5 s once for the namespace's lease, three reads, one insert and a release;
     # with observations one read and one bulk delete of at most 40 documents more. A
-    # commit that reports revoked access is the shape `revoked`.
+    # commit that reports revoked access is the shape `revoked`. After the lease, the
+    # rate-limit answers it reports taught to the upstream budget in one report, then one
+    # reservation, or on the last commit one release: each a read and a write of the
+    # budget's row, up to 1 s of store wait at most.
     "knowledge.source.worker.commit": 1000,
     # The turn's proof (three reads), the address read, a count for a new address, then
     # one upsert: an embedding call for the document's chunks and two inserts. A put
     # that changes the source's record of held puts adds up to 1 s once for the
     # namespace's lease, the turn's proof again (two reads), one read of the state and
-    # one insert; a put a required suite holds embeds and stores nothing.
+    # one insert; a put a required suite holds embeds and stores nothing. With the
+    # budget's fields, the rate-limit answers taught in one report and one reservation:
+    # each a read and a write of the upstream budget's row, up to 1 s of store wait at
+    # most.
     "knowledge.source.worker.put": 3000,
+    # The turn's proof (three reads), then the rate-limit answers it reports taught to
+    # the upstream budget in one report and one reservation on it: each a read and a
+    # write of the budget's row, up to 1 s of store wait at most.
+    "knowledge.source.worker.renew": 800,
     # The turn's proof, then two reads of one page of the source's key range, 500 rows
-    # at most: the page's addresses, and the copies with the chunks of that page.
+    # at most: the page's addresses, and the copies with the chunks of that page. With
+    # `budget_want_rps`, one reservation: a read and a write of the upstream budget's
+    # row, up to 1 s of store wait at most.
     "knowledge.source.worker.stored": 800,
     "knowledge.source.worker_accounts": 400,
     # A few reads, then up to 5 s once for the namespace's lease and one insert.
@@ -8610,8 +8991,17 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The namespace's claim, one head, the spec's operation count, and with `apply` the
     # fleet read, the erasure ledger and one waited insert.
     "live.source.remove": 1000,
-    # The admin verdict and one page of the namespace's registrations.
+    # The admin verdict, one page of the namespace's registrations and one read of their
+    # approved operations.
     "live.source.list": 250,
+    # The fleet read, one head, the spec's checks and the approved spec's read, then the
+    # namespace's claim, a second head, the superseded pending spec's read, the erasure
+    # ledger and two waited inserts under the writer fence.
+    "live.source.set_spec": 1000,
+    # The head and the pending spec's read, the golden check on the target within its
+    # 60 s bound, then the namespace's claim, a second head, the approved spec's read,
+    # the erasure ledger and two waited inserts.
+    "live.source.approve": 65000,
     "memory.agents_list": 80,
     # One JSONExtract query over loom.memory FINAL; budget covers large group-by
     # cardinality.
@@ -8761,9 +9151,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.restore": 80,
     # Covers semantic / hybrid / all_mine fan-out (auto_touch is async, no
     # contribution). Reranker hop is EXCLUDED — the operator endpoint owns its
-    # own latency. Rerank usage surfaces as `loom.search.assist{kind="rerank"}`
-    # (read off `retrieval_work.inline_rerank_used` / `external_rerank_used`);
-    # there is no `loom.rerank_ms` metric.
+    # own latency, and builtin:local's in-process inference counts as a provider
+    # wait as every reranker's call does. Rerank usage surfaces as
+    # `loom.search.assist{kind="rerank"}` (read off
+    # `retrieval_work.inline_rerank_used` / `external_rerank_used`); there is no
+    # `loom.rerank_ms` metric.
     "memory.search": 200,
     "memory.search_trace": 200,
     "memory.search_trace_log": 200,
@@ -8869,7 +9261,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.mark_seen": 50,
     "namespace.register": 30,
     "namespace.register_category": 400,
-    "namespace.register_ontology": 80,
+    # Up to 8 code ref resolutions in parallel, each one key-range read of the index's
+    # paths and one file's rows; a ref equal to a stored one reads nothing.
+    "namespace.register_ontology": 250,
     "namespace.restore": 3000,
     # Bounded by max_keys; one FULL OUTER JOIN + batched inserts.
     "namespace.rollback": 10000,
@@ -8922,10 +9316,17 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The backfill markers, the live builds, a claim on the org's row, its read and
     # insert, and on a change the hold lists and the restamp estimate's reads.
     "org.set_retention": 400,
+    # One Postgres write.
+    "org.scim.issue": 100,
+    "org.scim.revoke": 100,
     # A Postgres read or one-row write; a set resolves the issuer's host once to vet it.
     "org.sso.delete": 200,
     "org.sso.get": 100,
     "org.sso.set": 1000,
+    # A change of a person's aliases holds the org's alias lease over two reads and a write.
+    "person.alias_add": 1000,
+    "person.alias_confirm": 300,
+    "person.alias_remove": 1000,
     "policy.check": 500,
     "policy.decisions": 300,
     "policy.delete": 400,

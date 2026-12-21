@@ -40,6 +40,7 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import (
     anchoring,
+    attribution_optout,
     chunk_writes,
     discussion_writes,
     document_effects,
@@ -49,6 +50,7 @@ from server.knowledge.app import (
     legal_holds,
     link_effects,
     protection,
+    screening,
     source_claims,
     suppression,
     writes,
@@ -66,7 +68,7 @@ from server.knowledge.domain.discussion import (
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
-from server.knowledge.store import blobs, discussion_turns
+from server.knowledge.store import blobs, discussion_turns, held_items
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
@@ -118,6 +120,8 @@ class _Copy:
     there: DocumentRow | None
     # False while its row is committed and still owed to ClickHouse (Postgres authority).
     published: bool = True
+    # The held values and decisions it copied (`_copy_held`): its take-back undoes them.
+    held: screening.HeldWrite = screening.NO_HELD
 
 
 async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutput:
@@ -125,7 +129,8 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
     transport checked writer on `namespace`; `to_namespace` is checked here, and one the
     caller cannot write answers found=False, never a 403 that says it exists. It never
     answers PUBLICATION_PENDING: a row committed under the Postgres authority counts as
-    written."""
+    written. A meeting moved names nobody on the target's attribution opt-out list once
+    the rewrite the call starts has run."""
     # not served: a move copies rows; it serves no text
     from server.auth.authz import Role, row_in_scope
 
@@ -200,6 +205,10 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
                     failures.append((uri, e))
 
         await asyncio.gather(*(one(u) for u in uris))
+    if any(discussion_kind(json_object(docs[u].metadata)) == "meeting" for u in moved):
+        # A copy keeps its chunks, so the meeting maps moved in are read against the
+        # target's attribution opt-out list after the move, as a confirmed list is.
+        attribution_optout.schedule_rewrite(input.org, to)
     if failures:
         _raise_first(failures, docs, uris, moved)
     return KnowledgeMoveOutput(
@@ -391,6 +400,9 @@ async def _claimed(
         now_there
     ) != documents_repo.version_of(there):
         return "busy"
+    # The copy and the tombstone are built from the rows as the claims hold them: a user
+    # erasure writes ERASED over a name in place, which moves no version.
+    doc, there = now_doc, now_there
     for ns in (src, dst):
         if await documents_repo.publication_may_land(org, ns, uri):
             return "busy"
@@ -644,6 +656,8 @@ async def _copy(
         )
         if not landed:
             raise _TakenBack
+        copy = replace(copy, held=await _copy_held(doc, dst, revision))
+        await copy.held.insert()
         for catalog, table in zip(catalogs, copy.tables, strict=True):
             if not await datasets_repo.copy_snapshot(
                 catalog,
@@ -679,6 +693,15 @@ async def _copy(
             await _take_back_held(copy)
         raise
     return copy
+
+
+async def _copy_held(doc: DocumentRow, dst: str, revision: int) -> screening.HeldWrite:
+    """The document's held values and the decisions on them, as rows of its copy in `dst`
+    at `revision`: the copy's text keeps every placeholder where it stood, so each row
+    keeps its places, preview and sealed value. The source's rows go with its purge, as a
+    deleted document's do."""
+    rows = await held_items.rows_of(doc.org, doc.namespace, doc.source_uri)
+    return await screening.held_write([{**r, "namespace": dst, "revision": revision} for r in rows])
 
 
 def _arrival(copy: _Copy | None, there: DocumentRow | None) -> WriteContext | None:
@@ -734,12 +757,15 @@ async def _delete_source(doc: DocumentRow) -> bool:
             actor=writer_actor(),
             in_pg_commit=pg.enabled(),
         ):
+            # The stamp first: a writer's tombstone is never stamped after its version's
+            # second, which is how `loom authority migrate` tells it from an erasure's stamp.
+            deleted_at = naive_utc_now()
             try:
                 await documents_repo.insert_one(
                     documents_repo.build_document_row(
                         doc,
                         version=documents_repo.version_past(doc.version),
-                        superseded_at=naive_utc_now(),
+                        superseded_at=deleted_at,
                     ),
                     admission=NO_NEW_TEXT,
                     over=doc.version,
@@ -841,6 +867,7 @@ async def _remove_copy(copy: _Copy) -> None:
         await datasets_repo.forget(org, dst, [uri], only=version)
         for t in copy.tables:
             await datasets_repo.forget_snapshot(t)
+    await copy.held.undo()
 
 
 async def _store_originals(doc: DocumentRow, dst: str) -> dict[str, Any]:

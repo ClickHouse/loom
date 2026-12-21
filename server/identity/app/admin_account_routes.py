@@ -15,6 +15,7 @@ from server.auth import agents, machines, oauth, revocation, subject_revocation
 from server.auth.jwt import AuthInfo
 from server.core.ch import set_query_tag
 from server.core.input_bounds import ClosedModel
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.principals import org_of_end_user_revocation, revocation_refusal
 from server.identity.app import account_admin
@@ -23,6 +24,7 @@ from server.insights.app.admin_routes import (
     admits_found_row,
     admitted_orgs,
     every_org_admits,
+    refuse_unsendable_namespace,
     require_admin,
 )
 
@@ -135,10 +137,12 @@ async def sso_adopt(input: AdoptInput, info: Admin) -> dict[str, Any]:
     and names no org.
 
     An `apply` without `keep_tokens` cuts off the tokens of each owner it links, by a
-    cutoff that names no org, so it is applied with auth off, or for a caller every org
-    admits (`every_org_admits`); any other caller answers 403 `AUTH_INSUFFICIENT`, the
-    same for every body, before the plan is read, and the orgs or a decision that cannot
-    be read answer 503. The plan, and an `apply` with `keep_tokens`, write no cutoff."""
+    cutoff that names no org, so it is applied with auth off, or for a person every org
+    admits (`every_org_admits`), since the route refuses a service account's token every
+    `apply`; any other caller answers 403 `AUTH_INSUFFICIENT`, the same for every body
+    whose org is active here and admits the caller, before the plan is read, and the
+    orgs or a decision that cannot be read answer 503. The plan, and an `apply` with
+    `keep_tokens`, write no cutoff."""
     set_query_tag("admin.sso_adopt")  # this route is not under the transports
     await admit_org(info, input.org, "adopt accounts in")
     if input.apply:
@@ -184,6 +188,7 @@ async def sso_link(input: LinkInput, info: Admin) -> dict[str, Any]:
     the account's org admits the subject the token acts for, and the address alone where
     it refuses."""
     await admit_org(info, input.org, "link an account in")
+    refuse_unsendable_namespace(input.namespace)  # before the account is looked up by it
     _only_a_person(info, "an account is linked to an SSO address", "loom sso link")
     try:
         was, carried, elsewhere = await account_admin.link_account(
@@ -441,21 +446,24 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
 
     A subject's own revocation and its cutoff name no org, so they are written with
     auth off, or for a caller every org admits (`every_org_admits`); any other caller
-    answers 403 `AUTH_INSUFFICIENT`, the same for every subject, and the orgs or a
-    decision that cannot be read answer 503. An end user's key names its org, so it is
-    decided in that org alone and revoked alone, with no spelling of the directory.
+    answers 403 `AUTH_INSUFFICIENT`, the same for every subject and `issued_before` that
+    are valid (422 otherwise), in a body whose org is active here and admits the caller,
+    and the orgs or a decision that cannot be read answer 503. An end user's key names
+    its org, so it is decided in that org alone and revoked alone, with no spelling of
+    the directory.
     """
     set_query_tag("admin.revoke_subject")  # this route is not under the transports
     org, subject = input.org, input.subject.strip()
     if not org.strip() or "*" in org or org != org.strip():
-        raise _invalid(ValueError(f"org must name one org, got {org!r}"))
+        # Asked before the org is measured: the name is written as a refusal writes one.
+        raise _invalid(ValueError(f"org must name one org, got {quoted_name(org)}"))
     await admit_org(info, org, "revoke a subject in")
     problem = revocation_refusal(subject)
     if input.issued_before is not None and input.issued_before.tzinfo is None:
         problem = "issued_before needs its UTC offset (RFC 3339), e.g. 2026-01-31T12:00:00Z"
     end_user_org = org_of_end_user_revocation(subject)
     if problem is None and end_user_org and end_user_org != org:
-        problem = f"an end user's revocation is their org's: send org {end_user_org!r}"
+        problem = f"an end user's revocation is their org's: send org {quoted_name(end_user_org)}"
     if problem:
         raise _invalid(ValueError(problem))
     if not end_user_org:
@@ -502,18 +510,18 @@ async def revocations(
 ) -> dict[str, Any]:
     """The unexpired revocations the caller may read, newest first, at most `limit`
     (1000 by default); `?subject=` narrows them to one subject's own row, an operator
-    cutoff's, SCIM's and its org admin removals, `?since=` to those written since (see
-    `loom revoke-token --list`).
+    cutoff's, SCIM's, and its org admin removals and org SCIM revocations, `?since=` to
+    those written since (see `loom revoke-token --list`).
 
-    A row that names an org (an org admin removal there, or a revocation of one of its
-    end users, `<org>/user:<id>`) is left out when the subject the token acts for is
-    refused in that org, before `limit` is applied. So is a row of a registered bot
-    (`sa:<name>`) or of one of its agents (`sa:<name>:<agent>`), under its own key, an
-    operator cutoff's or SCIM's, and a row such a bot or agent revoked (its `revoked_by`):
-    a row is the org's whose bot its key or its revoker names, the org the bot is
-    registered in. A row that names no org and no registered bot is always listed, an
-    `sa:` subject that is no registered bot's among them (a person's own token, a subject
-    minted by hand). A decision that cannot be read in one org answers 503."""
+    A row that names an org (an org admin removal there, an org's own SCIM revocation, or
+    a revocation of one of its end users, `<org>/user:<id>`) is left out when the subject
+    the token acts for is refused in that org, before `limit` is applied. So is a row of a
+    registered bot (`sa:<name>`) or of one of its agents (`sa:<name>:<agent>`), under its
+    own key, an operator cutoff's or SCIM's, and a row such a bot or agent revoked (its
+    `revoked_by`): a row is the org's whose bot its key or its revoker names, the org the
+    bot is registered in. A row that names no org and no registered bot is always listed,
+    an `sa:` subject that is no registered bot's among them (a person's own token, a
+    subject minted by hand). A decision that cannot be read in one org answers 503."""
     if since is not None and since.tzinfo is None:
         raise _invalid(ValueError("since needs its UTC offset (RFC 3339)"))
     narrowed = None if subject is None else subject.strip()

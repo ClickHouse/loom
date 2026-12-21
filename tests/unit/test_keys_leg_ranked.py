@@ -325,7 +325,7 @@ async def _answer(monkeypatch: pytest.MonkeyPatch, rows: list[Row], top_k: int) 
     async def named(org: str, namespace: str, names: list[str]) -> list[str]:
         return names
 
-    async def every_pass(input: Any, namespaces: list[str], run: Any) -> Any:
+    async def every_pass(input: Any, namespaces: list[str], run: Any, **_kw: Any) -> Any:
         return await run(namespaces)
 
     table = Chunks(rows)

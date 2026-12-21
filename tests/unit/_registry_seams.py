@@ -18,15 +18,18 @@ def flat(sql: str) -> str:
 
 
 class Seams:
-    """`ch` holds each ClickHouse statement and `params` its parameters; `pg` each Postgres
-    statement, and any Postgres connection a read opens another way. A Postgres read answers
-    from `pg_answers` as a ClickHouse one does from `answers`, else `rows`. A ClickHouse
-    read answers from `answers`, by the first fragment its statement holds: `query_all` with
-    those rows, `query_one` with the first of them."""
+    """`ch` holds each ClickHouse statement, `params` its parameters and `sequential` whether
+    it read with sequential consistency; `pg` each Postgres statement, and any Postgres
+    connection a read opens another way. A Postgres read answers from `pg_answers` as a
+    ClickHouse one does from `answers`, else `rows`. A ClickHouse read answers from
+    `answers`, by the first fragment its statement holds: `query_all` with those rows,
+    `query_one` with the first of them. `during_read` runs in each read, after a ClickHouse
+    one took its answer."""
 
     def __init__(self) -> None:
         self.ch: list[str] = []
         self.params: list[dict[str, Any]] = []
+        self.sequential: list[bool] = []
         self.pg: list[str] = []
         self.rows: list[dict[str, Any]] = []
         self.answers: dict[str, list[dict[str, Any]]] = {}
@@ -39,9 +42,12 @@ class Seams:
     def sent(self, sql: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
         self.ch.append(sql)
         self.params.append(dict((args[0] if args else None) or kwargs.get("params") or {}))
+        self.sequential.append(ch.sequential_reads_active())
 
     def answer(self, sql: str) -> list[dict[str, Any]]:
-        return _answer(self.answers, sql) or []
+        rows = _answer(self.answers, sql) or []
+        self.during_read()
+        return rows
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.pg.append(sql)

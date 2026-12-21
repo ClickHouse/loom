@@ -92,14 +92,15 @@ the names it renders set a second time in `env`, `extraEnv`, `secrets.extra` or
 The pods open at most what the chart counts, and with `postgres.connectionBudget` set it
 refuses values that would not fit through a rollout ([connection
 budget](postgres.md#connection-budget)). The overlay sets `webWorkers` to 2, what the image
-picks for the chart's 2-CPU limit: three web pods of 2 processes at 13 connections each and
-the EKS overlay's two workers pods ([on EKS](kubernetes.md#on-eks)) at 13 open 104. A
-rollout adds two web pods, 52 (the new one and an old one still exiting), and no workers
+picks for the chart's 2-CPU limit: three web pods of 2 processes at 14 connections each and
+the EKS overlay's two workers pods ([on EKS](kubernetes.md#on-eks)) at 14 open 112. A
+rollout adds two web pods, 56 (the new one and an old one still exiting), and no workers
 pod, since the workers StatefulSet stops each pod before it starts the replacement; with a
-hook Job, the workers election's one session and the operator reserve that is 182. The
-upgrade that replaces a workers Deployment with the StatefulSet counts every new web pod
-beside the old ones and the Deployment's 13, and needs 221 (in a render without the cluster,
-set `postgres.previousConnections: 91` for it). Set `postgres.connectionBudget` to what the
+hook Job, the workers election's one session, the SQL surface's role and the operator
+reserve that is 226. The upgrade that replaces a workers Deployment with the StatefulSet
+counts every new web pod beside the old ones and the Deployment's 13, at the figures of the
+release it replaces, and needs 261 (in a render without the cluster, set
+`postgres.previousConnections: 91` for it). Set `postgres.connectionBudget` to what the
 service's `max_connections` leaves for Loom. Raising `webWorkers` needs
 `resources.limits.cpu` and memory (1 GiB per process) to match.
 
@@ -139,7 +140,7 @@ A cell that holds many orgs behind `loom router serve` ([cells](../architecture/
 adds `deploy/helm/loom/values-cell.yaml` over the two overlays, and
 `deploy/helm/loom/values-cell-postgres.yaml` last, as its header shows. The last one sizes
 the web pods and Postgres connections for a cell's design peak, on a Postgres with
-`max_connections` 5000 ([sizing a cell's web
+`max_connections` 5600 ([sizing a cell's web
 tier](cell-administration.md#size-a-cells-web-tier)). The cell names its bucket with
 `--set settingsFile.document_s3_bucket=...`: `values-cell.yaml` leaves it empty, so an
 install without one refuses to start. The cell's name and the router's URL are set per cell
@@ -379,6 +380,30 @@ a container log. `--namespaces '*'` also covers namespaces made later; never giv
 org that sign-ups share ([access](../reference/sql-surface.md#access)). `--all` instead of
 `--org … --namespaces …` fits a deployment whose data belongs to one org. Revoke the user
 before uninstalling: `loom sql-access revoke --user acme_sql`, run the same way.
+
+## A compute for analyst queries
+
+`insights.query` and the SQL surface can run on a second compute group of the same
+service, which shares its storage and access entities, so their scans never take the
+threads memory reads and writes need. Create the compute group in the Cloud console, then
+create a settings profile for its work as an admin and name both on every replica
+([analyst queries apart from serving](deployment.md#analyst-queries-apart-from-serving)):
+
+```sql
+CREATE SETTINGS PROFILE analyst_work SETTINGS workload = 'analyst', priority = 5;
+```
+
+```yaml
+settingsFile:
+  ch_profile_analyst: analyst_work
+  ch_analyst_host: <the compute group's endpoint>
+```
+
+Give SQL-surface clients the compute group's endpoint too. The analyst's main profile
+picks up the operator profile at the next entity write and the SQL-surface profiles at the
+next `loom sql-access grant`. While the compute group does not answer, `insights.query`
+answers 503 (`BACKEND_UNAVAILABLE`, or `OVERLOADED` until a probe reaches the compute
+group), which a client retries; memory traffic on the serving endpoint is not affected.
 
 ## Restoring a service
 

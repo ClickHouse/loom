@@ -51,6 +51,7 @@ from server.core.errors import (
     NotFoundError,
     ValidationError,
 )
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.principals import (
     USER,
@@ -175,8 +176,8 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
         return await _granted(input, person)
     if "@" not in person:
         raise NotFoundError(
-            f"no account in {input.org} signs in as {person!r}: check the login handle, "
-            "or invite them by email"
+            f"no account in {quoted_name(input.org)} signs in as {person!r}: check the login "
+            "handle, or invite them by email"
         )
     if not valid_signup_email(person.lower()):
         # One plain address, so it names one recipient and keys its own mail limit.
@@ -314,9 +315,9 @@ async def _maker_stands(org: str, namespace: str, maker: str, made_at: int) -> b
 
 def _revoked(org: str, maker: str, made_at: int) -> bool:
     """Whether `maker`'s tokens as old as `made_at` are revoked, under the subject the
-    token check reads: an end user's is `<org>/user:<id>`."""
+    token check reads (an end user's is `<org>/user:<id>`), by `org`'s own SCIM too."""
     key = end_user_revocation_subject(org, maker) if principal_id(maker, USER) else maker
-    return is_revoked(key, issued_at=made_at)
+    return is_revoked(key, issued_at=made_at, org=org)
 
 
 async def _maker_admin(org: str, namespace: str, maker: str) -> bool:
@@ -479,7 +480,9 @@ def _accepter(org: str) -> str:
     ):
         raise ValidationError("an invitation is accepted by a person, signed in as themselves")
     if auth.org != org:
-        raise ValidationError(f"this invitation is to {org}: sign in to {org} to accept it")
+        raise ValidationError(
+            f"this invitation is to {quoted_name(org)}: sign in to {quoted_name(org)} to accept it"
+        )
     return subject
 
 

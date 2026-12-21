@@ -121,11 +121,15 @@ class LexicalPage:
 class Report:
     """The pages the lexical legs of one request returned, by the namespaces each
     ranked. A later leg over the same namespaces replaces the earlier one: a search
-    that fetches a deeper page serves that page alone."""
+    that fetches a deeper page serves that page alone. It is the request's one report
+    of its legs, so the literal leg records its failure here too."""
 
     pages: dict[tuple[str, ...], LexicalPage] = field(default_factory=dict)
     # The pages the exact-key legs returned, kept the same way.
     key_pages: dict[tuple[str, ...], LexicalPage] = field(default_factory=dict)
+    # A literal leg failed and its search went on without it (`search.literal_dropped`),
+    # over the ordinary scan or the mirrored copies.
+    literal_dropped: bool = False
 
     def lexical_methods(self) -> list[str]:
         return sorted({method for page in self.pages.values() for method in page.methods})
@@ -158,6 +162,13 @@ def reporting() -> Iterator[Report]:
         yield report
     finally:
         _report.reset(token)
+
+
+def note_literal_dropped() -> None:
+    """Record in the open report that a literal leg failed; outside a report, nothing."""
+    report = _report.get()
+    if report is not None:
+        report.literal_dropped = True
 
 
 def _key(row: dict[str, Any]) -> source_candidates.VersionKey:
@@ -309,10 +320,11 @@ async def read(
 ) -> dict[source_candidates.VersionKey, search.ChunkHit]:
     """Each of `hits`, ranked without its row, as the hit its row makes: the hit columns
     and the exact distance at its key under the request's scope (`search._where`), with
-    the scores the hit has. A hit whose row the scope does not hold (a chunk retired
-    since the ranking) has no entry, and no other version stands in. A hit that a tie
-    gave its distance keeps it: its vector is not read a second time. The rows of the
-    hits without a distance and the text of the others are two statements, sent at once."""
+    the scores and match kinds the hit has. A hit whose row the scope does not hold (a
+    chunk retired since the ranking) has no entry, and no other version stands in. A hit
+    that a tie gave its distance keeps it: its vector is not read a second time. The rows
+    of the hits without a distance and the text of the others are two statements, sent at
+    once."""
     ch = ch or _default_client()
     where, common = await search._where(q, ch)
     near = {search.key_of(hit): hit.distance for hit in hits if hit.distance != _UNREAD_DISTANCE}
@@ -323,7 +335,9 @@ async def read(
     )
     rows |= {key: {**row, "distance": near[key]} for key, row in text.items()}
     return {
-        key: dataclasses.replace(_hit(key, rows[key], hit.lexical_score), score=hit.score)
+        key: dataclasses.replace(
+            _hit(key, rows[key], hit.lexical_score), score=hit.score, matched=hit.matched
+        )
         for hit in hits
         if (key := search.key_of(hit)) in rows
     }

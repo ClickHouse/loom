@@ -82,12 +82,19 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.declined": "nothing was changed",
     "cli.no_such_document": "loom docs {cmd}: {address}: no such document",
     "cli.repo_unknown": "loom docs {cmd}: {ref}: unknown to this server, or you cannot read it",
+    # For a reference nothing is sent for, and for one that is not printed: no value. It
+    # offers what names any repository: one whose path has one part has no id.
+    "cli.repo_not_named": (
+        "loom docs {cmd}: --repo, or without it the origin of this checkout, names no "
+        "repository; pass --repo with the host and path of the repository (no @, ? or #), "
+        "its repo:<id> or its code namespace"
+    ),
     "cli.repo_ambiguous": (
         "loom docs {cmd}: {ref} names more than one repository ({names}); name one by its "
         "code namespace"
     ),
     "cli.repo_no_address": (
-        "loom docs {cmd}: {repo}: its remote names no host, owner and name, so its files have "
+        "loom docs {cmd}: {repo}: its entry names no host, owner and name, so its files have "
         "no document address"
     ),
     "cli.repo_needed": (
@@ -555,7 +562,7 @@ Only an admin of the repository can turn it on. The paths are --paths, else the 
 ones, else the server's default; the link template is kept.
 
 Exit 0 when the documents are on (now or already), 1 when you answered no, 2 when it could
-not run: no terminal, not an admin, an unknown repository, one whose remote names no host,
+not run: no terminal, not an admin, an unknown repository, one whose entry names no host,
 owner and name, or a server that does not support it."""
 
 Runner = Callable[[argparse.Namespace, "Agent"], Awaitable[int]]
@@ -922,18 +929,32 @@ def need_terminal(cmd: str) -> int:
     return EXIT_FAILED
 
 
+def sent_reference(ref: str, *, cmd: str) -> str:
+    """`ref` as a command sends and prints it (`_checkout.repo_reference`): its host and
+    path, the `host/owner/name` with any part after it, else the value itself, which
+    holds none of `://`, `@`, `?`, `#` and `\\` and is no path on the machine; '' for
+    none. A reference that names no repository ends the command with the line that
+    holds none of it."""
+    try:
+        return _checkout.repo_reference(ref)
+    except ValueError:
+        warn("cli.repo_not_named", cmd=cmd)
+        raise Stop(EXIT_FAILED) from None
+
+
 async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
     """The trunk rows of `code.repos` the caller reads that `ref` names. The server matches
-    an owner/name, host/owner/name or remote URL by its owner/name, which may name one
-    repository on each of several hosts, so the host a reference states is matched here,
-    as are a code namespace and an id. A reference that holds a `/` and names no owner and
-    name names no repository, and nothing is sent for it."""
+    a reference by its owner/name, which may name one repository on each of several
+    hosts, so a reference that holds a `/` is asked for by its owner/name alone
+    (`_checkout.owner_name`) and the host it states is matched here, as are a code
+    namespace and an id. A reference that holds a `/` and names no owner and name
+    (`_names_none`), or that `_checkout.unnamed` holds back, names no repository, and
+    nothing is sent for it."""
     named = "/" in ref
-    if named and not _checkout.owner_name(ref):
+    if _names_none(ref) or _checkout.unnamed(ref):
         return []
-    answer = await agent.call(
-        "code.repos", {"org": code_org(agent), **({"repo": ref} if named else {})}
-    )
+    asked = {"repo": _checkout.owner_name(ref)} if named else {}
+    answer = await agent.call("code.repos", {"org": code_org(agent), **asked})
     rows = [
         r
         for r in answer.get("repos") or []
@@ -946,6 +967,11 @@ async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
         rid = hashlib.sha256(hosted.encode()).hexdigest()[:10]
         return [r for r in rows if rid == _repo_id(r) or hosted == r.get("repo_key")]
     return rows
+
+
+def _names_none(ref: str) -> bool:
+    """Whether `ref` holds a `/` and names no owner and name."""
+    return "/" in ref and not _checkout.owner_name(ref)
 
 
 def _repo_id(row: Mapping[str, Any]) -> str:
@@ -964,14 +990,21 @@ async def one_repository(agent: Agent, ref: str) -> dict[str, Any] | None:
 
 async def repository(agent: Agent, ref: str, *, cmd: str) -> dict[str, Any]:
     """The trunk row of the one repository `ref` names; an unknown or unreadable one, or a
-    reference that names several, ends the command."""
+    reference that names several, ends the command with a line that names it as
+    `sent_reference` gives it. A reference the server was not asked for (`_names_none`,
+    `_checkout.unnamed`) ends it with a line that holds none of the value."""
     rows = await repositories(agent, ref)
     if len(rows) == 1:
         return rows[0]
+    if _names_none(ref):
+        warn("cli.repo_not_named", cmd=cmd)
+        raise Stop(EXIT_FAILED)
+    shown = sent_reference(ref, cmd=cmd)
     if rows:
-        warn("cli.repo_ambiguous", cmd=cmd, ref=ref, names=", ".join(r["namespace"] for r in rows))
+        names = ", ".join(r["namespace"] for r in rows)
+        warn("cli.repo_ambiguous", cmd=cmd, ref=shown, names=names)
     else:
-        warn("cli.repo_unknown", cmd=cmd, ref=ref)
+        warn("cli.repo_unknown", cmd=cmd, ref=shown)
     raise Stop(EXIT_FAILED)
 
 
@@ -1019,7 +1052,7 @@ def knowledge_address(target: str) -> tuple[str, str] | None:
 async def checkout_repository(agent: Agent, origin: str) -> dict[str, Any] | None:
     """The trunk row of the repository a checkout's `origin` names, when it names one
     repository this server indexes. None when it names none or several, or one the server
-    serves an empty id for: its remote names no host, owner and name, so no document is
+    serves an empty id for: its entry names no host, owner and name, so no document is
     its own, and a command acts as in a checkout of a repository this server does not
     index. The row of a server that serves no id is returned as it is."""
     row = await one_repository(agent, origin)
@@ -1050,7 +1083,7 @@ def repository_document(row: Mapping[str, Any], path: str, *, cmd: str) -> tuple
 
 def _address_id(row: Mapping[str, Any], *, cmd: str) -> str:
     """The id the addresses of the documents of the trunk row `row`'s repository carry. A
-    server that serves no id, or a repository whose remote names no host, owner and name,
+    server that serves no id, or a repository whose entry names no host, owner and name,
     ends the command."""
     docs = row.get("documents") or {}
     if "repo_id" not in docs:

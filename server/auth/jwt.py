@@ -21,6 +21,7 @@ import jwt
 from server.auth import org_host
 from server.auth.authz import Role, grant_role
 from server.core import claim_conditions
+from server.core.listed_names import quoted_name
 from server.core.principals import BLANK_SUBJECT, subject_refusal
 from server.settings import EndUserIssuer, settings
 
@@ -534,6 +535,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         raise TokenError("claim 'org' must be a string")
     if Role.ORG_ADMIN in roles and org not in ("", "*"):
         _check_org_admin_kept(decoded, org)
+    _check_org_scim(decoded, org)
     exp = decoded.get("exp")
 
     return AuthInfo(
@@ -667,7 +669,7 @@ async def _org_issuer_key(claims: dict[str, Any], kid: str) -> tuple[OrgIssuer, 
         found = await org_issuers.for_token(org, iss)
     except LoomServerError as e:  # the index or the rows unread: refused, never honoured stale
         raise OrgIssuersUnavailable(
-            f"the token issuers of org {org!r} cannot be read; retry shortly"
+            f"the token issuers of org {quoted_name(org)} cannot be read; retry shortly"
         ) from e
     if found is None:
         raise TokenError(f"untrusted issuer {iss!r}")
@@ -791,7 +793,7 @@ def _verify_end_user(
     if not isinstance(org, str) or org in ("", "*"):
         raise TokenError("an end-user token names one org")
     if not spec.signs_for(org):
-        raise TokenError(f"{issuer!r} does not sign for the org {org!r}")
+        raise TokenError(f"{issuer!r} does not sign for the org {quoted_name(org)}")
     if not isinstance(decoded.get("jti"), str) or not decoded["jti"]:
         raise TokenError("an end-user token carries a jti, so one token can be revoked")
     if not isinstance(agent, str) or (agent and not principal_id(agent, AGENT)):
@@ -949,6 +951,22 @@ def _check_org_admin_kept(decoded: dict[str, Any], org: str) -> None:
     held = _holders(decoded)
     if any(s and is_revoked(org_admin_key(org, s), issued_at=iat) for s, iat in held):
         raise TokenError("this token's org_admin role in its org was removed", reason="revoked")
+
+
+def _check_org_scim(decoded: dict[str, Any], org: str) -> None:
+    """Refuse a token of `org` issued to any of its holders (`_holders`) before the org's
+    own SCIM token deactivated that subject (`revocation.org_scim_key`). The same subject
+    name in another org is another account, untouched. Nothing under ClickHouse-only."""
+    from server.auth.revocation import is_revoked, org_scim_key, scim_org
+
+    if not scim_org(org):
+        return
+    held = _holders(decoded)
+    if any(s and is_revoked(org_scim_key(org, s), issued_at=iat) for s, iat in held):
+        raise TokenError(
+            f"this token's subject was deprovisioned in its org{REVOKED_PRINCIPAL_NEXT}",
+            reason="revoked",
+        )
 
 
 def _bool_claim(decoded: dict[str, Any], claim: str) -> bool:

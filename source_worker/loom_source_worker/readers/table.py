@@ -32,12 +32,13 @@ import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
 from urllib.parse import urlsplit
 
 import httpx
 from pydantic import Field, StringConstraints, model_validator
 
+from .. import budget
 from .._mcp_transport import AddressResolutionError, _is_public, resolve_public_address
 from .._startup import Strict, read_token
 from .._syntax import visible_ascii
@@ -324,7 +325,7 @@ class _Session:
         try:
             status, headers = response.status_code, response.headers
             if status == 429 or (status == 503 and "retry-after" in headers):
-                raise ReaderError("rate_limited")
+                raise ReaderError("rate_limited", observation=budget.observation(status, headers))
             if (
                 status != 200
                 or headers.get("content-encoding", "identity").strip().lower() != "identity"
@@ -470,6 +471,10 @@ def _revision(row: dict[str, Any], at: int) -> str:
 class TableReader:
     """One turn of one table source. What it listed is its evidence."""
 
+    # A database answers no rate limit for the turn to learn from: the turn paces it
+    # only to a rate a namespace admin declared for the source.
+    budgeted: ClassVar[bool] = False
+
     def __init__(
         self,
         config: _Config,
@@ -607,14 +612,17 @@ class TableReader:
     ) -> Literal["gone", "present", "unknown"]:
         """Whether the table still serves the row to this source. `gone` needs a row
         the table marks deleted or private and a listing this reader read before it; a
-        row that is absent is `unknown`, as is every failure, and none is raised."""
+        row that is absent is `unknown`. The server's rate limit raises `rate_limited`,
+        which ends the turn as at any step; every other failure is `unknown`."""
         if not self._readable:
             return "unknown"
         try:
             found = await self._session.rows(
                 self._statements.marks, {"id": document_id, **self._item}, most=1, deadline=deadline
             )
-        except ReaderError:
+        except ReaderError as e:
+            if e.code == "rate_limited":
+                raise
             return "unknown"
         if not found:
             return "unknown"
@@ -631,7 +639,8 @@ class TableSource:
     name resolved with, and `pages_per_call` is the pages one call lists. The worker
     passes none, so every profile gets a transport that reads no proxy setting, the
     resolver its `allow_private_address` asks for and PAGES_PER_CALL; a test passes
-    its own."""
+    its own. `sleep` is taken as `ReaderClass` asks and never called: a statement
+    waits for no delay after the one before it."""
 
     def __init__(
         self,
@@ -639,6 +648,7 @@ class TableSource:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         resolve: Resolver | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         pages_per_call: int = PAGES_PER_CALL,
     ) -> None:
         upstream = profile.upstream

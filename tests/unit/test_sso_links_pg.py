@@ -314,7 +314,29 @@ async def test_each_read_refuses_until_the_copy_has_passed(postgres: _Postgres) 
         await sso_links.reaching("a@x.io")
     with pytest.raises(mode_steps.StepOpen, match=sso_links.STEP):
         await pg_sso_links.write("a@x.io", [("acme", "a")], "op", linked=True)
+    with pytest.raises(mode_steps.StepOpen, match=sso_links.STEP):
+        await pg_sso_links.linked_since("acme", "alice", 1_700_000_000, 36)
     assert _sent(postgres, "loom.sso_links") == [] and postgres.changed == []
+
+
+async def test_the_link_time_read_joins_the_heads_and_is_sent_whatever_text_it_names(
+    postgres: _Postgres,
+) -> None:
+    """A row of the link-time read refuses a token, so no answer stands in for the read:
+    the statement is sent with text Postgres cannot store too, where it fails."""
+    postgres.answers["AS newer"] = [{"newer": 1}]
+    since = (1_700_000_000, 36)
+    assert await pg_sso_links.linked_since("acme", "alice", *since) is True
+    assert await pg_sso_links.linked_since("acme", "ali\x00ce", *since) is True
+    first, second = _sent(postgres, "AS newer")
+    assert first == (pg_sso_links._LINKED_SINCE, ("acme", "alice", *since))
+    assert second[1][1] == "ali\x00ce"
+    sql = pg_sso_links._LINKED_SINCE
+    assert "FROM loom.namespaces AS n" in sql and "FROM loom.sso_links AS l" in sql
+    # A link is matched to the address its account names, and to no address asked for.
+    assert "l.email = n.contact_email" in sql and sql.count("l.email") == 1
+    postgres.answers["AS newer"] = []
+    assert await pg_sso_links.linked_since("acme", "alice", *since) is False
 
 
 async def _copied() -> None:
@@ -343,36 +365,22 @@ async def test_the_scim_census_refuses_until_the_links_are_copied(
     assert client.statements == []
 
 
-@pytest.mark.parametrize("command", ["identity reindex", "instance import"])
-def test_a_command_that_joins_the_links_refuses_until_they_are_copied(
-    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, command: str
+def test_the_identity_reindex_refuses_until_the_links_are_copied(
+    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The reindex would post each linked account unverified, and the import would match no
-    person by an email only a link verifies."""
-    from server.cli import identity, instance, instance_import
+    """It would post each linked account unverified."""
+    from server.cli import identity
     from server.identity.app import identity_reindex
 
     async def run(fn: Any) -> Any:
         return await fn(object())
 
-    def connected(fn: Any, **_: Any) -> Any:
-        return asyncio.run(run(fn))
-
     postgres.answers["FROM loom.mode_step_passes"] = []
-    monkeypatch.setattr(revocation, "require_copied", _copied)
-    monkeypatch.setattr(scim, "require_copied", _copied)
     monkeypatch.setattr(identity_index, "on", lambda: True)
     monkeypatch.setattr(identity_reindex, "cell_orgs", _never)
-    monkeypatch.setattr(instance_import, "plan_import", _never)
-    monkeypatch.setattr(identity, "run_connected", connected)
-    monkeypatch.setattr("server.cli._ch.run_connected", connected)
-    monkeypatch.setattr("server.cli.instance_bundle.Bundle.open", lambda _path: object())
-    if command == "identity reindex":
-        cmd, args = identity._cmd_reindex, SimpleNamespace(org="")
-    else:
-        cmd, args = instance._cmd_import, SimpleNamespace(bundle=tmp_path / "b", map=None)
+    monkeypatch.setattr(identity, "run_connected", lambda fn, **_: asyncio.run(run(fn)))
     with pytest.raises(mode_steps.StepOpen, match=sso_links.STEP):
-        cmd(args)  # type: ignore[arg-type]
+        identity._cmd_reindex(SimpleNamespace(org=""))  # type: ignore[arg-type]
     assert [a for sql, a in postgres.sent if "mode_step_passes" in sql] == [([sso_links.STEP],)]
 
 

@@ -12,6 +12,11 @@ and an item whose access list excludes the caller is counted nowhere.
 `principal_set_digest` names who asks, so a stored continuation is served to that
 principal set only; the caller-side builder is `server.auth.context.principal_of`.
 
+`ReplyBudget` is the request's reply budget in characters, the one home of the value:
+the transport computes it (`server.transport.reply_budget.reply_budget`) and binds it
+(`bind_budget`) around the handler, and a handler that fits its own answer reads it with
+`current_budget()`, so no handler imports the transport.
+
 A read also hands the builder notes (`CoverageNotes`): the sources in scope the caller
 must connect and present an account to read or that an admin withheld, each by name and
 never by item, and the served hits whose access could not be rechecked live, by ref.
@@ -31,7 +36,9 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Any, Final, Literal, get_args
 
@@ -127,6 +134,7 @@ REASON_WORDS: Final = {
     "scope_ceiling": "past the scope limit",
     "not_configured": "not configured",
     "sources_unread": "source states could not be read",
+    "cards_unread": "source cards could not be read",
     "lexical_capped": "very common words ranked over a sample",
     "budget": "too many live calls at once",
     "registration_refused": "its checks failed",
@@ -851,3 +859,51 @@ def principal_set_digest(
         who["read_claims"] = read_claims
     canonical = json.dumps(who, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()[:32]
+
+
+# What bound a reply budget: the call's `reply_chars`, the connection's `?reply_chars=`,
+# or the transport's ceiling (`mcp_reply_max_chars`).
+BoundBy = Literal["call", "connection", "transport_ceiling"]
+
+
+@dataclasses.dataclass(frozen=True)
+class ReplyBudget:
+    """The most characters a reply may hold, and what set that bound."""
+
+    # None: no budget, as for an HTTP call that sends no `reply_chars`.
+    chars: int | None = None
+    bound_by: BoundBy | None = None
+    # The call's `reply_chars` when a lower bound won; the reply names the clamp.
+    clamped_from: int | None = None
+
+
+NO_BUDGET: Final = ReplyBudget()
+_BUDGET: ContextVar[ReplyBudget] = ContextVar("loom_reply_budget", default=NO_BUDGET)
+
+
+def current_budget() -> ReplyBudget:
+    """The request's reply budget; `NO_BUDGET` outside a call that set one."""
+    return _BUDGET.get()
+
+
+@contextmanager
+def bind_budget(budget: ReplyBudget) -> Iterator[None]:
+    """Run the body under `budget`; the transport binds it once per call."""
+    token = _BUDGET.set(budget)
+    try:
+        yield
+    finally:
+        _BUDGET.reset(token)
+
+
+@contextmanager
+def budget_share(chars: int | None) -> Iterator[None]:
+    """Run the body under at most `chars` of the reply budget: `current_budget()` answers
+    the lower of the two, with the bound it had. None, or a request with no budget,
+    changes nothing."""
+    held = current_budget()
+    if chars is None or held.chars is None or chars >= held.chars:
+        yield
+        return
+    with bind_budget(dataclasses.replace(held, chars=max(chars, 0))):
+        yield

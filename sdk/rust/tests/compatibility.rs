@@ -1,10 +1,12 @@
 use clickhouse_loom::{
     ChainNodeDirection, ChainSuggestionWhat, Client, DeleteResponse, GetResponse,
     GuidanceFreshnessUpstream, KindAssessmentOutcome, KindAssessmentSource, KindState,
-    KindStateKind, MemoryChainOutput, MemorySearchHit, SearchHit, SearchRequest, SearchResponse,
-    SetAsideReason, SetRequest, SetResponse, SettledNote, SettledNoteChange, UpstreamCauseKind,
-    UpstreamCauseReason, UpstreamChange, UpstreamChangeChange, UpstreamFlag, UpstreamFlagChange,
-    UseGuidanceReasonsItem, WorklistEntry, WorklistEntryDependentKind, WorklistEntryDependentState,
+    KindStateKind, KnowledgeSearchHitAuthority, KnowledgeSearchHitMatchedByItem,
+    KnowledgeSearchOutput, MemoryChainOutput, MemorySearchHit, SearchHit, SearchRequest,
+    SearchResponse, SetAsideReason, SetRequest, SetResponse, SettledNote, SettledNoteChange,
+    UpstreamCauseKind, UpstreamCauseReason, UpstreamChange, UpstreamChangeChange, UpstreamFlag,
+    UpstreamFlagChange, UseGuidanceReasonsItem, WorklistEntry, WorklistEntryDependentKind,
+    WorklistEntryDependentState,
 };
 use serde_json::{json, Value};
 
@@ -450,4 +452,159 @@ fn a_chain_reads_an_unknown_side_assessment_and_suggestion_as_unknown() {
     assert_eq!(assessment.source, KindAssessmentSource::Unknown);
     assert_eq!(assessment.outcome, KindAssessmentOutcome::Unknown);
     assert_eq!(newer.suggested[0].what, ChainSuggestionWhat::Unknown);
+}
+
+// A named live source's outcome, as a newer server serves it: a status this build does not
+// know reads as `Unknown` instead of failing the search.
+#[test]
+fn a_live_source_status_this_build_does_not_know_reads_unknown() {
+    use clickhouse_loom::{LiveSourceOutcome, LiveSourceOutcomeStatus};
+    let read = |status: &str| -> LiveSourceOutcomeStatus {
+        let value = json!({"namespace": "team-docs", "name": "wiki", "status": status});
+        let outcome: LiveSourceOutcome = serde_json::from_value(value).unwrap();
+        outcome.status
+    };
+    assert_eq!(read("rate_limited"), LiveSourceOutcomeStatus::RateLimited);
+    assert_eq!(read("a_later_status"), LiveSourceOutcomeStatus::Unknown);
+}
+
+// A source's budget, as a newer server serves it: a state this build does not know reads as
+// `Unknown`, the state the server sends for a budget with nothing recorded.
+#[test]
+fn a_source_rate_state_this_build_does_not_know_reads_unknown() {
+    use clickhouse_loom::{KnowledgeSourceRate, KnowledgeSourceRateState};
+    let read = |state: &str| -> KnowledgeSourceRateState {
+        let rate: KnowledgeSourceRate = serde_json::from_value(json!({"state": state})).unwrap();
+        rate.state
+    };
+    assert_eq!(read("paused"), KnowledgeSourceRateState::Paused);
+    assert_eq!(read("unknown"), KnowledgeSourceRateState::Unknown);
+    assert_eq!(read("a_later_state"), KnowledgeSourceRateState::Unknown);
+    assert_eq!(
+        serde_json::to_value(KnowledgeSourceRateState::Unknown).unwrap(),
+        json!("unknown")
+    );
+}
+
+// The `synced_from` object as a released build types it: its time a string with a default,
+// which reads a missing key and fails on null. A copy of the generated struct, so this case
+// keeps testing that shape whatever the generator writes now.
+#[allow(dead_code)]
+#[derive(serde::Deserialize)]
+struct ReleasedSyncedFrom {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    document_id: String,
+    #[serde(default)]
+    synced_at: String,
+    #[serde(default)]
+    uploaded_by: String,
+}
+
+#[derive(serde::Deserialize)]
+struct ReleasedHit {
+    #[serde(default)]
+    synced_from: Option<ReleasedSyncedFrom>,
+}
+
+#[derive(serde::Deserialize)]
+struct ReleasedSearch {
+    results: Vec<ReleasedHit>,
+}
+
+fn served_search(synced_at: Value, matched_by: Value, authority: &str) -> Value {
+    json!({
+        "results": [{
+            "ref": "doc:0123456789abcdef01234567",
+            "created_at": null,
+            "authority": authority,
+            "evidence": "discovery",
+            "matched_by": matched_by,
+            "text_range": {"char_start": 0, "char_end": 41, "line_start": 1, "line_end": 1},
+            "rerank_score": null,
+            "ranked_by": "fusion",
+            "next": {
+                "op": "knowledge.get",
+                "arguments": {"source_uri": "notes/tides.md", "namespace": "team"}
+            },
+            "source_uri": "notes/tides.md",
+            "chunk_idx": 0,
+            "content": "The sluice opens two hours before the tide.",
+            "tags": [],
+            "distance": 0.2,
+            "similarity": 0.8,
+            "namespace": "team",
+            "locator": {
+                "authors": [{"name": "Ana", "at": null, "permalink": null}],
+                "authors_total": 1
+            },
+            "synced_from": {
+                "name": "notes",
+                "kind": "pages",
+                "document_id": "page-1",
+                "synced_at": synced_at,
+                "uploaded_by": ""
+            }
+        }],
+        "embedding_model": "fake"
+    })
+}
+
+// A search answer with every evidence field, as this build's server serves it: a released
+// decoder reads it, its unknown copy time an empty string; the same answer with that time
+// null would fail it, which the server never sends. This build reads the fields, and a
+// match kind or grade a newer server adds reads as `Unknown`.
+#[test]
+fn a_released_decoder_reads_a_search_answer_with_evidence_fields() {
+    let answer = served_search(json!(""), json!(["words", "meaning"]), "primary");
+    let released: ReleasedSearch = serde_json::from_value(answer.clone()).unwrap();
+    let synced = released.results[0]
+        .synced_from
+        .as_ref()
+        .expect("synced_from");
+    assert_eq!(synced.synced_at, "");
+    let null = served_search(Value::Null, json!(["words"]), "primary");
+    assert!(serde_json::from_value::<ReleasedSearch>(null).is_err());
+
+    let current: KnowledgeSearchOutput = serde_json::from_value(answer).unwrap();
+    let hit = &current.results[0];
+    assert_eq!(hit.r#ref, "doc:0123456789abcdef01234567");
+    assert_eq!(hit.authority, KnowledgeSearchHitAuthority::Primary);
+    assert_eq!(
+        hit.matched_by,
+        vec![
+            KnowledgeSearchHitMatchedByItem::Words,
+            KnowledgeSearchHitMatchedByItem::Meaning
+        ]
+    );
+    assert_eq!(
+        hit.text_range
+            .as_ref()
+            .expect("text_range")
+            .char_end
+            .to_string(),
+        "41"
+    );
+    assert_eq!(hit.next.as_ref().expect("next").op, "knowledge.get");
+    let synced = hit.synced_from.as_ref().expect("synced_from");
+    assert_eq!(
+        (synced.kind.as_str(), synced.synced_at.as_str()),
+        ("pages", "")
+    );
+
+    let newer = served_search(
+        json!(""),
+        json!(["a_kind_this_build_does_not_know"]),
+        "a_grade",
+    );
+    let newer: KnowledgeSearchOutput = serde_json::from_value(newer).unwrap();
+    assert_eq!(
+        newer.results[0].matched_by,
+        vec![KnowledgeSearchHitMatchedByItem::Unknown]
+    );
+    assert_eq!(
+        newer.results[0].authority,
+        KnowledgeSearchHitAuthority::Unknown
+    );
 }

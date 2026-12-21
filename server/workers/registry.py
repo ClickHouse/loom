@@ -72,6 +72,10 @@ class WorkerSpec:
     # can change (the others are read from the environment at start), so
     # `deadline_seconds()` reads it when asked, not when the specs are built.
     git_fetch_budgets: int = 0
+    # The pass deadline worked out from live settings when asked, at each pass's
+    # admission, in place of `max_pass_seconds`: a pass whose length follows settings a
+    # runtime update changes.
+    max_pass_live: Callable[[], float] | None = None
     # Asked once, when the supervisor starts this worker (the
     # lease is held). True → the first pass runs now instead of after the
     # boot stagger — a weekly worker whose output table is empty or older
@@ -106,6 +110,8 @@ class WorkerSpec:
         """The pass deadline. `git_fetch_timeout_s` is the timeout the budgets are
         priced at: the supervisor reads it once at admission and gives the pass the
         same value; None reads the live setting."""
+        if self.max_pass_live is not None:
+            return float(self.max_pass_live())
         seconds = self.max_pass_seconds
         if seconds is not None and seconds > 0:
             fetch_s = (
@@ -182,6 +188,8 @@ class _Worker:
     max_pass_fetch_budgets_attr: str | None = None
     # WorkerSpec.max_pass_seconds from this module attribute.
     max_pass_attr: str | None = None
+    # WorkerSpec.max_pass_live from this module function.
+    max_pass_live: str | None = None
     # WorkerSpec.first_pass_due from this module attribute.
     first_pass_due: str | None = None
     # WorkerSpec.owned_tables / due_scope from the module's OWNED_TABLES +
@@ -215,6 +223,7 @@ def _spec_for(row: _Worker) -> WorkerSpec:
         pass_callable,
         max_pass_seconds=max_pass,
         git_fetch_budgets=fetch_budgets if row.max_pass_attr is None else 0,
+        max_pass_live=getattr(mod, row.max_pass_live) if row.max_pass_live else None,
         first_pass_due=getattr(mod, row.first_pass_due) if row.first_pass_due else None,
         owned_tables=mod.OWNED_TABLES if row.owned_tables else (),
         due_scope=mod.due_scope if row.owned_tables else None,
@@ -336,6 +345,15 @@ _WORKERS: tuple[_Worker, ...] = (
         "knowledge_ingest_interval_seconds",
         idle_interval="knowledge_ingest_idle_interval_seconds",
         max_pass_setting="knowledge_ingest_max_pass_seconds",
+    ),
+    # Audio and video jobs' transcriptions, beside the ingest queue: a call can take hours.
+    _Worker(
+        "knowledge_transcribe",
+        "server.knowledge.workers.transcribe",
+        "knowledge_transcribe_enabled",
+        "knowledge_transcribe_interval_seconds",
+        idle_interval="knowledge_transcribe_idle_interval_seconds",
+        max_pass_live="max_pass_seconds",
     ),
     _Worker(
         "namespace_gc",
@@ -1334,6 +1352,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
         "server.knowledge.workers.ingest.run_pass",
     ),
+    "knowledge_transcribe": _picks(
+        ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
+        "server.knowledge.workers.transcribe.run_pass",
+    ),
     "projection_repair": _picks(
         (
             "server.memory.app.projection_failures.scan_active_projection_failures",
@@ -1606,8 +1628,10 @@ _ORG_DELETE = ("server.erasure.app.org_delete",)
 LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.core.leases.sweep_dead_keys": ("server.workers.keeper_sweep",),
     "server.core.org_registry.sweep_readers": ("server.core.instances",),
-    # The cell heartbeat sweep, which the leader's beat (`tick`, its own module) runs.
+    # The instance and cell heartbeat sweeps, which the leader's beat (`tick`, its own
+    # module) runs.
     "server.core.instances._prune": (),
+    "server.core.pg_instances.prune": ("server.core.instances",),
     "server.erasure.store.pg_ledger.sweep": ("server.erasure.workers.recovery",),
     "server.erasure.store.pg_ledger.backfill": ("server.erasure.workers.recovery",),
     "server.memory.store.pg_memory.fold_usage": (

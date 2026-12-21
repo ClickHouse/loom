@@ -53,6 +53,9 @@ from server.settings.catalog import (
     TaskSettings,
     TrackerSettings,
     is_builtin_cohere,
+    local_rerank_alias,
+    local_rerank_refusal,
+    local_rerank_unserved,
 )
 
 
@@ -86,6 +89,14 @@ OUTBOUND_HOSTS_MODE_SETTING = "outbound_hosts_mode"
 # The bound on the people one namespace keeps out after person erasures, whose override
 # above what an older build reads waits for the fleet (`server.insights.app.setting_gates`).
 KEEP_OUT_MAX_SETTING = "erasure_keep_out_max_entries"
+
+# The cap on a mirrored source's permission bound, which the refusal of a larger bound and
+# `loom doctor`'s count of the sources read at the cap name.
+PERMISSION_LAG_CAP_SETTING = "knowledge_source_permission_lag_max_seconds"
+
+# The bound on one person's email aliases, which a refusal past it names
+# (`server.auth.alias_rows.refusal`).
+ALIAS_MAX_SETTING = "knowledge_identity_alias_max_per_person"
 
 # The settings that name a destination a checked sender calls: the outbound host check
 # lists the host of every URL in them (`server.core.hosts.configured_hosts`). A URL in
@@ -234,7 +245,9 @@ class Settings(
         self._loaded_from = dict(LOADING)
 
     @classmethod
-    def validated(cls, values: Mapping[str, Any]) -> Settings:
+    def validated(
+        cls, values: Mapping[str, Any], *, dashboard_local_llm_root: str = ""
+    ) -> Settings:
         """`values` (every field) validated as one object under the rules a load runs,
         reading no source: the environment and the files were read at load and may have
         changed or broken since. `model_validate` would run `__init__`, which reads them.
@@ -242,9 +255,18 @@ class Settings(
         out = cls.__new__(cls)
         # What `BaseModel.__init__` runs, with a validation context.
         cls.__pydantic_validator__.validate_python(
-            dict(values), self_instance=out, context={RECHECK: True}
+            dict(values),
+            self_instance=out,
+            context={RECHECK: True, "dashboard_local_llm_root": dashboard_local_llm_root},
         )
         return out
+
+    def rerank_defaults(self) -> dict[str, str]:
+        """The code and knowledge search default rerankers, stripped, by variable."""
+        return {
+            "LOOM_CODE_SEARCH_RERANK_DEFAULT": self.code_search_rerank_default.strip(),
+            "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT": self.knowledge_search_rerank_default.strip(),
+        }
 
     def loaded_from(self, source: str) -> frozenset[str]:
         """The fields `source` (env, env_file, env_copied_from_env_file, settings_file,
@@ -313,6 +335,7 @@ class Settings(
             "LOOM_STORAGE_AUTHORITY=postgres": self.storage_authority == "postgres",
             "LOOM_CELL": bool(self.cell),
             "LOOM_REPLICA_COUNT above 1": self.replica_count > 1,
+            "LOOM_CH_ANALYST_HOST": bool(self.ch_analyst_host),
         }
         if self.ch_reader_user:
             raise ValueError(
@@ -386,19 +409,20 @@ class Settings(
         return self
 
     @model_validator(mode="after")
-    def _check_rerank_defaults_behind_the_gateway(self) -> Settings:
-        """`builtin:cohere` calls Cohere's own API, and the code and knowledge rerankers
-        fail open: while the gateway is required, neither default may name it."""
+    def _check_rerank_defaults(self) -> Settings:
+        """The code and knowledge rerankers fail open, so a default they could never run is
+        refused at load: `builtin:cohere`, which calls Cohere's own API, while the gateway
+        is required, and a `builtin:local` alias that is not pinned or that
+        `local_rerankers` does not list. Whether fastembed is installed is the server's
+        check at boot (`boot.require_local_rerank_package`), so a script that only reads
+        the settings runs without the package."""
         why = self.gateway_required_by()
-        if not why:
-            return self
-        defaults = {
-            "LOOM_CODE_SEARCH_RERANK_DEFAULT": self.code_search_rerank_default,
-            "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT": self.knowledge_search_rerank_default,
-        }
-        for env, value in defaults.items():
-            if is_builtin_cohere(value.strip()):
+        served = self.local_reranker_aliases()
+        for env, name in self.rerank_defaults().items():
+            if why and is_builtin_cohere(name):
                 raise ValueError(f"{why} refuses {env}=builtin:cohere: rerank through the gateway")
+            if refusal := local_rerank_refusal(name, served, package=False):
+                raise ValueError(f"{env}={name}: {refusal}")
         return self
 
     @model_validator(mode="after")
@@ -490,6 +514,7 @@ def log_unknown_env_keys() -> None:
 
 
 __all__ = [
+    "ALIAS_MAX_SETTING",
     "BUILTIN_COHERE",
     "COPY_MAX_AGE_SETTING",
     "COPY_WITHHOLD_SETTING",
@@ -501,6 +526,7 @@ __all__ = [
     "KEEP_OUT_MAX_SETTING",
     "MAX_DOCUMENTS_SETTING",
     "OUTBOUND_HOSTS_MODE_SETTING",
+    "PERMISSION_LAG_CAP_SETTING",
     "Settings",
     "VECTOR_BUDGET_SETTING",
     "VECTOR_BUILDS_SETTING",
@@ -508,6 +534,9 @@ __all__ = [
     "VECTOR_ORG_SHARE_SETTING",
     "VECTOR_PART_BUDGET_SETTING",
     "is_builtin_cohere",
+    "local_rerank_alias",
+    "local_rerank_refusal",
+    "local_rerank_unserved",
     "log_unknown_env_keys",
     "settings",
 ]

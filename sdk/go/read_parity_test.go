@@ -16,7 +16,7 @@ import (
 	"testing"
 )
 
-// The shared read parity vectors: one call per read-only op of the server's surface census.
+// The shared read parity vectors: one call per read op of the server's surface census.
 // The typed method sends each vector's request and returns the answer unchanged, or the
 // refusal's code and status. The other SDKs and the live parity test read the same files;
 // tests/read_parity.py states the comparison every one of them makes.
@@ -70,6 +70,12 @@ var parityCalls = map[string]parityCall{
 	"insights.query": typedCall(func(ctx context.Context, c *Client, in InsightsQueryInput) (*InsightsQueryOutput, error) {
 		return c.Insights.Query(ctx, in.SQL, WithInput(in))
 	}),
+	"knowledge.access.explain": typedCall(func(ctx context.Context, c *Client, in KnowledgeAccessExplainInput) (*KnowledgeAccessExplainOutput, error) {
+		return c.Knowledge.AccessExplain(ctx, in)
+	}),
+	"knowledge.catalog": typedCall(func(ctx context.Context, c *Client, in KnowledgeCatalogInput) (*KnowledgeCatalogOutput, error) {
+		return c.Knowledge.Catalog(ctx, WithInput(in))
+	}),
 	"knowledge.citations.check": typedCall(func(ctx context.Context, c *Client, in KnowledgeCitationsCheckInput) (*KnowledgeCitationsCheckOutput, error) {
 		return c.Knowledge.CitationsCheck(ctx, in)
 	}),
@@ -105,6 +111,9 @@ var parityCalls = map[string]parityCall{
 	}),
 	"ops.capabilities": typedCall(func(ctx context.Context, c *Client, in OpsCapabilitiesInput) (*OpsCapabilitiesOutput, error) {
 		return c.Ops.Capabilities(ctx, WithInput(in))
+	}),
+	"ops.incidents": typedCall(func(ctx context.Context, c *Client, in OpsIncidentsInput) (*OpsIncidentsOutput, error) {
+		return c.Ops.Incidents(ctx, WithInput(in))
 	}),
 	"search.query": typedCall(func(ctx context.Context, c *Client, in SearchQueryInput) (*SearchQueryOutput, error) {
 		return c.LoomSearch.Query(ctx, in.Query, WithInput(in))

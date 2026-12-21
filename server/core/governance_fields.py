@@ -6,9 +6,10 @@ governed, with a rule saying whether a committed value restricts or widens acces
 (`GOVERNED_FIELDS`), or ordinary, with the reason it governs nothing (`ORDINARY_FIELDS`).
 `classify` compares a key's stored row with the row a write commits and returns the
 restrictive and the widening fields of that one change; `governance_journal.governed_write`
-writes them as at most two outbox records around the write. A field in neither list, or a
-write-once column changed in place, is a classification error, which the journal's guard
-counts (tests/unit/test_governance_fields.py ties both lists to `schemas/schema.sql`).
+writes them as at most two outbox records around the write. A field in neither list, a
+write-once column changed in place, or a value a `per_value` rule does not list is a
+classification error, which the journal's guard counts (tests/unit/test_governance_fields.py
+ties both lists to `schemas/schema.sql`).
 
 No I/O: core and the standard library only.
 """
@@ -67,9 +68,10 @@ class FieldRule:
     redo: str = ""  # the op or route that makes a widening change again
     no_redo: str = ""  # a rule that can widen with no `redo`: why no op makes it again
     order: tuple[str, ...] = ()  # rank: least access first; another value, or none, below
-    # per_value: the committed value's effect (None: no record); a value it does not name
-    # resolves elsewhere (a namespace's `inherit` follows its org), so it records both
-    values: Mapping[str, Effect | None] = field(default_factory=dict)
+    # per_value: each value's effect: None records nothing, and "both" is a value another
+    # rule resolves (a namespace's `inherit` follows its org), so a change to it records
+    # both. A committed value it does not list is a classification error (`classify`).
+    values: Mapping[str, Effect | Literal["both"] | None] = field(default_factory=dict)
     lower_restricts: bool = True  # limit: a lower value restricts (else a higher one)
     unlimited: tuple[Any, ...] = (None,)  # limit: the values that mean no limit
     set_restricts: bool = True  # presence: setting restricts (else setting widens)
@@ -117,6 +119,7 @@ _UNSET: Final = (None, 0)
 _NS_REDO = "namespace.register"
 _SA_REDO = "/v1/me/service_accounts.create"
 _BOT_REDO = "/v1/admin/bots.create"
+_SETTINGS_REDO = "/v1/admin/settings.set"
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -142,12 +145,17 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         values={"private": "restrictive", "public": "widening"},
         default="private",
     ),
-    # `inherit` follows the org's policy, which may be either: a change to it records both.
+    # `inherit` follows the org's policy, which may be either.
     ("loom.namespaces", "join_policy"): FieldRule(
         "per_value",
         "namespace",
         _NS_REDO,
-        values={"closed": "restrictive", "approval": "restrictive", "open": "widening"},
+        values={
+            "closed": "restrictive",
+            "approval": "restrictive",
+            "open": "widening",
+            "inherit": "both",
+        },
         default="inherit",
     ),
     ("loom.namespaces", "requires_approval"): FieldRule(
@@ -222,12 +230,13 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         set_restricts=False,
         live_when=_EXCLUSION,
     ),
-    # -- sources
+    # -- sources: `namespace` serves every item to every reader of the collection;
+    # `mirrored` and `observed` each admit a reader per item
     ("loom.knowledge_sources", "access"): FieldRule(
         "per_value",
         "namespace",
         "knowledge.source.update",
-        values={"mirrored": "restrictive", "namespace": "widening"},
+        values={"mirrored": "restrictive", "namespace": "widening", "observed": "restrictive"},
         default="namespace",
     ),
     ("loom.knowledge_sources", "active"): FieldRule(
@@ -242,6 +251,15 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         "namespace",
         "knowledge.source.update",
         json_path=("config_json", "worker_assignment", "paused"),
+        default=False,
+    ),
+    # On, search and listing show the source's org-wide and link-shared copies to every
+    # reader their list admits (`sources.discovers_org_wide`).
+    ("loom.knowledge_sources", "discover_org_wide"): FieldRule(
+        "flag_off_restrictive",
+        "namespace",
+        "knowledge.source.update",
+        json_path=("options_json", "discover_org_wide"),
         default=False,
     ),
     # -- directory groups and source groups
@@ -365,34 +383,71 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     # -- runtime overrides: this entry only marks `value` governed; classification takes the
     # rule of the row's kind (`override_rule`: OVERRIDE_LIMITS, GOVERNED_SETTINGS), and a
     # cleared override reads as the value its writer says applies without one
-    ("loom.runtime_overrides", "value"): FieldRule("limit", "deployment", "/v1/admin/settings.set"),
+    ("loom.runtime_overrides", "value"): FieldRule("limit", "deployment", _SETTINGS_REDO),
 }
+
+# The per-item read defaults, least access first: items checked per reader are served to
+# nobody, to people only, or to any reader.
+_PER_ITEM_ORDER: Final = ("off", "people", "any")
 
 # Runtime settings whose override widens or restricts, each with the setting's default, which
 # a cleared override falls back to; any other setting is ordinary.
 GOVERNED_SETTINGS: Final[Mapping[str, FieldRule]] = {
     "self_signup_new_org": FieldRule(
-        "flag_off_restrictive", "deployment", "/v1/admin/settings.set", default=False
+        "flag_off_restrictive", "deployment", _SETTINGS_REDO, default=False
     ),
     # 0 turns the sign-up limit off
     "self_signup_orgs_per_identity": FieldRule(
-        "limit", "deployment", "/v1/admin/settings.set", unlimited=_UNSET, default=5
+        "limit", "deployment", _SETTINGS_REDO, unlimited=_UNSET, default=5
     ),
     "self_signup_orgs_per_domain": FieldRule(
-        "limit", "deployment", "/v1/admin/settings.set", unlimited=_UNSET, default=20
+        "limit", "deployment", _SETTINGS_REDO, unlimited=_UNSET, default=20
     ),
     "knowledge_source_self_service_enabled": FieldRule(
-        "flag_off_restrictive", "deployment", "/v1/admin/settings.set", default=True
+        "flag_off_restrictive", "deployment", _SETTINGS_REDO, default=True
     ),
     # A listed domain is one no org may verify and whose first sign-in joins no org.
     "platform_public_email_domains": FieldRule(
         "set_diff",
         "deployment",
-        "/v1/admin/settings.set",
+        _SETTINGS_REDO,
         items="comma",
         added_restricts=True,
         default="",
     ),
+    # How long a mirrored source's access lists are trusted after they were read: a
+    # higher cap lets a source trust a copy's list for longer.
+    "knowledge_source_permission_lag_max_seconds": FieldRule(
+        "limit", "deployment", _SETTINGS_REDO, default=21_600
+    ),
+    # The window a token's writes are attributed to the per-item reads of its run: a longer
+    # one attributes more writes, so raising it restricts.
+    "labels_token_run_window_s": FieldRule(
+        "limit", "deployment", _SETTINGS_REDO, lower_restricts=False, default=28_800
+    ),
+    # The most items a write's per-item label holds: a lower one keeps more writes from
+    # other readers.
+    "write_label_max_items": FieldRule("limit", "deployment", _SETTINGS_REDO, default=64),
+    # The most items a kept row's label holds: past it a write is refused and nothing is
+    # stored, so a lower one refuses more writes.
+    "kept_label_max_items": FieldRule("limit", "deployment", _SETTINGS_REDO, default=4_096),
+    "knowledge_recall_per_item_default": FieldRule(
+        "rank", "deployment", _SETTINGS_REDO, order=_PER_ITEM_ORDER, default="any"
+    ),
+    "knowledge_bulk_per_item_default": FieldRule(
+        "rank", "deployment", _SETTINGS_REDO, order=_PER_ITEM_ORDER, default="any"
+    ),
+}
+
+# The `GOVERNED_SETTINGS` keys the settings catalog does not define yet, each with what
+# adds the setting. The change that defines one takes its key out, and the rule applies
+# from then on (tests/unit/test_governance_fields.py).
+PENDING_SETTINGS: Final[Mapping[str, str]] = {
+    "labels_token_run_window_s": "per-item write attribution",
+    "write_label_max_items": "per-item write labels",
+    "kept_label_max_items": "per-item write labels",
+    "knowledge_recall_per_item_default": "per-item read defaults",
+    "knowledge_bulk_per_item_default": "per-item read defaults",
 }
 
 # Override kinds whose value is a limit: the keys of the value that hold its numbers (none:
@@ -486,6 +541,14 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "review_policy",
         "user_corrections",
         "link_suggestions",
+        "archived_on",
+        "preferred_namespaces",
+        "archived_down_rank_factor",
+    ),
+    **_ordinary(
+        "loom.namespaces",
+        "the people whose meeting turns read as Participant; no access",
+        "attribution_opt_out",
     ),
     **_ordinary(
         "loom.namespaces",
@@ -549,9 +612,13 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary("loom.knowledge_sources", _SECRET, "credential_enc", "secret_enc", "approval_enc"),
     **_ordinary(
         "loom.knowledge_sources",
+        "source options; the discovery switch inside it is governed on its own",
+        "options_json",
+    ),
+    **_ordinary(
+        "loom.knowledge_sources",
         _CRAWL,
         "items_json",
-        "options_json",
         "crawl_generation",
         "crawl_customer_id",
         "crawl_credential_hash",
@@ -597,6 +664,7 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary(
         "loom.service_accounts", _BOOK, "created_by", "created_at", "revoked_by", "version"
     ),
+    **_ordinary("loom.service_accounts", _PG_LOOKUP, "created_by_folded"),
     **_ordinary("loom.sso_links", _KEY, "email", "org", "namespace"),
     **_ordinary(
         "loom.sso_links",
@@ -869,11 +937,10 @@ def effect_of(rule: FieldRule, old: Any, new: Any) -> Effects:
         value = canon(new)
         if new is None:
             effects: set[Effect] = {"restrictive"}
-        elif value in rule.values:
-            effect = rule.values[value]
-            effects = {effect} if effect else set()
-        else:
+        elif (effect := rule.values.get(value)) == "both":
             effects = {"restrictive", "widening"}
+        else:
+            effects = {effect} if effect else set()
         return effects, {"old": canon(old), "new": value}
     if kind == "rank":
 
@@ -960,13 +1027,15 @@ def _parent_reach(old: Any, new: Any) -> Effects:
 @dataclass(frozen=True)
 class Classified:
     """One write's governed fields by effect (field -> record fragment), where each
-    effect's record is filed, and the fields the inventory does not classify: in no list,
-    or write-once and changed in place."""
+    effect's record is filed, the fields the inventory does not classify (in no list, or
+    write-once and changed in place), and the `per_value` fields set to a value their rule
+    does not list, with that value, which record nothing."""
 
     restrictive: Mapping[str, Any]
     widening: Mapping[str, Any]
     filed_on: Mapping[Effect, FiledOn]
     unclassified: tuple[str, ...] = ()
+    unlisted: tuple[tuple[str, str], ...] = ()
 
 
 # A cleared override's value when its writer named none: it compares with no value.
@@ -1115,16 +1184,23 @@ def classify(
     `new` omits is committed as its default, and a key of `old` the inventory does not
     name is a read alias. A table with a row rule records a created or removed row by that
     rule alone. Elsewhere a new row records only what it widens against the defaults, and
-    a removed one only what it restricts: a new row restricts nothing that existed.
-    `default`: what a runtime override reads as with no row or a cleared one."""
+    a removed one only what it restricts: a new row restricts nothing that existed. A
+    `per_value` field set to a value its rule does not list, on a new row too, records
+    nothing and is returned in `unlisted`. `default`: what a runtime override reads as with
+    no row or a cleared one."""
     sides: dict[Effect, dict[str, Any]] = {"restrictive": {}, "widening": {}}
     filed: dict[Effect, FiledOn] = {}
+    unlisted: list[tuple[str, str]] = []
     rules = _rules(table, new if new is not None else old or {})
     row_rule = dict(rules).get("")
     created, removed = old is None, new is None
     for name, rule in rules:
         if (created or removed) and table != "loom.runtime_overrides":
             if row_rule is not None and name != "":
+                # The row rule alone records a new row; a value no field rule lists still
+                # counts.
+                if created and _unlisted(rule, value := canon(_read(rule, name, new))):
+                    unlisted.append((name, str(value)))
                 continue
             if rule.kind in ("any_restrictive", "parent_reach") and name != "":
                 continue
@@ -1140,6 +1216,9 @@ def classify(
             if change is None:
                 continue
             effects, fragment = change
+            if _unlisted(rule, fragment.get("new")):
+                unlisted.append((name, str(fragment["new"])))
+                continue
             if created and row_rule is None and table != "loom.runtime_overrides":
                 effects = effects & {"widening"}
             elif removed and row_rule is None and table != "loom.runtime_overrides":
@@ -1154,7 +1233,14 @@ def classify(
         sides["widening"],
         filed,
         tuple(unclassified_fields(table, old, new)),
+        tuple(unlisted),
     )
+
+
+def _unlisted(rule: FieldRule, value: Any) -> bool:
+    """Whether `value`, committed to the field, is one its `per_value` rule does not list;
+    None is no value, which restricts."""
+    return rule.kind == "per_value" and value is not None and value not in rule.values
 
 
 def _carried(table: str, name: str) -> bool:

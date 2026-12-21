@@ -148,6 +148,18 @@ plan. It refuses:
   append, so the plain MergeTree tables (`audit_log`, `agent_events`) would hold every row
   twice.
 
+The staging copy keeps its table's CHECK constraints, so a row the target refuses fails
+its insert with code 469 and the run stops at that table. `loom.documents` refuses a
+document that holds an access list outside a mirror
+([the mirror](../architecture/document-sources.md#the-mirror)), which only a backup taken
+before that constraint can hold; `documents` loads first, so such a run attaches nothing.
+`loom migrate --dry-run` with the new build, pointed at the source database, names each
+namespace that holds them: delete them there (`knowledge.delete`, or
+`knowledge.source.remove` with `delete_documents`) and take the backup again. Without the
+source, restore into a new database, whose tables take the rows: `loom migrate` on it
+names them too, and refuses until they are deleted there with the build before the
+constraint.
+
 Both tools resolve their ClickHouse target like the server (`LOOM_CH_*` from the
 environment or `.env`, each overridable by `--host`, `--port`, `--user`, `--database`,
 `--secure`), refuse to run when no host is named, and read the password from
@@ -529,6 +541,11 @@ says; then:
    [patch parts and a native backup](#patch-parts-and-a-native-backup) restores the
    retention stamps from before each restamp whose patch parts it lacks, and neither
    `loom reconcile` nor the restamp worker writes them again.
+   A ClickHouse server that lacks the SQL surface's named collection refuses to restore its
+   three PostgreSQL-engine tables: leave them out
+   (`EXCEPT TABLES loom.sql_surface_scope_pg, loom.sql_surface_restricted_pg, loom.sql_surface_link_pg`),
+   and step 3's `loom migrate` makes them again
+   ([SQL surface](../reference/sql-surface.md#under-the-postgres-authority)).
 3. Run `loom migrate` with the build step 5 starts: a store restored to a point before a
    migration lacks it, and `loom reconcile` reads the tables that build's migrations
    create. For a cell, run it with the cell's configuration, run `loom router migrate`
@@ -551,6 +568,10 @@ says; then:
    latch again while a mirror is live or ClickHouse holds a mirror's documents, since the
    restore may have taken back a latch set after its point
    ([the session rule](../architecture/document-sources.md#the-latch-under-the-postgres-authority)).
+   Over the typed records written since the point, it then sends again each Postgres head
+   ClickHouse lacks and closes each active ClickHouse record no head holds, after running
+   the first boot's record copies if the restore predates them ([storage
+   layout](../architecture/storage-layout.md#deliveries)); the dry run counts both.
 5. With sign-in on, issue again what step 1 recorded, as
    [after a restore](#connected-account-authority-after-a-restore) says. Start the
    deployment. For a cell step 3 closed, reopen it with
@@ -705,7 +726,12 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   to a point before a copy ended it copies again the ClickHouse rows that copy left frozen:
   the rows as they were at the copy, less what a user erasure deleted or took the user out
   of since
-  ([rolling-upgrade rules 496 and 504](../architecture/rolling-upgrades.md#the-rules));
+  ([rolling-upgrade rules 496 and 504](../architecture/rolling-upgrades.md#the-rules)). A
+  user erasure the reconcile then runs again revokes the user's grants, takes the user off
+  the invitations they made and out of their groups, retires their personal collection,
+  takes their id off the collections they made and blanks them as the admin who added an
+  entry of a namespace's attribution opt-out list by the time the erasure completed, which
+  keeps the entry;
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
 - after a Postgres restore, after the cleanup step (step `source_requests`): records a
@@ -726,10 +752,15 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   again: a memory written and erased after that point keeps its refusals in Postgres alone,
   which a later Postgres restore to a point between the write and the erasure loses
   ([rolling-upgrade rule 265](../architecture/rolling-upgrades.md#the-rules));
-- after a Postgres restore: runs the erasures' Postgres steps and the replay answers'
-  on the restored copy, and every redaction ClickHouse records after the point; a
-  redacted version that is the copy's live head again (the write that replaced it was
-  lost) is scrubbed in place. What was written after the point is lost, as with any
+- after a Postgres restore: runs the erasures' Postgres steps, the replay answers' and a
+  user erasure's step that blanks the admin who added an attribution opt-out entry
+  (`namespaces.forget_optout_adder`, which rewrites the registry head and records itself
+  in no ledger row, so it runs with every such erasure and changes only a list that still
+  names the user on an entry added by the second the erasure completed in) on the
+  restored copy, and every redaction ClickHouse records after the point; a redacted
+  version that is the copy's live head again (the write that replaced it was lost) is
+  scrubbed in place, and so is the plan item of the correction that published it, which
+  the copy may still hold. What was written after the point is lost, as with any
   point-in-time restore; ClickHouse still holds copies of it. Search serves none under a
   key Postgres no longer holds; under a key it still holds, a hit and `memory.history`
   can show the lost rewrite
@@ -780,7 +811,7 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   that copy again, which `loom migrate` or the next boot runs. Under `--allow-live` it does
   not rebuild and exits 1, naming the step: run it again with every server and worker
   stopped;
-- under the Postgres authority, after that rebuild, last: brings the conversation message
+- under the Postgres authority, after that rebuild: brings the conversation message
   heads and their projection together (the `conversation_states` step); when the rebuild
   failed or did not run, it prints that the states were not reconciled. After a Postgres
   restore it writes back into the heads each message's newer projection version from the
@@ -795,7 +826,23 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   head, since a tombstone can land long after its compaction. Then it sends every head
   again, writes each head's saved state from the point onto its turn's embedding rows again
   (they rewound with ClickHouse while the heads did not), and runs each removing unsave
-  after the point again, up to the `ts` the release recorded.
+  after the point again, up to the `ts` the release recorded;
+- under the Postgres authority, after a Postgres restore, last, whether or not an erasure
+  failed (the `transfers` step): ends every [instance transfer](consolidation.md) job that
+  names an org for which the org index (`loom.instance_transfer_orgs`, in ClickHouse) holds
+  no row of that transfer, as an erasure of the org ends one: the job is cancelled and its
+  run's lease waited out, its stored parts are deleted, then the job is deleted. It deletes
+  no index row. The orgs a job names are its `orgs` and, for an import, those its map names
+  with them; a stored bundle names its own orgs alone, also once an import began to apply
+  it into other orgs; an import whose stored map does not parse is ended too and listed by
+  its id. A job the index names for each of its orgs, and a job that names no org, are left
+  as they are, and the dry run prints how many it would end. A reconcile after a ClickHouse
+  restore ends none. Where a Postgres restore follows one, the step ends each transfer
+  whose index rows were all written after the ClickHouse restore's point and not again
+  since; the worker writes an export's or an import's rows again each time it runs it.
+  Under `--allow-live` the dry run still counts them, and an applied run ends none and
+  exits 1, naming the step: a transfer queued under the comparison has its job before its
+  index rows. Run it again with every server and worker stopped.
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an
@@ -835,6 +882,12 @@ ledger's days by that much. It reads the code repository registry before it writ
 refuses when that read fails. Every step it runs is idempotent, so a reconcile cut off, or
 one that exits 1, is run again whole before the deployment starts; the knowledge deliveries
 it held are listed as parked by `GET /v1/health?include=postgres` until a run completes.
+An `--apply` run rebuilds the `namespaces` mirror from the registry head before the
+erasures. After a Postgres restore it rebuilds it again after them when the registry has a
+delivery owed or parked, as a replayed user erasure's rewrite of a registry row owes (the
+user's personal collection, the collections they made, a namespace whose attribution
+opt-out list they added an entry to), so a run with every process stopped ends with the
+mirror equal to the head.
 
 ### Republication
 
@@ -906,7 +959,18 @@ run again and was committed after that erasure completed: running the erasure ag
 delete the write, which no writer asked for. The refusal names each such erasure. Then
 restore Postgres to the restore point from a backup instead ([restoring one
 store](#restoring-one-store)) and run the reconcile on that copy: what was written after the
-point is lost, as after any restore. The count dates a memory revision by its oldest row in
+point is lost, as after any restore. A grant, a group and a collection tree row are dated by
+their `version`, an invitation by `created_at`, and a registry row by `updated_at`. A user
+erasure's rewrite of a group or a grant takes one version above the row and keeps its date,
+so it is not such a write. Nor is its rewrite of a registry row whose attribution opt-out
+list names the user as the admin who added an entry: it takes one second above the row's
+`updated_at`, never the clock, so the row counts for its owner's erasure only once such
+rewrites, one second each, carry its `updated_at` to the second after that erasure
+completed. An entry the same user added to such a list in a second after the erasure
+completed is a write made after it: the erasure run again leaves that entry as it is, its
+adder included. The reconcile counts no entry of a list: adding one writes the registry
+row, which counts only when it is the user's personal collection or a collection that
+names them as its owner. The count dates a memory revision by its oldest row in
 `loom.memory_journal` or `loom.memory_revisions`. A revision committed before the erasure
 that the journal copied after it (a drop's carry-forward, a late delivery's among them)
 keeps only that copy, dated then, once the partition of its commit hour has dropped, so it

@@ -838,7 +838,12 @@ def _print_revocations(rows: list[dict[str, Any]], *, as_json: bool) -> int:
         f"{'jti / sub':<40} {'revoked_at':<20} {'expires_at':<20} "
         f"{'issued_before':<20} revoked_by  reason"
     )
-    marks = {"cutoff": "cutoff→", "scim": "scim→", "org_admin": "org_admin→"}
+    marks = {
+        "cutoff": "cutoff→",
+        "scim": "scim→",
+        "org_admin": "org_admin→",
+        "org_scim": "org_scim→",
+    }
     for r in rows:
         before = r.get("issued_before")
         org = f"{r['org']}/" if r.get("org") else ""
@@ -974,7 +979,7 @@ def _add_mint_token_parser(sub: Any) -> None:
         default=None,
         metavar="PATH",
         help="Write the token to PATH (default ~/.loom/token — the file the "
-        "SDK, `loom import-*`, `loom okf` and the Claude Code hooks read) "
+        "SDK, `loom export`, `loom import`, `loom import-*` and the Claude Code hooks read) "
         "with mode 0600, creating ~/.loom as 0700, and print the path "
         "instead of the token.",
     )

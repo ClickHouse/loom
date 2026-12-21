@@ -107,6 +107,12 @@ def check_group(row: Mapping[str, Any]) -> None:
     group_values(row)
 
 
+def check_collection(row: Mapping[str, Any]) -> None:
+    """ValidationError for a tree row the head cannot store. A governed write's caller runs
+    it before `governed_write`."""
+    collection_values(row)
+
+
 def collection_values(row: Mapping[str, Any]) -> dict[str, Any]:
     """A tree row as `collections.collection_row` builds it for ClickHouse, as the head's
     values: every written column, a left-out one at its default."""
@@ -296,8 +302,10 @@ async def write_group(row: Mapping[str, Any]) -> None:
 
 
 async def remove_member(org: str, group_id: str, member: str) -> int:
-    """Take `member` out of one live group (a user erasure), its row versioned above the
-    one it replaces; how many groups changed (0 or 1)."""
+    """Take `member` out of one live group (a user erasure); how many groups changed (0
+    or 1). The row takes one version above the one it replaces and never the clock: the
+    version dates the group's last write by a writer, which an erasure is not, and the
+    check after a Postgres failover reads it (`steps_pg._ACCESS_WRITES`)."""
     if pg.unstorable((org, group_id, member)):
         return 0
     async with grant_cache.writing() as w:
@@ -320,7 +328,7 @@ async def remove_member(org: str, group_id: str, member: str) -> int:
             return 0
         await w.conn.execute(
             "UPDATE loom.principal_groups SET updated_at = clock_timestamp(),"
-            f" version = GREATEST(version + 1, {_NOW_NS}) WHERE org = $1 AND group_id = $2",
+            " version = version + 1 WHERE org = $1 AND group_id = $2",
             org,
             group_id,
         )

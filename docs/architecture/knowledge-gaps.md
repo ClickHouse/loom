@@ -61,7 +61,8 @@ No miss is recorded:
 
 A miss is one of these, with no field set that narrows the search to part of the namespace
 (`_HARD_FILTERS` beside the `memory.search` and `knowledge.search` handlers; for
-`loom_search`, its `tags`, `since` and `until`; a value a namespace's retrieval defaults
+`loom_search`, its `tags`, `exclude_tags`, `since`, `until` and literal filters
+(`contains`, `match: "all"`, `uri_prefix`); a value a namespace's retrieval defaults
 filled, and soft tags such as a `role`'s, do not count):
 
 - `memory.search` that abstained or answered with `retrieval_risk` `high` or `abstain`,
@@ -69,19 +70,21 @@ filled, and soft tags such as a `role`'s, do not count):
   for extraction (`pending_extraction`), a namespace skipped or hits the memory authority
   dropped (`stale_dropped`) (`server/memory/app/search/output.py`);
 - `knowledge.search` with no hit as close as the close-hit threshold (`_close` in
-  `server/knowledge/app/knowledge_search.py`), no exact-key hit and, in `lexical` mode, no
-  hit at all, with no namespace skipped and no hit the memory authority dropped;
+  `server/knowledge/app/knowledge_search.py`), no exact-key hit, no literal match and, in
+  `lexical` mode, no hit at all, with no namespace skipped, no hit the memory authority
+  dropped and no archived hit `lifecycle: exclude_archived` left out;
 - `loom_search` (`search.query`) whose memory section missed (it abstained or answered at
   high retrieval risk as `memory.search` does, its flagged hits kept, or every memory hit
   fell below loom_search's precision floor, and it holds no decision merged from the code
   scope's repository namespace) and whose other sections (knowledge, profile,
   conversations) came back empty, with no memory, knowledge or conversations leg failed (a
   failed profile or tracker leg reads as empty), no tracker verdict, no namespace skipped,
-  no `tags`, `since` or `until` and nothing withheld because an answer led (`withheld`
-  reason `home_fact_leads` or `tracker_verdict_leads`), no section degraded, waiting on
-  extraction or with hits dropped, under a token that reads the whole namespace. Its own
-  memory and knowledge searches record nothing, so a question knowledge answers is not a
-  gap because memory abstained.
+  no `tags`, `exclude_tags`, `since`, `until`, `contains`, `match: "all"` or
+  `uri_prefix` and nothing withheld because an answer led (`withheld` reason
+  `home_fact_leads` or `tracker_verdict_leads`), no section degraded, waiting on
+  extraction or with hits dropped, no archived hit `lifecycle: exclude_archived` left out
+  (`coverage.trimmed.archived`), under a token that reads the whole namespace. Its own memory and knowledge searches record nothing,
+  so a question knowledge answers is not a gap because memory abstained.
 
 **The asker** is the person the token stands for, never a body field
 (`server/knowledge/app/gaps.py`): the end user of an end-user token; else the token's

@@ -38,6 +38,7 @@ from typing import Any
 from server.core.ch import own_write_reads, statement_timeout
 from server.core.errors import BackendUnavailableError, GrantBusyError
 from server.core.leases import Lease, LeaseUnavailable, release_shielded, take, work_left
+from server.core.listed_names import quoted_name
 from server.core.shielded import to_its_end
 
 # A change reads and writes one grant row, so a live one is done in seconds; the
@@ -49,6 +50,9 @@ WAIT_S = 10.0
 # after which its claim is taken over.
 CHANGE_S = 20.0
 _STATEMENT_S = 10
+# How long after a change starts a write of it can still land: the change's own bound and
+# that of a statement sent as the change is cut off.
+LANDS_WITHIN_S = CHANGE_S + _STATEMENT_S
 
 
 class NotClaimed(BackendUnavailableError):
@@ -147,7 +151,7 @@ def collections_change(org: str) -> AbstractAsyncContextManager[None]:
     """Hold the org's collection tree from the read that checks a move to its
     write: two moves at once could each pass the cycle check and together close
     a cycle."""
-    return _claimed("collections:" + json.dumps(org), f"the collections of {org}")
+    return _claimed("collections:" + json.dumps(org), f"the collections of {quoted_name(org)}")
 
 
 def service_account_change(org: str, name: str) -> AbstractAsyncContextManager[None]:
@@ -167,13 +171,17 @@ def bot_change(name: str) -> AbstractAsyncContextManager[None]:
 def model_calls_change(org: str) -> AbstractAsyncContextManager[None]:
     """Hold the org's model-call switch from its read to its write: an org
     admin's change must not write back the lock a platform admin set since."""
-    return _claimed("model_calls:" + json.dumps(org), f"the model-call switch of {org}")
+    return _claimed(
+        "model_calls:" + json.dumps(org), f"the model-call switch of {quoted_name(org)}"
+    )
 
 
 def org_retention_change(org: str) -> AbstractAsyncContextManager[None]:
     """Hold the org's default retention from its read to its write: the change times a
     write records follow the value it replaces."""
-    return _claimed("org_retention:" + json.dumps(org), f"the default retention of {org}")
+    return _claimed(
+        "org_retention:" + json.dumps(org), f"the default retention of {quoted_name(org)}"
+    )
 
 
 def retention_clauses_change() -> AbstractAsyncContextManager[None]:

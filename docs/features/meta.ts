@@ -7,6 +7,7 @@ export default {
     "document-vector-search",
     "conversations-and-sessions",
     "entity-graph",
+    "team-vocabulary",
     "runs",
     "tasks-and-decisions",
     "plans-and-handoffs",

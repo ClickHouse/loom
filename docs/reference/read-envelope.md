@@ -7,7 +7,8 @@ answer carries only the fields its op has adopted, which the op's entry in the
 [operations reference](operations.md) lists: the answers about another time carry
 `coverage`, and `search.query`, `knowledge.search`, `memory.search` and `context.pack`
 always do. This page lists the fields, the coverage block and its vocabularies, the
-summary sentence, and how `render_next` renders a continuation for each transport.
+summary sentence, the evidence fields every document hit carries, the reply budget, and how
+`render_next` renders a continuation for each transport.
 
 ## Envelope fields
 
@@ -93,7 +94,11 @@ A leg or a source leaves out its null fields. The documents leg's `lexical` says
 keyword ranking scored: `exhaustive` (every posting or every chunk's text), `pruned` (the
 postings that can reach the page) or `capped` (a sample of a namespace's postings, which
 leaves the leg `partial` with `lexical_capped`); it is absent when no keyword ranking ran
-([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
+([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)). Its `literal`
+says what the request's literal did: `filter` when every hit holds `contains`, `first` when
+the literal leg ran and one of its matches leads the answer, `none` when it ran and none
+leads, and `dropped` when it failed; it is absent when neither applied
+([identifiers in the query](../features/knowledge.md#identifiers-in-the-query)).
 
 | State          | Meaning                                         |
 | -------------- | ----------------------------------------------- |
@@ -123,6 +128,7 @@ leaves the leg `partial` with `lexical_capped`); it is absent when no keyword ra
 | `scope_ceiling`           | The scope is past its limit.                                        | no      |
 | `not_configured`          | The leg is not configured.                                          | no      |
 | `sources_unread`          | Source states could not be read.                                    | no      |
+| `cards_unread`            | Source cards could not be read.                                     | no      |
 | `lexical_capped`          | Very common words were ranked over a sample of the chunks.          | no      |
 | `owner`                   | The live source is another person's connected account.              | yes     |
 | `kind`                    | The live source's kind is not searched live.                        | no      |
@@ -202,12 +208,15 @@ its state:
 | A worker syncs it: `current` within a day of a verified healthy turn; `not_syncing` past a day, after a failed turn or when it needs a person; else `unknown`. | `current`, `not_syncing` or `unknown` |
 | Its last turn failed, or its credential, owner or governance stopped it.                                                                                       | `not_syncing`                         |
 | Its status is one this build does not know.                                                                                                                    | `unknown`                             |
-| It never synced, or last synced more than twice `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` ago.                                                             | `behind`                              |
+| It never synced, or last synced longer ago than its bound, below.                                                                                              | `behind`                              |
 | Otherwise.                                                                                                                                                     | `current`                             |
 
-A source without a sync time never reads `current`. `lag_bound_s` is twice
-`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, past which the source reads `behind`, or for
-a source a worker syncs a day, past which it reads `not_syncing`. Each server judges the
+A source without a sync time never reads `current`. `lag_bound_s` is
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` times
+`LOOM_KNOWLEDGE_SOURCE_AGE_OBJECTIVE_FACTOR` (3 by default), rounded up, past which the
+source reads `behind`, or for a source a worker syncs a day, past which it reads
+`not_syncing`. A source that reads `not_syncing` keeps its bound; one that reads
+`unknown` for a status this build does not know has none. Each server judges the
 sources of a namespace when it reads them, with the sync interval as it is then, and keeps
 the judged sources for `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`. The states are read
 beside the search, one read at a time for each namespace, which every search that needs
@@ -326,6 +335,140 @@ the live sources searched and up to five sources per state that is not current, 
 legs, legs that were not searched or long source names can keep a block above 1,000
 characters.
 
+## Evidence fields
+
+Every document hit, from `knowledge.search` and from the document leg of `search.query`,
+carries the same evidence fields beside its text. They say where the hit came from and
+how far to rely on it. Each is computed from the reads the search makes for its page
+(its legs, the page's documents, the lifecycle and the sources' sync state), and none is
+filled with a guess. A value Loom does not know is `null`, and
+no time earlier than 1971 is served: an upstream that sends 0 for an unknown time, or a
+stored epoch, reads `null`.
+
+| Field          | Type            | Meaning                                                                                                                                                                                    |
+| -------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ref`          | string          | The hit's stable ref, `doc:` and 24 hex characters: the same namespace, address, chunk and document version give the same ref on every search. It names no stored address.                 |
+| `created_at`   | string or null  | When the item was created at its source, ISO 8601 in UTC; `null` when the source does not say.                                                                                             |
+| `authority`    | string          | The grade an admin set on the hit's source (`primary`, `authoritative`, `corroborating`); `unrated` for a source with no grade and for a hit no source wrote.                              |
+| `evidence`     | string          | `discovery`: the hit is a passage a search found, not the whole item.                                                                                                                      |
+| `matched_by`   | list of strings | How the hit matched, the most exact first (below).                                                                                                                                         |
+| `text_range`   | object or null  | Where the hit's text sits in the text `knowledge.get` serves of its document by default (below).                                                                                           |
+| `rerank_score` | number or null  | The score the reranker gave the hit; `null` when no reranker ordered it, or the reranker gives no score (`builtin:openai` orders without one).                                             |
+| `ranked_by`    | string or null  | What ordered the hit (below).                                                                                                                                                              |
+| `synced_from`  | object or null  | Where a copy a source wrote came from: the source's `name`, its `kind`, the host's `document_id` and `synced_at`; `null` for a hit no source wrote.                                        |
+| `next`         | object          | The read that opens the hit's whole document: `knowledge.get` with its `source_uri` and `namespace`, and on a search about another time its `known_as_of` ([continuation](#continuation)). |
+
+A search about another time (`known_as_of`) serves what its hits' documents say today
+(`created_at`, `synced_from`, the item's author) and reads neither the hidden passages
+of the version it found nor its sources' grades: its hits' `text_range` is `null` and
+`authority` is `unrated`.
+
+`authority` is read on every search, so a grade an admin changes through
+`knowledge.source.update` shows on the next search, and no stored chunk or vector is
+written again. `synced_from.synced_at` is a string, `""` when unknown, never `null`; the
+[knowledge page](../features/knowledge.md#searching) lists each kind of origin under imported copies.
+
+`matched_by` lists each kind once, in this order:
+
+| Kind      | The hit matched                                                                                                       |
+| --------- | --------------------------------------------------------------------------------------------------------------------- |
+| `literal` | the request's literal string (`contains`), which every hit holds, or an identifier of the query the literal leg found |
+| `words`   | the query's words, in the BM25 leg                                                                                    |
+| `meaning` | the query's meaning, in the vector leg                                                                                |
+| `key`     | an identifier the query names, in the exact-key leg                                                                   |
+| `title`   | the item's title; no leg of `knowledge.search` reports it                                                             |
+
+A hybrid hit lists each leg that ranked it. A page served by one leg lists that leg's
+kind, and a search ordered by date lists `words` when its query has words.
+
+`ranked_by` is `fusion` for a hit in the fused order, `rerank:<reranker>` for one the
+reranker ordered, and `null` on a search ordered by date (`order: "recent"`). A reranker
+orders the first `knowledge_search_rerank_top` hits, and `builtin:local` the first 30 of
+them; the hits after those keep the fused order and read `fusion`. A reranker that scores
+its hits orders the ones it scored, even in the fused order, and a hit its reply leaves
+out follows them in the fused order and reads `fusion`.
+
+`text_range` counts code points of the default text from 0, `char_end` exclusive, and
+lines from 1, both ends inclusive: `line_end` is the line of the hit's last character.
+
+| Field        | Meaning                                                                   |
+| ------------ | ------------------------------------------------------------------------- |
+| `char_start` | The first character of the hit's text.                                    |
+| `char_end`   | The character after its last.                                             |
+| `line_start` | The line its first character is on; `null` for a chunk that records none. |
+| `line_end`   | The line its last character is on; `null` when `line_start` is.           |
+
+The default read leaves out the passages an original file hid from its readers. Each cut
+moves the text after it, so a hit keeps its range only while no such passage starts
+before the hit's end, and is `null` otherwise. It is `null` too for a chunk whose
+metadata records no `char_start`, for a chunk cut from another revision of the text than
+the one the read serves (an older version's chunk a search finds before it is retired,
+or a chunk that records no revision), for a chunk of an
+[ingested file](../features/knowledge.md#ingesting-files), whose `locator` places it in
+the source file instead, and for a hit whose document row was not read.
+
+A hit of a meeting or chat also names the author of each passage it cites in
+`locator.authors`, each `{name, at, permalink}` (`name` is `unknown` for a passage with
+no speaker label), up to `knowledge_hit_authors_max`, and counts them all in
+`locator.authors_total`. Any other hit whose source names the item's author carries that
+one author.
+
+## Reply budget
+
+Every read op takes `reply_chars`, the most characters its reply may hold. The reply budget
+is the lowest of:
+
+- the call's `reply_chars`, from 1 to 1,000,000;
+- the connection's `?reply_chars=` on the MCP URL ([endpoint](mcp.md#endpoint));
+- over MCP, the live setting `mcp_reply_max_chars` (48,000 by default, from 8,000 to
+  1,000,000), read on every call.
+
+HTTP and the SDKs bound a reply only when the call sends `reply_chars`. Over MCP a reply is
+measured as the larger of its text and its structured content serialized with non-ASCII
+characters escaped; over HTTP, as the compact JSON body. A call's `reply_chars` that a lower bound replaced is named in
+`applied` as `{field: "reply_chars", requested, served}`, with
+`setting: "mcp_reply_max_chars"` when the transport ceiling replaced it, whether or not the
+reply was then cut.
+
+A reply over its budget is cut by its op's shape. The cut sets `truncated` and `cut`, whose
+`reason` is `transport_ceiling` when `mcp_reply_max_chars` bound the reply and
+`reply_budget` otherwise:
+
+| Shape    | Ops                                                                   | Cut                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| -------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `items`  | `search.query`, `knowledge.search`, `memory.search`, `knowledge.list` | The last items in serve order are left out and counted in `dropped`. When not even the first fits, its longest text field (`content`, `content_excerpt`, `value`, `text`, `body` or `description`) is served in part, ending in `…[clipped: read the item by its address]`, and counted in `clipped`; `next` resumes after the clipped item, not inside it. A field rendered from a list's items is left out when the cut leaves out or clips one of them: the memory reader block and its instructions (`reader_block`, `reader_instructions`). A `knowledge.list` cut names the call that reads on in `next` and in `next_cursor`, and sets `next_cursor` to null when it has none. |
+| `rows`   | `insights.query`                                                      | The last rows are left out and counted in `dropped`, and `row_count` counts the rows served. There is no `next`: narrow `limit` or `sql`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `ranges` | `context.fetch`                                                       | The text is cut. A `context.fetch` cut names the call that reads on in `next` and in `next_offset`: by characters, the offset after the text served; with `pattern`, the matches whose line was served whole, and at least one.                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `self`   | `code.read`, `code.diagram`, `code.rename_plan`                       | The op fits its answer to the budget as it builds it. The transport cuts only an answer that still does not fit, as a `ranges` cut with no `next`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `whole`  | `erasure.speaker_preview`, `memory.chain`                             | Never cut, and refused over its budget: a confirmation erases what a preview lists, and a chain's edges name its nodes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+
+Any other read is cut as `items` in its largest top-level list, or as `ranges` in its
+longest top-level text when that is larger, with no `next`; the envelope's own fields are
+never cut. A cut with no `next` leaves the op's own cursor (`memory.search`'s `next_page`,
+another op's `next_cursor`) pointing past the items it left out: paging by that cursor
+skips them, so read them by narrowing the call. An answer that carries its own `cut` (`knowledge.catalog`) keeps its `reason`,
+and its `dropped` and `clipped` add the reply budget's.
+
+A reply that does not fit with one item kept, whole or clipped, or one character of its
+text, and a `whole` reply over its budget, is refused `422 VALIDATION_FAILED` with
+`detail.reason` `reply_budget_too_small`:
+
+| Field             | Meaning                                                                                                                                               |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `min_reply_chars` | The least budget that serves the reply: a retry with it serves at least one item, whole or clipped, or one character.                                 |
+| `bound_by`        | The bound that set the budget: `call`, `connection` or `transport_ceiling`.                                                                           |
+| `narrow`          | The input fields that make the reply smaller.                                                                                                         |
+| `next_step`       | What to do. Only a refusal bound by the call offers a larger `reply_chars`: a connection's value or the transport ceiling caps every call on its own. |
+
+Over MCP the refusal is an `isError` result with this body in `structuredContent`. A cut
+or refused reply records no read receipt for an item it leaves out, and the ledger row of
+the call records the budget (`args.reply_chars`) and the cut (`args.cut`, as
+`<reason>:<dropped>:<clipped>`).
+
+A `page` that is unknown or expired answers no hits with `abstain_code: "page_expired"`:
+`search.query` then runs none of its sections, and `knowledge.search` answers so to every
+`page`. Run the search again.
+
 ## Continuation
 
 `next` holds the one call that continues or completes a read as an op and its arguments
@@ -339,10 +482,26 @@ that asks:
 | MCP, the op routed through `loom_op` | `{"tool": "loom_op", "arguments": {"op": "<op>", "arguments": {...}}}` |
 | Anything else                        | absent: the cut keeps its counts                                       |
 
-Anything else is an op the server does not know or, on MCP, an op hidden from MCP, a write
-on a read-only connection, or a listing that carries neither the op's tool nor `loom_op`.
-The call names no tool: the tool comes from the operation registry, so a continuation
-names only what the connection can call.
+Anything else is an op the server does not know or, on MCP, a write on a read-only
+connection, or an op whose tool the listing does not carry and that `loom_op` does not
+route, as for an op hidden from MCP. A listing that carries a hidden op's tool, as the
+`assistant` toolset carries `memory.search`, renders it as that tool. The call names no
+tool: the tool comes from the operation registry, so a continuation names only what the
+connection can call.
+
+HTTP serves each continuation as the op answers it, `{"op", "arguments"}`. An MCP result
+renders each continuation its op's output declares (a document hit's `next`, a cut's
+`next` and `next_live`) for the listing of the connection's URL (`?toolset=` and
+`?schema_profile=`), whose `tools/list` names the same tools. Nothing else is read: a
+string under `next`, such as a memory hit's or a refusal's next step, and JSON a caller
+wrote, such as a task's `brief`, are left as they are.
+
+Over MCP a document hit leaves out its evidence fields at their documented default
+([results](mcp.md#results)). It also leaves out its `next` when that is the read of its
+own whole document, `knowledge.get` with its `source_uri` and `namespace`, except on a
+compact-shaped profile. HTTP keeps both. On `?schema_profile=full` each tool's
+`outputSchema` declares a continuation as rendered, `{tool, arguments}`, and also accepts
+`{op, arguments}`, as a previous build serves it during a rolling upgrade.
 
 ## Related
 

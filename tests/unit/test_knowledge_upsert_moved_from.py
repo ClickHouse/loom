@@ -311,5 +311,7 @@ async def test_only_a_write_over_no_live_document_reads_the_document_it_replaces
     plain = await reads("repo-doc:5f6a7b8c9d:README.md")
     moved = await reads(NEW, moved_from=former)
     assert sorted(moved) == sorted([*plain, "rows read"])
-    again = await reads("repo-doc:5f6a7b8c9d:README.md")
+    # The document at the address is live and names a person, so a write over it reads
+    # its row again under the claim, with the argument or without.
+    again = await reads(NEW)
     assert await reads(NEW, moved_from=former) == again

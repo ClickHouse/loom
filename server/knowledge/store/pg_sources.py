@@ -21,8 +21,9 @@ from server.core import pg
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import ValidationError
 from server.core.naming import NOT_RESERVED_PG
+from server.knowledge.domain.assigned_source import ASSIGNMENT
 from server.knowledge.domain.source_bindings import WORKER_ASSIGNMENT, WORKER_HISTORY
-from server.knowledge.domain.sources import NAMESPACE_ACCESS
+from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS
 
 TABLE = "loom.knowledge_sources"
 
@@ -67,10 +68,11 @@ _TYPED = {
 _TEXT = tuple(c for c in COLUMNS if c not in _TYPED)
 _SELECT = ", ".join("source_id::text AS source_id" if c == "source_id" else c for c in COLUMNS)
 
-# The active sources assigned to a worker subject (`sources._ASSIGNED_WHERE`).
+# The active sources assigned to a worker subject (`sources._ASSIGNED_WHERE`): the predicate
+# of the walk's index word for word (`132_knowledge_sources_assigned_walk.sql`).
 ASSIGNED = (
-    f"active AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
-    "AND worker_subject <> ''"
+    "active AND credential_mode = 'worker' "
+    f"AND (access = '{NAMESPACE_ACCESS}' OR access = '{MIRRORED_ACCESS}') AND worker_subject <> ''"
 )
 # A connection id no worker account can vouch for (`WORKER_UNVERIFIABLE`): no owner, or not
 # the canonical text of a UUID other than zero.
@@ -373,7 +375,7 @@ async def assigned_in(org: str, namespaces: Sequence[str], *, limit: int) -> lis
     found = await pg.fetch(
         f"SELECT namespace, name, source_id::text AS source_id, created_at FROM {TABLE} "
         f"WHERE org = $1 AND namespace = ANY($2::text[]) AND {ASSIGNED} "
-        "ORDER BY namespace, name LIMIT $3",
+        f"AND access = '{NAMESPACE_ACCESS}' ORDER BY namespace, name LIMIT $3",
         org,
         names,
         limit,
@@ -400,7 +402,7 @@ async def assigned_across(org: str, subject: str, *, limit: int) -> list[dict[st
     if not _held(org, subject):
         return []
     found = await pg.fetch(
-        "SELECT namespace, name, version, config_json, source_id::text AS source_id "
+        "SELECT namespace, name, version, config_json, source_id::text AS source_id, access "
         f"FROM {TABLE} WHERE org = $1 AND {ASSIGNED} AND worker_subject = $2 "
         "ORDER BY namespace, name LIMIT $3",
         org,
@@ -417,13 +419,32 @@ async def assigned_page(after: tuple[str, str, str], *, limit: int) -> list[dict
         return []
     found = await pg.fetch(
         "SELECT org, namespace, name, source_id::text AS source_id, created_at, org_cursor, "
-        f"config_json FROM {TABLE} WHERE {ASSIGNED} "
+        f"config_json, access FROM {TABLE} WHERE {ASSIGNED} "
         "AND (org_cursor, namespace, name) > ($1, $2, $3) "
         "ORDER BY org_cursor, namespace, name LIMIT $4",
         *after,
         limit,
     )
     return [dict(r) for r in found]
+
+
+# The active mirrored assignments whose stored bound is above $1 (`sources._BOUND_ABOVE`):
+# the bound is a JSON integer in the assignment's JSON text. Each text is cast only where
+# it parses, so one malformed row is left out rather than failing the count.
+_BOUND_ABOVE = f"""
+SELECT count(*) AS n FROM {TABLE},
+LATERAL (SELECT CASE WHEN pg_input_is_valid(config_json, 'jsonb')
+    THEN config_json::jsonb -> '{ASSIGNMENT}' END AS assignment) a,
+LATERAL (SELECT CASE WHEN jsonb_typeof(a.assignment) = 'string'
+        AND pg_input_is_valid(a.assignment #>> '{{}}', 'jsonb')
+    THEN ((a.assignment #>> '{{}}')::jsonb -> 'permission_lag_bound_s')::text END AS bound) b
+WHERE {ASSIGNED} AND access = '{MIRRORED_ACCESS}'
+  AND CASE WHEN pg_input_is_valid(b.bound, 'bigint') THEN b.bound::bigint > $1 END
+"""
+
+
+async def count_bound_above(cap_s: int) -> int:
+    return int(await pg.fetchval(_BOUND_ABOVE, cap_s) or 0)
 
 
 async def crawl_approval_page(
@@ -574,35 +595,38 @@ async def connected_history(
     return [dict(r) for r in found]
 
 
-async def mirrored_registrations(
-    org: str, namespaces: Sequence[str], *, workers: bool
-) -> list[dict[str, Any]]:
-    """The active mirrored rows of `namespaces`: the native ones, and with `workers` every
-    worker row too, with its config, which the caller filters (`source_access`)."""
+# Whether a row's stored options set `discover_org_wide` to true, as
+# `sources.discovers_org_wide` reads them: options that do not parse set nothing.
+_DISCOVERS = (
+    "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
+    "THEN (options_json::jsonb -> 'discover_org_wide') = 'true'::jsonb END, false) "
+    "AS discover_org_wide"
+)
+
+
+async def mirrored_registrations(org: str, namespaces: Sequence[str]) -> list[dict[str, Any]]:
+    """The active mirrored rows of `namespaces`: the native ones and every worker row, with
+    its config, worker subject and `discover_org_wide`, which the caller filters
+    (`source_access`)."""
     names = _names(namespaces)
     if not names or not _held(org):
         return []
-    rows_ = (
-        f"(NOT {WORKER_HISTORY} OR credential_mode = 'worker')"
-        if workers
-        else (f"NOT {WORKER_HISTORY}")
-    )
     found = await pg.fetch(
         "SELECT namespace, name, credential_mode, source_id::text AS source_id, owner_subject, "
-        f"config_json FROM {TABLE} WHERE org = $1 AND namespace = ANY($2::text[]) "
-        f"AND active AND access = 'mirrored' AND {rows_} ORDER BY namespace, name",
+        f"worker_subject, config_json, {_DISCOVERS} FROM {TABLE} WHERE org = $1 "
+        "AND namespace = ANY($2::text[]) AND active AND access = 'mirrored' "
+        f"AND (NOT {WORKER_HISTORY} OR credential_mode = 'worker') ORDER BY namespace, name",
         org,
         sorted(set(names)),
     )
     return [dict(r) for r in found]
 
 
-def _failing(scope: str) -> str:
-    """The org's sources every reader of their namespace sees whose last turn failed, with
-    their heads (`sources._failing_sources_sql`): the registry's filters, `scope` and the
-    namespace heads among them, inside; the sync heads' status outside."""
+def _served(scope: str) -> str:
+    """The org's sources every reader of their namespace sees, each with its sync head
+    (`sources._SERVED_STATES`): the registry's filters, `scope` and the namespace
+    heads, inside."""
     return f"""
-SELECT s.namespace, s.name, c.status, count(*) OVER () AS failing
 FROM (
     SELECT org, namespace, name, source_id::text AS source_id FROM {TABLE} k
     WHERE org = $1 AND active AND access = '{NAMESPACE_ACCESS}' AND credential_mode = 'shared'
@@ -613,11 +637,51 @@ FROM (
       ){scope}
 ) s
 JOIN loom.cursors c ON c.org = s.org AND c.consumer = $2 AND c.namespace = s.namespace
-    AND c.scope = s.name AND c.source_id = s.source_id
+    AND c.scope = s.name AND c.source_id = s.source_id"""
+
+
+def _failing(scope: str) -> str:
+    """The served sources whose last turn failed (`sources._failing_sources_sql`): the sync
+    heads' status outside `_served`."""
+    return f"""
+SELECT s.namespace, s.name, c.status, count(*) OVER () AS failing{_served(scope)}
 WHERE c.status <> ALL($3::text[])
 ORDER BY c.last_synced_at DESC NULLS LAST, s.namespace, s.name
 LIMIT $4
 """
+
+
+# The served sources whose oldest followed channel waits for its notice since $3 or earlier
+# (`sources._notice_waiting_sql`). `detail` is JSON text that jsonb may refuse whole (an
+# upstream string's NUL or lone surrogate escape), so only the small object
+# `follow_pending_oldest` ({id, name, since}, a time and a channel's id and name) is cast:
+# the writer's `json.dumps` spells the key once, as `"follow_pending_oldest": {`.
+def _notice_waiting(scope: str) -> str:
+    return f"""
+SELECT s.namespace, s.name,
+       coalesce(o.oldest ->> 'id', '') AS channel_id,
+       coalesce(o.oldest ->> 'name', '') AS channel_name,
+       o.oldest ->> 'since' AS waiting_since,
+       count(*) OVER () AS waiting{_served(scope)}
+CROSS JOIN LATERAL (
+    SELECT substring(c.detail FROM '"follow_pending_oldest": ([{{][^{{}}]*[}}])')::jsonb AS oldest
+) o
+WHERE o.oldest ->> 'since' <> '' AND (o.oldest ->> 'since') COLLATE "C" <= $3
+ORDER BY (o.oldest ->> 'since') COLLATE "C", s.namespace, s.name
+LIMIT $4
+"""
+
+
+def _readable(readable: Mapping[str, Any] | None) -> tuple[str, list[Any]]:
+    """The scope term on the registry and its two parameters, after the statement's four,
+    that leave out the collections the caller cannot read ({col_prefix, col_readable},
+    `collection_clause`); none for a caller that reads every one."""
+    if readable is None:
+        return "", []
+    return (
+        " AND (NOT starts_with(namespace, $5) OR namespace = ANY($6::text[]))",
+        [str(readable["col_prefix"]), _names(readable["col_readable"])],
+    )
 
 
 async def failing_sources(
@@ -633,14 +697,38 @@ async def failing_sources(
     `collection_clause`), None for a caller that reads every one."""
     if not _held(org):
         return 0, []
-    scope, extra = "", []
-    if readable is not None:
-        scope = " AND (NOT starts_with(namespace, $5) OR namespace = ANY($6::text[]))"
-        extra = [str(readable["col_prefix"]), _names(readable["col_readable"])]
+    scope, extra = _readable(readable)
     found = await pg.fetch(_failing(scope), org, consumer, list(passed), limit, *extra)
     failing = int(found[0]["failing"]) if found else 0
     return failing, [
         {"namespace": str(r["namespace"]), "name": str(r["name"]), "status": str(r["status"])}
+        for r in found
+    ]
+
+
+async def notice_waiting_sources(
+    org: str,
+    consumer: str,
+    *,
+    readable: Mapping[str, Any] | None,
+    cutoff: str,
+    limit: int,
+) -> tuple[int, list[dict[str, str]]]:
+    """One statement over the registry, the namespace heads and the sync heads, `readable`
+    as `failing_sources` takes it."""
+    if not _held(org):
+        return 0, []
+    scope, extra = _readable(readable)
+    found = await pg.fetch(_notice_waiting(scope), org, consumer, cutoff, limit, *extra)
+    waiting = int(found[0]["waiting"]) if found else 0
+    return waiting, [
+        {
+            "namespace": str(r["namespace"]),
+            "name": str(r["name"]),
+            "channel_id": str(r["channel_id"]),
+            "channel_name": str(r["channel_name"]),
+            "waiting_since": str(r["waiting_since"]),
+        }
         for r in found
     ]
 
@@ -717,7 +805,9 @@ def storable(row: Mapping[str, Any]) -> bool:
     return not any(pg.unstorable(row.get(col)) for col in _TEXT)
 
 
-def _refuse_unstorable(row: Mapping[str, Any]) -> None:
+def refuse(row: Mapping[str, Any]) -> None:
+    """ValidationError (422) for a row holding text Postgres cannot store. `upsert` runs it,
+    and a governed write's caller runs it before `governed_write`."""
     for col in _TEXT:
         if pg.unstorable(row.get(col)):
             raise ValidationError(
@@ -755,7 +845,7 @@ async def upsert(row: Mapping[str, Any], *, conn: Any = None) -> None:
     inside its transaction when given. It never replaces an active source with another (a
     new source id): that name is taken, and the write answers SOURCE_EXISTS, whatever the
     caller's checks read."""
-    _refuse_unstorable(row)
+    refuse(row)
     args = (*_values(row), org_cursor(str(row["org"])))
     written = await (pg.fetchval(_UPSERT, *args) if conn is None else conn.fetchval(_UPSERT, *args))
     if written is None:
@@ -783,4 +873,14 @@ async def copy(conn: Any, found: Sequence[Mapping[str, Any]]) -> int:
     return len(inserted)
 
 
-__all__ = ["ASSIGNED", "COLUMNS", "TABLE", "copy", "org_cursor", "rows", "storable", "upsert"]
+__all__ = [
+    "ASSIGNED",
+    "COLUMNS",
+    "TABLE",
+    "copy",
+    "org_cursor",
+    "refuse",
+    "rows",
+    "storable",
+    "upsert",
+]

@@ -366,9 +366,12 @@ _NOT_A_FILTER = {
     "brute_force",
     "rows_after_fusion",  # when the lexical leg's rows are read; the vector leg reads its own
     "include_hidden",  # widens the scope past what an index holds: scanned, as a filter is
+    "literals",  # the literal leg's terms: that leg is a scan of its own, the others read none
+    "literal_leg",  # marks the literal leg's scan, which reads no vector index
 }
 _FILTERS: dict[str, Any] = {
     "tags": ["policy"],
+    "exclude_tags": ["draft"],
     "since_seconds": 3600,
     "dated": DateRange(datetime(2020, 1, 1, tzinfo=UTC), None),
     "uri_prefixes": ["doc://a"],
@@ -391,6 +394,8 @@ def test_every_field_of_the_query_is_a_filter_or_named_as_none() -> None:
     assert not search.filtered(_q())
     for name, value in _FILTERS.items():
         assert search.filtered(_q(**{name: value})), name
+    # The literal leg's own scan filters on its terms; it never reads an index.
+    assert search.filtered(_q(literals=("X",), literal_leg=True))
 
 
 @pytest.mark.parametrize(

@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from server.memory.api.models_common import _Identity
 from server.memory.domain.delete_marks import caller_trace
+from server.operations.reply_shape import ReplyChars
 
 # Matches the SDK constant.
 DEFAULT_CHAR_LIMIT = 8192
@@ -65,7 +66,7 @@ class ProfileReplaceInput(_Identity):
     new: str
 
 
-class ProfileRenderInput(_Identity):
+class ProfileRenderInput(_Identity, ReplyChars):
     """Render every section in (org, namespace) into one prompt fragment.
 
     Default scope reads sections from EVERY agent in the namespace (so a
@@ -115,7 +116,7 @@ class ProfileMutationOutput(BaseModel):
     value_length: int = 0
 
 
-class ProfileActivityInput(_Identity):
+class ProfileActivityInput(_Identity, ReplyChars):
     """Recent profile reads per agent — "which AI client read my profile, when?"."""
 
     lookback_days: int = 7  # capped at 30 server-side to bound the partition scan
@@ -147,9 +148,19 @@ class ProfileSchemaSetInput(BaseModel):
     json_schema: dict[str, Any]
 
 
-class ProfileSchemaInput(BaseModel):
+class _ProfileSchemaScope(BaseModel):
+    """The namespace whose profile schema an op reads or clears."""
+
     org: str
     namespace: str
+
+
+class ProfileSchemaGetInput(_ProfileSchemaScope, ReplyChars):
+    pass
+
+
+class ProfileSchemaClearInput(_ProfileSchemaScope):
+    pass
 
 
 class ProfileSchemaOutput(BaseModel):
@@ -166,7 +177,7 @@ class ProfileSchemaOutput(BaseModel):
     updated_at: datetime | None = None
 
 
-class ProfileStructuredInput(_Identity):
+class ProfileStructuredInput(_Identity, ReplyChars):
     # The token's read_scope is the ceiling; the op always reads the one user_id named
     # (or pinned), and own_session is refused.
     read_scope: Literal["namespace", "own_user"] = "namespace"

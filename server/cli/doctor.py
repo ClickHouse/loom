@@ -719,6 +719,80 @@ def _doctor_session_search_checks() -> list[tuple[str, str, str]]:
     ]
 
 
+_SOURCES_CAPPED_READ_S = 5.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
+def _doctor_sources_capped_check() -> tuple[str, str, str]:
+    """The `sources_capped` doctor line: how many mirrored sources assigned to a worker
+    store a `permission_lag_bound_s` above the deployment's cap, so every read applies the
+    cap to them instead, and whether the cap is below the least bound an assignment may
+    set. The cap is the one the server applies, its stored override first, read without
+    adopting the overrides, so every other line grades as it would without this one. A
+    WARN while either holds, never a FAIL: the cap is the narrower bound."""
+    import asyncio
+    import contextlib
+
+    from server.core import runtime_overrides, settings_overrides
+    from server.core.ch import get_client
+    from server.core.errors import ValidationError
+    from server.knowledge.domain.assigned_source import bound_floor_s
+    from server.knowledge.store import sources as source_store
+    from server.settings import PERMISSION_LAG_CAP_SETTING as CAP
+
+    def cap_in(snapshot: runtime_overrides.Snapshot) -> int:
+        stored = snapshot.get(runtime_overrides.SETTING, {}).get((CAP,))
+        if stored is not None:
+            with contextlib.suppress(ValidationError):  # the server ignores it too
+                return int(settings_overrides.check_field(CAP, stored))
+        return int(settings_overrides.started_with(CAP))
+
+    async def read() -> tuple[int, int]:
+        client = get_client()
+        try:
+            await connect_declared(
+                client, org_free=reads("loom doctor counts capped sources"), check_authority=True
+            )
+            cap = cap_in(await runtime_overrides.load(ch=client))
+            return await source_store.count_bound_above(cap, ch=client), cap
+        finally:
+            first = sys.exception()
+            try:
+                await disconnect(client)
+            except BaseException:  # keep the diagnostic failure when close also fails
+                if first is None:
+                    raise
+
+    try:
+        capped, cap = asyncio.run(asyncio.wait_for(read(), timeout=_SOURCES_CAPPED_READ_S))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        reason = str(e) or f"no answer within {_SOURCES_CAPPED_READ_S:g} s"
+        return ("sources_capped", WARN, f"not checked: {type(e).__name__}: {reason}")
+    held = (
+        f"{capped} mirrored source(s) store a permission_lag_bound_s above {CAP} ({cap} s) "
+        "and are read at the cap."
+    )
+    if cap < (floor := bound_floor_s()):
+        below = (
+            f"{CAP} ({cap} s) is below the least permission_lag_bound_s, twice "
+            f"knowledge_source_sync_interval_seconds ({floor} s): every bound an assignment "
+            "sends is refused, and an access list can expire before the turn that reads it "
+            "again."
+        )
+        fix = (
+            f"Fix: raise the cap to at least {floor} s (`loom settings set {CAP} {floor}`), "
+            "or lower LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS."
+        )
+        return ("sources_capped", WARN, f"{below} {held} {fix}" if capped else f"{below} {fix}")
+    if not capped:
+        return ("sources_capped", PASS, f"no mirrored source's bound is above the cap ({cap} s)")
+    return (
+        "sources_capped",
+        WARN,
+        f"{held} Fix: none to keep the cap; a platform admin who raises it (`loom settings "
+        f"set {CAP} <seconds>`) restores each source's own bound.",
+    )
+
+
 def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
     """The doctor lines that read ClickHouse; skipped (`settings` None) when it
     did not answer."""
@@ -734,6 +808,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                 "block_number_columns",
                 "restore_backlog",
                 "session_search",
+                "sources_capped",
             )
         ]
     return [
@@ -745,6 +820,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_block_columns_check(settings),
         _doctor_restore_backlog_check(settings),
         *_doctor_session_search_checks(),
+        _doctor_sources_capped_check(),
     ]
 
 
@@ -1072,6 +1148,10 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
 
         checks += doctor_cell.cell_checks(allowed_roles)
 
+    # 4d. The SQL surface's grants in Postgres, read through ClickHouse (Postgres only).
+    if settings_ok and ch_ok:
+        checks += _sql_surface_checks()
+
     # 5. LLM provider resolution: what extraction runs on and
     # what decided it; WARN when the provider was inferred (or named) but its
     # key is absent — the runtime then falls back to the echo client.
@@ -1081,6 +1161,34 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
         checks.append(("llm_provider", PASS, "skipped (settings did not load)"))
 
     return checks
+
+
+def _sql_surface_checks() -> list[tuple[str, str, str]]:
+    """Under the Postgres authority, the SQL surface as each replica reads it
+    (`sql_surface_pg.doctor_checks`); nothing under ClickHouse-only."""
+    import asyncio
+
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.core.ch import get_client
+    from server.insights.app import sql_surface_pg
+
+    async def go() -> list[tuple[str, str, str]]:
+        client = get_client()
+        try:
+            await connect_declared(client, org_free=reads("loom doctor reads the SQL surface"))
+            return await sql_surface_pg.doctor_checks(client)
+        finally:
+            await disconnect(client)
+
+    try:
+        # Each request of the probe's login and read, in a thread, times out within
+        # LOGIN_WITHIN_S (30 s), so the thread ends soon after this gives up.
+        return asyncio.run(asyncio.wait_for(go(), timeout=60))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return [("sql_surface", WARN, f"not checked: {type(e).__name__}: {e}")]
 
 
 def _stray_org_checks(budget_s: float) -> list[tuple[str, str, str]]:

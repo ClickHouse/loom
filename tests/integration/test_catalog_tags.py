@@ -148,7 +148,13 @@ class _Leg:
             held = (o.source for o in self.extra if (o.org, o.namespace, o.card_key) == at)
             return next(held, None) or await registered(org, namespace, name)
 
+        every_probed = catalog_leg.probe_sources
+
+        async def ours_probed(reads: Any, refused: Any) -> list[Any]:
+            return [s for s in await every_probed(reads, refused) if s.org == ORG]
+
         monkeypatch.setattr(catalog_leg, "owners", ours)
+        monkeypatch.setattr(catalog_leg, "probe_sources", ours_probed)
         monkeypatch.setattr(catalog_leg.source_store, "get_source", registration)
         # A card edited a moment ago is scanned at once: no other process caches it.
         monkeypatch.setattr(settings, "runtime_overrides_refresh_seconds", 0)
@@ -160,7 +166,11 @@ class _Leg:
 
     async def run(self) -> Any:
         with self.unembedded():
-            tally = await self.leg.run_once(stop_at=time.monotonic() + 300, reads=self.reads())
+            tally = await self.leg.run_once(
+                refresh_stop_at=time.monotonic() + 300,
+                stop_at=time.monotonic() + 300,
+                reads=self.reads(),
+            )
         assert self.failures == []
         return tally
 
@@ -308,11 +318,11 @@ async def _tag_card(ns: str, key: str, source_id: str, tags: list[str]) -> None:
     )
 
 
-async def _upsert(ns: str, uri: str, tags: list[str], actor: str, owner: str = "") -> None:
-    """A copy as a worker's put or a repository set's write stores it."""
+async def _upsert(ns: str, uri: str, tags: list[str], actor: str) -> None:
+    """A copy as a worker's put into its namespace or a repository set's write stores it:
+    with no access list, which only a mirror holds."""
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
     from server.knowledge.app import writes
-    from server.knowledge.domain import access_list
     from server.memory.domain.provenance import pipeline_actor
 
     body = KnowledgeUpsertInput(
@@ -324,9 +334,8 @@ async def _upsert(ns: str, uri: str, tags: list[str], actor: str, owner: str = "
         tags=tags,
         source_class="imported",
     )
-    permissions = access_list.AccessList(owner=owner) if owner else access_list.UNREAD
     with pipeline_actor(actor):
-        await writes.handle_knowledge_upsert(body, permissions=permissions, duplicate_hints=False)
+        await writes.handle_knowledge_upsert(body, duplicate_hints=False)
 
 
 def _readable_by(head: Any, subject: str) -> bool:
@@ -351,7 +360,7 @@ async def _carry(ch_client: Any, ns: str, uris: list[str], *tags: str, absent: s
 async def test_card_tags_reach_worker_chat_repository_and_mirrored_copies(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a worker copy loses its own tag or its owner's permission list, when a
+    """Fails when a worker copy loses its own tag or gains an access list, when a
     renamed channel's copies keep the old name, when a repository set's documents lack
     its card's tag or its owed second scan does not run, or when a mirrored copy is not
     retagged at the end of its turn or loses the list its readers read it by."""
@@ -372,12 +381,12 @@ async def test_card_tags_reach_worker_chat_repository_and_mirrored_copies(
     await get_client().connect()
     leg = _Leg(monkeypatch)
 
-    # A worker source's copies: its own `label:x` and the owner-only list stay.
+    # A worker source's copies in its namespace: its own `label:x` stays, and no list.
     worker = _source(ns, "wiki", kind="pages", credential_mode="worker")
     worker_uris = [f"https://wiki.example.com/{ns}/page-{n}" for n in range(2)]
     for uri in worker_uris:
         tags = ["source-kind:design_doc", f"source:{worker.name}", "label:x"]
-        await _upsert(ns, uri, tags, SYNC_WORKER_ACTOR, owner="ana")
+        await _upsert(ns, uri, tags, SYNC_WORKER_ACTOR)
     # A chat source's copies, written while the channel is `general`.
     chat = _source(ns, "team-chat", kind="slack")
     chat_uris = [f"slack://T0123ABCD/C0123ABCD/170000000{n}.000100" for n in range(2)]
@@ -422,7 +431,7 @@ async def test_card_tags_reach_worker_chat_repository_and_mirrored_copies(
 
     await _carry(ch_client, ns, worker_uris, TAG, "label:x")
     for head in (await _heads(ns, worker_uris)).values():
-        assert _readable_by(head, "ana") and not _readable_by(head, "bo")
+        assert head.access_json == ""
     await _carry(ch_client, ns, chat_uris, TAG, "channel:incidents", absent="channel:general")
     await _carry(ch_client, ns, repo_uris, TAG, KIND_TAG, "repo:r1")
 
@@ -451,4 +460,4 @@ async def test_card_tags_reach_worker_chat_repository_and_mirrored_copies(
     await _carry(ch_client, mirror, mirror_uris, TAG, f"source-id:{mirrored.source_id}")
     for head in (await _heads(mirror, mirror_uris)).values():
         assert access_list.from_json(head.access_json) == shared
-        assert _readable_by(head, "ana@example.com")
+        assert _readable_by(head, "ana@example.com") and not _readable_by(head, "bo@example.com")

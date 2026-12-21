@@ -1,9 +1,10 @@
 """The Postgres-mode check on the tables a release moves to Postgres: once the one-time step
 `table_copied:<table>` of `boot.MODE_STEPS` has passed (its row in `loom.mode_step_passes`,
 `server/core/mode_steps.py`), no server statement reads or writes the ClickHouse table
-<table> but the step's own, org deletion's, and the erasure reclaim pass's `APPLY DELETED
-MASK`, which drops rows a delete already masked (such as the step's own) and changes no row
-a read sees (`server/erasure/workers/reclaim.py`). It reads system.query_log at the end of each
+<table> but the step's own, org deletion's, a user erasure's delete of the rows the copy
+left where the table has one (`steps_principals.ALIASES_TAG`), and the erasure reclaim
+pass's `APPLY DELETED MASK`, which drops rows a delete already masked (such as the step's
+own) and changes no row a read sees (`server/erasure/workers/reclaim.py`). It reads system.query_log at the end of each
 run of the suite (`conftest._moved_tables_left_alone`), so it covers every path the run
 drove; tests/unit/test_moved_auth_tables.py covers the sites a census can see.
 
@@ -53,12 +54,16 @@ async def copies_done(dsn: str) -> dict[str, datetime]:
 
 def statements_after_copy(client: Any, database: str, done: dict[str, datetime]) -> list[str]:
     """The server statements on the ClickHouse table of each passed copying step since it
-    passed, but the step's, org deletion's and the reclaim pass's mask; a table ClickHouse does
-    not hold is named too, so a misnamed step cannot pass."""
+    passed, but the step's, org deletion's, a user erasure's delete of what the copy left and
+    the reclaim pass's mask; a table ClickHouse does not hold is named too, so a misnamed step
+    cannot pass."""
     from server import boot
     from server.erasure.app import org_delete
+    from server.erasure.store import steps_principals
     from server.erasure.workers import reclaim
 
+    # The tag of a user erasure's step that deletes the rows a copy left, by copying step.
+    erased = {"table_copied:person_aliases": steps_principals.ALIASES_TAG}
     client.command("SYSTEM FLUSH LOGS query_log")
     found = []
     for step in boot.MODE_STEPS:
@@ -70,6 +75,7 @@ def statements_after_copy(client: Any, database: str, done: dict[str, datetime])
             continue
         done_us = int(done[step].timestamp() * 1_000_000)
         exempt = [f"boot.{step}", f"worker.{org_delete.WORKER}"]
+        exempt += [erased[step]] if step in erased else []
         mask_tag = f"worker.{reclaim.WORKER}"
         params = {"table": table, "done_us": done_us, "exempt": exempt, "mask_tag": mask_tag}
         for r in client.query(_STATEMENTS, parameters=params).named_results():

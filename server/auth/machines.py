@@ -42,6 +42,7 @@ from server.core import governance_journal, mode_steps, pg, pg_registry, star_pa
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import GrantBusyError, OverloadedError
 from server.core.repo_base import _CHClient
+from server.core.ttl_cache import MISS, TtlCache
 from server.core.versions import next_version
 
 log = logging.getLogger(__name__)
@@ -123,6 +124,24 @@ async def fleet_state(ch: Any, migration: int) -> bool | None:
     except Exception as e:  # noqa: BLE001 — an unread fleet is an answer, never a failure
         log.warning("fleet check for migration %d failed: %s", migration, type(e).__name__)
         return None
+
+
+# How long a process keeps the fleet's answer for one migration: a gate asked on every
+# request reads the heartbeats once per period.
+FLEET_CACHE_S = 30.0  # not a setting: how long a process may lag the end of a rollout
+_fleet: TtlCache[int, bool] = TtlCache(FLEET_CACHE_S, name="auth.fleet_at", maxsize=64)
+
+
+async def fleet_at_cached(migration: int) -> bool:
+    """`fleet_at`, kept `FLEET_CACHE_S` per migration in this process. A fleet that cannot
+    be read answers False and is kept for no later call."""
+    ready = _fleet.get(migration, MISS)
+    if ready is MISS:
+        ready = await fleet_state(get_client(), migration)
+        if ready is None:
+            return False
+        _fleet.put(migration, ready)
+    return bool(ready)
 
 
 async def require_fleet(ch: Any, migration: int) -> None:
@@ -306,6 +325,9 @@ async def save(m: Machine, *, by: str, active: bool, ch: Any = None) -> None:
         "updated_by": by,
         "updated_at": datetime.now(UTC),
     }
+    if pg.enabled():
+        # Before governed_write records a narrowing that never commits.
+        pg_machines.refuse(row)
     await governance_journal.governed_write(
         TABLE,
         [row],

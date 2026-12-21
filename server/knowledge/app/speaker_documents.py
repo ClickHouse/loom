@@ -1,6 +1,7 @@
-"""What a speaker preview reads of the knowledge plane: the meetings and chats that may
-hold one person's turns, each with its text and turn map, the sources of the namespaces
-it searches, and the Slack member ids of the person's emails
+"""What a speaker preview reads of the knowledge plane: the meetings, chats and other
+turn-mapped documents that may hold one person's turns, each with its text and turn map,
+the sources of the namespaces it searches, the chat member ids stored beside the person's
+emails, and the Slack member ids of the person's emails
 (docs/architecture/speaker-erasure.md).
 
 Turn maps come through `discussion_reads`, the one app-layer turn-map reader. No role is
@@ -12,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
@@ -42,6 +44,7 @@ from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.sources import credential_of
 from server.knowledge.domain import access_list, convert, kinds, speaker_text
 from server.knowledge.domain.discussion import TurnMap, discussion_kind
+from server.knowledge.domain.hidden_text import HiddenMarks
 from server.knowledge.domain.legal_holds import HeldSet, source_name_of, source_names_of
 from server.knowledge.domain.removals import Removal, privacy_removal
 from server.knowledge.domain.sources import (
@@ -56,12 +59,13 @@ from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR, paragrap
 from server.knowledge.domain.transcripts import drive_export_turn_map
 from server.knowledge.store import document_purge
 from server.knowledge.store import documents as documents_store
+from server.knowledge.store import mirrors as mirrors_store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store import speaker_matches as store
 from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import HeadMoved
-from server.knowledge.store.speaker_matches import LabelCount, Pending, TitleHit
+from server.knowledge.store.speaker_matches import LabelCount, Pending, StoredId, TitleHit
 from server.llm import customer
 from server.memory.domain.lineage import item_time_of, item_type_of
 from server.memory.domain.provenance import pipeline_actor
@@ -72,10 +76,15 @@ log = logging.getLogger(__name__)
 REWRITTEN_EVENT = "knowledge.document.rewritten"
 
 SlackMissReason = Literal["slack_email_scope_missing", "slack_unreachable"]
-# Why a document was rewritten: a person's erasure, or its source's retention.
-RewriteCause = Literal["erasure", "retention"]
+# Why a document was rewritten: a person's erasure, its source's retention, or its
+# namespace's attribution opt-out list.
+RewriteCause = Literal["erasure", "retention", "attribution_opt_out"]
+# Why a document's older versions were purged: its rewrite's cause, or the purge of a value
+# its source held aside (`held_items`), whose rewrite no rewritten row records.
+PurgeCause = Literal[RewriteCause, "held_purge"]
 
 MAX_OWED_HEADS = 1000  # not a setting: past it a namespace's owed heads are not read in part
+MAX_STORED_IDS = 100  # not a setting: (id, email) rows S8 answers a namespace
 _EMAIL_SCOPE = "users:read.email"
 
 
@@ -107,9 +116,12 @@ class LoadedDoc:
     item_time: datetime | None
 
 
-async def discussion_namespaces(org: str, *, limit: int) -> list[str]:
-    """S0: the org's namespaces with a turn map or a discussion document."""
-    return await store.discussion_namespaces(org, limit=limit)
+async def discussion_namespaces(
+    org: str, *, limit: int, where: str = "", params: Mapping[str, Any] | None = None
+) -> list[str]:
+    """S0: the org's namespaces with a turn map or a discussion document, within the
+    org-wide view `where` and `params` name."""
+    return await store.discussion_namespaces(org, limit=limit, where=where, params=params)
 
 
 async def candidate_uris(org: str, ns: str, keys: Sequence[str], *, limit: int) -> list[str]:
@@ -174,6 +186,24 @@ async def titles_naming_org(
 ) -> dict[str, list[TitleHit]]:
     """S5m: S5 over every namespace of `namespaces`."""
     return await store.titles_naming_org(org, namespaces, needles, limit_by=limit_by)
+
+
+async def stored_ids(
+    org: str, namespaces: Sequence[str], emails: Collection[str]
+) -> tuple[list[StoredId], frozenset[str]]:
+    """S8: the member ids the chat maps of `namespaces` store beside one of `emails` on one
+    participant, at most MAX_STORED_IDS a namespace; and the namespaces whose ids were not
+    read in full. S8 reads one row past the bound a namespace: a namespace that holds it
+    answers none of its rows, and no other namespace's share shrinks."""
+    rows = await store.stored_ids(
+        org,
+        namespaces,
+        sorted({e.strip().lower() for e in emails}),
+        limit_by=MAX_STORED_IDS + 1,
+    )
+    held = Counter(r.namespace for r in rows)
+    cut = frozenset(ns for ns, n in held.items() if n > MAX_STORED_IDS)
+    return [r for r in rows if r.namespace not in cut], cut
 
 
 async def owed_heads(org: str, ns: str) -> list[OwedHead]:
@@ -281,29 +311,47 @@ async def heads_of(org: str, ns: str, uris: Sequence[str]) -> dict[str, HeadLabe
 class SpeakerSources:
     org: str
     slack: tuple[KnowledgeSource, ...]  # served `slack` sources
-    mirrored: Mapping[str, tuple[str, ...]]  # ns -> active gdrive sources shared per file
     kinds: Mapping[tuple[str, str], str]  # (ns, source name) -> kind
     # (ns, source name) of recording sources whose last pass could not read participants.
     participants_unavailable: frozenset[tuple[str, str]]
+    # ns -> its live mirror -> the active sources whose per-item copies it holds
+    mirrors: Mapping[str, Mapping[str, tuple[str, ...]]] = field(default_factory=dict)
+    served: tuple[KnowledgeSource, ...] = ()  # every served source, by namespace and name
 
 
 async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
-    """The active sources of every namespace in one read, then, when a recording source
-    is among them, their sync states in one more."""
+    """The active sources of every namespace in one read, then, when a per-item source is
+    among them, the live mirrors of their namespaces in one more, and when a recording
+    source is, their sync states in one more. A registry row names no mirror: a per-item
+    source keeps its copies in its namespace's live mirror (`mirrors.homed`), and one in a
+    namespace with none yet holds no copy, so it is in no mirror's line."""
     found = await sources_store.active_sources_in(org, list(namespaces))
-    mirrored: dict[str, list[str]] = {}
-    for s in found:
-        if s.kind == "gdrive" and s.access == MIRRORED_ACCESS:
-            mirrored.setdefault(s.namespace, []).append(s.name)
+    per_item = [s for s in found if s.access == MIRRORED_ACCESS]
+    homes: dict[str, str] = {}
+    if per_item:
+        live = await mirrors_store.mirrors_of(
+            org, sorted({s.namespace for s in per_item}), live_only=True
+        )
+        for mirror, ns in live.items():
+            homes.setdefault(ns, mirror)  # the first by name, as `mirrors.live_mirror` reads
+    mirrors: dict[str, dict[str, list[str]]] = {}
+    for s in per_item:
+        if code := homes.get(s.namespace):
+            mirrors.setdefault(s.namespace, {}).setdefault(code, []).append(s.name)
     recording = {(s.namespace, s.name): s.source_id for s in found if s.kind == "recording"}
     states = await sources_store.read_states_of(org, recording) if recording else {}
     unavailable = frozenset(key for key, state in states.items() if _no_participants(state))
+    served_ = tuple(sorted((s for s in found if served(s)), key=lambda s: (s.namespace, s.name)))
     return SpeakerSources(
         org=org,
-        slack=tuple(s for s in found if s.kind == "slack" and served(s)),
-        mirrored={ns: tuple(sorted(names)) for ns, names in mirrored.items()},
+        slack=tuple(s for s in served_ if s.kind == "slack"),
         kinds={(s.namespace, s.name): s.kind for s in found},
         participants_unavailable=unavailable,
+        mirrors={
+            ns: {code: tuple(sorted(names)) for code, names in sorted(by.items())}
+            for ns, by in mirrors.items()
+        },
+        served=served_,
     )
 
 
@@ -326,17 +374,36 @@ class SlackMiss:
 
 
 @dataclass(frozen=True, slots=True)
+class SlackSpace:
+    """A Slack workspace that answered `auth.test`: its token, the served source whose
+    budget its calls draw on, and the (namespace, name) of the served sources that read
+    it."""
+
+    token: str
+    drawer: KnowledgeSource
+    sources: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class SlackResolution:
     by_namespace: Mapping[str, tuple[tuple[SlackFound, ...], tuple[SlackMiss, ...]]]
+    # The workspaces that answered, one a team: a preview asks them its member ids' names.
+    spaces: tuple[SlackSpace, ...] = ()
+    # (namespace, name) of the served sources whose token opens no workspace that answered:
+    # no names pass reads them, so a member id there has no known name.
+    unanswered: tuple[tuple[str, str], ...] = ()
 
     def of_namespace(self, ns: str) -> tuple[tuple[SlackFound, ...], tuple[SlackMiss, ...]]:
         return self.by_namespace.get(ns, ((), ()))
 
-    def all_resolved(self) -> list[str]:
-        """Every member id found, for the namespaces' shared match statement."""
-        return sorted(
-            {m for found, _ in self.by_namespace.values() for f in found for m in f.member_ids}
-        )
+    def found_in(self, namespaces: Iterable[str]) -> list[SlackFound]:
+        """What the lookups found for the served sources of `namespaces`, each (email,
+        workspace) once, by email then workspace."""
+        out: dict[tuple[str, str], SlackFound] = {}
+        for ns in namespaces:
+            for f in self.of_namespace(ns)[0]:
+                out.setdefault((f.email.lower(), f.workspace), f)
+        return [out[k] for k in sorted(out)]
 
 
 @dataclass
@@ -357,31 +424,40 @@ def _workspace_name(auth: slack.SlackAuth) -> str:
     return host or auth.team_id
 
 
-async def _workspace(token: str, drawer: KnowledgeSource) -> _Workspace | None:
-    """The token's workspace, drawn on `drawer`'s budget; None when Slack did not answer,
-    refused the token or its budget refused the call."""
+def _left(deadline: float) -> float:
+    """The seconds left before `deadline`, a `time.monotonic()`."""
+    return max(0.0, deadline - time.monotonic())
+
+
+async def _workspace(token: str, drawer: KnowledgeSource, deadline: float) -> _Workspace | None:
+    """The token's workspace, drawn on `drawer`'s budget by `deadline`; None when Slack did
+    not answer by then, refused the token or its budget refused the call."""
     try:
-        with source_draw.live_scope(drawer):
-            auth = await slack.auth_test(token)
+        with source_draw.live_scope(drawer, deadline=deadline):
+            async with asyncio.timeout(_left(deadline)):
+                auth = await slack.auth_test(token)
     except Exception as e:  # noqa: BLE001 — an unanswered Slack is a line, never a failed preview
         log.info("speaker preview: auth.test failed: %s", type(e).__name__)
         return None
     return _Workspace(auth.team_id, _workspace_name(auth), token, _EMAIL_SCOPE in auth.scopes)
 
 
-async def _look_up(ws: _Workspace, emails: Sequence[str], drawer: KnowledgeSource) -> None:
+async def _look_up(
+    ws: _Workspace, emails: Sequence[str], drawer: KnowledgeSource, deadline: float
+) -> None:
     """Each email's member id, while the token may read emails, drawn on `drawer`'s
-    budget. A failure is never "no member": the workspace reads unreachable, and a 429,
-    a refused draw or an outage ends its lookups."""
+    budget by `deadline`. A failure is never "no member": the workspace reads unreachable,
+    and a 429, a refused draw, an outage or the deadline ends its lookups."""
     if not ws.may_read_emails:
         return
-    with source_draw.live_scope(drawer):
+    with source_draw.live_scope(drawer, deadline=deadline):
         for email in emails:
             try:
-                member = await slack.lookup_by_email(ws.token, email)
+                async with asyncio.timeout(_left(deadline)):
+                    member = await slack.lookup_by_email(ws.token, email)
             except ValueError:
                 continue  # an address Slack does not take matches no member
-            except Exception as e:  # noqa: BLE001 — a failed lookup is a line, never a deletion signal
+            except Exception as e:  # noqa: BLE001 — a failed or late lookup is a line, never a deletion signal
                 log.info("speaker preview: users.lookupByEmail failed: %s", type(e).__name__)
                 ws.unreachable = True
                 return
@@ -404,30 +480,50 @@ def _tokens(srcs: SpeakerSources) -> dict[str, list[KnowledgeSource]]:
     return out
 
 
-async def resolve_slack_org(srcs: SpeakerSources, emails: Iterable[str]) -> SlackResolution:
+async def resolve_slack_org(
+    srcs: SpeakerSources, emails: Iterable[str], *, names_wanted: bool = False, deadline: float
+) -> SlackResolution:
     """Each email's member id in each Slack workspace the namespaces' served sources
-    read: `auth.test` once per token, a lookup once per (workspace, email), workspaces
-    side by side. With no email nothing is asked. A source whose token cannot read
-    emails, or whose workspace did not answer, is a miss of its namespace. A token's
-    calls draw from the budget of the served source with the lowest id that holds it."""
+    read, and the workspaces that answered (`spaces`): `auth.test` once per token, a lookup
+    once per (workspace, email), workspaces side by side, every call by `deadline` (a
+    `time.monotonic()`). With no email nothing is asked, unless `names_wanted` (member ids
+    given, whose names the workspaces are asked next), when only `auth.test` is. A source
+    whose token cannot read emails, or whose workspace did not answer, is a miss of its
+    namespace; one whose workspace did not answer, or that holds no usable token, is
+    `unanswered`. A token's calls draw from the budget of the served source with the
+    lowest id that holds it."""
     wanted = sorted(set(emails))
-    tokens = _tokens(srcs) if wanted else {}
-    if not tokens:
+    if not wanted and not names_wanted:
         return SlackResolution({})
+    tokens = _tokens(srcs)
+    read = {(s.namespace, s.name) for held in tokens.values() for s in held}
+    unanswered = {(s.namespace, s.name) for s in srcs.slack} - read
+    if not tokens:
+        return SlackResolution({}, unanswered=tuple(sorted(unanswered)))
     drawers = {token: min(held, key=lambda s: s.source_id) for token, held in tokens.items()}
-    answers = await asyncio.gather(*(_workspace(token, drawers[token]) for token in tokens))
+    answers = await asyncio.gather(
+        *(_workspace(token, drawers[token], deadline) for token in tokens)
+    )
     spaces = dict(zip(tokens, answers, strict=True))
     teams: dict[str, _Workspace] = {}
     for ws in spaces.values():
         if ws is not None:
             teams.setdefault(ws.team_id, ws)
-    await asyncio.gather(*(_look_up(ws, wanted, drawers[ws.token]) for ws in teams.values()))
+    if wanted:
+        await asyncio.gather(
+            *(_look_up(ws, wanted, drawers[ws.token], deadline) for ws in teams.values())
+        )
     found: dict[str, dict[tuple[str, str], SlackFound]] = {}
     missed: dict[str, list[SlackMiss]] = {}
+    reading: dict[str, list[tuple[str, str]]] = {}  # team -> (ns, name) of its sources
     for token, sources in tokens.items():
         asked = spaces[token]
         team = teams[asked.team_id] if asked is not None else None
-        for src in sources:
+        if team is not None:
+            reading.setdefault(team.team_id, []).extend((s.namespace, s.name) for s in sources)
+        else:
+            unanswered.update((s.namespace, s.name) for s in sources)
+        for src in sources if wanted else ():
             if miss := _miss(team):
                 missed.setdefault(src.namespace, []).append(SlackMiss(src.name, miss))
             if team is None:
@@ -440,7 +536,12 @@ async def resolve_slack_org(srcs: SpeakerSources, emails: Iterable[str]) -> Slac
         {
             ns: (tuple(found.get(ns, {}).values()), tuple(missed.get(ns, ())))
             for ns in sorted(set(found) | set(missed))
-        }
+        },
+        tuple(
+            SlackSpace(ws.token, drawers[ws.token], tuple(sorted(reading[team_id])))
+            for team_id, ws in sorted(teams.items())
+        ),
+        tuple(sorted(unanswered)),
     )
 
 
@@ -461,7 +562,9 @@ __all__ = [
     "SlackFound",
     "SlackMiss",
     "SlackResolution",
+    "SlackSpace",
     "SpeakerSources",
+    "StoredId",
     "TitleHit",
     "candidate_count",
     "candidate_uris",
@@ -476,6 +579,7 @@ __all__ = [
     "pending_uris",
     "resolve_slack_org",
     "sources_of",
+    "stored_ids",
     "titles_naming",
     "titles_naming_org",
     "top_labels",
@@ -512,9 +616,10 @@ async def matching_by_hash(
     name_only: bool,
     deleted: bool = False,
     limit: int,
+    after: str = "",
 ) -> list[str]:
     """S6: the heads of `ns` whose map names the person by email or Slack id, or
-    (`name_only`) by a name alone, by address."""
+    (`name_only`) by a name alone, by address after `after`."""
     found = await store.matching_by_hash(
         org,
         ns,
@@ -525,6 +630,7 @@ async def matching_by_hash(
         name_only=name_only,
         deleted=deleted,
         limit=limit,
+        after=after,
     )
     return [u for u, _ in found]
 
@@ -550,7 +656,7 @@ async def head_titles(org: str, ns: str, uris: Sequence[str]) -> dict[str, str]:
 
 
 def _as_writer(actor: str) -> AbstractContextManager[None]:
-    """Writes in the block are the erasure's own: `actor`, and no end user."""
+    """Writes in the block are the rewrite's own: `actor`, and no end user."""
 
     @contextmanager
     def _block() -> Iterator[None]:
@@ -616,6 +722,81 @@ async def rewrite_document(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class StoredRevision:
+    written: bool  # stored, or committed with its publication pending
+    # The new revision once written; else the head's, or the one the funnel answered.
+    revision: int
+    pending: bool = False  # committed over the version read, its delivery still owed
+
+
+async def store_revision(
+    row: DocumentRow,
+    content: str,
+    *,
+    review_route: str,
+    writer: str,
+    title: str | None = None,
+    description: str | None = None,
+    tags: Sequence[str] | None = None,
+    metadata: Mapping[str, Any] | None = None,
+    turn_map: TurnMap | None = None,
+    hidden: HiddenMarks | None = None,
+    carry_original: bool = False,
+) -> StoredRevision:
+    """`content` stored as the next revision of the head `row` through the document
+    funnel, as the writer the head had when a source owns it, else as `writer`, and
+    checked against the version read (`read_version`), so a write since is never
+    overwritten: that, or an answer that stored nothing, is not written. `title`,
+    `description`, `tags` and `metadata` replace the head's (default: the head's own)."""
+    org, ns = row.org, row.namespace
+    body = KnowledgeUpsertInput(
+        org=org,
+        namespace=ns,
+        source_uri=row.source_uri,
+        content=content,
+        title=row.title if title is None else title,
+        description=row.description if description is None else description,
+        tags=list(row.tags if tags is None else tags),
+        metadata=dict(metadata) if metadata is not None else json_object(row.metadata),
+        agent=row.agent,
+        session_id=row.session_id,
+        source_class=row.source_class or None,
+    )
+    stamp = {
+        "agent": row.agent or "-",
+        "user_id": row.user_id or "-",
+        "session_id": row.session_id or "-",
+        "actor": row.actor if row.actor in SOURCE_METADATA_OWNERS else writer,
+        "source_class": row.source_class or "asserted",
+    }
+    try:
+        with _as_writer(stamp["actor"]), customer.for_org(org, namespace=ns):
+            out = await writes.handle_knowledge_upsert(
+                body,
+                stamp=stamp,
+                carry_original=carry_original,
+                turn_map=turn_map,
+                hidden=hidden,
+                read_version=row.version,
+                permissions=access_list.from_json(row.access_json),
+                duplicate_hints=False,
+                review_route=review_route,
+                # Its source's screen, where a refuse policy masks: a rewrite that stored
+                # nothing would leave the words it removes.
+                rewrite=True,
+            )
+    except HeadMoved:
+        return StoredRevision(False, row.revision)
+    except PublicationPending:
+        return StoredRevision(True, row.revision + 1, pending=True)  # the worker publishes it
+    if not out.written:
+        # Stored nothing (a writer won the source, or the write was held): the caller
+        # reads the head again, as after a move.
+        return StoredRevision(False, int(out.revision or row.revision))
+    return StoredRevision(True, int(out.revision or row.revision + 1))
+
+
 async def store_rewrite(
     org: str,
     ns: str,
@@ -629,65 +810,35 @@ async def store_rewrite(
     metadata: Mapping[str, Any] | None = None,
     description: str | None = None,
     tags: Sequence[str] | None = None,
+    writer: str = SPEAKER_ERASURE_ACTOR,
 ) -> Rewritten:
-    """`r` stored as a new revision of `d` through the document funnel as the writer it
-    had: unguarded, so a participant-only plan stores its reduced map, and checked
-    against the version loaded (`read_version`), so a write since is never overwritten:
-    that, or an answer that stored nothing, is a `conflict`, audited as nothing. A stored
-    one is audited (`audit_rewritten`). `metadata`, `description` and `tags` replace the
-    head's (default: its metadata, a description of the new text, and its tags)."""
-    row = d.row
-    body = KnowledgeUpsertInput(
-        org=org,
-        namespace=ns,
-        source_uri=d.source_uri,
-        content=r.text,
+    """`r` stored as a new revision of `d` (`store_revision`, as `writer` unless a source
+    owns it): unguarded, so a participant-only plan stores its reduced map. A write since,
+    or an answer that stored nothing, is a `conflict`, audited as nothing; a stored one is
+    audited (`audit_rewritten`). `metadata`, `description` and `tags` replace the head's
+    (default: its metadata, a description of the new text, and its tags)."""
+    stored = await store_revision(
+        d.row,
+        r.text,
         title=r.title,
         description=convert.description_of(r.text) if description is None else description,
-        tags=list(row.tags if tags is None else tags),
-        metadata=dict(metadata) if metadata is not None else json_object(row.metadata),
-        agent=row.agent,
-        session_id=row.session_id,
-        source_class=row.source_class or None,
+        tags=tags,
+        metadata=metadata,
+        turn_map=r.turn_map,
+        review_route=review_route,
+        writer=writer,
     )
-    stamp = {
-        "agent": row.agent or "-",
-        "user_id": row.user_id or "-",
-        "session_id": row.session_id or "-",
-        "actor": row.actor if row.actor in SOURCE_METADATA_OWNERS else SPEAKER_ERASURE_ACTOR,
-        "source_class": row.source_class or "asserted",
-    }
-    try:
-        with _as_writer(stamp["actor"]), customer.for_org(org, namespace=ns):
-            out = await writes.handle_knowledge_upsert(
-                body,
-                stamp=stamp,
-                carry_original=False,
-                turn_map=r.turn_map,
-                read_version=row.version,
-                permissions=access_list.from_json(row.access_json),
-                duplicate_hints=False,
-                review_route=review_route,
-            )
-    except HeadMoved:
-        return Rewritten(False, True, row.revision, 0, 0, False)
-    except PublicationPending:
-        revision, pending = row.revision + 1, True  # committed; the worker publishes it
-    else:
-        if not out.written:
-            # Stored nothing (a writer won the source, or the write was held): the caller
-            # reads the head again, as after a move.
-            return Rewritten(False, True, int(out.revision or row.revision), 0, 0, False)
-        revision, pending = int(out.revision or row.revision + 1), False
+    if not stored.written:
+        return Rewritten(False, True, stored.revision, 0, 0, False)
     await audit_rewritten(org, ns, d, r, cause=cause, run_id=run_id, actor=actor)
     return Rewritten(
         True,
         False,
-        revision,
+        stored.revision,
         r.turns_removed,
         r.participants_removed,
         r.retitled,
-        pending=pending,
+        pending=stored.pending,
     )
 
 
@@ -702,8 +853,8 @@ async def audit_rewritten(
     actor: str,
 ) -> None:
     """One `knowledge.document.rewritten` row for a stored rewrite, naming its erasure
-    (`erasure_id`) or its retention pass (`pass_id`); never a title or a word of the
-    text."""
+    (`erasure_id`) or its retention or opt-out pass (`pass_id`); never a title or a word
+    of the text."""
     id_key = "erasure_id" if cause == "erasure" else "pass_id"
     await audit.emit_many(
         REWRITTEN_EVENT,
@@ -724,19 +875,27 @@ async def audit_rewritten(
 
 
 async def purge_older_versions(
-    org: str, ns: str, below: Mapping[str, int], *, erasure_id: str, actor: str
+    org: str,
+    ns: str,
+    below: Mapping[str, int],
+    *,
+    pass_id: str,
+    actor: str,
+    cause: PurgeCause = "erasure",
 ) -> PurgeResult:
     """Every version below each address's head (`below`), clean later ones included, and
-    a `knowledge.document.purged` row for each address done."""
+    a `knowledge.document.purged` row naming `cause`, `older_versions` and `pass_id` (the
+    id of the erasure, run or held item that purged) for each address done: the head
+    stays."""
     if not below:
         return PurgeResult(done=[], left=[], statements=0)
     res = await document_purge.purge_documents(
         org, ns, sorted(below), below_revision=dict(below), vectors="now"
     )
     await removal_audit.audit_removed(
-        [_removed_row(org, ns, u) for u in res.done],
+        [_removed_row(org, ns, u, cause, older_versions=True) for u in res.done],
         event_type=removal_audit.PURGED,
-        pass_id=erasure_id,
+        pass_id=pass_id,
         actor=actor,
     )
     return res
@@ -749,16 +908,19 @@ async def version_residue(org: str, ns: str, below: Mapping[str, int]) -> dict[s
     return await document_purge.residue(org, ns, sorted(below), below_revision=dict(below))
 
 
-def _removed_row(org: str, ns: str, uri: str) -> removal_audit.RemovedRow:
+def _removed_row(
+    org: str, ns: str, uri: str, cause: PurgeCause = "erasure", *, older_versions: bool = False
+) -> removal_audit.RemovedRow:
     return removal_audit.RemovedRow(
         org=org,
         namespace=ns,
         source_uri=uri,
         item_type="",
         item_time=None,
-        cause="erasure",
+        cause=cause,
         source_name="",
-        mechanism="erasure",
+        mechanism=cause,
+        older_versions=older_versions,
     )
 
 

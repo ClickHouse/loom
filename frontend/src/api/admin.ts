@@ -3,6 +3,7 @@
 // still import from `api.ts`.
 import { post } from "../api";
 import type { BudgetStatus, ClaimReleaseResponse, ConnectedAgentRow, Identity, RequestOpts } from "../api";
+import type { PersonAlias } from "./aliases";
 import type { DocumentReview, DocumentRulesOut } from "./knowledge";
 
 /** One row of the coding agent's own spend (`server/insights/api/models_cost.py`). */
@@ -324,9 +325,59 @@ export interface NamespaceInfo {
   document_rules?: DocumentRulesOut | null;
   /** What a person's token is told where protection or Agent drafts do not hold its writes. */
   document_rules_note?: string;
+  /** The date it is archived from ("YYYY-MM-DD"); null when none is set. */
+  archived_on?: string | null;
+  /** The namespaces that replace it, only those the caller reaches. */
+  preferred_namespaces?: string[] | null;
+  /** The factor a down-ranked search multiplies its archived hits by; null for the server's. */
+  archived_down_rank_factor?: number | null;
+  /** The attribution opt-out list, oldest first; null unless the caller administers it. */
+  attribution_opt_out?: OptOutEntry[] | null;
   created_at: string;
   updated_at: string;
 }
+
+/** A person on an attribution opt-out list, as an administrator recognizes them: the
+ *  email masked to its first character and its domain. */
+export interface OptOutEntry {
+  hint: string;
+  added_at: string;
+}
+
+/** What a change to the attribution opt-out list rewrites: the dry run's counts with the
+ *  `preview_sha256` that confirms them, or the confirmed change's, whose hash is "". */
+export interface AttributionPreview {
+  meeting_maps: number;
+  held: number;
+  mirrored: boolean;
+  added: number;
+  removed: number;
+  preview_sha256: string;
+}
+
+/** The settings a namespace (`namespace.register`) and a collection
+ *  (`collection.settings_set`) both take, each sent only when set, and the dry run and
+ *  confirmation of a change the server previews. */
+export interface SharedSettingsFields {
+  /** "YYYY-MM-DD"; null clears it. */
+  archived_on?: string | null;
+  /** The whole list; [] clears it. */
+  preferred_namespaces?: string[];
+  attribution_opt_out_add?: string[];
+  attribution_opt_out_remove?: string[];
+  dry_run?: boolean;
+  preview_sha256?: string;
+}
+// Every shared field, which the compiler holds to the interface both ways: a field missing
+// here would be dropped from each namespace save that sets it.
+const SHARED_SETTINGS = Object.keys({
+  archived_on: 1,
+  preferred_namespaces: 1,
+  attribution_opt_out_add: 1,
+  attribution_opt_out_remove: 1,
+  dry_run: 1,
+  preview_sha256: 1,
+} satisfies Record<keyof SharedSettingsFields, 1>) as (keyof SharedSettingsFields)[];
 
 export async function getNamespace(
   id: Pick<Identity, "org" | "namespace">,
@@ -379,7 +430,7 @@ export async function setConversationLogging(
 }
 
 /** The fields namespace.register writes. */
-export interface NamespaceRegisterFields {
+export interface NamespaceRegisterFields extends SharedSettingsFields {
   owner_email: string;
   description?: string;
   visibility?: "private" | "public";
@@ -428,6 +479,8 @@ export type RegisterResult = {
   ignored_args?: string[];
   /** The document rules as stored, when the call named one. */
   document_rules?: DocumentRulesOut | null;
+  /** The count of the call's change to the attribution opt-out list; null for none. */
+  attribution_preview?: AttributionPreview | null;
 };
 
 /** Register or update the namespace. Doubles as the flag-flip op: a
@@ -500,6 +553,7 @@ export async function registerNamespace(
   if (opts.protected_prefixes !== undefined) {
     body["protected_prefixes"] = opts.protected_prefixes;
   }
+  for (const key of SHARED_SETTINGS) if (opts[key] !== undefined) body[key] = opts[key];
   return post("/v1/namespace.register", body);
 }
 
@@ -613,6 +667,9 @@ export interface AdminUserRow {
   /** True for a service account's subject (`sa:…`), false with evidence of a person, null
    *  without evidence either way; absent from a server a release behind. */
   is_service_account?: boolean | null;
+  /** The person's email aliases, pending and verified; absent from a server a release
+   *  behind. */
+  aliases?: PersonAlias[];
 }
 
 export interface AdminUsersResult {
@@ -1066,6 +1123,9 @@ export interface PolicyRule {
   policy_id: string;
   effect: PolicyEffect;
   actions: string[];
+  /** The entries of `actions` that match no operation a call of which the rules judge;
+   *  absent from a server that does not report them. */
+  unjudged_actions?: string[];
   condition: PolicyCondition;
   description: string;
   enabled: boolean;
@@ -1138,6 +1198,9 @@ export interface PolicyRuleVerdict {
 }
 
 export interface PolicyCheckResponse {
+  /** False when no call to the operation is judged by a namespace's rules; an answer
+   *  without it is a judged one. */
+  judged?: boolean;
   decision: PolicyDecisionKind;
   would_enforce: boolean;
   mode: string;

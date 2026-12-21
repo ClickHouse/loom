@@ -153,6 +153,7 @@ from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
 from server.knowledge.app import (
     catalog_leg,
+    catalog_probe,
     catalog_tags,
     discussion_writes,
     document_removals,
@@ -160,10 +161,13 @@ from server.knowledge.app import (
     legal_holds,
     mirrors,
     private_sync,
+    screening,
+    source_controls,
     source_draw,
     source_gate,
     suite_checks,
     suppression,
+    sync_health,
     writes,
 )
 from server.knowledge.app import source_gdrive_items as gdrive_items
@@ -175,6 +179,7 @@ from server.knowledge.domain import (
     convert,
     hidden_text,
     kinds,
+    slack_follow,
     source_fields,
     transcripts,
 )
@@ -205,6 +210,7 @@ from server.knowledge.domain.sources import (
     TURN_LEASE_TTL_S,
     KnowledgeSource,
     checks_held_in,
+    follow_item,
     governed,
     has_home,
     home,
@@ -398,6 +404,11 @@ class TurnResult:
     # Files written with their comments cut at the bound, or without them unread.
     comments_cut: int = 0
     comments_unread: int = 0
+    # What the secret screen did over the turn's writes: values masked and held, and
+    # documents the source's refuse policy kept out (`screening.sync_turn`).
+    secrets_masked: int = 0
+    secrets_held: int = 0
+    documents_refused: int = 0
     error: str = ""
     # Why the turn stopped short (the pass bound, an incomplete listing, a lost item),
     # each once; they lead the error text.
@@ -1130,6 +1141,10 @@ async def _sync_turn(
         if turn.status != "ok":
             _mirror_failure(src, result)
         return turn
+    if turn.full and turn.complete and turn.status == "ok":
+        # Past the turn's lease, read beside the pass: the fields of the copies a whole
+        # listing left.
+        catalog_probe.record_fields(src, read=turn.documents_seen)
     _tally(src, turn, result)
     return turn
 
@@ -1151,9 +1166,16 @@ async def _kind_turn(
             await ensure_current(src)
         if governed(src):  # retention, holds and rules read first: unread, nothing is listed
             gate = await _opened_gate(src, state)
-        with source_gate.bound(gate), discussion_writes.turn_reads():
+        policy = await _screen_policy(src, gate)
+        with (
+            source_gate.bound(gate),
+            discussion_writes.turn_reads(),
+            screening.sync_turn(policy) as screened,
+        ):
             turn = await _turn_of(src)(src, await _read_held(src, state), run)
             await revalidation.run_phase(src, state, run, turn)
+        turn.secrets_masked, turn.secrets_held = screened.masked, screened.held
+        turn.documents_refused = screened.refused
         if src.credential_mode == "connected":
             await ensure_current(src)
     except upstream_budget.Unavailable:
@@ -1170,6 +1192,17 @@ async def _kind_turn(
         turn = TurnResult()
         turn.fail("failed", type(e).__name__)
     return turn, gate
+
+
+async def _screen_policy(
+    src: KnowledgeSource, gate: source_gate.Gate | None
+) -> screening.ScreenPolicy:
+    """The secret policy the turn's writes screen under: the source's controls, read with
+    its gate, else read now, for a source of any kind (a connected or a worker source has
+    no gate). Controls that cannot be read fail the turn: nothing is screened under a
+    policy other than the source's."""
+    controls = gate.controls if gate is not None else await source_controls.controls_of(src)
+    return screening.policy_for(controls, source_name=src.name)
 
 
 async def _opened_gate(src: KnowledgeSource, state: dict[str, str]) -> source_gate.Gate | None:
@@ -1191,7 +1224,8 @@ def _budget_ending(src: KnowledgeSource, turn: TurnResult, draws: upstream_draw.
     if turn.status == BUDGET_UNAVAILABLE:
         log.info("knowledge_source_sync: %s: upstream budget store unavailable", _cursor_of(src))
     elif turn.status == "rate_limited" and draws.paused_until is not None:
-        turn.paused_until = draws.paused_until.replace(microsecond=0).isoformat()
+        # Named as the source's `rate.paused_until` names the same instant.
+        turn.paused_until = sync_health.paused_text(draws.paused_until)
 
 
 async def _end_turn(
@@ -2723,6 +2757,9 @@ async def write_document(
         blob_content_type=str(f.get("mimeType") or "") if original else "",
         source_class="imported",
     )
+    # A refusal of the source's secret policy (SecretRefusedError, a ValidationError) is
+    # counted by the turn's screen and given up on its revision by the caller, as any
+    # write the store refuses: it is tried again when the item changes.
     with contextlib.suppress(PublicationPending):  # committed; the worker publishes it
         await writes.handle_knowledge_upsert(
             request,
@@ -2737,6 +2774,7 @@ async def write_document(
             hidden=hidden,
             turn_map=turn_map,
             embed_path="discussion" if turn_map is not None else "sync",
+            screen_policy=screening.turn_policy(),
         )
     if (gate := source_gate.current()) is not None:
         gate.wrote(uri)
@@ -2869,11 +2907,14 @@ async def _write_state(
     the turn started from (`_turn_start`), was made during the turn and stays. A mirrored
     source's namespace row keeps only its request, status and time: the rest is
     derived from the mirror's documents, so it goes under the mirror (`mirror_state`).
-    A complete turn that served a request settles it (`_settle_request`)."""
+    A complete turn that served a request settles it (`_settle_request`). A source that
+    holds no follow item as registered now keeps its follow keys cleared, whatever the
+    turn resolved (`slack_follow.clear_follow_state`)."""
     asked = json_object(read.get("detail", "")).get("requested_at")
     async with source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s):
         with sequential_reads():
-            if await _registered(src) is None:
+            fresh = await _registered(src)
+            if fresh is None:
                 return
             states = await store.read_states(
                 src.org, src.namespace, {src.name: src.source_id}, maps=True
@@ -2890,6 +2931,8 @@ async def _write_state(
         detail = json_object(current.get("detail", ""))
         now = _now_iso()
         _record_turn(detail, turn, now)
+        if follow_item(fresh.items) is None:
+            slack_follow.clear_follow_state(detail)
         # With the turn's own stamp, on every turn: a reader is shown the reason of the
         # last turn alone (`sync_of`), and a turn that ran to its end writes it empty.
         detail["cut_reason"] = turn.cut_reason
@@ -2947,6 +2990,9 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         skipped=turn.skipped,
         comments_cut=turn.comments_cut,
         comments_unread=turn.comments_unread,
+        secrets_masked=turn.secrets_masked,
+        secrets_held=turn.secrets_held,
+        documents_refused=turn.documents_refused,
         error=turn.error or turn.state_error,
         paused_until=turn.paused_until,
     )

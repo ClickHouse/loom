@@ -44,6 +44,7 @@ from server.cli.instance_bundle import (
 from server.cli.instance_export import (
     PG_PAGE,
     REFUSAL_COLUMNS,
+    org_revoked,
     revocations,
     revoked_among,
 )
@@ -182,7 +183,9 @@ async def load_target(
         "WHERE org IN {orgs:Array(String)} AND event_type IN {events:Array(String)}",
         params=p,
     )
-    lowered = sorted({str(r["name"]).lower() for r in landings if r["event_type"] == LANDED})
+    landed = {
+        (str(r["org"]), str(r["name"]).lower()) for r in landings if r["event_type"] == LANDED
+    }
     # By org, each live account handle, grant subject and owner.
     named: dict[str, set[str]] = {org: set() for org in orgs}
     for r in rows:
@@ -194,10 +197,10 @@ async def load_target(
         named[g["org"]].add(str(g["subject"]))
     # Who signs no one in on the target, as its sign-in reads it (`revocations`): a subject
     # revoked outright, in any case, and an address SCIM deactivated or whose account is
-    # revoked. A map names none of them, as it names no deleted account.
-    keys = sorted({n.lower() for ns in named.values() for n in ns} | set(lowered))
-    barred = {str(r["subject"]) for r in await revocations(ch, keys)}
-    gone = frozenset(barred & set(lowered))
+    # revoked, in every org or by the org's own SCIM token. A map names none of them, as it
+    # names no deleted account.
+    asked = {(org, n.lower()) for org, ns in named.items() for n in ns} | landed
+    barred = {(str(r["org"]), str(r["subject"])) for r in await revocations(ch, asked)}
     out: dict[str, TargetOrg] = {}
     for org in orgs:
         mine = [r for r in rows if r["org"] == org]
@@ -223,7 +226,9 @@ async def load_target(
         out[org] = TargetOrg(
             namespaces=names,
             subjects=frozenset(
-                s for s in named[org] if gate_fold(s) not in deleted and s.lower() not in barred
+                s
+                for s in named[org]
+                if gate_fold(s) not in deleted and not revoked_subject(barred, org, s)
             ),
             landed={
                 (str(r["name"]), str(r["source"])): str(r["created_at"])
@@ -232,7 +237,7 @@ async def load_target(
             },
             merged=pairs(MERGED),
             done=pairs(DONE),
-            revoked=gone,
+            revoked=frozenset(n for o, n in landed if o == org and revoked_subject(barred, org, n)),
         )
     signs_in: dict[str, list[tuple[str, str]]] = {}
     if pg.enabled():
@@ -299,8 +304,9 @@ def build_plan(
     )
 
 
-def _revoked(bundle: Bundle) -> set[str]:
-    return {str(r["subject"]).lower() for r in bundle.records("revoked")}
+def _revoked(bundle: Bundle) -> set[tuple[str, str]]:
+    """The bundle's refusals (`instance_plan.Refusals`)."""
+    return {(str(r["org"]), str(r["subject"]).lower()) for r in bundle.records("revoked")}
 
 
 async def _name_problems(
@@ -308,7 +314,8 @@ async def _name_problems(
 ) -> None:
     """`check`'s created names the target holds no row of: one in use there, as the apply
     tests it (`directory().in_use`), or an account handle that holds access there or that
-    the target revoked outright, is a problem with another name proposed (`legacy_name`)."""
+    the target revoked outright, in every org or by the target org's own SCIM token, is a
+    problem with another name proposed (`legacy_name`)."""
     from fastapi import HTTPException
 
     from server.auth.directory import directory
@@ -322,12 +329,12 @@ async def _name_problems(
         and d.target not in targets[d.target_org].namespaces
         and (d.target, source_key(bundle, d.source_org, d.source)) not in targets[d.target_org].done
     ]
-    # One the source revoked lands with no way to sign in, whatever the target revoked.
+    # One the source refused lands with no way to sign in, whatever the target revoked.
     revoked = _revoked(bundle)
-    lowered = sorted(
-        {d.target.lower() for d in fresh if d.account and d.source.lower() not in revoked}
-    )
-    gone = {str(r["subject"]) for r in await revoked_among(ch, lowered)}
+    live = {d for d in fresh if d.account and not revoked_subject(revoked, d.source_org, d.source)}
+    asked = {(d.target_org, d.target.lower()) for d in live}
+    gone = {str(r["subject"]) for r in await revoked_among(ch, sorted({n for _, n in asked}))}
+    gone_in_org = await org_revoked(asked)
     for d in fresh:
         if await directory().in_use(d.target_org, d.target, ch=ch):
             why = (
@@ -336,8 +343,13 @@ async def _name_problems(
             )
         elif not d.account:
             continue
-        elif d.source.lower() not in revoked and d.target.lower() in gone:
+        elif d in live and d.target.lower() in gone:
             why = "is revoked on the target, in every org: no token for it would sign in"
+        elif d in live and (d.target_org, d.target.lower()) in gone_in_org:
+            why = (
+                "is revoked in the target org by its own SCIM token: no token for it would "
+                "sign in there"
+            )
         else:
             try:
                 await refuse_empowered(ch, d.target_org, d.target.lower())
@@ -837,7 +849,7 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> int:
         new["tags"] = [t for t in new.get("tags") or [] if t != JIT_TAG]
         if takes_approval(d, None):
             new["join_policy"] = "approval"
-        if not d.account or d.source.lower() in run.revoked:
+        if not d.account or revoked_subject(run.revoked, d.source_org, d.source):
             # Only an account the source did not revoke keeps a hash and an email: another
             # row's email would name its owner, and a revoked one's would sign someone in.
             new.update(password_hash="", contact_email="")
@@ -1037,7 +1049,10 @@ async def _grants(run: _Run) -> None:
     docs/operations/consolidation.md says: written as `grants.create` writes one, with
     the person matched as the gate matches them (`gate_fold`). Its version is above the
     row's as read and as this run last wrote it, so a change made since the run began
-    does not outrank it, while one made after the read does."""
+    does not outrank it, while a writer's change made after the read does. A user
+    erasure's rewrite of a grant under the Postgres authority takes one version above
+    its row, so one made after the read does not: where it blanked the granter, this
+    run's row, which names the import as granter, replaces it."""
     from server.auth.aliases import canonical_subject, spellings, verified_spellings
     from server.operations.base import grant_rank
 
@@ -1110,7 +1125,8 @@ async def _grants(run: _Run) -> None:
 async def _write_grants(run: _Run, rows: list[dict[str, Any]]) -> None:
     """One write per target org, in order: an org's watermark move that raises stops the run
     before the next org's rows, which the rerun then writes and announces. The head keeps
-    each row's version as ClickHouse does, so a change made there after the read stands."""
+    each row's version as ClickHouse does, so a writer's change made there after the read
+    stands."""
     from server.identity.store import grants as grants_repo
 
     with _identity():
@@ -1141,14 +1157,14 @@ async def _links(run: _Run) -> None:
         if (
             d is None
             or not d.account
-            or d.source.lower() in run.revoked
+            or revoked_subject(run.revoked, link["org"], d.source)
             # One the target holds in any state, unlinked included, is the target's.
             or (link["email"], d.target_org, d.target) in linked
         ):
             continue
         row = {**link, "org": d.target_org, "namespace": d.target, "linked_by": run.actor}
         if pg.enabled() and not pg_sso_links.storable(row):
-            # A missing link reaches no account, and no link keeps anyone out.
+            # A missing link reaches no account and verifies none.
             log.warning(
                 "instance import: the link of %r to %r of org %r holds text or a key "
                 "Postgres cannot store; not imported",
@@ -1696,7 +1712,9 @@ async def _documents(run: _Run) -> None:
     source_uri the target namespace serves or has served is left as it is, whether an
     earlier run wrote it or the target's owners did, before the run or during it: each
     is read just before its write. A document a required regression suite of the target
-    holds is left out and counted `documents_checks_required`, and the import goes on."""
+    holds is left out and counted `documents_checks_required`, and the import goes on.
+    Each is screened under the policy of the target's source its tag names
+    (`screening.owner_policy`), which masks where it would refuse."""
     from server.core.errors import ChecksRequiredError
     from server.core.pg_lease import PublicationPending
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
@@ -1741,7 +1759,12 @@ async def _documents(run: _Run) -> None:
             # PublicationPending: committed, and the delivery worker publishes it.
             with _for(d), contextlib.suppress(PublicationPending):
                 await handle_knowledge_upsert(
-                    request, review_route="instance.import", hidden=hidden
+                    request,
+                    review_route="instance.import",
+                    hidden=hidden,
+                    # The target's source of the same name screens it; text another
+                    # instance stored is masked where a policy refuses, never left out.
+                    rewrite=True,
                 )
         except ChecksRequiredError:
             # Held by a required regression suite of the target until it has passing

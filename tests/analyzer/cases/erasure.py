@@ -176,8 +176,9 @@ async def _conversations_by_user(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _lineage_steps(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The lineage edge steps: a scrub round's key read, stamp and delete (the stub
-    answers a key every round, so the scrub stops at its round bound), and the namespace
-    delete; with `repair`, re-verify's count and the forms bounded to a census."""
+    answers a key every round, so the scrub stops at its round bound), the namespace
+    delete and the delete of the scope's proposals; with `repair`, re-verify's count and
+    the forms bounded to a census."""
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_lineage
 
@@ -193,8 +194,11 @@ async def _lineage_steps(ch: RecordingCH, c: dict[str, Any]) -> None:
                 await steps_lineage.scrub_user_edges(ORG, "alice", before=before, ch=ch)
             else:
                 await steps_lineage.scrub_cross_edges(ORG, value, before=before, ch=ch)
-        if c["scope"] != "user_id":
+        if c["scope"] == "user_id":
+            await steps_lineage.delete_proposals_by_user(ORG, "alice", ch=ch)
+        else:
             await steps_lineage.delete_edges_by_namespace(ORG, value, before=before, ch=ch)
+            await steps_lineage.delete_proposals_by_namespace(ORG, value, ch=ch)
 
 
 _LINEAGE_KEY = {
@@ -427,6 +431,7 @@ async def _document_steps(ch: RecordingCH, user: bool, scope: Any) -> None:
             functools.partial(memory.erase_blobs_by_user, ORG, "alice"),
             functools.partial(memory.delete_ingestions_by_user, ORG, "alice"),
             functools.partial(memory.delete_documents_by_user, ORG, "alice"),
+            functools.partial(living.documents_naming, ORG, ["alice"]),
             functools.partial(living.scrub_document_people, ORG, ["alice"]),
             functools.partial(living.resting_pages_by_user, ORG, ["alice"]),
             functools.partial(living.delete_by_user, ORG, ["alice"]),
@@ -604,6 +609,21 @@ async def _speaker_suppressions(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.entry_ids(ORG, "n", limit=10_001, ch=ch)
 
 
+async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A speaker saga's write-ahead lists, a page at a time from the first and after an
+    item, in one namespace and in every one, the values of a page's addresses, and the
+    preview record a confirmation reads (its marker, then its documents by address)."""
+    from server.erasure.store import speaker_items as store
+
+    at = datetime(2026, 12, 3, 10, 12)
+    for ns in (None, "n"):
+        for after in (None, ("n", "doc://a")):
+            await store.page(ORG, _ID, "document", ns, after, 1000, requested_at=at, ch=ch)
+    await store.values(ORG, _ID, "held", "n", ["doc://a", "doc://b"], ch=ch)
+    await store.read_preview(ORG, _ID, "n", ch=ch)
+    await store.preview_page(ORG, _ID, store.PREVIEW_DOC, "n", "doc://a", 1000, ch=ch)
+
+
 def _wait_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     if "SELECT erasure_id, source_uri, version FROM loom.erasure_hold_waits" in sql:
         return [{"erasure_id": _ID, "source_uri": "doc://a", "version": 1}]
@@ -722,4 +742,5 @@ def cases() -> list[Case]:
             _speaker_suppressions,
             {},
         ),
+        Case("erasure.speaker_items", "server.erasure.store.speaker_items", _speaker_items, {}),
     ]

@@ -20,6 +20,19 @@ mapping and no tool channel.
 - `source_worker/loom_source_worker/mapping.py`: the `Mapping` model, `load`, `digest`
   (the mapping's identity), `definition_digest` (the digest a tool is pinned by) and
   `fill` (an argument template with its values).
+- `source_worker/loom_source_worker/mapping_budget.py` (`check`, `MappingRefused`): the
+  [complexity budget](#the-complexity-budget) `load` holds a mapping to first.
+- `source_worker/loom_source_worker/spec_check.py` (`check_mapping`,
+  `check_profile`): the offline checks of `loom-source-sync spec-check` and
+  `qualify`, which name each key the format, the budget or the credential rule refuses
+  by its JSON path.
+- `source_worker/loom_source_worker/jsonpath.py` (`parse`, `select`): the JSON paths of
+  [version 2](#version-2).
+- `source_worker/loom_source_worker/mapping_read.py`: how the reader reads a result
+  through a mapping: its paths, its dates (`date_of`), the revision that carries a link
+  (`effective_revision`) and what of a mapping this build runs (`unsupported`).
+- `source_worker/loom_source_worker/link_pattern.py` (`check`, `link_id`): the
+  `link_pattern` template ([ids, links and moves](#ids-links-and-moves)).
 - `source_worker/loom_source_worker/readers/mcp_mapped.py` (`MappedReader`): lists,
   fetches and checks removals through a `ToolCaller`.
 - `source_worker/loom_source_worker/readers/sitemap.py` (`SitemapSite`,
@@ -33,7 +46,7 @@ mapping and no tool channel.
   the sync engine, one turn of one source a call.
 - `source_worker/loom_source_worker/sync_binding.py`: `SyncBinding`, the source a claim
   answered, and `SyncBackend`, which supplies its reader.
-- `source_worker/loom_source_worker/loom_client.py`: `LoomOps`, the four turn ops, and
+- `source_worker/loom_source_worker/loom_client.py`: `LoomOps`, the five turn ops, and
   `ToolCallerLoom`, which sends them through the server's generic op tool.
 - `source_worker/loom_source_worker/host_backend.py` (`HostBackend`) and `host.py`
   (`run_once`, `HostLimits`, `RunSummary`): the backend and the run of a worker beside
@@ -71,13 +84,18 @@ mapping and no tool channel.
 
 ## The format
 
-`load` parses version 1 and refuses a key the format does not name. `digest` is the
-SHA-256 of the mapping's canonical JSON, so key order, whitespace and a key written as
-`null` do not change it. A fetch without `tags_path` is hashed without that key.
+`load` holds the file to the [complexity budget](#the-complexity-budget), then parses
+version 1 or [version 2](#version-2) and refuses a key the format does not name.
+`digest` is the SHA-256 of the mapping's canonical JSON, so key order, whitespace and a
+key written as `null` do not change it. A fetch without `tags_path` or an
+`access_*_path` is hashed without that key, and a key version 2 added is hashed only
+when it holds another value than its default, so every version 1 mapping keeps the
+digest its sources are approved on, and a version 2 mapping keeps its own when it writes
+a default out.
 
 | Key            | Value                                                                                   |
 | -------------- | --------------------------------------------------------------------------------------- |
-| `version`      | `1`                                                                                     |
+| `version`      | `1` or `2`                                                                              |
 | `link_origins` | The `https://host[:port]` origins a returned link may have                              |
 | `limits`       | `max_result_bytes`, `max_text_bytes` (at most 4,000,000), `max_pages_per_turn`          |
 | `fetch`        | The tool that reads one document                                                        |
@@ -87,15 +105,16 @@ SHA-256 of the mapping's canonical JSON, so key order, whitespace and a key writ
 
 `fetch` and `list` both carry `tool`, `definition_sha256`, `arguments` and `result`.
 
-| `fetch` key                                | Meaning                                                              |
-| ------------------------------------------ | -------------------------------------------------------------------- |
-| `id_path`, `text_path`                     | Required for a JSON result; the id must equal the requested one      |
-| `title_path`, `link_path`, `revision_path` | Optional paths into a JSON result                                    |
-| `tags_path`                                | Optional path to the list of the document's tags in a JSON result    |
-| `text_frame` (`start`, `end`)              | In a `text` result, the document is the text between the two markers |
-| `title_regex`                              | In a `text` result, a pattern with one group for the title           |
-| `link_template`                            | A link with `{id}` once, used when no other link is known            |
-| `truncated_marker`                         | Text that marks a result the server cut short                        |
+| `fetch` key                                                                             | Meaning                                                              |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `id_path`, `text_path`                                                                  | Required for a JSON result; the id must equal the requested one      |
+| `title_path`, `link_path`, `revision_path`                                              | Optional paths into a JSON result                                    |
+| `tags_path`                                                                             | Optional path to the list of the document's tags in a JSON result    |
+| `access_emails_path`, `access_groups_path`, `access_domains_path`, `access_anyone_path` | Optional paths to the document's access list in a JSON result        |
+| `text_frame` (`start`, `end`)                                                           | In a `text` result, the document is the text between the two markers |
+| `title_regex`                                                                           | In a `text` result, a pattern with one group for the title           |
+| `link_template`                                                                         | A link with `{id}` once, used when no other link is known            |
+| `truncated_marker`                                                                      | Text that marks a result the server cut short                        |
 
 `truncated_marker` is searched in the result's text block as the server wrote it. In a
 `structured` result it is searched in the canonical JSON of the structured content:
@@ -125,10 +144,11 @@ may leave out the whole member that holds its cursor on a listing's last page. A
 that is present and is not an object where the path goes on, and a cursor that is not a
 string, refuse with `protocol`.
 
-A path is a list of object keys. `not_found` and `denied` are matchers: `is_error` and
-`text_prefix`. A result matches when its error flag equals `is_error` and its one text
-block starts with `text_prefix`. `load` refuses a mapping whose two matchers could match
-the same result, so a denial never reads as a removal.
+A path is a list of object keys, or under version 2 a JSON path. `not_found` and
+`denied` are matchers: `is_error` and `text_prefix`. A result matches when its error
+flag equals `is_error` and its one text block starts with `text_prefix`. `load` refuses
+a mapping whose two matchers could match the same result, so a denial never reads as a
+removal.
 
 ## The three rules
 
@@ -141,11 +161,188 @@ The description is left out: it changes without changing the call.
 `{"$value": "document_id"}`, `"cursor"`, `"since"` or `"scope"` is replaced by that
 value, at any depth. A placeholder with no value drops its key. A fetch names
 `document_id` and may name `scope`; a listing may name `cursor`, `since` and `scope`.
-Nothing else in a call comes from the upstream or from the registration.
+Version 2 adds `parent`, the item a listing level lists the items of, and `offset`,
+`page` and `page_size` for its pagination styles; a live operation names its parameters
+as `{"$param": name}`, and a follow-up may name a value of the fetch or the listing as
+`{"$from": {"call": "fetch", "path": "$.id"}}`. Nothing else in a call comes from the
+upstream or from the registration.
 
 **A result may be plain text.** `result` is `structured` (the result's structured
 content), `json_text` (exactly one text block that parses as JSON) or `text` (exactly
 one text block, which is the document). A listing is never `text`.
+
+## Version 2
+
+A version 2 mapping (`"version": 2`) needs a worker of the release that added it: an
+earlier worker refuses the file, and a host that holds it stops its run. Every version 1
+mapping keeps its digest, and loads unless it is over 65,536 bytes or writes a key
+twice ([the complexity budget](#the-complexity-budget)). Version 2 adds these keys:
+
+| Key                                                                                                       | Value                                                                                                                                                                                                        |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `fetch.http`, `list.http`                                                                                 | An HTTP request to the upstream's origin in place of a tool: `method` (`GET`, `HEAD` or `POST`), `path` parts, `query`, `headers`, `body`, `read_post`, `graphql` and `result`. No header names a credential |
+| `fetch.modified_path`, `fetch.created_path`, `fetch.author_path`, `list.created_path`, `list.author_path` | The document's dates and author ([dates and authors](#dates-and-authors))                                                                                                                                    |
+| `fetch.date_format`, `list.date_format`                                                                   | `iso8601` (the default), `epoch_s` or `epoch_ms`                                                                                                                                                             |
+| `fetch.media_type`                                                                                        | `text/plain` (the default), `text/markdown` or `text/html`                                                                                                                                                   |
+| `fetch.follow_ups`                                                                                        | Up to 16 calls made for each fetched document, each one hop from the fetch or the listing                                                                                                                    |
+| `fetch.tombstone`, `list.tombstone`                                                                       | An item marked removed: the value at `path` equals one of `equals`                                                                                                                                           |
+| `list.pagination`                                                                                         | `style` (`cursor`, `offset`, `page_number`, `link_header` or `next_url`), `page_size` (1 to 1,000, 100 by default) and, for `next_url`, `next_url_path`                                                      |
+| `list.levels`                                                                                             | Up to two listing levels below the listing, each naming the `parent` it lists                                                                                                                                |
+| `list.expired_cursor`                                                                                     | The answer that says a cursor expired                                                                                                                                                                        |
+| `list.lag_s`                                                                                              | How many seconds before the newest time the next listing by time starts: 0 to 3,600, 60 by default ([listing](#listing))                                                                                     |
+| `error_states`                                                                                            | Up to 16 answers that end a turn as `needs_reconnect`, `rate_limited` or `upstream_disabled`; only `upstream_disabled` names an `action`, of at most 200 characters                                          |
+| `link_pattern`                                                                                            | A link with one `{id}` that names the document a link points at ([ids, links and moves](#ids-links-and-moves))                                                                                               |
+| `live_ops`                                                                                                | Up to 32 named reads a live query runs, each with its parameter schema and the parameters of a run that must answer (`golden`)                                                                               |
+| `pacing`                                                                                                  | The upstream's own rate: `requests_per_second` and `concurrency`                                                                                                                                             |
+| `conformance`                                                                                             | The capability words the mapping claims and the recording they are judged on ([qualification](source-contract.md#qualification))                                                                             |
+
+A path is a list of object keys, as in version 1, or a JSON path: `$` followed by at
+most 16 segments, each `.name`, `['name']`, `[n]` or `[*]`. Filters, recursion (`..`),
+slices, unions and scripts are refused, so reading a path evaluates nothing the upstream
+wrote. A JSON path reaches nothing through an absent member or `null`, and a member of
+another type where the path goes on refuses with `protocol`. `[*]` reads every member of
+an array, as `$.labels[*].name` reads the names of an issue's labels as its tags. Only
+the paths that read a list of strings, `tags_path`, `access_emails_path`,
+`access_groups_path` and `access_domains_path`, may hold it; the budget refuses `[*]` in
+every other path, since each reads one value.
+
+The mapped reader of this release runs the dates and authors, `date_format`, `lag_s`,
+the `text/plain` and `text/markdown` media types, JSON paths, the revision a moved link
+makes and live operations that call a tool. `mapping_read.unsupported` names each other
+feature a mapping uses: `http` (an HTTP call of the fetch, the listing or a live
+operation), `follow_ups`, `levels`, `pagination`, `tombstone`, `error_states`,
+`expired_cursor`, `pacing` and `text/html`. A host leaves such a mapping out with a
+warning that names its file and those features, so no claim names its digest and its
+source waits as one with no worker does; the mapped reader refuses it as well, so no
+document is read in part. A file the budget or the format refuses stops the host's
+run, and the error names the file.
+
+A mapping's `conformance` block is qualified by the host backend, over the recording the
+block pins, with a reader of the mapping and the credential mode `connected`.
+`loom-source-sync qualify --offline --mapping FILE` builds the same subject over the
+recording alone, before a host loads the file. A file that loads and holds no
+`conformance` block, as every version 1 file does, claims no word: the command exits 0
+and prints `spec <digest>  the mapping loads, and holds no conformance block to qualify`
+(with `--json`, `{"conformance": null, "spec_digest": "<digest>"}`), and a host loads
+the file. For a file it cannot qualify it exits 2 and prints why:
+
+- a line for each key `loom-source-sync spec-check` refuses, which names the file, the
+  key's JSON path, the reason and a code
+  ([draft and check a spec](../guides/document-worker-as-a-service.md#draft-and-check-a-spec)):
+  `budget:<rule>` or `too_large` for the complexity budget, `missing` or `invalid` for
+  the format (a key written twice is `a key written twice at <key path>`), and a host's
+  run stops on each of these; `credential_inline` for a credential written in the file;
+- `this worker does not run <features>`: a host leaves the file out.
+
+`--live` takes no mapping, since a mapping qualifies live on its host's turn. The golden
+run of a live operation fills its parameters into the call's `{"$param": name}`
+placeholders, and calls the tool only while the upstream advertises it read-only under
+the definition the operation pins: otherwise the `live_ops` word fails
+`reader:mapping_changed`. The result is read as `result` says, at `result_path` when the
+operation names one (a `text` result names none), under the mapping's `limits` and
+`denied`, and `result_schema` checks it. In a turn's live stage each run is a step of
+the turn's share, as each call of a live reader is.
+
+## The complexity budget
+
+`mapping_budget.check` holds the file to the budget before the model is built. It runs
+the rules in this order and raises `MappingRefused` at the first one the file breaks. Its
+message names the rule and the key path and never a value, since a file may hold a token
+pasted by mistake.
+
+| Rule              | Refuses                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `size`            | A file over 65,536 bytes, in either version                                                                                                                                                                                                                                                                                                                                                                                           |
+| `version`         | A version 1 file that holds a key, a JSON path or a placeholder version 2 added                                                                                                                                                                                                                                                                                                                                                       |
+| `expressions`     | A path outside the JSON path subset, or a `[*]` in a path that reads one value; template syntax (`{{`, `${`, `#{` or `<%`) in a call; a `$` key that is not a placeholder the call may name; a `link_template` without exactly one `{id}`; a `link_pattern` its rules refuse; a parameter schema other than an object of at most 16 bounded properties, or a result schema with a keyword that evaluates, such as `pattern` or `$ref` |
+| `read_only`       | A `POST` without `read_post`, a `graphql` call with no query, or a GraphQL document that defines a `mutation` or a `subscription`                                                                                                                                                                                                                                                                                                     |
+| `pinned_tools`    | A tool without `definition_sha256`                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `follow_up_count` | More than 16 follow-ups                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `follow_up_hops`  | A follow-up whose `$from` names a call other than `fetch` or `listing`                                                                                                                                                                                                                                                                                                                                                                |
+| `listing_levels`  | More than three listing levels: the listing and two `levels`                                                                                                                                                                                                                                                                                                                                                                          |
+
+A version 1 file is held only to `size`, `version` and unique keys, and the rules after
+`version` hold a version 2 file only. A key written twice is refused right after `size`,
+as `a key written twice at <key path>`, such as `a key written twice at fetch.arguments.q`.
+The GraphQL rule reads the keyword of each operation the document defines at its top
+level, after it drops strings, block strings and comments, a comment ending at a line
+feed or a carriage return: `query { items(filter: "mutation") { id } }` is a read. This
+listing is refused:
+
+```json
+"list": {
+  "http": {
+    "method": "POST",
+    "path": ["graphql"],
+    "read_post": true,
+    "graphql": true,
+    "body": { "query": "mutation { delete(id: 1) { ok } }" }
+  }
+}
+```
+
+with `mapping refused by the read_only rule at list.http.body.query`. Each rule refuses
+a file like these, which is otherwise a valid version 2 mapping, with the text beside it:
+
+| Rule              | The file holds                                                                                                                             | Refusal                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `size`            | 66,560 bytes                                                                                                                               | `mapping refused by the size rule at $`                                                  |
+| `version`         | `"version": 1` and `"list": {"created_path": ["created"], ...}`                                                                            | `mapping refused by the version rule at list.created_path`                               |
+| `expressions`     | `"list": {"id_path": "$..id", ...}`                                                                                                        | `mapping refused by the expressions rule at list.id_path`                                |
+| `expressions`     | `"list": {"id_path": "$.ids[*]", ...}`                                                                                                     | `mapping refused by the expressions rule at list.id_path`                                |
+| `expressions`     | `"fetch": {"arguments": {"q": "{{doc}}"}, ...}`                                                                                            | `mapping refused by the expressions rule at fetch.arguments.q`                           |
+| `read_only`       | `"list": {"http": {"method": "POST", "path": ["graphql"], ...}}` with no `read_post`                                                       | `mapping refused by the read_only rule at list.http.method`                              |
+| `pinned_tools`    | `"fetch": {"follow_ups": [{"name": "comments", "call": {"tool": "get-comments", "arguments": {"page": {"$value": "document_id"}}}}], ...}` | `mapping refused by the pinned_tools rule at fetch.follow_ups[0].call.definition_sha256` |
+| `follow_up_count` | 17 entries in `fetch.follow_ups`                                                                                                           | `mapping refused by the follow_up_count rule at fetch.follow_ups`                        |
+| `follow_up_hops`  | a second follow-up whose argument `page` is `{"$from": {"call": "first", "path": "$.id"}}`, where `first` is the first follow-up           | `mapping refused by the follow_up_hops rule at fetch.follow_ups[1].call.arguments.page`  |
+| `listing_levels`  | three entries in `list.levels`                                                                                                             | `mapping refused by the listing_levels rule at list.levels`                              |
+
+## Ids, links and moves
+
+A document's id is the id the mapping reads, scoped by its source: the same id under two
+sources names two documents, each at its own address. Under version 2, when the listing
+maps `link_path`, a listed revision carries the item's link as
+`<revision>~<the first 16 hex digits of the link's SHA-256>`, and the fetched document's
+revision is folded the same way, so the listing and the fetch name one revision. A link
+that moved while nothing else changed is then a new revision at the same address: `put`
+finds the copy's title, text and tags unchanged and writes its document row alone, with
+the new link, and embeds nothing
+([what a turn uploads](document-sources.md#a-worker-subjects-turn)). A link off
+`link_origins` is no link and moves nothing. A revision that would pass 2,048 bytes with
+the link is replaced by its own SHA-256 first. A version 1 mapping's revisions carry no
+link.
+
+`link_pattern` is the reverse of `link_template`: a link with one `{id}` that names the
+document a link points at. Its rules, in order: at most 512 characters (`size`); an
+`http://` or `https://` scheme (`scheme`); exactly one `{id}`, outside the host and its
+port, which it may follow directly (`id`); a host and no user name (`host`); no other
+brace (`brace`); no `#` (`fragment`). A link names an id when its scheme and host match
+in any case and the rest starts with what the pattern holds before `{id}` and ends with
+what it holds after. The link's fragment is dropped, and so is its query when the
+pattern has no `?`. When `{id}` follows the host directly, the id is the link's path and
+query. `source_worker/tests/fixtures/link_pattern_cases.json` holds the cases every copy
+of these rules is held to.
+
+## Dates and authors
+
+A document carries its modified time, its creation time and its author apart: no date
+fills another, and an absent one stays empty. Under version 2 the fetch reads
+`modified_path`, `created_path` and `author_path` first and falls back on the listing's
+values. `date_format` says how a date is written: an `iso8601` date is kept as sent and
+must carry an offset; `epoch_s` and `epoch_ms` take a whole number, or a string of
+digits, and read as ISO 8601 in UTC with `Z`. An absent value, `null`, `""`, `0` and the
+epoch instant are no date. A fetched value that is not a date refuses the document with
+`protocol`, and a listed modified time that is not one fails the listing, since `since`
+is read from it. A listed creation time or author that does not read is empty, since
+neither drives the walk, and the fetch's own value stands.
+
+A `put` carries the creation time as `created_at` and the author as `source_author`,
+and only to a server whose claim answer lists `put_dates` in `server_features`. The
+server stores them in the copy's metadata as `source_created_at` and `source_author`
+([what a turn uploads](document-sources.md#a-worker-subjects-turn)). A server whose
+claim answer lists no `put_dates` is sent neither; a put such a server serves anyway
+names both in `ignored_args`, and the copy gets them at the document's next revision,
+since the worker puts nothing for an unchanged document.
 
 ## Listing
 
@@ -163,21 +360,24 @@ last page is not `complete`. A cursor too long for the checkpoint refuses with
 `protocol`.
 
 When a listing ends and the mapping sets `changed_since`, the checkpoint's `since` is
-the newest modified time the listing saw, less 60 seconds: an upstream may list a change
-a little after the time it stamps on it. `since` is never later than the time the
-listing started, less 60 seconds. The reader reads the wall clock when a listing starts
-without a cursor and carries that time in the checkpoint while a cursor is pending. The
-cap covers two cases:
+the newest modified time the listing saw, less the listing's `lag_s` (60 seconds unless
+a version 2 mapping sets it): an upstream may list a change a little after the time it
+stamps on it. `since` is never later than the time the listing started, less `lag_s`.
+The reader reads the wall clock when a listing starts without a cursor and carries that
+time in the checkpoint while a cursor is pending. The cap covers two cases:
 
 - A document that is edited after its page was listed, while the listing still runs or
   waits for its next turn. Its new time is after the listing's start, so the next
   listing by time names it.
 - An item stamped in the future. It would otherwise move `since` past every later edit.
 
-A newest modified time with no 60 seconds before it, such as a zero time sent for a time
-that is not set, refuses with `protocol`.
+A newest modified time with no `lag_s` before it, such as a zero time sent for a time
+that is not set, refuses with `protocol`. Under version 2 a listed time is read in the
+listing's `date_format`, and the epoch instant is no time.
 
-A call with `full` false sends `since` through the `since` placeholder. A listing
+A call with `full` false sends `since` through the `since` placeholder, written in the
+listing's `date_format`: a string in ISO 8601 in UTC to the second, or the epoch seconds
+or milliseconds as a JSON number. The checkpoint keeps it in ISO 8601. A listing
 filtered by time is never `complete`. A call with `full` true lists without the filter
 and restarts a filtered listing that was pending.
 
@@ -186,13 +386,16 @@ and restarts a filtered listing that was pending.
 In a JSON result the id is read at `id_path` and must equal the requested id. In a
 `text` result the id is the requested one. The other values fall back in order:
 
-| Value    | Order                                                                        |
-| -------- | ---------------------------------------------------------------------------- |
-| Title    | `title_path`, or `title_regex` on the first 4,096 bytes; the listing; the id |
-| Link     | `link_path`; the listing; `link_template`                                    |
-| Revision | `revision_path`; the listing; the SHA-256 of the text                        |
-| Modified | The listing                                                                  |
-| Tags     | `tags_path`                                                                  |
+| Value    | Order                                                                                   |
+| -------- | --------------------------------------------------------------------------------------- |
+| Title    | `title_path`, or `title_regex` on the first 4,096 bytes; the listing; the id            |
+| Link     | `link_path`; the listing; `link_template`                                               |
+| Revision | `revision_path`; the listing; the SHA-256 of the text                                   |
+| Modified | `modified_path` (version 2); the listing                                                |
+| Created  | `created_path` (version 2); the listing's `created_path`                                |
+| Author   | `author_path` (version 2); the listing's `author_path`                                  |
+| Tags     | `tags_path`                                                                             |
+| Access   | `access_emails_path`, `access_groups_path`, `access_domains_path`, `access_anyone_path` |
 
 A link that is not `https`, or whose origin is not in `link_origins`, is dropped: the
 document has an empty link.
@@ -203,6 +406,32 @@ that is not a list of strings, give the document no tags and refuse nothing. The
 does not filter the list: [`put`](document-sources.md#a-worker-subjects-turn) refuses
 the document for more than 32 tags, a tag that is empty or over 64 characters, and a
 tag that starts with `source:`, `source-id:` or `source-kind:`.
+
+The four access paths read who may open the document upstream: the addresses, the
+upstream's group names and the mail domains, each a list of strings, and a boolean for
+every signed-in reader. A mapping that names one of them gives each document an access
+list, with the time of the fetch that read it as its `checked_at`; a path it leaves out
+reads as an empty list, or as `false` for `access_anyone_path`. Unlike `tags_path`, a
+named path is required: a value that is absent at any depth, `null`, or of another type
+fails the document with `protocol`, so no document is read without its list. The reader
+cuts no list: `put` answers `access_missing` with `reason: too_many_entries` for one
+past the server's bound. A `text` result names no access path.
+
+```json
+"fetch": {
+  "tool": "get-page",
+  "definition_sha256": "<sha256>",
+  "arguments": { "id": { "$value": "document_id" } },
+  "result": "structured",
+  "id_path": ["id"],
+  "text_path": ["body"],
+  "access_emails_path": ["sharing", "people"],
+  "access_groups_path": ["sharing", "teams"],
+  "access_anyone_path": ["sharing", "public"]
+}
+```
+
+What the engine does with the list is in [access lists](#access-lists).
 
 ## Removal
 
@@ -323,8 +552,9 @@ last commit.
 
 **Removal.** `removed` answers `gone` for a page that answers 404 or 410, when this
 reader's listing read the sitemap before that answer and the sitemap answers again
-after it. A reader that listed nothing, any other status and every failure answer
-`unknown`, and a 200 answers `present`.
+after it. A reader that listed nothing, any other status and every failure but a rate
+limit answer `unknown`, and a 200 answers `present`. A rate limit of the page or of the
+sitemap raises `rate_limited`, which ends the turn as at any step.
 
 **Failures.** A 429, or a 503 with `Retry-After`, raises `rate_limited`. Any other 5xx
 but a page's or a Markdown source's 500 and any of the index's, a connection that fails,
@@ -430,8 +660,9 @@ put sets itself, and any tag after the 32nd.
 
 **Removal.** `removed` answers `gone` for a row the table marks deleted or private,
 when this reader's listing read a page before it. A row that is absent by its id
-answers `unknown`: only a complete listing shows absence. Every failure answers
-`unknown`.
+answers `unknown`: only a complete listing shows absence. Every failure but a rate
+limit answers `unknown`; a rate limit raises `rate_limited`, which ends the turn as at
+any step.
 
 **Failures.** A 429, or a 503 with `Retry-After`, raises `rate_limited`. A connection
 that fails, any other status that is not 200, a redirect, a compressed answer, an
@@ -469,6 +700,8 @@ one source and answers a `TurnReport`. It uses the four turn ops:
   `ReaderError` for any other failure of the channel.
 - `backend` is a `SyncBackend`: it holds the connection and gives the engine a reader.
 - `now` reads the clock the readers' deadlines are measured on.
+- `wall` reads the time of day, `time.time` by default, which the age of a stored
+  access list is measured on.
 
 A turn, in order:
 
@@ -479,9 +712,10 @@ A turn, in order:
 2. **Bind.** `backend.bind` is given a `SyncBinding` built from the claimed source. A
    refusal is committed as the turn's `error` with `done`, and nothing is read.
 3. **Stored.** The engine reads every page of `stored`: per document id, the copy's
-   revision and whether it is searchable.
+   revision, whether it is searchable and when its access list was read.
 4. **List.** `list_since` is given the claim's checkpoint and `full`. A listed document
-   whose copy is searchable and has the listed revision is skipped. Any other is
+   whose copy is searchable and has the listed revision is skipped, unless a mirrored
+   source's list is due again ([access lists](#access-lists)). Any other is
    fetched, and uploaded with `put` unless its copy is searchable and has the fetched
    revision. A document the reader fetched under another id, a page that redirected, is
    compared with the copy at that id and never with the listed id's; once the source
@@ -565,6 +799,8 @@ What is counted and what ends the turn:
 | A fetch fails with `too_large`, `put` answers `too_large`, or the `put` is over `SyncLimits.max_put_bytes`     | `too_large` counts the document and the turn goes on; a `put` over the bound is not sent         |
 | `put` answers `over_cap`                                                                                       | `over_cap` counts it and each later document with no copy, which is not fetched and gets no put  |
 | `put` answers `over_budget`                                                                                    | `over_budget` counts it and each later document that needs an upload; no `put` is sent           |
+| `put` answers `access_missing`                                                                                 | `access_missing` counts it and the turn goes on                                                  |
+| A fetched document carries an access list and the claim answer does not list `access_lists`                    | `withheld_n1` counts it and no `put` is sent                                                     |
 | `bind`, the listing or a fetch fails with any other code that a commit's `error` can name                      | The turn ends with that `error` and `listing: partial`                                           |
 | `bind` or the listing fails with `too_large` or `denied`                                                       | The turn ends with `protocol`                                                                    |
 | An op answers what the engine does not know, or is refused with another code                                   | The turn ends with `internal`                                                                    |
@@ -590,9 +826,42 @@ The engine keeps nothing between turns. A turn that stops anywhere, a killed pro
 included, is resumed by the next claim from the last committed checkpoint. A document
 uploaded before the stop is skipped from `stored`, or its `put` answers `unchanged`.
 
+### Access lists
+
+A reader may fetch a document with its upstream's access list (`SyncDocument.access`):
+the mapped reader does when its mapping names an access path. Where the list goes
+depends on two words of the claim: `access_lists` among the claim answer's
+`server_features`, which a server lists once it stores the list a `put` carries, and
+the turn's `access`
+([access lists on worker uploads](access-lists.md)).
+
+| `server_features` | Turn's `access` | A document with a list          | A document without        |
+| ----------------- | --------------- | ------------------------------- | ------------------------- |
+| no `access_lists` | any             | not sent, counted `withheld_n1` | uploaded                  |
+| `access_lists`    | `namespace`     | uploaded without its list       | uploaded                  |
+| `access_lists`    | `mirrored`      | uploaded with its list          | answered `access_missing` |
+
+A server that stores no list would keep the copy for every reader of the namespace, so
+the engine never sends it a document that carries one: the document is counted once a
+turn and nothing is stored. The engine reads the word from the claim answer's one list
+and from nothing else; an answer without the list, from an older server, lists nothing.
+A namespace source's readers are the namespace's, as its namespace admin chose, so its
+uploads carry no list. A `put` of a mirrored source carries every field of the list,
+and the list counts toward `SyncLimits.max_put_bytes`.
+
+A mirrored source's copy is trusted only while its list is younger than the turn's
+`permission_lag_bound_s`, and every mirrored turn lists every document. A copy whose
+list was read more than half the bound ago, by the `wall` clock, or that `stored`
+answers with no `access_checked_at`, is not skipped at the listed revision: the
+document is fetched and sent again, and the server writes the new list to the copy
+alone and answers `unchanged`. On a mirrored turn such an answer spends none of
+`documents_per_turn`, so refreshing the lists of a large source is bounded by the turn's
+time and not by its upload count. A namespace turn skips a copy at the listed revision
+whatever its list's age.
+
 `source_worker/tests/test_sync_engine.py` runs the engine against a scripted reader and a
 scripted server, which checks every request against
-`source_worker/tests/fixtures/worker_ops.json`: the JSON Schemas of the four ops.
+`source_worker/tests/fixtures/worker_ops.json`: the JSON Schemas of the five ops.
 `tests/unit/test_source_worker_wire_fixture.py` fails when that file differs from the op
 models, and rewrites it when run with `LOOM_UPDATE_WORKER_OPS_FIXTURE=1`.
 
@@ -610,7 +879,9 @@ python source_worker/qualification/record_mapped.py \
   --denied <id> --name "<a workspace or person name>"
 ```
 
-`factory()` returns the `ToolCaller`. The scope must list in exactly two pages, and the
+`factory()` returns the `ToolCaller`. The mapping is one the mapped reader runs: the
+recorder records tool calls, so a mapping with an HTTP call or another feature
+`unsupported` names is refused. The scope must list in exactly two pages, and the
 listing of what changed since must fit one page: the recorder stops otherwise, because
 a recording holds one call of that listing. The recorder writes the mapped tools'
 definitions (`tools.json`), one file a call (`list_first`, `list_second`,
@@ -629,6 +900,21 @@ of those spellings. Tool
 definitions are written as advertised, parameter descriptions included and without the
 tool's own description, because their digest is what a mapping pins. Run `make format`
 on the written files before committing them.
+
+**Conformance fixtures.** The conformance harness
+([qualification](source-contract.md#qualification)) replays a fixtures directory: a
+`manifest.json` and one directory an epoch, `e0` for the upstream before a few seeded
+changes and `e1` after them. `--epoch e0 --epoch e1` records the epochs in turn into
+`<out>/<epoch>/`, waiting for Enter after `e0` while the changes are made, and replaces
+values once for the whole run: a document keeps its neutral value in `e1` when one
+listed before it was deleted, so the manifest's `expect` (the listed ids, the edited,
+deleted and unchanged documents, the grants) names each document by one value. The
+harness reads every `{name, arguments, result}` file of an epoch and answers a call by
+its tool name and canonical arguments; `tools.json` and `expected.json` are not
+exchanges. An HTTP reader's fixtures hold one `{"request": {"method", "path", "query",
+"body"}, "response": {"status", "headers", "body"}}` file an exchange instead, answered
+by method, path, sorted query and body.
+`loom-source-sync qualify --fixtures-digest <dir>` prints the digest the block pins.
 
 `source_worker/tests/test_mapping_proof.py` replays two recordings through `Replay`,
 which refuses a call the recording does not hold:

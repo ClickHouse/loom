@@ -945,8 +945,15 @@ async def handle_namespace_list_mine(
     # theirs as much as one under the login handle: the gate reads both,
     # so this list names both — else the dashboard would refuse a namespace
     # the server serves.
+    from server.auth.context import current_auth, named_claims
+
+    auth = current_auth()
     subjects = await subject_aliases(input.org, caller, ch=ch)
-    fetched = await _membership_rows(ch, input.org, subjects, owner=caller)
+    # With sign-in off no owned row is read: a single-user server's first write grants its
+    # user admin, so the namespace is among the grant rows, and `namespace.get` offers
+    # nothing to complete either.
+    owner = caller if auth is not None else ""
+    fetched = await _membership_rows(ch, input.org, subjects, owner=owner)
     owned_rows = [r for r in fetched if r.get("owned")]
     grant_rows = _one_per_namespace([r for r in fetched if not r.get("owned")])
     # the configured kinds, and each grant a token inherits when `_inherited_rows` asks
@@ -979,9 +986,7 @@ async def handle_namespace_list_mine(
         ]
 
         from server.auth.authz import live_claims
-        from server.auth.context import current_auth, named_claims
 
-        auth = current_auth()
         if auth is not None:
             # A soft-deleted namespace a sign-in names for its take-back is no membership,
             # as its grant row is none: the picker never offers it.

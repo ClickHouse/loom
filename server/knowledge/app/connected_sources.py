@@ -81,11 +81,15 @@ async def add(
     config: dict[str, Any],
     items: list[dict[str, Any]],
     sent: list[str],
+    budget: dict[str, Any],
 ) -> KnowledgeSourceAddOutput:
+    """A connected source's add; `budget` is its checked declared rate, {} for none."""
     if not request_work.mark_mirrored():
         raise accounts.unavailable()
     with private_work():
-        return await _add(input, name=name, kind=kind, config=config, items=items, sent=sent)
+        return await _add(
+            input, name=name, kind=kind, config=config, items=items, sent=sent, budget=budget
+        )
 
 
 async def _add(
@@ -96,6 +100,7 @@ async def _add(
     config: dict[str, Any],
     items: list[dict[str, Any]],
     sent: list[str],
+    budget: dict[str, Any],
 ) -> KnowledgeSourceAddOutput:
     set_query_tag("knowledge.connected_sources.add")
     accounts.client(kind)  # An unconfigured provider refuses before credential access.
@@ -133,6 +138,8 @@ async def _add(
             credential_mode="connected",
             owner_subject=owner,
             connection_id=account.connection_id,
+            rate_budget=budget,
+            discover_org_wide=bool(input.discover_org_wide),
             created_by=owner,
         )
     deadline = time.monotonic() + settings.knowledge_source_probe_timeout_s

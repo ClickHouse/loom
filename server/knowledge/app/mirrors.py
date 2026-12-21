@@ -29,6 +29,24 @@ async def homed(src: KnowledgeSource) -> KnowledgeSource:
     return dataclasses.replace(src, mirror=mirror) if mirror else src
 
 
+async def assigned_home(src: KnowledgeSource) -> str:
+    """Where the copies of `src`, a source assigned to a worker subject, live: its
+    namespace, or for a mirrored one its namespace's live mirror, "" when it has none, so
+    the source holds no copy. Never makes a mirror."""
+    if src.access != MIRRORED_ACCESS:
+        return src.namespace
+    return await live_mirror(src.org, src.namespace)
+
+
+async def assigned_homes(src: KnowledgeSource) -> list[str]:
+    """Every place the copies of `src`, a source assigned to a worker subject, can live
+    whatever its access now: its namespace, and its namespace's live mirror when it has
+    one. A switch of its access leaves its copies at the previous home until they are
+    retired, and restorable there after. Never makes a mirror."""
+    mirror = await live_mirror(src.org, src.namespace)
+    return [src.namespace, mirror] if mirror else [src.namespace]
+
+
 async def live_mirror(org: str, namespace: str) -> str:
     """The namespace's live mirror, or "" when it has none."""
     with sequential_reads():
@@ -59,4 +77,12 @@ async def _register_mirror(org: str, namespace: str) -> str:
     return mirror
 
 
-__all__ = ["ensure_mirror", "forget_frozen", "forget_mirrors", "live_mirror", "mirrors_of"]
+__all__ = [
+    "assigned_home",
+    "assigned_homes",
+    "ensure_mirror",
+    "forget_frozen",
+    "forget_mirrors",
+    "live_mirror",
+    "mirrors_of",
+]

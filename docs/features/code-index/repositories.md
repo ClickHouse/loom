@@ -72,16 +72,16 @@ The entry stays in `embedding` until `LOOM_CODE_READY_EMBED_COVERAGE` (0.95) of 
 chunks carry a vector; until then `code.search` answers lexically
 ([freshness](freshness.md)).
 
-| Op                          | Role   | Does                                                                                                                                                      |
-| --------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings |
-| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`                      |
-| `code.repo.add_branch`      | admin  | index another branch of a repository you maintain; it inherits remote, token, prefixes and access, and reuses its source's embeddings                     |
-| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                       |
-| `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))           |
-| `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, or off ([Markdown files as documents](#markdown-files-as-documents))                                 |
-| `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                 |
-| `code.repo.remove_all`      | admin  | retire the listed branches of a repository you administer; `confirm` must equal the repository                                                            |
+| Op                          | Role   | Does                                                                                                                                                             |
+| --------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings        |
+| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`                             |
+| `code.repo.add_branch`      | admin  | index another branch of a repository you maintain; it inherits remote, token, prefixes and access, and reuses its source's embeddings                            |
+| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                              |
+| `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                  |
+| `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, in its code namespace or a collection, or off ([Markdown files as documents](#markdown-files-as-documents)) |
+| `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                        |
+| `code.repo.remove_all`      | admin  | retire the listed branches of a repository you administer; `confirm` must equal the repository                                                                   |
 
 Arguments are in the [operations reference](../../reference/operations.md#code).
 
@@ -251,8 +251,10 @@ The answer names each branch's namespace. Branches it could not add come back in
 A repository's design notes, runbooks and docs folder answer questions a code search
 does not. `code.repo.set_documents` turns them into documents: the ingest pass keeps one
 document for each Markdown file (`.md`, `.markdown`) the option selects, in the
-repository's trunk code namespace, with a link to the code host and the date of the
-commit that last changed the file. The pass reads the files from the mirror it already
+repository's trunk code namespace or in a
+[collection the option names](#writing-the-documents-into-a-collection), with a link to
+the code host or the documentation site, the date of the commit that last changed the
+file and the date of the commit that added it. The pass reads the files from the mirror it already
 holds, so the option needs no second clone, credential or reader. It works for a
 self-service entry and an operator-configured one; an entry another Loom instance
 indexes has no mirror here and gets no documents.
@@ -265,12 +267,30 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.set_documents" \
        "link_template":"https://github.com/acme/widgets/blob/{commit}/{path}"}'
 ```
 
-| Field           | Meaning                                                                                                                                                                                                                                                                                                                                              |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `namespace`     | the repository's trunk code namespace, which `code.repos` names in `documents.namespace`; a branch namespace is refused                                                                                                                                                                                                                              |
-| `enabled`       | `true` keeps the documents; `false` retires the ones the pass wrote                                                                                                                                                                                                                                                                                  |
-| `paths`         | at most 20 globs relative to the repository root, default `**/*.md`; `**/` matches any run of directories, `*` and `?` stay inside one path segment, and matching is case-sensitive                                                                                                                                                                  |
-| `link_template` | an https URL with `{branch}`, `{path}` and `{commit}` (the commit the file was read at), each path segment percent-encoded; a template that does not start with `https://` is refused; an empty one, or one whose filled value is not a link a document stores (no host, a user name, a space, over 2,048 characters), writes documents with no link |
+| Field               | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `namespace`         | the repository's trunk code namespace, which holds the option wherever the documents are; a branch namespace is refused                                                                                                                                                                                                                                                                                                                                 |
+| `enabled`           | `true` keeps the documents; `false` retires the ones the pass wrote                                                                                                                                                                                                                                                                                                                                                                                     |
+| `paths`             | at most 20 globs relative to the repository root, default `**/*.md`; `**/` matches any run of directories, `*` and `?` stay inside one path segment, and matching is case-sensitive                                                                                                                                                                                                                                                                     |
+| `link_template`     | an https URL with `{branch}`, `{path}`, `{commit}` (the commit the file was read at) and `{doc_path}` (the file's page on the documentation site, [below](#links-to-a-documentation-site)), each path segment percent-encoded; a template that does not start with `https://` is refused; an empty one, or one whose filled value is not a link a document stores (no host, a user name, a space, over 2,048 characters), writes documents with no link |
+| `collection`        | a collection of the org (`col-…`) the documents are written into instead of the trunk code namespace, and `""` to write them there again ([writing the documents into a collection](#writing-the-documents-into-a-collection))                                                                                                                                                                                                                          |
+| `link_strip_prefix` | at most 256 characters of a path relative to the repository root, taken off the start of a path that starts with it in `{doc_path}`, and where the path facets start                                                                                                                                                                                                                                                                                    |
+| `link_extension`    | what replaces `.md` or `.markdown` in `{doc_path}`: `keep` (the default) keeps it, `""` drops it, and a dot with 1-16 letters or digits, such as `.html`, replaces it                                                                                                                                                                                                                                                                                   |
+| `link_index_names`  | at most 8 basenames without their extension, 1-64 characters each with no `/`, that `{doc_path}` writes as `index`; the match is case-sensitive                                                                                                                                                                                                                                                                                                         |
+| `path_tag_segments` | how many directory levels become `path:<directory>` tags ([path facets](#path-facets-and-creation-dates)), 0 (the default: none) to 8                                                                                                                                                                                                                                                                                                                   |
+
+`collection` and the four link and facet fields, left out of a call or sent as null,
+keep their stored values, so a caller that does not send them, such as `loom docs enable`,
+leaves them as they are. Each refusal below answers 422 and stores nothing:
+
+- `INVALID_COLLECTION`: a `collection` that names no collection.
+- `INVALID_LINK_RULES`: a link rule outside its pattern. That is a `link_strip_prefix`
+  that starts with `/`, a `link_extension` that is not `keep`, `""` or a dot and 1-16
+  letters or digits, a `link_index_names` entry that is empty, over 64 characters or
+  holds `/`, and a prefix or entry that holds `\` or a control character.
+- `VALIDATION_FAILED`: a value past a field's wire bound. That is a `collection` or a
+  `link_strip_prefix` too long, a `link_extension` over 17 characters, more than 8
+  `link_index_names`, and a `path_tag_segments` outside 0-8.
 
 What the pass does with the option:
 
@@ -311,8 +331,9 @@ What the pass does with the option:
   Turning the option off retires them under every id. A document another writer holds
   at a `repo-doc:` address is kept whatever its id, and a document under legal hold is
   kept until the first pass after the hold is released. An entry
-  whose remote names no host, owner and name has no id: the pass writes no document and
-  retires every one it wrote, until the remote names an id again.
+  that names no host, owner and name, by its remote or, where the remote is a path on
+  the machine, by its `repo`, has no id: the pass writes no document and
+  retires every one it wrote, until the entry names an id again.
 - The document under the new id is a new document: at an address that held none it
   starts at revision 1. It keeps what was set on the former one, in the same write: its
   protection, the hidden-text choice and the `check` and `auto_anchors` switches of
@@ -361,20 +382,29 @@ What the pass does with the option:
   `documents.left_out`. A file larger than `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`,
   or an empty one, is not a document.
 - `code.repo.remove` erases the repository's namespace, these documents and the option
-  included. An operator-configured entry taken out of the configuration without it gets
+  included. It refuses a repository whose documents are in a collection
+  ([removing the repository](#removing-a-repository-whose-documents-are-in-a-collection)). An operator-configured entry taken out of the configuration without it gets
   no pass: its namespace keeps the documents with the rest of its index until the
   namespace is erased.
 
 Each row of `code.repos` carries `documents`: the option (`enabled`, `paths`,
-`link_template`), the `namespace` the documents are in, the `repo_id` in their
-addresses, and what the last pass that brought the tree over left (`count`, `head`,
-`left_out`). `can_enable` says whether `code.repo.set_documents` admits the caller: admin
+`link_template`, `collection` and the link and facet fields), the `namespace` the
+documents are in, the `repo_id` in their addresses, and what the last pass that brought
+the tree over left (`count`, `head`, `left_out`). `leaving` is true while documents still
+wait to leave a namespace they were written into before, and `unavailable` reads
+`collection_unavailable` while the collection takes no documents. A reader of the
+repository who cannot read the collection the documents are in or leave gets an empty
+`namespace` and `collection` and a `count` of 0, so they learn neither its name nor how
+many documents it holds of the repository. A maintainer (`can_enable`) is told both: the
+option they set names the collection, and they may move the documents out of it. `can_enable` says whether `code.repo.set_documents` admits the caller: admin
 on the trunk by a grant or by the token's roles, or any caller of a server with auth off.
 A check that cannot run (an unread grant) answers false and notes
 `identity/documents_enable_unchecked`; the listing still answers.
 `enable_effects` says what turning the option on does, and while it is off `notice` tells
 the person reading it that Loom can mark the repository's docs and who can turn it on:
-the command to run for a caller who can, else to ask an admin. A repository whose remote
+the command to run for a caller who can, else to ask an admin. While the option names a
+collection, both say the documents reach the collection's readers, and name the
+collection only to a caller the block names it to. A repository whose entry
 names no host, owner and name (`repo_id` empty) gets no notice, since its files would have
 no address and the option cannot be turned on. Both are written for a person and shown as
 served. The listing serves it from the repository's
@@ -397,7 +427,7 @@ yes calls `code.repo.set_documents` with the stored link template. It exits 0 wh
 documents are on, now or already, 1 when the answer is no, and 2 when it cannot run:
 no terminal (an agent's shell is told to hand the command to the user), a caller
 `can_enable` says cannot turn them on, a repository the server does not know or the caller cannot read (the same line for
-both), a name that matches more than one repository, a repository whose remote names no
+both), a name that matches more than one repository, a repository whose entry names no
 host, owner and name, or a server that serves no `enable_effects`. With `--json` the
 answer of `code.repo.set_documents` is the only output on standard output; the other
 lines go to standard error. The Claude Code and Codex `/loom-setup` prints the `notice` of the
@@ -416,7 +446,126 @@ The documents are in a code namespace, so they are found in three ways:
 They carry the repository's access: a reader of the trunk namespace reads them, and a
 restricted repository's documents are as restricted as its code. `code.search` still
 returns the same files' sections for someone reading code; no search op reads both
-stores, so no file answers twice.
+stores, so no file answers twice. Documents in a collection carry the collection's access
+instead ([writing the documents into a collection](#writing-the-documents-into-a-collection)).
+
+### Links to a documentation site
+
+A repository whose Markdown is published as a site links each document to its page with
+`{doc_path}` in the link template. `{doc_path}` is the file's path after three rules, in
+this order:
+
+1. `link_strip_prefix` is taken off the start of a path that starts with it; another path
+   keeps its directories.
+2. A basename named in `link_index_names`, compared without its extension, becomes
+   `index`.
+3. The `.md` or `.markdown` suffix, in any case, is kept (`keep`), dropped (`""`) or
+   replaced by `link_extension`.
+
+With `link_strip_prefix` `docs/src/`, `link_extension` `.html` and `link_index_names`
+`["README"]`, the file `docs/src/a/README.md` has the `{doc_path}` `a/index.html`, so the
+template `https://docs.example.com/{doc_path}` links it to
+`https://docs.example.com/a/index.html`, and `docs/src/a/setup.md` to
+`https://docs.example.com/a/setup.html`.
+
+`{path}` stays the file's whole path in the repository, so a template that links a file
+at a commit is not changed by the rules. A change of a rule or of the template rewrites
+each document whose link changes at the next pass. A template with `{doc_path}` links no
+commit: the code links of a [draft document](operations.md#draft-a-document-from-code) and the dashboard's
+**View change** on a stale section link nothing from it.
+
+### Path facets and creation dates
+
+With `path_tag_segments` above 0, each document carries a `path:<directory>` tag for each
+of the first that many directories of its path, counted from `link_strip_prefix` when the
+path starts with it and from the repository root otherwise. A directory's tag is
+lower-cased, without spaces and commas. With `link_strip_prefix` `docs/src/` and
+`path_tag_segments` 2, `docs/src/a/b.md` carries `path:a`, `docs/src/a/b/c.md` carries
+`path:a` and `path:b`, and `docs/src/c.md` carries none. `knowledge.search` and
+`knowledge.list` filter on them with `tags`, beside `repo:<id>`
+([filters](../knowledge.md#searching-a-repositorys-documents)). A changed count rewrites
+every document at the next pass.
+
+Each document's metadata records `source_created_at`, the time of the newest first-parent
+commit that added its file: a file deleted and added again dates from the second add, and
+a moved file from the move. A file whose add the mirror's history does not hold, such as
+a shallow history, has no creation date. A document stored without one is written again
+once, at the next pass that compares the tree; one whose file the history still cannot
+date stays without one, and later passes do not write it again for that.
+
+### Writing the documents into a collection
+
+`collection` writes the documents into a
+[collection](../../concepts/identities-and-namespaces.md#collections) of the org instead
+of the repository's trunk code namespace, for a team that reads several repositories'
+documents in one place. `""` writes them into the trunk again.
+
+```bash
+curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.set_documents" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org":"acme","namespace":"code-widgets","enabled":true,
+       "paths":["docs/src/**/*.md"],
+       "link_template":"https://docs.example.com/{doc_path}",
+       "collection":"col-handbook","link_strip_prefix":"docs/src/",
+       "link_extension":".html","link_index_names":["README"],"path_tag_segments":2}'
+```
+
+- The caller is an admin of the collection as well as of the repository. A collection
+  the caller does not administer, one the org does not hold, and a deleted, inactive or
+  personal one all answer the same 404 `RESOURCE_NOT_FOUND`
+  (`namespace '<name>' does not exist in org '<org>'`), so the answer says nothing of a
+  collection the caller cannot see. A name that does not start with `col-` answers 422
+  `INVALID_COLLECTION`. Only a collection the call changes to is checked: a call that
+  leaves `collection` out, or names the stored one again, keeps it unchecked, so a
+  maintainer who does not administer it can still change the other fields, turn the
+  documents off or write them into the trunk again.
+- The documents keep their addresses, tags, actor and provenance. Readers of the
+  collection read them and find them with `knowledge.search` and `knowledge.list` there; a
+  reader of the repository who does not read the collection does not, and `loom_search`
+  under the repository's code scope no longer finds them.
+- The next pass moves them: it retires the documents in the namespace they were in, with
+  a `knowledge.delete` audit row each, then writes them in the new one. Between the two
+  steps they are in neither, and an org at its
+  [documents limit](../../architecture/org-quotas.md) can still move them. The settings
+  set on a document with `knowledge.update_metadata` stay with the namespace it left. A
+  pass that runs out of time records what is left to retire, and `code.repos` answers
+  `documents.leaving: true` until a later pass has retired it.
+- A collection holds other documents, other repositories' included. The pass reads and
+  retires only the documents it wrote under this repository's `repo-doc:<repo id>:`
+  addresses there.
+- The repository's [document set card](../knowledge.md#source-cards) moves with the
+  documents.
+- While the collection takes no documents (it was deleted or deactivated, or became
+  personal), the pass writes and retires nothing, keeps the documents where they are,
+  lists `<namespace>:documents collection_unavailable` among the pass's errors, and
+  `code.repos` answers `documents.unavailable: "collection_unavailable"`. Name another
+  collection, or `""`, to move them.
+- Code-linked features are off in a collection. A document there scopes no repository:
+  its anchors are not read, the anchor worker marks none of its sections, the card's
+  **Documents** panel lists no stale section of it, and `scope_via` reads `placed`. The
+  `auto_anchors`, `auto_anchor_exclude` and `body_marks` switches still apply to the
+  documents of other namespaces that scope the repository.
+- A call that sets a collection, a link rule, path facets or `{doc_path}` answers 503
+  `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30) while a live server
+  runs a release that does not read them, and stores nothing
+  ([rolling upgrades](../../architecture/rolling-upgrades.md)).
+
+#### Removing a repository whose documents are in a collection
+
+Removing a repository erases its own namespaces, which hold none of the documents in a
+collection. `code.repo.remove` therefore refuses with 409 `DOCUMENTS_PLACED` while the
+option writes into a collection or documents still leave one, and `code.repo.remove_all`
+lists each branch under `refused` with that code. Turn the documents off
+(`enabled: false`), wait for the next pass to retire them (`documents.leaving` false in
+`code.repos`), then remove the repository. The removal first takes the document set card
+back from the collection, so it is erased with the repository.
+
+Only the trunk's option writes documents, and only the trunk can change it. A branch
+that stopped being the trunk (another branch became the trunk) keeps its former option,
+and its pass retires the documents that option placed; the branch is refused only until
+they are gone. Every branch of a remote writes the same addresses, so a collection the
+trunk's option also writes into is left to the trunk's pass: the branch retires nothing
+there, and drops it from what it leaves once the trunk's pass has written there.
 
 ### Sections whose code changed
 
@@ -487,9 +636,16 @@ its attached documents, as **Markdown files as documents**:
 - Where the server serves them, the maintainer also sets **Automatic anchors**, the
   **Excluded paths** (one glob to a line, at most 20) and how **Body-only code changes**
   mark a section, saved with the rest; a server that ignores one says it was not saved.
+- Where the server serves them, the maintainer chooses **Collection** among the
+  collections they administer, or **Code namespace**, and sets **Strip prefix**, **Link
+  extension**, **Index names** and **Path facets**. The section names the collection the
+  documents are in, says so without its name to a reader who cannot read it, warns while
+  the collection takes no documents, and says while documents leave a namespace.
 - A reader of the repository sees the same state with the switch disabled and the role
   it needs, and the excluded paths as a line. A server that does not serve the option
   shows no section.
+- Removing a repository or a branch whose documents are in a collection shows the two
+  steps with **Open Documents**, which opens the repository at this section.
 
 The repository's list of attached documents leaves the file documents out. The card's
 list and the `docs` section of `code.context_pack` call `knowledge.list` with
@@ -561,10 +717,28 @@ until `loom code backfill` runs. Every setting is in the
 A repository's id is derived from the host, owner and name of the entry's remote: its
 `git_remote`, or, when the entry names none, the scalar `LOOM_CODE_GIT_REMOTE` for an
 entry of the scalar repository and the remote derived from its `repo` for any other.
-Editing that remote to another host, owner or name gives the entry a new id. Two things
+An entry whose remote is a path on the machine takes its id from its `repo`, read as
+the registry key reads a name: `host/owner/name` has the id a checkout of that
+repository names, and `owner/name` (letters, digits, `_` and `-`, and `.` in the name)
+the id of that owner and name on github.com. A `repo` that is neither has no id: one
+part, a host and one part such as `git.example/api`, or a `repo` that is itself written
+as a path on the machine. A first part that holds a `.` is read as a host, so
+`acme.team/api` is a host and one part and has no id. Name such an entry `owner/name`
+or `host/owner/name`. A remote is a path on
+the machine when it starts, after any remote-helper prefix, with `/`, `~/`, `./`,
+`../`, `file://`, or one letter followed by `:` and a `/` or a `\`
+([how Loom reads a repository reference](#how-loom-reads-a-repository-reference)). A
+relative path written with no leading `./`, such as `srv/git/acme/api.git`, is none of
+these: its text is read as `host/owner/name`, so the entry has the id of `srv/git/acme`
+whatever its `repo` is. Write the remote of a mirror with `./` or as an absolute path.
+Editing an entry's remote to another host, owner or name, or the `repo` of an entry
+over a path, gives the entry a new id. Two things
 follow the entry: its [Markdown documents](#markdown-files-as-documents), and the
 documents of a synced source on its trunk code namespace, which take the new `repo:<id>`
-tag over the source's next sync turns. The rest stays under the former id: a run's
+tag as a sync turn writes them and as the governance worker's catalogue leg, or a
+mirrored source's sync turn, rewrites the stored ones
+([card tags](../../architecture/source-governance.md#card-tags)). The rest stays under
+the former id: a run's
 `repo_id` with its commit and pull request links, a namespace's `document_repo` and a
 source's `repo` until each is set again, and the address of a document `code.draft_doc`
 drafted outside the trunk (`code-doc:<host/owner/name>/<path>`).
@@ -723,7 +897,57 @@ not a number, an `@` after the port ends a user info: `https://host:x/owner/name
 is read as `https://v2.git`, which names no repository.
 
 What Loom stores, matches and answers is the value read, and the repository id it
-derives from a remote is the id of that remote without its user info. A namespace's
+derives from a remote is the id of that remote without its user info. A reference has a
+repository identity when it is no path on the machine and its reduction (the value read,
+lowercased, without its scheme, the login of `user@host:path`, its port and `.git`, split
+at `/`) names a host and holds no `@`, `?`, `#` or `\` in any part. An `@`, a `?` or a
+`#` counts written or percent-encoded (`%40`, `%3F`, `%23`, with hex digits in either
+case), here and wherever the rest of this section names the three: the escape is the
+character in another spelling. An escape inside a user info that is cut is cut with it,
+and an escaped `%` (`%2540`) is none of the three. A path on the machine
+starts, after any remote-helper prefix, with `/`, `~/`, `./`, `../`, `file://` in any
+letter case, or one letter followed by `:` and a `/` or a `\`: its folders are no host,
+owner or name. A value that starts with a login, the text up to its first `@`, and
+holds no `:` before its first `/` is no `login@host:path`, which git reads only with
+that `:`. It is such a path too where the login stands right before `/`, `~/`, `./` or
+`../`, or holds a `\`. A value that starts with `~/` is such a path since no host is
+`~`; a `~` that starts an owner, after a host, is a part of the owner's name. A port
+stands after the host of a URL with a scheme, of
+a `host:port/path` written with none, and of a value with no scheme whose text before
+the `@` holds a `:`. In `login@host:path` the digits after the `:`
+are a part of the path, so `git@host:1234/name.git` names `host/1234/name`, as its URL
+does; a remote written `host:1234/name` with no login is read with a port, so write it
+with its login or as a URL. The host part is read after its last `@`, since a host
+holds none: `first.last@corp.example@host:owner/name` names `host/owner/name`. A
+remote-helper prefix (`<helper>::`) is no part of the reduction, so
+`helper::https://host/owner/name.git` names `host/owner/name`. A host written in
+brackets is one part with the `:` it holds, so
+`https://[2001:db8::1]:8443/owner/name.git` and `git@[2001:db8::1]:owner/name.git` name
+`[2001:db8::1]/owner/name`. A port written inside the brackets stays in that part, so
+write such a remote as an `ssh://` URL with the port after the host
+(`ssh://host:2222/owner/name.git`). A reference with an identity whose reduction has three parts
+or more names its `host/owner/name`, the first three parts, and the id derived from that
+text; one whose reduction has two parts names that `owner/name` and no id, and a single
+part names neither. One with none
+(`https://host/owner/name@v2`, `https://host/owner/name.git?ref=main`,
+`host/owner/name%40v2`, a path on the
+machine such as `/srv/git/acme/api.git`, `file:///srv/git/acme/api.git` or
+`C:\Users\ci\acme\api`) names no `host/owner/name`, no repository id and no name by
+itself, since the text before an `@` can be a part of a user info, a query or a fragment
+is no part of a repository's name and the folders of a path name no repository. An
+operation that resolves a repository
+resolves it as it resolves an `owner/name`, by the name the code index holds for the
+caller, and answers one it does not find in its usual words (`decision.pr_block` its
+404); `memory.instructions_sync` and `memory.instructions_plan`, whose `repo` is a
+`repo:<id>` tag or a remote, refuse it with a 422. A repository the code index holds
+keeps the id its
+remote derives, whatever the path of that remote holds, and one whose remote is a path
+on the machine has the id of its name
+([operator-configured repositories](#operator-configured-repositories)): name one whose
+remote has no
+identity by its `repo:<id>`, its code namespace or its `owner/name`. An operation takes
+each of the three; a `loom` command the Python SDK serves takes the `owner/name` only
+when it holds no `@`, `?`, `#` or `\`, as the commands below say. A namespace's
 document rules (`document_repo`) store and show their repository under a name the code
 registry holds for it, in the form the value takes: its `repo:<id>` or id; its host, a
 port that is not the default, and path; its `owner/name`; or one of its code namespaces.
@@ -731,29 +955,128 @@ A value that resolves and is none of these is stored with the repository's id an
 name, and a stored text that is no such name is shown as an empty text: to store a name
 again, send the id, the `owner/name` or a code namespace of the repository. A run whose
 `repo` (`run.begin`, `run.progress`) the code index does not name for the caller takes
-its `owner/name` from the value only when neither that name nor a path part after it
-holds an `@`, since the text before an `@` can be a part of a user info. Any other
-value (`https://host/owner/name@v2` is one) files the run under the repository id it
-derives, when it derives one, with no name; one that derives no id (`owner/name@v2`
-that the code index does not hold for the caller) leaves the run with no repository;
-and a run's stored name that holds an `@` is answered as an empty text. A refusal
-for a repository this server does not know, or the caller cannot read, names a value
+its repository id and its `owner/name` from the value only when the value has an
+identity. A value with none (`https://host/owner/name@v2` and `/srv/git/acme/api.git` are
+two) leaves the run with no
+repository; and a run's stored name that holds an `@`, a `?`, a `#` or a `\` is answered
+as an empty text. The refusal of `code.draft_doc`, `code.draft_targets`, a namespace's
+`document_repo` or a source's `repo`
+for a repository this server does not know, or the caller cannot read, that of a
+legal hold whose repository target names none, and that of
+`loom decisions extract --repo` for a repository that is not configured, that the
+caller cannot read or that has no remote, names a value
 that holds neither `://` nor an `@` as written and any other as `host/owner/name`, or as
-much of that as the value holds. It names no reference when any part of the reduction
-of the value holds an `@`, also one past the three shown, since the text before an `@`
-can be a part of a user info; and it names no reference that holds a `?` or a `#`.
+much of that as the value holds. It names no reference for a value with no identity, a
+path on the machine and an `@` in a part past the three shown included; and it names
+no reference that holds a `?` or a `#`, or any of the three percent-encoded, wherever
+in the value it stands.
 A reference of more than 1,024 characters is refused, and so is one that may still hold
 user info as read, with a scheme at its start or without one. The second refusal reads
 `a repository reference holds user info only right after the scheme of a URL, such as ssh://login@host/path; otherwise use repo:<id>, owner/name or a code namespace`,
 and neither holds a part of the value. An operation answers it as a 422
 `VALIDATION_FAILED`, and `loom decisions extract --repo` exits 2 before it connects. A
 `loom` command the Python SDK serves that sends the value as it read it shows the
-refusal of the operation it calls. `loom why`, `loom catch-up` and `loom runs` with no
-action send the `host/owner/name` of the checkout's remote or of the value, or else a
-value that holds neither `://` nor an `@` as given. `loom pr decisions` sends the
-`host/owner/name` of the value, of gh's default repository or of the checkout's remote.
-The coding-agent plugins send `host/owner/name`, `owner/name` or `repo:<id>`. Where a
-`loom docs` command looks up the repository of the checkout's origin, an origin the
+refusal of the operation it calls. `loom why`, `loom catch-up`, `loom runs` with no
+action, every `loom docs` command and `loom skill save` read a reference, given as
+`--repo` (`--source-repo` of `loom skill save`) or read from the checkout's origin, by
+one rule. One that names a `host/owner/name` is sent and printed as its host and path
+alone: the `host/owner/name` and every part of the path after it, lowercased, with no
+scheme, user info, port or `.git`. Every part is sent since the server derives the id
+from the first three and matches a name by the last two, so a repository whose path has
+more than two parts is found by either. `loom why`, `loom catch-up` and `loom runs`
+name the origin of a checkout as they name a `--repo`, by its host and every part of
+its path. `loom why` and `loom catch-up` name it so for a `--repo` they read as the
+checkout they run in too: one that gives the origin's host and every part of its path,
+or, given as an `owner/name`, the last two parts of that path. They read any other
+value as outside the checkout: it is sent as any `--repo` is, with the path as given.
+A `loom docs` command that looks
+the repository up before it acts (`check`, `enable`, a path named with `--repo`, a file
+of the checkout, `stale`, `confirm --commit`) asks `code.repos` by the `owner/name` of
+the reference, the last two parts of its reduction, and matches the host the reference
+states itself. Any other is sent and printed as given, and only when it holds none of
+`://`, `@`, `?`, `#` and `\` and is no path on the machine. One that names no
+`host/owner/name` and holds one of them or is such a path
+(`https://host/name`, `git@host:name.git`, `https://host/owner/name@v2`,
+`https://host/owner/name?ref=main`, `/srv/git/acme/api.git`, `C:\Users\ci\acme\api`) is
+sent nowhere and printed nowhere: a `--repo` or
+a `--source-repo` exits 2 with a line that holds none of the value and names the forms
+that work, and `loom why`, `loom catch-up` and `loom runs` read a checkout whose origin
+is such a value as one with no origin that names a repository. Name the repository by
+`--repo repo:<id>` or `--repo` with its code namespace, or by its host and path or its
+`owner/name` when they hold no `@`, `?`, `#` or `\`: a repository whose path has one part has
+no id, and `--repo host/name` names it. `loom why` and
+`loom catch-up` take the code namespace as `--namespace` too; `--namespace` of
+`loom runs` names the namespaces whose runs are listed, and no repository.
+The repository options of `loom holds` (`--repository`, `--add-repository`,
+`--remove-repository`, `--if-removed-repository`) are read by the same rule: a value
+that names a `host/owner/name` is sent and printed as its host and path alone, and a
+`repo:<id>` or an id as given. A hold's repository id is derived from the value sent
+alone, so a value whose host and path the server would read as another repository (a
+`:` left in a part, as for `git.example:acme/api:v2`) or as none (a host and
+path whose name is `.git` alone, as for `git.example/acme/.git.git`) is sent and
+printed as read, without the user info of its URL. A value that names no
+`host/owner/name` and holds `://`, an `@`, a `?`, a `#` or a `\`, or is a path on the
+machine, or that would be sent as read and holds an `@`, is sent nowhere and printed
+nowhere: the command exits 2 before any request, with a line
+that holds none of the value and names the option and the forms a hold takes (a
+`repo:<id>`, an id, a `host/owner/name` with no `@`, `?` or `#`, or a URL of a host, an
+owner and a name with none of them after the host). The legal hold operations refuse
+any other value that names no repository, an `owner/name` included, with their own
+texts ([what a hold covers](../../architecture/legal-holds.md#what-a-hold-covers)).
+`loom pr decisions` sends the `host/owner/name` of the value, of gh's default repository
+or of the checkout's remote.
+Its `--repo` takes a `host/owner/name`, or a URL that names one, and no other name, so
+the command cannot name a repository whose entry names no `host/owner/name`: it exits
+2, with a line that holds none of the value, for a `--repo` that names none and holds
+`://`, an `@`, a `?`, a `#` or a `\` or is a path on the machine, and in a checkout whose
+origin is such a value.
+In a checkout whose origin is such a value,
+`loom docs check`, `covering`, `from-code` and `confirm --commit` exit 2 with the line
+of a `--repo`; a file of the checkout is read as a `source_uri` of the token's
+namespace; and `loom docs stale` lists the token's namespace and compares no section
+with the checkout. `--repo` with the host and path of the repository, when they hold
+no `@`, `?`, `#` or `\`, with its `repo:<id>` or with its code namespace names the repository
+for them, as that line says, and so does `--namespace` where the command takes one.
+`loom ingest-transcript` and
+`loom import-native-memory` tag the memories they import from a checkout whose remote has no
+identity with its `project:` tag alone. Where that remote is a path on the machine,
+`LOOM_REPO_REMOTE` set to an address of the repository that has an identity names it for
+the coding-agent plugins and for the two commands (`loom ingest-transcript` reads the
+variable for the checkout it runs in), the configured repository (`LOOM_CODE_REPO`,
+`code_repo`) names its code index for the plugins, and `--repo` names it for a command.
+The `repo:<id>` they tag is the one the
+coding-agent plugins stamp from the same remote, which they reduce by this rule; the
+plugins name no repository for a remote of more than 1,024 characters once read (its
+user info is not counted), a bound the two commands do not have.
+`loom doctor` asks `code.repos` by the last two parts of the reduction of the
+checkout's origin: its `owner/name`, or the `host/name` of an origin whose path has one
+part. For an origin with no identity, a path on the machine included, or one whose
+reduction is one part, it asks nothing, and its `client:code-access` line holds no part
+of the origin.
+`code.repos` matches a candidate and a configured repository by the last two parts of
+the reduction of each, the repository's being that of its `repo`, so a repository whose
+`repo` is an HTTPS or SSH remote with a port or a login and a path of one part is found
+by its `host/name`. A value with no `:` before its first `/` is a path, as git reads
+it, and holds no login: an `@` in its first part is a character of the owner, so the
+`owner/name` a repository is listed under names it (`acme@corp/api` for
+`https://git.example/acme@corp/api`). A key that holds a `:` outside a host in brackets,
+or ends in `.git`, does not name its repository: read again, that `:` separates two
+parts and the `.git` is dropped,
+so the key `acme/api:v2` of `git@git.example:acme/api:v2` reads as `api/v2`. The key of
+a value that ends in `.git` twice is such a key too. `code.repos` finds such a repository by the value its `repo` holds, and an
+operation that resolves a repository takes its `repo:<id>` or its code namespace.
+The coding-agent plugins send `host/owner/name`, `owner/name`, the `host/name` of a
+remote whose path has one part, or `repo:<id>`. They read the `repo` of a row they are
+answered by its last two parts split at `:` and `/`, so where the `repo` of a repository
+is itself a remote with a port or a login and a path of one part
+(`https://git.example:8443/api.git`, read as `8443/api`) they read the checkout as one
+this server does not index; a repository `code.repo.add` stored is named `host/name` and
+is found. A configured repository (`LOOM_CODE_REPO`, `code_repo`) written as two parts
+with an `@` in the first and no `:` (`acme@corp/api`) is not asked about: the two parts
+after the `@` are the key of another repository. An origin written that way
+(`login@host/name`) is asked about by the two parts after the `@`, its `host/name`.
+Where a
+`loom docs` command looks up the repository of the checkout's origin, a lookup the
 operation refuses is read as a checkout of a repository this server does not index. A
 stored value that would be refused is answered as an empty text: `session.brief_get`
 leaves it out of `repos`, and `repo` of `session.brief_list`, a skill's
@@ -765,6 +1088,26 @@ by this rule. Registering a remote is read by its own rule: `code.repo.add` and
 password, a query or a fragment, and take the access token in its own field. A tracker
 source's `repos` and `loom tracker-feed configure|sync|documents --repo` take an
 allowlisted `owner/name`, and `repo` of `conversation.search` takes a repository id.
+
+## Where to use it
+
+Where a person or a program reaches each operation of this page that is not served the same
+way everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serve every
+operation.
+
+- `code.repo.set_documents` ([reference](../../reference/operations/code.md#codereposet_documents)):
+  in the dashboard, Repositories → a repository → **Markdown files as documents**;
+  `loom docs enable` turns the documents on and keeps the other fields;
+  `loom call code.repo.set_documents`; over MCP through `loom_op`.
+- `code.repos` ([reference](../../reference/operations/code.md#coderepos)): in the
+  dashboard, the Repositories page; `loom call code.repos`; over MCP through `loom_op`.
+- `code.repo.remove` ([reference](../../reference/operations/code.md#codereporemove)): in
+  the dashboard, a branch's **Remove branch** and the Access tab's **Retire…**;
+  `loom call code.repo.remove`; over MCP through `loom_op`.
+- `code.repo.remove_all` ([reference](../../reference/operations/code.md#codereporemove_all)):
+  in the dashboard, a repository's **Remove repository…** and the Access tab's
+  **Retire every branch…**; `loom call code.repo.remove_all`. Not served over MCP: a person
+  retires a whole repository.
 
 ## Failure modes
 

@@ -17,7 +17,10 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Collection, Mapping
+from dataclasses import dataclass
 from typing import Any, Literal, get_args
+
+from server.erasure.domain.person_keys import person_keys
 
 ReportKind = Literal["missing", "incorrect", "outdated", "remove"]
 # knowledge.reports.submit never files `remove`: knowledge.reports.request_removal does.
@@ -67,9 +70,71 @@ SAGA_COMPLETED = "completed"
 _RESOLVING_KINDS = _ACTION_KINDS - {"declined"}
 
 
+@dataclass(frozen=True)
+class ReportPage:
+    """The rows of a list or a fold, and whether its walk stopped at the scan cap with more
+    rows in its range (`capped`), so the rows may miss a match. ClickHouse-only reads the
+    namespace whole and answers `capped` False. Not a tuple: a caller that takes it for the
+    rows fails at once."""
+
+    rows: list[dict[str, Any]]
+    capped: bool = False
+
+
 def writer_lease_name(org: str) -> str:
     """The durable write fence every report write and both report erasers take."""
     return f"knowledge_reports.writer/{org}"
+
+
+# A report row's columns, in the ClickHouse table's order: what a write stores and a read
+# answers, in either store.
+COLUMNS: tuple[str, ...] = (
+    "org",
+    "namespace",
+    "agent",
+    "user_id",
+    "session_id",
+    "report_id",
+    "version",
+    "kind",
+    "state",
+    "target_kind",
+    "target_key",
+    "target_version",
+    "target_sha256",
+    "target_copy",
+    "problem",
+    "suggested_correction",
+    "run_id",
+    "evidence",
+    "related",
+    "reporter",
+    "assignee",
+    "reason",
+    "reason_by",
+    "resolution_revision",
+    "resolution_kind",
+    "resolution_key",
+    "resolution_agent",
+    "search",
+    "resolution_action",
+    "remove_what",
+    "actor",
+    "written_by",
+    "source_class",
+    "created_at",
+    "updated_at",
+)
+
+# The names on a report a user erasure reads (`predicates.REPORT_PERSON`): the reporter and
+# the user id it was filed under, its assignee, who gave its reason and who wrote its version.
+PERSON_COLUMNS: tuple[str, ...] = ("reporter", "user_id", "assignee", "reason_by", "written_by")
+
+
+def row_person_keys(row: Mapping[str, Any]) -> list[str]:
+    """The `person_keys` of a report row under the Postgres authority, from its
+    PERSON_COLUMNS."""
+    return person_keys(str(row["org"]), (str(row[c]) for c in PERSON_COLUMNS))
 
 
 # Why a resolution was refused: the `reason` of the refusal's detail. A refusal that is not
@@ -410,6 +475,10 @@ def resolution_action_text(
     if saga_completed:
         action["saga"] = SAGA_COMPLETED
     return json.dumps(action, sort_keys=True)
+
+
+# What a user erasure leaves of a declined removal request's action: its kind, no reason.
+DECLINED_SCRUBBED = resolution_action_text("declined", "", "")
 
 
 def parse_resolution_action(text: str) -> dict[str, str] | None:

@@ -32,6 +32,7 @@ from server.knowledge.domain.legal_holds import unreadable_message
 from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import documents
+from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.legal_holds_fake import NS, ORG, HoldsWorld
 from tests.unit.legal_holds_fake import world as world  # the fixture
@@ -449,7 +450,7 @@ def test_a_repository_retirement_keeps_a_held_document_and_logs_why(
     cfg = SimpleNamespace(org=ORG, namespace=NS)
     keeps = repo_documents._Keeps(CodeIngestResult())
     with caplog.at_level("INFO", logger=repo_documents.logger.name):
-        assert asyncio.run(repo_documents._retire(cfg, "docs://a/1", keeps)) is False
+        assert asyncio.run(repo_documents._retire(cfg, NS, "docs://a/1", keeps)) is False
     assert f"repo document docs://a/1 kept: {why}" in caplog.text
     # Only a hold's refusal has hold numbers to record; unread holds keep the head row.
     assert len(keeps.kept) == keeps.result.repo_documents_deferred == deferred
@@ -516,7 +517,13 @@ def written(held: HoldsWorld, monkeypatch: pytest.MonkeyPatch) -> _Deletes:
     """The held documents as the document store keeps them: docs://a/1 written by the
     sync of source a, docs://a/2 (source a) and docs://free (source b) by a person. A
     rewrite of new text makes its writer the author, so the sync's tag lock
-    (SOURCE_TAGS_LOCKED) does not answer for docs://a/1."""
+    (SOURCE_TAGS_LOCKED) does not answer for docs://a/1. No source is registered, so a new
+    title is screened under the deployment's policy."""
+
+    async def unregistered(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(sources_store, "get_source", unregistered)
     docs = _Deletes(monkeypatch)
     entries = [
         _entry("docs://a/1", ["source:a"], "text"),

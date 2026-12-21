@@ -1,11 +1,12 @@
 """The checks a registration passes before it serves: each item's fixed words, the results
 a checklist run gives, and the state they put the registration in.
 
-A ClickHouse registration's items are numbered 1 to 11 in the order they run: the host
+A ClickHouse registration's items are numbered 1 to 12 in the order they run: the host
 (1), TLS (2) and the login (3) before anything is read, the user's read-only posture and
-its objects next (4 to 10), and the approved operations' golden parameters (11) last. A
-refusal names each failing item in a fixed sentence, never the target's own text, and
-gives the statement the owner runs to fix it.
+its objects next (4 to 10), the operator's live settings profile when one is named (11),
+and the approved operations' golden parameters (12) last. A refusal names each failing
+item in a fixed sentence, never the target's own text, and gives the statement the owner
+runs to fix it.
 
 The read-only items judge the user by what the server itself answers: a trial statement
 that sets a limit past its pinned value must be refused by the server, and its `SETTINGS`
@@ -35,6 +36,7 @@ CheckCode = Literal[
     "quota",
     "sent_settings",
     "objects",
+    "profile",
     "golden",
 ]
 
@@ -42,22 +44,28 @@ CheckCode = Literal[
 LOGIN_REFUSED: Final = "The target refused the login."
 LOGIN_UNREACHABLE: Final = "The target could not be reached."
 LOGIN_FAILED: Final = "The login failed."
+# The login's refusal when no connection was tried: no root opens the stored credential.
+CREDENTIAL_UNOPENED: Final = "The stored credential cannot be opened."
 
 # A fix statement's placeholders, filled from the login and the item's subject.
 _LOGIN = "<login>"
 _OBJECT = "<db>.<table>"
 _DETAIL = "{detail}"
+_PROFILE = "<profile>"
+# The golden item's refusal names the operation that failed.
+_OPERATION = "{operation}"
 
 
 @dataclass(frozen=True, slots=True)
 class CheckItem:
     code: CheckCode
-    # The item's number in the checklist, 1 to 11.
+    # The item's number in the checklist, 1 to 12.
     number: int
     # What a passing item says.
     title: str
     # What a failing item says: one capitalised sentence with no number, where `{detail}`
-    # stands for the host's refusal or the login's fixed sentence.
+    # stands for the host's refusal, the login's fixed sentence or the golden check's
+    # failure, and `{operation}` for the operation it failed on.
     refusal: str
     # The statement or setting the owner runs to fix it; "" when none.
     fix: str = ""
@@ -128,10 +136,21 @@ CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
             "GRANT SELECT ON <db>.<table> TO <login>",
         ),
         CheckItem(
-            "golden",
+            "profile",
             11,
-            "Every approved operation returns its declared columns",
-            "An approved operation does not return its declared columns.",
+            "The user has the live settings profile enabled",
+            "The user does not have the settings profile {detail} enabled (LOOM_CH_PROFILE_LIVE).",
+            # `profile_result` fills in the profile's name.
+            f"INHERIT '{_PROFILE}' in the user's settings profile",
+        ),
+        CheckItem(
+            "golden",
+            12,
+            "Every operation's golden parameters return its declared columns",
+            f"Operation {_OPERATION} did not return its declared columns with its golden "
+            "parameters ({detail}).",
+            "Run the operation's statement with its golden parameters as the registered user, "
+            "and declare the columns and types it returns.",
         ),
     )
 }
@@ -139,12 +158,12 @@ CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
 
 @dataclass(frozen=True, slots=True)
 class CheckResult:
-    # A `CheckCode`; check 11 is "golden".
+    # A `CheckCode`; check 12 is "golden".
     code: str
     ok: bool
     # Fixed words only, never the target's text.
     detail: str = ""
-    # Check 11: the operation that failed.
+    # Check 12: the operation that failed.
     operation: str = ""
     # What failed, at most 512 characters; never a secret or the target's text.
     subject: str = ""
@@ -159,18 +178,32 @@ def result(code: CheckCode, ok: bool, **kw: Any) -> CheckResult:
     return CheckResult(code, ok, item=CHECK_ITEMS[code].number, **kw)
 
 
+def _stored(d: Mapping[str, Any]) -> CheckResult:
+    """One stored result. A known code takes its item's number, whatever number it was
+    stored under, so merged results keep item order."""
+    code = str(d["code"])
+    known = CHECK_ITEMS.get(code)
+    return CheckResult(
+        code,
+        bool(d["ok"]),
+        operation=str(d.get("operation", "")),
+        subject=str(d.get("subject", "")),
+        item=known.number if known else int(d.get("item", 0)),
+    )
+
+
 def results_of(check_items: str) -> list[CheckResult]:
     """The results a stored `check_items` value holds."""
-    return [
-        CheckResult(
-            str(d["code"]),
-            bool(d["ok"]),
-            operation=str(d.get("operation", "")),
-            subject=str(d.get("subject", "")),
-            item=int(d.get("item", 0)),
-        )
-        for d in json.loads(check_items or "[]")
-    ]
+    return [_stored(d) for d in json.loads(check_items or "[]")]
+
+
+def profile_result(name: str, held: bool) -> CheckResult:
+    """Item 11 for the operator's live profile `name`: its refusal and fix name it, a plain
+    identifier (LOOM_CH_PROFILE_LIVE's pattern)."""
+    if held:
+        return result("profile", True)
+    fix = CHECK_ITEMS["profile"].fix.replace(_PROFILE, name)
+    return result("profile", False, detail=name, fix=fix)
 
 
 def merge(old: Sequence[CheckResult], new: Sequence[CheckResult]) -> list[CheckResult]:
@@ -178,6 +211,19 @@ def merge(old: Sequence[CheckResult], new: Sequence[CheckResult]) -> list[CheckR
     order."""
     fresh = {r.code for r in new}
     return sorted([*(r for r in old if r.code not in fresh), *new], key=lambda r: r.item)
+
+
+def merge_items(
+    stored: str, new: Sequence[CheckResult], *, login: str = ""
+) -> list[dict[str, Any]]:
+    """A stored `check_items` value with the item of each code `new` holds replaced by its
+    new result, in item order. A kept item keeps its stored words, which name what it
+    found when it ran."""
+    fresh = {r.code for r in new}
+    kept = [
+        {**d, "item": _stored(d).item} for d in json.loads(stored or "[]") if d["code"] not in fresh
+    ]
+    return sorted([*kept, *items_of(new, login=login)], key=lambda d: d["item"])
 
 
 def registration_state(results: Sequence[CheckResult], *, spec_ready: bool) -> CheckState:
@@ -192,7 +238,9 @@ def registration_state(results: Sequence[CheckResult], *, spec_ready: bool) -> C
 
 def _sentence(r: CheckResult) -> str:
     item = CHECK_ITEMS[r.code]
-    return item.title if r.ok else item.refusal.replace(_DETAIL, r.detail)
+    if r.ok:
+        return item.title
+    return item.refusal.replace(_DETAIL, r.detail).replace(_OPERATION, r.operation)
 
 
 def refusal_text(results: Sequence[CheckResult]) -> str:
@@ -228,6 +276,48 @@ def items_of(results: Sequence[CheckResult], *, login: str = "") -> list[dict[st
         }
         for r in results
     ]
+
+
+# ---- the golden item (12)
+
+# A column name or type as a failing golden item names it, cut to this length.
+_COLUMN_CHARS: Final = 128
+
+
+def golden_result(
+    columns: Sequence[tuple[str, str]], header: Sequence[tuple[str, str]]
+) -> str | None:
+    """`columns_mismatch` when a statement's header, its (name, type) pairs as the target
+    reports them, differs from an operation's declared columns, in order and as exact
+    strings; None when they are the same."""
+    same = [tuple(c) for c in columns] == [tuple(h) for h in header]
+    return None if same else "columns_mismatch"
+
+
+def column_difference(columns: Sequence[tuple[str, str]], header: Sequence[tuple[str, str]]) -> str:
+    """The first difference between declared `columns` and a statement's `header`, in
+    words an admin copies into the spec: the type the target reports for a column, its
+    name at a position, or how many columns it returns; "" when they are the same."""
+
+    def cut(text: str) -> str:
+        return text[:_COLUMN_CHARS]
+
+    for at, ((name, declared), (reported_name, reported)) in enumerate(
+        zip(columns, header, strict=False), start=1
+    ):
+        if name != reported_name:
+            return (
+                f"column {at}: the target returns {cut(reported_name)}, the spec declares "
+                f"{cut(name)}"
+            )
+        if declared != reported:
+            return (
+                f"column {cut(name)}: the target reports {cut(reported)}, the spec declares "
+                f"{cut(declared)}"
+            )
+    if len(columns) != len(header):
+        return f"the target returns {len(header)} columns, the spec declares {len(columns)}"
+    return ""
 
 
 # ---- the read-only items (4 to 10)

@@ -226,9 +226,12 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "readable_repository",
     )
     # memory.apply_everywhere authorizes where it resolves the head it revises,
-    # decision.review where it finds the decision its id names, and erasure.list and
-    # erasure.status in the function their handler runs inside `repositories_read_once`.
+    # decision.review where it finds the decision its id names, erasure.list and
+    # erasure.status in the function their handler runs inside `repositories_read_once`,
+    # and a worker claim in the function its handler runs before it lists the server's
+    # protocol words.
     from server.erasure.app import handlers as erasure_handlers
+    from server.knowledge.app import source_worker_turns
     from server.memory.app import apply_everywhere, decision_review
 
     gated_in = {
@@ -236,6 +239,7 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "decision.review": decision_review._reviewed_row,
         "erasure.list": erasure_handlers._erasure_list,
         "erasure.status": erasure_handlers._erasure_status,
+        "knowledge.source.worker.claim": source_worker_turns._claim,
     }
     for name in _ROW_SCOPED:
         src = inspect.getsource(gated_in.get(name, _op(name).handler))
@@ -535,7 +539,7 @@ def test_the_gate_admits_a_delegated_scoped_token_only_while_its_creator_is_acti
     op = _op(name)
     asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **scope_flags(op)))
     creator["active"] = False
-    with pytest.raises(PermissionError, match="is not active in dev$"):
+    with pytest.raises(PermissionError, match="is not active in 'dev'$"):
         asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **scope_flags(op)))
 
 

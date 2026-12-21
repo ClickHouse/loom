@@ -31,6 +31,7 @@ from tests.analyzer.cases.workers import SOURCES_SCOPE, SOURCES_SCOPE_PARAMS
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 from tests.unit import test_knowledge_sources_ch_path as ch_path
+from tests.unit import test_source_access_bound as bound
 
 pytestmark = pytest.mark.asyncio
 
@@ -482,6 +483,60 @@ async def test_the_failing_sources_leave_out_an_inactive_namespace(ch: Any) -> N
     assert [r["namespace"] for r in found] == ["col-board", "unheaded", "team"]
 
 
+async def test_the_waiting_read_takes_each_served_source_s_oldest_wait_past_the_cutoff(
+    ch: Any,
+) -> None:
+    """A source counts when its oldest followed channel began to wait at the cutoff or
+    before, the longest waiting first, as the ClickHouse statement answers; a head whose
+    detail holds text jsonb refuses (a NUL escape) still reads, and a caller's collection
+    scope leaves out the collections it cannot read."""
+    org = unique_org("sources-pg")
+    waits = {
+        (NS, "past"): "2026-03-01T08:00:00+00:00",
+        (NS, "inside"): "2026-03-05T00:00:00+00:00",
+        (NS, "settled"): "",
+        (NS, "older"): "2026-02-27T00:00:00+00:00",
+        ("col-hidden", "minutes"): "2026-02-28T00:00:00+00:00",
+    }
+    follow = [{"type": "follow", "include": [], "exclude": []}]
+    for n, (namespace, name) in enumerate(waits, start=1):
+        src = _source(org, namespace=namespace, name=name, kind="slack", source_id=_id(n))
+        await sources.insert_source(dataclasses.replace(src, items=follow), ch=ch)
+    await _copied_sync_rows()
+    for n, ((namespace, name), since) in enumerate(waits.items(), start=1):
+        oldest = {"id": f"C0{n}", "name": f"eng-{name}", "since": since} if since else {}
+        detail = {"status": "ok", "error": "a\x00b", "follow_pending_oldest": oldest}
+        await sources.write_state(
+            org, namespace, name, source_id=_id(n), state_value="", detail=detail, ch=ch
+        )
+
+    def waiting(cutoff: str, **scope: Any) -> Any:
+        return sources.notice_waiting_sources(
+            org,
+            sample=5,
+            cutoff=cutoff,
+            scope=scope.get("scope", ""),
+            scope_params=scope.get("params", {}),
+            ch=ch,
+        )
+
+    count, found = await waiting("2026-03-02T00:00:00+00:00")
+    assert count == 3
+    assert found[0] == {
+        "namespace": NS,
+        "name": "older",
+        "channel_id": "C04",
+        "channel_name": "eng-older",
+        "waiting_since": "2026-02-27T00:00:00+00:00",
+    }
+    assert [r["name"] for r in found] == ["older", "minutes", "past"]
+    count, found = await waiting(
+        "2026-03-02T00:00:00+00:00", scope=SOURCES_SCOPE, params=SOURCES_SCOPE_PARAMS
+    )
+    assert (count, [r["name"] for r in found]) == (2, ["older", "past"])
+    assert await waiting("2026-02-26T00:00:00+00:00") == (0, [])
+
+
 async def test_the_slack_follow_read_takes_each_active_slack_source_s_own_head(
     ch: Any,
 ) -> None:
@@ -556,3 +611,40 @@ async def test_the_gap_sweep_counts_the_live_assignments_above_the_bound(ch: Any
     assert found == 2 and [row.name for row in rows] == ["a", "d"]
     found, rows = await sources.sources_with_gap_above(70, limit=5, ch=ch)
     assert found == 0 and rows == []
+
+
+async def test_the_capped_count_takes_each_stored_bound_as_clickhouse_does(ch: Any) -> None:
+    """The count `loom doctor` reports, over the cases its ClickHouse statement is run on
+    (`test_source_access_bound.BOUND_CASES`), each added in turn, then over the rows it
+    leaves out: another org's assignment counts, and no other source does."""
+    org = unique_org("sources-pg")
+
+    async def assigned(n: int, config_json: str, *, in_org: str = org, **columns: Any) -> None:
+        src = _source(in_org, name=f"s{n}", source_id=_id(n), credential_enc="")
+        row = sources._row(src, sources._raw_columns(src)) | {
+            "config_json": config_json,
+            "access": "mirrored",
+            "credential_mode": "worker",
+            "worker_subject": "w",
+        }
+        await pg_sources.upsert(row | columns)
+
+    counted = 0
+    for n, (config_json, above) in enumerate(bound.BOUND_CASES, start=1):
+        await assigned(n, config_json)
+        counted += above
+        assert await sources.count_bound_above(21_600, ch=ch) == counted, config_json
+    above_cap = bound.BOUND_CASES[0][0]
+    await assigned(90, above_cap, in_org=unique_org("sources-pg"))
+    for n, changes in enumerate(
+        (
+            {"access": "namespace"},
+            {"active": False},
+            {"credential_mode": "shared"},
+            {"worker_subject": ""},
+        ),
+        start=91,
+    ):
+        await assigned(n, above_cap, **changes)
+    assert await sources.count_bound_above(21_600, ch=ch) == counted + 1
+    assert await sources.count_bound_above(43_200, ch=ch) == 0

@@ -69,6 +69,7 @@ import pytest
 
 from bench.scale_load import WORDS
 from bench.write_parity import shape_counts, shape_lines
+from server.auth.jwt import mint_token
 from server.core.ch_statement_text import statement_shape
 from tests import mode_shapes
 from tests.integration._resources import unique_org
@@ -115,6 +116,14 @@ WRITES = [
     "memory_schema.approve",
     "memory.record.write",
     "decision.record",
+    "knowledge.reports.submit",
+    "knowledge.reports.update",
+    "knowledge.reports.evidence",
+    "knowledge.corrections.open",
+    "knowledge.corrections.checkpoint",
+    "knowledge.corrections.close",
+    "knowledge.corrections.cancel",
+    "knowledge.corrections.apply",
 ]
 # A snapshot named for one case of an op, and the op it sends.
 _WIRE_OP = {
@@ -124,16 +133,29 @@ _WIRE_OP = {
     "memory.set.if_match": "memory.set",
     "memory.set.proposed": "memory.set",
     "erasure.request.user_id": "erasure.request",
+    "memory.get.authenticated": "memory.get",
 }
 READS = [
     "memory.get",
+    "memory.get.authenticated",
     "memory.list",
     "memory.search",
     "knowledge.get",
     "knowledge.search",
     "conversation.get",
     "memory_schema.list",
+    "memory.record.query",
+    "knowledge.reports.get",
+    "knowledge.reports.list",
+    "knowledge.corrections.get",
+    "knowledge.corrections.list",
 ]
+# The cases whose cache-filling and read sends carry a token naming the namespace and no
+# traffic class: such a get reads the namespace's class and the subject's grant map, which
+# an unauthenticated one never reads. The setup's sends carry none, so nothing reads them
+# before the get. The token is a service account's: a person's first request in an org also
+# auto-claims a personal namespace, which reads every namespace-scoped table.
+_AUTHENTICATED = {"memory.get.authenticated"}
 _NS = "shapes"
 _KEYS = ["first", "second"]
 _BULK_ITEMS = 20
@@ -580,6 +602,142 @@ async def _decision_record(call: Call, ident: dict[str, str]) -> list[dict[str, 
     ]
 
 
+async def _record_query(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """A schema with no identity field and a record written with no key: under Postgres
+    the query reads it from ClickHouse by id, as no head holds it."""
+    await call("memory_schema.register", _schema(ident, "shapes"))
+    fields = {"title": {"value": _text(0, 4)}, "state": {"value": "open"}}
+    await call("memory.record.write", {**ident, "schema_name": "shapes", "fields": fields})
+    scope = {"org": ident["org"], "namespace": ident["namespace"]}
+    return [{**scope, "schema_name": "shapes"}] * 2
+
+
+def _scope(ident: dict[str, str]) -> dict[str, str]:
+    return {"org": ident["org"], "namespace": ident["namespace"]}
+
+
+def _report(ident: dict[str, str], n: int) -> dict[str, Any]:
+    """A report with no target, of a problem of its own for each `n`."""
+    return {**ident, "kind": "missing", "problem": _text(300 + n)}
+
+
+async def _reports(call: Call, ident: dict[str, str], n: int = 2) -> list[str]:
+    """`n` reports filed: their ids."""
+    return [
+        str((await call("knowledge.reports.submit", _report(ident, i)))["report_id"])
+        for i in range(n)
+    ]
+
+
+async def _report_submit(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Each body files a report of its own."""
+    return [_report(ident, i) for i in range(2)]
+
+
+async def _report_get(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    [rid] = await _reports(call, ident, 1)
+    return [{**_scope(ident), "report_id": rid}] * 2
+
+
+async def _report_list(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    await _reports(call, ident)
+    return [_scope(ident)] * 2
+
+
+async def _report_update(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Two reports filed: each body takes one."""
+    return [
+        {**_scope(ident), "report_id": r, "action": "take"} for r in await _reports(call, ident)
+    ]
+
+
+async def _report_evidence(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Two reports filed and two runs begun: each body adds a run to one report."""
+    bodies = []
+    for i, rid in enumerate(await _reports(call, ident)):
+        run = await call("run.begin", {**ident, "goal": _text(700 + i, 4)})
+        bodies.append({**_scope(ident), "report_id": rid, "evidence": [f"run:{run['run_id']}"]})
+    return bodies
+
+
+async def _corrections(call: Call, ident: dict[str, str], n: int = 2) -> list[str]:
+    """`n` corrections opened, each on a report of its own: their ids."""
+    ids = []
+    for rid in await _reports(call, ident, n):
+        opened = await call("knowledge.corrections.open", {**ident, "inputs": [f"report:{rid}"]})
+        ids.append(str(opened["correction"]["correction_id"]))
+    return ids
+
+
+async def _correction_open(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Two reports filed: each body opens a correction on one."""
+    return [{**ident, "inputs": [f"report:{r}"]} for r in await _reports(call, ident)]
+
+
+async def _correction_get(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    [cid] = await _corrections(call, ident, 1)
+    return [{**_scope(ident), "correction_id": cid}] * 2
+
+
+async def _correction_list(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    await _corrections(call, ident)
+    return [_scope(ident)] * 2
+
+
+def _each_correction(**change: Any) -> Bodies:
+    """Two corrections opened: each body sends `change` to one."""
+
+    async def bodies(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+        return [
+            {**_scope(ident), "correction_id": cid, **change}
+            for cid in await _corrections(call, ident)
+        ]
+
+    return bodies
+
+
+async def _correction_apply(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Two facts, each with a report on it and a correction closed with a plan that
+    revises it and rests on the report: each body accepts one plan."""
+    bodies = []
+    for i in range(2):
+        key = f"fact-{i}"
+        await call(
+            "memory.set",
+            {**ident, "memory_key": key, "memory_type": "semantic", "value": _text(400 + i)},
+        )
+        fact = await call("memory.get", {**ident, "memory_key": key})
+        filed = await call(
+            "knowledge.reports.submit",
+            {**_report(ident, i), "kind": "incorrect", "target_kind": "memory", "target_key": key},
+        )
+        rid = filed["report_id"]
+        opened = await call(
+            "knowledge.corrections.open",
+            {**ident, "inputs": [f"memory:{fact['memory_id']}", f"report:{rid}"]},
+        )
+        cid = opened["correction"]["correction_id"]
+        target = {
+            "memory_id": fact["memory_id"],
+            "version": fact["version_text"],
+            "content_sha256": fact["content_sha256"],
+        }
+        item = {"item": "fact", "action": "revise", "target": target, "value": _text(500 + i)}
+        closed = await call(
+            "knowledge.corrections.close",
+            {
+                **_scope(ident),
+                "correction_id": cid,
+                "result": "awaiting_review",
+                "reason": _text(600 + i),
+                "plan": [{**item, "supports": [f"report:{rid}"]}],
+            },
+        )
+        sha = closed["correction"]["plan_sha256"]
+        bodies.append({**_scope(ident), "correction_id": cid, "approved_sha256": sha})
+    return bodies
+
+
 # What each op needs stored, then its two request bodies: the one that fills the
 # caches and the one whose statements are read.
 _BODIES: dict[str, Bodies] = {
@@ -616,6 +774,7 @@ _BODIES: dict[str, Bodies] = {
     "memory.record.write": _record_write,
     "decision.record": _decision_record,
     "memory.get": _same_read({"memory_key": _KEYS[0]}),
+    "memory.get.authenticated": _same_read({"memory_key": _KEYS[0]}),
     "memory.list": _same_read({}),
     "memory.search": _same_read({"query": _text(100, 4)}),
     "knowledge.get": _knowledge_get,
@@ -624,6 +783,21 @@ _BODIES: dict[str, Bodies] = {
     "conversation.update": _conversation_update,
     "conversation.get": _conversation_get,
     "memory_schema.list": _schema_list,
+    "memory.record.query": _record_query,
+    "knowledge.reports.submit": _report_submit,
+    "knowledge.reports.get": _report_get,
+    "knowledge.reports.list": _report_list,
+    "knowledge.reports.update": _report_update,
+    "knowledge.reports.evidence": _report_evidence,
+    "knowledge.corrections.open": _correction_open,
+    "knowledge.corrections.get": _correction_get,
+    "knowledge.corrections.list": _correction_list,
+    "knowledge.corrections.checkpoint": _each_correction(stage="read", outcome="completed"),
+    "knowledge.corrections.close": _each_correction(
+        result="no_correction_needed", reason="Nothing is wrong."
+    ),
+    "knowledge.corrections.cancel": _each_correction(reason="Superseded."),
+    "knowledge.corrections.apply": _correction_apply,
 }
 
 # Registries a process reads again once its copy is older than a period: the read is
@@ -819,16 +993,27 @@ async def _sent_once(
     the statements of each send before it with the op it is judged as."""
     ident = {"org": unique_org("shapes"), "namespace": _NS, "agent": "bot"}
     judged_as: dict[str, str] = {}
+    token: dict[str, str] = {}
+    if op in _AUTHENTICATED:
+        minted = mint_token(
+            subject="shapes-reader", org=ident["org"], namespaces=[_NS], roles=["viewer"]
+        )
+        token = {"Authorization": f"Bearer {minted}"}
 
-    async def post(name: str, body: dict[str, Any], request_id: str) -> httpx.Response:
-        r = await http.post(f"/v1/{name}", json=body, headers={"X-Request-Id": request_id})
+    async def post(
+        name: str, body: dict[str, Any], request_id: str, headers: dict[str, str] | None = None
+    ) -> httpx.Response:
+        sent = {"X-Request-Id": request_id, **(headers or {})}
+        r = await http.post(f"/v1/{name}", json=body, headers=sent)
         assert r.status_code == 200, f"{name}: {r.status_code} {r.text[:400]}"
         return r
 
-    async def call(name: str, body: dict[str, Any], case: str = "") -> dict[str, Any]:
+    async def call(
+        name: str, body: dict[str, Any], case: str = "", headers: dict[str, str] | None = None
+    ) -> dict[str, Any]:
         request_id = secrets.token_hex(8)
         judged_as[request_id] = case or name
-        return dict((await post(name, body, request_id)).json())
+        return dict((await post(name, body, request_id, headers)).json())
 
     fills_caches, read = await _BODIES[op](call, ident)
     if authority == "postgres" and op in READS:
@@ -836,12 +1021,12 @@ async def _sent_once(
     if authority == "postgres" and op == "erasure.request.user_id":
         await _erased_rows_published(ch_client, ident["org"])
     wire_op = _WIRE_OP.get(op, op)
-    await call(wire_op, fills_caches, op)
+    await call(wire_op, fills_caches, op, token)
     if authority == "postgres":
         await asyncio.sleep(_WATERMARK_WAIT_S)
     request_id = secrets.token_hex(8)
     sent = time.time()
-    answer = await post(wire_op, read, request_id)
+    answer = await post(wire_op, read, request_id, token)
     answered = time.time()
     rows = await _logged(ch_client, f"{wire_op} {request_id}", sent, answered)
     counted = _COUNTED.search(answer.headers.get("Server-Timing", ""))

@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 from server import cli
 from server.auth import revocation
 from server.auth.jwt import TokenError, mint_token, verify_token
+from server.core import org_registry
 from server.core.ch import current_query_tag
 from server.core.errors import GrantBusyError
 from server.identity.app import admin_account_routes
@@ -421,8 +422,12 @@ def test_a_subjects_revocation_is_written_only_for_a_caller_every_org_admits(
     tokens in every org. Fails when a caller one org refuses writes one, when the refusal
     differs by the subject or by `issued_before` or names an org, when a refused call
     stores a row, marks a token or audits, or when a caller every org admits is refused or
-    revokes the subject without the spelling the named org's directory pairs with it."""
-    _two_orgs(store, monkeypatch, "globex")
+    revokes the subject without the spelling the named org's directory pairs with it.
+    Fails too when a body that names an org that refuses the caller is answered anything
+    but that org's 403, when one that names a suspended org that admits the caller is
+    answered anything but 403 `ORG_SUSPENDED` or after another org was asked, or when a
+    subject or an instant the route does not take is answered anything but its 422."""
+    asked = _two_orgs(store, monkeypatch, "globex")
     bot = mint_token("sa:globex-ci", "globex", ["ns"], ["writer"])
     lee = mint_token("lee", "globex", ["ns"], ["writer"])
     client = _client()
@@ -442,6 +447,33 @@ def test_a_subjects_revocation_is_written_only_for_a_caller_every_org_admits(
     assert "acme" not in refused[0].text and "globex" not in refused[0].text
     _wrote_nothing(store)
     assert verify_token(bot).subject == "sa:globex-ci" and verify_token(lee).subject == "lee"
+
+    body = {"org": "globex", "subject": "lee"}
+    named = client.post("/v1/admin/revoke_subject", json=body, headers=_as_admin())
+    assert named.status_code == 403, named.text
+    message = named.json()["detail"]["message"]
+    assert message != _REFUSED_BY_AN_ORG and "globex" in message
+    _wrote_nothing(store)
+    not_taken: tuple[dict[str, str], ...] = (
+        {"org": "acme", "subject": ""},
+        {"org": "acme", "subject": "lee", "issued_before": "2026-01-31T12:00:00"},
+    )
+    for body in not_taken:
+        answer = client.post("/v1/admin/revoke_subject", json=body, headers=_as_admin())
+        assert answer.status_code == 422, answer.text
+        _wrote_nothing(store)
+
+    async def paused_is_suspended() -> dict[str, str]:
+        return {"paused": "suspended"}
+
+    monkeypatch.setattr(org_registry, "local_states", paused_is_suspended)
+    asked.clear()
+    paused = _client_answering_errors().post(
+        "/v1/admin/revoke_subject", json={"org": "paused", "subject": "lee"}, headers=_as_admin()
+    )
+    assert (paused.status_code, paused.json()["detail"]["code"]) == (403, "ORG_SUSPENDED")
+    assert asked == [None, "paused"]  # the gate's own check, then the org the body names
+    _wrote_nothing(store)
 
     _refusing(monkeypatch)
     store.accounts.append(
@@ -676,9 +708,9 @@ def test_a_cutoff_ends_what_came_before_it_and_lets_a_later_sign_in_live(store: 
             verify_token(token)
     assert [verify_token(token).subject for token in after] == list(spellings)
     # A sign-in mints only once ClickHouse says the subject is not revoked for it.
-    signs_in = revocation.subjects_revoked(list(spellings), issued_at=cut)
+    signs_in = revocation.subjects_revoked(list(spellings), issued_at=cut, org="")
     assert not asyncio.run(signs_in)
-    assert asyncio.run(revocation.subjects_revoked(["u-lee-1a2b"], issued_at=cut - 1))
+    assert asyncio.run(revocation.subjects_revoked(["u-lee-1a2b"], issued_at=cut - 1, org=""))
     heads = store.heads()
     assert heads["old"]["revoked_at"] is not None and heads["new"]["revoked_at"] is None
     recorded = [datetime.fromisoformat(a["subject"]["issued_before"]) for a in store.audits]

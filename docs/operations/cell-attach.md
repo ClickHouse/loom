@@ -61,6 +61,11 @@ Every item below is a precondition attach checks, or one it cannot check and rel
 12. Postgres has a synchronous standby attached (`synchronous_standby_names` set) and
     `max_prepared_transactions = 0`; the database encoding is UTF8.
 13. No org longer than 2048 bytes is in the cell's stores (below). `--dry-run` lists any.
+14. No other `loom` command, CI job or analytics export runs on the cell's ClickHouse while
+    attach runs. Pause the CLI and CI jobs, and suspend the chart's analytics export
+    (`kubectl patch cronjob loom-analytics-export -p '{"spec":{"suspend":true}}'` with
+    release `loom`, `false` once attach ends). Attach refuses on one that ran during step
+    4's rescan, even once it finished, and a rerun repeats the rescan.
 
 Attach's Postgres role needs the privileges of `pg_read_all_stats`
 without `SET ROLE` (grant its membership with `INHERIT TRUE`), `USAGE` on schema
@@ -100,6 +105,11 @@ one try of each wait with no retry. Each Postgres mode or trigger try reserves c
 time inside its client deadline. `--scan-budget` (default 7200 s) bounds each full scan,
 and step 2 must take at most half of it, since step 4 reads the same tables again.
 
+The SQL surface's three PostgreSQL-engine tables need no `--ch-allow-object`: the writer
+check admits each that reads this deployment's own named collection, and the scan skips
+them, since they hold no rows
+([SQL surface](../reference/sql-surface.md#under-the-postgres-authority)).
+
 The final heartbeat checks get at least two heartbeats plus the router timeout, and at
 least one `LOOM_TENANCY_MODE_CACHE_S` plus one heartbeat, with one extension for a process
 first seen booting; this floor is not charged to `--wait`. They wait until every live
@@ -132,6 +142,14 @@ A refusal names what to fix. Rerun attach after fixing it: every step is idempot
 rerun resumes by the directory row and the cell's mode. On a `serving` row it verifies
 that the connected authority, configured cell and bucket match the directory registration,
 then requires `enforced` mode before printing that it is done.
+
+A refusal that names a participant (`participant <id> on <host>`) is a process that writes
+the cell's ClickHouse with no cell row in the cell's Postgres: one that beats into another
+Postgres (check its `LOOM_PG_DSN`), one under the ClickHouse authority, one booting, or a
+`loom` command run on this ClickHouse. Stop it or point it at the cell's Postgres, or let
+the command finish and start no other until attach ends (item 14), then rerun attach.
+`loom cell prepare` and `loom cell restore` refuse on such a process too ([processes on
+another Postgres](../architecture/cells.md#processes-on-another-postgres)).
 
 ## The point of no return
 

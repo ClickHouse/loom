@@ -287,6 +287,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "collection.settings_set": (
+        "sdk_method",
+        "dashboard",
+    ),
     "conflicts.allowlist_list": (
         "sdk_method",
         "dashboard",
@@ -602,6 +606,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.access.explain": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.add": (
         "sdk_method",
         "sdk_example",
@@ -616,6 +624,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.catalog": ("sdk_method",),
     "knowledge.citations.check": (
         "sdk_method",
         "dashboard",
@@ -824,6 +833,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.source.held": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.import_archive": (
         "sdk_method",
         "sdk_example",
@@ -856,6 +869,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.source.remove": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.source.rotate": (
@@ -872,16 +886,31 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.source.sync_now": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.source.update": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
-    "knowledge.source.worker.claim": ("sdk_method",),
-    "knowledge.source.worker.commit": ("sdk_method",),
-    "knowledge.source.worker.put": ("sdk_method",),
-    "knowledge.source.worker.stored": ("sdk_method",),
+    "knowledge.source.worker.claim": (
+        "sdk_method",
+        "sdk_example",
+    ),
+    "knowledge.source.worker.commit": (
+        "sdk_method",
+        "sdk_example",
+    ),
+    "knowledge.source.worker.put": (
+        "sdk_method",
+        "sdk_example",
+    ),
+    "knowledge.source.worker.renew": ("sdk_method",),
+    "knowledge.source.worker.stored": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "knowledge.source.worker_accounts": (
         "sdk_method",
         "dashboard",
@@ -889,6 +918,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.source.worker_approve": ("sdk_method",),
     "knowledge.source.worker_assign": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.source.worker_assign_preview": (
@@ -975,10 +1005,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "live.source.add": ("sdk_method",),
+    "live.source.approve": ("sdk_method",),
     "live.source.check": ("sdk_method",),
     "live.source.list": ("sdk_method",),
     "live.source.remove": ("sdk_method",),
     "live.source.rotate": ("sdk_method",),
+    "live.source.set_spec": ("sdk_method",),
     "memory.agents_list": (
         "sdk_method",
         "dashboard",
@@ -1375,6 +1407,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "namespace.get": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
         "dashboard",
     ),
@@ -1489,6 +1522,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "ops.capabilities": (
         "sdk_method",
         "sdk_example",
+        "dashboard",
     ),
     "ops.health": (
         "sdk_method",
@@ -1543,6 +1577,8 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "org.retention": ("sdk_method",),
+    "org.scim.issue": ("sdk_method",),
+    "org.scim.revoke": ("sdk_method",),
     "org.set_model_calls": (
         "sdk_method",
         "dashboard",
@@ -1552,6 +1588,18 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "org.sso.get": ("sdk_method",),
     "org.sso.set": ("sdk_method",),
     "org.update": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "person.alias_add": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "person.alias_confirm": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "person.alias_remove": (
         "sdk_method",
         "dashboard",
     ),

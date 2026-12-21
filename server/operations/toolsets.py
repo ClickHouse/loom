@@ -71,6 +71,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "decision.review",
         # A person removes a live source and its stored credential.
         "live.source.remove",
+        # A person approves a live source's spec by its digest: what agents may run.
+        "live.source.approve",
         # A person decides a deletion of stored documents; an agent reads the state with
         # knowledge.source.inspect.
         "knowledge.source.set_retention",
@@ -80,6 +82,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person decides what history a chat source imports; an agent reads the job with
         # knowledge.source.inspect.
         "knowledge.source.import_archive",
+        # A namespace admin releases or purges a held secret on the dashboard or with
+        # `loom sources held`; an agent never lets a credential back in.
+        "knowledge.source.held",
         # A namespace admin lets an erased person's words back into later syncs: a person
         # decides it, with the entry's erasure and date in front of them.
         "erasure.suppressions_remove",
@@ -87,6 +92,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # dashboard's Trackers list on the Repositories page: a person decides what the
         # namespace reads.
         "tracker.source.set_audience",
+        # A person proves their own email alias by signing in with it, from a form their
+        # browser posts: a ticket in a chat proves nothing.
+        "person.alias_confirm",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
@@ -106,7 +114,7 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "memory.bulk_set",
         "memory.bulk_get",
         # A sync job's reads and deletes: one answer of every key in the namespace, and a
-        # delete of one exact version (import-okf --prune).
+        # delete of one exact version (`loom import --prune`).
         "memory.keys",
         "memory.delete_version",
         # Deferred-batch lifecycle across the namespace (every agent's and user's
@@ -148,6 +156,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # An org admin's org admins, from the dashboard, the API or an SDK, never an agent's.
         "org.admin.add",
         "org.admin.remove",
+        # An org admin's SCIM token, from the API or an SDK: the issue answers a credential.
+        "org.scim.issue",
+        "org.scim.revoke",
         # A platform admin's billing read of every org's meters, from the API or an SDK.
         "usage.month",
         # History policy: rules are an operator surface; the dry run

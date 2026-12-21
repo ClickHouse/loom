@@ -248,6 +248,8 @@ PIPELINE_ACTORS: Final = frozenset(
     {
         "process:memory_refusal",
         "process:session_contrast",
+        # The rewrite of the stored meeting maps a namespace's attribution opt-out names.
+        "process:attribution-opt-out",
         EXTRACTION_WORKER_ACTOR,
         "process:boot-copy",
         "process:budget_warning",
@@ -259,6 +261,8 @@ PIPELINE_ACTORS: Final = frozenset(
         CURATOR_ACTOR,
         "process:embedding-rebuild",
         "process:erasure",
+        # The rewrite of a document whose held value an admin released or purged.
+        "process:held-values",
         "process:knowledge-chunk-terms",
         "process:knowledge-vector-index",
         "process:knowledge-write",

@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 from server.core.naming import is_reserved_name, named
 from server.erasure.domain.person_hash import (
+    label_hashes,
     normalize_identifier,
     person_hash,
     title_token_hashes,
@@ -28,6 +29,17 @@ from server.knowledge.domain.session_refs import MAX_SESSION_ID, NO_SESSION
 # key, a usage label's principal and run). A client may name a run so too; the run form
 # of `run.retract_credit` answers that run as not found.
 ERASED = "<erased>"
+
+# The columns of a document version that name a person other than its writer, each with
+# the column of when it was set: who published the revision from a draft (at its text
+# write), who protected the document, and who chose the hidden passages every reader is
+# served. The names a user erasure blanks on documents others wrote, in place: a
+# document write reads them again under its source's claim.
+PERSON_COLUMNS = {
+    "published_by": "ingested_at",
+    "protected_by": "protected_at",
+    "hidden_visible_by": "hidden_visible_at",
+}
 
 # The migration that adds the session erasure's index and ledger TTL. A `session` scope is
 # written only once every live replica runs it: a build before it refuses the scope type
@@ -52,10 +64,10 @@ SPEAKER_ERASURE_MIGRATION = 261
 MAX_SPEAKER_NAMESPACES = 500  # not a setting: the wire contract
 # Per identifier kind, in one speaker request.
 MAX_IDENTIFIERS = 20  # not a setting: the wire contract
-# Addresses one speaker request selects; also the most documents a saga erases beyond them.
-MAX_SELECTED_DOCUMENTS = 5_000  # not a setting: it bounds the ledger row
-# Turn hashes one speaker request sends.
-MAX_PREVIEW_TURNS = 50_000  # not a setting: the wire contract, about 3.4 MB
+# The admin's edits one speaker request's selection carries: documents left out or with
+# names deselected. It bounds the ledger row, never the person's documents, which the
+# preview record holds.
+MAX_SELECTED_DOCUMENTS = 5_000  # not a setting: the wire contract
 # The most documents a speaker preview lists per namespace, live and deleted each.
 MAX_PREVIEW_DOCUMENTS = 1000  # not a setting: the wire contract's address bound follows
 
@@ -355,16 +367,19 @@ _FENCE = "speaker:fence"  # what FENCE_SCOPE_VALUE builds from a stored scope
 DecisionReach = Literal["org", "scope"]
 _REQUEST_KEYS = frozenset(
     {
+        "preview_id",
         "namespaces",
         "identifiers",
         "selection",
-        "preview_turns",
         "titles",
         "include_naming_decisions",
         "retitle_later",
     }
 )
-_STORED_KEYS = (_REQUEST_KEYS - {"preview_turns"}) | {
+# A request key that is accepted, never read, and named in `ignored_args`: the preview
+# record holds the turns.
+IGNORED_REQUEST_KEYS = frozenset({"preview_turns"})
+_STORED_KEYS = _REQUEST_KEYS | {
     "v",
     "title_tokens",
     "narrowed",
@@ -375,6 +390,7 @@ _STORED_KEYS = (_REQUEST_KEYS - {"preview_turns"}) | {
 _IDENTIFIER_KINDS = ("emails", "slack_user_ids", "speaker_names")
 _SLACK_ID = re.compile(r"^[UW][A-Z0-9]{2,20}$")
 _HASH = re.compile(r"^[0-9a-f]{64}$")
+_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _TITLE_CHOICES = frozenset({"retitle", "keep"})
 
 
@@ -382,20 +398,26 @@ _TITLE_CHOICES = frozenset({"retitle", "keep"})
 class SpeakerScope:
     """One person's words in the meetings and chats of some namespaces: what a `speaker`
     scope erases. Identifiers and selected labels are clear in a request and hashed
-    (`person_hash`) once stored."""
+    (`person_hash`) once stored. The documents erased are those the preview `preview_id`
+    recorded, as `selection` narrows them, and the person's matches past them."""
 
     namespaces: tuple[str, ...]
     emails: tuple[str, ...]
     slack_user_ids: tuple[str, ...]
     speaker_names: tuple[str, ...]
-    # namespace -> address -> labels (name hashes once stored); () deselects the document
+    # The admin's edits of the preview's choices: namespace -> address -> labels (name
+    # hashes once stored); () leaves the document out. A recorded document it does not name
+    # keeps the names the preview selected.
     selection: Mapping[str, Mapping[str, tuple[str, ...]]]
     titles: Mapping[str, Mapping[str, str]]  # namespace -> address -> retitle | keep
     include_naming_decisions: bool
     retitle_later: bool
     hashed: bool
     title_tokens: tuple[str, ...] = ()  # stored only
-    preview_turns: Mapping[str, Mapping[str, tuple[str, ...]]] = field(default_factory=dict)
+    # The preview record's id; '' only in a request of an earlier release, which the
+    # confirmation answers `preview_stale`, and in a scope an earlier build stored, whose
+    # selection names every document it erases.
+    preview_id: str = ""
     preview_sha256: str = ""  # stored only
     report: tuple[str, str] = ("", "")  # (namespace, report_id)
     # stored: the documents whose labels the admin narrowed, copied to the entries
@@ -491,18 +513,19 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
     hashed = "v" in parsed
     if hashed and parsed["v"] != _STORED:
         raise ValueError("speaker scope_value: unknown version")
-    if unknown := set(parsed) - (_STORED_KEYS if hashed else _REQUEST_KEYS):
+    known = _STORED_KEYS if hashed else _REQUEST_KEYS | IGNORED_REQUEST_KEYS
+    if unknown := set(parsed) - known:
         raise ValueError(f"speaker scope_value: unknown keys {sorted(unknown)}")
+    preview_id = parsed.get("preview_id", "")
+    if preview_id and not (isinstance(preview_id, str) and _UUID.match(preview_id)):
+        raise ValueError("speaker scope_value: preview_id is the id the preview answered")
     namespaces = _speaker_namespaces(parsed.get("namespaces"))
     emails, slack, names = _identifiers(parsed.get("identifiers"), hashed=hashed)
     selection = _by_document(parsed.get("selection", {}), "selection", namespaces)
     if sum(len(d) for d in selection.values()) > MAX_SELECTED_DOCUMENTS:
         raise ValueError(
-            f"speaker scope_value: select at most {MAX_SELECTED_DOCUMENTS:,} documents"
+            f"speaker scope_value: narrow at most {MAX_SELECTED_DOCUMENTS:,} documents"
         )
-    turns = _by_document(parsed.get("preview_turns", {}), "preview_turns", namespaces)
-    if _hashes(turns, "preview_turns") > MAX_PREVIEW_TURNS:
-        raise ValueError(f"speaker scope_value: send at most {MAX_PREVIEW_TURNS:,} turn hashes")
     narrowed = _by_document(parsed.get("narrowed", {}), "narrowed", namespaces)
     title_tokens = _strings(parsed.get("title_tokens", []), "title_tokens")
     if hashed:
@@ -538,7 +561,7 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
         retitle_later=bool(parsed.get("retitle_later", False)),
         hashed=hashed,
         title_tokens=title_tokens,
-        preview_turns=turns,
+        preview_id=str(preview_id),
         preview_sha256=str(preview or ""),
         report=(str(report.get("namespace") or ""), str(report.get("report_id") or "")),
         narrowed=narrowed,
@@ -546,10 +569,14 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
     )
 
 
-def _name_hashes(org: str, labels: Sequence[str]) -> list[str]:
-    """The labels' name hashes, sorted and distinct. ValueError for a blank one, which
-    `parse_speaker_scope` refuses in a request."""
-    return sorted({person_hash(org, "name", label) for label in labels})
+def hashed_identifiers(org: str, scope: SpeakerScope) -> dict[str, list[str]]:
+    """A request's identifiers as its stored form holds them: each kind's `person_hash`
+    values, sorted and distinct."""
+    return {
+        "emails": sorted({person_hash(org, "email", e) for e in scope.emails}),
+        "slack_user_ids": sorted({person_hash(org, "slack_id", x) for x in scope.slack_user_ids}),
+        "speaker_names": label_hashes(org, scope.speaker_names),
+    }
 
 
 def hash_speaker_scope(
@@ -562,24 +589,20 @@ def hash_speaker_scope(
     report: tuple[str, str] = ("", ""),
 ) -> str:
     """The stored form of a request's scope: every identifier and selected label as its
-    `person_hash`, the title token hashes added, the preview's turns dropped. Sorted keys,
-    compact: the text the ledger and every fence reader hold."""
-    hashed = {
-        "emails": sorted({person_hash(org, "email", e) for e in scope.emails}),
-        "slack_user_ids": sorted({person_hash(org, "slack_id", x) for x in scope.slack_user_ids}),
-        "speaker_names": _name_hashes(org, scope.speaker_names),
-    }
+    `person_hash`, the title token hashes added; `narrowed` holds name hashes already.
+    Sorted keys, compact: the text the ledger and every fence reader hold."""
     stored = {
         "v": _STORED,
+        "preview_id": scope.preview_id,
         "namespaces": list(scope.namespaces),
-        "identifiers": hashed,
+        "identifiers": hashed_identifiers(org, scope),
         "title_tokens": sorted(title_token_hashes(org, scope.speaker_names, scope.emails)),
         "selection": {
-            ns: {uri: _name_hashes(org, labels) for uri, labels in docs.items()}
+            ns: {uri: label_hashes(org, labels) for uri, labels in docs.items()}
             for ns, docs in scope.selection.items()
         },
         "narrowed": {
-            ns: {uri: _name_hashes(org, labels) for uri, labels in docs.items()}
+            ns: {uri: sorted(set(hashes)) for uri, hashes in docs.items()}
             for ns, docs in narrowed.items()
             if docs
         },
@@ -641,6 +664,7 @@ def speaker_fence_of(scope_value: str) -> SpeakerFence:
     return SpeakerFence(_speaker_namespaces(parsed.get("namespaces")), reach)
 
 
-class SpeakerScopeTooLarge(Exception):
-    """A speaker saga would act on more than its bounds allow; its message says how to
-    narrow the request. The step fails, and the saga ends abandoned with the message."""
+def names_ignored_keys(scope_value: str) -> list[str]:
+    """The request keys of a speaker scope that are accepted and never read
+    (`IGNORED_REQUEST_KEYS`), for `ignored_args`."""
+    return sorted(IGNORED_REQUEST_KEYS & set(_scope_object(scope_value) or {}))

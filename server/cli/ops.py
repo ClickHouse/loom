@@ -375,6 +375,7 @@ class _Rechunk:
                         review_route="internal:rechunk",
                         turn_map=turn_map,
                         embed_path="rechunk",
+                        rewrite=True,  # its source's screen; stored text is never refused
                     )
                 c.rewritten += 1
                 c.windows_written += windows

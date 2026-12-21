@@ -91,7 +91,7 @@ from server.memory.domain.redaction_lineage import (
 )
 from server.memory.domain.review_policy import Rules
 from server.memory.domain.search_types import RowKey
-from server.memory.domain.temporal_sql import LIVE_STATUSES, SERVED_STATUSES
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import dedup, suite_gate
 from server.memory.store.rows import (
     FIRST_VERSION_DEFAULTS,
@@ -657,8 +657,8 @@ async def search_backlog(
     seqs: Sequence[int] | None = None,
 ) -> bool:
     """Whether a revision at or below `through` (of `seqs` alone when given) owes
-    ClickHouse one of the `owed` targets (its memory row or search document): what a
-    check reading ClickHouse would miss."""
+    ClickHouse one of the `owed` targets: its memory row (MEMORY_ROW), its search document
+    (SEARCH_DOC) or either (SEARCHED), what a check reading ClickHouse would miss."""
     if pg.unstorable(org) or pg.unstorable(namespace):
         return False  # Postgres holds no such scope, so nothing of it is owed
     args: list[Any] = [org, namespace, through, owed]
@@ -1787,6 +1787,15 @@ async def complete(
     async with pg.transaction() as conn:
         searchable = await _complete_in(conn, seqs, done, tokens, mark=mark)
     _record_lags(searchable)
+
+
+async def complete_in(
+    conn: Any, seqs: Sequence[tuple[str, str, int]], done: int, *, tokens: Sequence[int] | int
+) -> None:
+    """`complete` of an unsearched target (`DECISION_RECORD`) in the caller's transaction,
+    the one that commits its effect: no clear of it leaves a marker."""
+    if seqs:
+        await _complete_in(conn, seqs, done, tokens)
 
 
 class Clear(NamedTuple):
@@ -3965,37 +3974,6 @@ async def erased_ids(org: str, namespace: str, memory_ids: Sequence[str]) -> set
     return {str(r["memory_id"]) for r in rows}
 
 
-async def live_kind_writers(
-    org: str,
-    namespace: str,
-    keys: Sequence[str],
-    *,
-    memory_type: str,
-    durable: bool = False,
-    standing: bool = False,
-) -> list[tuple[str, str, str, str]]:
-    """(memory_key, agent, user_id, session_id) of each live head of these keys typed
-    `memory_type`, a kind; with `standing`, of each head still in a live status (not
-    superseded). `durable` for a record retirement, which acts on a writer's absence
-    (`_read`)."""
-    keys = [k for k in keys if not pg.unstorable(k)]  # Postgres holds no such key
-    if not keys or pg.unstorable(org) or pg.unstorable(namespace):
-        return []
-    stands = " AND coalesce(row->>'status', 'active') = ANY($5::text[])" if standing else ""
-    rows = await _read(
-        "SELECT memory_key, agent, user_id, session_id FROM loom.memory_current "
-        "WHERE org = $1 AND namespace = $2 AND memory_key = ANY($3::text[]) "
-        f"AND row->>'memory_type' = $4 AND row->>'tombstoned_at' IS NULL{stands}",
-        org,
-        namespace,
-        keys,
-        memory_type,
-        *([list(LIVE_STATUSES)] if standing else []),
-        durable=durable,
-    )
-    return [(r["memory_key"], r["agent"], r["user_id"], r["session_id"]) for r in rows]
-
-
 async def profile_keys_built_from(
     org: str, namespace: str, user_id: str, memory_id: str
 ) -> list[dict[str, Any]]:
@@ -5220,6 +5198,58 @@ async def revisions_since(
     """The journal's revisions of seqs `after` (excluded) through `through`, or None when
     the gap reaches below the namespace's journal floor: a gap read that cannot see a row."""
     return await _gap_rows(pg.fetch, org, namespace, after, through)
+
+
+# For each revision ($3..$6: memory id, version, the lowest version that may serve it,
+# content hash), the newest stage row of its memory from that version through its own with
+# its content: its own, or for a newer copy (`newer_copy`: a pin, a touch, a status) the one
+# of the revision whose search document it reuses. One backward probe of the primary key
+# each.
+_SERVING_STAGE = """
+SELECT k.i, s.agent, s.user_id, s.session_id, s.embedding_model, s.embedding
+FROM unnest($3::uuid[], $4::bigint[], $5::bigint[], $6::text[])
+    WITH ORDINALITY AS k(memory_id, version, lowest, content_sha256, i)
+CROSS JOIN LATERAL (
+    SELECT v.agent, v.user_id, v.session_id, v.embedding_model, v.embedding
+    FROM loom.memory_vector_stage v
+    WHERE v.org = $1 AND v.namespace = $2 AND v.memory_id = k.memory_id
+    AND v.version BETWEEN k.lowest AND k.version AND v.content_sha256 = k.content_sha256
+    ORDER BY v.version DESC LIMIT 1
+) s
+"""
+
+
+async def staged_vectors(
+    org: str, namespace: str, revisions: Sequence[Mapping[str, Any]], model: str
+) -> list[list[float] | None]:
+    """The vectors of the embedder's `model` staged for the search document each of these
+    live, embedded revisions serves (`_SERVING_STAGE`), as ClickHouse stores them. None for
+    one with none: published (the delivery that publishes a document deletes its stage row),
+    lost (a crash empties the table), a stub, or staged under another identity or model, as
+    a lane would send it as a stub. Only a real content hash lets an earlier revision serve
+    a later one."""
+    if not revisions:
+        return []
+    hashes = [str(r.get("content_sha256") or "") for r in revisions]
+    versions = [int(r["version"]) for r in revisions]
+    records = await pg.fetch(
+        _SERVING_STAGE,
+        org,
+        namespace,
+        [UUID(str(r["memory_id"])) for r in revisions],
+        versions,
+        [0 if is_content_hash(h) else v for h, v in zip(hashes, versions, strict=True)],
+        hashes,
+    )
+    out: list[list[float] | None] = [None] * len(revisions)
+    for s in records:
+        i = int(s["i"]) - 1
+        r = revisions[i]
+        writer = (r["agent"], r["user_id"], r["session_id"])
+        staged_as = (s["agent"], s["user_id"], s["session_id"])
+        if staged_as == writer and s["embedding_model"] == model and s["embedding"]:
+            out[i] = bfloat16_floats(bytes(s["embedding"]))
+    return out
 
 
 # ---- reconcile after a restore ----------------------------------------------------

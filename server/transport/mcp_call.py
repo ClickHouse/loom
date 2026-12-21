@@ -23,12 +23,13 @@ from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.common import schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
-from server.core import idempotency, llm_free, ratelimit, request_work, tenant_slots
+from server.core import idempotency, llm_free, ratelimit, read_envelope, request_work, tenant_slots
 from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
     LoomServerError,
     RateLimitedError,
+    ReplyBudgetTooSmallError,
     SessionProtectionRequiredError,
     UnknownBranchError,
     WrongCellError,
@@ -43,6 +44,7 @@ from server.core.request_ids import bind_request
 from server.core.ttl_cache import TtlCache
 from server.identity.app.caller_home import home_namespace, search_home
 from server.identity.app.namespace_autoregister import NewNameRefused
+from server.memory.app import read_receipts
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.budgets import request_time_left_s
 from server.observability.consumer import (
@@ -121,17 +123,26 @@ from server.transport.mcp_op import (
 from server.transport.mcp_outcome import (
     _emit_success,
     _handler_failed,
+    _mentor_hint,
     _record_success_telemetry,
     _span_identity,
     _success_response,
 )
 from server.transport.mcp_primer import _render_primer_and_emit
 from server.transport.mcp_refusals import refusal_result, refusal_text, server_failure
+from server.transport.mcp_schemas import compact_shapes, resolve_schema_profile
 from server.transport.mcp_tools import (
     _emit_mcp_event,
     assistant_connection,
     hint_naming,
 )
+from server.transport.next_render import (
+    Listing,
+    continuation_places,
+    mcp_listing,
+    render_nexts,
+)
+from server.transport.reply_budget import connection_chars, reply_budget
 
 if TYPE_CHECKING:
     from server.core.idempotency import Scope
@@ -315,8 +326,8 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
         # The refusal names no other tool: each toolset names the reads that take a
         # namespace its own way, and this function is not passed the toolset.
         err = LoomValidationError(
-            f"loom_search reaches none of your namespaces in org {org!r}, so it has nothing "
-            "to search there",
+            f"loom_search reaches none of your namespaces in org {quoted_name(org)}, so it has "
+            "nothing to search there",
             operation=SEARCH_OP,
         )
         emit_token_refusal(SEARCH_OP, auth, error_code=err.code, request_id=request_id)
@@ -505,6 +516,8 @@ async def _call_tool(
         rl_org,
         target,
         stamped_run,
+        toolset,
+        schema_profile,
     )
     with ExitStack() as slots:
         slots.callback(request_work.drop_policy_call)  # the call ends with this block
@@ -555,40 +568,58 @@ async def _call_tool(
             ),
             **sli_columns(op.name, "mcp"),
         ):
-            # Timed from the request's start, so the gates before the handler count.
-            began = request_work.request_began()
-            try:
-                with (
-                    _handler_starts(op, input_obj),
-                    llm_free.serving(op),
-                    hint_naming(toolset, schema_profile) as namer,
-                ):
-                    result = await gates.handled(op, auth, target, input_obj, transport="mcp")
-            except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
-                return _handler_failed(
-                    await gates.handler_refusal(op, e, auth),
-                    req_id,
-                    name,
-                    op,
-                    arguments,
-                    input_obj,
-                    auth,
-                    request_id,
-                    mcp_session_id,
-                    rl_ns=rl_ns,
-                    rl_org=rl_org,
-                    elapsed_ms=request_work.ms_since(began),
-                )
-            elapsed_ms = request_work.ms_since(began)
-            mentor_hint = _emit_success(
-                op, arguments, elapsed_ms, request_id, result, mcp_session_id, namer
-            )
+            return await _handled_within_budget(call, name, input_obj, (idem_scope, idem_body_hash))
 
-            _record_success_telemetry(call, result)
 
-            return await _success_response(
-                call, result, elapsed_ms, (idem_scope, idem_body_hash), mentor_hint, toolset=toolset
-            )
+async def _handled_within_budget(
+    call: _AdmittedCall, name: str, input_obj: BaseModel, idem: tuple[Scope | None, str | None]
+) -> dict[str, Any]:
+    """The handler and its response under the call's reply budget, which binds the handler,
+    the fit and the receipts, which wait for the fitted reply. A handler error, and a reply
+    that does not fit its budget once its post-handler rows are written, answer as the
+    handler's failure (`_handler_failed`); a success's telemetry and ledger row follow the
+    fit, so a refused reply counts in no search metric, as over HTTP, and the row records
+    the cut."""
+    op, arguments, auth, request_id = call.op, call.arguments, call.auth, call.request_id
+
+    def failed(e: BaseException, elapsed_ms: int) -> dict[str, Any]:
+        return _handler_failed(
+            e,
+            call.req_id,
+            name,
+            op,
+            arguments,
+            input_obj,
+            auth,
+            request_id,
+            call.mcp_session_id,
+            rl_ns=call.rl_ns,
+            rl_org=call.rl_org,
+            elapsed_ms=elapsed_ms,
+        )
+
+    # Timed from the request's start, so the gates before the handler count.
+    began = request_work.request_began()
+    budget = reply_budget(getattr(input_obj, "reply_chars", None), connection_chars(), mcp=True)
+    with read_envelope.bind_budget(budget), read_receipts.deferring():
+        try:
+            with (
+                _handler_starts(op, input_obj),
+                llm_free.serving(op),
+                hint_naming(call.toolset, call.schema_profile) as namer,
+            ):
+                result = await gates.handled(op, auth, call.target, input_obj, transport="mcp")
+        except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
+            return failed(await gates.handler_refusal(op, e, auth), request_work.ms_since(began))
+        elapsed_ms = request_work.ms_since(began)
+        mentor_hint = _mentor_hint(op.name, arguments, result, call.mcp_session_id, namer)
+        try:
+            response = await _success_response(call, result, elapsed_ms, idem, mentor_hint)
+        except ReplyBudgetTooSmallError as e:
+            return failed(e, elapsed_ms)
+    _record_success_telemetry(call, result)
+    _emit_success(op, arguments, elapsed_ms, request_id, result)
+    return response
 
 
 def _hold_tenant_slot(call: _AdmittedCall, slots: ExitStack) -> dict[str, Any] | None:
@@ -1144,13 +1175,10 @@ async def _idempotency_gate(
     if replay.hit is not None:
         stored = replay.hit.body
         # A cut answer is replayed as it was served, not trimmed (`_success_response`).
+        leaned = stored if served_cut(stored) else lean_result(stored, arguments)
+        leaned = keep_coverage(op.output_model, stored, leaned)
         cached = fit_for_assistant(
-            op.name,
-            keep_coverage(
-                op.output_model,
-                stored,
-                stored if served_cut(stored) else lean_result(stored, arguments),
-            ),
+            op.name, render_nexts(leaned, continuation_places(op.name), call.listing)
         )
         # Timed from the request's start, as a handler's run is.
         elapsed_ms = request_work.ms_since(request_work.request_began())
@@ -1400,6 +1428,24 @@ class _AdmittedCall:
     # The server stamped `run_id` (the session's run, or the run a decision claims), not
     # the caller.
     stamped_run: bool = False
+    # The connection's URL selectors, `?toolset=` and `?schema_profile=`.
+    toolset: str | None = None
+    schema_profile: str | None = None
+
+    def listing(self) -> Listing:
+        """What the call's connection can call: the continuations of its result name
+        these tools (`next_render.render_nexts`)."""
+        return mcp_listing(self.toolset, self.schema_profile)
+
+    def reads_by_address(self) -> bool:
+        """Whether the connection's listing tells the reader that a document hit without
+        `next` is read whole by its address, as the `loom_search` description does past
+        its first paragraph: a compact-shaped profile sends that paragraph alone
+        (`mcp_schemas.compact_description`), so its hits keep their `next`."""
+        from server.settings import settings
+
+        profile = resolve_schema_profile(self.schema_profile, settings.mcp_schema_profile)
+        return not compact_shapes(profile)
 
 
 async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
@@ -1477,7 +1523,12 @@ async def _namespace_tier_refusal(call: _AdmittedCall, traffic_class: str) -> di
             {
                 "content": [{"type": "text", "text": msg}],
                 "isError": True,
-                "structuredContent": {"error": msg, "code": "RATE_LIMITED", "retry_after_s": wait},
+                "structuredContent": {
+                    "error": msg,
+                    "code": "RATE_LIMITED",
+                    "retry_after_s": wait,
+                    "tier": rl.tier,
+                },
             },
         )
     return None

@@ -175,8 +175,13 @@ place when set.
 
 The setting settles trust, not reach. In the sandbox the egress proxy refuses a remote
 whose name resolves to a loopback, private or link-local address, whatever bundle is
-set, and no setting admits one. A forge on a private address therefore indexes only as an
-operator repository on a host that does not run the sandbox (see _Without the sandbox_).
+set, unless the name is in `LOOM_CODE_EGRESS_PRIVATE_HOSTS`. That setting lists the
+hostnames or IP literals of a forge or package registry on a private address (comma
+separated, no port or wildcard, matched exactly in any case; empty by default). A listed
+host may resolve to a loopback or private address, never a link-local or
+instance-metadata one, and the proxy connects to the address it resolved, as for any
+host. Listing a host accepts that a job's clone, fetch and dependency downloads reach
+that machine from the sandbox, on the proxy's ports only.
 
 `embed_exclude` (`LOOM_CODE_EMBED_EXCLUDE` for the scalar entry, and for a
 `LOOM_CODE_REPOS_JSON` entry without its own list) applies to configured entries only: a
@@ -195,7 +200,26 @@ card for such a file. The globs apply to chunks written after they change:
 
 An entry whose `git_remote` is a local path or `file://` mirror is known by its `repo`,
 which a page add of the same repository must match: name a mirror of a repository on a
-host other than GitHub as `host/owner/name` in `repo`.
+host other than GitHub as `host/owner/name` in `repo`. Its repository id is the id of
+that name where the remote is a path on the machine: one that starts, after any
+remote-helper prefix, with `/`, `~/`, `./`, `../`, `file://`, or one letter followed by
+`:` and a `/` or a `\`
+([how Loom reads a repository reference](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)).
+A relative path written with no leading `./`, such as `srv/git/acme/api.git`, is none
+of these: its text is read as `host/owner/name`, so the entry has the id of
+`srv/git/acme` whatever its `repo` is. Write the remote of a mirror with `./` or as an
+absolute path. The id of the name is the id a checkout of `host/owner/name` names, and
+for `owner/name` (letters, digits, `_` and `-`, and `.` in the name) the id of that
+repository on github.com. A `repo` that is neither has no id: one part, a host and one
+part such as `git.example/api`, or a `repo` that is itself written as a path on the
+machine. A first part that holds a `.` is read as a host, so `acme.team/api` is a host
+and one part and has no id. An
+entry with no id keeps no Markdown files as documents, the documents of a synced source
+on its trunk code namespace carry no `repo:<id>` tag of the entry, no memory and no run
+is joined to it, and `code.why`, `code.catch_up` and `code.draft_doc` answer it as a
+repository Loom does not index: name it `owner/name` or `host/owner/name`
+([rolling upgrades](../architecture/rolling-upgrades.md) says what an upgrade does with
+such an entry).
 
 `public` is read when `loom code init` first registers the namespace; editing it later
 does not change the join policy, which a maintainer changes with `code.repo.set_access`.
@@ -631,6 +655,22 @@ a pod's used bytes plus the most one other pod would hand it pass 80% of its dis
 tier stays above 3.5 hours for 8 hours. Start at `max(2, ceil(entries / 250))` workers pods.
 
 ClickHouse-only, and with the workers on a web pod, the leader runs every entry.
+
+### Shard groups
+
+By default the member pods form one pool, and every entry may land on any pod. To run
+entries on pods of their own, list them per group:
+
+- `LOOM_CODE_SHARD_GROUP_NAMESPACES` is a JSON object of group name to the code namespaces
+  it runs, for example `{"heavy": ["code-loom"]}`. It is the same on every process and
+  restart-only. A namespace no group lists is in the default group. A namespace in two groups
+  or a bad group name is refused at startup.
+- A pod serves one group, `LOOM_CODE_SHARD_GROUP` (empty is the default group). It runs the
+  entries its group lists that it wins by the rendezvous hash among the pods of that group,
+  so a group of one pod is a pin. Its presence rows are `code_shard_group/<group>/<host>`;
+  the default group keeps `code_shard/<host>`.
+
+Changing the list and restarting moves an entry to the pods of its new group.
 
 ## Compiler tier
 
@@ -1702,7 +1742,8 @@ instead (_On macOS_ below). On Linux:
   `/etc/hosts` or nsswitch, and no search domains, so a remote needs its full DNS name),
   refuses it unless **every** address
   is public (loopback, private ranges, link-local and the cloud metadata address are
-  refused, including when reached through a redirect or a `.gitmodules` URL) and
+  refused, including when reached through a redirect or a `.gitmodules` URL; a host in
+  `LOOM_CODE_EGRESS_PRIVATE_HOSTS` may also be loopback or private) and
   connects to the address it vetted. Plain HTTP has no route. One job holds at most 32
   tunnels at a time. A client inside the sandbox reaches the proxy through a local relay
   (its HTTPS proxy), which bridges at most 32 connections; one more waits until a bridge

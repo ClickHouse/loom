@@ -99,7 +99,6 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     mirror_synced,
     served,
-    shown,
     source_tag,
     source_tags,
 )
@@ -500,11 +499,12 @@ async def held_params_of(org: str, namespaces: Sequence[str]) -> dict[str, Any]:
         raise HoldsUnreadable(type(e).__name__) from e
 
 
-async def holds_version(org: str, namespace: str) -> int:
-    """The newest version of any of the namespace's legal holds, 0 with none: it moves
-    when a hold is placed, changed or released."""
+async def holds_version(org: str, namespaces: Sequence[str]) -> int:
+    """The newest version of any legal hold of `namespaces`, 0 with none, in one read: it
+    moves when a hold of any of them is placed, changed or released."""
     with sequential_reads():
-        return (await store.holds_versions([(org, namespace)])).get((org, namespace), 0)
+        found = await store.holds_versions([(org, namespace) for namespace in namespaces])
+    return max(found.values(), default=0)
 
 
 async def namespaces_with_active_holds(
@@ -943,7 +943,10 @@ async def _validated(
             continue
         src = sources.get(t.value)
         if src is None:
-            raise BadConfigError(f"no source {t.value!r} in {namespace!r}", reason="unknown_source")
+            raise BadConfigError(
+                f"no source {quoted_name(t.value)} in {quoted_name(namespace)}",
+                reason="unknown_source",
+            )
         if not holdable(src):
             raise BadConfigError(
                 "legal holds apply to a source whose copies live in the namespace or in its mirror",
@@ -960,7 +963,7 @@ async def _validated(
     found = await _addresses(org, namespace, [u for u in docs if u not in present])
     if missing := [u for u in docs if u not in present and found.get(u) is None]:
         raise BadConfigError(
-            f"no document {shown(missing[0])} in {namespace!r}",
+            f"no document {quoted_name(missing[0])} in {quoted_name(namespace)}",
             reason="unknown_document",
             missing=missing[:20],
         )
@@ -996,7 +999,7 @@ async def _stored_hold(org: str, namespace: str, hold_no: int) -> Hold:
     except Exception as e:  # an unread hold is refused, never read as none
         raise _unreadable(e) from e
     if hold is None:
-        raise NotFoundError(f"no legal hold {hold_label(hold_no)} in {namespace}")
+        raise NotFoundError(f"no legal hold {hold_label(hold_no)} in {quoted_name(namespace)}")
     return hold
 
 
@@ -1111,6 +1114,15 @@ def _conflict_key(hold: Hold) -> tuple[str, str]:
     return hold.namespace, hold.label if hold.hold_no else ""
 
 
+def _not_a_target(target: Target, hold: Hold) -> BadConfigError:
+    """The refusal of a target `hold` does not name: its kind, then its value as a quoted
+    name (a repository's value is its id)."""
+    return BadConfigError(
+        f"{target.kind} {quoted_name(target.value)} is not a target of {hold.label}",
+        reason="unknown_target",
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _Change:
     """A hold as an update leaves it, the targets it lets go, and those it adds as
@@ -1135,9 +1147,7 @@ async def _change(
         raise BadConfigError(f"{hold.label} was released; place a new hold", reason="hold_released")
     keys = {t.key() for t in hold.targets}
     if unknown := [t for t in remove if t.key() not in keys]:
-        raise BadConfigError(
-            f"{unknown[0].key()} is not a target of {hold.label}", reason="unknown_target"
-        )
+        raise _not_a_target(unknown[0], hold)
     gone = {t.key() for t in remove}
     kept = [t for t in hold.targets if t.key() not in gone]
     named = {k.key() for k in kept}
@@ -1599,9 +1609,7 @@ async def _if_removed(hold: Hold, raw: Sequence[HoldTargetInput]) -> list[str] |
     keys = {t.key() for t in hold.targets}
     asked = await _of_hold(hold.org, hold.namespace, hold, _targets(raw))
     if unknown := [t for t in asked if t.key() not in keys]:
-        raise BadConfigError(
-            f"{unknown[0].key()} is not a target of {hold.label}", reason="unknown_target"
-        )
+        raise _not_a_target(unknown[0], hold)
     return sorted({target_key(t) for t in asked})
 
 

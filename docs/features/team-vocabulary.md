@@ -1,0 +1,99 @@
+---
+seo:
+  description: Give a namespace's ontology terms usage notes, code refs checked against the code index, aliases and a transitive flag.
+---
+
+# Team vocabulary
+
+A namespace's team vocabulary is its ontology entries (entity types, relations and attributes) with what a team knows about each word: usage notes, the code that implements it, other spellings, and for a relation whether it is transitive. This page covers the fields, the code ref grammar, who sees which refs, the `loom ontology` command and the refusals. How the entries are stored and compared is in [team vocabulary internals](../architecture/team-vocabulary.md).
+
+## Terms and fields
+
+`namespace.register_ontology` (admin) writes a term; `namespace.list_ontology` (viewer) lists them. A term is one entry `(kind, name)`. Beside its description, cardinality and relation fields ([entity graph](entity-graph.md#entity-types), [relation registry](../architecture/links.md#relation-registry)), it carries:
+
+| Field         | Kinds                    | Holds                                                                                                        |
+| ------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `usage_notes` | every kind               | operational facts, at most 300 characters: units, canonical filters, the other sense of the word             |
+| `code_refs`   | every kind               | at most 8 refs to the code that implements the term, each checked against the code index (below)             |
+| `aliases`     | entity type and relation | other spellings, at most 16; an attribute takes none                                                         |
+| `transitive`  | relation                 | `A r B` and `B r C` imply `A r C`, for a walk that follows one relation; a flag on any other kind is refused |
+
+Each field left out (`null`) keeps the stored value, so a write that changes a term's status alone keeps its notes, refs, aliases and flag. `usage_notes: ""` clears the notes, and `code_refs: []` clears the refs the writer can read. `description` and `status` are replaced by what is sent, as before, and an omitted `status` is `accepted`.
+
+Write facts, not instructions: "Excludes test accounts (`is_test`)." tells a reader what a number means; "Always filter test accounts." is a rule, which belongs in the namespace's instructions.
+
+A description holds at most 4000 characters. A stored one longer than that, written before the bound, is accepted back unchanged, so retiring or restoring such a term never fails; only a new or changed description is held to the bound. The extraction prompt shows an entity type's first 160 characters.
+
+A term retired while it was never accepted (a pending term retired, never a seed relation) is served `rejected: true`. Restoring it brings it back as pending, so extraction does not read it unreviewed; any other retired term comes back accepted.
+
+## Code refs
+
+A ref is `<repo>:<path>#<Symbol>`:
+
+- `<repo>` names a configured repository in any form `--repo` takes: `owner/name`, a git remote, `repo:<id>` or a code namespace. Leave it out when the namespace has exactly one repository, counting its own repository, the document repository of its anchor rules and those the refs of its terms that are not retired already point at, and you can read it. Otherwise the refusal lists the namespace's repositories you can read.
+- `<path>` is the file from the repository root. It holds no `:` and never leaves the repository (`..`, a leading `/`).
+- `#<Symbol>` is a qualified or bare name the file defines (`Customer`, `Customer.save`, `ns::Thing`). Leave it out to refer to the whole file.
+
+The server checks each new ref against the index of a repository the caller can read: the repository must be indexed, the path must be in the index at its head, and the symbol must name one definition in that file. A ref equal to one the term stores is kept as stored and not checked again, so a term stays editable after its code moved.
+
+A ref is stored in id form, `<repo_id>:<path>[#<Symbol>]`, which survives a repository rename, and served in display form, `<owner/name>:<path>[#<Symbol>]`. `namespace.list_ontology` serves both, in the same order: `code_refs` and `code_refs_declared`. Send a ref you keep back in its id form: two configured repositories can share an owner/name.
+
+### Who sees which refs
+
+A reader sees only the refs in repositories they can read. The others are counted in `code_refs_hidden` and never named. A write never changes the refs its writer cannot read: they are kept, and they count toward the 8. A repository you cannot read is refused with the words of an unknown one, so a refusal never confirms that it exists. When the repository registry cannot be read, every ref is counted as hidden.
+
+## Finding a term by name
+
+`namespace.list_ontology` with `names` (at most 50) keeps the terms whose name or alias matches one of them with case, `-`, `_`, spaces, CamelCase and plurals folded ([the comparison](../architecture/team-vocabulary.md#the-comparison-space)). `Customers`, `customer` and `CUSTOMER` all find `customer`, and `user IDs` finds `user_id`. It is a filter: two terms of one kind that fold alike (a retired `customers` beside an accepted `customer`) are both listed.
+
+The same comparison keeps two accepted terms from sharing a word: a new term's name, the name of a term never accepted when it is accepted, or an alias sent, that folds as another accepted term's name or alias, of any kind, is refused. A write that stores a term retired is not checked, so a draft is rejected whatever its name, and neither is a retire or a restore of a term accepted before, so a collision stored earlier never blocks one.
+
+## The `loom ontology` command
+
+```bash
+loom ontology list --namespace billing
+loom ontology show customer --namespace billing
+loom ontology set customer --usage-notes "Excludes test accounts (is_test)." \
+    --add-code-ref acme/billing:models/customer.py#Customer --namespace billing
+loom ontology retire customer --namespace billing --apply
+loom ontology restore customer --namespace billing --apply
+```
+
+- `list` prints `KIND NAME STATUS REFS`: the kind as `--kind` takes it, the status as `accepted`, `pending`, `retired`, or `rejected` for a retired term never accepted, and the refs you can read with the hidden ones counted (`3 (+1 hidden)`). Without `--status` it lists every status; `--status retired` (or `--retired`) sends the wire's `tombstoned`.
+- `show NAME` prints every field of one term; `NAME` may be `kind/name`.
+- `set NAME` prints a field diff and sends nothing without `--apply`. It sends the stored description, cardinality and status back unless a flag changes them, so editing a pending term's notes keeps it pending. `--code-ref` and `--alias` replace a list, `--add-...` and `--remove-...` change the stored one, and `--no-code-refs` and `--no-aliases` clear it. A name no term has adds an entity type, accepted unless `--status` says otherwise; the dry run says so and names stored terms close to the name.
+- `retire` and `restore` change the status alone. Retiring a pending term rejects it, and restoring a rejected term brings it back as pending, with the command that accepts it.
+
+A name is resolved as the list's `names` filter compares it. Where several terms of one kind answer, the command takes the one stored under the name as written, else the accepted one, else the latest, and names the others on standard error. Without `--kind`, a name of one kind takes that kind, and a name of two kinds needs `--kind`. Exit codes: 0 done (a dry run included), 1 refused or not applied by the server, or no term has the name, 2 a usage error.
+
+## Refusals
+
+Every refusal of `namespace.register_ontology` is 422 `VALIDATION_FAILED` with `detail.reason`, and a message that starts "Not registered: ", names the term or ref, says why and what to do. A ref refusal's detail also carries its parts: `index` (1-based), `text`, `path`, `symbol`, and per reason `repo`, `head`, `names`, `readable` or `candidates`.
+
+| Reason                     | When                                                                                                                        |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `ref_syntax`               | the ref does not parse; `detail.detail` is `empty`, `no_path`, `colon_in_path`, `hash_in_symbol` or `path_escape`           |
+| `ref_repository_required`  | the ref names no repository, and the namespace has none, several, or one you cannot read; `readable` lists those you can    |
+| `ref_repository_unknown`   | no repository of that name you can read                                                                                     |
+| `ref_repository_ambiguous` | an `owner/name` names several repositories you can read; `candidates` lists each as `repo:<id>` with its remote             |
+| `ref_not_indexed`          | the repository is configured but has no index yet                                                                           |
+| `ref_path_missing`         | the path is not in the index at its head                                                                                    |
+| `ref_symbol_missing`       | the file defines no such symbol; `names` holds up to 5 close names it defines                                               |
+| `ref_symbol_ambiguous`     | the name matches several definitions in the file; `names` holds their qualified names                                       |
+| `code_refs_max`            | the term would hold more than 8 refs, hidden ones counted                                                                   |
+| `transitive_on_kind`       | `transitive` on a kind other than a relation                                                                                |
+| `aliases_on_attribute`     | `aliases` on an attribute                                                                                                   |
+| `relation_fields_on_kind`  | a relation field other than `aliases` on another kind                                                                       |
+| `alias_taken`              | an alias sent, or a checked name (above), folds as another accepted term's name or alias; `other` and `other_kind` name it  |
+| `name_taken`               | a checked name (above) folds as another accepted term's name, of any kind; the message names the commands to edit or retire |
+| `description_too_long`     | a new or changed description over 4000 characters                                                                           |
+
+A write of `usage_notes`, `code_refs`, `transitive` or an entity type's `aliases` while a replica of an earlier build serves answers 503 `OVERLOADED` with `reason: "rollout_incomplete"`, and nothing is written ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules)).
+
+## Related
+
+- [Team vocabulary internals](../architecture/team-vocabulary.md)
+- [Entity graph](entity-graph.md#entity-types)
+- [Relation registry](../architecture/links.md#relation-registry)
+- [`namespace` operations](../reference/operations/namespace.md)
+- [CLI reference](../reference/cli.md)

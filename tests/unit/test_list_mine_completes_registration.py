@@ -233,3 +233,22 @@ async def test_an_unread_grant_check_answers_none_and_notes_it(
     ch = _CH([], [_owned("rae-team")], held=RuntimeError("down"))
     assert await _completes(monkeypatch, ch, _auth()) == []
     assert "namespace.list_mine: owners_unread (RuntimeError)" in degradations.current()
+
+
+@pytest.mark.asyncio
+async def test_with_sign_in_off_no_namespace_is_offered_to_complete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a call without a token is offered a namespace to complete, which
+    `namespace.get` never offers it: a single-user server's first write already grants its
+    one user admin, so the namespace is among the rows."""
+    import server.auth.context as ctx
+
+    ch = _CH([], [_owned("coding", owner="you")])
+    monkeypatch.setattr(ctx, "current_auth", lambda: None)
+    monkeypatch.setattr(membership, "get_client", lambda: ch)
+    monkeypatch.setattr(ns_mod, "get_client", lambda: ch)
+    out = await membership.handle_namespace_list_mine(
+        NamespaceListMineInput(org=ORG, subject="you")
+    )
+    assert out.completes_registration == []

@@ -234,6 +234,7 @@ def test_a_snapshot_of_star_is_admitted() -> None:
         "knowledge.source.worker.put",
         "knowledge.source.worker.stored",
         "knowledge.source.worker.commit",
+        "knowledge.source.worker.renew",
     ],
 )
 def test_a_worker_turn_on_a_source_under_star_puts_stores_and_commits(name: str) -> None:

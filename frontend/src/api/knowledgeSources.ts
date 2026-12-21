@@ -7,6 +7,7 @@ import type {
   AccessRule,
   CapabilityKey,
   EffectiveRetention,
+  HeldAnswer,
   KnowledgeSourceAddResult,
   KnowledgeSourceChannel,
   KnowledgeSourceCheckResult,
@@ -16,6 +17,7 @@ import type {
   KnowledgeSourceList,
   KnowledgeSourcePauseResult,
   KnowledgeSourceProbe,
+  KnowledgeSourceRateBudget,
   KnowledgeSourceRemoveResult,
   RemovalAsk,
   RemovalReason,
@@ -29,6 +31,7 @@ import type {
   WouldDelete,
 } from "../lib/knowledgeSources";
 import type { RuleInput } from "../lib/sourceRules";
+import type { SourceLifecycle } from "../lib/sourceArchive";
 import { sourceAddBody } from "../lib/knowledgeSources";
 
 // Namespace-scoped requests; the server authorizes each source-management action.
@@ -60,6 +63,12 @@ export interface KnowledgeSourceUpdateChanges {
   /** A slack source: a new backfill window in days; a wider one needs `members_notified`,
    *  as its notice changes. */
   backfill_days?: number;
+  /** A slack source: the followed channels whose notice the person posted, at most
+   *  MAX_CONFIRM_CHANNELS, with `members_notified` and nothing else. */
+  confirm_channels?: string[];
+  /** With `confirm_channels`: the SHA-256 of the notice the person posted; a notice that
+   *  changed since is refused `notice_changed`, with the new one. */
+  expected_notice_sha256?: string;
   /** A recording source: whether citations carry the Zoom share link. Turning them on
    *  needs `confirm`; without it the server answers CONFIRM_REQUIRED with the transcripts
    *  that would carry one. */
@@ -72,7 +81,24 @@ export interface KnowledgeSourceUpdateChanges {
   confirm?: string;
   /** A shared source of a native kind: the options to set; one not sent stays as stored. */
   kind_options?: KnowledgeSourceKindOptions;
+  /** The card's archive date, YYYY-MM-DD; "" clears it. Sent apart from any other change. */
+  archived_on?: string;
+  /** The sources that replace it: a name in this place, or namespace/name; [] clears them. */
+  preferred_sources?: string[];
+  /** A namespace admin's declared upstream rate, sent with no other change (beside
+   *  `paused` for a source assigned to a worker); {} clears it. */
+  rate_budget?: Partial<KnowledgeSourceRateBudget>;
+  /** A namespace admin's secret policy, sent with no other change but
+   *  `secret_allow_patterns`: "" follows the deployment default. */
+  secret_policy?: SecretPolicy;
+  /** RE2 patterns of identifiers that look like credentials and are kept as written;
+   *  [] clears them. Sent with no other change but `secret_policy`. */
+  secret_allow_patterns?: string[];
 }
+
+/** What a source's document writes do with a credential-shaped value; "" follows the
+ *  deployment default. */
+export type SecretPolicy = "" | "redact" | "hold" | "refuse";
 
 export interface KnowledgeSourceUpdateResult {
   name: string;
@@ -93,6 +119,10 @@ export interface KnowledgeSourceUpdateResult {
   /** A shared source of a native kind: its options and author-tagged types as stored. */
   kind_options?: KnowledgeSourceKindOptions | null;
   author_tag_types?: string[] | null;
+  /** A confirmation: the channels whose reading it started. */
+  confirmed?: string[];
+  /** A card change: the card as stored, here only its archive. */
+  card?: { lifecycle?: SourceLifecycle | null } | null;
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }
@@ -131,6 +161,29 @@ export async function inspectKnowledgeSource(
   opts: RequestOpts = {},
 ): Promise<KnowledgeSourceDetail> {
   return post("/v1/knowledge.source.inspect", { org: id.org, namespace: id.namespace, name }, opts.signal);
+}
+
+/** Whether a person reads an item, and why, as reason codes only: the answer holds no title,
+ *  text or count. */
+export interface AccessExplanation {
+  reads: boolean;
+  codes: string[];
+  ignored_args?: string[] | null;
+}
+
+/** Why `principal` (an email or a sign-in subject) can or cannot read `item` (its address as
+ *  its source names it) in the place. */
+export async function explainAccess(
+  id: Ns,
+  item: string,
+  principal: string,
+  opts: RequestOpts = {},
+): Promise<AccessExplanation> {
+  return post<AccessExplanation>(
+    "/v1/knowledge.access.explain",
+    { org: id.org, namespace: id.namespace, item, principal },
+    opts.signal,
+  );
 }
 
 /** `dryRun` probes the credential and stores nothing. */
@@ -276,6 +329,22 @@ export function setSourceRules(id: Ns, name: string, body: SetRulesBody): Promis
   return post("/v1/knowledge.source.set_rules", { ...body, org: id.org, namespace: id.namespace, name });
 }
 
+/** Lists a source's held values (`cursor`: the last answer's `next_cursor`), or
+ *  releases or purges the one `item_id` names; `confirm` is the item id again, without
+ *  which the server describes the item and changes nothing. Not idempotent. */
+export function knowledgeSourceHeld(
+  id: Ns,
+  name: string,
+  body: { action?: "list" | "release" | "purge"; item_id?: string; confirm?: string; cursor?: string },
+  opts: RequestOpts = {},
+): Promise<HeldAnswer> {
+  return post<HeldAnswer>(
+    "/v1/knowledge.source.held",
+    { ...body, org: id.org, namespace: id.namespace, name },
+    opts.signal,
+  );
+}
+
 /** Changes a source's exclusion list: `add` excludes the documents at these addresses,
  *  retiring their copies, and `remove` lets excluded documents back in. Each address is a
  *  document's `source_uri`. Not idempotent: a failed call may have written the list. */
@@ -394,11 +463,22 @@ export interface SourceAssignment {
   items: { id: string }[];
   max_documents: number;
   paused: boolean;
+  /** Who reads the copies: `namespace`, every reader of the namespace; `mirrored`, the
+   *  readers each upload's access list names. Left out, a held source keeps its own;
+   *  another switches it, and a switch to `namespace` needs `preview_sha256`. */
+  access?: "namespace" | "mirrored";
+  /** With `mirrored`: seconds a copy's list is trusted after the worker read it; left
+   *  out, the deployment's default. */
+  permission_lag_bound_s?: number;
+  /** The `preview_sha256` of this assignment's preview: confirms a switch to
+   *  `namespace`, which widens who reads the copies. */
+  preview_sha256?: string;
 }
 
 /** What an assignment would do: whether it makes or changes the source, who reads the
  *  copies, whether a copy is stored, whether later matches are included and how many
- *  items it names. */
+ *  items it names. A mirrored plan also answers the deployment's limits on its bound,
+ *  0 otherwise and from a server that does not send them. */
 export interface AssignmentPreview {
   name: string;
   source_id: string;
@@ -408,6 +488,19 @@ export interface AssignmentPreview {
   stores_copy: boolean;
   includes_later_matches: boolean;
   item_count: number;
+  permission_lag_bound_min_s?: number;
+  permission_lag_bound_max_s?: number;
+  permission_lag_bound_default_s?: number;
+  /** A switch of a held source's access: `narrow` (namespace to mirrored) or `widen`
+   *  (mirrored to namespace), "" for none; then the copies the source holds now, of a
+   *  mirrored source's those whose list is past its bound, and for a widening the live
+   *  grants on the namespace and the `preview_sha256` that confirms it. Absent from an
+   *  older server. */
+  switch?: "" | "narrow" | "widen";
+  copies?: number;
+  access_stale?: number;
+  readers?: number;
+  preview_sha256?: string;
 }
 
 export interface AssignmentSaved {
@@ -415,6 +508,8 @@ export interface AssignmentSaved {
   source_id: string;
   created: boolean;
   changed: boolean;
+  /** How the call switched who reads the copies; "" for no switch. */
+  switch?: "" | "narrow" | "widen";
 }
 
 /** Preview an assignment with the assignment's own checks; nothing is written. */
@@ -428,6 +523,13 @@ export function previewAssignment(
     { org: id.org, namespace: id.namespace, ...assignment },
     opts.signal,
   );
+}
+
+/** Whether every live process stores and checks a mirrored source's access lists
+ *  (`ops.capabilities`' `access_lists`): until then no source is assigned as mirrored. */
+export async function accessListsEnforced(signal?: AbortSignal): Promise<boolean> {
+  const out = await post<{ access_lists?: string }>("/v1/ops.capabilities", {}, signal);
+  return out.access_lists === "enforced";
 }
 
 /** Send a source's whole assignment; only the subject that assigned it is answered. */

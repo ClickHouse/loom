@@ -11,7 +11,6 @@ import httpx
 import pytest
 
 from server.clients import gdrive, linear, notion, slack
-from server.clients._checked_access import CheckedAccess
 from server.clients.upstream_draw import DrawScope
 from server.core.errors import AuthInsufficientError
 from server.knowledge.app import connected_accounts, read_item, source_sync
@@ -20,6 +19,7 @@ from server.knowledge.app.read_item import ItemRead, ReadOptions, ReadUnavailabl
 from server.knowledge.domain import access_list
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from tests.unit.connected_account_fake import checked, connect
 from tests.unit.slack_fake import TEAM, TOKEN, FakeSlack, refused
 
 CHANNEL = "C0123ABCD"
@@ -547,7 +547,7 @@ async def test_a_mirrored_file_reads_its_current_list(monkeypatch: pytest.Monkey
     permissions = [{"type": "user", "role": "reader", "emailAddress": "bob@example.com"}]
     calls = _gdrive(monkeypatch, _FILE, permissions)
     got = await native.gdrive_file_item(
-        _mirrored(), "", _opts(upstream_id=FILE_ID, credential=_checked())
+        _mirrored(), "", _opts(upstream_id=FILE_ID, credential=checked())
     )
     assert isinstance(got, ItemRead)
     assert (got.state, got.title, got.revision) == ("present", "Plan", _FILE["modifiedTime"])
@@ -560,7 +560,7 @@ async def test_a_file_whose_list_the_store_withholds_reads_unread(
 ) -> None:
     _gdrive(monkeypatch, _FILE, None)
     got = await native.gdrive_file_item(
-        _mirrored(), "", _opts(upstream_id=FILE_ID, credential=_checked())
+        _mirrored(), "", _opts(upstream_id=FILE_ID, credential=checked())
     )
     assert isinstance(got, ItemRead) and got.access == access_list.UNREAD
 
@@ -570,7 +570,7 @@ async def test_a_namespace_files_list_is_not_read(monkeypatch: pytest.MonkeyPatc
     got = await native.gdrive_file_item(
         _source("gdrive"),
         "",
-        _opts(text=True, upstream_id=FILE_ID, credential=_checked(), stored_revision="old"),
+        _opts(text=True, upstream_id=FILE_ID, credential=checked(), stored_revision="old"),
     )
     assert isinstance(got, ItemRead)
     assert (got.access, got.text) == (None, "Current text.")
@@ -597,7 +597,7 @@ async def test_a_file_whose_export_fails_keeps_its_state(
     got = await native.gdrive_file_item(
         _mirrored(),
         "",
-        _opts(text=True, upstream_id=FILE_ID, credential=_checked(), stored_revision="old"),
+        _opts(text=True, upstream_id=FILE_ID, credential=checked(), stored_revision="old"),
     )
     assert isinstance(got, ItemRead)
     assert (got.state, got.revision, got.title, got.text) == (
@@ -628,7 +628,7 @@ async def test_a_gdrive_file_state(
 ) -> None:
     _gdrive(monkeypatch, meta)
     got = await native.gdrive_file_item(
-        _source("gdrive"), "", _opts(upstream_id=FILE_ID, credential=_checked())
+        _source("gdrive"), "", _opts(upstream_id=FILE_ID, credential=checked())
     )
     assert got == expected
 
@@ -636,39 +636,19 @@ async def test_a_gdrive_file_state(
 async def test_a_copy_with_no_file_id_reads_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _gdrive(monkeypatch, _FILE)
     got = await native.gdrive_file_item(
-        _source("gdrive"), "", _opts(upstream_id="", credential=_checked())
+        _source("gdrive"), "", _opts(upstream_id="", credential=checked())
     )
     assert got == ItemRead(state="unknown") and calls == []
 
 
-def _checked() -> CheckedAccess:
-    """A checked-out account's access, which the reader hands to the client as it is."""
-
-    async def valid() -> None:
-        return None
-
-    return CheckedAccess(
-        "token-acme", kind="gdrive", deadline=time.monotonic() + 60, validate=valid
-    )
-
-
 # --- a connected account -----------------------------------------------------------------
-
-
-class _Authority:
-    """A person's connected account, checked out for each read."""
-
-    def __init__(self, src: KnowledgeSource) -> None:
-        self.source = src
-
-    async def run(self, call: Any) -> Any:
-        return await call(_checked())
 
 
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
         (AuthInsufficientError("the account no longer holds"), ReadUnavailable("credential")),
+        (connected_accounts.unavailable(), ReadUnavailable("credential")),
         (TimeoutError("connected checkout expired"), ReadUnavailable("deadline")),
     ],
 )
@@ -690,11 +670,7 @@ async def test_an_account_that_fails_during_the_text_call_fails_the_read(
         "notion": _notion(monkeypatch, _PAGE, error),
         "gdrive": _gdrive(monkeypatch, _FILE, export=error),
     }[kind]
-
-    async def resolve(org: str, namespace: str, name: str, **kw: Any) -> _Authority:
-        return _Authority(src)
-
-    monkeypatch.setattr(connected_accounts, "resolve", resolve)
+    connect(monkeypatch, src)
     entry = read_item.reader_for(kind)
     assert entry is not None
     opts = _opts(text=True, upstream_id=upstream_id, stored_revision="old", credential=None)

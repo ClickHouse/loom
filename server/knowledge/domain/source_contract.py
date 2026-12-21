@@ -3,12 +3,14 @@ get (docs/architecture/source-contract.md). Pure: no I/O and no settings; caller
 bounds they read.
 
 A capability word is proven only by a qualification report run against the source's
-current spec digest. No report, an unreadable one or one for another digest proves
-nothing, so no word a reader merely declares lifts its mode.
+current spec digest, or for a native kind by its release (`native_proof`). No report, an
+unreadable one or one for another digest proves nothing, so no word a reader merely
+declares lifts its mode.
 """
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -52,7 +54,9 @@ class WordState:
     proven: bool
     proven_at: datetime | None  # the proving report's run; None when unproven
     # '' when proven or not declared; else no_report, unreadable, other_digest,
-    # not_claimed or failed:<rule>; partial when proven with a limit
+    # not_claimed, failed:<rule>, live_pending (an offline report only) or
+    # no_release_proof (a native kind's release does not prove it); partial when proven
+    # with a limit
     reason: str = ""
 
 
@@ -237,19 +241,29 @@ def tighter_bounds(spec: LagBounds, admin: Mapping[ClockName, int]) -> LagBounds
     )
 
 
+def content_bound_s(interval_s: int, factor: float) -> int:
+    """Seconds past which a source's last sync is behind: its sync interval times
+    `knowledge_source_age_objective_factor`, rounded up (after rounding away float noise,
+    so 900 x 1.1 is 990). A read's coverage, the card's state and its content clock all
+    read this bound."""
+    return math.ceil(round(interval_s * factor, 6))
+
+
 def default_bounds(
     *,
     sync_interval_s: int,
+    content_factor: float,
     acl_stale_s: int,
     deletion_max_s: int,
     worker_withhold_s: int,
     worker: bool,
 ) -> LagBounds:
-    """Content: three sync intervals. Permissions and discoverability: the access
+    """Content: the sync interval times `knowledge_source_age_objective_factor`
+    (`content_factor`, `content_bound_s`). Permissions and discoverability: the access
     listing's stale bound. Deletion: the deployment maximum, or for a worker source its
     copies' withhold bound."""
     return LagBounds(
-        content_s=3 * sync_interval_s,
+        content_s=content_bound_s(sync_interval_s, content_factor),
         permissions_s=acl_stale_s,
         discoverability_s=acl_stale_s,
         deletion_s=worker_withhold_s if worker else deletion_max_s,

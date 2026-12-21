@@ -48,9 +48,18 @@ Reads take no lease: they read `FINAL`.
   address under `repo-doc:<id>:`, live or deleted, whatever its tags. It goes by the
   address alone: a source's document that links the repository carries its `repo:<id>`
   tag too, and no repository target holds it. A target names the repository by its
-  `repo:<id>` tag, its 10-hex id or its git remote, and is stored as the id;
+  `repo:<id>` tag, its 10-hex id or its git remote where that names a host, an owner
+  and a name, and is stored as the id;
   `place` refuses one with no document of the namespace (`detail.reason`
   `unknown_repository`).
+
+A refusal that names a target's value (`detail.reason` `unknown_source`,
+`unknown_document` or `unknown_target`) writes it as a quoted name, whole between single
+quotes with its escapes or as `(name not shown)`, by
+[the rule for a name in an error text](../reference/errors.md#the-error-envelope-over-http).
+A refusal of a `knowledge.legal_hold.*` op that names the namespace writes it by the same
+rule. A `hold_id` string that does not read as a hold's id is refused with
+`a legal hold id is H-<number>, where the number is at least 1, has no leading zero and has at most nine digits`.
 
 Coverage reads the head row of each address (`loom.documents FINAL` in SQL,
 `argMax(tags, version)` in Python), never an older version. `loom.documents` keeps one
@@ -94,8 +103,9 @@ read reaches a mirror.
 ## Three layers
 
 1. **The ops refuse up front.** `knowledge.delete`, `knowledge.bulk_delete`,
-   `knowledge.move` and `knowledge.source.exclude` call `assert_not_held` before they
-   write, and answer 423 `LEGAL_HOLD`. A bulk delete or a move with any held document
+   `knowledge.move`, `knowledge.source.exclude` and a `knowledge.source.held` purge,
+   which deletes a document's versions below its rewrite, call `assert_not_held` before
+   they write, and answer 423 `LEGAL_HOLD`. A bulk delete or a move with any held document
    writes nothing, and its `detail.held` names every held address of the call, in the
    namespace `detail.namespace` names (a move's destination for a deleted document
    there). A namespace admin's refusal names the holds (`detail.hold_ids`); anyone
@@ -403,19 +413,20 @@ reaches namespaces whose holds the caller may not read, so both count only the o
 each document, and a release's `would_run.erasures` names the erasures it lets finish.
 
 **The release.** The release leg (`hold_release.run_pass`) walks every namespace with a
-waiting row too. `hold_waits.run_released` reads the waiting rows no active hold covers
-and runs, per erasure and page, the erasure's release runner (`RELEASE_RUNNERS`, one per
-scope type): the document steps again under the `include` filter of exactly those
-documents, then their residue per address (`census.document_residue`). The index is
-rebuilt once per call when any released document had vectors. A page whose documents
-overflow one filter runs as two halves, down to one document. A finished row is written
-`done`, with one `erasure.hold_wait.finished` audit row (an address hash, no user id); a
-document left, or a runner that fails, stays `waiting` for the next pass. A stopped pass
-writes nothing more, since another replica may hold the worker by then: the rows it
-finished stay `waiting`, and the next pass runs them again, deleting nothing new and
-finding no residue, then writes them `done` once. Done rows are
-deleted 90 days after they finished, every version at or below the `done` one, never by
-TTL: a TTL could leave an older `waiting` version for `FINAL`.
+waiting row too. `hold_waits.run_released` reads the waiting rows no active hold covers and
+runs, per erasure and page, the erasure's release runner (`RELEASE_RUNNERS`, one per scope
+type): the document steps again under the `include` filter of exactly those documents, their
+namespace's removal from a `loom authority migrate` pre-copy under the ClickHouse authority
+([authority migration](authority-migration.md)), then their residue per address
+(`census.document_residue`). The index is rebuilt once per call when any released document
+had vectors. A page whose documents overflow one filter runs as two halves, down to one
+document. A finished row is written `done`, with one `erasure.hold_wait.finished` audit row
+(an address hash, no user id); a document left, or a runner that fails, stays `waiting` for
+the next pass. A stopped pass writes nothing more, since another replica may hold the worker
+by then: the rows it finished stay `waiting`, and the next pass runs them again, deleting
+nothing new and finding no residue, then writes them `done` once. Done rows are deleted 90
+days after they finished, every version at or below the `done` one, never by TTL: a TTL
+could leave an older `waiting` version for `FINAL`.
 
 **Requests and removals.** An `erasure.request` whose scope holds a held document waits
 until every server runs `HOLD_WAITS_MIGRATION` (503 `OVERLOADED`), and an unreadable hold

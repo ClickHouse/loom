@@ -1,13 +1,15 @@
 """Schema checks under the Postgres authority, against Postgres on a database of the test's
 own (LOOM_PG_DSN) and the ClickHouse the run names: concurrent sets at one below the
 ceiling attach exactly one target; a set beside a namespace erasure answers 503 and then
-reads it, writing nothing, and a set the erasure waits on is deleted by it; the user step
-rewrites only the user's definitions, which the residue counts by actor; a detach deletes
-the row; and the first boot's step copies each attached target's newest ClickHouse
-definition, resuming after a stop, also from a page that ends on a key Postgres cannot
-store, leaving a definition Postgres cannot store and every ClickHouse row in place, so the
-definitions and the list read from Postgres answer what the ClickHouse authority's reads
-answer (server/knowledge/store/pg_schema_checks.py,
+reads it, writing nothing, and a set the erasure waits on is deleted by it; while a user
+erasure is open a set reads the caller's spellings in the directory on its own connection,
+so a pool of one serves it, and refuses with 422 when one of them is erased or the
+directory cannot be read; the user step rewrites only the user's definitions, which the
+residue counts by actor; a detach deletes the row; and the first boot's step copies each
+attached target's newest ClickHouse definition, resuming after a stop, also from a page
+that ends on a key Postgres cannot store, leaving a definition Postgres cannot store and
+every ClickHouse row in place, so the definitions and the list read from Postgres answer
+what the ClickHouse authority's reads answer (server/knowledge/store/pg_schema_checks.py,
 server/knowledge/app/schema_checks_boot.py)."""
 
 from __future__ import annotations
@@ -236,6 +238,66 @@ async def test_a_set_the_namespace_erasure_waits_on_is_deleted_by_it(
     assert (await steps_pg.pg_residue(org, "namespace", NS))["pg:loom.knowledge_schema_checks"] == 0
 
 
+async def _open_user_erasure(org: str, user: str) -> None:
+    await pg.execute(
+        "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, requested_at, "
+        "requester) VALUES ($1, $2, 'user_id', $3, now(), 'ops')",
+        org,
+        uuid.uuid4(),
+        user,
+    )
+
+
+async def _on_own_session(dsn: str, sql: str, *args: Any) -> None:
+    """`sql` on a session outside the pool, as an operator changes the directory."""
+    conn = await asyncpg.connect(dsn)
+    try:
+        await conn.execute(sql, *args)
+    finally:
+        await conn.close()
+
+
+async def test_a_set_reads_the_caller_s_spellings_on_its_own_connection(
+    world: dict[str, Any], dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a user erasure open, the set reads the directory under its locks. With one
+    pooled connection, a read on a second one would wait for the turn's and refuse the
+    set: here another person's erasure lets it write, and the caller's erased address,
+    which only the directory ties to `bo`, refuses the next."""
+    org = world["org"]
+    monkeypatch.setattr(settings, "pg_pool_min_size", 1)
+    monkeypatch.setattr(settings, "pg_pool_max_size", 1)
+    await pg.close_pool()
+    await _on_own_session(
+        dsn,
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email) "
+        "VALUES ($1, 'bo-home', 'bo', 'Bo@Example.com')",
+        org,
+    )
+    await _open_user_erasure(org, "ana")
+
+    assert (await _set(org, "k")).changed
+
+    await _open_user_erasure(org, "BO@example.com")
+    with pytest.raises(ValidationError, match="an erasure reached"):
+        await _set(org, "k2")
+    assert [r["target_key"] for r in await _definitions(org)] == ["k"]
+
+
+async def test_an_unreadable_directory_refuses_the_set(world: dict[str, Any], dsn: str) -> None:
+    """The failed read ends the set's transaction: 422, as an erasure answers, and
+    nothing written."""
+    org = world["org"]
+    await _open_user_erasure(org, "ana")
+    await _on_own_session(dsn, "ALTER TABLE loom.namespaces RENAME TO namespaces_away")
+    try:
+        with pytest.raises(ValidationError, match="an erasure reached"):
+            await _set(org, "k")
+    finally:
+        await _on_own_session(dsn, "ALTER TABLE loom.namespaces_away RENAME TO namespaces")
+    assert await _definitions(org) == []
+
+
 async def test_the_user_step_rewrites_only_the_user_s_definitions_and_the_residue_counts_them(
     world: dict[str, Any],
 ) -> None:
@@ -255,6 +317,9 @@ async def test_the_user_step_rewrites_only_the_user_s_definitions_and_the_residu
     )
     before = datetime.now(UTC) - timedelta(minutes=1)
     user = await steps_pg.pg_residue(org, "user_id", "bo", spellings=["bo"])
+    assert user["pg:loom.knowledge_schema_checks"] == 2
+    # A user id Postgres cannot store is counted through the user's other spellings.
+    user = await steps_pg.pg_residue(org, "user_id", "bo\x00", spellings=["bo\x00", "Bo"])
     assert user["pg:loom.knowledge_schema_checks"] == 2
     namespace = await steps_pg.pg_residue(org, "namespace", NS)
     assert namespace["pg:loom.knowledge_schema_checks"] == 3

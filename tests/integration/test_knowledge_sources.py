@@ -128,13 +128,16 @@ def test_a_listed_source_states_who_reads_its_copies(
     )
     assert seen.status_code == 200, seen.text
     # A shared-credential source of folders: every reader of the namespace reads every
-    # copy, and a later pass brings in what the folders then hold.
+    # copy, and a later pass brings in what the folders then hold. It is not mirrored, so
+    # no access list's age bounds a read.
     assert entry["access_rule"] == {
         "reader_policy": "collection_wide",
         "reason": "",
         "stores_copy": True,
         "later_matches": True,
         "limits": [],
+        "permission_lag_bound_s": None,
+        "capped": False,
     }
     assert seen.json()["access_rule"] == entry["access_rule"]
 
@@ -235,6 +238,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "outside_bound": "",
         "next_due_at": "",
         "paused_until": "",
+        "reader_stats": {},
         "documents_seen": 0,
         "changed": 0,
         "removed": 0,
@@ -243,6 +247,9 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "too_large": 0,
         "comments_cut": 0,
         "comments_unread": 0,
+        "secrets_masked": 0,
+        "secrets_held": 0,
+        "documents_refused": 0,
         "skipped": 0,
         "error": "",
         "checks_held": [],
@@ -487,9 +494,53 @@ def test_an_add_is_refused_on_mcp_and_so_is_an_updates_attestation(
     updated = _loom_op(control_plane_url, org, "knowledge.source.update", update)
     assert updated["code"] == "OP_NOT_ON_MCP"
     assert updated["fields"] == ["members_notified"]
+    # A confirmation of a followed channel's notice is a person's statement too.
+    confirm = {**update, "confirm_channels": ["C0123ABCE"]}
+    del confirm["add_links"]
+    confirmed = _loom_op(control_plane_url, org, "knowledge.source.update", confirm)
+    assert confirmed["code"] == "OP_NOT_ON_MCP"
+    # The refusal says where a person confirms a channel: the confirmation's field first.
+    assert confirmed["fields"] == ["confirm_channels", "members_notified"]
+    assert "Channels waiting for their notice" in confirmed["instead"]
     listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
     assert listed.status_code == 200, listed.text
     assert listed.json()["sources"] == []
+
+
+def test_a_follow_item_with_a_pattern_out_of_bounds_is_refused_before_slack_is_asked(
+    control_plane_url: str,
+) -> None:
+    org = unique_org("kslack")
+    follow = {"type": "follow", "include": ["eng-*", "Eng Team!"]}
+    out = _post(
+        control_plane_url, "knowledge.source.add", _slack_add(org, links=None, items=[follow])
+    )
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert detail["code"] == "BAD_CONFIG"
+    assert "at most 20 patterns of 1 to 100 characters" in detail["message"]
+    twice = _slack_add(org, links=None, items=[follow | {"include": ["a"]}, {"type": "follow"}])
+    out = _post(control_plane_url, "knowledge.source.add", twice)
+    assert out.status_code == 422 and "one follow item per source" in out.text, out.text
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.json()["sources"] == []
+
+
+def test_a_confirmation_names_a_source_and_at_most_100_channels(control_plane_url: str) -> None:
+    org = unique_org("kslack")
+    confirm = {
+        "org": org,
+        "namespace": "notes",
+        "name": "eng-slack",
+        "confirm_channels": ["C0123ABCD"],
+        "members_notified": True,
+    }
+    missing = _post(control_plane_url, "knowledge.source.update", confirm)
+    assert missing.status_code == 404, missing.text
+    assert missing.json()["detail"]["code"] == "SOURCE_NOT_FOUND"
+    oversized = {**confirm, "confirm_channels": [f"C{n:08d}" for n in range(101)]}
+    out = _post(control_plane_url, "knowledge.source.update", oversized)
+    assert out.status_code == 422, out.text
 
 
 def test_read_again_is_an_option_of_a_slack_source(control_plane_url: str, tenant: Any) -> None:
@@ -502,7 +553,8 @@ def test_read_again_is_an_option_of_a_slack_source(control_plane_url: str, tenan
     detail = out.json()["detail"]
     assert detail["code"] == "BAD_CONFIG"
     assert detail["message"] == (
-        "members_notified, read_again, optout_reaction and backfill_days: options of a slack source"
+        "members_notified, read_again, confirm_channels, expected_notice_sha256, "
+        "optout_reaction and backfill_days: options of a slack source"
     )
     seen = _post(
         control_plane_url, "knowledge.source.inspect", {"org": org, "namespace": ns, "name": name}
@@ -843,17 +895,21 @@ def test_a_mirrored_source_s_list_and_removal_for_good_reach_its_copies_in_the_m
     out = removed.json()
     assert (out["documents_pending"], out["documents_withheld"]) == (0, True)
     assert _live(ch_client, org, copy.mirror, [copy.uri, second]) == []
+    # The mirror's removal records: a privacy record of each copy under the change, and
+    # the record of the exclusion's own retirement of the first copy.
     records = _query(
         ch_client,
         "SELECT source_uri, kind, cause, state, change_id FROM loom.document_removals FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} ORDER BY source_uri",
+        "WHERE org = {org:String} AND namespace = {ns:String} ORDER BY source_uri, kind",
         org=org,
         ns=copy.mirror,
     )
-    assert [(r["source_uri"], r["kind"], r["cause"], r["state"]) for r in records] == [
-        (u, "privacy", "source_removed", "removed") for u in sorted([copy.uri, second])
+    privacy = ("privacy", "source_removed", "removed", out["change_id"])
+    assert [tuple(r.values()) for r in records] == [
+        (copy.uri, *privacy),
+        (copy.uri, "restorable", "store_retired", "removed", ""),
+        (second, *privacy),
     ]
-    assert {r["change_id"] for r in records} == {out["change_id"]}
 
     def change() -> dict[str, Any]:
         [row] = _query(

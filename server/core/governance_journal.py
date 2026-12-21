@@ -172,6 +172,33 @@ _DATASETS = frozenset({"loom.datasets", "loom.dataset_rows", "pg:loom.knowledge_
 _DOCUMENT_REMOVAL = _DOCUMENTS | _DATASETS
 _SOURCES = _DOCUMENT_REMOVAL | {"loom.knowledge_sources", "loom.knowledge_source_listings"}
 _EVERY = frozenset({ALL})
+# The Postgres tables an authority migration's pre-copy holds of a scope
+# (`authority_copy.SCOPE_TABLES`).
+_AUTHORITY_COPY = frozenset(
+    {
+        "pg:loom.knowledge_datasets",
+        "pg:loom.knowledge_heads",
+        "pg:loom.memory_current",
+        "pg:loom.memory_revisions",
+    }
+)
+
+# Every row and original of a document's versions: what a purge of them deletes.
+_DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
+    "loom.document_blobs",
+    "loom.blob_uploads",
+    "loom.discussion_turns",
+    "loom.document_anchors",
+    "loom.document_parses",
+    "loom.document_links",
+    "loom.document_link_targets",
+    "loom.document_open_marks",
+    "loom.knowledge_held_items",
+    "pg:loom.document_catalog",
+    "pg:loom.document_uploaders",
+    "pg:loom.knowledge_deliveries",
+    "pg:loom.knowledge_jobs",
+}
 
 
 def _removal(
@@ -188,7 +215,8 @@ _PATHS: dict[str, PathRule] = {
     "memory.clear": _removal(_MEMORY),
     "memory.demote": _removal(_SHARED),
     # The version's text and every row derived from it: search documents, excerpts, kind
-    # records, cached answers and precedents that quote the key, and link suggestions.
+    # records and the decision proposals built on them, cached answers and precedents that
+    # quote the key, and link suggestions.
     "memory.redact": _removal(
         frozenset(
             {
@@ -199,6 +227,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.memory_record_versions",
                 "loom.memory_record_fields",
                 "loom.memory_record_conflicts",
+                "loom.decision_proposals",
                 "loom.memory_suggestions",
                 "loom.code_answers",
                 "loom.llm_response_cache",
@@ -215,6 +244,15 @@ _PATHS: dict[str, PathRule] = {
     "knowledge.move.source": _removal(_DOCUMENT_REMOVAL),
     "knowledge.source.remove": _removal(_SOURCES),
     "knowledge.source_retire": _removal(_SOURCES, "worker"),
+    # The versions below a meeting map's head that still name a person its namespace's
+    # attribution opt-out lists; recorded by address hash for each page of maps. Run by
+    # the source governance worker's opt-out leg, and by the rewrite a confirmed list or a
+    # meeting moved in starts after its op answers.
+    "namespace.attribution_opt_out": _removal(_DOCUMENT_PURGE, "worker"),
+    # A namespace admin's purge of a held value: the document's versions below the
+    # rewrite that masks it, and the older versions of the value's row, which hold it
+    # sealed; recorded by the document's address hash and the item id.
+    "knowledge.source.held": _removal(_DOCUMENT_PURGE),
     "conversation.unsave": _removal(
         frozenset(
             {"loom.conversations", "loom.conversation_embeddings", "pg:loom.conversation_states"}
@@ -285,6 +323,7 @@ _PATHS: dict[str, PathRule] = {
         | {
             "loom.discussion_turns",
             "loom.document_blobs",
+            "loom.knowledge_held_items",
             "pg:loom.document_catalog",
             "pg:loom.knowledge_deliveries",
         },
@@ -334,11 +373,53 @@ _PATHS: dict[str, PathRule] = {
             "served them, run by `loom reconcile` once the erasures ran again"
         ),
     ),
+    # A record rewritten in place by an erasure (`records.restamp_records` with `scrub`)
+    # drops its rows below the rewrite and the conflict rows holding its earlier values.
     "store.superseded": PathRule(
         "replace",
-        frozenset({"loom.instance_transfers", "loom.legal_holds"}),
+        frozenset(
+            {
+                "loom.instance_transfers",
+                "loom.legal_holds",
+                "loom.memory_records",
+                "loom.memory_record_fields",
+                "loom.memory_record_versions",
+                "loom.memory_record_conflicts",
+                "pg:loom.records",
+            }
+        ),
         "worker",
         reason="drops versions below a newer row of the same key, which serves in their place",
+    ),
+    # Under Postgres a keyed record's head is its open version: the write replaces it, a
+    # retirement deletes it once its writer's row is gone, and a supersede once it is
+    # superseded.
+    "record.write": PathRule(
+        "replace",
+        frozenset({"pg:loom.records"}),
+        "op",
+        reason=(
+            "a record write replaces its key's head (its writer's own, for a requirement, "
+            "hypothesis or experiment) with the new version, which serves in its place"
+        ),
+    ),
+    "record.retire": PathRule(
+        "housekeeping",
+        frozenset({"pg:loom.records"}),
+        "worker",
+        reason=(
+            "closes the record heads whose writer's row a recorded delete removed, publishing "
+            "each one's closed version in its place, run by the publication of the delete"
+        ),
+    ),
+    "record.supersede": PathRule(
+        "replace",
+        frozenset({"pg:loom.records"}),
+        "op",
+        reason=(
+            "closes the record heads of the decisions a `decision.record` supersedes, "
+            "publishing each one's closed version in its place; the new decision serves"
+        ),
     ),
     "store.derived": PathRule(
         "replace",
@@ -364,11 +445,12 @@ _PATHS: dict[str, PathRule] = {
     ),
     "authority.move": PathRule(
         "replace",
-        frozenset({"pg:loom.memory_current", "pg:loom.memory_revisions"}),
+        _AUTHORITY_COPY,
         "cli",
         reason=(
-            "replaces a scope's Postgres heads and revisions with the copy ClickHouse holds, "
-            "which serves in their place, run by the authority mover"
+            "replaces a scope's Postgres memory and document heads, revisions and datasets "
+            "with the copy ClickHouse holds, which serves in their place, run by the "
+            "authority mover"
         ),
     ),
     "instance.import": PathRule(
@@ -414,6 +496,16 @@ _PATHS: dict[str, PathRule] = {
             "and the next pass expires it again"
         ),
     ),
+    "authority.copy_forget": PathRule(
+        "housekeeping",
+        _AUTHORITY_COPY,
+        "worker",
+        reason=(
+            "takes namespaces out of an authority migration's pre-copy, which serves no "
+            "reader, for its next pass to copy again, run by whichever op, worker or "
+            "command makes the removal that reaches the copy"
+        ),
+    ),
     "knowledge.retired_purge": PathRule(
         "housekeeping",
         frozenset({"loom.chunks", "loom.chunk_vectors", "loom.chunk_terms"}),
@@ -422,21 +514,8 @@ _PATHS: dict[str, PathRule] = {
     ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
-        _DOCUMENT_REMOVAL
-        | {
-            "loom.document_blobs",
-            "loom.blob_uploads",
-            "loom.discussion_turns",
-            "loom.document_anchors",
-            "loom.document_parses",
-            "loom.document_links",
-            "loom.document_link_targets",
-            "loom.document_open_marks",
-            "pg:loom.document_catalog",
-            "pg:loom.document_uploaders",
-            "pg:loom.knowledge_deliveries",
-            "pg:loom.knowledge_jobs",
-        },
+        # A whole purge also takes the decision proposals that quote the document.
+        _DOCUMENT_PURGE | {"loom.decision_proposals"},
         "worker",
         reason="purges rows and originals a recorded removal already took out of service",
     ),
@@ -487,6 +566,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.memory_ask_precedents",
             "loom.code_answers",
             "loom.derived_facts",
+            "loom.decision_proposals",
             "loom.decision_reviews",
             "loom.entity_type_rows",
             "loom.entity_vectors",
@@ -1100,6 +1180,8 @@ def _changes(
         found = classify(table, old, new, default=default)
         for name in found.unclassified:
             _unclassified(table, name)
+        for name, value in found.unlisted:
+            _unclassified(table, name, value)
         row = new if new is not None else old or {}
         for effect, fields in (("restrictive", found.restrictive), ("widening", found.widening)):
             if fields:
@@ -1189,8 +1271,9 @@ async def governed_write[T](
     record leaves the change in place: the record it misses is a restore's audit event of
     a widening. The records name the writing principal (`install`).
 
-    A field the inventory does not classify is counted with the guard's bypasses; under
-    STRICT it raises KeyError."""
+    A field the inventory does not classify, or a value its `per_value` rule does not list
+    (which records nothing), is counted with the guard's bypasses; under STRICT it raises
+    KeyError."""
     for name in fields:
         if unclassified_fields(table, None, {name: None}) or (table, name) in GOVERNED_FIELDS:
             _unclassified(table, name)
@@ -1233,15 +1316,16 @@ async def governed_write[T](
 # -- the guard -----------------------------------------------------------------------------
 # It sees every ClickHouse write and every statement on the Postgres pool, and counts a
 # write to a governance table outside `governed_write`, a removal from a content table
-# outside its removal path, and a field `classify` cannot classify. It never refuses in
-# production, where a refused revocation would leave access open: it logs, counts and
-# reports (`bypasses`, the `governance_journal_bypass` check of `ops.health`).
+# outside its removal path, and a field or value `classify` cannot classify. It never
+# refuses in production, where a refused revocation would leave access open: it logs,
+# counts and reports (`bypasses`, the `governance_journal_bypass` check of `ops.health`).
 
 # Set by the `strict_guard` fixture (tests/unit/conftest.py): a bypass raises
-# GovernanceBypass, an unclassified field KeyError.
+# GovernanceBypass, an unclassified field or value KeyError.
 STRICT: bool = False
-# (kind, table, field, site) -> count, since this process started.
-_BYPASS: Counter[tuple[str, str, str, str]] = Counter()
+# (kind, table, field, value, site) -> count, since this process started. `value` is the
+# enum word a `per_value` field was given and its rule does not list, else "".
+_BYPASS: Counter[tuple[str, str, str, str, str]] = Counter()
 # The governance tables' Postgres heads, and the table each one's rows belong to.
 PG_GOVERNANCE_TABLES: Final[Mapping[str, str]] = {
     **{t: t for t, spec in TABLE_KEYS.items() if spec.in_postgres},
@@ -1274,26 +1358,35 @@ def _caller_site() -> str:
     return ch.query_tag_var.get().split(" ")[0] or "?"
 
 
-def _count(kind: Literal["bypass", "unclassified"], table: str, field: str = "") -> str:
+def _count(
+    kind: Literal["bypass", "unclassified"], table: str, field: str = "", value: str = ""
+) -> str:
     site = _caller_site()
-    entry = (kind, table, field, site)
+    entry = (kind, table, field, value, site)
     _BYPASS[entry] += 1
     if _BYPASS[entry] == 1:
         log.error(
-            "governance journal %s: %s %s from %s (request %s)",
+            "governance journal %s: %s %s%s from %s (request %s)",
             kind,
             table,
             field,
+            f" value {value!r}" if value else "",
             site,
             request_id_var.get(),
         )
     return site
 
 
-def _unclassified(table: str, field: str) -> None:
-    _count("unclassified", table, field)
+def _unclassified(table: str, field: str, value: str = "") -> None:
+    """A field the inventory does not classify, or with `value` a value its `per_value`
+    rule does not list."""
+    _count("unclassified", table, field, value)
     if STRICT:
-        raise KeyError(f"{table}.{field} is not classified in the governance inventory")
+        raise KeyError(
+            f"{table}.{field} value {value!r} is not listed in its per_value rule"
+            if value
+            else f"{table}.{field} is not classified in the governance inventory"
+        )
 
 
 def _check(table: str) -> None:
@@ -1386,10 +1479,11 @@ def observe_pg(query: str) -> None:
 
 
 def bypasses() -> list[dict[str, Any]]:
-    """Every counted entry: `{kind, table, field, site, count}`, code sites and tables only."""
+    """Every counted entry: `{kind, table, field, value, site, count}`, code sites, tables
+    and the enum words of writers' code only."""
     return [
-        {"kind": k, "table": t, "field": f, "site": s, "count": n}
-        for (k, t, f, s), n in sorted(_BYPASS.items())
+        {"kind": k, "table": t, "field": f, "value": v, "site": s, "count": n}
+        for (k, t, f, v, s), n in sorted(_BYPASS.items())
     ]
 
 

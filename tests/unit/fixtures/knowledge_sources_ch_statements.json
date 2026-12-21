@@ -346,7 +346,7 @@
  "holds_assigned": [
   [
    "query_one",
-   "SELECT 1 AS x FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active AND credential_mode = 'worker' AND access = 'namespace' AND worker_subject != '' LIMIT 1",
+   "SELECT 1 AS x FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active AND credential_mode = 'worker' AND access IN ('namespace', 'mirrored') AND worker_subject != '' LIMIT 1",
    "",
    {
     "ns": "team",
@@ -371,7 +371,7 @@
  "assigned_to": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active AND credential_mode = 'worker' AND access = 'namespace' AND worker_subject = {subject:String} AND worker_subject != '' ORDER BY name LIMIT {limit:UInt32}",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active AND credential_mode = 'worker' AND access IN ('namespace', 'mirrored') AND worker_subject = {subject:String} AND worker_subject != '' ORDER BY name LIMIT {limit:UInt32}",
    "",
    {
     "limit": 5,
@@ -384,7 +384,7 @@
  "assigned_across": [
   [
    "query_all",
-   "SELECT namespace, name, version, config_json, toString(source_id) AS source_id FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND active AND credential_mode = 'worker' AND access = 'namespace' AND worker_subject = {subject:String} AND worker_subject != '' ORDER BY namespace, name LIMIT 2000",
+   "SELECT namespace, name, version, config_json, toString(source_id) AS source_id, access FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND active AND credential_mode = 'worker' AND access IN ('namespace', 'mirrored') AND worker_subject = {subject:String} AND worker_subject != '' ORDER BY namespace, name LIMIT 2000",
    "",
    {
     "org": "acme",
@@ -395,7 +395,7 @@
  "assigned_sources_page": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, created_at, hex(SHA256(org)) AS org_cursor, JSONExtractBool(JSONExtractString(config_json, {key:String}), 'paused') AS paused FROM loom.knowledge_sources FINAL WHERE active AND credential_mode = 'worker' AND access = 'namespace' AND worker_subject != '' AND (org_cursor, namespace, name) > ({org_hash:String}, {ns:String}, {name:String}) ORDER BY org_cursor, namespace, name LIMIT 1000",
+   "SELECT org, namespace, name, source_id, created_at, hex(SHA256(org)) AS org_cursor, JSONExtractBool(JSONExtractString(config_json, {key:String}), 'paused') AS paused, JSONExtractUInt(JSONExtractString(config_json, {key:String}), 'permission_lag_bound_s') AS stated_bound_s, access FROM loom.knowledge_sources FINAL WHERE active AND credential_mode = 'worker' AND access IN ('namespace', 'mirrored') AND worker_subject != '' AND (org_cursor, namespace, name) > ({org_hash:String}, {ns:String}, {name:String}) ORDER BY org_cursor, namespace, name LIMIT 1000",
    "",
    {
     "key": "worker_assignment",
@@ -446,7 +446,7 @@
  "sources_with_gap_above": [
   [
    "query_all",
-   "SELECT org, namespace, substring(state_key, {start:UInt64}) AS source_name, JSONExtractUInt(detail, 'verified_gap_s') AS gap, count() OVER () AS found FROM loom.code_index_state FINAL WHERE (org, namespace, state_key) IN (SELECT org, namespace, concat({prefix:String}, name) FROM loom.knowledge_sources FINAL WHERE active AND credential_mode = 'worker' AND access = 'namespace' AND worker_subject != '') AND JSONExtractUInt(detail, 'verified_gap_s') > {bound:UInt64} ORDER BY org, namespace, state_key LIMIT {limit:UInt64}",
+   "SELECT org, namespace, substring(state_key, {start:UInt64}) AS source_name, JSONExtractUInt(detail, 'verified_gap_s') AS gap, count() OVER () AS found FROM loom.code_index_state FINAL WHERE (org, namespace, state_key) IN (SELECT org, namespace, concat({prefix:String}, name) FROM loom.knowledge_sources FINAL WHERE active AND credential_mode = 'worker' AND access IN ('namespace', 'mirrored') AND worker_subject != '') AND JSONExtractUInt(detail, 'verified_gap_s') > {bound:UInt64} ORDER BY org, namespace, state_key LIMIT {limit:UInt64}",
    "",
    {
     "bound": 5,
@@ -456,10 +456,21 @@
    }
   ]
  ],
+ "count_bound_above": [
+  [
+   "query_one",
+   "\nWITH JSONExtractString(config_json, {key:String}) AS assignment\nSELECT count() AS n FROM loom.knowledge_sources FINAL\nWHERE active AND credential_mode = 'worker' AND access = 'mirrored'\n  AND worker_subject != '' AND JSONType(config_json, {key:String}) = 'String'\n  AND JSONType(assignment, 'permission_lag_bound_s') = 'Int64'\n  AND JSONExtractInt(assignment, 'permission_lag_bound_s') > {cap:UInt32}\n",
+   "",
+   {
+    "cap": 21600,
+    "key": "worker_assignment"
+   }
+  ]
+ ],
  "failing_sources": [
   [
    "query_all",
-   "\nSELECT\n    namespace,\n    substring(state_key, {start:UInt64}) AS source_name,\n    JSONExtractString(detail, 'status') AS status,\n    count() OVER () AS failing\nFROM loom.code_index_state FINAL\nWHERE org = {org:String}\n  AND startsWith(state_key, {prefix:String})\n  AND NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')\n  AND JSONExtractString(detail, 'status') NOT IN {passed:Array(String)}\n  AND (namespace, state_key) IN (\n      SELECT namespace, concat({prefix:String}, name)\n      FROM loom.knowledge_sources FINAL\n      WHERE org = {org:String} AND active\n        AND access = 'namespace' AND credential_mode = 'shared'\n        AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')\n  )\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  )\nORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name\nLIMIT {limit:UInt64}\n",
+   "\nSELECT\n    namespace,\n    substring(state_key, {start:UInt64}) AS source_name,\n    JSONExtractString(detail, 'status') AS status,\n    count() OVER () AS failing\nFROM loom.code_index_state FINAL\nWHERE org = {org:String}\n  AND startsWith(state_key, {prefix:String})\n  AND JSONExtractString(detail, 'status') NOT IN {passed:Array(String)}\n  AND NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')\n  AND (namespace, state_key) IN (\n      SELECT namespace, concat({prefix:String}, name)\n      FROM loom.knowledge_sources FINAL\n      WHERE org = {org:String} AND active\n        AND access = 'namespace' AND credential_mode = 'shared'\n        AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')\n  )\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  )\nORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name\nLIMIT {limit:UInt64}\n",
    "",
    {
     "limit": 3,
@@ -472,6 +483,34 @@
     ],
     "prefix": "knowledge_source:",
     "start": 18
+   }
+  ]
+ ],
+ "notice_waiting_sources": [
+  [
+   "query_all",
+   "\nSELECT\n    namespace,\n    substring(state_key, {start:UInt64}) AS source_name,\n    JSONExtractString(detail, 'follow_pending_oldest', 'id') AS channel_id,\n    JSONExtractString(detail, 'follow_pending_oldest', 'name') AS channel_name,\n    JSONExtractString(detail, 'follow_pending_oldest', 'since') AS waiting_since,\n    count() OVER () AS waiting\nFROM loom.code_index_state FINAL\nWHERE org = {org:String}\n  AND startsWith(state_key, {prefix:String})\n  AND JSONExtractString(detail, 'follow_pending_oldest', 'since') != ''\n  AND JSONExtractString(detail, 'follow_pending_oldest', 'since') <= {cutoff:String}\n  AND NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')\n  AND (namespace, state_key) IN (\n      SELECT namespace, concat({prefix:String}, name)\n      FROM loom.knowledge_sources FINAL\n      WHERE org = {org:String} AND active\n        AND access = 'namespace' AND credential_mode = 'shared'\n        AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')\n  )\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  )\nORDER BY waiting_since, namespace, source_name\nLIMIT {limit:UInt64}\n",
+   "",
+   {
+    "cutoff": "2026-01-02T03:04:05+00:00",
+    "limit": 3,
+    "org": "acme",
+    "prefix": "knowledge_source:",
+    "start": 18
+   }
+  ]
+ ],
+ "read_follow_states": [
+  [
+   "query_all",
+   "SELECT state_key, JSONExtractRaw(detail, 'slack_channels') AS slack_channels, JSONExtractRaw(detail, 'follow_confirmed') AS follow_confirmed, JSONExtractRaw(detail, 'slack_config') AS slack_config FROM loom.code_index_state FINAL WHERE org = {org:String} AND namespace = {ns:String} AND state_key IN {keys:Array(String)}",
+   "",
+   {
+    "keys": [
+     "knowledge_source:chat"
+    ],
+    "ns": "team",
+    "org": "acme"
    }
   ]
  ],
@@ -740,7 +779,7 @@
  "active_sources": [
   [
    "query_all",
-   "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, owner_subject FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active AND access = 'mirrored' AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') ORDER BY namespace, name",
+   "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, owner_subject, worker_subject, JSONExtractRaw(options_json, 'discover_org_wide') = 'true' AS discover_org_wide FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active AND access = 'mirrored' AND (NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') OR ((owner_subject = '' AND credential_mode = 'worker') AND worker_subject != '' AND JSONHas(config_json, 'worker_assignment'))) ORDER BY namespace, name",
    "",
    {
     "names": [
@@ -753,7 +792,7 @@
  "active_sources_workers": [
   [
    "query_all",
-   "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, owner_subject FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active AND access = 'mirrored' AND (NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') OR (credential_mode = 'worker' AND JSONExtractString(JSONExtractString(config_json, 'worker_registration'), 'mode') IN ('snapshot', 'selected_refresh') AND JSONExtractString(JSONExtractString(config_json, 'worker_registration'), 'reader_policy') = 'owner_only')) ORDER BY namespace, name",
+   "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, owner_subject, worker_subject, JSONExtractRaw(options_json, 'discover_org_wide') = 'true' AS discover_org_wide FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active AND access = 'mirrored' AND (NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') OR (credential_mode = 'worker' AND JSONExtractString(JSONExtractString(config_json, 'worker_registration'), 'mode') IN ('snapshot', 'selected_refresh') AND JSONExtractString(JSONExtractString(config_json, 'worker_registration'), 'reader_policy') = 'owner_only') OR ((owner_subject = '' AND credential_mode = 'worker') AND worker_subject != '' AND JSONHas(config_json, 'worker_assignment'))) ORDER BY namespace, name",
    "",
    {
     "names": [

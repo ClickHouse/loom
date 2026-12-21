@@ -31,6 +31,7 @@ from server.llm import customer
 from server.llm.identity import IdentityUnread
 from server.settings import settings
 from server.workers.status import get_registry
+from tests.unit._search_plan import plan_of
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
 T0 = datetime(2026, 1, 1, 12, 0, 0)
@@ -553,6 +554,9 @@ def _held(name: str, count: int, reason: HeldBackReason) -> LegCoverage:
         ({}, {**_EMPTY, "profile": {"results": [{}]}}, "", False),
         # Tags and a date window narrow the search; a later page was judged with the first.
         ({"tags": ["x"]}, _EMPTY, "", False),
+        ({"exclude_tags": ["x"]}, _EMPTY, "", False),
+        # The every-tag switch with no tag narrows nothing.
+        ({"tags_every": True}, _EMPTY, "", True),
         ({"since": datetime(2026, 11, 2, tzinfo=UTC)}, _EMPTY, "", False),
         ({"until": datetime(2026, 11, 9, tzinfo=UTC)}, _EMPTY, "", False),
         ({"page": "p2"}, _EMPTY, "", False),
@@ -678,8 +682,24 @@ def test_loom_search_records_a_miss_only_when_every_section_missed(
     q = SearchInput(org="o", namespace="ns", query="what is arr", **extra)
     payload = dict(payload)
     cov = Coverage(complete=True, legs=payload.pop(_LEGS, []), summary="")
-    handler._record_gap_miss(q, payload, cov, repo_namespace)
+    handler._record_gap_miss(plan_of(q, repo_namespace), payload, cov)
     assert [c["op"] for c in misses] == (["search.query"] if recorded else [])
+
+
+def test_loom_search_records_no_miss_when_exclude_archived_left_the_hits_out(
+    misses: list[dict[str, Any]],
+) -> None:
+    """Fails when a `search.query` whose knowledge hits were all archived and left out
+    by `lifecycle: exclude_archived` records a gap, which `knowledge.search` does not."""
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import handler
+
+    q = SearchInput(org="o", namespace="ns", query="what is arr", lifecycle="exclude_archived")
+    left_out = Coverage(complete=True, trimmed={"archived": 2}, summary="")
+    handler._record_gap_miss(plan_of(q), dict(_EMPTY), left_out)
+    assert misses == []
+    handler._record_gap_miss(plan_of(q), dict(_EMPTY), _SEARCHED)  # nothing archived: a gap
+    assert [c["op"] for c in misses] == ["search.query"]
 
 
 def test_loom_search_records_no_miss_under_a_narrowed_token_or_while_disabled(
@@ -690,10 +710,10 @@ def test_loom_search_records_no_miss_under_a_narrowed_token_or_while_disabled(
 
     q = SearchInput(org="o", namespace="ns", query="what is arr")
     monkeypatch.setattr(gaps_app, "reads_whole_namespace", lambda: False)
-    handler._record_gap_miss(q, _EMPTY, _SEARCHED, "")
+    handler._record_gap_miss(plan_of(q), _EMPTY, _SEARCHED)
     monkeypatch.setattr(gaps_app, "reads_whole_namespace", lambda: True)
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", False)
-    handler._record_gap_miss(q, _EMPTY, _SEARCHED, "")
+    handler._record_gap_miss(plan_of(q), _EMPTY, _SEARCHED)
     assert misses == []
 
 
@@ -709,9 +729,9 @@ def test_a_loom_search_that_joined_a_mirror_records_no_miss(
     with request_work.bind(request_work.RequestWork()):
         assert request_work.mark_mirrored()
         with private_work():
-            handler._record_gap_miss(q, dict(_EMPTY), _SEARCHED, "")
+            handler._record_gap_miss(plan_of(q), dict(_EMPTY), _SEARCHED)
     assert scheduled == []
-    handler._record_gap_miss(q, dict(_EMPTY), _SEARCHED, "")
+    handler._record_gap_miss(plan_of(q), dict(_EMPTY), _SEARCHED)
     assert [r["normalized"] for r in scheduled] == ["what is arr"]
 
 
@@ -867,7 +887,7 @@ def build(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(gaps_store, "delete_misses", delete_misses)
     monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_reaching", unfinished_reaching)
 
-    async def spellings(org: str, subject: str) -> list[str]:
+    async def spellings(org: str, subject: str, *, conn: Any = None) -> list[str]:
         return [subject]
 
     monkeypatch.setattr("server.auth.aliases.spellings", spellings)
@@ -1094,7 +1114,7 @@ async def test_a_miss_an_erasure_reaches_is_not_kept(
     async def same(org: str, subject: str) -> str:
         return subject
 
-    async def spellings(org: str, subject: str) -> list[str]:
+    async def spellings(org: str, subject: str, *, conn: Any = None) -> list[str]:
         # The directory ties both ways: alice's spellings name her email.
         return {"alice": ["alice", "Alice@x.io"]}.get(subject, [subject])
 
@@ -1476,7 +1496,7 @@ async def test_the_fence_reads_the_askers_spellings_once_however_many_erasures_a
     # A bulk deprovisioning leaves many user erasures open: the cost stays one read per asker.
     looked_up: list[str] = []
 
-    async def spellings(org: str, subject: str) -> list[str]:
+    async def spellings(org: str, subject: str, *, conn: Any = None) -> list[str]:
         looked_up.append(subject)
         return [subject]
 
@@ -1504,7 +1524,7 @@ async def test_an_unreadable_directory_during_the_fence_keeps_no_miss(
     async def same(org: str, subject: str) -> str:
         return subject
 
-    async def broken(org: str, subject: str) -> list[str]:
+    async def broken(org: str, subject: str, *, conn: Any = None) -> list[str]:
         raise RuntimeError("directory down")
 
     async def open_erasure(*a: Any, **kw: Any) -> list[dict[str, Any]]:
@@ -1522,7 +1542,7 @@ async def test_the_fence_counts_an_unreadable_directory_as_reaching(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Fail closed in the fence itself, so the read after the insert deletes the stored row.
-    async def broken(org: str, subject: str) -> list[str]:
+    async def broken(org: str, subject: str, *, conn: Any = None) -> list[str]:
         raise RuntimeError("directory down")
 
     async def open_erasure(*a: Any, **kw: Any) -> list[dict[str, Any]]:
@@ -1531,6 +1551,29 @@ async def test_the_fence_counts_an_unreadable_directory_as_reaching(
     monkeypatch.setattr("server.auth.aliases.spellings", broken)
     monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_reaching", open_erasure)
     assert await gaps_app.erasure_since("o", "ns", 0, {"alice"}) is True
+
+
+async def test_inside_a_transaction_the_ledger_and_the_directory_are_read_on_its_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A second pooled connection would wait for a free one while the caller holds its locks.
+    read_on: list[Any] = []
+
+    async def spellings(org: str, subject: str, *, conn: Any = None) -> list[str]:
+        read_on.append(conn)
+        return [subject, "Alice@Example.com"]
+
+    async def open_erasure(*a: Any, conn: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        read_on.append(conn)
+        return [{"scope_type": "user_id", "scope_value": "alice@example.com"}]
+
+    monkeypatch.setattr("server.auth.aliases.spellings", spellings)
+    monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_reaching", open_erasure)
+    assert await gaps_app.erasure_since("o", "ns", 0, {"Alice"}, conn="conn") is True
+    assert read_on == ["conn", "conn"]
+    read_on.clear()
+    assert await gaps_app.erasure_since("o", "ns", 0, {"Alice"}) is True
+    assert read_on == [None, None]
 
 
 @pytest.mark.parametrize(

@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from server.core.principals import SERVICE_ACCOUNT, UNMAPPED, USER
-from server.erasure.domain.scopes import ERASED
+from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
@@ -167,8 +167,12 @@ ANSWER_NS_EQ = f"({NS_EQ} OR {MEMORY_NS_EQ})"
 FROM_NS_EQ = "from_namespace = {ns:String}"
 COPY_RULE_NS_EQ = f"({NS_EQ} OR {FROM_NS_EQ})"
 # A lineage edge of a mined decision holds document text: its quotes, check flags and
-# section (loom.decision_sources).
-EDGE_TEXT = "(quotes != '[]' OR check_flags != '[]' OR section != '')"
+# section, and the speaker of its outcome quote with the speaker's person keys
+# (loom.decision_sources).
+EDGE_TEXT = (
+    "(quotes != '[]' OR check_flags != '[]' OR section != ''"
+    " OR speaker != '' OR notEmpty(speaker_keys))"
+)
 # An edge belongs to an erased namespace when its decision is there, or when it holds text
 # of the namespace's documents. EDGE_NS_EQ contains NS_EQ, so a namespace list rewrites it
 # to `IN` the same way.
@@ -185,6 +189,11 @@ USER_DOC_EDGE_MATCH = (
     f"(doc_user_id = {{uid:String}} OR (doc_namespace, source_uri) IN {USER_DOCS_SUBQ})"
 )
 USER_DOC_EDGES = f"({EDGE_TEXT} AND {USER_DOC_EDGE_MATCH})"
+# A decision proposal belongs to an erased namespace when its decision is there or it
+# quotes the namespace's documents, and to an erased user when it quotes a document the
+# user wrote (USER_DOC_EDGE_MATCH). PROPOSAL_NS_EQ contains NS_EQ, so a namespace list
+# rewrites it to `IN` the same way.
+PROPOSAL_NS_EQ = f"({NS_EQ} OR doc_namespace = {{ns:String}})"
 USER_MEMORY_KEYS = f"hasAny(memory_keys, {USER_QUOTED_KEY_LIST})"
 MEMORY_KEYS_IN = "hasAny(memory_keys, {keys:Array(String)})"
 # A community row names an entity (and a label — the highest-degree member of
@@ -343,15 +352,6 @@ DRAFT_PERSON = (
     f" OR {names_user('actor')} OR {names_user('decided_by')}"
     " OR has({spellings:Array(String)}, lowerUTF8(token_creator)))"
 )
-# The columns of a document version that name a person other than its writer, each with
-# the column of when it was set: who published the revision from a draft (at its text
-# write), who protected the document, and who chose the hidden passages every reader is
-# served. The names a user erasure blanks on documents others wrote.
-PERSON_COLUMNS = {
-    "published_by": "ingested_at",
-    "protected_by": "protected_at",
-    "hidden_visible_by": "hidden_visible_at",
-}
 # A document naming the user in one of `PERSON_COLUMNS`, under any of their spellings.
 DOCUMENT_PERSON = "(" + " OR ".join(names_user(c) for c in PERSON_COLUMNS) + ")"
 # A receipt naming the user: as the end user the read ran as, the token's subject, the

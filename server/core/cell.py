@@ -90,7 +90,11 @@ def named_org(value: Any) -> str | None:
 
 def org_name_refusal(org: str) -> str:
     """Why a cell neither records nor places `org` ('' when its name fits)."""
-    size = len(org.encode())
+    return org_size_refusal(len(org.encode()))
+
+
+def org_size_refusal(size: int) -> str:
+    """Why an org name of `size` UTF-8 bytes is not taken ('' when it fits)."""
     if size <= ORG_MAX_BYTES:
         return ""
     return f"org name is {size} bytes, longer than the {ORG_MAX_BYTES} bytes an org name may have"

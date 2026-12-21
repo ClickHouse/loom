@@ -11,16 +11,24 @@ from pydantic import BaseModel, Field
 
 from server.core.input_bounds import ClosedModel
 from server.identity.api.models_findings import FindingContract, ReportCoverage
+from server.identity.domain.code_refs import REF_TEXT_MAX
 from server.identity.domain.relations import (
     ALIASES_MAX,
     ENUM_VALUE_CHARS,
     ENUM_VALUES_MAX,
     TYPES_MAX,
 )
+from server.identity.domain.vocabulary import (
+    CODE_REFS_MAX,
+    NAMES_FILTER_MAX,
+    USAGE_NOTES_MAX,
+    VOCABULARY_FIELDS,
+)
+from server.operations.reply_shape import ReplyChars
 from server.settings.catalog import RELATION_ATTRIBUTES_CEILING
 
 
-class NamespaceTaxonomyInput(BaseModel):
+class NamespaceTaxonomyInput(ReplyChars):
     """The de-facto taxonomy of a namespace — tags + entities across its
     memories. Lets a writing agent reuse existing vocabulary instead of
     inventing new tags, reducing topic drift across sessions.
@@ -101,7 +109,7 @@ class NamespaceRegisterCategoryOutput(BaseModel):
     written: bool | None = None
 
 
-class NamespaceListCategoriesInput(BaseModel):
+class NamespaceListCategoriesInput(ReplyChars):
     org: str
     namespace: str
 
@@ -118,7 +126,7 @@ class NamespaceListCategoriesOutput(BaseModel):
     categories: list[_CategoryEntry]
 
 
-class NamespaceSearchCategoriesInput(BaseModel):
+class NamespaceSearchCategoriesInput(ReplyChars):
     org: str
     namespace: str
     # Text embedded and compared with each category's embedding.
@@ -142,7 +150,7 @@ class NamespaceSearchCategoriesOutput(BaseModel):
     results: list[_CategoryHit]
 
 
-class NamespaceSummaryInput(BaseModel):
+class NamespaceSummaryInput(ReplyChars):
     """Aggregated read-only metadata for one namespace, for a single-shot
     dashboard tile (category/memory counts, top entities, recent activity)."""
 
@@ -236,9 +244,25 @@ class NamespaceRegisterOntologyInput(BaseModel):
     kind: _OntologyKind
     # The name the extractor should prefer; registering it again replaces the entry.
     name: str = Field(min_length=1, max_length=200)
-    # Free text on what the name means; the extraction prompt shows an accepted entity
-    # type's first 160 characters.
+    # Free text on what the name means, at most 4000 characters (a stored description is
+    # accepted back unchanged whatever its length); the extraction prompt shows an
+    # accepted entity type's first 160 characters.
     description: str = ""
+    # Operational facts about the term: units, canonical filters, the other sense of the
+    # word. At most 300 characters; null keeps the stored notes, "" clears them. Write
+    # facts, not instructions.
+    usage_notes: str | None = Field(default=None, max_length=USAGE_NOTES_MAX)
+    # Up to 8 refs to the code that implements the term, each '<repo>:<path>#<Symbol>'
+    # (repo optional when the namespace has one repository; symbol optional). Each must
+    # resolve in the index of a repository you can read; a ref equal to one the entry
+    # stores is kept as stored, even after its code moved; send a ref you keep in the id
+    # form list_ontology serves (code_refs_declared).
+    # Null keeps the stored refs, [] clears the ones you can read.
+    code_refs: list[Annotated[str, Field(min_length=1, max_length=REF_TEXT_MAX)]] | None = Field(
+        default=None, max_length=CODE_REFS_MAX
+    )
+    # relation_verb only: A r B and B r C imply A r C. Null keeps the stored value.
+    transitive: bool | None = None
     # `accepted` names are read by the extractor; `pending` ones are on file only;
     # `tombstoned` retires a name.
     status: _OntologyStatus = "accepted"
@@ -266,7 +290,9 @@ class NamespaceRegisterOntologyInput(BaseModel):
     attributes: list[RelationAttributeIn] | None = Field(
         default=None, max_length=RELATION_ATTRIBUTES_CEILING
     )
-    # Upstream spellings stored under this name.
+    # Other spellings of the name. On a relation verb, upstream spellings stored under it.
+    # On an entity type, other names the type is known by (not used by extraction). Not on
+    # an attribute. At most 16.
     aliases: list[_Spelling] | None = Field(default=None, max_length=ALIASES_MAX)
 
     def relation_fields(self) -> dict[str, Any]:
@@ -274,6 +300,12 @@ class NamespaceRegisterOntologyInput(BaseModel):
         return {
             name: getattr(self, name) for name in RELATION_FIELDS if getattr(self, name) is not None
         }
+
+    def vocabulary_fields(self) -> dict[str, Any]:
+        """The vocabulary fields sent, by name, with an entity type's aliases: the fields a
+        build before the vocabulary migration ignores or refuses."""
+        names = (*VOCABULARY_FIELDS, *(("aliases",) if self.kind == "entity_type" else ()))
+        return {name: getattr(self, name) for name in names if getattr(self, name) is not None}
 
 
 # The fields of a relation_verb entry that describe links.
@@ -315,6 +347,20 @@ class _OntologyEntry(BaseModel):
     # `seed`: Loom's vocabulary, not stored for the namespace; `namespace`: registered
     # here.
     origin: _Origin = "namespace"
+    # Operational facts about the term.
+    usage_notes: str = ""
+    # The entry's code refs in repositories you can read, '<owner/name>:<path>[#<Symbol>]'.
+    code_refs: list[str] = Field(default_factory=list)
+    # The same refs in id form, '<repo_id>:<path>[#<Symbol>]', in the same order. Send a
+    # ref you keep back in this form: two repositories can share an owner/name.
+    code_refs_declared: list[str] = Field(default_factory=list)
+    # How many of its refs point into repositories you cannot read (not named).
+    code_refs_hidden: int = 0
+    # relation_verb: A r B and B r C imply A r C.
+    transitive: bool = False
+    # Tombstoned and never accepted (a rejected draft, or a pending entry retired):
+    # restore it as pending, not accepted.
+    rejected: bool = False
 
 
 class NamespaceRegisterOntologyOutput(BaseModel):
@@ -334,7 +380,7 @@ class NamespaceRegisterOntologyOutput(BaseModel):
     entry: _OntologyEntry | None = None
 
 
-class NamespaceListOntologyInput(BaseModel):
+class NamespaceListOntologyInput(ReplyChars):
     org: str
     namespace: str
     kind: _OntologyKind | None = None  # None = both
@@ -342,6 +388,11 @@ class NamespaceListOntologyInput(BaseModel):
     status: _OntologyStatus | None = "accepted"
     # Only `seed` or only `namespace` entries; None lists both.
     origin: _Origin | None = None
+    # Only the entries with one of these names or aliases, compared with case, '-', '_',
+    # spaces, CamelCase and plurals folded. At most 50.
+    names: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(
+        default_factory=list, max_length=NAMES_FILTER_MAX
+    )
 
 
 class NamespaceListOntologyOutput(BaseModel):
@@ -354,7 +405,7 @@ class NamespaceListOntologyOutput(BaseModel):
 _ValidateSeverity = Literal["error", "warning", "info"]
 
 
-class NamespaceValidateInput(BaseModel):
+class NamespaceValidateInput(ReplyChars):
     """Integrity report for one namespace, in one call, shaped for the agent
     that just wrote to it.
 
@@ -384,7 +435,8 @@ class NamespaceValidateInput(BaseModel):
     strict: bool = False
     # Scope every check to these memory keys — the keys one
     # session wrote — so a Stop hook can run the report per task at O(session)
-    # cost. Empty (the default) is the whole-namespace report.
+    # cost; a list that renders past 64 KiB as one bound parameter is refused with
+    # 422. Empty (the default) is the whole-namespace report.
     keys: list[str] = Field(default_factory=list, max_length=200)
 
 
@@ -431,7 +483,7 @@ class NamespaceValidateOutput(BaseModel):
 _AuditSeverity = Literal["info", "warning", "critical"]
 
 
-class NamespaceAuditInput(BaseModel):
+class NamespaceAuditInput(ReplyChars):
     """Usage report for one namespace: is it being used as a memory, or as an
     object store? Every check is one read over existing tables (loom.memory,
     loom.memory_embeddings, loom.memory_versions, loom.search_trace_log,

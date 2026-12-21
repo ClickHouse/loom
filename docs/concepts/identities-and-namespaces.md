@@ -245,13 +245,13 @@ them) and the ones the cap left out in `namespaces_skipped`.
 
 The caller's own namespaces depend on the token:
 
-| Token                                                       | Namespaces `all_mine` adds                                                                     |
-| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| Flat (most tokens; `loom mint-token`, self-signup)          | The namespaces the token names, plus every namespace the subject holds a grant on              |
-| Scoped (`ns_roles`; a token for _Only what you choose_)     | Exactly the namespaces the token lists, in that order; grants added later do not join          |
-| Delegated with `*` (a token for _Everything you belong to_) | The creator's live grants, so a namespace the person joins later is searched too               |
-| Delegated naming namespaces                                 | The ones it names where the creator still holds a grant                                        |
-| None, auth off (`single-user`)                              | The namespaces the single user holds a grant on: the default one and every one they registered |
+| Token                                                       | Namespaces `all_mine` adds                                                                                                               |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Flat (most tokens; `loom mint-token`, self-signup)          | The namespaces the token names, plus every namespace the subject holds a grant on                                                        |
+| Scoped (`ns_roles`; a token for _Only what you choose_)     | Exactly the namespaces the token lists, in that order; grants added later do not join                                                    |
+| Delegated with `*` (a token for _Everything you belong to_) | The creator's live grants, so a namespace the person joins later is searched too                                                         |
+| Delegated naming namespaces                                 | The ones it names where the creator still holds a grant                                                                                  |
+| None, auth off (`single-user`)                              | The namespaces the single user holds a grant on: the default one and every one they registered, by a first write or `namespace.register` |
 
 Then the list is narrowed:
 
@@ -399,6 +399,19 @@ than `namespace`:
   refuses a narrowed token's write, and that 422 names no pattern id or reason.
 - `policy.decisions` lists only the caller's own decisions. `memory.unlock` and
   `memory.unpin` (admin) reach only the caller's own rows, like `memory.lock`.
+- `memory.delete_version` reads the version it ends inside the scope, so a pinned token ends
+  only a version of its own user's row, as `memory.delete` does. The cleanup either op then
+  runs works by key, not by user, so it can change or delete other users' rows derived from
+  the key (consolidated summaries, records, run ledgers, shared chunks), and the answer
+  counts the summaries. `memory.delete_version`, and the forget step of
+  `memory.set_from_messages` for an imported transcript, which deletes each row at the
+  version it read, put back a removed chunk only when a row inside the scope serves it; when
+  the `delete_version_check` worker finishes a `memory.delete_version`, only a row of the
+  user the delete named counts.
+- The answer's `Server-Timing` header has no `ch` and no `pg` part, on `POST /v1/{op}`,
+  where it carries `app`, `handler` and `provider`, and on the `/v1/me/*` routes. The
+  request's ledger row keeps the store figures
+  ([response headers](../guides/debugging.md#1-capture-the-requests-ids)).
 - An op that cannot bound its answer to one user (the entity graph `facts.*`,
   `conversation.*`, namespace exports, admin and curation ops,
   `ops.projection_failures.*`, `erasure.*`, `audit.list`, `cost.agent_summary`,
@@ -796,6 +809,12 @@ store admits ([document sources](../architecture/document-sources.md#the-mirror)
 token reaches one (only a platform admin's erasure names one), so `namespace.register`
 and `namespace.restore` refuse the form. A namespace named `crs-` and 24 hex digits is
 reserved the same way, for code stores.
+
+On the op transports (`POST /v1/{op}` and MCP) and the routes the
+[security invariants](../architecture/security.md#invariants) list, a call names a
+namespace in at most 128 characters and an org in at most 2,048 UTF-8 bytes, and a longer
+name is refused before it is authorized
+([limits](../features/namespaces-and-sharing.md#limits)).
 
 When `LOOM_IDENTITY_PROVIDER` is empty the server infers the mode: auth off gives
 `single-user`, auth on with `LOOM_SELF_SIGNUP=open` gives `trust-network`, auth on

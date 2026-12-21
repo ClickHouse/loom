@@ -1,4 +1,4 @@
-"""The four turn ops of a Loom server, as the sync engine calls them.
+"""The turn ops of a Loom server, as the sync engine calls them.
 
 `ToolCallerLoom` reaches them through the server's generic op tool, so a worker beside
 an account host needs no other route to Loom than the host's tool channel. `HttpLoom`
@@ -18,6 +18,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from .budget import WANT_FLOOR
 from .sync_types import ReaderError, ToolResult
 
 _OPS = "knowledge.source.worker."
@@ -81,9 +82,9 @@ def _wait_asked(refusal: dict[str, Any], waited: bool) -> int:
 
 
 class LoomOps(Protocol):
-    """The turn ops. `stored`, `put` and `commit` take the op's arguments without `org`,
-    which is the client's, and every method answers the op's output, which may leave
-    out an empty string or list. A failed op raises `LoomError`."""
+    """The turn ops. `stored`, `put`, `commit` and `renew` take the op's arguments
+    without `org`, which is the client's, and every method answers the op's output,
+    which may leave out an empty string or list. A failed op raises `LoomError`."""
 
     @property
     def org(self) -> str: ...
@@ -96,9 +97,11 @@ class LoomOps(Protocol):
 
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]: ...
 
+    async def renew(self, arguments: dict[str, Any]) -> dict[str, Any]: ...
+
 
 class _Ops(ABC):
-    """The four ops over `_send`, which sends one request. An answer that asks the
+    """The turn ops over `_send`, which sends one request. An answer that asks the
     caller to wait is waited out with `sleep` and the op is sent again, once an op."""
 
     def __init__(self, org: str, sleep: Callable[[float], Awaitable[None]]) -> None:
@@ -124,7 +127,10 @@ class _Ops(ABC):
             await self._sleep(wait)
 
     async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
-        return await self._call("claim", {"readers": readers, "profile_digests": digests})
+        # The source, and with it whether its reader is paced, comes with the answer: a
+        # claim asks for the least share, and a server without shares ignores the field.
+        arguments = {"readers": readers, "profile_digests": digests, "budget_want_rps": WANT_FLOOR}
+        return await self._call("claim", arguments)
 
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._call("stored", arguments)
@@ -134,6 +140,9 @@ class _Ops(ABC):
 
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._call("commit", arguments)
+
+    async def renew(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return await self._call("renew", arguments)
 
 
 class ToolCallerLoom(_Ops):

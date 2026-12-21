@@ -645,6 +645,10 @@
             "move": [
               "body",
               "options"
+            ],
+            "settings_set": [
+              "body",
+              "options"
             ]
           }
         },
@@ -1098,6 +1102,10 @@
         "knowledge": {
           "class": "KnowledgeOps",
           "methods": {
+            "access_explain": [
+              "body",
+              "options"
+            ],
             "add": [
               "body",
               "options"
@@ -1107,6 +1115,10 @@
               "options"
             ],
             "bulk_delete": [
+              "body",
+              "options"
+            ],
+            "catalog": [
               "body",
               "options"
             ],
@@ -1318,6 +1330,10 @@
               "body",
               "options"
             ],
+            "source_held": [
+              "body",
+              "options"
+            ],
             "source_import_archive": [
               "body",
               "options"
@@ -1430,6 +1446,10 @@
               "body",
               "options"
             ],
+            "source_worker_renew": [
+              "body",
+              "options"
+            ],
             "source_worker_resources": [
               "body",
               "options"
@@ -1516,6 +1536,10 @@
               "body",
               "options"
             ],
+            "source_approve": [
+              "body",
+              "options"
+            ],
             "source_check": [
               "body",
               "options"
@@ -1529,6 +1553,10 @@
               "options"
             ],
             "source_rotate": [
+              "body",
+              "options"
+            ],
+            "source_set_spec": [
               "body",
               "options"
             ]
@@ -2207,6 +2235,14 @@
               "body",
               "options"
             ],
+            "scim_issue": [
+              "body",
+              "options"
+            ],
+            "scim_revoke": [
+              "body",
+              "options"
+            ],
             "set_model_calls": [
               "body",
               "options"
@@ -2228,6 +2264,23 @@
               "options"
             ],
             "update": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "person": {
+          "class": "PersonOps",
+          "methods": {
+            "alias_add": [
+              "body",
+              "options"
+            ],
+            "alias_confirm": [
+              "body",
+              "options"
+            ],
+            "alias_remove": [
               "body",
               "options"
             ]
@@ -3527,6 +3580,8 @@
           "emails",
           "slack_user_ids",
           "speaker_names",
+          "upstream_ids",
+          "left_out_slack_user_ids",
           "selection",
           "earlier",
           "earlier_revisions"
@@ -3706,7 +3761,8 @@
           "options",
           "source_link",
           "source_modified_at",
-          "source_class"
+          "source_class",
+          "transcription"
         ],
         "ingest_cancel": [
           "ingestion_id"
@@ -3764,6 +3820,7 @@
           "top_k",
           "uri_prefix",
           "tags_every",
+          "exclude_tags",
           "since",
           "until",
           "order",
@@ -3783,6 +3840,7 @@
           "top_k",
           "uri_prefix",
           "tags_every",
+          "exclude_tags",
           "since",
           "until",
           "order",
@@ -5200,6 +5258,7 @@
     "RateLimited",
     "Resumed",
     "RetryPolicy",
+    "SecretRefused",
     "Session",
     "SyncAgent",
     "TokenClaims",

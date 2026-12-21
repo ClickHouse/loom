@@ -46,6 +46,7 @@ from server.tasks.api.models_run import (
     RunGetOutput,
 )
 from tests.unit.docs_cli import DEFAULT_ROUTE, default_namespace_reply
+from tests.unit.git_repo import git
 from tests.unit.test_cli_curator import _wired
 
 ME = "human:sam"
@@ -673,15 +674,50 @@ def test_pr_takes_the_repository_of_the_checkout_or_refuses_with_2(
     assert (code, err) == (0, "")
     assert server.sent("run.active")[-1]["repos"] == ["github.com/acme/other"]
     # A URL that names no repository is refused before it is sent: it may hold a token.
-    code, out, err = _loom(capsys, "--pr", "812", "--repo", "https://sam:tok@github.com/acme")
+    unnamed = "https://ci:made-up@git.example/acme"
+    code, out, err = _loom(capsys, "--pr", "812", "--repo", unnamed)
     assert (code, out) == (2, "")
-    assert err == ("loom runs: --repo names no repository: owner/name, host/owner/name or a URL\n")
-    assert "tok" not in json.dumps(server.calls)
+    assert err == (
+        "loom runs: --repo names no repository: pass repo:<id>, a code namespace, an "
+        "owner/name or host/owner/name with no @, ? or #, or a URL of a host, an owner and "
+        "a name with no @, ? or # after the host\n"
+    )
+    assert "made-up" not in json.dumps(server.calls)
+    # Each name that line offers is sent as given, and the URL as its host/owner/name.
+    named = ("repo:884bf4d01f", "code-team", "acme/api", "git.example/acme/api")
+    offered = [*zip(named, named, strict=True)]
+    offered.append(("https://git.example/acme/api.git", "git.example/acme/api"))
+    for given, sent_as in offered:
+        code, _, err = _loom(capsys, "--pr", "812", "--repo", given)
+        assert (code, err) == (0, "")
+        assert server.sent("run.active")[-1]["repos"] == [sent_as]
     for bad in ("0", "x", "-3"):
         with pytest.raises(SystemExit) as refused:
             cli.main(["runs", "--pr", bad, "--repo", "acme/api"])
         assert refused.value.code == 2
     capsys.readouterr()
+
+
+def test_pr_in_a_checkout_of_a_nested_repository_sends_every_part_of_its_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--pr`, run in a checkout whose origin's path has more than two parts,
+    sends a repository that leaves a part out or holds a part of the user info: the
+    command names the checkout as it names a `--repo` of the origin's URL."""
+    url = "https://ci:made-up@git.example/acme/1234/api.git"
+    work = tmp_path / "work"
+    git(tmp_path, "init", "-b", "main", str(work))
+    (work / "a.py").write_text("one\n")
+    git(work, "add", ".")
+    git(work, "commit", "-m", "first")
+    git(work, "remote", "add", "origin", url)
+    monkeypatch.chdir(work)
+    server = _serve(monkeypatch, tmp_path, _Server([]))
+    for argv in (["--pr", "812"], ["--pr", "812", "--repo", url]):
+        code, _, err = _loom(capsys, *argv)
+        assert (code, err) == (0, "")
+        assert server.sent("run.active")[-1]["repos"] == ["git.example/acme/1234/api"]
+    assert "made-up" not in json.dumps(server.calls)
 
 
 def test_pr_refuses_a_server_that_does_not_filter_by_it(

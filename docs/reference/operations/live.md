@@ -41,7 +41,7 @@ Register a ClickHouse database for live reads, or re-add one to change it.
 | `source_id` | `str` |  |
 | `engine` | `str` |  |
 | `credential_mode` | `str` |  |
-| `generation` | `int` | Raised by every re-add and rotate. |
+| `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
 | `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
@@ -51,6 +51,49 @@ Register a ClickHouse database for live reads, or re-add one to change it.
 | `cluster_reads` | `bool` |  |
 | `active_spec` | `str` | The approved spec's digest, and one waiting for approval; "" with none. |
 | `pending_spec` | `str` |  |
+| `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
+| `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
+| `host` | `str \| None` |  |
+| `login` | `str \| None` |  |
+| `port` | `int \| None` |  |
+| `secure` | `bool \| None` |  |
+| `database` | `str \| None` |  |
+| `replica_hosts` | `list[str] \| None` |  |
+| `limits` | `LiveLimits \| None` |  |
+| `attested_objects` | `list[str] \| None` |  |
+| `value_columns` | `list[str] \| None` |  |
+| `required_filters` | `dict[str, str] \| None` |  |
+
+## `live.source.approve`
+
+Approve a live source's pending spec by its digest.
+
+`POST /v1/live.source.approve` · not served over MCP · role `admin` · write · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `name` | `str` | required | The source's name in the namespace. |
+| `digest` | `str` | required | The pending spec's digest, as live.source.set_spec answered it. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` |  |
+| `source_id` | `str` |  |
+| `engine` | `str` |  |
+| `credential_mode` | `str` |  |
+| `generation` | `int` | Raised by every re-add, rotate and spec approval. |
+| `check_state` | `Literal['pending', 'ready', 'refused']` |  |
+| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
+| `checked_at` | `datetime \| None` |  |
+| `check_ok_at` | `datetime \| None` | When every check last passed; null when none has. |
+| `check_expires_at` | `datetime \| None` | When the last passing check stops standing, so the source stops serving unless a check passes before; null with no passing check. |
+| `objects` | `list[str]` |  |
+| `cluster_reads` | `bool` |  |
+| `active_spec` | `str` | The approved spec's digest, and one waiting for approval; "" with none. |
+| `pending_spec` | `str` |  |
+| `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |
@@ -81,7 +124,7 @@ Run a live source's checklist again with its stored credential, and store what i
 | `source_id` | `str` |  |
 | `engine` | `str` |  |
 | `credential_mode` | `str` |  |
-| `generation` | `int` | Raised by every re-add and rotate. |
+| `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
 | `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
@@ -91,6 +134,7 @@ Run a live source's checklist again with its stored credential, and store what i
 | `cluster_reads` | `bool` |  |
 | `active_spec` | `str` | The approved spec's digest, and one waiting for approval; "" with none. |
 | `pending_spec` | `str` |  |
+| `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |
@@ -111,6 +155,7 @@ List the namespace's live sources.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `fields` | `list[str] \| None` | `None` |  |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -161,7 +206,7 @@ Replace a live source's credential.
 | `source_id` | `str` |  |
 | `engine` | `str` |  |
 | `credential_mode` | `str` |  |
-| `generation` | `int` | Raised by every re-add and rotate. |
+| `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
 | `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
@@ -171,6 +216,7 @@ Replace a live source's credential.
 | `cluster_reads` | `bool` |  |
 | `active_spec` | `str` | The approved spec's digest, and one waiting for approval; "" with none. |
 | `pending_spec` | `str` |  |
+| `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |
@@ -182,5 +228,30 @@ Replace a live source's credential.
 | `attested_objects` | `list[str] \| None` |  |
 | `value_columns` | `list[str] \| None` |  |
 | `required_filters` | `dict[str, str] \| None` |  |
+
+## `live.source.set_spec`
+
+Set a live source's spec, its named operations, for approval.
+
+`POST /v1/live.source.set_spec` · MCP `loom_live_source_set_spec` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `name` | `str` | required | The source's name in the namespace. |
+| `spec` | `dict[str, Any]` | required | The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`; at most 256 KiB of JSON. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` |  |
+| `digest` | `str` | What `live.source.approve` takes. |
+| `state` | `Literal['pending', 'unchanged']` | unchanged: the digest is already the approved one. |
+| `added` | `list[str]` |  |
+| `changed` | `list[str]` |  |
+| `removed` | `list[str]` |  |
+| `changes` | `list[LiveOpChange]` | What approving the digest would change, field by field. |
+| `header` | `LiveHeaderChange \| None` |  |
+| `hosts_added` | `list[str]` | The source's hosts that approving the digest lets the org's live calls reach and the outbound host allowlist does not list, sorted (none under `enforce`, where an approval adds no host): read for each answer, never stored. |
 
 <!-- prettier-ignore-end -->

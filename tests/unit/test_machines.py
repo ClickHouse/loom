@@ -112,7 +112,7 @@ def bots(monkeypatch, auth_attempts) -> dict[str, Any]:
     async def emit(event_type: str, **kw: Any) -> str:
         return ""
 
-    async def not_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def not_revoked(subjects: list[str], *, issued_at: int, org: str) -> bool:
         return False
 
     active = {"triage", "docs", "deploys"}
@@ -434,7 +434,7 @@ def test_a_bot_disabled_while_its_token_is_made_gets_a_dead_one(bots, monkeypatc
         await asyncio.sleep(1.1)  # the request waits past the disable's cutoff
         return found
 
-    async def subjects_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def subjects_revoked(subjects: list[str], *, issued_at: int, org: str) -> bool:
         return False  # the check ran before the disable
 
     monkeypatch.setattr(revocation, "_loaded", True)
@@ -521,7 +521,7 @@ def test_a_slow_revocation_lookup_does_not_stretch_a_token_past_its_proof(
 ) -> None:
     clock = [time.time()]
 
-    async def slow_lookup(subjects: list[str], *, issued_at: int) -> bool:
+    async def slow_lookup(subjects: list[str], *, issued_at: int, org: str) -> bool:
         clock[0] += 10
         return False
 
@@ -1414,7 +1414,7 @@ def test_a_revoked_platform_admin_bot_gets_nothing(bots, monkeypatch) -> None:
     """Disabling the bot cuts off `sa:cp`: its exchange is refused from then on."""
     _platform_admin_trust(bots)
 
-    async def revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def revoked(subjects: list[str], *, issued_at: int, org: str) -> bool:
         return "sa:cp" in subjects
 
     monkeypatch.setattr(revocation, "subjects_revoked", revoked)
@@ -1442,3 +1442,33 @@ def test_a_bot_without_the_flag_is_one_without_the_role(bots, monkeypatch) -> No
     asyncio.run(machines.save(bots["registered"]["deploy"], by="op", active=True))
     assert saved[0]["platform_admin"] == 0
     assert machines._machine({**saved[0], "platform_admin": None})["platform_admin"] is False
+
+
+def test_the_cached_fleet_keeps_each_migrations_answer_and_no_failed_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a gate asked on every request reads the heartbeats more than once per
+    period for one migration, answers one migration from another's read, or keeps a
+    fleet it could not read, which would hold the gate shut for a whole period."""
+    from server.core import ttl_cache
+
+    clock = ManualClock(t=100.0)
+    answers: dict[int, bool | None] = {305: True, 306: None}
+    reads: list[int] = []
+
+    async def fleet_state(_ch: Any, migration: int) -> bool | None:
+        reads.append(migration)
+        return answers[migration]
+
+    def ask(migration: int) -> bool:
+        return asyncio.run(machines.fleet_at_cached(migration))
+
+    monkeypatch.setattr(ttl_cache.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(machines, "fleet_state", fleet_state)
+    assert (ask(305), ask(305), ask(306), ask(306)) == (True, True, False, False)
+    assert reads == [305, 306, 306]
+    answers[306] = False
+    assert (ask(306), ask(306)) == (False, False)
+    assert reads == [305, 306, 306, 306]
+    clock.advance(machines.FLEET_CACHE_S)
+    assert ask(305) is True and reads[-1] == 305

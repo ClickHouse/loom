@@ -28,6 +28,8 @@ import logging
 import re
 from typing import Any
 
+from server.llm import endpoint_posture
+from server.memory.domain import ask_record_keys
 from server.observability import degradations
 from server.tracker.domain.current import counted_text
 
@@ -98,10 +100,11 @@ async def qa_route_answer(
         if not tracker_ns:
             return None
         source = tracker_source(code_org, tracker_ns)
-        if shape == "flaky":
-            lines, key = await _flaky(source, code_org, tracker_ns, subject)
-        elif shape == "release":
-            lines, key = await _release(source, code_org, tracker_ns, subject)
+        if shape in ("flaky", "release"):
+            read = _flaky if shape == "flaky" else _release
+            lines, key = await read(source, code_org, tracker_ns, subject)
+            if lines:  # the answer quotes the tracker's records (`endpoint_posture.note_quoted`)
+                endpoint_posture.note_quoted(code_org, tracker_ns, records="tracker")
         else:
             lines, key = await _searched_everywhere(
                 shape, question, code_org, code_ns, tracker_ns, subject
@@ -157,6 +160,7 @@ async def _searched_everywhere(
             continue
         if not got:
             continue
+        endpoint_posture.note_quoted(org, t, records="tracker")
         lines.extend(got if t == primary else [f"{t}:"] + got)
         key = key or k
     if lines and unread:
@@ -182,7 +186,7 @@ async def _flaky(source: Any, org: str, ns: str, test: str) -> tuple[list[str], 
             f"- #{int(r.get('number') or 0)} ({state}, opened {when}{tail}): "
             f"{_s(r.get('title'))[:120]}"
         )
-    return lines, f"tracker_flaky:{ns}:{test}"
+    return lines, ask_record_keys.record_key(ask_record_keys.TRACKER_FLAKY, ns, test)
 
 
 async def _release(source: Any, org: str, ns: str, version: str) -> tuple[list[str], str]:
@@ -213,7 +217,7 @@ async def _release(source: Any, org: str, ns: str, version: str) -> tuple[list[s
         )
     elif health.get("counted"):
         lines.append(f"No health snapshot (counted: {counted_text(health['counted'])}).")
-    return lines, f"tracker_release:{ns}:{version}"
+    return lines, ask_record_keys.record_key(ask_record_keys.TRACKER_RELEASE, ns, version)
 
 
 async def _component(source: Any, org: str, ns: str, component: str) -> tuple[list[str], str]:
@@ -242,7 +246,7 @@ async def _component(source: Any, org: str, ns: str, component: str) -> tuple[li
             sev = _s(r.get("severity_level")) or "unrated"
             bis = f", bisect {_s(r.get('bisect_outcome'))}" if r.get("bisect_outcome") else ""
             lines.append(f"- #{int(r.get('number') or 0)} [{sev}{bis}] {_s(r.get('title'))[:120]}")
-    return lines, f"tracker_component:{ns}:{component}"
+    return lines, ask_record_keys.record_key(ask_record_keys.TRACKER_COMPONENT, ns, component)
 
 
 __all__ = ["classify", "qa_route_answer"]
@@ -259,4 +263,4 @@ async def _catalogue(question: str, org: str, ns: str, intent: str) -> tuple[lis
     lines = render_lines(ans, max_rows=5)
     if lines:
         lines.append("Searched: " + "; ".join(ans.as_dict()["searched"]))
-    return lines, f"qa_{intent}:{ns}"
+    return lines, ask_record_keys.record_key(f"{ask_record_keys.TRACKER_INTENT}{intent}", ns)

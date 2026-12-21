@@ -11,8 +11,10 @@ rule."""
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -20,9 +22,11 @@ from pathlib import Path
 import pytest
 from loom import _checkout, cli
 
+from server.code.app import repo_scope
 from server.code.app.repos import repo_slug
 from server.code.domain.index import remote as server_remote
-from server.code.domain.index.remote import host_owner_name, repo_tag
+from server.code.domain.index.remote import identity_parts, reference_tag, repo_id_of
+from tests.unit import code_registry_fake
 from tests.unit.code_fixtures import assert_linear
 from tests.unit.git_repo import git
 
@@ -34,18 +38,18 @@ RULE_IDS = ["sdk", "server"]
 @pytest.mark.parametrize(
     "url",
     [
-        "https://github.com/Acme/API.git",
-        "ssh://git@github.com:22/acme/api",
-        "git@github.com:acme/api.git",
-        "https://github.com:443/acme/api",
-        "https://user:" + "s3cret-token@github.com/acme/api.git",
-        "github.com/acme/api",
+        "https://git.example/Acme/API.git",
+        "ssh://git@git.example:22/acme/api",
+        "git@git.example:acme/api.git",
+        "https://git.example:443/acme/api",
+        "https://ci:made-up@git.example/acme/api.git",
+        "git.example/acme/api",
     ],
 )
 def test_the_canonical_remote_is_the_one_the_server_hashes(url: str) -> None:
     canonical = _checkout.canonical_remote(url)
-    assert canonical == "github.com/acme/api" and "s3cret" not in canonical
-    assert repo_tag(url) == repo_tag(canonical)
+    assert canonical == "git.example/acme/api" and "made-up" not in canonical
+    assert reference_tag(url) == reference_tag(canonical) == "repo:f838eeb29e"
 
 
 def test_a_reference_with_no_host_has_no_canonical_remote() -> None:
@@ -77,13 +81,95 @@ def test_a_repo_reference_with_a_raw_slash_in_its_user_info_names_the_repository
         _checkout.repo_reference("https://git.example:made-up/acme/api@v2.git")
 
 
+NESTED = "git.example/acme/platform/api"
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "https://ci:made-up@git.example/acme/platform/api.git",
+        "ci@git.example:acme/platform/api.git",
+        "ssh://ci@git.example:22/Acme/Platform/API",
+        NESTED,
+    ],
+)
+def test_a_repo_reference_holds_every_part_of_a_path_of_more_than_two_parts(ref: str) -> None:
+    """Fails when the reference sent for a repository whose path has more than two parts
+    leaves a part out, or holds a part of a user info: the server matches a name by the
+    last two parts of what it is sent."""
+    assert _checkout.repo_reference(ref) == NESTED
+
+
+@pytest.mark.parametrize("host", ["git.example", "mirror.example"])
+def test_the_reference_sent_names_a_nested_repository_to_the_server(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str
+) -> None:
+    """Fails when the server does not resolve the reference a command sends, for a
+    checkout or a `--repo` of a repository whose path has more than two parts, to that
+    repository: by its id under the host the registry holds, and by its name, the last
+    two parts, under another host name; or when a checkout is named by another text
+    than a `--repo` of its origin's URL. The registry here is the real resolver over
+    that repository and one named by the first two parts of the same path."""
+    nested = code_registry_fake.entry(
+        "code-api", "acme/platform/api", f"https://{NESTED}.git", org="o"
+    )
+    other = code_registry_fake.entry(
+        "code-platform", "acme/platform", "https://other.example/acme/platform.git", org="o"
+    )
+    code_registry_fake.configure(monkeypatch, nested, other)
+    url = f"https://ci:made-up@{host}/acme/platform/api.git"
+    work = _repo(tmp_path)
+    git(work, "remote", "set-url", "origin", url)
+    checkout = _checkout.find(str(work))
+    assert checkout is not None
+    sent = {"--repo": _checkout.repo_reference(url), "checkout": checkout.remote}
+    resolved = {
+        how: getattr(repo_scope.resolve_repository("o", reference), "code_namespace", None)
+        for how, reference in sent.items()
+    }
+    assert resolved == {"--repo": "code-api", "checkout": "code-api"}
+    assert sent["checkout"] == sent["--repo"]
+
+
 NAMED = "https://git.example/acme/api.git"
 # A repository reference as a person types it, or as an op takes it, and as it is read:
 # the rows the plugins' port reads too (integrations/claude-code-plugin/tests).
 _ROWS = Path(__file__).resolve().parents[1] / "fixtures" / "repo_reference_rows.json"
-TYPED: list[tuple[str, str]] = [
-    (typed, read) for typed, read in json.loads(_ROWS.read_text(encoding="utf-8"))["rows"]
+_TABLE = json.loads(_ROWS.read_text(encoding="utf-8"))
+TYPED: list[tuple[str, str]] = [(typed, read) for typed, read in _TABLE["rows"]]
+# A reference and the host/owner/name it names, '' for one that names none.
+IDENTITIES: list[tuple[str, str]] = [(ref, named) for ref, named in _TABLE["identities"]]
+
+
+def _path_or_backslash(ref: str) -> bool:
+    """Whether a reference holds a `\\` or starts as a path on the machine does: after
+    the remote-helper prefixes it starts with, with `/`, `~/`, `./`, `../`, `file://` in
+    any letter case, or one letter followed by `:` and a `/` or a `\\`. A path that
+    follows a login holds an `@`, which `UNNAMED` and `_offered` read themselves."""
+    address = re.sub(r"^(?:[a-z0-9+.-]+::)*", "", ref, flags=re.IGNORECASE)
+    starts = re.match(r"file://|(?:~|\.\.?)?/|[a-z]:[\\/]", address, re.IGNORECASE)
+    return "\\" in ref or starts is not None
+
+
+# A percent-encoded `@`, `?` or `#`, with hex digits in either case.
+_ESCAPED = re.compile(r"%(?:40|3[fF]|23)")
+# The references of the table that name none and are no plain owner/name or namespace.
+UNNAMED = [
+    ref
+    for ref, named in IDENTITIES
+    if not named
+    and (
+        any(c in ref for c in ("://", "@", "?", "#"))
+        or _ESCAPED.search(ref)
+        or _path_or_backslash(ref)
+    )
 ]
+
+
+def _server_reduction(ref: str) -> str:
+    """The host/owner/name the server derives the id of a reference from; '' for none."""
+    parts = identity_parts(ref)
+    return "/".join(parts[:3]) if len(parts) >= 3 else ""
 
 
 @pytest.mark.parametrize("rule", RULES, ids=RULE_IDS)
@@ -105,9 +191,116 @@ def test_a_typed_reference_is_read_without_the_user_info_of_a_url(
 
 @pytest.mark.parametrize("value", [v for row in TYPED for v in row])
 def test_the_server_and_the_sdk_reduce_a_reference_alike(value: str) -> None:
-    """Fails when the host/owner/name the server derives a repository's id from differs
-    from the one the SDK sends, for a reference as typed or as read."""
-    assert host_owner_name(value) == _checkout.canonical_remote(value)
+    """Fails when the host/owner/name the server derives the id of a reference from
+    differs from the one the SDK sends, for a reference as typed or as read."""
+    assert _server_reduction(value) == _checkout.canonical_remote(value)
+
+
+@pytest.mark.parametrize(("ref", "named"), IDENTITIES)
+def test_a_reference_names_one_host_owner_name_on_the_server_and_in_the_sdk(
+    ref: str, named: str
+) -> None:
+    """Fails when the server or the SDK reduces a reference to another host/owner/name
+    than its row: a path on the machine names none, a reduction with an `@`, a `?` or a
+    `#`, written or percent-encoded, or a `\\` in any part names none, an escape in a
+    user info the reader cuts and an escaped `%` cost a reference nothing, the host
+    part is read after its last `@`, an empty host names none, the remote-helper
+    prefixes a reference starts with are no part of the reduction, and a host written
+    in brackets is one part with the `:` it holds. The id is 10 hex of sha256 over that
+    text, and '' where there is none."""
+    assert _server_reduction(ref) == named == _checkout.canonical_remote(ref)
+    tag = "repo:" + hashlib.sha256(named.encode()).hexdigest()[:10] if named else ""
+    assert reference_tag(ref) == tag
+    assert repo_id_of(ref) == tag.removeprefix("repo:")
+
+
+@pytest.mark.parametrize("ref", UNNAMED)
+def test_a_reference_that_names_no_host_owner_name_is_not_sent(ref: str) -> None:
+    """Fails when `--repo` sends a value that names no host/owner/name and holds `://`,
+    an `@`, a `?` or a `#`, written or percent-encoded, or a `\\`, or is a path on the
+    machine, or when an owner/name is read from it."""
+    with pytest.raises(ValueError, match="--repo names no repository"):
+        _checkout.repo_reference(ref)
+    assert _checkout.owner_name(ref) == ""
+
+
+@pytest.mark.parametrize("ref", ["C:\\Users\\ci\\acme\\api", "/srv/api.git", "/acme/api"])
+def test_a_path_on_the_machine_with_no_host_owner_name_is_not_sent(ref: str) -> None:
+    """Fails when `--repo` sends a path on the machine whose reduction has fewer than
+    three parts, written with `\\` or with `/`, or when an owner/name is read from its
+    folders."""
+    with pytest.raises(ValueError, match="--repo names no repository") as refused:
+        _checkout.repo_reference(ref)
+    assert not any(part in str(refused.value) for part in ("Users", "srv", "acme"))
+    assert _checkout.owner_name(ref) == ""
+
+
+def _offered(ref: str) -> bool:
+    """Whether a reference is a form the refusal of `--repo` offers: a `repo:<id>`, a
+    code namespace, an owner/name or a host/owner/name with no `@`, `?` or `#`, or a URL
+    of a host, an owner and a name with none of the three after the host. A path on the
+    machine is none of them, and neither is a value that holds one of the three
+    percent-encoded, which is that character in another spelling. A value with a `\\`
+    is counted as not offered by decision: the line does not name that character."""
+    if _path_or_backslash(ref) or _ESCAPED.search(ref):
+        return False
+    if not any(c in ref for c in ("://", "@", "?", "#")):
+        return True
+    _, scheme, rest = ref.partition("://")
+    authority, _, path = rest.partition("/")
+    host = authority.rpartition("@")[2]
+    named = [part for part in path.split("/") if part]
+    return bool(scheme and host and len(named) >= 2) and not any(c in host + path for c in "@?#")
+
+
+@pytest.mark.parametrize("ref", UNNAMED)
+def test_the_refusal_offers_no_form_it_refuses(ref: str) -> None:
+    """Fails when the line a refused `--repo` ends with offers a form the reference it
+    refused has: the forms it names are ones the command takes."""
+    assert not _offered(ref)
+    with pytest.raises(ValueError) as refused:
+        _checkout.repo_reference(ref)
+    assert str(refused.value) == (
+        "--repo names no repository: pass repo:<id>, a code namespace, an owner/name or "
+        "host/owner/name with no @, ? or #, or a URL of a host, an owner and a name with no "
+        "@, ? or # after the host"
+    )
+
+
+@pytest.mark.parametrize(
+    ("ref", "sent"),
+    [
+        ("repo:f838eeb29e", "repo:f838eeb29e"),
+        ("code-api", "code-api"),
+        ("acme/api", "acme/api"),
+        ("git.example/acme/api", "git.example/acme/api"),
+        ("https://git.example/acme/api.git", "git.example/acme/api"),
+        ("https://ci:made-up@git.example/acme/api.git", "git.example/acme/api"),
+        ("ssh://ci@git.example:2222/acme/platform/api", "git.example/acme/platform/api"),
+    ],
+)
+def test_each_form_the_refusal_offers_is_taken(ref: str, sent: str) -> None:
+    """Fails when `--repo` refuses a form its refusal offers, or sends more of it than
+    what names the repository."""
+    assert _offered(ref)
+    assert _checkout.repo_reference(ref) == sent
+
+
+@pytest.mark.parametrize(
+    "reduce", [_server_reduction, _checkout.canonical_remote], ids=["server", "sdk"]
+)
+def test_a_reference_is_judged_in_one_pass(reduce: Callable[[str], str]) -> None:
+    """Fails when reducing a reference whose host part holds many `@` costs more than one
+    pass over it. The larger value is long enough that a spelling that reads the part
+    again for each `@` costs several times the floor."""
+
+    def cost(size: int) -> float:
+        value = "a@" * (size // 2) + "h/o/n"
+        started = time.process_time()
+        assert reduce(value) == "h/o/n"
+        return time.process_time() - started
+
+    assert_linear(cost, 100_000, 400_000, floor=0.1)
 
 
 @pytest.mark.parametrize("rule", RULES, ids=RULE_IDS)
@@ -145,6 +338,17 @@ def test_the_host_owner_and_name_of_a_url_are_those_of_the_url_without_its_user_
     assert _checkout.owner_name("https://ci:made-up@git.example/api.git") == "git.example/api"
 
 
+@pytest.mark.parametrize(
+    "ref",
+    ["ci:made-up@git.example/api", "git@git.example:api.git", "ci@corp@git.example:api.git"],
+)
+def test_the_owner_name_of_a_reference_holds_no_login(ref: str) -> None:
+    """Fails when the owner/name of a reference whose path has one part is not its host
+    and its name, the last two parts of its reduction: the login before the host, one
+    that holds an `@` too, is no part of it."""
+    assert _checkout.owner_name(ref) == "git.example/api"
+
+
 def test_a_typed_url_with_a_path_of_one_part_is_named_by_its_host_and_name() -> None:
     """Fails when the owner/name the server reduces a typed URL whose path has one part
     to, once read, is not its host and its name, the name the server lists such a
@@ -158,22 +362,23 @@ def _repository_options(
     parser: argparse.ArgumentParser, command: tuple[str, ...] = ()
 ) -> Iterator[tuple[str, argparse.Action]]:
     """(command, option) for each option of `parser` and of its subcommands that is
-    `--repo` or ends in `-repo`."""
+    `--repo` or `--repository`, or ends in `-repo` or `-repository`."""
     for action in parser._actions:
         if isinstance(action, argparse._SubParsersAction):
             for name, sub in action.choices.items():
                 yield from _repository_options(sub, (*command, name))
-        elif any(s.endswith("-repo") for s in action.option_strings):
+        elif any(s.endswith(("-repo", "-repository")) for s in action.option_strings):
             yield " ".join(command), action
 
 
 def test_every_option_that_takes_a_repository_reference_reads_it_by_the_one_rule() -> None:
     """Fails when an option of a command the SDK package serves (`cli.build_parser()`)
-    named `--repo`, or whose name ends in `-repo`, is declared without
-    `type=_checkout.without_user_info`, or when the commands that take one are not the
-    ones listed here: a new one is declared the same way and added. An option that names
-    a repository under another spelling is not seen here; a command the server package
-    adds to the `loom` program is held by tests/unit/test_repo_reference_fields.py."""
+    named `--repo` or `--repository`, or whose name ends in `-repo` or `-repository`, is
+    declared without `type=_checkout.without_user_info`, or when the commands that take
+    one are not the ones listed here: a new one is declared the same way and added. An
+    option that names a repository under another spelling is not seen here; a command
+    the server package adds to the `loom` program is held by
+    tests/unit/test_repo_reference_fields.py."""
     options = list(_repository_options(cli.build_parser()))
     assert {command for command, _ in options} == {
         "catch-up",
@@ -185,6 +390,9 @@ def test_every_option_that_takes_a_repository_reference_reads_it_by_the_one_rule
         "docs protect",
         "docs stale",
         "docs unprotect",
+        "holds place",
+        "holds show",
+        "holds update",
         "pr decisions",
         "runs",
         "skill save",
@@ -221,6 +429,10 @@ WITH_USER_INFO = [
     ),
 ]
 HELPER = WITH_USER_INFO[-1][0]
+# The tag the server derives from each origin, as git prints it and as it is read: the
+# repository's own in every form, since a remote-helper prefix is no part of the
+# reduction.
+TAG = "repo:f838eeb29e"
 FORMS = [
     "user-and-password",
     "user",
@@ -243,19 +455,17 @@ def test_the_origin_is_read_without_the_user_info_of_its_url(
     repository id from it."""
     assert _checkout.origin_repo(str(_origin(tmp_path, url))) == returned
     assert repo_slug(returned) == repo_slug(url) == "acme/api"
-    assert repo_tag(returned) == repo_tag(url)
+    assert reference_tag(returned) == reference_tag(url) == TAG
 
 
 def test_an_origin_with_a_path_of_one_part_is_named_by_its_host_and_name(tmp_path: Path) -> None:
     """Fails when the origin read of a URL whose path has one part holds its login, or
-    when the owner/name the server reduces the value returned to is not the host and the
-    name. The server reduces the URL as git prints it to the login with the host, so a
-    path of one part is where the owner/name of the two differs."""
+    when the server reduces the value returned, or the URL as git prints it, to anything
+    but the host and the name."""
     url = "ssh://git@git.example/api.git"
     returned = _checkout.origin_repo(str(_origin(tmp_path, url)))
     assert returned == "ssh://git.example/api.git"
-    assert repo_slug(returned) == "git.example/api"
-    assert repo_slug(url) == "git@git.example/api"
+    assert repo_slug(returned) == repo_slug(url) == "git.example/api"
 
 
 def test_an_origin_with_no_scheme_or_no_user_info_is_read_as_git_prints_it(tmp_path: Path) -> None:
@@ -316,6 +526,159 @@ def test_the_remote_find_reads_holds_no_user_info(tmp_path: Path) -> None:
     git(work, "remote", "set-url", "origin", HELPER)
     found = _checkout.find(str(work))
     assert found is not None and "made-up" not in found.remote
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "ci:made/up/more@git.example/acme/api",
+        "/srv/git/acme/api.git",
+        "ssh://ci:made-up%40git.example/acme/api.git",
+        "ci%40git.example:acme/api.git",
+        "https://git.example/acme/api%3Fmade-up",
+    ],
+)
+def test_a_checkout_whose_origin_names_no_host_owner_name_has_no_remote(
+    tmp_path: Path, origin: str
+) -> None:
+    """Fails when `find` reads a remote from an origin whose reduction holds an `@` in a
+    part, written or percent-encoded, or a percent-encoded `?`, or from one that is a
+    path on the machine: the checkout is read as one with no origin that names a
+    repository."""
+    work = _repo(tmp_path)
+    git(work, "remote", "set-url", "origin", origin)
+    found = _checkout.find(str(work))
+    assert found is not None and found.remote == ""
+
+
+def test_digits_after_the_colon_of_login_at_host_are_the_owner(tmp_path: Path) -> None:
+    """Fails when the SDK reads the digits after the `:` of `login@host:path` as a port:
+    the owner/name, the reference `--repo` sends and the remote of a checkout whose
+    origin is written so are those of the repository's URL, where a port is dropped."""
+    origin = "git@git.example:1234/api.git"
+    urls = ("https://git.example/1234/api.git", "ssh://git@git.example:2222/1234/api.git")
+    for ref in (origin, *urls):
+        assert _checkout.owner_name(ref) == "1234/api", ref
+        assert _checkout.repo_reference(ref) == "git.example/1234/api", ref
+    work = _repo(tmp_path)
+    git(work, "remote", "set-url", "origin", origin)
+    found = _checkout.find(str(work))
+    assert found is not None and found.remote == "git.example/1234/api"
+
+
+def test_a_checkout_of_a_nested_repository_is_named_by_every_part_of_its_path(
+    tmp_path: Path,
+) -> None:
+    """Fails when the remote of a checkout whose origin's path has more than two parts
+    leaves a part out or holds a part of the user info; when a `--repo` given as its
+    `owner/name`, the last two parts of that path, reads as another repository, or one
+    given as the first two parts reads as the checkout; or when the origin's URL does
+    not read as the checkout, or a URL of another repository does."""
+    work = _repo(tmp_path)
+    git(work, "remote", "set-url", "origin", "https://ci:made-up@git.example/acme/1234/api.git")
+    found = _checkout.find(str(work))
+    assert found is not None and found.remote == "git.example/acme/1234/api"
+    repos = (
+        "1234/api",
+        "acme/1234",
+        "https://git.example/acme/1234/api.git",
+        "https://git.example/acme/5678/api.git",
+    )
+    reads = [_checkout.reads_checkout(found, repo, None) for repo in repos]
+    assert reads == [True, False, True, False]
+
+
+@pytest.mark.parametrize(
+    ("origin", "reads"),
+    [
+        (
+            "https://ci:made-up@git.example/acme/1234/api.git",
+            {
+                # The origin's URL, its host and path, its owner/name.
+                "https://ci:made-up@git.example/acme/1234/api.git": True,
+                "git.example/acme/1234/api": True,
+                "1234/api": True,
+                # The same origin in the scp-like form, and with a port, another letter
+                # case and a trailing slash.
+                "git@git.example:acme/1234/api.git": True,
+                "https://GIT.example:8443/Acme/1234/API.git/": True,
+                # A repository beside it under the same first two parts of the path.
+                "https://git.example/acme/1234/team.git": False,
+                "git.example/acme/1234/team": False,
+                "git@git.example:acme/1234/team.git": False,
+                # Parts after the origin's, and the origin's first three parts alone.
+                "https://git.example/acme/1234/api/tree/main": False,
+                "https://git.example/acme/1234": False,
+                # The first two parts of the origin's path, given as an owner/name.
+                "acme/1234": False,
+            },
+        ),
+        (
+            "https://git.example/acme/api.git",
+            {
+                "https://git.example/acme/api.git": True,
+                "acme/api": True,
+                "https://git.example/acme/api/tree/main": False,
+                "https://git.example/acme/api/team.git": False,
+            },
+        ),
+        (
+            "https://git.example/corp/api.git",
+            {
+                "corp/api": True,
+                # Values `--repo` refuses whose reduction is the origin's owner and name:
+                # a login at a host with a path of one part, a URL whose path has one
+                # part, two parts with an `@` in the first, a login that holds an `@`,
+                # and a URL behind a remote-helper prefix.
+                "git@corp:api.git": False,
+                "https://corp/api": False,
+                "acme@corp/api": False,
+                "ci@git@corp:api.git": False,
+                "helper::https://corp/api": False,
+            },
+        ),
+    ],
+    ids=["a path of three parts", "a path of two parts", "a value that names no repository"],
+)
+def test_a_repo_that_names_a_host_reads_the_checkout_by_every_part_of_its_path(
+    tmp_path: Path, origin: str, reads: dict[str, bool]
+) -> None:
+    """Fails when a `--repo` that names a host reads as the checkout though a command
+    sends another text for it than for the checkout: a repository beside the origin's
+    under the same first two parts of the path, a value with parts after the origin's,
+    or the first three parts of an origin whose path has more; when a value `--repo`
+    refuses (`unnamed`) reads as the checkout because its two parts are the origin's
+    owner and name; or when the origin's URL, its host and path or its `owner/name`
+    does not read as the checkout."""
+    work = _repo(tmp_path)
+    git(work, "remote", "set-url", "origin", origin)
+    found = _checkout.find(str(work))
+    assert found is not None
+    assert {repo: _checkout.reads_checkout(found, repo, None) for repo in reads} == reads
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        # The reduction keeps a `:` or a `.git` in a part.
+        "git@git.example:acme/api:1234",
+        "git@git.example:acme:1234/api",
+        "https://git.example/acme/api.git.git",
+        # A path of two parts, a digit owner, a path of three parts.
+        "https://git.example/acme/api.git",
+        "git@git.example:1234/api.git",
+        "https://git.example/acme/1234/api.git",
+    ],
+)
+def test_a_repo_of_the_origins_url_reads_the_checkout(tmp_path: Path, origin: str) -> None:
+    """Fails when a checkout is named by another text than a `--repo` of its origin's
+    URL sends, or when that `--repo` does not read the checkout: the remote of a
+    checkout is one reduction of its origin, compared by every part as it stands."""
+    work = _repo(tmp_path)
+    git(work, "remote", "set-url", "origin", origin)
+    found = _checkout.find(str(work))
+    assert found is not None and found.remote == _checkout.repo_reference(origin)
+    assert _checkout.reads_checkout(found, origin, None)
 
 
 def test_the_push_remote_is_the_one_git_pushes_the_branch_to(

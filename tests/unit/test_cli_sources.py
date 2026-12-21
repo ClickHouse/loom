@@ -474,6 +474,28 @@ def test_show_prints_an_admins_view_with_a_cancel_command_that_reads_back(
     assert lines[6].startswith("Deferred by legal holds: 2 (")
 
 
+@pytest.mark.parametrize(
+    ("served", "line"),
+    [
+        ({"secret_policy": ""}, "Secrets: as the deployment's default policy says."),
+        ({"secret_policy": "hold"}, "Secrets: held apart behind a placeholder."),
+        (
+            {"secret_policy": "refuse", "secret_allow_pattern_count": 2},
+            "Secrets: the document is not stored; 2 allow patterns.",
+        ),
+    ],
+)
+def test_show_prints_the_secret_policy_when_served(
+    wired: Wire, capsys: pytest.CaptureFixture[str], served: dict[str, Any], line: str
+) -> None:
+    wired(ScriptedServer(knowledge_source_inspect=[_inspect(**served)]))
+    code, out, _ = _run(capsys, "show")
+    assert code == 0 and line in out.splitlines()
+    wired(ScriptedServer(knowledge_source_inspect=[_inspect()]))
+    _, out, _ = _run(capsys, "show")
+    assert "Secrets:" not in out
+
+
 def test_show_names_a_pending_change_that_cuts_threads_as_the_cut(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:

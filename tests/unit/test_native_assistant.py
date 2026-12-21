@@ -98,6 +98,7 @@ def _planned_symbol_request() -> tuple[str, dict[str, Any]]:
             "include_examples": False,
             "lead": False,
             "token_budget": settings.assistant_max_tool_result_chars // 8,
+            "reply_chars": settings.assistant_max_tool_result_chars,
             "org": "org",
         },
     )
@@ -656,7 +657,12 @@ def test_model_followup_is_adaptive_and_bounded(
     assert state.receipts[-1].origin == "model_tool"
     assert offline[-1] == (
         "loom_memory_get",
-        {"memory_key": "policy", "org": "org", "namespace": "ns"},
+        {
+            "memory_key": "policy",
+            "reply_chars": settings.assistant_max_tool_result_chars,
+            "org": "org",
+            "namespace": "ns",
+        },
     )
 
 
@@ -748,9 +754,7 @@ def test_zero_input_usage_retains_the_reservation(offline, monkeypatch):
             yield turn.text
 
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
-    monkeypatch.setattr(
-        service, "current_definition", lambda: service.Definition("fake", "claude-haiku-4-5")
-    )
+    definition = service.Definition("fake", "claude-haiku-4-5")
 
     async def scenario():
         acc = cost_accumulator.begin_op()
@@ -759,7 +763,7 @@ def test_zero_input_usage_retains_the_reservation(offline, monkeypatch):
             _ = [
                 frame
                 async for frame in agent._model(
-                    state, [{"role": "user", "content": "policy"}], [], model.Turn()
+                    state, [{"role": "user", "content": "policy"}], [], model.Turn(), definition
                 )
             ]
         assert state.spent == acc.cost_usd > 0 and acc.cost_estimated

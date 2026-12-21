@@ -13,9 +13,9 @@ creator's grant already puts the name in use) or a minted token pinned to one en
 rows (`--read-user-id`), or it is of another org (a platform admin's); the description
 names the token that wrote;
 `kind = 'bench'` when the name is under one of `namespace_bench_prefixes` (else `memory`);
-`retention_days = 0`. The row is the only write: no TTL clause is touched (a
+`retention_days = 0`. With a token the row is the only write: no TTL clause is touched (a
 per-namespace retention is a clause in eight tables' TTL expressions, and setting one
-re-issues `MODIFY TTL` on all of them), no ALTER is issued, and no grant is written. An
+re-issues `MODIFY TTL` on all of them), no ALTER is issued, and a token is granted nothing. An
 owner row is not elevation: the register op's admin grant for its caller would have made a
 writer an admin of every namespace it touched (`memory.unlock`
 open to writers; `grants.revoke` refusing to remove "the only admin"), and
@@ -27,11 +27,18 @@ grant on it; nothing else changes for the writer.
 The row also opts into nothing an absent row did not: every column reader
 treats "no row" and the register defaults alike.
 
-Runs from both transports after authorization, before the handler.
+Runs from both transports after authorization, before the handler. On a single-user
+server a write without a token registers too: its one user wrote it, so the row names
+that user (`single_user.single_user_subject`, "you") as owner, or nobody where others
+reach the server, and grants that user admin, as `namespace.register` does for a name it
+creates. The gate there already admits every call without a token, so the grant elevates
+nobody; it lets the user restore into the namespace and change its settings, and adds it
+to the user's `all_mine` searches. Such a row is never `bench`, whatever its prefix: the
+namespace gc erases an idle bench namespace, which the user's write never asked for.
 A new name of another alphabet than the rule's (`naming.fits_rule`) is registered only
 where rows are already stored under it; otherwise the write is refused
-(`refuse_new_name`), and the refusal is kept for a short while. With auth off, with
-`namespace_autoregister_enabled` off and for the planes
+(`refuse_new_name`), and the refusal is kept for a short while. With auth off and another
+identity provider, with `namespace_autoregister_enabled` off and for the planes
 `namespace_autoregister_skip_prefixes` names, nothing is registered, so nothing is
 refused here either.
 Best-effort otherwise: a registry failure never fails the write, and the process
@@ -230,15 +237,19 @@ async def ensure_registered(
     org: str,
     namespace: str,
     *,
-    auth: AuthInfo,
+    auth: AuthInfo | None,
     op_name: str,
     ch: Any | None = None,
 ) -> bool:
     """Insert the registry row for (org, namespace) if none exists. Returns
     True when a row was inserted. The row names the token `auth` as its first writer and
-    `row_owner(org, auth)` as its owner. Raises NewNameRefused for a new name of another
-    alphabet than the rule's with no rows stored under it (`refuse_new_name`); nothing
-    else: a failed read or write registers nothing and leaves the write to go on."""
+    `row_owner(org, auth)` as its owner; with no token (a single-user server's call), the
+    single user as both, or nobody as owner where others reach the server, and the single
+    user's admin grant is written first: a row that then fails leaves the grant, which puts
+    the name in use, so the next write registers it with no owner, its user still admin. Raises
+    NewNameRefused for a new name of another alphabet than the rule's with no rows stored
+    under it (`refuse_new_name`); nothing else: a failed read or write registers nothing
+    and leaves the write to go on."""
 
     known = _known.get((org, namespace))
     if known or reserved_for_sso(namespace):
@@ -252,9 +263,19 @@ async def ensure_registered(
             _remember(org, namespace)
             return False
         import server.operations  # noqa: F401 — wires handlers before importing one
-        from server.identity.app.namespace import registry_row
+        from server.identity.app.namespace import (
+            insert_admin_grant,
+            registry_row,
+            resolve_subject,
+        )
 
-        owner = row_owner(org, auth)
+        if auth is not None:
+            owner, writer = row_owner(org, auth), str(auth.subject)
+        else:
+            from server.auth.single_user import single_user_subject
+
+            owner = single_user_subject()
+            writer = owner or "a call without a token"
         # A name that already holds state (data written with auth off, a grant) is not its
         # first writer's to own: the row names no owner, so only an admin completes it.
         # Identity's own directory: the gate's seam takes no `skip`. A name of another
@@ -264,15 +285,22 @@ async def ensure_registered(
             owner = ""
         elif owner and await IdentityDirectory().in_use(org, namespace, ch=ch, skip=READ_TRACES):
             owner = ""
+        if auth is None:
+            # Before the row, so a failed grant leaves the name unregistered for the next
+            # write to retry both.
+            await insert_admin_grant(ch, org, namespace, resolve_subject())
         kind = classify_kind(namespace)
+        unbenched = auth is None and kind == "bench"
+        if unbenched:
+            kind = "memory"
         now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
         row = registry_row(
             NamespaceRegisterInput(
                 org=org,
                 namespace=namespace,
                 owner_email=owner,
-                description=f"Auto-registered on first write ({op_name}) by {auth.subject}.",
-                kind=None,  # classified by name (`classify_kind`), as `kind` above
+                description=f"Auto-registered on first write ({op_name}) by {writer}.",
+                kind="memory" if unbenched else None,  # else by name (`classify_kind`)
                 tags=[AUTO_REGISTER_TAG] + (["bench"] if kind == "bench" else []),
                 retention_days=0,
             ),
@@ -286,11 +314,11 @@ async def ensure_registered(
         # the mirror.
         await namespace_rows.write(org, [row], autoregister=True, ch=ch)
         _remember(org, namespace)
-        if not owner:
+        if not owner and auth is not None:  # the single user holds admin
             _ownerless.set((org, namespace))
         from server.identity.app.traffic_class_registry import note_registered
 
-        note_registered(org, namespace, row)
+        note_registered(org, namespace, row, cache=auth is not None)
         log.info(
             "namespace auto-registered: %s/%s kind=%s owner=%s via %s",
             log_value(org),
@@ -332,8 +360,12 @@ async def maybe_autoregister(
     namespace: str | None,
     auth: Any,
 ) -> bool:
-    """The transport hook: after authorization, before the handler."""
-    if auth is None or not getattr(auth, "subject", ""):
+    """The transport hook: after authorization, before the handler. A call without a
+    token registers only on a single-user server, whose one user made it."""
+    if auth is None:
+        if settings.effective_identity_provider() != "single-user":
+            return False
+    elif not getattr(auth, "subject", ""):
         return False
     if not should_autoregister(op, org, namespace):
         return False

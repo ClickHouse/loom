@@ -1,7 +1,7 @@
 """The sources a read drew on and how current each one's copy is, for its coverage.
 
 Each namespace's active sources and their stored sync states are read together, each
-source is judged once (`coverage_state.source_state`, with the sync intervals as they
+source is judged once (`sync_health.health_rows`, with the sync intervals as they
 are then), and the judged sources are kept by this process for
 `runtime_overrides_refresh_seconds`, keyed by org and namespace, so a warm search reads
 nothing; a namespace with no source keeps an empty entry. The reads are those of
@@ -14,6 +14,8 @@ own deadline, answers `SourcesUnread`: the caller then reports its documents leg
 searched (`sources_unread`), never a source as current. A failed read is logged once,
 and a read past the bound is kept as long as a listing for the namespaces it read
 (`_over_bound`), so the searches that would send it again answer unread without it.
+`live_sources` answers the source ids of the same read, so a search that labels its hits
+by their sources' cards reads the sources once.
 
 A source shown to every reader of its namespace is listed under its name. A mirrored
 source is listed when the request reads its mirror (`ReadPlan.searched_sources`): for
@@ -44,8 +46,8 @@ from server.core.naming import is_reserved_name
 from server.core.read_envelope import SourceCoverage, SourceState
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app.namespace_reads import NamespaceReads
-from server.knowledge.domain.coverage_state import source_state
-from server.knowledge.domain.sources import NAMESPACE_ACCESS, json_object
+from server.knowledge.app.sync_health import health_rows
+from server.knowledge.domain.sources import NAMESPACE_ACCESS
 from server.knowledge.store import sources as store
 from server.observability import degradations
 from server.settings import settings
@@ -163,11 +165,9 @@ async def coverage_sources(
     (`{(mirror, source id): namespace}`): a mirrored source is listed only when it is
     there. Never raises: a failed read answers `SourcesUnread` and is noted
     `coverage_sources_unread`."""
-    asked = [ns for ns in dict.fromkeys(namespaces) if not is_reserved_name(ns)]
-    request_id = request_id_var.get()
-    tag = f"{_TAG} {request_id}" if request_id else _TAG
+    asked = _asked(namespaces)
     try:
-        found = await _reads.get(org, asked, lambda org, missed: _shared_read(org, missed, tag))
+        found = await _judged(org, asked)
     except Exception as e:  # noqa: BLE001 — unread source states leave the leg partial, never fail the read
         return _unread(e)
     searched = {(namespace, source) for (_mirror, source), namespace in (mirrors or {}).items()}
@@ -185,6 +185,28 @@ async def coverage_sources(
     ]
     listed.sort(key=lambda s: (s.state == "current", s.name))
     return listed
+
+
+async def live_sources(org: str, namespaces: Sequence[str]) -> dict[tuple[str, str], str]:
+    """`{(namespace, name): source id}` of the active sources of `namespaces`, from the
+    read `coverage_sources` makes and keeps. Raises what that read raised:
+    `SourcesOverBound` past `SOURCE_READ_ROWS` sources."""
+    asked = _asked(namespaces)
+    found = await _judged(org, asked)
+    return {(ns, src.name): src.source_id for ns in asked for src in found[ns]}
+
+
+def _asked(namespaces: Sequence[str]) -> list[str]:
+    """`namespaces` once each, the mirrors and code stores aside: none holds a source."""
+    return [ns for ns in dict.fromkeys(namespaces) if not is_reserved_name(ns)]
+
+
+async def _judged(org: str, namespaces: list[str]) -> _Read:
+    """The judged sources of `namespaces`: kept, in flight, or read now under the
+    request's tag."""
+    request_id = request_id_var.get()
+    tag = f"{_TAG} {request_id}" if request_id else _TAG
+    return await _reads.get(org, namespaces, lambda org, missed: _shared_read(org, missed, tag))
 
 
 def _unread(error: BaseException) -> SourcesUnread:
@@ -226,25 +248,20 @@ async def _read(org: str, namespaces: list[str]) -> _Read:
         if sources
         else {}
     )
-    now = utc_now()
-    sync_interval_s = int(settings.knowledge_source_sync_interval_seconds)
+    # No budget pause: a search never reads the budget store.
+    healths = health_rows(sources, states, {}, utc_now())
     judged: dict[str, list[_Listed]] = {ns: [] for ns in namespaces}
     for src in sources:
-        state = states.get((src.namespace, src.name))
-        # A stored state that is no JSON object, or an empty one, says nothing: unread.
-        detail = json_object(state["detail"]) if state else {}
-        found_state, last_synced_at, lag_bound_s = source_state(
-            src, detail or None, now=now, sync_interval_s=sync_interval_s
-        )
+        health = healths[src.source_id]
         judged[src.namespace].append(
             _Listed(
                 source_id=src.source_id,
                 shown_to_all=src.access == NAMESPACE_ACCESS,
                 name=src.name,
                 kind=src.kind,
-                state=found_state,
-                last_synced_at=last_synced_at,
-                lag_bound_s=lag_bound_s,
+                state=health.state,
+                last_synced_at=health.last_synced_at,
+                lag_bound_s=health.lag_bound_s,
             )
         )
     return {namespace: tuple(listed) for namespace, listed in judged.items()}

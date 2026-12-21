@@ -15,10 +15,12 @@ import time
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from typing import Any
 
 from server.core import governance_journal, org_registry
-from server.core.ch import query_tag
+from server.core.cell_ch import WHOLE_SETTINGS
+from server.core.ch import query_tag, sequential_reads
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
 
@@ -27,8 +29,37 @@ INGESTIONS = "loom.knowledge_ingestions"
 CANCELS = "loom.knowledge_ingest_cancels"
 
 # A job's stages, in order (`stage`: where a processing job is, or where it last
-# ran; empty once it publishes).
-PARSE, EMBED, PUBLISH = "parse", "embed", "publish"
+# ran; empty once it publishes). An audio or video job is transcribed first.
+TRANSCRIBE, PARSE, EMBED, PUBLISH = "transcribe", "parse", "embed", "publish"
+
+
+class Lane(StrEnum):
+    """The two queues over the jobs: the ingest queue, and the audio and video jobs still
+    waiting for their transcript, which the transcribe worker runs beside it."""
+
+    INGEST = "ingest"
+    TRANSCRIBE = "transcribe"
+
+
+_IN_TRANSCRIBE = "({a}format IN ('audio', 'video') AND {a}transcript_sha256 = '')"
+
+
+def lane_sql(lane: Lane, alias: str = "") -> str:
+    """The lane's condition on a row of loom.knowledge_ingestions (`alias.` its columns)."""
+    held = _IN_TRANSCRIBE.format(a=f"{alias}." if alias else "")
+    return held if lane is Lane.TRANSCRIBE else f"NOT {held}"
+
+
+def served_sql(lane: Lane) -> str:
+    """The rows whose last change is `lane`'s service of their namespace: the jobs it took,
+    not one still queued in it. The ingest lane's are its jobs past pending. The transcribe
+    lane's are the audio and video jobs past pending in it, and those it handed on to the
+    ingest queue with their transcript, which wait there pending: a namespace whose call
+    just ended was just served."""
+    if lane is Lane.TRANSCRIBE:
+        return "format IN ('audio', 'video') AND (state != 'pending' OR transcript_sha256 != '')"
+    return f"state != 'pending' AND {lane_sql(lane)}"
+
 
 INGESTION_COLUMNS = (
     "org",
@@ -56,6 +87,10 @@ INGESTION_COLUMNS = (
     "coverage",
     "warnings",
     "artifact_sha256",
+    # An audio or video job's stored transcript, once the transcriber returned it, and
+    # its media facts (`domain.media.MediaJob`); '' for every other job.
+    "transcript_sha256",
+    "media",
     "chunks",
     "revision",
     # The chunk version a run inserted before its document row: retired unless
@@ -89,6 +124,8 @@ _DEFAULTS: dict[str, Any] = {
     "coverage": "",
     "warnings": [],
     "artifact_sha256": "",
+    "transcript_sha256": "",
+    "media": "",
     "chunks": 0,
     "revision": 0,
     "doc_version": 0,
@@ -288,7 +325,8 @@ _SELECT = (
     " toString(content_type) AS content_type, title, description, tags, metadata, options,"
     " expected_revision, allow_partial, state, toString(stage) AS stage,"
     " attempts, next_attempt_at, toString(error_code) AS error_code, error_message,"
-    " toString(format) AS format, coverage, warnings, artifact_sha256, chunks, revision,"
+    " toString(format) AS format, coverage, warnings, artifact_sha256, transcript_sha256, media,"
+    " chunks, revision,"
     " doc_version, agent, user_id, session_id, actor,"
     " toString(source_class) AS source_class,"
     f" created_at, updated_at, version FROM {INGESTIONS} FINAL"
@@ -318,24 +356,32 @@ async def get_ingestion(
 
 
 async def due(
-    limit: int, *, stale_after_s: float, refused: Sequence[str], ch: _CHClient | None = None
+    limit: int,
+    *,
+    stale_after_s: float,
+    refused: Sequence[str],
+    lane: Lane = Lane.INGEST,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The worker's queue across tenants.
+    """The `lane`'s queue across tenants.
 
     One source's jobs run one at a time, oldest first: only the oldest open job
     of each source is a candidate, so a later ingest of the source waits until
     the earlier one ends, and a job a crashed pass left `processing` (no worker
     has updated it for `stale_after_s`; the lease decides) runs again before any
-    later one of its source. A candidate is due when it is pending and its next
-    attempt is due, or processing and stale; a job a live worker is running is
+    later one of its source. The lane is applied after that pick, so a source's jobs
+    keep their order across both lanes. A candidate is due when it is pending and its
+    next attempt is due, or processing and stale; a job a live worker is running is
     not, so running jobs never fill a pass.
 
     Fair across namespaces: each offers one due candidate, a stale processing
-    job first, and the namespace served longest ago (its latest job change
-    other than a queued job, within a day; or never) comes first, so one
-    namespace's backlog takes turns with every other's. The `refused` orgs
-    (`org_registry.work_refused`) offer none, so a suspended org's backlog takes no
-    turn."""
+    job first, and the namespace the lane served longest ago (its latest change of
+    a job the lane took, `served_sql`, within a day; or never) comes first, so one
+    namespace's backlog takes turns with every other's, a long transcription's saves never
+    count as the ingest queue's service, and a transcription handed on still counts as
+    the transcribe lane's. The `refused`
+    orgs (`org_registry.work_refused`) offer none, so a suspended org's backlog takes
+    no turn."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"stale": int(stale_after_s * 1000), "lim": int(limit)}
     left_out = org_registry.ch_refused_sql("org", refused, params)
@@ -343,14 +389,16 @@ async def due(
         "SELECT c.* FROM (SELECT h.* FROM ("
         f"{_SELECT} WHERE state IN ('pending', 'processing') AND {UNEXPIRED}{left_out}"
         " ORDER BY created_at, toString(ingestion_id) LIMIT 1 BY org, namespace, source_uri) AS h"
-        " WHERE (h.state = 'pending' AND h.next_attempt_at <= now64(3))"
+        " WHERE ((h.state = 'pending' AND h.next_attempt_at <= now64(3))"
         " OR (h.state = 'processing'"
-        " AND h.updated_at <= now64(3) - toIntervalMillisecond({stale:UInt64}))"
+        " AND h.updated_at <= now64(3) - toIntervalMillisecond({stale:UInt64})))"
+        f" AND {lane_sql(lane, 'h')}"
         " ORDER BY h.state = 'processing' DESC, h.next_attempt_at"
         " LIMIT 1 BY h.org, h.namespace) AS c"
         " LEFT JOIN (SELECT org, namespace, max(updated_at) AS last_served"
-        f" FROM {INGESTIONS} FINAL WHERE state != 'pending'"
-        " AND updated_at > now64(3) - INTERVAL 1 DAY GROUP BY org, namespace) AS s"
+        f" FROM {INGESTIONS} FINAL WHERE {served_sql(lane)}"
+        " AND updated_at > now64(3) - INTERVAL 1 DAY"
+        " GROUP BY org, namespace) AS s"
         " ON c.org = s.org AND c.namespace = s.namespace"
         # ifNull: with join_use_nulls a namespace never served reads NULL, which sorts last.
         " ORDER BY ifNull(s.last_served, toDateTime64(0, 3)), c.next_attempt_at"
@@ -358,6 +406,53 @@ async def due(
         params=params,
     )
     return [_job(r) for r in rows]
+
+
+async def running_in_lane(
+    org: str,
+    namespace: str,
+    *,
+    lane: Lane,
+    stale_after_s: float,
+    other_than: str,
+    ch: _CHClient | None = None,
+) -> int:
+    """How many of the namespace's jobs of `lane`, other than `other_than`, a live run
+    holds: processing and saved within `stale_after_s`. Read sequentially consistent, so
+    a run's own processing save is seen by every later read."""
+    ch = ch or _default_client()
+    with sequential_reads():
+        row = await ch.query_one(
+            f"SELECT count() AS n FROM {INGESTIONS} FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND ingestion_id != {id:UUID} AND state = 'processing'"
+            " AND updated_at > now64(3) - toIntervalMillisecond({stale:UInt64})"
+            f" AND {lane_sql(lane)}",
+            params={
+                "org": org,
+                "ns": namespace,
+                "id": other_than,
+                "stale": int(stale_after_s * 1000),
+            },
+        )
+    return int(row["n"]) if row else 0
+
+
+async def upload_ended(
+    org: str, namespace: str, upload_id: str, *, ch: _CHClient | None = None
+) -> bool:
+    """Whether a job of the upload has ended, which releases an audio or video upload's
+    file (`HELD_SQL`). Read sequentially consistent: the job may have ended on any
+    replica."""
+    ch = ch or _default_client()
+    with sequential_reads():
+        row = await ch.query_one(
+            f"SELECT 1 AS hit FROM {INGESTIONS} FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND upload_id = {id:UUID}"
+            " AND state NOT IN ('pending', 'processing') LIMIT 1",
+            params={"org": org, "ns": namespace, "id": upload_id},
+        )
+    return row is not None
 
 
 async def open_for_source(
@@ -375,11 +470,12 @@ async def open_for_source(
 
 
 async def unfinished_count(*, ch: _CHClient | None = None) -> int:
-    """How many jobs, across every org, are still to run or running."""
+    """How many jobs, across every org, are still to run or running. Read whole
+    (`cell_ch.WHOLE`), as every read of `loom authority migrate`, its caller."""
     ch = ch or _default_client()
     row = await ch.query_one(
         f"SELECT count() AS n FROM {INGESTIONS} FINAL"
-        f" WHERE state IN ('pending', 'processing') AND {UNEXPIRED}"
+        f" WHERE state IN ('pending', 'processing') AND {UNEXPIRED} SETTINGS {WHOLE_SETTINGS}"
     )
     return int(row["n"]) if row else 0
 
@@ -413,11 +509,18 @@ async def versions(
 # The originals the namespace's unexpired uploads and open ingestions need, under the
 # ClickHouse authority. Under Postgres both are Postgres's (`blobs.uploads_holding` and
 # `blobs.owed_originals` read them), and a projection left open after its job ended holds
-# nothing.
+# nothing. An audio or video upload is the job's to read, not the document's to keep: it is
+# released once a job of it has ended, unless another open job reads it. An open job holds
+# its transcript too ('' for a job with none, which names no original).
 HELD_SQL = (
     f"SELECT toString(sha256) AS sha FROM {UPLOADS}"
     " WHERE org = {org:String} AND namespace = {ns:String} AND expires_at > now64(3)"
+    " AND NOT (format IN ('audio', 'video') AND upload_id IN ("
+    f"SELECT upload_id FROM {INGESTIONS} FINAL"
+    " WHERE org = {org:String} AND namespace = {ns:String}"
+    " AND state NOT IN ('pending', 'processing')))"
     " UNION DISTINCT"
-    f" SELECT toString(sha256) AS sha FROM {INGESTIONS} FINAL"
+    " SELECT arrayJoin([toString(sha256), transcript_sha256]) AS sha"
+    f" FROM {INGESTIONS} FINAL"
     " WHERE org = {org:String} AND namespace = {ns:String} AND state IN ('pending', 'processing')"
 )

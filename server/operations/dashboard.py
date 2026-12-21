@@ -209,7 +209,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.recall",
             "observe.crystallize",
             "observe.record",
-            "ops.capabilities",
             # polled by clients; the dashboard shows deployment health on its own pages
             "ops.incidents",
             "run.retract_credit",
@@ -226,6 +225,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "an org admin sets the org's default retention from the API or an SDK; the "
         "Namespaces page shows each namespace's own retention, and the value the org "
         "default gives is in namespace.get's effective retention",
+    ),
+    dict.fromkeys(
+        ("org.scim.issue", "org.scim.revoke"),
+        "an org admin issues the org's SCIM token once, from the API or an SDK, and pastes it "
+        "into their identity provider's provisioning settings",
     ),
     dict.fromkeys(
         ("org.sso.delete", "org.sso.get", "org.sso.set"),
@@ -321,6 +325,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{AGENT_READ}: the assistant agent's SQL tool, which no dashboard page calls "
             "until the Assistant page's chat"
         ),
+        "knowledge.catalog": (
+            f"{NOT_YET_IN_DASHBOARD}: Library → Sources, the Catalogue tab; the Library page "
+            "lists sources through knowledge.source.list"
+        ),
         "knowledge.source.import_archive": (
             f"{NOT_YET_IN_DASHBOARD}: Library → Sources, the source's Jobs section"
         ),
@@ -338,6 +346,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker.put": (
             f"{WORKER_PROTOCOL}: no person uploads a source's document; the Documents page "
             "shows the copies as documents of the namespace"
+        ),
+        "knowledge.source.worker.renew": (
+            f"{WORKER_PROTOCOL}: no person renews a turn's upstream share; the Sources page "
+            "shows each source's upstream rate"
         ),
         "knowledge.source.worker.stored": (
             f"{WORKER_PROTOCOL}: it answers ids and hashes for the worker to compare; the "
@@ -363,10 +375,12 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     dict.fromkeys(
         (
             "live.source.add",
+            "live.source.approve",
             "live.source.check",
             "live.source.list",
             "live.source.remove",
             "live.source.rotate",
+            "live.source.set_spec",
         ),
         f"{NOT_YET_IN_DASHBOARD}: the Live tab under Library → Sources",
     ),

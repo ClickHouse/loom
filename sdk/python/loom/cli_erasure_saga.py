@@ -56,7 +56,10 @@ _SECTIONS: Final = (
 )
 _SEP: Final = "  "
 _DOT: Final = " · "
-_STALE: Final = "This person's words in a selected document changed since the preview."
+_STALE: Final = (
+    "This person's words in a selected document changed since the preview, or Loom no "
+    "longer holds the preview (it is more than 89 days old)."
+)
 
 
 def add_erase_parser(speaker_cmds: Any) -> None:
@@ -342,16 +345,23 @@ def warning_lines(saved: Mapping[str, Any], path: str, *, session: Sequence[str]
     if left := answer.get("unchecked_namespaces") or []:
         out.append(
             f"{_plural(len(left), 'namespace was', 'namespaces were')} not checked and "
-            f"{'is' if len(left) == 1 else 'are'} not erased: preview them with --namespace"
+            f"{'is' if len(left) == 1 else 'are'} not erased: preview them with "
+            "--unchecked-from"
         )
     for b in answer.get("namespaces") or []:
-        for u in b.get("unchecked") or []:
-            if u.get("reason") == "mirrored_source":
-                out.append(
-                    f"{_escaped(u.get('source_name'))} ({_line(b.get('namespace'))}) keeps its "
-                    "files for the people each is shared with: this erasure does not change "
-                    "them. Erasing the namespace removes them."
-                )
+        for m in b.get("mirrors") or []:
+            names = ", ".join(_escaped(n) for n in m.get("sources") or [])
+            out.append(
+                f"{names} ({_line(b.get('namespace'))}) keeps per-item copies in a mirror: "
+                "this erasure does not change them. Removing the source or erasing the "
+                "namespace removes them."
+            )
+        if rows := len(b.get("code_rows") or []) + int(b.get("code_rows_more") or 0):
+            out.append(
+                f"{_plural(rows, 'change-history row', 'change-history rows')} by the "
+                f"person's login ({_line(b.get('namespace'))}) are listed for review: this "
+                "erasure does not change them."
+            )
     by_name = [
         f"  {_doc_line(ns, d)}"
         for ns, d in ordered_documents(answer)

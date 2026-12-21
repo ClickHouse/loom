@@ -54,8 +54,9 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
 from datetime import UTC
 from pathlib import Path
 from typing import Any
@@ -206,10 +207,11 @@ async def own_pg_stores(pg: Any) -> None:
         )
 
 
-def _insert_keys(ch: Any, keys: str) -> None:
+def _insert_keys(ch: Any, keys: str, *, vectors: bool = True) -> None:
     """Insert the keys of `keys` (`_key_cte`): every version into `loom.memory`, which its
     views `memory_versions_mv` and `memory_code_link_queue_mv` copy (the table's own part
-    keeps each key's head alone), and the head's vectors into `loom.memory_embeddings`."""
+    keeps each key's head alone), and, with `vectors`, the head's vectors into
+    `loom.memory_embeddings`."""
     ch.command(
         f"""
         INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,
@@ -224,6 +226,8 @@ def _insert_keys(ch: Any, keys: str) -> None:
         """,
         settings={"max_insert_threads": 8, "max_threads": 16},
     )
+    if not vectors:
+        return
     # The head's vectors; one row per key (the sort key holds no version).
     ch.command(
         f"""
@@ -246,9 +250,10 @@ def _insert_keys(ch: Any, keys: str) -> None:
     )
 
 
-def load_ch(args: argparse.Namespace, ch: Any = None) -> None:
+def load_ch(args: argparse.Namespace, ch: Any = None, *, vectors: bool = True) -> None:
     """Load `args.rows` keys. `ch`: the client of a ClickHouse the caller started, in
-    place of the one the env file names."""
+    place of the one the env file names. `vectors=False` loads the versions alone, for a
+    run that reads no memory vector."""
     ch = ch or ch_client(_env(args.env))
     own_stores(ch)
     batch = args.batch
@@ -266,7 +271,7 @@ def load_ch(args: argparse.Namespace, ch: Any = None) -> None:
             args.users,
             args.versions,
         )
-        _insert_keys(ch, keys)
+        _insert_keys(ch, keys, vectors=vectors)
         done = start + count - args.offset
         rate = done / (time.monotonic() - t0)
         print(f"loaded {done:,}/{args.rows:,} keys ({rate:,.0f}/s)", flush=True)
@@ -515,14 +520,37 @@ def drive(
     return {**_summary(lat, dict(errors)), "outcomes": dict(outcomes)}
 
 
-def _error_code(r: httpx.Response) -> str:
-    """The Loom error code of a refused call (`{"detail": {"code": ...}}`), or ''."""
+def _detail(r: httpx.Response) -> dict[str, Any]:
+    """The `detail` object of a refused call's body, or {}."""
     try:
         body = r.json()
     except ValueError:
-        return ""
+        return {}
     detail = body.get("detail") if isinstance(body, dict) else None
-    return str(detail.get("code", "")) if isinstance(detail, dict) else ""
+    return detail if isinstance(detail, dict) else {}
+
+
+def _error_code(r: httpx.Response) -> str:
+    """The Loom error code of a refused call (`{"detail": {"code": ...}}`), or ''."""
+    return str(_detail(r).get("code", ""))
+
+
+def refused_429(tier: Any, code: Any) -> str:
+    """The outcome of a 429 on either transport: `429:<tier>`, the bucket that refused it;
+    `429:<code>` when it names no tier (an admission limit, `SERVER_BUSY` for the
+    process's or `RATE_LIMITED` for the org's, or a build that does not name the tier);
+    `429:unknown` when it names neither."""
+    return f"429:{tier or code or 'unknown'}"
+
+
+def call_outcome(r: httpx.Response) -> str:
+    """`ok` for a 2xx answer; a 429 as `refused_429` names it; else `<status>:<code>`."""
+    if r.is_success:
+        return "ok"
+    if r.status_code == 429:
+        detail = _detail(r)
+        return refused_429(detail.get("tier"), detail.get("code"))
+    return f"{r.status_code}:{_error_code(r)}"
 
 
 def _outcomes(path: str, body: dict[str, Any]) -> list[str]:
@@ -610,16 +638,17 @@ def active_parts(ch: Any) -> dict[str, Any]:
     return {r[0]: {"parts": r[1], "rows": r[2], "bytes": r[3], "uncompressed": r[4]} for r in rows}
 
 
-def flush_logs(ch: Any, attempts: int = 10, log: str = "") -> None:
+def flush_logs(ch: Any, attempts: int = 10, log: str = "", cluster: str = "") -> None:
     """`SYSTEM FLUSH LOGS`, waiting out a ClickHouse that is short of memory right after a
     load (code 241) for up to `attempts` tries, 5 s apart. `log` flushes that system log
     alone: after a heavy read load a flush of every log can outlast ClickHouse's 180 s
-    limit on the trace log."""
+    limit on the trace log. `cluster` flushes it on every replica of that cluster."""
     from clickhouse_connect.driver.exceptions import DatabaseError
 
+    on = f" ON CLUSTER '{cluster}'" if cluster else ""
     for attempt in range(attempts):
         try:
-            ch.command(f"SYSTEM FLUSH LOGS {log}".rstrip())
+            ch.command(f"SYSTEM FLUSH LOGS{on} {log}".rstrip())
             return
         except DatabaseError as e:
             if "Code: 241." not in str(e) or attempt == attempts - 1:
@@ -936,15 +965,82 @@ def backlog(
     return out
 
 
-async def open_loop(
-    total: int, rate: float, max_in_flight: int, send: Callable[[int], Awaitable[None]]
-) -> tuple[int, float]:
-    """Start `send(i)` for i < `total` at start + i / `rate`, whatever earlier sends are
+@dataclass(frozen=True)
+class LoopResult:
+    """What an open loop did. `skipped` sends were due while `max_in_flight` ran: not
+    started, and counted. `span_s` is the schedule's own length, `took_s` the time from
+    the start until the last send was started or skipped (in a `window`, until its last
+    start), and `lag_p99_ms` the p99 of each started send's dispatch time minus its due
+    time. `due` and `started_at` keep each arrival's due offset and dispatch offset
+    (None: skipped), so a part of the schedule reads as a loop of its own (`window`)."""
+
+    scheduled: int
+    started: int
+    skipped: int
+    span_s: float
+    took_s: float
+    lag_p99_ms: float
+    due: tuple[float, ...] = field(default=(), repr=False)
+    started_at: tuple[float | None, ...] = field(default=(), repr=False)
+
+    @property
+    def scheduled_rate(self) -> float:
+        return self.scheduled / self.span_s if self.span_s else 0.0
+
+    @property
+    def achieved_rate(self) -> float:
+        took = max(self.took_s, self.span_s)
+        return self.started / took if took else 0.0
+
+    def window(self, lo: float, hi: float) -> LoopResult:
+        """The arrivals due from `lo` up to `hi` seconds after the start, as a loop that
+        started at `lo` and was scheduled to last until `hi`."""
+        return _loop_result(self.due, self.started_at, lo, hi)
+
+
+def _loop_result(
+    due: Sequence[float], started_at: Sequence[float | None], lo: float, hi: float
+) -> LoopResult:
+    picked = [i for i, d in enumerate(due) if lo <= d < hi]
+    sent = [(due[i], t) for i in picked if (t := started_at[i]) is not None]
+    return LoopResult(
+        scheduled=len(picked),
+        started=len(sent),
+        skipped=len(picked) - len(sent),
+        span_s=hi - lo,
+        took_s=max((t - lo for _d, t in sent), default=0.0),
+        lag_p99_ms=_pct([(t - d) * 1000 for d, t in sent], 0.99),
+        due=tuple(due[i] for i in picked),
+        started_at=tuple(started_at[i] for i in picked),
+    )
+
+
+def schedule(segments: Sequence[tuple[float, float]]) -> list[float]:
+    """The due offsets of a schedule of (seconds, arrivals a second) pieces, from its
+    start: each piece's arrivals evenly spaced from the piece's own start."""
+    times: list[float] = []
+    start = 0.0
+    for seconds, rate in segments:
+        times += [start + k / rate for k in range(round(seconds * rate))] if rate > 0 else []
+        start += seconds
+    return times
+
+
+async def open_loop_at(
+    times: Sequence[float],
+    max_in_flight: int,
+    send: Callable[[int], Awaitable[None]],
+    *,
+    span_s: float,
+    stop: asyncio.Event | None = None,
+) -> LoopResult:
+    """Start `send(i)` at start + `times[i]` (ascending), whatever earlier sends are
     doing, with at most `max_in_flight` running; a send due while that many run is not
-    started and is counted. Returns (not started, seconds the schedule took), once every
-    started send has finished."""
+    started and is counted. Returns once every started send has finished. `span_s` is
+    the schedule's length, which its rates are over. Once `stop` is set no further send
+    starts, and those not started count as skipped."""
     gate = asyncio.Semaphore(max_in_flight)
-    skipped = 0
+    started_at: list[float | None] = [None] * len(times)
 
     async def run(i: int) -> None:
         try:
@@ -954,18 +1050,91 @@ async def open_loop(
 
     tasks = []
     start = time.monotonic()
-    for i in range(total):
-        delay = start + i / rate - time.monotonic()
+    for i, due in enumerate(times):
+        delay = start + due - time.monotonic()
         if delay > 0:
             await asyncio.sleep(delay)
+        if stop is not None and stop.is_set():
+            break
         if gate.locked():  # at the in-flight cap: this send is not started, and counted
-            skipped += 1
             continue
         await gate.acquire()
+        started_at[i] = time.monotonic() - start
         tasks.append(asyncio.create_task(run(i)))
     took = time.monotonic() - start
     await asyncio.gather(*tasks)
-    return skipped, took
+    return replace(_loop_result(times, started_at, 0.0, span_s), took_s=took)
+
+
+async def open_loop(
+    total: int, rate: float, max_in_flight: int, send: Callable[[int], Awaitable[None]]
+) -> tuple[int, float]:
+    """`open_loop_at` at `rate` sends a second for `total` sends: (not started, seconds
+    the schedule took)."""
+    times = [i / rate for i in range(total)]
+    r = await open_loop_at(times, max_in_flight, send, span_s=total / rate if total else 0.0)
+    return r.skipped, r.took_s
+
+
+def rate_shortfall(r: LoopResult, tolerance: float = 0.05) -> str:
+    """Why the loop is not open-loop evidence, or '': it started its sends more than
+    `tolerance` below the schedule's rate."""
+    if r.achieved_rate >= r.scheduled_rate * (1 - tolerance):
+        return ""
+    return (
+        f"achieved {r.achieved_rate:.2f}/s is more than {tolerance:.0%} below the scheduled "
+        f"{r.scheduled_rate:.2f}/s"
+    )
+
+
+def quantile_ci(samples: Sequence[float], q: float, z: float = 1.96) -> tuple[float, float, float]:
+    """(low, point, high) of the `q` quantile of `samples`, by order statistics over the
+    sorted samples `x`, indexed from 0: low is x[floor(nq - h)] and high x[ceil(nq + h)],
+    h = z·sqrt(nq(1 - q)), around the point x[ceil(nq) - 1]. An index before the first
+    sample or past the last leaves that end unbounded (-inf or inf): a sample too small
+    to bound the quantile on one side says nothing on that side."""
+    x = sorted(samples)
+    n = len(x)
+    if not n:
+        raise ValueError("no samples")
+    half = z * math.sqrt(n * q * (1 - q))
+    lo, hi = math.floor(n * q - half), math.ceil(n * q + half)
+    return (
+        x[lo] if lo >= 0 else -math.inf,
+        x[max(0, math.ceil(n * q) - 1)],
+        x[hi] if hi < n else math.inf,
+    )
+
+
+def bounded_samples(q: float, z: float = 1.96) -> int:
+    """The fewest samples whose `q` quantile's interval (`quantile_ci`) has a bounded high
+    end: below it `bar_verdict` passes no bar, whatever the samples. 110 at p95, 563 at
+    p99."""
+    if not 0 < q < 1:
+        raise ValueError(f"a quantile is between 0 and 1, not {q}")
+    n = 1
+    while math.ceil(n * q + z * math.sqrt(n * q * (1 - q))) >= n:
+        n += 1
+    return n
+
+
+def bar_verdict(samples: Sequence[float], q: float, bar: float) -> tuple[str, str]:
+    """The verdict of the `q` quantile of `samples` (milliseconds) against `bar`: pass
+    when the interval's high end is within it, fail when its low end is past it,
+    unresolved when the bar is inside it (so too few samples to bound the high end never
+    pass), withheld with no samples."""
+    if not samples:
+        return "withheld", "no answered call to judge"
+    low, point, high = quantile_ci(samples, q)
+    said = (
+        f"p{q * 100:g} {point:,.0f} ms, 95% interval [{low:,.0f}, {high:,.0f}] ms, "
+        f"bar {bar:,.0f} ms"
+    )
+    if high <= bar:
+        return "pass", said
+    if low > bar:
+        return "fail", said
+    return "unresolved", said
 
 
 def _new_org(ch: Any, org: str, env: dict[str, str]) -> None:

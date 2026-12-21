@@ -67,16 +67,17 @@ postgres:
   # LOOM_PG_DURABILITY: synchronous refuses to start when the server's
   # synchronous_standby_names is empty; local accepts commits the primary alone holds.
   durability: synchronous
-  # LOOM_PG_POOL_MAX_SIZE of each web process and the chart's Job pods: pooled
-  # connections per process, at least 2 (boot refuses fewer). A web process opens 3 more,
-  # 2 for the tenant reserve (LOOM_TENANT_POOL_RESERVE) and 1 for its session-protection
-  # proofs, which the budget counts.
+  # LOOM_PG_POOL_MAX_SIZE of each web process and the chart's Job pods: pooled connections
+  # per process, at least 2 (boot refuses fewer). A web process opens 4 more, 2 for the
+  # tenant reserve (LOOM_TENANT_POOL_RESERVE), 1 for its session-protection proofs and 1 for
+  # its instance heartbeat, which the budget counts.
   poolMaxSize: 4
   # LOOM_PG_DEDICATED_MAX_SESSIONS and LOOM_PG_DEDICATED_LONG_MAX_SESSIONS of the same
-  # processes: sessions outside the pool for request-bounded work and for work with no
-  # statement timeout, an erasure or the boot migration (each at least 1). Three short
-  # sessions hold a document source write beside two regression suite writes; nothing
-  # reserves one for either, and a write that finds none free answers 503.
+  # processes: sessions outside the pool for request-bounded work and for work the pool's
+  # statement timeout would cut short, an erasure or the boot migration among them
+  # (docs/operations/postgres.md lists them; each at least 1). Three short sessions hold a
+  # document source write beside two regression suite writes; nothing reserves one for
+  # either, and a write that finds none free answers 503.
   dedicatedMax: 3
   dedicatedLongMax: 1
   # The connections the cell's Postgres gives this release; "" = none checked. Set, every
@@ -87,6 +88,11 @@ postgres:
   connectionBudget: ""
   # Connections the budget keeps for operator commands (`kubectl exec ... loom ...`).
   operatorReserve: 16
+  # LOOM_SQL_SURFACE_PG_CONNECTIONS: the connection limit of the SQL surface's own Postgres
+  # role, whose sessions ClickHouse opens to read the surface's grants (at least 3 per
+  # ClickHouse replica). The budget counts it once for the release
+  # (docs/reference/sql-surface.md).
+  sqlSurfaceConnections: 32
   # For a render that cannot read the cluster (helm template, Argo CD): the sum of the
   # running Deployments' loom.clickhouse.com/pg-connections annotations (the web one, and a
   # workers Deployment while one still runs), which the upgrade's old pods can still open.
@@ -199,20 +205,28 @@ resources:
     cpu: "2"
     memory: 4Gi
 
+# `timeoutSeconds` is how long one probe request may take, web and workers pods alike: a
+# process whose event loop is busy answers late, and a probe that gives up first counts as
+# a failure.
 probes:
   startup:
     # A first boot can run the migrations, or wait on another pod's
     # migration lease, and clone the git mirrors: up to 15 minutes. The
     # readings alert rules wait out the same budget after a release first
-    # exports before a missing reading fires.
+    # exports before a missing reading fires. Each try takes the longer of
+    # periodSeconds and timeoutSeconds, so the budget, those rules' wait and the
+    # Deployment's progressDeadlineSeconds follow a timeout above the period.
     periodSeconds: 10
     failureThreshold: 90
+    timeoutSeconds: 3
   readiness:
     periodSeconds: 5
     failureThreshold: 2
+    timeoutSeconds: 3
   liveness:
     periodSeconds: 10
     failureThreshold: 3
+    timeoutSeconds: 3
 
 # The web Deployment's rollout. With postgres.connectionBudget set, the budget counts the
 # surge twice (the new pods, and the old ones still exiting) and maxUnavailable once.
@@ -479,6 +493,12 @@ workers:
   pgPoolMaxSize: 8
   pgDedicatedMax: 2
   pgDedicatedLongMax: 2
+  # Further workers StatefulSets, each serving the shard group of its `name`: the code
+  # namespaces in its `repos` run on its pods (a group of one pod is a pin), the others on the
+  # workers StatefulSet (docs/operations/code-index-operations.md#shard-groups). `replicaCount`
+  # (1), `resources` and `claim` default to the workers'; `env` takes `LOOM_CODE_*` settings.
+  #   groups: [{name: heavy, replicaCount: 2, repos: [code-loom]}]
+  groups: []
 
 # A daily CronJob that runs `loom export-analytics`: the previous UTC day's
 # usage and a namespace snapshot as Parquet in an S3 bucket, for a data

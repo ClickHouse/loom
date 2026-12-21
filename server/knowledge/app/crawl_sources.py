@@ -157,6 +157,7 @@ async def _approve(
             standing=draft,
             limits=bounds,
             deadline=draft.deadline,
+            org=source.org,
         )
         await crawl_delegation.require_read_only(
             account,
@@ -250,6 +251,7 @@ async def add(
             access=domain.MIRRORED_ACCESS,
             credential_mode="crawl",
             crawl_options=_options(input.crawl_options.model_dump()),
+            discover_org_wide=bool(input.discover_org_wide),
             created_by=acting_subject(),
         )
         if not input.dry_run:

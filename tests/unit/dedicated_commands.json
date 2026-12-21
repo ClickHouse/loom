@@ -19,6 +19,35 @@
   },
   {
     "cli": "sdk",
+    "words": ["erasure", "speaker", "preview"],
+    "ops": ["erasure.speaker_preview"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "erasure",
+      "speaker",
+      "preview",
+      "--namespace",
+      "eng",
+      "--email",
+      "ana@acme.com",
+      "--upstream-id",
+      "github:octo",
+      "--json"
+    ],
+    "answers": {
+      "erasure.speaker_preview": {
+        "namespaces": [],
+        "preview_id": "sp_1",
+        "preview_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "leads_with_unchecked": false,
+        "as_of": "2026-11-02T10:00:00Z",
+        "search_forms": ["ana@acme.com", "octo"]
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["parity", "run"],
     "ops": ["/v1/whoami", "knowledge.get", "knowledge.search"],
     "json": true,
@@ -35,6 +64,31 @@
       "--json"
     ],
     "answers": "tests/unit/fixtures/parity/census/answers.json"
+  },
+  {
+    "cli": "sdk",
+    "words": ["sources", "held"],
+    "ops": ["knowledge.source.held"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["sources", "held", "--namespace", "eng", "--name", "wiki", "--json"],
+    "answers": {
+      "knowledge.source.held": {
+        "items": [
+          {
+            "item_id": "0123456789abcdef01234567",
+            "source_uri": "kb://acme/runbook.md",
+            "title": "Runbook",
+            "kind": "api_key",
+            "revision": 2,
+            "chunk_idx": 0,
+            "preview": "deploy with [secret held: api_key 0a1b2c3d]",
+            "held_at": "2026-11-02T10:00:00Z"
+          }
+        ],
+        "next_cursor": ""
+      }
+    }
   },
   {
     "cli": "sdk",

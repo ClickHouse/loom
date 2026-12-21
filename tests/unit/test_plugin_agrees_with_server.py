@@ -1,11 +1,14 @@
 """The coding-agent plugin's own defaults and its skills' receipt, conflict,
 document-guard and problem-report text, against the server they talk to.
 
-The plugin holds three of the server's constants on its side, to save a request
-the server would refuse or store empty; its `loom-memory` skill tells an agent
+The plugin holds four of the server's constants on its side: three save a request
+the server would refuse or store empty, and the hint hook's cap is the default of
+the server's; its `loom-memory` skill tells an agent
 how to read a `memory.set` receipt, how to write a document over the revision it
 read, and how to report a fact that is not its to change; its `loom-memory` and
 `loom-mentor` skills say who settles a conflict and through which call; its
+`loom-mentor` skill names the arguments of `decision.record` and, with the hook
+reference, where the server counts a session's hints and who shows a code once; its
 prompt-recall hook keeps the server's label legend by the label words it knows;
 its README repeats the docs' paragraph on undecided memories; and each text that
 promises the namespace health block or the Stop hook's line says which sessions
@@ -49,9 +52,11 @@ from server.knowledge.domain.write_outcome import Outcome
 from server.memory.api.models_bulk import _Message
 from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_crud import MemoryGetOutput, MemorySetOutput
+from server.memory.api.models_decision import DecisionRecordInput
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import Settings
+from tests.unit._docs_tables import cells
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / "integrations" / "claude-code-plugin"
@@ -110,6 +115,20 @@ HOOK_TEXT_ROWS = FIXTURES / "hook_text_rows.json"
 # The controls a hook's text keeps: the tab, the line feed, and the carriage return
 # where a line feed follows it.
 _KEPT_CONTROLS = "\t\n\r"
+# The mentor skill's row for a decision, and what its brackets may hold beside the
+# arguments of `decision.record` and their separators.
+DECISION_ROW = "| make a decision that a future session should be able to check |"
+DECISION_WORDS = "for the options not chosen"
+# The page with the row of the setting that caps a session's hints, the row's words for
+# where the server counts them, and the default cap with the words a text gives it in:
+# the cap is a setting, so the number is its default.
+CONFIGURATION = ROOT / "docs" / "reference" / "configuration.md"
+HINT_COUNT_WORDS = "in each namespace the session calls"
+HINT_CAP, HINT_CAP_WORDS = 6, "six by default"
+# What a sentence of the mentor skill says of a code it promises once in a session, and
+# what it says it of: the hook keeps one list for a session, the server one for each
+# namespace and user of it.
+HINT_ONCE_WORDS, HINT_ONCE_BY = "again this session", "hook"
 # Where the paragraph on why a memory no longer appears at session start opens and
 # closes: the same text on the extraction page and in the plugin README.
 WHY_UNDECIDED_START = "A memory a coding session stored"
@@ -128,7 +147,8 @@ HEALTH_ROOTS = (
     "server/transport/served_skills",
 )
 # The words of each paragraph that names the health block or says that the Stop hook's
-# line arrives, and the files that hold them.
+# line arrives, and the files that hold them: the texts of the plugins and the skills,
+# and the hook's row on the plugin's page.
 HEALTH_TEXTS = {
     HEALTH_BLOCK: (
         "integrations/claude-code-plugin/skills/loom-memory/reference.md",
@@ -144,6 +164,7 @@ HEALTH_TEXTS = {
         "integrations/codex-plugin/skills/loom-memory/reference.md",
     ),
     "**loom-namespace-health.**": ("integrations/claude-code-plugin/hooks/HOOKS.md",),
+    "`loom-namespace-health.mjs`": ("docs/features/integrations/claude-code.md",),
 }
 
 
@@ -189,9 +210,9 @@ def test_the_plugin_msg_id_bound_is_the_servers() -> None:
 
 
 def _plugin_constant(module: str, name: str) -> int:
-    """The number the plugin's `lib/<module>` exports as `name`."""
+    """The number the plugin's `lib/<module>` defines as `name`, exported or not."""
     source = (PLUGIN / "lib" / module).read_text(encoding="utf-8")
-    constant = re.search(rf"export const {name} = (\d+);", source)
+    constant = re.search(rf"const {name} = (\d+);", source)
     assert constant, f"lib/{module} no longer defines {name}"
     return int(constant.group(1))
 
@@ -513,15 +534,18 @@ def test_the_document_search_section_names_what_the_op_takes() -> None:
     sent = set(KnowledgeSearchInput.model_fields)
     filters = {"since", "until", "uri_prefix", "formats", "block_types", "tags", "tags_every"}
     for where, path in {"the plugin": SKILL / "reference.md", **REFERENCE_COPIES}.items():
-        tokens = re.findall(r"`([^`\n]+)`", _section(path, SEARCH_FILTERS_TITLE))
+        section = _section(path, SEARCH_FILTERS_TITLE)
+        tokens = re.findall(r"`([^`\n]+)`", section)
         calls = {op, mcp_op.LOOM_OP_TOOL_NAME, "loom_search"}
         assert calls <= set(tokens), f"{where} does not name {sorted(calls - set(tokens))}"
         named = {token.removesuffix(": true") for token in tokens if token not in calls}
         assert named <= sent, f"{where}: no argument of {op}: {sorted(named - sent)}"
         assert named == filters, f"{where} does not name {sorted(filters - named)}"
         assert "tags_every: true" in tokens, where
-        # The passage says `loom_search` takes `since`, `until` and `tags` of these.
-        assert named & set(SearchInput.model_fields) == {"since", "until", "tags"}, where
+        said = re.split(r"`loom_search`\s+takes", section, maxsplit=1)
+        assert len(said) == 2, f"{where} does not say which of these `loom_search` takes"
+        taken = set(re.findall(r"`([^`\n]+)`", said[1]))
+        assert taken == named & set(SearchInput.model_fields), where
     assert not mcp_op.is_hidden(op)
     assert mcp_op.reachable(OPERATIONS_BY_NAME[op], "coding")
 
@@ -635,10 +659,11 @@ def _paragraphs(path: Path) -> list[str]:
 
 
 def test_every_text_that_promises_the_health_block_says_which_sessions_get_it() -> None:
-    """Fails when a paragraph that names the pack's `namespace_health` block, or says
-    that the Stop hook's line arrives, does not say that a request narrowed to one user
-    or session gets none, in the guide page's words: an agent in such a session waits
-    for a cue that never comes. Fails too when a text of the plugins or the skills
+    """Fails when a paragraph of the plugins, the skills or the plugin's page that names
+    the pack's `namespace_health` block, or says that the Stop hook's line arrives, does
+    not say that a request narrowed to one user or session gets none, in the guide
+    page's words: an agent in such a session waits for a cue that never comes, and a
+    reader of the page expects a line. Fails too when a text of the plugins or the skills
     names the block outside the block's row of the table, and when the read scope list
     serves `namespace.audit` to a narrowed token, which the texts say it refuses."""
     from server.identity.domain.read_scope import honours_read_scope
@@ -663,6 +688,64 @@ def test_every_text_that_promises_the_health_block_says_which_sessions_get_it() 
         if HEALTH_BLOCK in path.read_text(encoding="utf-8")
     }
     assert named - tabled == set()
+
+
+def test_the_decision_row_names_what_the_op_takes() -> None:
+    """Fails when the brackets after `decision.record` in the mentor skill's row for a
+    decision name an argument the op does not take, leave out one it requires beside
+    the identity fields, or hold a word outside backticks other than the row's own
+    "for the options not chosen": the op refuses a call built from such a row."""
+    mentor = (MENTOR_SKILL / "reference.md").read_text(encoding="utf-8")
+    row = next((line for line in mentor.splitlines() if line.startswith(DECISION_ROW)), "")
+    assert row, "the mentor skill no longer has the row for a decision"
+    brackets = re.search(r"`decision\.record` \(([^)]*)\)", row)
+    assert brackets, "the row no longer lists the arguments of `decision.record`"
+    named = re.findall(r"`([^`]+)`", brackets.group(1))
+
+    fields = DecisionRecordInput.model_fields
+    unknown = [name for name in named if name not in fields]
+    assert not unknown, f"`decision.record` takes no {unknown}"
+    required = {name for name, field in fields.items() if field.is_required()}
+    missing = sorted(required - {"org", "namespace", "agent"} - set(named))
+    assert not missing, f"the row does not name {missing}"
+    rest = re.sub(r"`[^`]+`", "", brackets.group(1)).replace(DECISION_WORDS, "")
+    assert rest.strip(" ,;") == "", f"the brackets hold more than the arguments: {rest!r}"
+
+
+def test_the_hint_limit_texts_say_where_the_server_counts() -> None:
+    """Fails when the hint hook's own cap is not the default of the server's
+    `mentor_max_hints_per_session`, or when the mentor skill's row for a tool result or
+    the hook reference's `loom-mentor-hint` entry gives that cap without the words the
+    setting's row has for where the server counts it, or as a number that is not said
+    to be the default: the server counts in each namespace a session calls, up to a
+    setting, so a session of two namespaces is sent more hints than a cap "per session"
+    promises. Fails too when a sentence of the mentor skill promises a code once in a
+    session of anything but the hook, which alone keeps one list for the session."""
+    assert Settings.model_fields["mentor_max_hints_per_session"].default == HINT_CAP
+    assert _plugin_constant("mentor-hint.mjs", "MAX_PER_SESSION") == HINT_CAP
+    setting = [p for p in _paragraphs(CONFIGURATION) if "`LOOM_MENTOR_MAX_HINTS_PER_SESSION`" in p]
+    assert len(setting) == 1 and HINT_COUNT_WORDS in setting[0]
+
+    texts = {
+        "the mentor reference": (MENTOR_SKILL / "reference.md", "| a successful tool result |"),
+        "the hook reference": (PLUGIN / "hooks" / "HOOKS.md", "- **loom-mentor-hint.**"),
+    }
+    unsaid = []
+    for where, (path, start) in texts.items():
+        entry = [p for p in _paragraphs(path) if p.startswith(start)]
+        assert len(entry) == 1, f"{where} no longer has one text that starts {start!r}"
+        # A table row says it in its last cell. The hook reference also gives the hook's
+        # own cap, in another sentence.
+        said = cells(entry[0])[-1] if start.startswith("|") else entry[0]
+        counted = [s for s in said.split(". ") if HINT_COUNT_WORDS in s]
+        if not counted or not re.search(rf"\b{HINT_CAP_WORDS}\b", counted[0]):
+            unsaid.append(where)
+    assert unsaid == [], f"{unsaid} do not say where the server counts, up to its default"
+
+    for name in ("SKILL.md", "reference.md"):
+        text = " ".join((MENTOR_SKILL / name).read_text(encoding="utf-8").split())
+        once = [s for s in re.split(r"[.;] ", text) if HINT_ONCE_WORDS in s]
+        assert all(HINT_ONCE_BY in s for s in once), f"{name}: {once}"
 
 
 def test_every_legend_part_names_a_label_prompt_recall_keeps_it_for() -> None:
@@ -716,6 +799,34 @@ def test_the_plugin_tests_read_the_shared_tables() -> None:
         for reader in readers:
             text = (tests / reader).read_text(encoding="utf-8")
             assert f"tests/fixtures/{table.name}" in text, reader
+
+
+def test_the_plugin_identity_test_reads_the_shared_identities() -> None:
+    """Fails when the text of the plugin's test of a repository's identity no longer
+    reads the `identities` section of the shared table under a name, no longer walks its
+    rows as [reference, host/owner/name] pairs, or no longer compares the
+    `host/owner/name` the plugin derives from a row's reference with the row's. The
+    server's and the Python SDK's reductions are held to the same section
+    (tests/unit/test_checkout.py), so without that comparison the plugins could derive
+    another `host/owner/name` from a reference than the server, and tag a checkout with
+    another `repo:<id>`. This case reads the test's text and runs no plugin code: the
+    Node case is what holds the reduction to the rows."""
+    assert json.loads(REFERENCE_ROWS.read_text(encoding="utf-8"))["identities"]
+    text = (PLUGIN / "tests" / "repo-identity.test.mjs").read_text(encoding="utf-8")
+    assert f"tests/fixtures/{REFERENCE_ROWS.name}" in text
+    # The key is read under a name, and a case walks the rows under that name.
+    read = re.search(r"\bidentities: (\w+)", text)
+    assert read, "repo-identity.test.mjs no longer reads the identities key"
+    walk = re.search(rf"for \(const \[(\w+), (\w+)\] of {read.group(1)}\) \{{", text)
+    assert walk, "no case walks the identities rows as pairs"
+    # After the walk's opening line, in the rest of the file (the search does not stop
+    # at the walk's end), the plugin's host/owner/name of the reference is held to the row's.
+    reference, named = walk.groups()
+    body = text[walk.end() :]
+    derived = re.search(rf"const (\w+) = repoIdentity\({reference}\);", body)
+    assert derived, "the walk no longer derives the identity of a row's reference"
+    compared = rf'assert\.equal\({derived.group(1)}\?\.canonical \?\? "", {named}\b'
+    assert re.search(compared, body), "the walk no longer compares the identity with the row's"
 
 
 def test_the_shared_tables_write_every_odd_character_as_an_escape() -> None:

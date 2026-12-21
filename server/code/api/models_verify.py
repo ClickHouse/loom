@@ -9,13 +9,14 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from server.code.api.models_common import _CodeIdentity, _PrPostImage
+from server.operations.reply_shape import ReplyChars
 
 # ============================================================
 # code.verify (claim -> verdict with evidence)
 # ============================================================
 
 
-class CodeVerifyInput(_CodeIdentity):
+class CodeVerifyInput(_CodeIdentity, ReplyChars):
     """Verify one closed-form claim against the index and return a
     three-valued verdict. The epistemic rule: the call graph and chunk store
     are FLOORS (name-matched edges, incomplete chunking, no dynamic
@@ -95,7 +96,7 @@ class CodeVerifyOutput(BaseModel):
 # ============================================================
 
 
-class CodeVerifyCitationsInput(_CodeIdentity, _PrPostImage):
+class CodeVerifyCitationsInput(_CodeIdentity, _PrPostImage, ReplyChars):
     """Every citation a draft carries, resolved against the index before
     the draft is posted somewhere public and irreversible. Citations are
     extracted by shape, never by a model: `path:line`, `path:start-end`,
@@ -195,7 +196,7 @@ class CodeVerifyCitationsOutput(BaseModel):
 # ============================================================
 
 
-class CodePathGuardsInput(_CodeIdentity):
+class CodePathGuardsInput(_CodeIdentity, ReplyChars):
     """The conditions that stand on the call path from `from_symbol` to
     `to_symbol`: the verify(reaches) chain, and for each hop the guards the
     call site sits under inside its caller — `if`/`else`/`switch`-case/

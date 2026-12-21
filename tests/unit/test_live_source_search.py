@@ -14,6 +14,7 @@ import pytest
 import pytest_asyncio
 
 from server.auth.session_protection import protected_for, request_declaration
+from server.clients import _vendor
 from server.core import request_tail, request_work
 from server.core.diagnostics import codes_only
 from server.core.read_envelope import SUMMARY_VIEW_MAX_CHARS, Coverage, CoverageNotes
@@ -21,7 +22,8 @@ from server.knowledge.app import live_search
 from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.live.domain.model import Limits
 from server.memory.api.models_loom_search import SearchInput
-from tests.unit._search_plan import turns_found
+from server.observability import degradations
+from tests.unit._search_plan import plan_of, turns_found
 from tests.unit.principals import acting_as, principal
 
 
@@ -62,6 +64,7 @@ def native(monkeypatch, request):
         kind=kind,
         items=[{"type": "project", "id": "22345678-1234-1234-1234-123456789abc"}],
         version=1,
+        rate_budget={},
     )
     state = SimpleNamespace(
         auth=auth,
@@ -384,7 +387,7 @@ async def test_delivered_live_answer_prevents_an_otherwise_recorded_gap(
     monkeypatch.setattr(gaps, "reads_whole_namespace", lambda: True)
     monkeypatch.setattr(gaps, "record_miss", lambda **kwargs: misses.append(kwargs))
     request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
-    indexed._record_gap_miss(request, _indexed(), Coverage(complete=True, summary=""), "")
+    indexed._record_gap_miss(plan_of(request), _indexed(), Coverage(complete=True, summary=""))
     assert len(misses) == 1
     async with _request(native.auth):
         output = await indexed.handle_search(request)
@@ -456,6 +459,7 @@ async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
     from server.memory.app.served_reads import search_query_keys
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_outcome import _search_answer
+    from server.transport.next_render import mcp_listing
 
     request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
     call = SimpleNamespace(
@@ -466,12 +470,14 @@ async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
         auth=None,
         mcp_session_id="",
         request_id="req-live",
+        listing=lambda: mcp_listing(None, None),
+        reads_by_address=lambda: True,
     )
     family = SessionProtection.create(base=tmp_path / "protection")
     assert not family.protected
     async with _request(native.auth):
         output = await indexed.handle_search(request)
-        answer = _search_answer(call, output)
+        answer = await _search_answer(call, output)
     assert output.live is not None
     assert search_query_keys(request, output) == []
     assert json.loads(answer["content"][0]["text"]) == {"mirrored": True}
@@ -1097,6 +1103,31 @@ async def test_no_selection_tells_a_failure_from_nothing_to_search(named):
         assert refused is not None and refused.hits == () and refused.reason == "not_declared"
 
 
+async def test_an_unnamed_search_notes_a_source_a_rate_limit_refused(named):
+    """Fails when a search that names no source, and so answers no outcome per source,
+    leaves a source a rate limit refused unnoted, or when a named search, whose outcome
+    reads rate_limited, notes it as well."""
+    named.add("zeta")
+    named.add("alpha")
+    named.answers["zeta"] = _vendor.RateLimited("live search", status=429)
+    async with _request(named.auth):
+        degradations.begin()
+        result = await live_search.search("org", ["allowed"], "question", top_k=2)
+        assert result is not None and [hit.id for hit in result.hits] == ["alpha-0"]
+        assert [(r.source_name, r.state) for r in result.legs] == [
+            ("zeta", "rate_limited"),
+            ("alpha", "searched"),
+        ]
+        assert degradations.current() == [
+            "knowledge: live_results_dropped",
+            "knowledge: live_rate_limited",
+        ]
+        degradations.begin()
+        result = await _named_search(["zeta", "alpha"])
+        assert _outcomes(result) == [("zeta", "rate_limited", 0, ""), ("alpha", "searched", 1, "")]
+        assert degradations.current() == ["knowledge: live_results_dropped"]
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_fifty_requests_with_one_source_that_never_answers(named, idle_clock, monkeypatch):
     """Fails when a request does not answer at its legs' cut, when the stuck source is not
@@ -1462,7 +1493,7 @@ async def test_the_publication_recheck_is_strict(named):
         ("skipped", "kind", ("skipped", "kind")),
         ("unavailable", "breaker_open", ("unavailable", "")),
         ("unavailable", "upstream_error", ("unavailable", "")),
-        ("rate_limited", None, ("unavailable", "")),
+        ("rate_limited", None, ("rate_limited", "")),
         ("not_found", None, ("not_found", "")),
         ("skipped", "identity", ("unavailable", "")),
     ],

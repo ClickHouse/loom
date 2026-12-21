@@ -27,6 +27,14 @@ _NOT_AN_UPSTREAM_CREDENTIAL: dict[tuple[str, str], str] = {
         "a Loom invite code the invited person pastes; it opens one invite and reaches no "
         "upstream service"
     ),
+    ("knowledge.source.update", "secret_allow_patterns"): (
+        "patterns of identifiers the document screen keeps as written; they name no "
+        "credential and reach no upstream service"
+    ),
+    ("org.scim.revoke", "token_id"): (
+        "the SHA-256 of an org's SCIM token, which org.scim.issue answers beside the token; "
+        "it names the token to revoke and admits nothing"
+    ),
 }
 
 

@@ -19,6 +19,7 @@ from typing import Any
 
 from server.core.hashing import sha256_text as text_sha256
 from server.embedding.documents import fit_inputs
+from server.llm import endpoint_posture
 from server.settings import settings
 
 log = logging.getLogger("loom.tracker.embed_index")
@@ -205,9 +206,10 @@ async def catch_up(
     embedded in ONE batched call (the newest `embed_cap` when more changed;
     the pass owns the rest), inserted so the next call does not pay again,
     and returned as candidates with their vectors for the in-process
-    cosine. A kind without a cursor is skipped: the pass has never run for
-    it and 200 arbitrary items would not be an answer. Any upstream failure
-    is `tracker_unavailable` on the catch-up alone — the table's answer stands."""
+    cosine. The call is judged by `ns`, whose items it sends (`endpoint_posture`). A
+    kind without a cursor is skipped: the pass has never run for it and 200 arbitrary
+    items would not be an answer. Any upstream failure is `tracker_unavailable` on the
+    catch-up alone — the table's answer stands."""
     from server.tracker.domain.errors import TrackerUnavailable
 
     out = CatchUp()
@@ -257,7 +259,9 @@ async def catch_up(
     if not todo:
         out.status = "served"
         return out
-    vectors = await embed_many(emb, [texts[i] for i in todo])
+    # The tracker's own items: a code namespace's binding makes it another than the request's.
+    with endpoint_posture.carrying([(org, ns)]):
+        vectors = await embed_many(emb, [texts[i] for i in todo])
     items = [picked[i] for i in todo]
     rows = build_rows(org, ns, items, [shas[i] for i in todo], vectors, model=model)
     try:

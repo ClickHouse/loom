@@ -21,7 +21,7 @@ from typing import Any, cast
 
 from server.code.app import memory_links as code
 from server.code.app.anchor_reads import Cursor
-from server.code.domain.index.remote import repo_tag
+from server.code.domain.index.remote import reference_tag
 from server.code.domain.index.repos import derived_once, repo_for_namespace
 from server.core import org_registry, pg
 from server.core.ch import query_tag
@@ -255,7 +255,7 @@ def _resolve(org: str, cns: str, tag: str, found: list[Found]) -> dict[tuple[str
     resolved: dict[tuple[str, str], Found] = {}
     for f in found:
         if cns:
-            where = code.namespace_for_tags(org, [repo_tag(f.url_repo)]) if f.url_repo else cns
+            where = code.namespace_for_tags(org, [reference_tag(f.url_repo)]) if f.url_repo else cns
         else:
             where = tag if not f.url_repo and f.ref.isdigit() else ""
         if not where or f.ref == trunk_branch:

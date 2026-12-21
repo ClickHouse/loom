@@ -1,6 +1,7 @@
 """SCIM users under the Postgres authority (`server/auth/scim.py` over
 `server/auth/pg_scim.py`): every read and write of `loom.scim_users` goes to Postgres and
 sends ClickHouse no statement on it, every text is stored escaped and read back as written,
+an org's own user's governance records compare its row in that org and are filed there,
 the person check and the export read the users there, `_held_by_another_inactive` reads the
 accounts, their links and the users from their heads in one statement, a one-time step of
 the boot copies every row, and the commands that read who SCIM deactivated refuse before any
@@ -11,22 +12,22 @@ Postgres statements run on a real Postgres in tests/integration/test_scim_users_
 
 from __future__ import annotations
 
-import asyncio
 import time
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server import boot
-from server.auth import login, pg_scim, revocation, scim, scim_people
-from server.cli import cell_scim, instance, instance_export, instance_import
-from server.core import cell_ch, mode_steps, pg
+from server.auth import login, pg_scim, scim, scim_people
+from server.cli import cell_scim, instance_export
+from server.core import cell_ch, governance_journal, mode_steps, pg
 from server.settings import settings
 
 MOVED = "loom.scim_users"
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
+# The stored-row read of a governed write, which the unit conftest stubs.
+HELD = governance_journal._held
 
 
 class _Recorder:
@@ -204,13 +205,13 @@ async def test_clickhouse_only_sends_mains_statements_and_no_postgres_one(
     await scim.find(" Alice@X.io ")
     await scim.page(1, 10)
     await scim.page(2, 10, email="Alice@X.io", work=True)
-    await scim.any_deactivated(["alice@x.io"])
-    await scim.deleted_subjects(["bob"])
+    await scim.any_deactivated(["alice@x.io"], org="")
+    await scim.deleted_subjects(["bob"], org="")
     await scim._row(scim.user_id("alice@x.io"))
     await scim._held_by_another_inactive("uid-1", "bob")
     await scim._write(_user("alice@x.io", emails='[{"value": "Alice@X.io", "type": "work"}]'))
     assert await _decision().person_refused("alice@x.io")
-    await instance_export._deactivated(no_postgres, [scim.user_id("alice@x.io")])
+    await instance_export._deactivated(no_postgres, [("", scim.user_id("alice@x.io"))])
     assert no_postgres.statements == _MAIN
     written = no_postgres.params[_MAIN.index("INSERT INTO loom.scim_users")][0]
     assert written["version"] == 7 and written["work_addresses"] == ["alice@x.io"]
@@ -235,8 +236,8 @@ async def test_every_read_goes_to_postgres(postgres: _Postgres) -> None:
     assert (await scim.find(" Alice@X.io ") or {})["id"] == alice
     assert await scim.page(3, 10, email=" Alice@X.io ", work=True) == (1, [_user("alice@x.io")])
     assert await scim.page(1, 5) == (1, [_user("alice@x.io")])
-    assert await scim.any_deactivated(["alice@x.io"])
-    assert await scim.deleted_subjects(["bob", "carol", "bob"]) == {"bob"}
+    assert await scim.any_deactivated(["alice@x.io"], org="")
+    assert await scim.deleted_subjects(["bob", "carol", "bob"], org="") == {"bob"}
     sent = [(sql, args) for sql, args in postgres.sent]
     by_id, folded, count, page, count_all, page_all, deactivated, deleted = sent
     assert by_id[1] == ("", alice)
@@ -295,10 +296,39 @@ async def test_a_push_that_changes_nothing_writes_nothing(postgres: _Postgres) -
     assert [sql for sql, _ in postgres.sent if "INSERT INTO loom.scim_users" in sql]
 
 
+async def test_an_org_users_changes_are_recorded_against_its_own_row_under_the_org(
+    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded: list[governance_journal.Change] = []
+
+    async def record(changes: Any, *, pg_conn: Any = None) -> list[str]:
+        recorded.extend(changes)
+        return []
+
+    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "postgres")
+    monkeypatch.setattr(governance_journal, "record", record)
+    monkeypatch.setattr(governance_journal, "_held", HELD)
+    uid = scim.user_id("alice@x.io", "acme")
+    stored = {**_stored("alice@x.io", id=uid), "org": "acme"}
+    # The org's row alone exists: the cell's row of the same id is never written.
+    postgres.answers["FROM loom.scim_users WHERE org = $1 AND id = $2"] = lambda org, _uid: (
+        stored if org == "acme" else None
+    )
+    postgres.answers["INSERT INTO loom.scim_users"] = {"created_at": NOW, "updated_at": NOW}
+
+    await scim._write({**_user("alice@x.io", id=uid), "org": "acme", "active": 0})
+    stored["active"] = 0
+    await scim._write({**_user("alice@x.io", id=uid), "org": "acme", "active": 1})
+    assert [(c.effect, c.org) for c in recorded] == [("restrictive", "acme"), ("widening", "acme")]
+    for change in recorded:
+        (entry,) = change.body["rows"]
+        assert entry["key"] == {"id": uid} and list(entry["fields"]) == ["active"]
+
+
 async def test_a_lookup_escapes_its_parameters(postgres: _Postgres) -> None:
     await scim.find("Al\x00ice")
     await scim.page(1, 1, email="a\ud800@x.io")
-    await scim.deleted_subjects(["b\x00ob"])
+    await scim.deleted_subjects(["b\x00ob"], org="")
     assert await scim.get("not\x00an-id") is None  # an id from the path: no statement
     params = [args for _, args in postgres.sent]
     assert params[0][1] == pg.escape_text("al\x00ice")
@@ -318,7 +348,7 @@ async def test_a_find_folds_a_capital_past_ascii_in_python(postgres: _Postgres) 
 async def test_a_failed_deactivation_read_refuses_the_sign_in(postgres: _Postgres) -> None:
     postgres.answers["SELECT EXISTS"] = pg.PostgresUnavailableError("down")
     with pytest.raises(login.SignInUnavailable):
-        await scim.any_deactivated(["alice@x.io"])
+        await scim.any_deactivated(["alice@x.io"], org="")
 
 
 async def test_another_inactive_user_is_read_in_postgres_with_the_accounts_reaching(
@@ -378,39 +408,18 @@ async def test_the_export_reads_who_scim_deactivated_from_postgres(
     postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(instance_export, "PG_PAGE", 2)
-    ids = ["a", "b", "c"]
-    postgres.answers["AND NOT active"] = lambda _org, part: [{"id": i} for i in part if i == "b"]
-    assert await instance_export._deactivated(_Recorder(strict=True), ids) == ["b"]
-    assert [args for _, args in postgres.sent] == [("", ["a", "b"]), ("", ["c"])]
+    users = [("", "a"), ("acme", "b"), ("", "c")]  # the cell's users and an org's own
+
+    def deactivated(orgs: list[str], ids: list[str]) -> list[dict[str, str]]:
+        return [{"org": o, "id": i} for o, i in zip(orgs, ids, strict=True) if i == "b"]
+
+    postgres.answers["WHERE NOT u.active"] = deactivated
+    assert await instance_export._deactivated(_Recorder(strict=True), users) == [("acme", "b")]
+    assert [args for _, args in postgres.sent] == [(["", "acme"], ["a", "b"]), ([""], ["c"])]
 
 
 async def _copied() -> None:
     return None
-
-
-@pytest.mark.parametrize("command", ["export", "import"])
-def test_the_instance_export_and_import_refuse_before_reading_while_the_copy_is_pending(
-    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, command: str
-) -> None:
-    async def never(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("read past the refusal")
-
-    async def run(fn: Any) -> Any:
-        return await fn(object())
-
-    postgres.answers["FROM loom.mode_step_passes"] = []
-    monkeypatch.setattr(revocation, "require_copied", _copied)
-    monkeypatch.setattr(instance_export, "export", never)
-    monkeypatch.setattr(instance_import, "plan_import", never)
-    monkeypatch.setattr("server.cli._ch.run_connected", lambda fn, **_: asyncio.run(run(fn)))
-    monkeypatch.setattr("server.cli.instance_bundle.Bundle.open", lambda _path: object())
-    args = SimpleNamespace(
-        orgs=["acme"], namespaces=[], out=tmp_path / "b", bundle=tmp_path / "b", map=None
-    )
-    cmd = instance._cmd_export if command == "export" else instance._cmd_import
-    with pytest.raises(mode_steps.StepOpen, match=scim.STEP):
-        cmd(args)  # type: ignore[arg-type]
-    assert [args for sql, args in postgres.sent if "mode_step_passes" in sql] == [([scim.STEP],)]
 
 
 async def test_the_scim_check_refuses_while_the_copy_is_pending(

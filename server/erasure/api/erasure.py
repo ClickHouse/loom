@@ -34,6 +34,7 @@ from server.erasure.domain.scopes import (
 )
 from server.knowledge.api.models_legal_holds import omit_none
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 ScopeType = Literal["user_id", "namespace", "namespace_list", "session", "speaker"]
 # An export reads a user or namespaces, never one session.
@@ -68,10 +69,13 @@ class ErasureRequestInput(BaseModel):
     # "session_id": ...}, whose session id is never "-"; only a platform admin with auth on
     # may name a mirror or a code store (`acl-` or `crs-` and 24 hex digits), and no session
     # scope does. A list is one saga, one mutation per table. For `speaker`, the JSON the
-    # preview's selection builds (`loom.erasure.speaker_request_from_preview`): namespaces,
-    # identifiers, selection, preview_turns, titles, include_naming_decisions and
-    # retitle_later; the ledger stores it hashed. A later minor release changes the `speaker`
-    # JSON (docs/operations/upgrades.md#the-speaker-erasure-request).
+    # preview's answer builds (`loom.erasure.speaker_request_from_preview`): preview_id,
+    # namespaces, identifiers, selection (only the documents left out or narrowed; every
+    # other document the preview listed keeps the names it selected), titles,
+    # include_naming_decisions and retitle_later; the ledger stores it hashed. A
+    # preview_turns key is accepted, never read, and named in `ignored_args`. A later
+    # minor release changes the `speaker` JSON further
+    # (docs/operations/upgrades.md#the-speaker-erasure-request).
     scope_value: str
     requester: str = Field(..., description="email or service account that requested the erasure")
     # `normal` or `urgent`; recorded on the saga's ledger row, the saga runs the same either way.
@@ -272,7 +276,7 @@ class ErasureRequestOutput(BaseModel):
 # ============================================================
 
 
-class ErasureStatusInput(BaseModel):
+class ErasureStatusInput(ReplyChars):
     # Id returned by `erasure.request`.
     erasure_id: str
 
@@ -463,7 +467,7 @@ class ErasureExportOutput(BaseModel):
     audit_log: ErasureExportSection
 
 
-class ErasureListInput(BaseModel):
+class ErasureListInput(ReplyChars):
     org: str
     # Sagas per page, newest first; 1 to 500.
     limit: int = Field(default=50, ge=1, le=500)

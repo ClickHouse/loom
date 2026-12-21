@@ -72,6 +72,15 @@ a plain URL rather than a JSON body. Neither is a registry op.
 
 See [Task inbox](../features/tasks-and-decisions.md) for the watch stream.
 
+`GET /v1/knowledge.download` and `POST /v1/knowledge.upload` answer
+`403 AUTH_INSUFFICIENT` for a `namespace` longer than 128 characters or an `org` longer
+than 2,048 UTF-8 bytes, with a message that gives the size sent and the bound.
+`POST /v1/assistant/chat/completions` answers the same 403 for a namespace in
+`X-Loom-Namespace` longer than 128 characters, with `detail.reason` `no_read` and the
+`outcome` and `next_step` every refusal of the route carries
+([errors](errors.md#the-error-envelope-over-http)). `GET /v1/task/watch` answers
+`422 VALIDATION_FAILED` for such an `org`, with `field` naming it and the same message.
+
 ### MCP, sign-in and OAuth
 
 | Method and path                                                                                                                 | Auth   | What it is                                                                                                                                                               |
@@ -97,7 +106,7 @@ change in any release.
 | ------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /`, `/{page}`, `/me`, `/assets/*`, `/favicon.svg`                          | none   | The dashboard single-page app and its assets, served from `frontend/dist/` (503 when not built). `/me` is where a sign-in lands with its token in the URL fragment: it serves the page even when `LOOM_DASHBOARD_REDIRECT_URL` sends the others away. A path under `/v1`, `/mcp`, `/oauth`, `/.well-known` or any other route never answers with the page.    |
 | `GET /v1/me/service_accounts`, `POST /v1/me/service_accounts.create`, `.revoke` | bearer | The caller's tokens: list, mint (with every MCP client's setup, and `saves_to`: it takes one for a list token and answers where the token saves; a list names at most 500 namespaces) and revoke, for **Settings → Tokens**.                                                                                                                                  |
-| `POST /v1/me/set-default-namespace`                                             | bearer | Save the caller's default namespace, which a call that names none may use only where the token making the call reaches it by its claims and the caller's grants. `*` answers 422.                                                                                                                                                                             |
+| `POST /v1/me/set-default-namespace`                                             | bearer | Save the caller's default namespace, which a call that names none may use only where the token making the call reaches it by its claims and the caller's grants. `*` or a name longer than 128 characters answers 422.                                                                                                                                        |
 | `GET /v1/me/default-namespace`                                                  | bearer | Where a call from the token that names no namespace lands: `{"org", "namespace", "readable"}`, in the token's org, or for a `*` or org-less token the request host's org, else the sign-up org; the namespace MCP fills into such a call, never `*`; `namespace` is `""` when the token has none there, and `readable` then lists the namespaces it may name. |
 | `GET /v1/me/sharing-summary`                                                    | bearer | Memory sharing across the namespaces the caller can read, as one dashboard payload.                                                                                                                                                                                                                                                                           |
 
@@ -154,7 +163,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/namespace.adopt` | `org_admin` | Install a new admin on a standard namespace that has no remaining active admin grant: the recovery path for an orphaned one. |
 | `POST /v1/admin/prompts.evaluate` | `platform_admin` | Compute a should-promote verdict for one prompt version. |
 | `POST /v1/admin/ratelimit.set` | `platform_admin` | Install a per-(namespace\|org) rate-limit override. |
-| `GET /v1/admin/revocations` | `platform_admin` | The unexpired revocations the caller may read, newest first, at most `limit` (1000 by default); `?subject=` narrows them to one subject's own row, an operator cutoff's, SCIM's and its org admin removals, `?since=` to those written since (see `loom revoke-token --list`). |
+| `GET /v1/admin/revocations` | `platform_admin` | The unexpired revocations the caller may read, newest first, at most `limit` (1000 by default); `?subject=` narrows them to one subject's own row, an operator cutoff's, SCIM's, and its org admin removals and org SCIM revocations, `?since=` to those written since (see `loom revoke-token --list`). |
 | `POST /v1/admin/revoke_subject` | `platform_admin` | Revoke every token and sign-in session of a subject, in every org and for good, and list the tokens it made revoked (see `loom revoke-token --subject`). |
 | `GET /v1/admin/schema.status` | `platform_admin` | Report the gap between what migrations expect and what's in CH. |
 | `POST /v1/admin/settings.history` | `platform_admin` | The recorded changes of one setting, or of every setting, newest first: who made each, the value before and after. |
@@ -276,8 +285,11 @@ curl -sX POST "$LOOM/v1/memory.set" \
   key as a path (a key of 101 dot-separated parts is past the bound). A call with a
   deeper argument is refused before validation with 422 `VALIDATION_FAILED`, on every op,
   read or write, and for an argument the op has no field for too. The `message` and
-  `field` name the first such argument in sorted order, never its value; a name that
-  cannot be echoed is left out. Nothing is written and nothing runs. A write that builds
+  `field` name the first such argument in sorted order, never its value: the message
+  writes the name quoted and escaped, as
+  [a refusal writes a name](errors.md#the-error-envelope-over-http), `field` holds it as
+  sent, and a name the rule writes as `(name not shown)` is left out of both. Nothing is
+  written and nothing runs. A write that builds
   a memory value around its arguments, as `procedure.add` does around `metadata`, answers
   422 `VALIDATION_FAILED` when the value it would store nests deeper, and stores nothing.
 
@@ -298,6 +310,15 @@ flowchart LR
 MCP `tools/call` runs the same sequence, but for the single-user fill, which is HTTP's
 (MCP fills a call's identity from its own defaults). Consequences worth knowing:
 
+- A `namespace`, `from_namespace`, `to_namespace` or `target_namespace` longer
+  than 128 characters, or an `org` or `from_org` longer than 2,048 UTF-8 bytes, answers
+  `422 VALIDATION_FAILED` with `field` naming it, after the early rate charge and before
+  the call is authorized, with auth on and off. The message gives the size sent and the
+  bound, never the name. The bound counts length only, for a new name and for one in use:
+  a name past it gets this answer whatever its characters, and a name within it follows
+  [the rule for new names](../features/namespaces-and-sharing.md#limits), must still
+  encode as UTF-8 and is still subject to the reserved names. The value is measured as
+  sent, so padding counts.
 - A deployment that requires a token answers an anonymous request 401 whatever
   its body holds, and the anonymous check runs before the rate limiter, so an
   unauthenticated caller can never drain a tenant's bucket.
@@ -369,9 +390,9 @@ each gate and the handler do.
 | request   | `X-Loom-Call-Origin` and the other invocation headers | Optional caller metadata (origin, caller type, hook, conversation, prompt, tool call, benchmark ids) for the call's trace; see [Loom call observations](../operations/monitoring.md#loom-call-observations). A supplied `traceparent` parents the request span; the call span links to both.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | response  | `X-Request-Id`                                        | Quote it in a bug report; the SDK errors carry it as `request_id` / `requestId`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | response  | `X-Schema-Version`                                    | The data-plane schema version.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| response  | `Server-Timing`                                       | The request's time from the outermost ASGI layer (`app`), the handler's part of it, with the restricted-access audit row written after the handler (`handler`), its waits on model providers and live sources, which its budget leaves out (`provider`), plus ClickHouse time, statement count and bytes read (`ch`), and pooled Postgres time and statement count ([`pg`](../architecture/storage-authority.md#pooled-connections)).                                                                                                                                                                                                                                                                                                                                     |
+| response  | `Server-Timing`                                       | The request's time from the outermost ASGI layer (`app`), the handler's part of it, with the restricted-access audit row written after the handler (`handler`), its waits on model providers and live sources, which its budget leaves out (`provider`) and, for a request that [reads the whole namespace](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace), ClickHouse time, statement count and bytes read (`ch`) and pooled Postgres time and statement count ([`pg`](../architecture/storage-authority.md#pooled-connections)). The ledger row has the store figures of every request.                                                                                                                                                        |
 | response  | `X-RateLimit-Limit` / `-Remaining` / `-Reset`         | Token-bucket state for the call's op class: of the [tiers](#rate-limits) the call drew, the bucket with the smallest share of its limit left, or on a 429 the one that refused.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| response  | `Retry-After`                                         | Seconds to wait, on `429 RATE_LIMITED`, `503 OVERLOADED` and `503 AUTH_UNAVAILABLE`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| response  | `Retry-After`                                         | Seconds to wait, on an error that names a wait. With 429: `RATE_LIMITED`, `SERVER_BUSY`. With 409: `DIRECTORY_RECONCILING`. With 503: `OVERLOADED`, `BACKEND_UNAVAILABLE` (reason `idempotency_unavailable` included), `POSTGRES_UNAVAILABLE`, `AUTH_UNAVAILABLE`, `IDEMPOTENT_IN_PROGRESS`, `IDEMPOTENT_TAKEN_OVER`, `ADMISSION_CONTENDED`, `GRANT_BUSY`, `HOLDS_UNREADABLE`, `MIRROR_BEHIND`, `PROJECTION_BEHIND`, `PUBLICATION_PENDING`, `RETRY_BUDGET_EXHAUSTED`, `MODEL_CALL_DEFERRED`, `MODEL_CHANGE_IN_PROGRESS`, `CONFIG_DRIFT`, `PROCESS_STOPPING`, `SIGNUP_UNAVAILABLE`, `ASSISTANT_UNAVAILABLE` and `ASSISTANT_UPSTREAM_FAILED`. Below the table: when one of them names none.                                                                                 |
 | response  | `X-Loom-Traffic-Class`                                | The traffic class the call ran as and where it came from, `<class>;source=<source>`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | response  | `X-Idempotent-Replay: true`                           | The body is a stored replay, not a fresh execution.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | response  | `X-Loom-Ignored-Args`                                 | What the call sent and Loom did not apply: request headers it did not honour, fields the op itself declined, then keys it does not read (see below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -383,6 +404,17 @@ policy exposes when `LOOM_CORS_ORIGINS` is set: `X-Request-Id`,
 `X-Schema-Version`, `Server-Timing`, the three `X-RateLimit-*` headers,
 `X-Loom-Traffic-Class` and `Retry-After` (`server/main.py`).
 
+`Retry-After` is the wait an error names. A typed error sets it from its
+`retry_after_s` (`LoomServerError.headers`, `server/core/errors.py`), so the two are
+the same number; the transports, the auth routes and the middleware in front of them
+set it on the refusals they build themselves. `ASSISTANT_UNAVAILABLE` and
+`ASSISTANT_UPSTREAM_FAILED` name a wait only for a reason that is retryable
+([retrying](./errors.md#retrying)). A route outside the op registry can answer
+`429 RATE_LIMITED` or `503 BACKEND_UNAVAILABLE` with no wait and no header: a sign-up
+past its attempt limit, a bot whose create may be half done. Answers with no `code`
+carry the header too: an HTML page of the sign-in flows, an OAuth error
+(`temporarily_unavailable`, `slow_down`) and a SCIM 503.
+
 ## Unknown and removed fields
 
 An op's input model ignores a top-level key it has no field for, so Loom names
@@ -392,13 +424,18 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
   not apply) and, when one is a near miss for a real field, `did_you_mean`
   (`{"namepsace": "namespace"}`). A `422 VALIDATION_FAILED` carries the same two
   fields in `detail`, and its message names each guess: `memory.get` with `key`
-  is told `did you mean 'memory_key' for 'key'?`. The identity keys (`org`,
-  `namespace`, `agent`, `user_id`, `session_id`, `run_id`), `consumer`,
+  is told `did you mean 'memory_key' for 'key'?`. That clause writes the key
+  quoted and escaped, as
+  [a refusal writes a name](errors.md#the-error-envelope-over-http), or as
+  `(name not shown)`; the two fields hold the key as sent. The identity keys
+  (`org`, `namespace`, `agent`, `user_id`, `session_id`, `run_id`), `consumer`,
   `traffic_class`, `explain` and the idempotency keys are never reported.
 - An op that **changes state** (role `writer` or higher, or a viewer op that
   is audited or records state: any op the catalogue does not mark read-only)
   refuses a near-miss key with `422 UNKNOWN_ARGUMENT` and writes nothing: the
-  write it would have made is not the one asked for.
+  write it would have made is not the one asked for. Its message writes the key
+  as the `did you mean` clause above does, and `ignored_args` and `did_you_mean`
+  hold the key as sent.
 - A call is refused with `422 VALIDATION_FAILED` before it runs, on any op, when
   the keys the op has no field for cannot all be listed: one is empty or not
   valid UTF-8, or together they pass 2,048 bytes, each counted as the longer of
@@ -531,8 +568,9 @@ error's kind only; the full text is in the server log.
     including a parse or call extraction that failed, which each overlay built from them
     names;
   - 5 seconds: `ops.incidents`' ClickHouse ping, worker streaks and the org's request
-    counts; 60 seconds: its failing sources per collection reach. A read that failed is
-    cached as long.
+    counts; 60 seconds: its failing sources and its `source_contract` incidents per
+    collection reach, read side by side, each cached on its own. A read that failed is
+    cached as long, and named on every answer that serves it.
 - A later page of `code.search`, `code.grep` or `memory.search` names the entries of the
   run that ranked its pool. What each page reads for itself (the risk block, context
   lines, definitions, tags, bodies) it notes on its own.
@@ -611,8 +649,10 @@ names, as `loom_op` answers over MCP. `decision.chain` is
 removed, so an SDK from an earlier release that calls it gets that answer; call
 `memory.chain` instead. One more exception: a Rust SDK client whose upstream change-kind
 enum has no `Unknown` variant fails to read an answer that carries an upstream change of
-kind `refuted`, `set_aside` or `reinstated` ([rolling upgrades](../architecture/rolling-upgrades.md)), so
-upgrade Rust SDK clients together with the server. The SDKs name themselves in
+kind `refuted`, `set_aside` or `reinstated`, and one whose incident-kind enum has no
+`Unknown` variant fails to read an `ops.incidents` answer that lists a `source_contract`
+incident ([rolling upgrades](../architecture/rolling-upgrades.md)), so upgrade Rust SDK
+clients together with the server. The SDKs name themselves in
 `User-Agent` and `X-Loom-SDK` (`loom-py/<version>`, `loom-ts/<version>`) for proxy logs; the
 server does not read them, so attribute calls with the [consumer tag](#the-consumer-tag).
 An op an SDK has no method for is still reachable by name (`call` in Python, `callRaw` in
@@ -634,7 +674,7 @@ however often it is sent with its key:
 - A retry with the same key and the same body gets the stored body with
   `X-Idempotent-Replay: true`. The same key with a different body is
   `409 IDEMPOTENT_CONFLICT`. A retry sent while the first call still runs, on any
-  replica, answers `503 IDEMPOTENT_IN_PROGRESS` with `Retry-After`.
+  replica, answers `503 IDEMPOTENT_IN_PROGRESS` with `Retry-After: 1`.
 - A keyed call fails closed: when its stored answer cannot be read, or it has none and
   its in-progress claim cannot be taken, it answers `503 BACKEND_UNAVAILABLE` with
   `retryable: true` and `reason: "idempotency_unavailable"`, and runs nothing. Under the
@@ -718,8 +758,8 @@ admin reads `knowledge.suites.get`, `knowledge.suites.list`,
 `knowledge.citations.check`,
 `knowledge.add`,
 `code`, `insights.query`, `assistant.ask` (its chat route too), `skill.delete`,
-`source.worker.poll` (`knowledge.source.worker.claim` and
-`knowledge.source.worker.stored`), `source.worker.write`
+`source.worker.poll` (`knowledge.source.worker.claim`, `knowledge.source.worker.stored`
+and `knowledge.source.worker.renew`), `source.worker.write`
 (`knowledge.source.worker.commit` and `knowledge.source.worker.put`), `run.progress` and `default` (`server/core/ratelimit.py`,
 `DEFAULT_LIMITS`). Every tier that applies to the call must admit it:
 
@@ -759,7 +799,9 @@ admin reads `knowledge.suites.get`, `knowledge.suites.list`,
   `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10), so it survives a restart;
   `clear: true` removes it. Bucket fill stays per host.
 - An empty bucket answers `429 RATE_LIMITED` with `Retry-After`, the
-  `X-RateLimit-*` headers and `detail.retry_after_s`. Both SDKs pace on these
+  `X-RateLimit-*` headers, `detail.retry_after_s` and `detail.tier`, the bucket that
+  refused the call: `namespace`, `slot`, `org`, `actor`, `subject` or `trust_domain`.
+  An MCP refusal carries the same `tier`. Both SDKs pace on these
   headers and wait out a 429 for up to 15 s per call by default.
 - A draw that names no namespace draws a slot where a namespace's bucket would be: a
   bucket of the caller's own in the org the call acts in, keyed on the kind of call and

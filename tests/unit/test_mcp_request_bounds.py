@@ -307,8 +307,10 @@ _UNLISTED: dict[str, Any] = {
 def test_a_namespace_that_cannot_be_listed_is_refused_without_its_name(
     env: dict[str, Any], via: str, namespace: Any
 ) -> None:
-    """One answer for every such name on every tool, before the gate is asked: fixed
-    words, no `namespace` field, and the one row of a refused namespace."""
+    """One answer for every such name on every tool, before the gate is asked, and the
+    one row of a refused namespace. A string is longer than a call may send and is refused
+    for its length, by two sizes; a value that is no string, whose text cannot be listed,
+    by the screen's fixed words with no `namespace` field."""
     op_name, call = env["write"].name, _write(env, 1, namespace=namespace)
     if via == "loom_op":
         inner = call["params"]["arguments"]
@@ -321,29 +323,29 @@ def test_a_namespace_that_cannot_be_listed_is_refused_without_its_name(
     result = answer.json()["result"]
     body = result["structuredContent"]
     assert result["isError"] is True
-    assert result["content"] == [{"type": "text", "text": _NOT_LISTED + _CLASS_LINE}]
-    # No `namespace` and no `next`: the error, its code and the class every refusal has.
-    assert body == {
-        "error": _NOT_LISTED,
-        "code": "NAMESPACE_NOT_ACCESSIBLE",
-        "category": "auth",
-        "retryable": False,
-    }
+    if isinstance(namespace, str):
+        code = "VALIDATION_FAILED"
+        told = f"namespace name is {len(namespace)} characters; the maximum is 128"
+        assert (body["code"], body["field"]) == (code, "namespace")
+        assert body["message"] == f"`namespace`: {told}"
+        assert told in result["content"][0]["text"]
+    else:
+        code = "NAMESPACE_NOT_ACCESSIBLE"
+        assert result["content"] == [{"type": "text", "text": _NOT_LISTED + _CLASS_LINE}]
+        # No `namespace` and no `next`: the error, its code and the class every refusal has.
+        assert body == {"error": _NOT_LISTED, "code": code, "category": "auth", "retryable": False}
     (row,) = env["rows"]
-    assert (row.operation, row.success, row.error_code) == (
-        op_name,
-        False,
-        "NAMESPACE_NOT_ACCESSIBLE",
-    )
+    assert (row.operation, row.success, row.error_code) == (op_name, False, code)
     assert (row.org, row.namespace) == ("o", "-")
     assert (env["ran"], env["read"]) == ([], [])
 
 
-@pytest.mark.parametrize("name", ["x" * 2044, "a\nb"], ids=["longest-listed", "line-break"])
+@pytest.mark.parametrize("name", ["x" * 128, "a\nb"], ids=["longest-sent", "line-break"])
 def test_a_namespace_that_can_be_listed_is_refused_by_its_name(
     env: dict[str, Any], name: str
 ) -> None:
-    """The gate decides, and the refusal names the namespace whole, quoted in its text."""
+    """The gate decides, and the refusal names the namespace whole, quoted in its text:
+    the longest a call may send (128 characters) among them."""
     body = _post(env["client"], _write(env, 1, namespace=name)).json()["result"][
         "structuredContent"
     ]

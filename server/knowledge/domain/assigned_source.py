@@ -7,7 +7,9 @@ account's that is no agent's), through which reader (`reader`, a name the worker
 resolves) and which of the host's connections (`ref`, the host's own id for it). It
 holds no endpoint, tool name or credential: the host's tool channel adds those, and Loom
 never sees them. The copies live in the namespace itself, so every reader of the
-namespace reads them.
+namespace reads them; or, for an assignment with `MIRRORED_ACCESS`, in the namespace's
+mirror, each read by the readers its upload's access list admits within the
+assignment's `permission_lag_bound_s` of the list's `checked_at`.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import hashlib
 import json
 import unicodedata
 from collections.abc import Callable, Collection, Iterable
+from dataclasses import replace
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -29,13 +32,17 @@ from pydantic import (
 )
 
 from server.knowledge.domain.sources import (
+    DISCOVER_ORG_WIDE,
     NAMESPACE_ACCESS,
     KnowledgeSource,
     WorkerSourceHistory,
     is_assigned,
     json_object,
+    mirror_uri_suffix,
     stored_items,
+    stored_uri,
 )
+from server.settings import settings
 
 # The key of an assigned row's config, beside `mcp_worker_source.WORKER_REGISTRATION`.
 ASSIGNMENT = "worker_assignment"
@@ -186,6 +193,21 @@ def assigned_uri(source_id: str, document_id: str) -> str:
     return assigned_prefix(source_id) + hashlib.sha256(document_id.encode("utf-8")).hexdigest()
 
 
+def copy_uri(src: KnowledgeSource, document_id: str) -> str:
+    """Where `src` stores its copy of `document_id`: `assigned_uri` as `src` stores it
+    (`stored_uri`), so a mirrored copy's address names the source id its `source-id:`
+    tag names (`document_access.source_id`)."""
+    return stored_uri(src, assigned_uri(src.source_id, document_id))
+
+
+def copy_end(src: KnowledgeSource, uri: str) -> str:
+    """The end of the copy address `uri` that a page of `stored` names as its cursor:
+    the address without the source's start, and a mirrored source's suffix."""
+    return uri.removeprefix(assigned_prefix(src.source_id)).removesuffix(
+        mirror_uri_suffix(src.source_id)
+    )
+
+
 class AssignedSourceRefused(ValueError):
     """A source is not a current assignment to a worker subject."""
 
@@ -230,6 +252,42 @@ class AssignedSourceConfig(BaseModel):
     # size, so a stored one stays readable when either is lowered.
     max_documents: Annotated[int, Field(ge=1)]
     paused: bool
+    # Seconds a copy's access list is trusted after its `checked_at`; None for the
+    # deployment's default (`default_bound_s`). Only a mirrored assignment holds one. The
+    # deployment's floor and ceiling are checked where it is set, and the ceiling is
+    # applied where it is read (`stated_bound_s`).
+    permission_lag_bound_s: Annotated[int, Field(ge=60, le=604_800)] | None = None
+
+
+def bound_floor_s() -> int:
+    """The least `permission_lag_bound_s` an assignment may set: twice the sync interval,
+    so each list is read again before it expires."""
+    return 2 * int(settings.knowledge_source_sync_interval_seconds)
+
+
+def default_bound_s() -> int:
+    """The bound of a mirrored assignment that sets none:
+    knowledge_source_acl_stale_seconds, raised to the floor so a list outlives the turn
+    that reads it again (`bound_floor_s`), and never above the ceiling."""
+    return min(
+        max(int(settings.knowledge_source_acl_stale_seconds), bound_floor_s()),
+        int(settings.knowledge_source_permission_lag_max_seconds),
+    )
+
+
+def assigned_bound_s(config: AssignedSourceConfig) -> int:
+    """The bound a reader applies to the lists of `config`'s copies (`stated_bound_s`)."""
+    return stated_bound_s(config.permission_lag_bound_s)
+
+
+def stated_bound_s(stated_s: int | None) -> int:
+    """The bound a reader applies to a copy's list under the deployment's settings, read
+    on every call: the assignment's own `stated_s`, else `default_bound_s` (for None or
+    0), never above the ceiling, so a lowered ceiling narrows every source at its next
+    read."""
+    return min(
+        stated_s or default_bound_s(), int(settings.knowledge_source_permission_lag_max_seconds)
+    )
 
 
 _Items: TypeAdapter[tuple[AssignedItem, ...]] = TypeAdapter(
@@ -298,7 +356,9 @@ def decode_assigned_source(
             raise AssignedSourceRefused("assigned source unavailable")
         config = _config(raw_config)
         items = _checked_items(config, tuple(stored_items(history.items_json)))
-        if source.connection_id != config.ref:
+        if source.connection_id != config.ref or (
+            source.access == NAMESPACE_ACCESS and config.permission_lag_bound_s is not None
+        ):
             raise AssignedSourceRefused("assigned source unavailable")
         return config, items
     except (ValueError, TypeError, AttributeError, RecursionError):
@@ -313,11 +373,16 @@ def encode_assigned_source(
     source_id: str,
     worker_subject: str,
     registrant: str,
+    access: str,
     config: AssignedSourceConfig,
     items: tuple[AssignedItem, ...],
+    discover_org_wide: bool = False,
 ) -> KnowledgeSource:
-    """The registry row of an assignment, as the raw history columns
-    `decode_assigned_source` reads back; AssignedSourceRefused when it would not decode."""
+    """The registry row of an assignment whose copies `access` places, as the raw history
+    columns `decode_assigned_source` reads back; AssignedSourceRefused when it would not
+    decode. The config is stored without its unset fields, so a namespace assignment's
+    row holds what a build before `permission_lag_bound_s` wrote, and its options hold
+    `discover_org_wide` only when on (`with_discovery`)."""
     try:
         checked = _checked_items(config, items)
         row = KnowledgeSource(
@@ -326,7 +391,7 @@ def encode_assigned_source(
             name=name,
             kind="mcp",
             source_id=source_id,
-            access=NAMESPACE_ACCESS,
+            access=access,
             credential_mode="worker",
             connection_id=config.ref,
             registrant_subject=registrant,
@@ -335,7 +400,7 @@ def encode_assigned_source(
             worker_history=WorkerSourceHistory(
                 legacy_kind="",
                 source_kind="mcp",
-                config_json=json.dumps({ASSIGNMENT: config.model_dump_json()}),
+                config_json=json.dumps({ASSIGNMENT: config.model_dump_json(exclude_none=True)}),
                 items_json=_Items.dump_json(checked).decode("utf-8"),
                 options_json="{}",
             ),
@@ -343,7 +408,17 @@ def encode_assigned_source(
     except (ValueError, TypeError, RecursionError):
         raise AssignedSourceRefused("assigned source unavailable") from None
     decode_assigned_source(row)
-    return row
+    return with_discovery(row, discover_org_wide)
+
+
+def with_discovery(row: KnowledgeSource, on: bool) -> KnowledgeSource:
+    """The assigned row `row` with `discover_org_wide` set to `on`, in its field and in
+    its stored options, which hold that one key when on and nothing otherwise."""
+    history = row.worker_history
+    if history is None:
+        raise AssignedSourceRefused("assigned source unavailable")
+    options = json.dumps({DISCOVER_ORG_WIDE: True}, separators=(",", ":")) if on else "{}"
+    return replace(row, discover_org_wide=on, worker_history=replace(history, options_json=options))
 
 
 __all__ = [
@@ -355,13 +430,20 @@ __all__ = [
     "AssignedItem",
     "AssignedSourceConfig",
     "AssignedSourceRefused",
+    "assigned_bound_s",
     "assigned_config",
     "assigned_prefix",
     "assigned_uri",
+    "bound_floor_s",
+    "copy_end",
     "copy_source_id",
     "copy_source_sql",
+    "copy_uri",
     "decode_assigned_source",
+    "default_bound_s",
     "encode_assigned_source",
     "is_copy_address",
+    "stated_bound_s",
+    "with_discovery",
     "withheld_sql",
 ]

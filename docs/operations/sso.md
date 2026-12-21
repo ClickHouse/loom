@@ -122,9 +122,14 @@ account keeps its subject, grants, namespaces and data; no new one is made.
   That revocation holds in every org, so `/v1/admin/sso.adopt` applies without
   `keep_tokens` only with auth off or for a caller every org of the namespace
   directory, and on a cell every org the cell holds, admits: any other caller is
-  answered 403 `AUTH_INSUFFICIENT`, the same for every body, with nothing linked
+  answered 403 `AUTH_INSUFFICIENT`, the same for every body whose org is active
+  here and admits the caller, with nothing linked
   or revoked, and sends it with `keep_tokens` or runs `loom sso adopt` on the
-  host.
+  host. An `apply` over the route is for a person: the route refuses a service
+  account's token every `apply`, with or without `keep_tokens`. On a cell that
+  requires SCIM provisioning the kept tokens act in the account's own org only;
+  the person signs in again to act in another org
+  ([platform admins](#platform-admins)).
   A bot that signed up with a password at the domain is in the list too:
   leave it out with `--skip <its email>` (repeatable), so it keeps the tokens
   it runs on until it moves to `loom bot`. A `--skip` that matches no unlinked
@@ -137,7 +142,13 @@ account keeps its subject, grants, namespaces and data; no new one is made.
 link --email <their provider address> --org <org> --namespace <ns>` shows
   the account, and `--apply` makes that address its contact and links it, so
   their next SSO sign-in lands on it with its subject, grants, data and tokens
-  (none are revoked). It needs SSO on, as adopt does: with self-signup closed,
+  (none are revoked; `loom revoke-token --subject` ends them). On a cell that
+  requires SCIM provisioning, the account's own org decides those tokens by the
+  address the account now holds, an org other than the account's own admits the
+  person only on a token issued after the link and its margin, and a session
+  signed in under the old address ends at its next refresh, so the person signs
+  in again under the new one ([platform admins](#platform-admins)). The link
+  needs SSO on, as adopt does: with self-signup closed,
   nobody can register the freed address and inherit what it named. The old
   address's links go, and a grant once revoked under it is carried to the
   account's subject, revoked, so it goes on capping the person's tokens. When
@@ -232,7 +243,9 @@ For a person with no account:
 
 On cells behind a router, `LOOM_OIDC_JIT_ORG_MODE=personal` gives every person an org of
 their own on first sign-in, routed by the router's email-to-org index
-([platform sign-in](../architecture/cells.md#platform-sign-in)). To turn it on:
+([platform sign-in](../architecture/cells.md#platform-sign-in)). The accounts one
+verified email holds in several orgs are one person's when an org decides whether to
+admit a [platform admin](#platform-admins) signed in to another. To turn the mode on:
 
 1. Set `LOOM_ROUTER_IDENTITY_LOOKUP_KEYS` on every `loom router serve` replica, for example
    `{"1": "<openssl rand -hex 32>"}`, and restart them.
@@ -308,6 +321,31 @@ own namespaces and grants, and passes no check that admits `platform_admin` or
 repository only as any member of the org does: one it was granted, or one its
 org opens to every member
 ([who wields the role](../architecture/security.md#who-wields-platform_admin)).
+
+On a cell that requires SCIM provisioning, a platform admin whose subject is a handle
+acts in an org other than the one they signed in to only where that org holds an account
+with their verified email, under any name, and every email of both accounts is
+provisioned for that org: by the deployment's SCIM, or by
+[that org's own SCIM token](#an-orgs-own-scim-token). An account there with only the same
+name is another person's and admits no one. A link revokes no token: the account's own
+org decides them by the address the account now holds, and `loom revoke-token --subject`
+ends them. Another org admits the person only on a token issued after the newest link of
+their password account and that link's margin: a token issued before the link, or inside
+the margin after it, acts in no other org, so a platform admin signs in again once the
+margin is past. The margin is one second for the whole-second compare; five seconds of
+clock skew, between two servers and, under the Postgres authority, between a server and
+Postgres, whose clock stamps a link; 30 seconds, within which a link's write lands after
+its stamp; and the longer of `LOOM_GRANT_CACHE_TTL_SECONDS` and the deadline of a
+provisioning decision (30 seconds, or a smaller positive `LOOM_CH_TIMEOUT_READ_S`), which
+is how long a server process that did not write the link may still answer from a decision
+it read before the link landed: 66 seconds by default. Run every server process with the
+same two values: the margin a process applies is computed from its own, and after
+changing either it holds again once every process has restarted on the new value.
+A session signed in under an address its
+account no longer names ends at its next refresh. A person whose accounts in two orgs
+share a name and no verified email signs in to each org on its own. A platform admin
+whose subject is their email is decided by that email in every org, provisioned for that
+org the same way. A `--platform-admin` bot acts in every org.
 
 A platform admin administers every org, so keep the group to as few people as
 you can. Loom matches the name exactly as the provider sends it, so pick a
@@ -688,7 +726,8 @@ loom mint-token --platform-admin --subject sa:controlplane --org acme --ttl-days
 Admin machine tokens are issued only after every live replica protects human sign-in
 changes. An older replica or an unread fleet refuses the exchange with 503
 `temporarily_unavailable`; the CLI reads a fresh fleet view and refuses to mint as well.
-Both checks include deployment and non-deployment processes sharing ClickHouse;
+Both checks include deployment and non-deployment processes that beat into the same
+`loom.instances`;
 neither uses the replica cache, which separates those kinds.
 The CLI requires at least one live replica and cannot mint against an empty fleet.
 Before rolling back to an older build, disable the admin bots and revoke every
@@ -1084,10 +1123,15 @@ Because the revocation holds in every org, Loom writes it with auth off, or for
 a caller every org of the namespace directory, and on a cell every org the cell
 holds, admits. A platform admin that one
 of those orgs refuses (on a cell that requires SCIM provisioning, a person whose
-subject is a handle and who has no account in one of them:
+subject is a handle and for whom one of them holds no account with their verified
+email, or holds an email that is not provisioned, or whose token was issued before
+the newest link of their password account or inside its margin:
+[platform admins](#platform-admins),
 [which orgs a cell asks](../architecture/cells.md#the-tenancy-check-and-placement))
 is answered 403 `AUTH_INSUFFICIENT`, the same
-for every subject, and nothing is revoked; while the orgs or one org's decision
+for every subject and `issued_before` that are valid (422 otherwise), in a body
+whose org is active here and admits the caller,
+and nothing is revoked; while the orgs or one org's decision
 cannot be read the answer is 503. To revoke a subject, send the request as a
 caller every org admits, such as a platform-admin bot, or run
 `loom revoke-token --subject` on the host; `bots.disable` ends one bot for a
@@ -1100,7 +1144,10 @@ it.
 
 `GET /v1/admin/revocations?subject=<subject>` lists a subject's revocations:
 its own, an operator cutoff's, SCIM's and the removals of its org admin role,
-each with the `org` it was removed in (`kind`). Without `subject` it lists
+each with the `org` it was removed in (`kind`). An org name from before the
+DNS-label rule may hold `/`, so the removal of `c` in org `a/b` shares its key
+with the removal of `b/c` in org `a` and cuts off both: a listing by either
+subject finds it, as org `a` and subject `b/c`. Without `subject` it lists
 every unexpired one, newest first. Either way it leaves out a row that names an
 org that refuses the caller (an org admin removal there, or a revocation of one
 of its end users) and a row of a bot registered in such an org, or of one of the
@@ -1305,13 +1352,33 @@ org's own OIDC provider, apart from the deployment's:
    `org.sso.set` with that id changes only the fields it names. `org.sso.get` shows whether
    it serves, and why not.
 
-From then on the org host offers only that provider, and the org's passwords,
-self-signup, set-password links, agent claims and password invites are refused. A
-change reaches every replica within `LOOM_ORG_IDENTITY_CACHE_S`. Disabling or deleting
-the connection ends its sessions at their next refresh and reopens the org's other ways
-in. On a cell that requires SCIM provisioning for every person, connections do not
-serve. The rules are in
+From then on the org host offers only that provider, and the org's passwords, self-signup,
+set-password links, agent claims and password invites are refused. A change reaches every
+replica within `LOOM_ORG_IDENTITY_CACHE_S`. Disabling or deleting the connection ends its
+sessions at their next refresh and reopens the org's other ways in. On a cell that requires
+SCIM provisioning for every person, a connection serves only while the org holds a SCIM
+token of its own (below). The rules are in
 [security](../architecture/security.md#an-orgs-own-sign-in-connection).
+
+### An org's own SCIM token
+
+The org's admin can also let the org's own provider deprovision the org's people:
+
+1. Call `org.scim.issue` with the org. The answer carries the token, shown only this once,
+   its `token_id` and the `scim_url`, `https://<org>.<LOOM_ORG_HOST_SUFFIX>/scim/v2`.
+2. At the provider, point the org's SCIM application at that URL with the token as its
+   bearer. Loom takes the token on the org's host alone.
+3. To rotate, issue a second token, switch the provider to it, then call `org.scim.revoke`
+   with the first one's `token_id`. With no `token_id` it revokes every token of the org. A
+   revoked token is refused at its next request.
+
+The token reads and writes only the org's own SCIM users. A deactivation or delete through
+it revokes the person's subjects and stops their connected accounts in that org alone; the
+deployment's `LOOM_SCIM_TOKEN` keeps reaching every org. A person is refused in the org
+while either the deployment's provider or the org's has them inactive. On a cell that
+requires SCIM provisioning for every person, the org's active users admit its people while
+the org holds a live token, beside the deployment's users. With ClickHouse alone both ops
+answer 503. The rules are in [security](../architecture/security.md#an-orgs-own-scim-token).
 
 ## Turning SSO off
 

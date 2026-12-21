@@ -161,6 +161,10 @@ def _stub_code_add(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
     stubs = {"entry": AsyncMock(), "stage": AsyncMock(), "sync": AsyncMock()}
     cfg = SimpleNamespace(org="acme", namespace="code-p")
     monkeypatch.setattr(repo_admin, "_namespace_taken", AsyncMock(return_value=False))
+    # No erasure reaches the name: the add reads the ledger and refuses while one does.
+    monkeypatch.setattr(
+        "server.erasure.app.ledger_reads.unfinished_reaching", AsyncMock(return_value=[])
+    )
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", AsyncMock())
     monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
     monkeypatch.setattr("server.identity.app.registration.grant_self_admin", AsyncMock())

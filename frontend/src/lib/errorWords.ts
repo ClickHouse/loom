@@ -80,6 +80,7 @@ export const ERROR_CODE_PREFIXES: Record<string, string> = {
   // A refresh of a worker source that was paused after the list was read.
   SOURCE_PAUSED: "Paused: resume it first.",
   REPO_EXISTS: "This repository is already indexed:",
+  DOCUMENTS_PLACED: "This repository's documents are in a collection:",
   REPO_QUOTA: "The repository limit is reached:",
   QUOTA_EXCEEDED: "This org holds as much as its limit allows:",
 };

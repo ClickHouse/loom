@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from server.auth import alias_rows
 from server.auth.context import current_auth, restricted_namespaces_hidden_from
 from server.auth.login import platform_roles
 from server.auth.personal_namespace import PROVISIONED_NAMESPACE_PREFIX
@@ -20,6 +21,8 @@ from server.identity.api.models_admin_users import (
     UserNamespaceGrant,
     UserSummary,
 )
+from server.identity.api.models_aliases import PersonAlias
+from server.identity.app import person_aliases
 from server.identity.app.restricted_access import note_restricted_access
 from server.memory.domain import trust
 from server.observability import degradations
@@ -331,6 +334,9 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
 
     kept = org_admins.kept()
     org_admin_subjects = await org_admins.admins(input.org) if subjects and kept else set()
+    aliases_of: dict[str, list[PersonAlias]] = {}
+    for row in await alias_rows.own(input.org, subjects, ch=ch):
+        aliases_of.setdefault(row.person.lower(), []).append(person_aliases.entry(row))
     users: list[UserSummary] = []
     for subj in sorted(by_subject.keys()):
         grants = by_subject[subj]
@@ -364,6 +370,7 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
                 is_service_account=_is_service_account(
                     subj, bool(info.get("person")) or subj in people
                 ),
+                aliases=aliases_of.get(subj.lower(), []),
             )
         )
     # Counts over the page, matching what's rendered.

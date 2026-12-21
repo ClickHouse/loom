@@ -551,3 +551,26 @@ async def test_a_row_retyped_since_the_read_is_left_and_its_key_unknown(world: _
     result = await _supersede(_D)
     assert world.retired == [] and result.superseded_keys == []
     assert [s.reason for s in result.skipped] == ["unknown"]
+
+
+async def test_under_postgres_a_superseded_keys_records_close_through_their_heads(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under Postgres a decision's record is a head: the supersede closes the heads in
+    Postgres (`record_publish.retire`), whose job carries the closed versions to
+    ClickHouse, and sends ClickHouse no closing statement of its own."""
+    from server.core import pg
+    from server.memory.app import record_publish
+
+    retired: list[tuple[Any, ...]] = []
+
+    async def retire(org: str, namespace: str, keys: list[str], *, kind: str, status: str) -> None:
+        retired.append((org, namespace, list(keys), kind, status))
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(record_publish, "retire", retire)
+    world.rows = [_row("team-d", _D), _row("other-e", _E, user="u2")]
+    result = await _supersede(_D, _E)
+    assert result.superseded_keys == [_D]
+    assert retired == [("o", "n", [_D], "decision", "superseded")]
+    assert world.closed == []

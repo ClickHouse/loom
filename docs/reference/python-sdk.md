@@ -369,7 +369,9 @@ through `POST /v1/assistant/chat/completions` as the Agent's token, about the Ag
 namespace unless `namespace` names another. It yields an `AssistantText` for each piece of
 the answer, then one `AssistantAnswer` (`text`, `run_id`, `model`, token usage, and the
 `citations` the server checked, each an `AssistantCitation` with `verified`, `reason` and
-`ref`; `.verified` holds the verified ones), and its `support`
+`ref`, and for a verified one the display fields of the item it matched, such as `title`,
+`link`, `date` and `snippet` ([citation fields](../architecture/assistant.md#citation-fields);
+empty from an older server); `.verified` holds the verified ones), and its `support`
 ([support](../architecture/assistant.md#support): `supported`, `unsupported`, `unchecked`
 or `none`; a value the SDK does not know, or none from an older server, reads as
 `unchecked`), and `steps`: what it read, one `AssistantStep` (`op`, `text`, `ok`) per tool

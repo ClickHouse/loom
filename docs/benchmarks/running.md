@@ -857,6 +857,64 @@ got a label; every re-version is counted. A pair of two stored rows with the sam
 is labelled `restates` without a judge call. Both rates are null when no pair was
 labelled, as in a namespace whose keys were each written once.
 
+#### The decision timeline, end to end
+
+`bench/temporal_adr_e2e.py` writes two architecture decision records that follow each
+other and reads them back on the memory plane (`memory.get`, `memory.search`,
+`memory.list`) and the facts plane (`facts.list`, `facts.traverse` and `facts.path`, typed
+and untyped). ADR-01 is valid from 2026-09-01 and ends at 2026-11-01T00:00:00Z, where
+ADR-02 begins. Every answer is compared with the set the half-open oracle in
+`bench/temporal_assertions.py` derives, so a failure names the axis, the surface and the
+instant. It needs no LLM. Run it with the fake LLM and embedder to avoid provider
+charges: each write and search calls the configured embedder, and a real LLM turns on
+the conflict resolver.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/temporal_adr_e2e.py \
+  --base-url "$LOOM_BASE_URL" --token "$LOOM_API_KEY" --out /tmp/temporal_adr_e2e.csv
+```
+
+It needs a server and a token that can write, read and erase in its
+org (`--org`, default `dev`). It creates two namespaces named from one run id, writes
+only to them and erases only them when it ends; a name `namespace.get` finds, or a
+registration that fails, stops the run before its first write. It exits 0 when every
+check passes, 1 when one fails and 2 when the run cannot finish: the server is down or
+answers 5xx or 429, a namespace cannot be claimed, the scenario is not fully written,
+ingestion B's first record stamp falls within a second of ingestion A's last, a
+`known_as_of` read is still `pending` after `--settle-timeout-s` (300 s), any other error
+stops the run before the checks are scored, or the CSV cannot be written. A checked read refused with
+any other 4xx fails its check. The run takes about the settle window (the ClickHouse read
+and write timeouts plus a margin, 150 s by default), because a `known_as_of` newer than
+that answers `pending`: the harness polls until the read settles and uses no fixed sleep.
+The CSV has one row per check (`axis`, `surface`, `as_of`, `knowledge`, `expected`,
+`got`, `verdict`), and stays out of commits.
+
+| Axis                 | Asserts                                                                                                                                                                                                                         |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `future_effective`   | Between ADR-02's approval and its start, `as_of=2026-10-30T12:00:00Z` returns ADR-01 only                                                                                                                                       |
+| `delayed_ingestion`  | `as_of=2026-11-02T00:00:00Z` with `known_as_of` between the two ingestions returns ADR-01, and with current knowledge ADR-02; the facts ops refuse `known_as_of` with `PAST_TIME_UNSUPPORTED`, which scores as `UNSUPPORTED-OK` |
+| `half_open_boundary` | `as_of=2026-10-31T23:59:59Z` returns ADR-01 only and `as_of=2026-11-01T00:00:00Z` ADR-02 only, on every surface: no overlap and no gap                                                                                          |
+| `provenance`         | The answer at each of those two instants resolves to the `source_trace` of its own decision (file and commit), and `as_of=2026-08-31T23:59:59Z`, before the first decision, returns nothing on every surface                    |
+
+What the checks rest on:
+
+- Both planes read the half-open interval `[valid_from, valid_to)`: a record is visible at
+  its start and gone at its end.
+- Record time is the server's clock and a writer cannot set it. The two ingestion dates are
+  modelled by the order of two `memory.bulk_set` calls: ingestion A writes ADR-01
+  open-ended and ingestion B, three seconds later, closes it and writes ADR-02. The
+  harness takes a `known_as_of` one second after A's `version` stamp, and fails the run
+  when that instant does not fall before B's stamp.
+- The memory plane walks the versions recorded at or before `known_as_of` newest first,
+  skips each that starts after `as_of`, and serves the first one left unless it has ended
+  by `as_of`. The facts plane has no record
+  time, so a `known_as_of` on a facts op is a refusal and not an answer.
+- Ingestion B sends ADR-01 again in full with its `valid_to` and a text that says it
+  ended: `memory.bulk_set` skips a re-send of unchanged text as a restatement, and a re-send
+  without `valid_at` or `source_trace` clears them. The facts plane is read from a second
+  namespace written once with the closed state, because a re-send leaves ADR-01's open
+  untyped edge beside the closed one.
+
 ### Code index
 
 The code benches need a server that indexes the fixture's repository (ClickHouse/ClickHouse
@@ -914,6 +972,84 @@ make bench OP=memory.search C=5 D=60                  # point --namespace at one
 `memory.set` and `knowledge.add` load runs write into a fresh `bench-…` namespace and leave
 the rows. `scripts/ops/benchmark.py` records the base URL, build commit, schema version
 and assigned traffic class; exit 0 means at least one call succeeded.
+
+### Documents load mix
+
+`bench/documents_scale_load.py` runs the documents read mix against the corpus that
+`bench/documents_scale.py` loads ([results](./results.md#load-mix)). It spends: each
+replayed `assistant.ask` calls the server's model, so the run takes a spend cap and
+stops starting requests once the org's recorded provider spend reaches it. Point it at a
+private ClickHouse the run may load, and at a server from source with auth on,
+background workers off and `LOOM_EMBEDDING_MODEL=fake-ngram-3072`:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
+    --tokens tokens.json --limits limits.json --spend-cap-usd 150
+```
+
+The schedule lasts `--sustain-s`, 2,400 s by default: at the default rates, the shortest
+whole minute whose sustained segments give every bar the answered calls it needs to pass
+(110 for a p95 bar, 563 for a p99 one). A shorter `--sustain-s`, or a lower
+`--search-rate`, that leaves a bar short refuses the setup with exit 2 and names the
+`--sustain-s` that is enough.
+
+`--tokens` is a JSON object of six bearer tokens in org `scale-docs`, one for each
+consumer class and one for the admin, each listing the namespaces its class reads (the
+run checks each with a `knowledge.list` before it starts):
+
+| Key          | Sends                                                                            | Namespaces            |
+| ------------ | -------------------------------------------------------------------------------- | --------------------- |
+| `bot`        | searches, fetches, link walks, lists, facet reads, live reads                    | `a`, `facets`         |
+| `answer_app` | date-filtered searches, 20-document fetches, the catalogue, insights, answers    | `a`                   |
+| `mcp_user`   | the MCP searches and fetches; a viewer that reads as `r10-grouped@bench.invalid` | `m-grouped`, then `a` |
+| `sync`       | the back-fill's `knowledge.bulk_add`                                             | `backfill`            |
+| `peak`       | the peak namespace's searches                                                    | `b`                   |
+| `admin`      | `admin/ratelimit.set`, to set and clear `--limits`                               | a platform admin      |
+
+Mint them with the signing key of the server's `.env`, each command printing one token:
+
+```bash
+loom mint-token --subject bench-bot --org scale-docs --namespaces a,facets --roles viewer
+loom mint-token --subject bench-answer-app --org scale-docs --namespaces a --roles viewer
+loom mint-token --subject r10-grouped@bench.invalid --user-token --org scale-docs \
+    --namespaces m-grouped,a --roles viewer
+loom mint-token --subject bench-sync --org scale-docs --namespaces backfill --roles writer
+loom mint-token --subject bench-peak --org scale-docs --namespaces b --roles viewer
+loom mint-token --subject sa:bench-admin --org scale-docs --platform-admin --ttl-days 1
+```
+
+`loom_search` over MCP searches the token's home whatever namespace the call names, and
+the home of the `mcp_user` viewer is the first namespace it lists, so `m-grouped` comes
+before `a`. Before the schedule each entry's request is sent once. A request refused for
+its token (a 401, a 403, or a namespace the token cannot read), or an MCP search that
+lands in a namespace other than `m-grouped`, refuses the setup with exit 2 and names the
+class.
+
+The run installs the grouped mirror in `m-grouped` (`--mirror-rows`, 3,000,000 by
+default) and writes the directory row of its reader of a tenth, `R10`, unless an earlier
+run left them. It writes the mirror's listing before the first request, since a mirror
+with no fresh listing admits no reader, and keeps it fresh while it runs.
+
+`--limits` is optional: a JSON list of rate-limit overrides the run sets before the
+schedule and clears after it, and records in its report beside the defaults of the op
+classes they name. With none it runs at the deployment's limits. Each row names the org
+or a bench namespace by its role, and an op class (`server.core.ratelimit.op_class_for`
+gives an op's):
+
+```json
+[
+  { "scope": "org", "op_class": "default", "capacity": 200, "rate": 40 },
+  { "scope": "namespace:corpus", "op_class": "knowledge.read", "capacity": 100, "rate": 20 }
+]
+```
+
+The roles are `corpus` (`a`), `mirror` (`m-grouped`), `peak` (`b`), `facets` and
+`backfill`. `--questions` replays a JSONL file of `{question, history?}`; without it the
+run asks 200 questions built from the corpus's query words. The report is written as
+each row is judged, to `bench/out/documents_scale/load-mix-<size>.json` unless `--out`
+names another file. The loader writes no link graph, facet items or live source, so
+the entries that read them answer as not built against any build, which withholds the
+run.
 
 ### Web CPU a call
 
@@ -1553,10 +1689,10 @@ of then, is not counted. Gaps change no measure and no gate.
 **What it never sends.** Every search sends `rerank: "none"`, whatever the deployment's
 default reranker, and none of `narrow_spans`, `glossary`, `live_sources` or a synthesis
 option; an answer that names a reranker stops the run. A recorded filter outside the
-replay's list (`tags`, `tags_every`, `since`, `until`, `uri_prefix`, `contains`,
-`contains_whole`, `match`, `source_classes`, `formats`, `block_types`), or one the server
-names in `ignored_args`, makes its query not comparable: the query is left out of the
-measures and counted.
+replay's list (`tags`, `tags_every`, `exclude_tags`, `since`, `until`, `uri_prefix`,
+`contains`, `contains_whole`, `match`, `source_classes`, `formats`, `block_types`), or one
+the server names in `ignored_args`, makes its query not comparable: the query is left out
+of the measures and counted.
 
 **Measures.** k is `--k` (default 10). E is the recording's first k documents, less those
 deleted upstream, unmapped, withheld by a map state or waived; L is Loom's first k

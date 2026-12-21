@@ -95,10 +95,10 @@ class _World(_AuthorityWorld):
             return {"role": "viewer"}
         return await super().query_one(query, params, **kw)
 
-    async def deactivated(self, email: str) -> bool:
+    async def deactivated(self, email: str, *, org: str = "") -> bool:
         if email == "reader@example.com":
             return False
-        return await super().deactivated(email)
+        return await super().deactivated(email, org=org)
 
     async def mirrors(self, org: str, namespaces: list[str], **kw: Any):
         assert org == "team" and kw == {"live_only": True}
@@ -326,8 +326,8 @@ async def test_a_current_copy_is_counted_nowhere(world, keeps_stale: bool) -> No
     assert tally.counts() == {}
 
 
-def test_a_stale_group_read_still_reads_as_readable() -> None:
-    """`readable` takes every group read as current, so a copy refused only for its
+def test_a_copy_refused_for_a_stale_group_read_alone_is_counted() -> None:
+    """`stale_counted` takes every group read as current, so a copy refused only for its
     group's age is counted; `current` still refuses it. The listing is current, so the
     group read's age alone decides."""
     old, now = datetime(2025, 1, 1, tzinfo=UTC), datetime.now(UTC)
@@ -346,6 +346,6 @@ def test_a_stale_group_read_still_reads_as_readable() -> None:
         )
 
     assert plan.current(item(("staff@example.com",), read_at=now))
-    assert plan.readable(item(("staff@example.com",)))
+    assert plan.stale_counted(item(("staff@example.com",)))
     assert not plan.current(item(("staff@example.com",)))
-    assert not plan.readable(item(("other@example.com",)))
+    assert not plan.stale_counted(item(("other@example.com",)))

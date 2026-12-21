@@ -31,6 +31,7 @@ from server.knowledge.domain.card_tags import Wanted
 from server.knowledge.domain.document_gate import DocumentAdmission, Pair, decide
 from server.knowledge.domain.source_fields import CATALOG_TAGS_KEY
 from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
     REPO_DOCUMENTS_ACTOR,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
@@ -52,7 +53,17 @@ WANT = Wanted(admin=("team:support",), prefixes=("created:", "author:"), card_ve
 FAILED = suite_checks.Checks(
     suite="decks", revision=2, state="failed", passed=1, failed=1, unavailable=0, required=True
 )
-# A copy only its owner reads, as a connected source or a worker writes it.
+# A copy only its owner reads, as a connected source writes it into its namespace's mirror.
+MIRRORED = KnowledgeSource(
+    org=ORG,
+    namespace=NS,
+    name="decks",
+    kind="gdrive",
+    source_id="id-d",
+    access=MIRRORED_ACCESS,
+    credential_mode="connected",
+    mirror="acl-0123456789abcdef01234567",
+)
 OWNED = access_list.to_json(access_list.AccessList(owner="ana"))
 # What a rewrite sets; every other column is its head's.
 REWRITTEN = {"version", "tags", "metadata", "content_sha256"}
@@ -81,7 +92,6 @@ def _doc(
             "revision": 2,
             "ingested_at": T0,
             "actor": actor,
-            "access_json": OWNED,
             "change_note": "first draft",
             "protected_by": "ana",
             **over,
@@ -105,7 +115,6 @@ class _World:
         self.admitted: list[list[str]] = []
         self.edits: list[list[tuple[str, list[str], dict[str, Any]]]] = []
         self.rows: list[Any] = []  # every row a store was asked to write
-        self.effects: list[str] = []
         self.states: list[dict[str, Any]] = []
 
         async def copy_page(org: str, ns: str, **kw: Any) -> list[CopyRow]:
@@ -132,7 +141,10 @@ class _World:
             checks = {pair: FAILED for pair in pairs if pair[0] in self.covered}
             return decide(org, ns, pairs, checks, {uri: "f" * 64 for uri, _ in checks})
 
-        async def store_edits(lives: Any, rows: Any, admission: Any) -> None:
+        async def store_edits(
+            lives: Any, rows: Any, admission: Any, *, route: str, actor: str
+        ) -> None:
+            assert (route, actor) == (ct.ROUTE, owner.actor)
             for row in rows:
                 assert admission.admits(row)
             self.rows += rows
@@ -147,10 +159,6 @@ class _World:
                     update={"tags": list(row["tags"]), "metadata": row["metadata"]}
                 )
 
-        async def after_publish_many(ctxs: Any) -> None:
-            self.effects += [c.source_uri for c in ctxs]
-            assert all(c.route == ct.ROUTE for c in ctxs)
-
         async def write_owner_state(org: str, ns: str, key: str, detail: Any) -> None:
             assert (org, ns, key) == (ORG, *owner.state_at)
             self.states.append(detail)
@@ -161,7 +169,6 @@ class _World:
         monkeypatch.setattr(ct.documents, "get_many_by_uris", get_many_by_uris)
         monkeypatch.setattr(ct.document_gate, "admit", admit)
         monkeypatch.setattr(ct.writes, "store_edits", store_edits)
-        monkeypatch.setattr(ct, "after_publish_many", after_publish_many)
 
     @staticmethod
     def _proposed(doc: DocumentRow) -> CopyRow:
@@ -213,7 +220,6 @@ def test_every_copy_that_differs_is_rewritten_once_with_its_text_and_stamp(
         {**created, CATALOG_TAGS_KEY: ["team:support"]},  # a facet's prefix finds it
     )
     assert d[1] == ["source-kind:design_doc", TAG, "mine:keep", "team:support"]
-    assert world.effects == ["doc://a", "doc://d"]
     (state,) = world.states
     assert state["digest"] == WANT.digest and state["card_version"] == 4
     assert state["pending"] is False and state["cursor"] is None and state["checked_at"]
@@ -228,9 +234,18 @@ def test_a_rewritten_row_is_its_heads_but_for_its_version_tags_and_stamp(
 ) -> None:
     """A copy keeps every column of its head, its permission list among them: a copy
     only its owner reads still reads for them, and for no one else."""
-    head = _doc("doc://a", meta={"source_created_at": "2026-01-02T00:00:00+00:00"})
-    world = _World(monkeypatch, head)
-    _retag()
+    owner = ct.source_owner(MIRRORED)
+    assert owner is not None
+    mirror, tag = owner.copies
+    head = _doc(
+        "doc://a",
+        meta={"source_created_at": "2026-01-02T00:00:00+00:00"},
+        owned_by=tag,
+        namespace=mirror,
+        access_json=OWNED,
+    )
+    world = _World(monkeypatch, head, owner=owner)
+    _retag(owner=owner)
     [row] = world.rows
     assert set(row) == set(DOCUMENT_COLUMNS)
     kept = {c: row[c] for c in DOCUMENT_COLUMNS if c not in REWRITTEN}
@@ -297,7 +312,7 @@ def test_a_copy_a_required_suite_holds_is_left_and_the_rest_written(
     world = _World(monkeypatch, _doc("doc://a"), _doc("doc://b"))
     world.covered.add("doc://a")
     out = _retag()
-    assert world.written() == ["doc://b"] and world.effects == ["doc://b"]
+    assert world.written() == ["doc://b"]
     assert (out.rewritten, out.busy, out.pending) == (1, 1, True)
 
 
@@ -307,18 +322,17 @@ def test_a_head_another_writer_moved_is_the_next_passes(
     world = _World(monkeypatch, _doc("doc://a"))
     world.store_error = HeadMoved("doc://a")
     out = _retag()
-    assert (out.rewritten, out.busy, out.pending) == (0, 1, True) and world.effects == []
+    assert (out.rewritten, out.busy, out.pending) == (0, 1, True)
 
 
-def test_a_publication_left_to_the_worker_counts_and_leaves_its_effects_to_it(
+def test_a_publication_left_to_the_worker_counts_as_rewritten(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A committed row the delivery worker publishes ran none of its write's effects: the
-    reconcile it asks for brings them, as for any write a request did not publish."""
+    """A row committed for the delivery worker to publish is stored: nothing is left owed."""
     world = _World(monkeypatch, _doc("doc://a"))
     world.store_error = PublicationPending()
     out = _retag()
-    assert (out.rewritten, out.busy, out.pending) == (1, 0, False) and world.effects == []
+    assert (out.rewritten, out.busy, out.pending) == (1, 0, False)
 
 
 def test_a_store_failure_stops_the_scan_and_records_nothing(
@@ -328,7 +342,7 @@ def test_a_store_failure_stops_the_scan_and_records_nothing(
     world.store_error = BackendUnavailableError("the retagged chunks did not all land")
     with pytest.raises(BackendUnavailableError):
         _retag()
-    assert world.states == [] and world.effects == []
+    assert world.states == []
 
 
 def test_a_budget_cut_saves_the_cursor_and_the_next_scan_goes_on_from_it(

@@ -58,6 +58,7 @@ _search_assist: Any = None
 _search_session_truncated: Any = None
 _search_session_hits: Any = None
 _search_coverage_incomplete: Any = None
+_reply_cut: Any = None
 _memory_writes: Any = None
 _paid_errors: Any = None
 _meter_lost: Any = None
@@ -80,6 +81,7 @@ _anchoring_rows: Any = None
 _anchor_marks_raised: Any = None
 _anchor_marks_cleared: Any = None
 _hidden_marked: Any = None
+_secrets: Any = None
 _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
@@ -88,7 +90,12 @@ _document_purge: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
+_access_withheld: Any = None
+_access_stale_sources: Any = None
 _catalog_lint_findings: Any = None
+_catalog_requests: Any = None
+_source_qualification: Any = None
+_source_clock_lag: Any = None
 _revalidation: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
@@ -137,12 +144,29 @@ _live_check_failures: Any = None
 _live_registrations_unsafe: Any = None
 _live_owner_notices: Any = None
 _live_verifies: Any = None
+_upstream_draws: Any = None
+_upstream_throttles: Any = None
+_upstream_headers_unparsed: Any = None
 
 # The buckets of `loom.mcp.listing_tokens`, from 1,000 to 80,000 tokens: a curated roster
 # lists a few thousand, the whole surface tens of thousands.
 _LISTING_TOKEN_BOUNDS = tuple(1000.0 * k for k in (1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80))
 # The buckets of `loom.live.leg_duration`, from 50 ms to the longest live deadline.
 _LIVE_LEG_BOUNDS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 600.0)
+# A clock's lag from a quarter hour to a week, in seconds: its bounds sit between an hour and
+# a few days.
+_CLOCK_LAG_BOUNDS = (
+    900.0,
+    1800.0,
+    3600.0,
+    7200.0,
+    14400.0,
+    43200.0,
+    86400.0,
+    172800.0,
+    259200.0,
+    604800.0,
+)
 
 _initialized = False
 
@@ -194,9 +218,11 @@ def init_domain_metrics(meter: Any) -> None:
         _init_memory_instruments(meter)
         _init_anchor_instruments(meter)
         _init_governance_instruments(meter)
+        _init_access_instruments(meter)
         _init_catalog_instruments(meter)
         _init_revalidation_instruments(meter)
         _init_hidden_text_instruments(meter)
+        _init_screen_instruments(meter)
         _init_document_purge_instruments(meter)
         _init_lineage_instruments(meter)
         _init_discussion_instruments(meter)
@@ -219,6 +245,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_task_instruments(meter)
         _init_read_batch_instruments(meter)
         _init_live_instruments(meter)
+        _init_upstream_budget_instruments(meter)
         from server.observability import pg_pipeline
 
         pg_pipeline.register(meter)
@@ -233,7 +260,7 @@ def _init_search_instruments(meter: Any) -> None:
     global _search_results, _search_top_similarity, _search_confidence
     global _search_judged_relevance, _search_judge_verdict, _search_abstain
     global _search_plane_hits, _search_assist, _search_session_truncated, _search_session_hits
-    global _search_coverage_incomplete
+    global _search_coverage_incomplete, _reply_cut
     # --- Retrieval quality -------------------------------------------
     # The core question: did the search find anything, and did it know
     # how sure it was?
@@ -316,6 +343,13 @@ def _init_search_instruments(meter: Any) -> None:
     _search_coverage_incomplete = meter.create_counter(
         name="loom.search.coverage_incomplete",
         description="Search answers whose coverage is incomplete, by operation and reason",
+        unit="1",
+    )
+    # A read reply cut to its reply budget: which kind of reply and whether the caller's
+    # budget or the transport's ceiling cut it.
+    _reply_cut = meter.create_counter(
+        name="loom.reply.cut",
+        description="Read replies cut to their reply budget, by reply shape and reason",
         unit="1",
     )
 
@@ -485,14 +519,52 @@ def _init_governance_instruments(meter: Any) -> None:
     )
 
 
+def _init_access_instruments(meter: Any) -> None:
+    """The instruments of the uploads an access list kept from their readers, and of the
+    mirrored sources the copy age scan finds with stale lists."""
+    global _access_withheld, _access_stale_sources
+    _access_withheld = meter.create_counter(
+        name="loom.knowledge.access.withheld",
+        description="Uploads to a mirrored source not stored because their access list was "
+        "absent, too long or read ahead of the server's clock, or sent with a list already "
+        "past the source's bound (acl_stale), by reason",
+        unit="1",
+    )
+    _access_stale_sources = meter.create_counter(
+        name="loom.knowledge.access.stale_sources",
+        description="Mirrored sources assigned to a worker subject, not paused, that the copy "
+        "age scan found holding a copy whose access list is past the source's bound, so no "
+        "reader is shown it; each pass adds the sources of the page it read",
+        unit="{source}",
+    )
+
+
 def _init_catalog_instruments(meter: Any) -> None:
-    """The instrument of the source card lint."""
-    global _catalog_lint_findings
+    """The instruments of the source card lint, the catalogue's reads and its clocks."""
+    global _catalog_lint_findings, _catalog_requests, _source_clock_lag, _source_qualification
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
         "(refuse or advise)",
         unit="1",
+    )
+    _catalog_requests = meter.create_counter(
+        name="loom.catalog.requests",
+        description="knowledge.catalog reads, by result (ok or failed)",
+        unit="1",
+    )
+    _source_qualification = meter.create_counter(
+        name="loom.source.qualification",
+        description="Capability word results stored from a qualification, by stage, word "
+        "and outcome",
+        unit="1",
+    )
+    _source_clock_lag = meter.create_histogram(
+        name="loom.source.clock_lag",
+        description="Seconds each clock of a source lagged when the catalogue refreshed it, "
+        "by clock (content, deletion)",
+        unit="s",
+        explicit_bucket_boundaries_advisory=_CLOCK_LAG_BOUNDS,
     )
 
 
@@ -527,6 +599,19 @@ def _init_lineage_instruments(meter: Any) -> None:
         description="Mined decisions the decision_cascade pass acted on after their document "
         "left every read or came back, by action: retired, deleted (purged), kept (a person "
         "stood behind it), restored",
+        unit="1",
+    )
+
+
+def _init_screen_instruments(meter: Any) -> None:
+    """The instrument of the document write path's secret screen."""
+    global _secrets
+    _secrets = meter.create_counter(
+        name="loom.knowledge.secrets",
+        description="Credential-shaped values document writes screened, by action: masked, "
+        "held, refused (a document or a bulk call not stored) or detector_error (a text "
+        "held, or refused before every replica screens, because the detector failed); and "
+        "held values a namespace admin released or purged",
         unit="1",
     )
 
@@ -886,6 +971,60 @@ def _init_egress_instruments(meter: Any) -> None:
             " refused) and component (web, workers, cli)"
         ),
         unit="1",
+    )
+
+
+# `upstream_budget.STATS` keys, by the `event` each counts as.
+_BUDGET_STORE_EVENTS: Mapping[str, str] = {
+    "conflicts": "conflict",
+    "contended": "contended",
+    "unavailable": "unavailable",
+    "unwritten_reports": "unwritten_report",
+}
+
+
+def _init_upstream_budget_instruments(meter: Any) -> None:
+    """The instruments of the upstream budgets document-source clients draw from
+    (docs/architecture/upstream-budgets.md). `kind` is the upstream, a source kind;
+    `method_class` and `principal_class` come from closed sets: never an org, a
+    namespace, a credential or a subject. A draw under private work, such as a connected
+    source's, is not counted (`public_only`)."""
+    from opentelemetry.metrics import CallbackOptions, Observation
+
+    from server.core import upstream_budget
+
+    global _upstream_draws, _upstream_throttles, _upstream_headers_unparsed
+    _upstream_draws = meter.create_counter(
+        name="loom.upstream_budget.draws",
+        description="Draws of upstream calls from their budget, by kind, method class, "
+        "principal class and outcome: granted, waited (granted after a wait), refused or "
+        "unavailable (the budget store did not answer)",
+        unit="{draw}",
+    )
+    _upstream_throttles = meter.create_counter(
+        name="loom.upstream_budget.throttles",
+        description="Upstream answers that were a rate limit, by kind and method class",
+        unit="{answer}",
+    )
+    _upstream_headers_unparsed = meter.create_counter(
+        name="loom.upstream_budget.headers_unparsed",
+        description="Rate-limit headers of upstream answers that could not be read, by kind",
+        unit="{header}",
+    )
+
+    def store_events(_options: CallbackOptions) -> list[Observation]:
+        return [
+            Observation(upstream_budget.STATS[key], {"event": event})
+            for key, event in _BUDGET_STORE_EVENTS.items()
+        ]
+
+    meter.create_observable_counter(
+        name="loom.upstream_budget.store_events",
+        callbacks=[store_events],
+        description="Budget store events in a process, by event: conflict (a write lost to "
+        "another), contended (a draw left undecided), unavailable (no answer) or "
+        "unwritten_report (an observation not stored)",
+        unit="{event}",
     )
 
 
@@ -1492,6 +1631,19 @@ def record_coverage(op: str, cov: Coverage) -> None:
         pass
 
 
+@public_only
+def record_reply_cut(op_class: str, reason: str) -> None:
+    """One `loom.reply.cut` count for a reply cut to its budget: `op_class` is the shape
+    the op declares (`items`, `rows`, `ranges`, `self`) or `default`, `reason`
+    `reply_budget` or `transport_ceiling`. Never raises."""
+    if _reply_cut is None:
+        return
+    try:
+        _reply_cut.add(1, attributes={"op_class": op_class, "reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def coverage_reasons(cov: Coverage) -> list[str]:
     """Why `cov` is not complete, each reason once, in the block's order."""
     reasons = [
@@ -1680,6 +1832,41 @@ def record_live_check_failure(*, reason: str) -> None:
         pass
 
 
+@public_only
+def record_upstream_draw(
+    *, kind: str, method_class: str, principal_class: str, outcome: str
+) -> None:
+    """One tick of `loom.upstream_budget.draws`. Never raises."""
+    if _upstream_draws is None:
+        return
+    try:
+        _upstream_draws.add(
+            1,
+            attributes={
+                "kind": kind,
+                "method_class": method_class,
+                "principal_class": principal_class,
+                "outcome": outcome,
+            },
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_upstream_answer(*, kind: str, method_class: str, throttled: bool, unparsed: int) -> None:
+    """What one upstream answer counts: a tick of `loom.upstream_budget.throttles` when it
+    was a rate limit, and its unreadable rate-limit headers in
+    `loom.upstream_budget.headers_unparsed`. Never raises."""
+    try:
+        if throttled and _upstream_throttles is not None:
+            _upstream_throttles.add(1, attributes={"kind": kind, "method_class": method_class})
+        if unparsed and _upstream_headers_unparsed is not None:
+            _upstream_headers_unparsed.add(unparsed, attributes={"kind": kind})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def set_live_registrations_unsafe(count: int) -> None:
     """`loom.live.registrations_unsafe`, as the check worker's pass counted it. Never
     raises."""
@@ -1817,6 +2004,17 @@ def record_anchor_marks(raised: int, *, cleared: Mapping[str, int]) -> None:
         pass
 
 
+def record_secrets(action: str, n: int = 1) -> None:
+    """Count `n` values the document screen took `action` on, or a namespace admin
+    released or purged (`released`, `purged`); nothing for 0."""
+    if _secrets is None or n <= 0:
+        return
+    try:
+        _secrets.add(n, attributes={"action": str(action)[:24]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_hidden_marked(reasons: Mapping[tuple[str, bool], int]) -> None:
     """Count the hidden passages one write stored as its caller marked them, by (reason,
     excluded)."""
@@ -1851,12 +2049,75 @@ def record_governance_removals(
 
 
 @public_only
+def record_access_withheld(reason: str, n: int) -> None:
+    """Add `n` uploads to a mirrored source an access list kept from its readers.
+    `reason`: absent, too_many_entries or checked_at for one not stored; acl_stale for
+    one sent with a list already past the source's bound. No org, namespace, source or
+    address. Never raises."""
+    try:
+        if _access_withheld is not None and n > 0:
+            _access_withheld.add(n, attributes={"reason": reason[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_access_stale_sources(n: int) -> None:
+    """Add `n` mirrored sources a pass of the copy age scan found with a copy whose list is
+    past the source's bound. No org, namespace, source or address. Never raises."""
+    try:
+        if _access_stale_sources is not None and n > 0:
+            _access_stale_sources.add(n)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_catalog_lint(rule: str, action: str) -> None:
     """Add one finding of the source card lint on a card write. `rule`: the lint rule;
     `action`: refuse or advise. No org, source or text. Never raises."""
     try:
         if _catalog_lint_findings is not None:
             _catalog_lint_findings.add(1, attributes={"rule": rule, "action": action})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_catalog_request(result: str) -> None:
+    """Add one `knowledge.catalog` read. `result`: ok or failed. No org or source. Never
+    raises."""
+    try:
+        if _catalog_requests is not None:
+            _catalog_requests.add(1, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_source_qualification(stage: str, word: str, outcome: str) -> None:
+    """Add one capability word result of a stored qualification report. `stage`: offline
+    or live; `word`: the capability word, as `kind`; `outcome`: proven, failed or
+    not_claimed. No org or source; one stored inside a private scope is not counted.
+    Never raises."""
+    try:
+        if _source_qualification is not None:
+            _source_qualification.add(
+                1, attributes={"stage": stage, "kind": word, "outcome": outcome}
+            )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_source_clock_lag(clock: str, seconds: float) -> None:
+    """Record how far one clock of a source lagged at a catalogue refresh. `clock`: content
+    or deletion, the clocks with a time outside a private scope. No org or source; a
+    mirrored source's clocks, refreshed in its private scope, are not recorded. Never
+    raises."""
+    try:
+        if _source_clock_lag is not None:
+            _source_clock_lag.record(max(0.0, seconds), attributes={"clock": clock})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

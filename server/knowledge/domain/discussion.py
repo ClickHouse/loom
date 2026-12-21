@@ -16,11 +16,15 @@ from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal, Protocol, get_args
+from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from server.core.evidence import AuthorRef, clean_iso
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.citations import compared_text
+
+if TYPE_CHECKING:
+    from server.knowledge.domain.media import TranscribedBy
 
 Kind = Literal["meeting", "chat"]
 TimePrecision = Literal["turn", "marker", "section"]
@@ -48,6 +52,8 @@ SpeakerKeyKind = Literal["email", "slack_id", "name", "uid"]
 # id under one of them is an upstream author id, keyed `uid:<kind>:<id>`.
 UID_KINDS: tuple[str, ...] = ("slack",)
 MAX_HIT_TURNS = 20  # not a setting: wire contract, the cited turns one hit may list
+# The author a hit names for a passage with no speaker label.
+UNKNOWN_AUTHOR = "unknown"
 # not a setting: a written thread's text stays under the document upload bound of 4,000,000 bytes.
 DOCUMENT_MAX_BYTES = 3_900_000
 TURNS_PAGE = 200  # not a setting: wire contract, the turns one knowledge.get page lists
@@ -69,6 +75,9 @@ class Participant:
     # The source kind `store_id` is an upstream author id of (one of UID_KINDS); '' when
     # the map's builder keeps none.
     store_kind: str = ""
+    # The last editor of a passage another author created, and of no passage of their own
+    # there: the source attributes the edit to that passage's author.
+    edits_unattributed: bool = False
 
     @property
     def upstream_id(self) -> str:
@@ -167,6 +176,19 @@ class TurnMap:
         if who is not None and who.non_human:
             bot = True
         return (who.store_id or None) if who is not None else None, bot
+
+
+def authors_of(turns: Sequence[Turn], cap: int) -> tuple[list[AuthorRef], int]:
+    """One author per turn of `turns` (the cited passages, in order): its speaker, or
+    `unknown` for a turn with none, when it was said and its link; the first `cap` of
+    them, and how many there are."""
+    authors = [
+        AuthorRef(
+            name=t.speaker or UNKNOWN_AUTHOR, at=clean_iso(t.said_at), permalink=t.permalink or None
+        )
+        for t in turns[:cap]
+    ]
+    return authors, len(turns)
 
 
 @dataclass(frozen=True, slots=True)
@@ -415,6 +437,9 @@ class CitedSpan:
     # recording link; None for any other document (an upload's link is served as stored).
     # No default: a span built without it would serve a link its switch turned off.
     link_source: tuple[str, str] | None
+    # The transcriber of a machine transcript (`media.transcribed_by_of`); None for any
+    # other document, or before its metadata is read.
+    transcribed_by: TranscribedBy | None = None
 
 
 # A word of a text: what the compared form keeps between two of its spaces.
@@ -498,6 +523,7 @@ __all__ = [
     "TimePrecision",
     "Turn",
     "TurnMap",
+    "authors_of",
     "block_spans",
     "clock_text",
     "discussion_kind",

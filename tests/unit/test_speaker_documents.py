@@ -190,7 +190,7 @@ def _source(name: str, kind: str, access: str = NAMESPACE_ACCESS) -> KnowledgeSo
     )
 
 
-async def test_only_a_drive_source_shared_per_file_is_mirrored(
+async def test_only_a_source_shared_per_item_is_on_its_namespaces_mirror(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     found = [
@@ -208,10 +208,14 @@ async def test_only_a_drive_source_shared_per_file_is_mirrored(
         detail = json.dumps({"participants": {"state": "unavailable"}})
         return {("eng", "Weekly"): {"state_value": "", "detail": detail}}
 
+    async def mirrors_of(org: str, namespaces: list[str], *, live_only: bool) -> dict[str, str]:
+        return {"acl-mirror": "eng"}
+
     monkeypatch.setattr(sources_store, "active_sources_in", active_sources_in)
     monkeypatch.setattr(sources_store, "read_states_of", read_states_of)
+    monkeypatch.setattr(docs.mirrors_store, "mirrors_of", mirrors_of)
     srcs = await docs.sources_of("acme", ["eng"])
-    assert srcs.mirrored == {"eng": ("Team Drive",)}
+    assert srcs.mirrors == {"eng": {"acl-mirror": ("Team Drive",)}}
     assert srcs.kinds[("eng", "Shared Drive")] == "gdrive"
     assert srcs.participants_unavailable == frozenset({("eng", "Weekly")})
     assert asked == [{("eng", "Weekly"): "id-Weekly"}]  # sync states of recording sources only
@@ -230,3 +234,30 @@ async def test_the_uploads_are_asked_for_by_their_empty_tag(
     monkeypatch.setattr(speaker_matches, "top_labels", top_labels)
     await docs.top_labels("acme", "eng", source_names=["", "Weekly"], per_source=5)
     assert asked == [["", "source:Weekly"]]
+
+
+async def test_s8_past_its_bound_in_one_namespace_leaves_only_that_one_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when S8 answers a namespace's ids in part, answers one past its bound as read,
+    or lets a busy namespace take another's share: a thread keyed only by an id it did not
+    read would be missing from an answer that reads as complete, or a namespace email alone
+    would search would be left unsearched."""
+    held = {"a": docs.MAX_STORED_IDS, "b": docs.MAX_STORED_IDS + 1, "c": 1}
+    asked: list[int] = []
+
+    async def stored_ids(org: str, namespaces: Any, emails: Any, **kw: Any) -> list[Any]:
+        asked.append(kw["limit_by"])
+        return [
+            docs.StoredId(ns, f"U{i:04d}", "ana@acme.com")
+            for ns in namespaces
+            for i in range(min(held[ns], kw["limit_by"]))
+        ]
+
+    monkeypatch.setattr(speaker_matches, "stored_ids", stored_ids)
+    found, cut = await docs.stored_ids("acme", ["a", "b", "c"], ["ana@acme.com"])
+    counted: dict[str, int] = {}
+    for r in found:
+        counted[r.namespace] = counted.get(r.namespace, 0) + 1
+    assert counted == {"a": docs.MAX_STORED_IDS, "c": 1}
+    assert (cut, asked) == ({"b"}, [docs.MAX_STORED_IDS + 1])

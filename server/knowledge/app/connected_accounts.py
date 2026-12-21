@@ -23,6 +23,7 @@ from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import PENDING_TTL, ClickHouseStore, token_id
 from server.auth.reader_identity import reader_subject, resolve_reader
+from server.auth.sessions import is_primary_session
 from server.clients._checked_access import CheckedAccess
 from server.clients.connected_oauth import Kind, OAuthClient, OAuthError, Tokens
 from server.core import governance_journal, leases, pg, shielded
@@ -153,27 +154,13 @@ async def _standing(org: str, subject: str, since: int, keys: tuple[str, ...] = 
         raise OwnerUnavailable()
     if await scim.refuses_subject(subject, org=org, also=tuple(sorted(identity.emails))):
         raise OwnerUnavailable()
-    for at in (await revocation.cutoffs([*spellings, *keys])).values():
+    for at in (await revocation.cutoffs([*spellings, *keys], org=org)).values():
         if revocation.kills(at, since):
             raise OwnerUnavailable()
 
 
 def _primary(auth: AuthInfo | None) -> AuthInfo:
-    if (
-        auth is None
-        or not settings.auth_actually_required()
-        or not auth.session_id
-        or not auth.first_party
-        or auth.is_service_account
-        or auth.impersonated_by
-        or auth.creator
-        or auth.parents
-        or auth.agent_principal
-        or auth.read_user_id
-        or auth.reads_as_creator
-        or auth.issued_at is None
-        or auth.org in ("", "*")
-    ):
+    if auth is None or not is_primary_session(auth):
         raise AuthInsufficientError("a primary sign-in session is required")
     return auth
 
@@ -556,7 +543,7 @@ async def stop_subjects(
                 if current is not None:
                     if respect_cutoff:
                         tied = await aliases.verified_spellings(current.org, current.subject)
-                        cutoffs = await revocation.cutoffs(tied)
+                        cutoffs = await revocation.cutoffs(tied, org=current.org)
                         since = int(current.connected_at.timestamp()) if current.connected_at else 0
                         if not any(revocation.kills(row, since) for row in cutoffs.values()):
                             continue
@@ -630,12 +617,12 @@ async def _alias_tied(
     return tied
 
 
-async def worker_erasure_cutoff(spellings: list[str]) -> tuple[bool, int | None]:
-    """Whether an owner under these spellings is revoked, and the `before` an erasure of
-    its source worker rows runs with: None when a revocation is outright, which ends
-    every row, else the latest cutoff (unix seconds), which ends the rows written
-    before it. An unrevoked owner keeps every row."""
-    cutoffs = list((await revocation.cutoffs(spellings)).values())
+async def worker_erasure_cutoff(spellings: list[str], *, org: str) -> tuple[bool, int | None]:
+    """Whether an owner of `org` under these spellings is revoked, and the `before` an
+    erasure of its source worker rows runs with: None when a revocation is outright, which
+    ends every row, else the latest cutoff (unix seconds), which ends the rows written
+    before it. An unrevoked owner keeps every row. The org's own SCIM revocations count."""
+    cutoffs = list((await revocation.cutoffs(spellings, org=org)).values())
     if not cutoffs:
         return False, None
     return True, None if None in cutoffs else max(c for c in cutoffs if c is not None)
@@ -666,7 +653,7 @@ async def _erase_worker_owners(
     for owner_org, owner in sorted(owners):
         if (owner_org, owner) not in spellings:
             spellings[owner_org, owner] = await aliases.verified_spellings(owner_org, owner)
-        revoked, before = await worker_erasure_cutoff(spellings[owner_org, owner])
+        revoked, before = await worker_erasure_cutoff(spellings[owner_org, owner], org=owner_org)
         if not revoked:
             continue
         if pg.enabled():

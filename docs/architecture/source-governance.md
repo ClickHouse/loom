@@ -338,9 +338,10 @@ removal through the document funnel.
 
 The `knowledge_source_governance` worker (every 15 minutes, a pass of at most 10 minutes)
 runs the sources leg first, then the release leg (what released legal holds let go), then
-the catalogue leg ([card tags](#card-tags)). A failed sources leg is noted on the pass and
-the release leg still runs; a failed catalogue leg is noted and the other legs' counts
-stand. Five deployment-wide reads (the active sources, the governance rows, the controls
+the catalogue leg ([card tags](#card-tags)), then the opt-out leg
+([attribution opt-out](#attribution-opt-out-leg)). A failed sources leg is noted on the pass and
+the release leg still runs; a failed catalogue or opt-out leg is noted and the other legs'
+counts stand. Five deployment-wide reads (the active sources, the governance rows, the controls
 that can delete, the sources with an active exclusion rule, the due changes) decide which
 sources a pass takes, and why:
 
@@ -430,7 +431,9 @@ For each source, under its turn lease:
 
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
 pass's public counts are `removed`, `deferred`, `shortened`, `candidates_cancelled`,
-`sources` and `blocked`, with the catalogue leg's `tags_rewritten` and `tags_pending`;
+`sources` and `blocked`, with the catalogue leg's `tags_rewritten`, `tags_pending`,
+`cards_refreshed` and `cards_probed`, and the opt-out leg's `optout_namespaces` and
+`optout_rewritten`;
 the counters `loom.knowledge.governance.removed` and `.deferred`
 carry the source kind, the cause and, for a removal a person asked for (a `document`
 rule's or a source's removal for good), its reason ([telemetry](../features/observability/telemetry.md)).
@@ -538,23 +541,102 @@ every reader of its namespace, true while its copies may not all carry the card'
 the gauge `loom.source.tags_pending` counts the owners the last pass left so
 ([telemetry](../features/observability/telemetry.md)).
 
+Before its retags, the leg refreshes the [catalogue](../features/knowledge.md#catalogue)'s
+rows of each source it takes (`server/knowledge/app/catalog_stats.py`): its items, its
+copies counted per item and access list, and its four clocks, one generation of
+`loom.knowledge_source_stats` rows. A source is due when its newest clocks row is missing
+or 15 minutes old; missing rows go first, then the oldest, four at a time, each under its
+sync turn's lease, and none starts past 85% of the pass's deadline, a share no retag can
+take, so a large retag never holds a source's clocks back. A due source left marks the
+pass behind. The clocks row is written at every refresh and names the item and count
+generations that stand, so a read takes their rows by key rather than grouping over every
+generation the TTL keeps; the item rows and the count rows are written only when they
+changed or the generation that stands is a day old. A generation stands six days at most:
+a count kept through failed count reads stops standing then, and the card answers no count
+rather than one of rows the table's 7-day TTL took. A failed read of the stats themselves
+is noted and marks the pass behind, and the retags run all the same.
+
+Counting the copies is the costly read: a `FINAL` read of the copy namespace's documents.
+The first visit of a copy namespace reads it once for every due source whose count is due
+there, the groups split by ownership tag and writer, at most 20,001 groups a source; the
+namespace's other visits wait for that read. The due sources are visited one copy
+namespace at a time in turn, so the four visits running at once start in different
+namespaces and their count reads run side by side. A visit that starts writes its clocks
+row however long the count takes, so a slow count never leaves a pass with nothing
+refreshed. A count is due when there is none, when it is a day old, or when the source's
+copies changed since: one cheap read per namespace gives each source's mark, the row count
+and newest row version of the rows that carry its ownership tag, which any write or delete
+of its copies moves, whichever path made it, and another source's write does not. A
+background merge that drops a copy's older versions moves the row count too, so a write can
+cause one more count of its source once its versions merge. A mark that merges leave alone
+would count distinct addresses, about twice the read and six times the memory on every
+pass, to save one count after a write. A sync turn that wrote nothing leaves the mark as
+it was, so it causes no count. A source with
+more than 20,000 item and access-list groups gets no count rows and is not counted again
+for a day. A mirrored source's rows are refreshed at the end of its sync turn, in its
+mirror, after its retag, its copies counted there under the same rule, so one mirrored
+source's write recounts that source alone. Nothing is written until every live replica
+runs the table's migration, so every build that erases a namespace deletes its rows; the
+pass counts the sources it refreshed as `cards_refreshed`.
+
+Beside the retags, a probe lane runs the examples of each active source's card
+([card examples](../features/knowledge.md#card-examples-and-field-checks)) when they
+changed since their last run or that run is a day old, and once more for a card that no
+longer has examples while its last probe still flags it, which clears it. Mirrored
+sources are included: the probe searches as a plain reader of the namespace, which a
+mirror's access list admits only where it admits anyone. One probe runs at a time, the
+oldest first, in no retag slot, so a probe waiting on the embedder holds no owner back;
+none starts past 95% of the pass's deadline, and one still running then is cut with
+nothing written and marks the pass behind. A retag that raises stops the lane too, so no
+probe outlives the pass. The pass counts the cards it probed as `cards_probed`, and the
+gauge `loom.catalog.cards_probe_failing` counts the active sources whose newest probe
+flags their card ([telemetry](../features/observability/telemetry.md)).
+
+### Attribution opt-out leg
+
+A namespace's attribution opt-out list
+([namespaces and sharing](../features/namespaces-and-sharing.md#attribution-opt-out))
+rewrites its stored meeting maps right after the change is confirmed, and after a
+meeting is moved into the namespace, for up to 60 seconds. The leg finishes what that
+left: it reads the namespaces whose list is not empty with a digest of each list, 5,000
+at a time in key order until it has read them all, and runs the rewrite
+(`attribution_optout.rewrite_namespace`) of each whose digest differs from the one it
+last recorded, or that it last ran 24 hours ago, which catches maps a released hold let
+go and a rewrite that stopped.
+
+A run rewrites each free map whose head names a listed person, then purges the versions
+below every free head that no longer names one while a version below it does
+(`speaker_matches.VERSIONS_NAMING`): the run's own rewrites, a meeting a sync wrote again
+after the confirm, which `write_item` already relabelled, and a rewrite ClickHouse holds
+since its publication. The leg records the digest and the time in a
+`loom.code_index_state` row of the namespace, `attribution_opt_out`, under either memory
+authority, only for a run that settled. A run that left a purge owed (a rewrite whose head
+moved since its load, or one ClickHouse is still owed), or that could not read the list
+or the holds over a page, is run again at the next pass. A namespace whose run failed is
+noted on the pass and the leg goes on to the next. It starts no namespace once the pass's
+deadline has passed, and a namespace it leaves with maps to rewrite marks the pass behind.
+
 ### Audit rows and pass ids
 
 Each document a pass removes or defers leaves one `knowledge.document.removed` or
 `knowledge.document.deferred` audit row with the sha256 of its address
 (`address_sha256`), its item time and type, the cause, the source's name and the pass id;
 the purge worker's `knowledge.document.purged` row carries `address_sha256`,
-`purge_cause` and the purge's own pass id. No row holds a title, an address or an
-upstream id. The release leg's `knowledge.delete` row names its documents by their hashes
-in `address_sha256s`, with reason `legal_hold_released` and its pass id, and so do a
+`purge_cause` and the purge's own pass id. The opt-out leg's purge of the versions below
+a rewritten map's head writes the same row with `older_versions: true`, since the map
+stays. No row holds a title, an address or an upstream id. The release leg's
+`knowledge.delete` row names its documents by their hashes in `address_sha256s`, with
+reason `legal_hold_released` and its pass id, and so do a
 source retirement's `knowledge.delete` row and a `knowledge.source.exclude` row
 (`address_sha256s` for the addresses excluded, `released_sha256s` for those let back in).
 
 The Events tab of the audit log draws the rows of one pass as one line, grouped by
 namespace, event type and pass id, and for a removal or a deferral by cause too: one pass
 id covers one `govern_source` call, whose retention, follow-the-store and rule legs each
-remove, and one line names one cause. The client builds the groups from the rows it has
-loaded and reads a pass back when it is expanded; nothing is stored for a group.
+remove, and one line names one cause. Purges of older versions alone are a line apart
+from whole purges, since one erasure id names both. The client builds the groups from the
+rows it has loaded and reads a pass back when it is expanded; nothing is stored for a
+group.
 
 `audit.list` with `document` (an address, or a Drive or Slack link) matches the address's
 forms against these hashes and the clear addresses of person deletes, moves and restores,
@@ -572,12 +654,13 @@ A served source whose governed state cannot be read is `blocked`: its sync state
 as `sync.reason`. Nothing is listed, fetched, written or deleted for it until the state
 reads again.
 
-| Reason                       | Cause                                                      | Remedy                                                               |
-| ---------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------- |
-| `retention_unreadable`       | the controls row, or an acting change row, does not decode | set the retention again, on or off, or cancel each unreadable change |
-| `holds_unreadable`           | the namespace's legal holds could not be read              | check again (a sync request)                                         |
-| `exclusion_rules_unreadable` | a rule row does not decode, or the rules could not be read | remove the unreadable rules, named with `confirm`; check again       |
-| `suppression_unreadable`     | reserved for the words kept out after erasures             | —                                                                    |
+| Reason                       | Cause                                                                                | Remedy                                                               |
+| ---------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
+| `retention_unreadable`       | the controls row, or an acting change row, does not decode                           | set the retention again, on or off, or cancel each unreadable change |
+| `holds_unreadable`           | the namespace's legal holds could not be read                                        | check again (a sync request)                                         |
+| `exclusion_rules_unreadable` | a rule row does not decode, or the rules could not be read                           | remove the unreadable rules, named with `confirm`; check again       |
+| `suppression_unreadable`     | reserved for the words kept out after erasures                                       | —                                                                    |
+| `optout_unreadable`          | a recording or Drive source's namespace's attribution opt-out list could not be read | check again (a sync request)                                         |
 
 A sync turn and a pass both write the reasons they checked and found, so a reason clears
 at the first turn or pass that reads the state.

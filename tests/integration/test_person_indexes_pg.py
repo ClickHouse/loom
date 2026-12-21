@@ -1,6 +1,7 @@
 """Each per-person read of the registry's and the grants' heads stays on its index and under
-BUFFERS shared buffers however large the org, under the custom and the generic plan, on a
-real Postgres (LOOM_PG_DSN), each test in a database of its own."""
+BUFFERS shared buffers (the grant map under GRANT_MAP_BUFFERS) however large the org, under
+the custom and the generic plan, on a real Postgres (LOOM_PG_DSN), each test in a database
+of its own."""
 
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ from server.knowledge.store import connected_accounts
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._pg_plans import Statement, plan_nodes, record_statements
+from tests.integration.test_soft_deleted_reach import ROWS
 
 pytestmark = pytest.mark.asyncio
 
@@ -37,6 +39,11 @@ ORG = "people"
 # The most shared buffers one person's statement may touch, whatever the org's size: an
 # index probe and its few rows, where reading the org costs one buffer per ~20 accounts.
 BUFFERS = 20
+# The grant map's one statement may read no more buffers than its two parts read apart at
+# 100,000 accounts: 17 for the registry's rows, 4 for the grants.
+GRANT_MAP_BUFFERS = 21
+# A read's bound where it is not BUFFERS, by its name in `_reads`.
+READ_BUFFERS = {"grant map": GRANT_MAP_BUFFERS}
 # The deployment IdP's view, which a sign-in with no org reads (`sso_links.reach`).
 DEPLOYMENT_IDP = pg_sso_links.Reach(env=True, tag=sso_links.ORG_SSO_TAG, issuers=("",))
 
@@ -69,6 +76,21 @@ _SEED = (
 # with no folded one beside it reads them all, or the whole org.
 _ELSEWHERE = """INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email)
     SELECT 'org' || i, 'user', $1, $1 FROM generate_series(1, 2000) AS i"""
+# One-account orgs, as many as the argument, each with its owner's grant. A generic plan
+# takes `org = $1` for the mean org's rows, the rows over the distinct orgs: about 51
+# accounts for a 100,000-account ORG beside 2,000 small orgs, 6.5 for a 10,000-account one
+# and 1.5 for that one beside 20,000. The smaller that mean, the cheaper reading ORG by an
+# index led by `org` looks to it against the person's probe, so a plan that holds at a
+# larger mean can read the whole org at a smaller one.
+_SMALL_ORGS = (
+    """INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email)
+       SELECT 'small' || i, 'user', 'small' || i || '@example.com',
+              'small' || i || '@example.com'
+       FROM generate_series(1, $1::int) AS i""",
+    """INSERT INTO loom.namespace_grants (org, namespace, subject, role)
+       SELECT 'small' || i, 'user', 'small' || i || '@example.com', 'admin'
+       FROM generate_series(1, $1::int) AS i""",
+)
 
 
 @pytest.fixture
@@ -161,16 +183,25 @@ def _reads(person: str) -> dict[str, Read]:
             {grants},
         ),
         "JIT accounts": (lambda: jit.accounts_naming(ORG, person), {contact}),
-        "SCIM owner": (lambda: _decision(person).owner(person), {owner, contact}),
-        "SCIM contacts": (lambda: _decision(person).contacts(person, set(), set()), {owner}),
+        "SCIM owner": (lambda: _decision(person).owner(ORG, person), {owner, contact}),
+        "SCIM contacts": (
+            lambda: _decision(person).contacts(ORG, person, set(), set()),
+            {owner},
+        ),
+        "SCIM holder": (lambda: _decision(person).holder([person]), {contact}),
+        "SCIM link time": (
+            lambda: pg_sso_links.linked_since(ORG, person, 0, 0),
+            {owner},
+        ),
     }
 
 
 async def _assert_indexed(admin: Any, sent: list[Statement], reads: dict[str, Read]) -> None:
     """Each read's statements on the registry or the grants, prepared again under the
     custom plan and the generic one: neither table read in full, at most BUFFERS shared
-    buffers each, and the read's indexes used."""
+    buffers each (READ_BUFFERS where it names the read), and the read's indexes used."""
     for read, (call, wanted) in reads.items():
+        bound = READ_BUFFERS.get(read, BUFFERS)
         sent.clear()
         await call()
         statements = [
@@ -185,7 +216,7 @@ async def _assert_indexed(admin: Any, sent: list[Statement], reads: dict[str, Re
                 assert not scanned & {"namespaces", "namespace_grants"}, (read, plan, statement)
                 root = nodes[0]
                 buffers = root.get("Shared Hit Blocks", 0) + root.get("Shared Read Blocks", 0)
-                assert buffers <= BUFFERS, (read, plan, buffers, statement)
+                assert buffers <= bound, (read, plan, buffers, statement)
                 used |= {n["Index Name"] for n in nodes if "Index Name" in n}
             assert wanted <= used, (read, plan, used)
 
@@ -217,6 +248,22 @@ async def test_the_folded_match_keeps_a_person_held_in_many_orgs_in_one_org(
     await _assert_indexed(admin, record_statements(admin, monkeypatch), reads)
 
 
+@pytest.mark.parametrize(
+    ("accounts", "small_orgs"), [(10_000, 2_000), (10_000, 20_000), (100_000, 2_000)]
+)
+async def test_the_widening_in_a_large_org_beside_many_small_ones_reads_the_person(
+    admin: Any, accounts: int, small_orgs: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Beside many one-account orgs, the restricted-grant widening reads the person's
+    grants of a large org under the generic plan too."""
+    person = await _seed(admin, accounts)
+    for sql in _SMALL_ORGS:
+        await admin.execute(sql, small_orgs)
+    await admin.execute("ANALYZE loom.namespaces, loom.namespace_grants")
+    reads = {"restricted grants": _reads(person)["restricted grants"]}
+    await _assert_indexed(admin, record_statements(admin, monkeypatch), reads)
+
+
 async def test_an_address_in_another_case_still_misses_where_an_exact_match_is_kept(
     admin: Any,
 ) -> None:
@@ -235,20 +282,67 @@ async def test_an_address_in_another_case_still_misses_where_an_exact_match_is_k
     assert [(r["owner_email"], r["contact_email"]) for r in rows] == [(person, person)]
 
 
+async def test_the_widening_names_the_orgs_live_restricted_grants_and_deleted_ones_at_admin(
+    admin: Any,
+) -> None:
+    """The widening reads the person's grants in every org and keeps ORG's: a live
+    restricted namespace at any role, a soft-deleted one at admin, in any case of the
+    subject; never a revoked grant, a standard namespace, a namespace with no row or another
+    org's grant. The rows are the ClickHouse-only case's (`test_soft_deleted_reach.py`)."""
+    classes, active, roles, revoked = map(list, zip(*ROWS.values(), strict=True))
+    for org in (ORG, "acme"):
+        await admin.execute(
+            "INSERT INTO loom.namespaces (org, namespace, classification, active)"
+            " SELECT $1, ns, c, a FROM unnest($2::text[], $3::text[], $4::bool[]) AS t(ns, c, a)",
+            org,
+            list(ROWS),
+            classes,
+            active,
+        )
+    await admin.execute(
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, revoked_at)"
+        " SELECT $1, ns, 'Ann', r, CASE WHEN gone THEN now() END"
+        " FROM unnest($2::text[], $3::text[], $4::bool[]) AS t(ns, r, gone)",
+        ORG,
+        list(ROWS),
+        roles,
+        revoked,
+    )
+    await admin.execute(
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role)"
+        " VALUES ('acme', 'r-gone-writer', 'ann', 'admin'), ($1, 'r-no-row', 'ann', 'admin')",
+        ORG,
+    )
+    assert await login.widen_with_restricted_grants("ann", ORG, ["ann"]) == [
+        "ann",
+        "r-gone-admin",
+        "r-live-viewer",
+    ]
+
+
 async def test_an_email_longer_than_an_index_entry_is_stored_and_told_apart(admin: Any) -> None:
     """The indexes key an email by its first 128 characters and each read compares the
     whole value: an account whose email is past what an index entry holds is written, and
     one whose email shares those characters is told apart from it."""
     long = secrets.token_hex(2000)  # past 2.7 kB, in text compression does not shrink
     email, twin = f"{long}@example.com", f"{long}-twin@example.com"
+    # Each row also keeps a short spelling with a live grant, so the grant map shows which
+    # row its released spelling matched: the grants' index keys a subject whole.
     await admin.execute(
         "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
         " password_hash, released_aliases)"
-        " SELECT $1, ns, e, e, 'hash', ARRAY[e || '.old']"
+        " SELECT $1, ns, e, e, 'hash', ARRAY[e || '.old', ns || '-kept@example.com']"
         " FROM unnest($2::text[], $3::text[]) AS t(ns, e)",
         ORG,
         ["long", "twin"],
         [email, twin],
+    )
+    await admin.execute(
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role)"
+        " SELECT $1, 'g-' || ns, ns || '-kept@example.com', 'admin'"
+        " FROM unnest($2::text[]) AS ns",
+        ORG,
+        ["long", "twin"],
     )
     assert [r["namespace"] for r in await login._head_credentials(email, ORG)] == ["long"]
     assert [r["namespace"] for r in await jit.accounts_naming(ORG, email)] == ["long"]
@@ -256,8 +350,13 @@ async def test_an_email_longer_than_an_index_entry_is_stored_and_told_apart(admi
     assert [r["namespace"] for r in unlinked] == ["long"]
     rows = await aliases._rows_in_postgres(ORG, email.upper(), verified=False)
     assert [r["contact_email"] for r in rows] == [email]
+    # The released spelling ties only its own row's kept spellings, which cap at 0.
     released = f"{email}.old"
-    assert await grant_cache._ties(ORG, released) == ([released], [released])
+    assert await grant_cache._read(ORG, released) == grant_cache.GrantMap(
+        ranks={"g-long": 0},
+        spellings=frozenset({released, "long-kept@example.com"}),
+        held=(released,),
+    )
 
 
 async def test_the_longest_org_name_keeps_an_email_of_wide_characters(admin: Any) -> None:

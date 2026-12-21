@@ -18,11 +18,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 
 from server.code.app import anchor_follow, anchor_reads
 from server.code.domain import anchor_rows
-from server.code.domain.anchor import NO_BASELINE, Definition, Shape
+from server.code.domain.anchor import NO_BASELINE, Definition, Link, Shape
 from server.code.domain.declaration import edit_pattern, fingerprint_version
+from server.core.ch_params import FIELD_BYTES
 from server.core.errors import IdentityIncompleteError
 from server.erasure.store import steps_memory
 from server.identity.app.request_scope import request_scope
@@ -40,6 +42,7 @@ from server.memory.domain import code_change
 from server.observability import degradations
 from server.settings import settings
 from tests.unit.principals import acting_as, principal
+from tests.unit.test_event_refs_store import _Recording as _Statements
 
 # the policy's own texts and judge, which the `world` fixture stubs
 _TEXTS, _JUDGE = code_link_policy._texts, code_link_policy._judge
@@ -2212,7 +2215,7 @@ async def test_stale_links_read_only_repositories_the_caller_may_read(monkeypatc
     monkeypatch.setattr(code_links.store, "stale_of_served", stale_of_served)
     monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
     monkeypatch.setattr(code_link_reads, "configured_repos", lambda: cfgs)
-    monkeypatch.setattr(code_link_reads, "repo_tag", lambda r: f"repo:{r}")
+    monkeypatch.setattr(code_link_reads, "entry_tag", lambda remote, repo: f"repo:{remote or repo}")
     monkeypatch.setattr(
         code_link_reads.code, "trunk_namespace", lambda org, ns: "" if ns == "ns" else ns
     )
@@ -2684,6 +2687,46 @@ async def test_live_links_are_read_by_identity_through_the_key_index() -> None:
     assert "FINAL WHERE tombstoned_at IS NULL" in sql
 
 
+# 500 identities whose keys are 211 characters long: more than one parameter carries
+_LONG_IDENTS = [("n", "a", "-", "-", f"{n:03d}" + "k" * 208) for n in range(500)]
+
+
+@pytest.mark.asyncio
+async def test_a_long_identity_list_of_links_is_read_in_slices_that_each_fit() -> None:
+    """The links of a list longer than one parameter carries are read by one statement
+    text a slice at a time, the identities and the keys of each slice inside the bound on
+    a parameter, the keys those of the slice's own identities, and every identity read
+    once."""
+    recorded = _Statements()
+    assert await code_links.store.live_links("o", _LONG_IDENTS, ch=recorded) == []
+    sent = [params for _, params in recorded.reads]
+    assert len(sent) > 1
+    assert len({sql for sql, _ in recorded.reads}) == 1
+    for params in sent:
+        sizes = {name: len(format_bind_value(params[name]).encode()) for name in ("ids", "mks")}
+        assert max(sizes.values()) <= FIELD_BYTES, sizes
+        assert params["mks"] == sorted({i[4] for i in params["ids"]})
+    assert [i for params in sent for i in params["ids"]] == _LONG_IDENTS
+
+
+@pytest.mark.asyncio
+async def test_a_failing_slice_fails_the_read_of_the_links() -> None:
+    """The second slice's statement fails: the read raises that error and answers no
+    links, so the first slice's are never taken for those of the whole list."""
+
+    class _SecondFails(_Statements):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+            await super().query_all(sql, params)
+            if len(self.reads) == 2:
+                raise LookupError("the second slice")
+            return []
+
+    recorded = _SecondFails()
+    with pytest.raises(LookupError):
+        await code_links.store.live_links("o", _LONG_IDENTS, ch=recorded)
+    assert len(recorded.reads) == 2
+
+
 def test_links_off_never_hide_a_memory(monkeypatch) -> None:
     from server.settings import settings
 
@@ -2829,6 +2872,158 @@ async def test_a_cut_head_the_mirror_lost_is_dropped_not_followed(monkeypatch) -
     )
     # what that pass wrote is in no diff: every link is read again, as after a force-push
     assert state["read"] == [None] and state["checked"] == "h3"
+
+
+_PARKED_HISTORY = {
+    "c0": {"a.py": "def fa(n):\n    return n\n", "b.py": "def fb(n):\n    return n\n"},
+    "c1": {
+        "a.py": "def fa(n):\n    return n\n",
+        "b.py": "def fb(n):\n    return n\n",
+        "c.py": "def fc(n):\n    return n\n",
+        "d.py": "def fd(n):\n    return n\n",
+    },
+    "c2": {
+        "a.py": "def fa(n):\n    return n + 1\n",
+        "b.py": "def fb(n):\n    return n\n",
+        "c.py": "def fc(n):\n    return n + 1\n",
+        "d.py": "def fd(n):\n    return n\n",
+    },
+}
+
+
+def _linked(mid: str, path: str, commit: str) -> dict[str, Any]:
+    """A fresh link from memory `mid` to the one definition of `path` at `commit`."""
+    (d,) = _file(path, _PARKED_HISTORY[commit][path]).defs
+    return _full(
+        {
+            "org": "o",
+            "code_namespace": "code-a",
+            "memory_id": mid,
+            "path": path,
+            "qualified_name": d.qualified_name,
+            "body_hash": d.body_hash,
+            "checked_hash": d.body_hash,
+            "start_line": d.start_line,
+            "end_line": d.end_line,
+            "state": "fresh",
+            "checked_commit": commit,
+            "anchored_commit": commit,
+            "anchored_path": path,
+            "anchored_hash": d.body_hash,
+            "anchored_name": d.qualified_name,
+            "version": 1,
+            "covered": 1,
+        }
+    )
+
+
+def _read_at_c2(path: str, commit: str, state: str) -> Link:
+    """The link `_linked(_, path, commit)` becomes in `state` once read at c2, every field:
+    the body it was anchored on kept, its lines and checked prints those of c2."""
+    (was,) = _file(path, _PARKED_HISTORY[commit][path]).defs
+    (now,) = _file(path, _PARKED_HISTORY["c2"][path]).defs
+    return Link(
+        path,
+        now.qualified_name,
+        was.body_hash,
+        state,
+        changed_since="c2" if state == "changed" else "",
+        start_line=now.start_line,
+        end_line=now.end_line,
+        checked_hash=now.body_hash,
+        checked_sig_hash=now.sig_hash,
+        checked_doc_blind_hash=now.doc_blind_hash,
+        checked_own_hash=now.own_hash,
+        checked_member_prints=now.member_prints,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_recheck_with_no_deadline_writes_its_parked_and_followed_links_in_order(
+    monkeypatch,
+) -> None:
+    """The memory-link recheck passes no `until`: the retry of the parked paths a.py and
+    b.py (checked at c0) rechecks both, then the follow of c1..c2 rechecks c.py and d.py,
+    one write each in path order, the edited links changed at c2; nothing is left parked
+    and c2 is recorded checked."""
+    rows = [
+        _linked("ma", "a.py", "c0"),
+        _linked("mb", "b.py", "c0"),
+        _linked("mc", "c.py", "c1"),
+        _linked("md", "d.py", "c1"),
+    ]
+    diffs = {("c0", "c2"): {"a.py": "a.py"}, ("c1", "c2"): {"c.py": "c.py", "d.py": "d.py"}}
+    cursors = {"unparsed/o/code-a": json.dumps(["a.py", "b.py"])}
+    checked = ["c1"]
+    written: list[list[tuple[str, Link | None]]] = []
+
+    async def parsed(org, cns, commit, path, *, named=""):
+        text = _PARKED_HISTORY[commit].get(path)
+        return None if text is None else _file(path, text)
+
+    async def kept_paths(org, cns, base, head):
+        return diffs[base, head]
+
+    async def for_code(org, cns, *, paths=None, **kw):
+        return [a for a in rows if a["path"] in (paths or ())]
+
+    async def get(name, *, namespace):
+        return cursors.get(name, "")
+
+    async def put(name, value, *, namespace):
+        cursors[name] = value
+
+    async def indexed_head(org, cns):
+        return "c2"
+
+    async def checked_head(org, cns, *, mark):
+        return checked[-1]
+
+    async def set_checked_head(org, cns, at, *, mark):
+        checked.append(at)
+
+    async def uncovered(org, cns, head, *, after, limit):
+        return [], None
+
+    async def write_moves(moves, head):
+        written.append([(m.row["memory_id"], m.link) for m in moves])
+
+    async def passed(moves_or_org, *a, **k):
+        return a[0] if a else []
+
+    async def nothing(*a, **k):
+        return []
+
+    for module, name in (
+        (code_link_recheck, "_recheck_pending"),
+        (code_link_rehash, "refingerprint"),
+        (code_link_policy, "apply_policies"),
+        (code_links.code, "commits_after"),
+        (code_links.store, "lost"),
+    ):
+        monkeypatch.setattr(module, name, nothing)
+    for name, fn in (
+        ("parsed", parsed),
+        ("kept_paths", kept_paths),
+        ("link_cursor", get),
+        ("set_link_cursor", put),
+        ("indexed_head", indexed_head),
+        ("checked_head", checked_head),
+        ("set_checked_head", set_checked_head),
+    ):
+        monkeypatch.setattr(code_links.code, name, fn)
+    _stub_reads(monkeypatch, for_code)
+    monkeypatch.setattr(code_links.store, "uncovered", uncovered)
+    monkeypatch.setattr(code_link_recheck, "_current_moves", passed)
+    monkeypatch.setattr(code_link_recheck, "_write_moves", write_moves)
+    result = code_link_pass.PassResult()
+    await code_link_recheck._recheck_repository("o", "code-a", code_link_pass.Budget(0), result)
+    assert written == [
+        [("ma", _read_at_c2("a.py", "c0", "changed")), ("mb", _read_at_c2("b.py", "c0", "fresh"))],
+        [("mc", _read_at_c2("c.py", "c1", "changed")), ("md", _read_at_c2("d.py", "c1", "fresh"))],
+    ]
+    assert (cursors["unparsed/o/code-a"], cursors["recheck/o/code-a"]) == ("[]", "")
+    assert checked == ["c1", "c2"] and result.rechecked == 4 and result.errors == []
 
 
 @pytest.mark.asyncio
@@ -7783,6 +7978,44 @@ async def test_a_link_dropped_while_the_catch_up_rechecked_it_stays_dropped(monk
     await code_link_recheck._write_covered("o", [kept, dropped], "h1")  # type: ignore[arg-type]
     assert [r["memory_id"] for r in written] == [kept["memory_id"]]
     assert written[0]["covered"] == 1 and written[0]["version"] == 6
+
+
+@pytest.mark.asyncio
+async def test_a_covered_lost_link_keeps_the_time_it_was_lost_at(monkeypatch) -> None:
+    """A full recheck (a force-push) covers every link it finds unchanged. A lost one keeps
+    its `checked_at`, which `store.lost` counts its search days from: restamped, every
+    link lost for a year would be searched for in other files again for 30 days."""
+    lost_at, now = datetime(2025, 1, 1), datetime(2026, 1, 1)
+    missing, unresolved, fresh = links = [
+        _full(
+            {
+                "memory_id": mid,
+                "state": state,
+                "checked_commit": "h0",
+                "checked_at": lost_at,
+                "version": 5,
+            }
+        )
+        for mid, state in (("m", "missing"), ("u", "unresolved"), ("f", "fresh"))
+    ]
+    written: list[dict[str, Any]] = []
+
+    async def for_memories(org, ids):
+        return links
+
+    async def insert(rows):
+        written.extend(rows)
+
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    monkeypatch.setattr(code_links.store, "insert", insert)
+    monkeypatch.setattr(code_link_recheck, "naive_utc_now", lambda: now)
+    await code_link_recheck._write_covered("o", links, "h1")  # type: ignore[arg-type]
+    covered = {"covered": 1, "version": 6}
+    assert written == [
+        missing | covered,
+        unresolved | covered,
+        fresh | covered | {"checked_commit": "h1", "checked_at": now},
+    ]
 
 
 @pytest.mark.asyncio
