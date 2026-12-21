@@ -131,7 +131,6 @@ from server.memory.domain.transcript_rows import is_hint_key
 from server.memory.domain.trust import row_content_sha256
 from server.memory.domain.use_guidance import UseGuidance
 from server.observability import degradations, metrics
-from server.settings import settings
 
 if TYPE_CHECKING:
     from server.knowledge.api.models_discussion import DiscussionHit
@@ -466,19 +465,9 @@ class _PackState:
         except TimeoutError as e:
             if wait_s is not None and not self.vocabulary_task.done():
                 return None  # only this caller stopped waiting
-            error: Exception = e
+            _vocabulary_dropped(self, e)
         except Exception as e:  # noqa: BLE001 — the section is additive: a dropped plan leaves the pack whole
-            error = e
-        if self.vocabulary_present and "vocabulary" not in self.failed:
-            degradations.partial("context.pack", "vocabulary_dropped", error)
-            self.failed["vocabulary"] = (
-                "vocabulary_unread" if isinstance(error, VocabularyUnread) else error_code(error)
-            )
-        elif not self.vocabulary_present and not self.vocabulary_failed:
-            log.info("context.pack: vocabulary plan dropped before its presence read: %s", error)
-            if not isinstance(error, VocabularyUnread):  # a failed presence read counted itself
-                metrics.record_vocabulary_read("presence", "failed")
-        self.vocabulary_failed = True
+            _vocabulary_dropped(self, e)
         return None
 
     async def taken_up_others(self) -> list[str]:
@@ -573,6 +562,21 @@ class _PackState:
         return not self.input.only_sections or name in self.input.only_sections
 
 
+def _vocabulary_dropped(st: _PackState, error: Exception) -> None:
+    """Note a vocabulary plan that failed or was cut: a degradation for a namespace whose
+    presence read answered yes, else a log line and a count only."""
+    if st.vocabulary_present and "vocabulary" not in st.failed:
+        degradations.partial("context.pack", "vocabulary_dropped", error)
+        st.failed["vocabulary"] = (
+            "vocabulary_unread" if isinstance(error, VocabularyUnread) else error_code(error)
+        )
+    elif not st.vocabulary_present and not st.vocabulary_failed:
+        log.info("context.pack: vocabulary plan dropped before its presence read: %s", error)
+        if not isinstance(error, VocabularyUnread):  # a failed presence read counted itself
+            metrics.record_vocabulary_read("presence", "failed")
+    st.vocabulary_failed = True
+
+
 # How long the startup slot's read may take, when the request's deadline leaves more.
 _SLOT_TIMEOUT_S = 1.5  # not a setting: bounds what the slot adds to a session start
 
@@ -612,12 +616,12 @@ def _start_vocabulary(st: _PackState) -> None:
         input.include_vocabulary or st.wanted("vocabulary")
     ):
         return
-    setting = settings.vocabulary_section_tokens
-    if not setting:
+    default = vocabulary.section_tokens("task")  # the budget try and the manifest report
+    if not default:
         st.vocabulary_none = True
         return
-    st.default_section_tokens["vocabulary"] = setting
-    tokens = _section_budget(input, "vocabulary", setting) // 4
+    st.default_section_tokens["vocabulary"] = default
+    tokens = _section_budget(input, "vocabulary", default) // 4
     if input.mode == "startup":
         tokens = min(vocabulary_render.INDEX_TOKENS, tokens)
     seconds = min(_VOCABULARY_PLAN_S, max(0.0, st.sections_left()))
@@ -635,18 +639,21 @@ async def _vocabulary_plan(st: _PackState, tokens: int) -> VocabularyPlan | None
         st.vocabulary_none = True
         return None
     st.vocabulary_present = True
-    plan = await vocabulary.plan(
+    # the build alone: the presence answer above is the plan's, read and counted once
+    v = await vocabulary.compiled_vocabulary(input.org, input.namespace)
+    if v is None:
+        st.vocabulary_none = True
+        return None
+    return await vocabulary.plan(
         input.org,
         input.namespace,
+        v,
         mode=input.mode,
         text=input.vocabulary_query if input.vocabulary_query is not None else input.query,
         seen=input.vocabulary_seen,
         tokens=tokens,
         manifest=input.vocabulary_manifest,
     )
-    if plan is None:
-        st.vocabulary_none = True
-    return plan
 
 
 def _governed_names(hit: Any) -> frozenset[str]:
@@ -2703,35 +2710,41 @@ def _put_vocabulary(st: _PackState) -> None:
 
 def _give_back_shadowed(
     st: _PackState, present: list[tuple[str, str]], parts: list[str], rendered: str
-) -> int:
+) -> bool:
     """Put back in the vocabulary section each line a governed definition shadowed when
-    the pack's cut dropped that definition, so the agent reads one of the two; the
-    characters the section grew by, 0 for none. Only when the cut left everything up to
-    the section's place whole: the section then grows, and the budget with it, ahead of
-    every part the cut reaches."""
+    the pack's cut dropped that definition, so the agent reads one of the two; whether
+    the section changed. Only when the cut left everything up to the section's place
+    whole: the section then grows, and the budget with it, ahead of every part the cut
+    reaches. The section is put again without the cut definitions, so its lines keep the
+    block's order and its meta is the one `put` writes."""
     meta = st.section_meta.get("vocabulary")
     if not meta or not meta.get("shadowed"):
-        return 0
+        return False
     names = [name for name, _ in present]
     kept = served_item_counts(rendered, names, require_citation=True).get("memories", 0)
-    back = [s for s in meta["shadowed"] if st.governed_at.get(s["by"], -1) >= kept]
-    if not back:
-        return 0
+    if all(st.governed_at[s["by"]] < kept for s in meta["shadowed"]):
+        return False
     order = _ordered_section_names(st.input.block_order)
     place = order.index("vocabulary")
     head = [part for name, part in zip(names, parts, strict=True) if order.index(name) <= place]
     if not rendered.startswith("\n\n".join([DATA_NOTE, *head])):
-        return 0
-    body = st.sections.get("vocabulary", "")
-    grown = body or escape_data(vocabulary_render.HEAD)
-    grown += "".join(f"\n- {s['line']}" for s in back)
-    st.sections["vocabulary"] = grown
-    meta["served_ids"] = [*meta["served_ids"], *(s["id"] for s in back)]
-    meta["shadowed"] = [s for s in meta["shadowed"] if s not in back]
-    meta["citations"] = [*meta.get("citations", []), *(f"vocabulary:{s['id']}" for s in back)]
-    meta["char_count"] = len(grown)
-    tags = 2 * len("vocabulary") + 7  # <vocabulary>\n ... \n</vocabulary>
-    return len(grown) - len(body) + (0 if body else tags + 2)
+        return False
+    st.governed_served = {
+        k: by for k, by in st.governed_served.items() if st.governed_at[by] < kept
+    }
+    _put_vocabulary(st)
+    return True
+
+
+def _added_budget(
+    st: _PackState, ordered: list[tuple[str, str]], section_meta: dict[str, dict[str, Any]]
+) -> tuple[dict[str, int], int]:
+    """What each section served on top of `token_budget` adds (`added_chars`), noted in
+    its meta, and the pack's character budget with them."""
+    added = added_chars(ordered, ADDED_SECTIONS, st.default_section_tokens, st.extra_chars)
+    for name, chars in added.items():
+        section_meta[name]["added_chars"] = chars
+    return added, int(st.input.token_budget) * 4 + sum(added.values())
 
 
 def _render_checked_pack(
@@ -2756,23 +2769,19 @@ def _render_checked_pack(
     blocks = _context_blocks(ordered, section_meta)
     # The sections served on top of `token_budget` lengthen the pack by what they hold,
     # so the home sections are cut where they are cut without them.
-    added = added_chars(ordered, ADDED_SECTIONS, st.default_section_tokens, st.extra_chars)
-    for name, chars in added.items():
-        section_meta[name]["added_chars"] = chars
-    char_budget = int(input.token_budget) * 4 + sum(added.values())
+    added, char_budget = _added_budget(st, ordered, section_meta)
     # The line that names the sections left out is reserved inside the budget before the
     # sections are fitted, so the cut never falls in it.
     left_out = _left_out_line(section_meta)
     reserved = len(left_out) + 2 if left_out else 0
     present, rendered_parts, rendered, was_truncated = _render_pack(ordered, char_budget - reserved)
-    if grown := _give_back_shadowed(st, present, rendered_parts, rendered):
+    if _give_back_shadowed(st, present, rendered_parts, rendered):
         # The vocabulary section grew by the lines a cut governed definition shadowed, and
-        # the budget by as much: every later section is cut at the same text.
+        # the budget by what the section now adds, as for a section served so from the
+        # start.
         sections, section_meta, ordered = _in_block_order(st)
         blocks = _context_blocks(ordered, section_meta)
-        added["vocabulary"] = added.get("vocabulary", 0) + grown
-        section_meta["vocabulary"]["added_chars"] = added["vocabulary"]
-        char_budget += grown
+        added, char_budget = _added_budget(st, ordered, section_meta)
         present, rendered_parts, rendered, was_truncated = _render_pack(
             ordered, char_budget - reserved
         )

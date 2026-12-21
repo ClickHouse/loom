@@ -84,7 +84,7 @@ import sys
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from typing import Any
 
-from loom import cli_output
+from loom import _checkout, cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs_marks import known_roles
@@ -157,6 +157,7 @@ _NOT_DELIVERED = {
     "no_notes_or_refs": "it has no usage notes or code refs",
     "delivery_off": "delivery is off on this server",
     "over_cap": "it is past the delivery limit (vocabulary_entries_max)",
+    "over_budget": "its line is longer than a prompt's block holds",
 }
 # A term a prompt names but does not deliver, in a few words.
 _LEFT_OUT = {
@@ -254,6 +255,7 @@ def add_parser(sub: Any) -> None:
         "--repo",
         default="",
         metavar="R",
+        type=_checkout.without_user_info,
         help="the repository of --file (default: the namespace's one repository you can read)",
     )
 
@@ -1242,9 +1244,9 @@ async def _try(args: argparse.Namespace, agent: Any) -> int:
     prompted, path = bool(args.prompt.strip()), args.file.strip()
     if not prompted and not path:
         raise _Stop(2, "give a PROMPT, --file PATH or both")
-    body = {
-        k: v for k, v in (("prompt", args.prompt), ("file_path", path), ("repo", args.repo)) if v
-    }
+    # the repository as the server resolves it, as every `--repo` is sent
+    repo = _checkout.repo_sent(args.repo) if args.repo else ""
+    body = {k: v for k, v in (("prompt", args.prompt), ("file_path", path), ("repo", repo)) if v}
     try:
         answer = await agent.call(TRY_OP, body)
     except NotFound as e:

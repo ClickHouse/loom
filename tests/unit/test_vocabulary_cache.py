@@ -437,7 +437,7 @@ def test_an_unverifiable_admin_check_reads_as_not_an_admin(
         repo_names={},
         entries_max=10,
     )
-    assert stale is not None and voc.stale_entry_count(stale) == 1
+    assert stale is not None and stale.stale_count == 1
     view = asyncio.run(voc.reader_view(ORG, NS, stale))
     assert view.admin is False and asked == [{"hides_answer": False}]
 
@@ -445,6 +445,9 @@ def test_an_unverifiable_admin_check_reads_as_not_an_admin(
 def test_section_tokens_follow_the_setting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "vocabulary_section_tokens", 250)
     assert (voc.section_tokens("startup"), voc.section_tokens("task")) == (100, 250)
+    # a pack never sizes a section under 80 tokens, so neither does try or the manifest
+    monkeypatch.setattr(settings, "vocabulary_section_tokens", 50)
+    assert (voc.section_tokens("startup"), voc.section_tokens("task")) == (80, 80)
     monkeypatch.setattr(settings, "vocabulary_section_tokens", 0)
     assert (voc.section_tokens("startup"), voc.section_tokens("task")) == (0, 0)
 

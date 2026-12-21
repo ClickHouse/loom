@@ -39,6 +39,7 @@ from server.identity.domain.vocabulary_compile import (
 )
 from server.identity.domain.vocabulary_match import Match, match_text
 from server.identity.store import ontology as store
+from server.memory.domain.context_layout import SECTION_TOKENS_MIN
 from server.observability import metrics
 from server.operations.base import Role
 from server.settings import settings
@@ -54,7 +55,6 @@ _VOCABULARY_FAILED_S: Final = 10.0
 _OFF_LOOP_ENTRIES: Final = 500
 _MANIFEST_BYTES: Final = 16 << 20
 _MATCH_INLINE_CHARS: Final = 2_000
-_STALE: Final = ("changed", "missing")
 
 
 def _ttl() -> float:
@@ -181,8 +181,13 @@ async def load_vocabulary(org: str, namespace: str) -> CompiledVocabulary | None
     present = await has_vocabulary(org, namespace)
     if present is None:
         raise VocabularyUnread("the presence read failed")
-    if not present:
-        return None
+    return await compiled_vocabulary(org, namespace) if present else None
+
+
+async def compiled_vocabulary(org: str, namespace: str) -> CompiledVocabulary | None:
+    """The compiled vocabulary of a namespace whose presence read answered yes, from the
+    cache or one build; None when the build compiled nothing; VocabularyUnread when it
+    failed now or within the last 10 s."""
     key, gen, t0 = (org, namespace), generation(org, namespace), time.monotonic()
     hit = _cache().get(key)
     if hit is not None and hit[0] == gen and t0 - hit[1] < _ttl():
@@ -244,33 +249,27 @@ def cached(org: str, namespace: str) -> CompiledVocabulary | None:
     return hit[2]
 
 
-def stale_entry_count(v: CompiledVocabulary) -> int:
-    """The entries with a Changed or Missing ref, from the compiled states: no read."""
-    return sum(1 for e in v.entries if any(r.shown_state in _STALE for r in e.refs))
-
-
 async def reader_view(org: str, namespace: str, v: CompiledVocabulary) -> render.ReaderView:
     """What the caller may see of the vocabulary's refs: the repositories it may read,
     and whether it is an admin of the namespace. `admin` only decides whether a stale
     count is reported, which hides nothing, so an admin check that could not be verified
     reads as not an admin and leaves the answer verified; it is asked only when an entry
     is possibly stale."""
-    readable = await _readable(org, (r.repo_id for e in v.entries for r in e.refs))
-    admin = bool(stale_entry_count(v)) and await authz.row_in_scope(
+    readable = await readable_repo_ids(org, v.repo_ids) if v.repo_ids else frozenset()
+    admin = bool(v.stale_count) and await authz.row_in_scope(
         org, namespace, Role.ADMIN, hides_answer=False
     )
     return render.ReaderView(readable, admin)
 
 
-async def _readable(org: str, repo_ids: Iterable[str]) -> frozenset[str]:
-    ids = set(repo_ids)
-    return await readable_repo_ids(org, ids) if ids else frozenset()
-
-
 def section_tokens(mode: str) -> int:
-    """The tokens a vocabulary section of `mode` may use, from the setting: 0 when
-    delivery is off, at most the index's 100 at startup."""
+    """The tokens a vocabulary section of `mode` may use, from the setting, as a pack
+    sizes the section: 0 when delivery is off, else never under a section's floor, and at
+    most the index's 100 at startup."""
     tokens = settings.vocabulary_section_tokens
+    if not tokens:
+        return 0
+    tokens = max(SECTION_TOKENS_MIN, tokens)
     return min(render.INDEX_TOKENS, tokens) if mode == "startup" else tokens
 
 
@@ -362,19 +361,16 @@ class VocabularyPlan:
 async def plan(
     org: str,
     namespace: str,
+    v: CompiledVocabulary,
     *,
     mode: str,
     text: str,
     seen: Iterable[str],
     tokens: int,
     manifest: bool,
-) -> VocabularyPlan | None:
-    """The section a pack of `mode` serves within `tokens`: at startup the index (and the
-    manifest when asked), else the entries `text` names. None when the namespace delivers
-    nothing; VocabularyUnread when that could not be decided."""
-    v = await load_vocabulary(org, namespace)
-    if v is None:
-        return None
+) -> VocabularyPlan:
+    """The section a pack of `mode` serves from `v` within `tokens`: at startup the index
+    (and the manifest when asked), else the entries `text` names."""
     view = await reader_view(org, namespace, v)
     held = frozenset(seen)
     matches: list[Match] = []
@@ -400,6 +396,6 @@ async def plan(
         shadow=frozenset(k for e in with_refs for k in e.keys_text),
         seen=held,
         tokens=tokens,
-        stale_count=stale_entry_count(v) if view.admin else 0,
+        stale_count=v.stale_count if view.admin else 0,
         manifest=wire,
     )

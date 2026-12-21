@@ -1173,6 +1173,9 @@ def test_set_prints_the_line_agents_would_read_for_the_term_as_edited(
     server.tried = _preview(delivered=False, why="no_notes_or_refs")
     out = _run(capsys, "set", "customer", "--usage-notes", "")[1]
     assert "not delivered: it has no usage notes or code refs" in out.splitlines()
+    server.tried = _preview(delivered=False, why="over_budget")
+    out = _run(capsys, "set", "customer", "--usage-notes", "Long notes.")[1]
+    assert "not delivered: its line is longer than a prompt's block holds" in out.splitlines()
     code, out, _ = _run(capsys, "set", "customer", "--json")
     assert json.loads(out)["preview"] == server.tried[1]
 
@@ -1352,6 +1355,19 @@ def test_try_prints_a_skip_reason_it_does_not_know_as_the_server_wrote_it(
     lines = out.splitlines()
     assert lines[0].endswith("; 1 left out: order (governed_definition).")
     assert lines[lines.index("Left out:") + 1] == "  order: governed_definition"
+
+
+def test_try_sends_the_repository_without_the_login_a_url_holds(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired()
+    server.tried = (200, TRIED)
+    url = "https://ci:made-up@git.example/acme/billing.git"
+    assert _run(capsys, "try", "--file", "models/a.py", "--repo", url)[0] == 0
+    assert _sent(server.bodies(TRY)[-1]) == {
+        "file_path": "models/a.py",
+        "repo": "git.example/acme/billing",
+    }
 
 
 def test_try_needs_a_prompt_or_a_file_and_a_server_that_can(

@@ -178,15 +178,13 @@ async def _preview(input: NamespaceTryOntologyInput, sent: TryEntry) -> Namespac
     entry = compile_entry(row, (), repo_names=view.names)
     reader = render.ReaderView(view.readable, admin=False)
     budget = vocabulary.section_tokens("task")
-    full = render.line(entry, reader, code="full")
-    text = full
-    code: render.CodeForm = "none"
-    if render.readable_refs(entry, reader):
-        code = "full"
-        if budget and render.shown_tokens(render.joined([full])) > budget:
-            text, code = render.line(entry, reader, code="count"), "count"
+    # The line as a block of this one term prints it, or the whole line when none fits.
+    room = budget * 4 - render.shown_chars(render.HEAD)
+    fitted = render.prompt_line(entry, reader, room=room)
+    whole: render.CodeForm = "full" if render.readable_refs(entry, reader) else "none"
+    text, code = fitted or (render.line(entry, reader, code=whole), whole)
     file_line = render.line(entry, reader, code="none")
-    why = _not_delivered(input, row)
+    why = _not_delivered(input, row) or ("" if fitted else "over_budget")
     shown, declared = shown_refs(row["code_refs"], view)
     return NamespaceTryOntologyOutput(
         enabled=bool(budget),

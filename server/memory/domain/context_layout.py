@@ -305,10 +305,14 @@ def _under_item(text: str, at: int) -> bool:
     return text.startswith("  ", at) or bool(_CHECK_LINE.match(text, at))
 
 
+# The fewest tokens a section's budget gives it, whatever the default or override says.
+SECTION_TOKENS_MIN = 80
+
+
 def _section_budget(input: Any, name: str, fallback_tokens: int) -> int:
     override = input.section_token_budgets.get(name)
     tokens = override if override is not None else fallback_tokens
-    return max(80, int(tokens)) * 4
+    return max(SECTION_TOKENS_MIN, int(tokens)) * 4
 
 
 # Query-independent sections lead, so the rendered pack starts with the

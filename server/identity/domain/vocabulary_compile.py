@@ -22,6 +22,8 @@ from server.identity.domain.vocabulary_match import Matcher, MatchKey
 # The characters of a description the build reads: enough that a stored text longer than
 # DESCRIPTION_CHARS is still longer once its whitespace is folded.
 DESCRIPTION_READ: Final = 4 * DESCRIPTION_CHARS
+# The ref states that mark a line possibly stale.
+STALE_STATES: Final = ("changed", "missing")
 
 # Each compiled vocabulary's number in this process, the manifest cache's key: a new
 # build never answers an older build's manifest.
@@ -66,6 +68,10 @@ class CompiledVocabulary:
     keys: tuple[MatchKey, ...]
     capped: int  # deliverable entries left out past the cap
     last_id: str  # the last compiled entry's id when capped, else ''
+    # Fixed per build, so a pack does not walk every ref for them: the repositories the
+    # refs name, and the entries with a ref in STALE_STATES.
+    repo_ids: frozenset[str]
+    stale_count: int
     weight: int  # estimated bytes: the vocabulary cache's weigh
     stamp: int  # this build's number in the process
 
@@ -113,14 +119,18 @@ def compile_vocabulary(
     entries: list[VocabEntry] = []
     keys: list[MatchKey] = []
     by_path: dict[tuple[str, str], list[int]] = {}
+    repo_ids: set[str] = set()
+    stale_count = 0
     weight = 512
     for i, row in enumerate(compiled):
         entry, folds = _entry(row, by_ref, repo_names)
         entries.append(entry)
         keys.extend(MatchKey(t, code_only(t), i, alias) for t, alias in folds.items())
         for ref in entry.refs:
+            repo_ids.add(ref.repo_id)
             for path in dict.fromkeys((ref.path, ref.declared_path)):
                 by_path.setdefault((ref.repo_id, path), []).append(i)
+        stale_count += any(r.shown_state in STALE_STATES for r in entry.refs)
         weight += 200 * len(folds) + 160 * len(entry.refs) + 2 * _chars(entry)
     return CompiledVocabulary(
         entries=tuple(entries),
@@ -130,6 +140,8 @@ def compile_vocabulary(
         keys=tuple(keys),
         capped=capped,
         last_id=entries[-1].id if capped else "",
+        repo_ids=frozenset(repo_ids),
+        stale_count=stale_count,
         weight=weight,
         stamp=next(_stamps),
     )

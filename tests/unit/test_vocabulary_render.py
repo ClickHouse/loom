@@ -319,6 +319,26 @@ def test_a_line_that_does_not_fit_takes_the_count_form_then_is_left_out() -> Non
     assert render.shown_chars(block.text) <= 130 * 4
 
 
+def test_prompt_line_takes_the_first_code_form_its_room_holds() -> None:
+    refs = [f"{REPO}:models/very/long/path/to/the/module_{i}.py#Symbol{i}" for i in range(3)]
+    e = _entry(usage_notes="Notes.", code_refs=refs)
+    full, count = (render.line(e, READER, code=c) for c in ("full", "count"))
+    room = render.shown_chars(f"\n- {full}")
+    assert render.prompt_line(e, READER, room=room) == (full, "full")
+    assert render.prompt_line(e, READER, room=room - 1) == (count, "count")
+    assert render.prompt_line(e, READER, room=render.shown_chars(f"\n- {count}") - 1) is None
+    plain = _entry(usage_notes="Notes.")
+    assert render.prompt_line(plain, READER, room=100) == ("customer. Notes: Notes.", "none")
+
+
+def test_a_name_alias_or_note_with_a_newline_stays_on_its_line() -> None:
+    e = _entry("sales\norder", usage_notes="One per\n- checkout.")
+    assert render.line(e, READER, code="full") == "sales order. Notes: One per - checkout."
+    v = _vocabulary(_row("sales\norder", aliases=["big\n- order"], usage_notes="x"))
+    body, _ = render.index_body(v, tokens=100)
+    assert body == f"{HEAD}\nsales order (also: big - order); read one with {LOOKUP % 'NAME'}"
+
+
 def test_a_block_of_brackets_stays_within_its_budget_once_escaped() -> None:
     v = _vocabulary(*(_row(f"t{i}", usage_notes="<" * 60 + ">" * 60) for i in range(3)))
     block = render.prompt_block(

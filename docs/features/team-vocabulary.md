@@ -109,7 +109,7 @@ A line is the name, a relation's kind and transitive flag, the first 160 charact
 
 ### Matching a prompt
 
-A prompt's words are folded as names are ([the comparison](../architecture/team-vocabulary.md#the-comparison-space)) and looked up among every delivered term's name and aliases. A name matches whole words only, so `account` is found in `billing_account` and in "billing account" but not inside `BillingAccount`, and of two names that cover the same words the longer one wins them: "sales order" is matched as `sales order`, not `order`. A pack reads the first 20,000 characters of the text.
+A prompt's words are folded as names are ([the comparison](../architecture/team-vocabulary.md#the-comparison-space)) and looked up among every delivered term's name and aliases. A name matches whole words only, so `account` is found in "the billing account balance" but not inside `billing_account` or `BillingAccount`, while the name `billing_account` matches `BillingAccount`, "billing account" and `billing-accounts`; of two names that cover the same words the longer one wins them: "sales order" is matched as `sales order`, not `order`. A pack reads the first 20,000 characters of the text.
 
 ### The common-word guard
 
@@ -126,17 +126,17 @@ Names are compared in the fold space, so a definition of `SalesOrder` meets the 
 
 ### Settings
 
-| Setting                     | Default | What it does                                                                                                           |
-| --------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `vocabulary_section_tokens` | 250     | the tokens a prompt's block may use, label and lead included; 0 turns delivery off. Changed at runtime                 |
-| `vocabulary_entries_max`    | 5000    | the delivered terms a namespace compiles, in kind and name order; past it a term is not delivered. Changed at runtime  |
-| `vocabulary_cache_bytes`    | 64 MiB  | the compiled vocabularies a server process keeps, least recently used dropped first; read when the cache is first used |
+| Setting                     | Default | What it does                                                                                                                                                                                                                                                        |
+| --------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vocabulary_section_tokens` | 250     | the tokens a prompt's block may use, label and lead included, read as at least 80; 0 turns delivery off: no section, no plugin manifest and no lines from `namespace.try_ontology`. Under 200, a term with long notes can be left out. Changed at runtime           |
+| `vocabulary_entries_max`    | 5000    | the delivered terms a namespace compiles, in kind and name order; past it a term is not delivered, and the pack's meta and `namespace.list_ontology` count it. Each term costs one key per name and alias (at most 17) in every replica's cache. Changed at runtime |
+| `vocabulary_cache_bytes`    | 64 MiB  | the compiled vocabularies a server process keeps, least recently used dropped first and compiled again on its next use; one vocabulary larger than the bound is still kept, alone. Read when the cache is first used, so a change takes effect at the next restart  |
 
 ## Try a prompt
 
 `namespace.try_ontology` (viewer) shows what agents would be told for a `prompt` of up to 2000 characters, and with `file_path` (and `repo` when the namespace has several repositories you can read) what an agent then gets when it opens that file: the exact block, the terms in it (`matched`, `file_matched`) with how each matched and its tokens, and the terms the prompt names but does not deliver (`skipped`) with the reason: `common_word_guard` (the key the guard held, and `code_only` when no other name matches prose), `over_budget` or `entry_cap` (past the five a prompt delivers). `seen` leaves out terms a session already holds. The answer also says whether delivery is on (`enabled`), how many terms the namespace delivers (`entries`, `capped`) and the budget. It reads no memory, so a governed definition that would replace a term without code refs is not shown.
 
-With `entry` (the fields `namespace.register_ontology` takes that make the line), the op renders the line of one term as an edit would leave it, over the stored entry, and saves nothing: `preview` holds the line and its tokens, its Code part as `full`, `count` or `none`, the line an agent reading one of the term's files gets, whether agents would be told it with `why` not (`pending`, `retired`, `no_notes_or_refs`, `delivery_off`, `over_cap`), and `code_only`. The sent fields are checked as a register checks them, with the same refusals.
+With `entry` (the fields `namespace.register_ontology` takes that make the line), the op renders the line of one term as an edit would leave it, over the stored entry, and saves nothing: `preview` holds the line and its tokens, its Code part as `full`, `count` or `none`, the line an agent reading one of the term's files gets, whether agents would be told it with `why` not (`pending`, `retired`, `no_notes_or_refs`, `delivery_off`, `over_cap`, or `over_budget` when neither Code form fits the block), and `code_only`. The sent fields are checked as a register checks them, with the same refusals.
 
 ```bash
 loom ontology try "Why is the invoice total off?" --file models/invoice.py --namespace billing

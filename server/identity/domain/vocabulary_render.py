@@ -16,7 +16,12 @@ from typing import Final, Literal
 
 from server.code.domain.anchor import bare_name
 from server.identity.domain.code_refs import shown_ref
-from server.identity.domain.vocabulary_compile import CompiledVocabulary, VocabEntry, VocabRef
+from server.identity.domain.vocabulary_compile import (
+    STALE_STATES,
+    CompiledVocabulary,
+    VocabEntry,
+    VocabRef,
+)
 from server.identity.domain.vocabulary_match import Match, MatchKey
 from server.memory.domain.context_layout import tokens_of
 
@@ -38,7 +43,6 @@ MANIFEST_PATHS_BYTES: Final = 128 * 1024
 
 HEAD: Final = f"{LABEL}\n{LEAD}"  # the first two lines of every block
 _STOPS: Final = (".", "!", "?", "…", ":")
-_STALE: Final = ("changed", "missing")
 # The JSON overhead of one manifest key and one entry, beside their text.
 _KEY_BYTES: Final = 48
 _ENTRY_BYTES: Final = 64
@@ -135,13 +139,13 @@ def line(e: VocabEntry, view: ReaderView, *, code: CodeForm) -> str:
     gives their number and the lookup hint, "none" leaves the Code part out (a file
     line). A stop is added after a text that does not end in one, so the parts never
     read as one clause."""
-    text = e.name
+    text = _flat(e.name)
     if e.kind == "relation_verb":
         text += " (relation, transitive)" if e.transitive else " (relation)"
     if e.description:
         text += f" — {e.description}"
     text = _stopped(text)
-    notes = " ".join(e.usage_notes.split())
+    notes = _flat(e.usage_notes)
     if notes:
         text += f" Notes: {_stopped(notes)}"
     readable = readable_refs(e, view)
@@ -161,11 +165,17 @@ def _stopped(text: str) -> str:
     return text if text.endswith(_STOPS) else text + "."
 
 
+def _flat(text: str) -> str:
+    """`text` with its whitespace folded to single spaces: a name, an alias or notes that
+    hold a newline never split a line or start another `- ` item."""
+    return " ".join(text.split())
+
+
 def _marker(refs: Sequence[VocabRef], view: ReaderView) -> str:
     """The possibly-stale marker from Changed and Missing refs: the first the reader may
     read named, the others counted; one the reader may not read named nowhere. Renamed,
     pending and unresolved refs mark nothing."""
-    stale = [r for r in refs if r.shown_state in _STALE]
+    stale = [r for r in refs if r.shown_state in STALE_STATES]
     if not stale:
         return ""
     readable = [r for r in stale if r.repo_id in view.readable]
@@ -214,11 +224,12 @@ def index_body(v: CompiledVocabulary, *, tokens: int) -> tuple[str, bool]:
 
 
 def _index_name(e: VocabEntry) -> str:
-    also = f"also: {', '.join(e.aliases)}" if e.aliases else ""
+    name = _flat(e.name)
+    also = f"also: {', '.join(_flat(a) for a in e.aliases)}" if e.aliases else ""
     if e.kind == "relation_verb":
         flag = "relation, transitive" if e.transitive else "relation"
-        return f"{e.name} ({flag}; {also})" if also else f"{e.name} ({flag})"
-    return f"{e.name} ({also})" if also else e.name
+        return f"{name} ({flag}; {also})" if also else f"{name} ({flag})"
+    return f"{name} ({also})" if also else name
 
 
 def prompt_block(
@@ -230,24 +241,33 @@ def prompt_block(
     seen: frozenset[str],
 ) -> Block:
     """The lines of the first PROMPT_ENTRIES matched entries the session does not hold,
-    in match order, within `tokens` with the label and the lead. A line that does not
-    fit is tried with its Code part as a count, then left out; notes are never cut."""
+    in match order, within `tokens` with the label and the lead (`prompt_line`)."""
     lines: list[str] = []
     served: list[str] = []
     left_out: list[str] = []
     used = shown_chars(HEAD)
     unseen = [v.entries[m.entry] for m in matches if v.entries[m.entry].id not in seen]
     for e in unseen[:PROMPT_ENTRIES]:
-        for form in dict.fromkeys((line(e, view, code="full"), line(e, view, code="count"))):
-            cost = shown_chars(f"\n- {form}")
-            if used + cost <= tokens * 4:
-                lines.append(form)
-                served.append(e.id)
-                used += cost
-                break
-        else:
+        fitted = prompt_line(e, view, room=tokens * 4 - used)
+        if fitted is None:
             left_out.append(e.id)
+            continue
+        lines.append(fitted[0])
+        served.append(e.id)
+        used += shown_chars(f"\n- {fitted[0]}")
     return _block(lines, served, left_out)
+
+
+def prompt_line(e: VocabEntry, view: ReaderView, *, room: int) -> tuple[str, CodeForm] | None:
+    """The entry's line as a prompt's block prints it in `room` shown characters, its
+    `\n- ` included, with its Code form: the refs listed, else their count; None when
+    neither fits. Notes are never cut."""
+    forms: tuple[CodeForm, ...] = ("full", "count") if readable_refs(e, view) else ("none",)
+    for code in forms:
+        text = line(e, view, code=code)
+        if shown_chars(f"\n- {text}") <= room:
+            return text, code
+    return None
 
 
 def file_block(

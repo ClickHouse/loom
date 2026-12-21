@@ -158,6 +158,41 @@ def test_a_ref_reads_pending_at_its_declared_place_until_it_has_a_state_row() ->
     }
 
 
+def test_a_build_holds_the_repositories_its_refs_name_and_its_stale_entry_count() -> None:
+    other = "bbbbbbbbbb"
+    rows = [
+        _row("customer", code_refs=[f"{REPO}:a.py", f"{other}:b.py"]),
+        _row("invoice", code_refs=[f"{REPO}:c.py", f"{REPO}:d.py"]),
+        _row("ledger"),
+    ]
+    states = [
+        {
+            "kind": "entity_type",
+            "name": "customer",
+            "declared": f"{REPO}:a.py",
+            "shown_state": "renamed",
+        },
+        {
+            "kind": "entity_type",
+            "name": "invoice",
+            "declared": f"{REPO}:c.py",
+            "shown_state": "changed",
+        },
+        {
+            "kind": "entity_type",
+            "name": "invoice",
+            "declared": f"{REPO}:d.py",
+            "shown_state": "missing",
+        },
+    ]
+    v = compile_vocabulary(rows, states, repo_names=NAMES, entries_max=100)
+    assert v is not None and v.repo_ids == {REPO, other}
+    # an entry counts once however many of its refs changed, and a rename marks nothing
+    assert v.stale_count == 1
+    plain = compile_vocabulary([_row("ledger")], (), repo_names=NAMES, entries_max=100)
+    assert plain is not None and (plain.repo_ids, plain.stale_count) == (frozenset(), 0)
+
+
 def test_a_repository_the_registry_does_not_name_leaves_the_name_empty() -> None:
     entry = compile_entry(_row("customer", code_refs=["zzzzzzzzzz:a.py"]), (), repo_names=NAMES)
     assert (entry.refs[0].repo_id, entry.refs[0].repo_name) == ("zzzzzzzzzz", "")

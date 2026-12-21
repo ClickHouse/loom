@@ -83,7 +83,7 @@ class _SkippedEntry(BaseModel):
 
 class TryPreview(BaseModel):
     # The line a prompt that names the entry delivers, its Code part as a block of this
-    # one entry prints it, and its tokens.
+    # one entry prints it (the refs listed when no form fits), and its tokens.
     line: str
     tokens: int
     # "full": the refs are listed; "count": they do not fit the budget and the line says
@@ -93,9 +93,10 @@ class TryPreview(BaseModel):
     # tokens.
     file_line: str
     file_tokens: int
-    # Whether agents are told the entry: accepted, with notes or refs, delivery on, and
-    # within vocabulary_entries_max. False with `why`: "pending", "retired",
-    # "no_notes_or_refs", "delivery_off" or "over_cap".
+    # Whether agents are told the entry: accepted, with notes or refs, delivery on,
+    # within vocabulary_entries_max, and a line that fits budget_tokens. False with `why`:
+    # "pending", "retired", "no_notes_or_refs", "delivery_off", "over_cap" or
+    # "over_budget".
     delivered: bool
     why: str = ""
     # True when the name and every alias are each one common word: a prompt matches the

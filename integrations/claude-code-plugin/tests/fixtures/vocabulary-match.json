@@ -321,6 +321,24 @@
           }
         ]
       }
+    },
+    "inner": {
+      "entries": [
+        {
+          "id": "entity_type/account",
+          "aliases": []
+        }
+      ],
+      "first": {
+        "account": [
+          {
+            "rest": [],
+            "code_only": false,
+            "entry": 0,
+            "alias": ""
+          }
+        ]
+      }
     }
   },
   "cases": [
@@ -555,6 +573,35 @@
       "text": "BillingAccountService",
       "limit": 5,
       "found": [],
+      "held": []
+    },
+    {
+      "name": "a name inside a snake_case word",
+      "vocabulary": "inner",
+      "text": "the billing_account table",
+      "limit": 5,
+      "found": [],
+      "held": []
+    },
+    {
+      "name": "a name inside a CamelCase word",
+      "vocabulary": "inner",
+      "text": "BillingAccount.close()",
+      "limit": 5,
+      "found": [],
+      "held": []
+    },
+    {
+      "name": "a name as its own word",
+      "vocabulary": "inner",
+      "text": "the billing account balance",
+      "limit": 5,
+      "found": [
+        {
+          "id": "entity_type/account",
+          "alias": ""
+        }
+      ],
       "held": []
     },
     {

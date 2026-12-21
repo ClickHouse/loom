@@ -162,13 +162,23 @@ async def test_what_a_prompt_names_but_does_not_deliver_is_listed_with_why(
         ("entity_type/term5", "entry_cap"),
         ("entity_type/term6", "entry_cap"),
     ]
-    vocab.rows = [_row("ledger", usage_notes="x" * 400), _row("refund", usage_notes="Partial.")]
+    vocab.rows = [_row("ledger", usage_notes="x" * 300), _row("refund", usage_notes="Partial.")]
     voc.forget("acme", "eng")
     monkeypatch.setattr(settings, "vocabulary_section_tokens", 80)
     tight = await _try(prompt="a ledger refund")
     assert [m.id for m in tight.matched] == ["entity_type/refund"]
     assert [(s.id, s.reason) for s in tight.skipped] == [("entity_type/ledger", "over_budget")]
     assert tight.budget_tokens == 80 and tight.tokens <= 80
+
+
+async def test_a_setting_under_80_tries_within_the_80_tokens_a_pack_gives_the_section(
+    vocab: Vocabulary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "vocabulary_section_tokens", 50)
+    vocab.rows = [_row("ledger", usage_notes="Posted nightly. " * 8)]
+    out = await _try(prompt="why is the ledger off")
+    assert out.budget_tokens == 80 and [m.id for m in out.matched] == ["entity_type/ledger"]
+    assert 50 < out.tokens <= 80 and out.skipped == []
 
 
 async def test_a_term_the_session_holds_is_neither_delivered_nor_skipped(
@@ -295,6 +305,43 @@ async def test_a_preview_gives_the_code_part_as_the_budget_holds_it(
     assert p.code == "count" and "Code: 3 refs; read them with loom_op" in p.line
     none = (await _preview(usage_notes="Notes.")).preview
     assert none.code == "none" and "Code:" not in none.line
+
+
+# Refs whose count form is shorter than the full one.
+LONG_REFS = [f"server/billing/models/invoice{i}.py#InvoiceRecord" for i in range(3)]
+
+
+async def test_a_preview_takes_the_code_form_the_prompt_block_prints(
+    stored: Ontology, vocab: Vocabulary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A block of 4B+1 shown characters is over B tokens, though `tokens_of` floors it to
+    B: the preview gives the count form, as the block a prompt gets does."""
+    sent = [f"acme/billing:{r}" for r in LONG_REFS]
+    full = (await _preview(usage_notes="x", code_refs=sent)).preview.line
+    notes = "x" * (80 * 4 + 1 - render.shown_chars(render.joined([full])) + 1)
+    p = (await _preview(usage_notes=notes, code_refs=sent)).preview
+    assert p.code == "full" and render.shown_chars(render.joined([p.line])) == 80 * 4 + 1
+    monkeypatch.setattr(settings, "vocabulary_section_tokens", 80)
+    p = (await _preview(usage_notes=notes, code_refs=sent)).preview
+    assert (p.code, p.delivered) == ("count", True)
+    vocab.rows = [_row("invoice", usage_notes=notes, code_refs=[f"{READ}:{r}" for r in LONG_REFS])]
+    [served] = (await _try(prompt="an invoice")).matched
+    assert served.line == p.line and served.tokens == p.tokens
+
+
+async def test_a_preview_whose_line_fits_in_no_form_is_over_budget(
+    stored: Ontology, vocab: Vocabulary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "vocabulary_section_tokens", 80)
+    sent = [f"acme/billing:{r}" for r in LONG_REFS]
+    p = (await _preview(usage_notes="x" * 300, code_refs=sent)).preview
+    assert (p.delivered, p.why, p.code) == (False, "over_budget", "full")
+    assert "Code: acme/billing:server/billing/models/invoice0.py#InvoiceRecord" in p.line
+    vocab.rows = [
+        _row("invoice", usage_notes="x" * 300, code_refs=[f"{READ}:{r}" for r in LONG_REFS])
+    ]
+    tried = await _try(prompt="an invoice")
+    assert [(s.id, s.reason) for s in tried.skipped] == [("entity_type/invoice", "over_budget")]
 
 
 @pytest.mark.parametrize(

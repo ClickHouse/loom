@@ -12,7 +12,9 @@ from typing import Any
 
 import pytest
 
+from server.identity.api.models_ontology_try import NamespaceTryOntologyInput
 from server.identity.app import vocabulary as voc
+from server.identity.app.namespace_ontology_try import handle_namespace_try_ontology
 from server.identity.domain import vocabulary_render as render
 from server.identity.store import ontology as store
 from server.memory.api.models_context import ContextPackInput, ContextPackOutput
@@ -250,6 +252,35 @@ def test_the_section_renders_within_a_callers_budget_of_at_least_80_tokens(
     assert 40 < render.shown_tokens(body) <= 80
 
 
+def test_a_setting_under_80_gives_the_pack_try_and_the_manifest_one_budget(
+    vocab: Vocabulary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "vocabulary_section_tokens", 50)
+    vocab.rows = [_row("ledger", usage_notes="Posted nightly. " * 8)]
+    query = "why is the ledger off"
+    out = _pack(query=query)
+    tried = asyncio.run(
+        handle_namespace_try_ontology(
+            NamespaceTryOntologyInput(org="o", namespace="ns", prompt=query)
+        )
+    )
+    assert out.sections["vocabulary"] == escape_data(tried.text)
+    assert 50 < tried.tokens <= tried.budget_tokens == 80
+    started = _pack(mode="startup", query="", vocabulary_manifest=True)
+    assert started.vocabulary_manifest is not None
+    assert started.vocabulary_manifest.prompt_tokens == 80
+
+
+def test_a_pack_counts_its_presence_read_once(
+    vocab: Vocabulary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pack()  # warms the cache
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(voc.metrics, "record_vocabulary_read", lambda r, o: counted.append((r, o)))
+    _pack()
+    assert counted == [("presence", "hit"), ("build", "hit")]
+
+
 def test_a_reviewed_only_pack_serves_the_vocabulary(vocab: Vocabulary) -> None:
     out = _pack(reviewed_only=True)
     assert out.section_meta["vocabulary"]["served_ids"] == ["entity_type/invoice"]
@@ -381,6 +412,10 @@ def test_a_governed_definition_the_budget_cuts_gives_its_line_back(
     assert (meta["served_ids"], meta["shadowed"]) == (["entity_type/customer"], [])
     assert meta["citations"] == ["vocabulary:entity_type/customer"]
     assert meta["added_chars"] == len(body) + len("<vocabulary>\n\n</vocabulary>") + 2
+    # the meta `put` writes, though the section was empty before the line came back
+    assert (meta["source_count"], meta["char_count"], meta["truncated"]) == (1, len(body), False)
+    [block] = [b for b in out.blocks if b.section == "vocabulary"]
+    assert block.source_count == 1
     # every section ahead of the memories is whole, the memories cut where they were
     assert out.rendered.index("<vocabulary>") < out.rendered.index("definition/account")
 
