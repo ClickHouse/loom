@@ -19,6 +19,7 @@ records are left alone. Skips without LOOM_CH_HOST.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -29,7 +30,7 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import background, pg
 from server.knowledge.api.models_knowledge import (
     KnowledgeGetInput,
     KnowledgeRestoreInput,
@@ -51,6 +52,7 @@ from server.knowledge.store import (
 )
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.workers import document_purge as worker
+from server.settings import settings
 from tests.integration._eventually import eventually
 from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
@@ -102,6 +104,14 @@ async def _records(org: str, ns: str, state: str) -> list[Removal]:
 async def _purge(org: str, ns: str) -> tuple[int, int, int]:
     """The worker's batch over the namespace's removed records: (purged, left, deferred)."""
     return await worker._purge_batch(org, ns, await _records(org, ns, "removed"), "p_t2")
+
+
+async def _scan_slots_released() -> None:
+    """Under the Postgres authority a search's scan slot is released by a task sent
+    `memory_search_slot_linger_ms` after it answers: wait out that delay and the task, so
+    the release lands before `stores` closes the pool, not during or after that close."""
+    await asyncio.sleep(settings.memory_search_slot_linger_ms / 1000)
+    assert await background.drain_task_sets(timeout_s=10)
 
 
 def _left(ch_client: Any, org: str, ns: str, uri: str) -> dict[str, int]:
@@ -407,7 +417,7 @@ async def test_the_record_keeps_the_removal_time(ch_client: Any) -> None:
 async def test_a_removed_document_leaves_every_read_at_once() -> None:
     """The removal's tombstone takes the document out of `knowledge.get`, search,
     `knowledge.grep`, `context.pack` and `knowledge.citations.check` before any purge."""
-    from server.core import background, request_work
+    from server.core import request_work
     from server.knowledge.api.models_citations import KnowledgeCitationsCheckInput
     from server.knowledge.api.models_grep import KnowledgeGrepInput
     from server.knowledge.app.citations import handle_knowledge_citations_check
@@ -451,9 +461,7 @@ async def test_a_removed_document_leaves_every_read_at_once() -> None:
     before = await reads(int(out.revision))
     await _remove(org, ns, uri)
     after = await reads(int(out.revision))
-    # Under the Postgres authority a read's scan slot is released by a task sent after it
-    # answers: it lands before `stores` closes the pool, not during that close.
-    assert await background.drain_task_sets(timeout_s=10)
+    await _scan_slots_released()
     assert all(before.values()), before
     assert not any(after.values()), after
 
@@ -578,9 +586,7 @@ async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
     through the rebuilt index finds that document and not the purged one."""
     from server.core import request_work
     from server.core.vectors.index import domain as vi
-    from server.core.vectors.index import state as index_state
     from server.knowledge.app.knowledge_search import handle_knowledge_search
-    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
     from tests.integration import _vector_index
 
     org, ns = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}"
@@ -642,6 +648,8 @@ async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
     rebuilt = await _vector_index.build_until_ready(org, ns, model=model)
     assert rebuilt.build == vi.READY
     assert copies(uri) == 0 and copies(kept) > 0
-    index_state.forget(DOCUMENT_INDEX, org)  # read the state the rebuild wrote
-    assert (await through_the_index(kept_text))[:1] == [kept]
-    assert uri not in await through_the_index(purged_text)
+    kept_hits = await through_the_index(kept_text)
+    purged_hits = await through_the_index(purged_text)
+    await _scan_slots_released()
+    assert kept_hits[:1] == [kept]
+    assert uri not in purged_hits
