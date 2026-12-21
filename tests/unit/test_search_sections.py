@@ -169,6 +169,35 @@ async def test_a_section_reads_what_is_left_of_its_deadline(
     assert results[0].value == NO_DEADLINE.left()
 
 
+async def test_a_section_s_cut_is_declared_as_one_that_moves(
+    registry: Callable[..., None],
+) -> None:
+    """A section and a section's last step run under a cut that moves out while another
+    call is a provider wait (`BudgetDeadline`), declared as one (`cut_deadline.cut_by`), so
+    it bounds the local reranker's wait for its slot but not the inference it would run
+    after the wait: fails when either declares a fixed cut (`cut_deadline.fixed_at`)."""
+
+    async def fixed() -> float:
+        return cut_deadline.fixed_at()
+
+    registry(_Stub("memory", fixed))
+    results = await run_sections(section_plan("memory"), _At(5.0))
+    assert results[0].value == math.inf
+    seen: list[float] = []
+
+    async def step() -> SectionResult:
+        seen.append(cut_deadline.fixed_at())
+        return SectionResult(
+            "knowledge", {"results": []}, LegCoverage(leg="knowledge", state="searched")
+        )
+
+    first = SectionResult(
+        "knowledge", {"results": []}, LegCoverage(leg="knowledge", state="searched")
+    )
+    await sections.finish_section(first, step, _At(5))
+    assert seen == [math.inf]
+
+
 async def test_a_failed_section_is_unavailable_with_its_code(
     registry: Callable[..., None],
 ) -> None:

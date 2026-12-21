@@ -87,6 +87,7 @@ The namespace's policy rules and the enforcement mode.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `include_disabled` | `bool` | `True` | False leaves out rules with `enabled` false; deleted rules never appear. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -111,6 +112,7 @@ Create or replace a namespace history-policy rule (effect, actions, condition).
 | `enabled` | `bool` | `True` | False keeps the rule stored but skips it at evaluation. |
 | `mode` | `Literal['inherit', 'shadow', 'enforce']` | `'inherit'` | Per-rule enforcement: inherit the deployment's LOOM_POLICY_MODE, or override — shadow (record only, even when the deployment enforces) / enforce (block, even when it only shadows). |
 | `created_by` | `str` | `''` | Author recorded only when the call has no authenticated principal to stamp. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

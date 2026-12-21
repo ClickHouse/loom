@@ -60,6 +60,7 @@ from server.auth.context import current_auth_var  # noqa: E402
 from server.code.app import common as code_common  # noqa: E402
 from server.settings import settings  # noqa: E402
 from tests import _loop_state  # noqa: E402
+from tests._per_item_scope import handlers_run_as_a_read  # noqa: E402, F401 — a fixture
 
 if TYPE_CHECKING:
     from server.clients.upstream_draw import DrawScope
@@ -202,6 +203,25 @@ def _decision_links_closed() -> Iterator[None]:
     decision_gate.links_open = closed  # type: ignore[assignment]
     yield
     decision_gate.links_open = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _link_writers_closed() -> Iterator[None]:
+    """The link writers' gate reads closed and no link row may exist, with no fleet
+    read: a document write stores no link, alias or derivation record, and a deletion,
+    a source's removal or a move reads no link table. A test of the link writers opens
+    them with `monkeypatch.setattr(item_links_write, "links_open" | "may_hold_rows",
+    ...)`. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import item_links_write
+
+    async def closed() -> bool:
+        return False
+
+    real = item_links_write.links_open, item_links_write.may_hold_rows
+    item_links_write.links_open = closed  # type: ignore[assignment]
+    item_links_write.may_hold_rows = closed  # type: ignore[assignment]
+    yield
+    item_links_write.links_open, item_links_write.may_hold_rows = real  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)

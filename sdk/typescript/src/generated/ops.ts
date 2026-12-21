@@ -93,6 +93,7 @@ export interface AssistantAskInput {
   question: string;
   /** Earlier turns of the conversation, oldest first, at most 50; empty by default. Loom stores none. */
   history?: AssistantMessage[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface AssistantCitation {
@@ -210,6 +211,7 @@ export interface BlacklistListInput {
   namespace: string;
   scope?: "namespace" | "org" | "global" | null;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface BlacklistRow {
@@ -355,6 +357,7 @@ export interface CodeAgentUseInput {
   since_days?: number;
   /** Report one client id only. */
   client?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface AgentUseRow {
@@ -473,6 +476,7 @@ export interface CodeAskInput {
   rerank?: string;
   no_cache?: boolean;
   token_budget?: number | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeAskOutput {
@@ -509,6 +513,7 @@ export interface CodeBackportGapInput {
   max_symbols?: number;
   exact?: boolean;
   history?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeBackportGapOutput {
@@ -541,6 +546,7 @@ export interface CodeBackportGapsInput {
   wanted_only?: boolean;
   days?: number;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeBackportGapsOutput {
@@ -584,6 +590,7 @@ export interface CodeBisectCandidatesInput {
   rescan?: boolean;
   limit?: number;
   marks?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeBisectCandidatesOutput {
@@ -645,6 +652,7 @@ export interface CodeBlameRangeInput {
   stage?: "introduced" | "last_touched";
   /** what misbehaves, in words: a candidate whose linked issue or title names them ranks first */
   mentions?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeBlameRangeOutput {
@@ -685,6 +693,7 @@ export interface CodeBranchDiffInput {
   overlaps?: boolean;
   /** At most this many rows in each list of the answer (1..500). */
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface BranchDiffSide {
@@ -788,6 +797,7 @@ export interface CodeCallersInput {
   pr_number?: number;
   edge_kinds?: string[];
   repo_group?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeLesson {
@@ -965,6 +975,7 @@ export interface CodeCatchUpInput {
   /** true only when the person asks to mark the area as read */
   remember?: boolean;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CatchUpCoverage {
@@ -1172,6 +1183,7 @@ export interface CodeChangedPathsInput {
   base_commit: string;
   /** The indexed commit to compare with; '' = the namespace's indexed head. */
   as_of?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeChangedPathsOutput {
@@ -1197,6 +1209,7 @@ export interface CodeContextPackInput {
   task?: string;
   token_budget?: number;
   sections?: Array<"symbols" | "co_change" | "tests" | "reviews" | "prs" | "qa" | "files">;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeContextPackOutput {
@@ -1220,6 +1233,7 @@ export interface CodeContextPacksInput {
   limit?: number;
   offset?: number;
   pr_number?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeContextPackRow {
@@ -1249,6 +1263,7 @@ export interface CodeConventionsInput {
   files?: string[];
   diff?: string;
   rules?: string[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeConventionsOutput {
@@ -1367,6 +1382,7 @@ export interface CodeCoverageWatchInput {
   commit: string;
   /** Task inbox that receives the code.coverage.ready event; the caller must be a writer on its owner namespace. */
   inbox: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeCommitCoverage {
@@ -1415,6 +1431,7 @@ export interface CodeCoverageClaimInput {
   path?: string;
   setting?: string;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeCoverageClaimOutput {
@@ -1462,6 +1479,7 @@ export interface CodeDiagramInput {
   max_nodes?: number;
   /** The most edges drawn (default 120). */
   max_edges?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface DiagramNode {
@@ -1510,6 +1528,7 @@ export interface CodeDraftDocInput {
   again?: boolean;
   /** Draft over a published document people edited since its last draft; acts on every document of the call, so send it for one path. */
   replace_edits?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface DraftDocRow {
@@ -1556,6 +1575,7 @@ export interface CodeDraftTargetsInput {
   repo: string;
   /** The file viewed, from the repository root, as the code index names it. */
   path: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface DraftTarget {
@@ -1597,6 +1617,7 @@ export interface CodeEditContextInput {
   at_commit?: string;
   diff?: string;
   token_budget?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeUnit {
@@ -1711,6 +1732,7 @@ export interface CodeEnclosingInput {
   neighbours?: boolean | null;
   /** Maximum callers and callees per function; default five. */
   neighbour_k?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeEnclosingOutput {
@@ -1741,6 +1763,7 @@ export interface CodeExamplesInput {
   name?: string;
   symbol_id?: string;
   top_k?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeExamplesOutput {
@@ -1759,6 +1782,7 @@ export interface CodeFilesInput {
   stem?: string;
   path_prefix?: string;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeFilesOutput {
@@ -1780,6 +1804,7 @@ export interface CodeFirstBuildInput {
   consumer?: string;
   sha?: string;
   pr_number?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeFirstBuildOutput {
@@ -1854,6 +1879,7 @@ export interface CodeGrepInput {
   /** Lead with the callers through overrides, test coverage and changing PRs of the enclosing definition the pattern names, else the first such one; default true. */
   lead?: boolean;
   at_commit?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface RelatedGrepEvidence {
@@ -1929,6 +1955,7 @@ export interface CodeHistoryInput {
   offset?: number;
   /** review comments per PR row on the queried file (0 = none) */
   reviews_per_pr?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeHistoryOutput {
@@ -1989,6 +2016,7 @@ export interface CodeImpactInput {
   new_side_sha?: string;
   touched_ids?: boolean;
   repo_group?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeImpactOutput {
@@ -2029,6 +2057,7 @@ export interface CodeIndexErrorsInput {
   user_id?: string;
   consumer?: string;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeIndexErrorRow {
@@ -2057,6 +2086,7 @@ export interface CodeIndexStatusInput {
   paths?: string[];
   /** Compact answer without state/op catalogue/workers. Default: on over MCP and when `commit` is set; pass false for the full answer. */
   brief?: boolean | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeCompilerTier {
@@ -2164,6 +2194,7 @@ export interface CodeMapInput {
   consumer?: string;
   token_budget?: number;
   module_prefix?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeMapOutput {
@@ -2204,6 +2235,7 @@ export interface CodeOutlineInput {
   path: string;
   kinds?: string[];
   token_budget?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeOutlineOutput {
@@ -2236,6 +2268,7 @@ export interface CodePathGuardsInput {
   to_symbol: string;
   mentions?: string;
   depth?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodePathGuardsOutput {
@@ -2329,6 +2362,7 @@ export interface CodePrCheckInput {
   issues?: number[];
   pr_number?: number;
   top_k?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodePrCheckOutput {
@@ -2367,6 +2401,7 @@ export interface CodeReadInput {
   token_budget?: number | null;
   /** With prefix: token counts per child directory and whether the bundle fits, no source. */
   count_only?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeReadRange {
@@ -2443,6 +2478,7 @@ export interface CodeRecentCommitsInput {
   user_id?: string;
   consumer?: string;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeRecentCommitRow {
@@ -2509,6 +2545,7 @@ export interface CodeRenamePlanInput {
   offset?: number;
   /** `patch`: every page's diff in one `diff`, unpaged (HTTP and the CLI). */
   format?: "json" | "patch";
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface RenameTarget {
@@ -2720,6 +2757,7 @@ export interface CodeRepoSetDocumentsInput {
   description?: string | null;
   tags?: string[] | null;
   item_descriptions?: Record<string, string> | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface SourceCardSummary {
@@ -2841,6 +2879,7 @@ export interface CodeRepoGroupListInput {
   reply_chars?: number | null;
   org?: string;
   member?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface RepoGroup {
@@ -2866,6 +2905,7 @@ export interface CodeRepoGroupSetInput {
   members: string[];
   description?: string;
   if_version?: number | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeRepoGroupSetOutput {
@@ -2885,6 +2925,7 @@ export interface CodeReposInput {
   repo?: string;
   repos?: string[];
   fields?: string[] | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeRepoSummary {
@@ -2992,6 +3033,7 @@ export interface CodeReviewBriefInput {
   open?: boolean;
   history_at_merge?: boolean;
   order?: "stored" | "reading";
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeReviewBriefOutput {
@@ -3107,6 +3149,7 @@ export interface CodeSearchInput {
   deadline_ms?: number | null;
   namespaces?: string[];
   repo_group?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeSearchOutput {
@@ -3160,6 +3203,7 @@ export interface CodeSessionTimelineInput {
   limit?: number;
   /** next_cursor of the previous page, sent with the same filters. */
   cursor?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TimelineStep {
@@ -3271,6 +3315,7 @@ export interface CodeSettingFactsInput {
   consumer?: string;
   name: string;
   history_limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeSettingFactsOutput {
@@ -3323,6 +3368,7 @@ export interface CodeSymbolInput {
   /** Lead with the first definition's callers through overrides, test coverage and changing PRs; default true. */
   lead?: boolean;
   at_commit?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeSymbolHistoryInput {
@@ -3336,6 +3382,7 @@ export interface CodeSymbolHistoryInput {
   symbol_id?: string;
   limit?: number;
   before?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeSymbolHistoryOutput {
@@ -3368,6 +3415,7 @@ export interface CodeTestGateInput {
   depth?: number;
   limit?: number;
   at_commit?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeTestGateOutput {
@@ -3405,6 +3453,7 @@ export interface CodeTestHomeInput {
   engine?: string;
   symbols?: string[];
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeTestHomeOutput {
@@ -3429,6 +3478,7 @@ export interface CodeTestsForInput {
   limit?: number;
   closest?: boolean;
   at_commit?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeTestsForOutput {
@@ -3456,6 +3506,7 @@ export interface CodeTraceInput {
   trace: string;
   max_frames?: number;
   token_budget?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeTraceOutput {
@@ -3476,6 +3527,7 @@ export interface CodeVerifyInput {
   subject: string;
   object?: string;
   depth?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeVerifyOutput {
@@ -3504,6 +3556,7 @@ export interface CodeVerifyCitationsInput {
   pr_number?: number;
   base_namespace?: string;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CodeVerifyCitationsOutput {
@@ -3538,6 +3591,7 @@ export interface CodeWhyInput {
   /** the commit the line numbers were read at; '' = the indexed head */
   at_commit?: string;
   limit_prs?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface WhyPr {
@@ -3672,6 +3726,7 @@ export interface CollectionListInput {
   include_document_counts?: boolean;
   /** The `next_cursor` of the previous page; none for the first. */
   cursor?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CollectionEntry {
@@ -3773,6 +3828,7 @@ export interface ConflictsAllowlistListInput {
   org: string;
   namespace: string;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface AllowlistRow {
@@ -3839,6 +3895,7 @@ export interface ConflictsListInput {
   fresh?: boolean;
   keys_only?: boolean;
   fields?: string[] | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ConflictRow {
@@ -3888,6 +3945,7 @@ export interface ConflictsProposeRevisionInput {
   namespace: string;
   memory_id: string;
   peer_id?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ConflictCandidateMemory {
@@ -4016,6 +4074,7 @@ export interface ContextFetchInput {
   limit?: number;
   pattern?: string;
   context_lines?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ContextFetchOutput {
@@ -4044,6 +4103,7 @@ export interface ContextOffloadInput {
   content_type?: string;
   summary?: string;
   ttl_seconds?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ContextOffloadOutput {
@@ -4095,6 +4155,7 @@ export interface ContextPackInput {
   vocabulary_seen?: string[];
   vocabulary_query?: string | null;
   vocabulary_manifest?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ContextBlock {
@@ -4398,6 +4459,15 @@ export interface VocabularyKey {
   alias?: string;
 }
 
+export interface Applied {
+  field: string;
+  requested: unknown;
+  served: unknown;
+  setting?: string | null;
+  reason?: string | null;
+  left_out?: number | null;
+}
+
 export interface ContextPackOutput {
   rendered: string;
   sections: Record<string, string>;
@@ -4424,6 +4494,7 @@ export interface ContextPackOutput {
   out_of_date?: OutOfDateSlot | null;
   coverage?: Coverage | null;
   vocabulary_manifest?: VocabularyManifest | null;
+  applied?: Applied[];
 }
 
 export interface ConversationAppendInput {
@@ -4515,6 +4586,7 @@ export interface ConversationGetInput {
   limit?: number;
   offset?: number;
   order?: "asc" | "desc";
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ConversationEntry {
@@ -4585,6 +4657,7 @@ export interface ConversationListInput {
   run_id?: string | null;
   limit?: number;
   cursor?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ConversationListOutput {
@@ -4602,6 +4675,7 @@ export interface ConversationListSavedMessagesInput {
   limit?: number;
   cursor?: string | null;
   fields?: string[] | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface SavedMessageHit {
@@ -4670,6 +4744,7 @@ export interface ConversationSearchInput {
   top_k?: number;
   namespace_scope?: "this" | "all_mine";
   lexical_weight?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ConversationHit {
@@ -4706,6 +4781,7 @@ export interface ConversationSearchSavedMessagesInput {
   top_k?: number;
   search_mode?: "hybrid" | "semantic" | "lexical";
   lexical_weight?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ConversationSearchSavedMessagesOutput {
@@ -4733,6 +4809,7 @@ export interface ConversationThreadsInput {
   limit?: number;
   offset?: number;
   fields?: string[] | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ConversationThreadSummary {
@@ -5016,6 +5093,7 @@ export interface CuratorStatusInput {
   limit?: number;
   memory_ids?: string[];
   candidate_ids?: string[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CuratorLastPass {
@@ -5268,6 +5346,7 @@ export interface DecisionOutcomeInput {
   realized_outcome: string;
   success?: boolean | null;
   agent?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface RestingDocumentOut {
@@ -5370,6 +5449,7 @@ export interface DecisionPrecedentsInput {
   top_k?: number;
   with_outcome_only?: boolean;
   namespaces?: string[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface DecisionPrecedentsOutput {
@@ -5402,6 +5482,7 @@ export interface DecisionRecordInput {
   source_resource_id?: string;
   answered_via?: string;
   supersedes?: string[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface NotLive {
@@ -5502,6 +5583,7 @@ export interface DecisionReviewQueueInput {
   include_quotes?: boolean;
   limit?: number;
   cursor?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface QueueRow {
@@ -5580,6 +5662,7 @@ export interface EntityDecideInput {
   dry_run?: boolean;
   allow_identifier_mismatch?: boolean;
   allow_unknown?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface DecisionView {
@@ -5664,6 +5747,7 @@ export interface EntityHistoryInput {
   only?: "decisions" | "automatic_joins" | "upgrade_separated" | "matches" | null;
   limit?: number;
   cursor?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface EntityView {
@@ -5739,6 +5823,7 @@ export interface ErasureExportInput {
   /** Include tombstoned memory and conversation rows. Default True: subject has the right to know what was held about them, even if pending deletion. */
   include_tombstoned?: boolean;
   section_limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ErasureExportSection {
@@ -5893,6 +5978,7 @@ export interface ErasureSpeakerPreviewInput {
   earlier?: Record<string, Record<string, string[]>>;
   /** Per namespace and address of an earlier answer, its revision; a document still at it is not reported as changed. Default {}; at most 2,000 a namespace. */
   earlier_revisions?: Record<string, Record<string, number>>;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface SpeakerPreviewNamespace {
@@ -6146,6 +6232,7 @@ export interface ExperimentRecordInput {
   status: "planned" | "done";
   tests?: TestedHypothesis[];
   evidence_refs?: string[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface StatusSet {
@@ -6242,6 +6329,7 @@ export interface FactsListInput {
   min_co_occur?: number;
   as_of?: string | null;
   provenance?: Array<"extracted" | "inferred" | "facet"> | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface FactRow {
@@ -6301,6 +6389,7 @@ export interface FactsPathInput {
   as_of?: string | null;
   relations?: string[];
   labeled?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface PathEdge {
@@ -6332,6 +6421,7 @@ export interface FactsRelatedInput {
   entity: string;
   top_k?: number;
   as_of?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface RelatedEntity {
@@ -6364,6 +6454,7 @@ export interface FactsTraverseInput {
   hub_share?: number | null;
   rank_by?: "co_occur" | "specificity" | "cosine" | null;
   closure?: "out" | "in" | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TraversalNode {
@@ -6639,6 +6730,7 @@ export interface HypothesisRecordInput {
   refutation_criterion?: string;
   rationale?: string;
   status?: "open" | "supported" | "refuted" | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface HypothesisRecordOutput {
@@ -6665,6 +6757,7 @@ export interface InboxListInput {
   agent?: string;
   mine_everywhere?: boolean;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface InboxPayload {
@@ -6773,6 +6866,7 @@ export interface InboxRegisterInput {
   webhook_url?: string;
   webhook_secret_ref?: string;
   if_match_version?: number | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface InboxRegisterOutput {
@@ -6814,6 +6908,7 @@ export interface InsightsQueryInput {
   sql: string;
   /** Rows to return at most (default 100); the deployment's cap (LOOM_CH_ANALYSIS_MAX_RESULT_ROWS) wins when lower. */
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface AnalysisColumn {
@@ -6857,6 +6952,7 @@ export interface InstanceBundleGetPartInput {
   transfer_id: string;
   /** The part's number: parts 0 to `parts` - 1 make the bundle's tar. */
   seq: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface InstanceBundleGetPartOutput {
@@ -7009,6 +7105,7 @@ export interface KnowledgeAddInput {
   decisions?: string[];
   change_note?: string;
   expected_draft_sha256?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface DocumentCurrent {
@@ -7122,6 +7219,7 @@ export interface KnowledgeBulkAddInput {
   session_id?: string;
   source_class?: string | null;
   replace?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeBulkEntryResult {
@@ -7204,14 +7302,7 @@ export interface KnowledgeCatalogInput {
   include_items?: boolean;
   lint?: boolean;
   cursor?: string | null;
-}
-
-export interface Applied {
-  field: string;
-  requested: unknown;
-  served: unknown;
-  setting?: string | null;
-  reason?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface Cut {
@@ -7256,6 +7347,7 @@ export interface CatalogCard {
   probe?: ProbeView | null;
   missing_fields?: string[];
   rate?: KnowledgeSourceRate | null;
+  cost_30d?: CostView | null;
   continued?: boolean;
 }
 
@@ -7344,6 +7436,13 @@ export interface KnowledgeSourceRate {
   rate_limited_24h?: number;
 }
 
+export interface CostView {
+  embedding_usd: number;
+  extraction_usd: number;
+  includes_mirrors: boolean;
+  window_days?: number;
+}
+
 export interface PushedSet {
   namespace: string;
   tag: string;
@@ -7397,6 +7496,7 @@ export interface KnowledgeCitationsCheckInput {
   citations: Citation[];
   /** List every turn a found quote of a meeting or chat covers, up to 20, instead of the first and last; default false. */
   include_turns?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CitationAnswer {
@@ -7429,6 +7529,7 @@ export interface KnowledgeCorrectionsApplyInput {
   correction_id: string;
   /** The plan_sha256 knowledge.corrections.get served with the plan you read. */
   approved_sha256: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface Correction {
@@ -7694,6 +7795,7 @@ export interface KnowledgeCorrectionsCancelInput {
   correction_id: string;
   /** Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. */
   reason: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeCorrectionsCancelOutput {
@@ -7732,6 +7834,7 @@ export interface KnowledgeCorrectionsCheckpointInput {
   /** References to what the stage produced, in the form of inspected; stored as given and never read. */
   outputs?: string[];
   cost?: CorrectionStageCost;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeCorrectionsCheckpointOutput {
@@ -7782,6 +7885,7 @@ export interface KnowledgeCorrectionsCloseInput {
   reason: string;
   /** With result awaiting_review, and only then: 1 to 10 changes, citing at most 50 quotes in all. */
   plan?: CorrectionPlanItem[] | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeCorrectionsCloseOutput {
@@ -7792,6 +7896,7 @@ export interface KnowledgeCorrectionsGetInput {
   org: string;
   namespace: string;
   correction_id: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeCorrectionsGetOutput {
@@ -7814,6 +7919,7 @@ export interface KnowledgeCorrectionsListInput {
   limit?: number;
   /** The next_cursor of the page before, for the same org and namespace. */
   cursor?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CorrectionListItem {
@@ -7854,6 +7960,7 @@ export interface KnowledgeCorrectionsOpenInput {
   limits?: CorrectionLimits;
   /** The run that investigates; '-' and the empty string both mean no run. */
   run_id?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeCorrectionsOpenOutput {
@@ -7871,6 +7978,7 @@ export interface KnowledgeCoveringInput {
   repo: string;
   namespaces?: string[];
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CoveringRow {
@@ -8046,6 +8154,7 @@ export interface KnowledgeDatasetApproveInput {
   dataset_id: string;
   snapshot_id: string;
   columns?: Record<string, "string" | "number" | "bool" | "date" | "datetime" | "time" | "duration">;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface DatasetOut {
@@ -8102,6 +8211,7 @@ export interface KnowledgeDatasetGetInput {
   source_uri: string;
   dataset_id?: string;
   sample_rows?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeDatasetGetOutput {
@@ -8115,6 +8225,7 @@ export interface KnowledgeDedupListInput {
   namespace: string;
   limit?: number;
   include_chunk_clusters?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeDocCluster {
@@ -8156,6 +8267,7 @@ export interface KnowledgeDeleteInput {
   namespace: string;
   source_uri: string;
   expected_revision?: number | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeDeleteOutput {
@@ -8179,6 +8291,7 @@ export interface KnowledgeDraftDecideInput {
   approved_sha256?: string;
   note?: string;
   client_channel?: "dashboard" | "cli" | "cli_unattended" | "http";
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface DraftOut {
@@ -8292,6 +8405,7 @@ export interface KnowledgeGapsListInput {
   namespace: string;
   /** Gaps to return, at most; default 50. */
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeGap {
@@ -8338,6 +8452,7 @@ export interface KnowledgeGetInput {
   turns_cursor?: string | null;
   draft?: "mine" | null;
   draft_id?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TextRange {
@@ -8495,6 +8610,7 @@ export interface KnowledgeGrepInput {
   limit?: number;
   cursor?: string | null;
   include_hidden?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface GrepLine {
@@ -8593,6 +8709,7 @@ export interface KnowledgeIngestStatusInput {
   org: string;
   namespace: string;
   ingestion_id: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeIngestMediaStatus {
@@ -8642,6 +8759,7 @@ export interface KnowledgeInspectInput {
   section_budget_bytes?: number;
   check_texts?: CheckTextIn[];
   decisions_of?: string[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface DocumentTotals {
@@ -9095,6 +9213,7 @@ export interface KnowledgeLegalHoldGetInput {
   if_removed?: HoldTargetInput[];
   limit?: number;
   cursor?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface Hold {
@@ -9164,6 +9283,7 @@ export interface KnowledgeLegalHoldListInput {
   include_released?: boolean;
   limit?: number;
   cursor?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeLegalHoldListOutput {
@@ -9179,6 +9299,7 @@ export interface KnowledgeLegalHoldPlaceInput {
   reason: string;
   targets: HoldTargetInput[];
   dry_run?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeLegalHoldPlaceOutput {
@@ -9193,6 +9314,7 @@ export interface KnowledgeLegalHoldReleaseInput {
   dry_run?: boolean;
   confirm?: string;
   preview_sha256?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface WouldRun {
@@ -9235,6 +9357,7 @@ export interface KnowledgeLegalHoldUpdateInput {
   dry_run?: boolean;
   confirm?: string;
   preview_sha256?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeLegalHoldUpdateOutput {
@@ -9273,6 +9396,7 @@ export interface KnowledgeListInput {
   holds_hidden_text?: boolean;
   hidden_not_checked?: boolean;
   deleted_only?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeListEntry {
@@ -9368,6 +9492,7 @@ export interface KnowledgeOutlineInput {
   section_path?: string[];
   include_children?: boolean;
   include_hidden?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface OutlineEntry {
@@ -9461,6 +9586,7 @@ export interface KnowledgeQueryInput {
   select?: QueryColumn[];
   order_by?: QueryOrder[];
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface QueryResultColumn {
@@ -9584,6 +9710,7 @@ export interface KnowledgeReportsGetInput {
   org: string;
   namespace: string;
   report_id: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeReportDetail {
@@ -9690,6 +9817,7 @@ export interface KnowledgeReportsListInput {
   /** ["target"] answers `targets`, one row for each reported revision with its counts, in place of `reports`. Default: the reports. */
   group_by?: "target"[];
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeReport {
@@ -10054,6 +10182,7 @@ export interface KnowledgeSearchInput {
   coverage?: "summary" | "full";
   lifecycle?: "include" | "down_rank" | "exclude_archived";
   include_hidden?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface SearchHit {
@@ -10327,6 +10456,7 @@ export interface KnowledgeSourceAddInput {
   discover_org_wide?: boolean | null;
   /** Probe and write nothing. */
   dry_run?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeSourceCrawlProof {
@@ -10404,6 +10534,7 @@ export interface KnowledgeSourceCheckInput {
   namespace: string;
   /** The source name. */
   name: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeSourceCheckOutput {
@@ -10461,6 +10592,7 @@ export interface KnowledgeSourceHeldInput {
   confirm?: string;
   /** `next_cursor` of the previous list answer. */
   cursor?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface HeldItemOut {
@@ -10614,6 +10746,7 @@ export interface KnowledgeSourceInspectInput {
   namespace: string;
   /** The source name. */
   name: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeSourceSync {
@@ -10679,6 +10812,16 @@ export interface KnowledgeSourceSync {
   secrets_held?: number;
   /** The documents the last sync pass did not write because they hold a credential-shaped value and the source's secret policy is `refuse`; each is given up on its r */
   documents_refused?: number;
+  /** The link rows the last sync pass's writes stored: new links and links whose relation, attributes, validity or authority changed. */
+  links_written?: number;
+  /** The links the last sync pass tombstoned: no longer stated by their item, or their item went. */
+  links_retracted?: number;
+  /** The links the last sync pass did not store because an attribute, an address or the validity was not of its type, or their asserter was outside the writer's clas */
+  links_invalid?: number;
+  /** The links the last sync pass did not store because their item already states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links; strong links are kept first. */
+  links_capped?: number;
+  /** The links the last sync pass did not store because the namespace's relation registry refused them, by reason: relation_unknown, relation_retired, endpoint_type  */
+  links_refused?: Record<string, number>;
   skipped?: number;
   error?: string;
   /** The files whose write a required regression suite holds, by address, at most 20: each with the suite, its revision, the state and counts of the file's text unde */
@@ -11003,6 +11146,7 @@ export interface KnowledgeSourceListInput {
   org: string;
   /** The namespace the sources live in. */
   namespace: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeSourceEntry {
@@ -11170,6 +11314,7 @@ export interface KnowledgeSourceLiveInput {
   name: string;
   /** Exact selected resource identifier returned by source setup. */
   resource_id: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeSourceLiveDocument {
@@ -11313,6 +11458,7 @@ export interface KnowledgeSourceRotateInput {
   name: string;
   /** The replacement credential, of the same form as add's; stored encrypted, never returned. */
   credential: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeSourceRotateOutput {
@@ -11430,6 +11576,7 @@ export interface KnowledgeSourceSetRulesInput {
   preview_sha256?: string;
   /** The id of a rule's pending change: removes that rule and deletes nothing; send it alone. */
   cancel_pending?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface RulePreview {
@@ -11587,6 +11734,7 @@ export interface KnowledgeSourceUpdateInput {
   secret_allow_patterns?: string[] | null;
   /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search a */
   discover_org_wide?: boolean | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -12375,6 +12523,7 @@ export interface KnowledgeSourceWorkerResourcesInput {
   query?: string;
   /** The previous answer's `next_cursor`, sent with the same query; omit for the first page. */
   cursor?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface WorkerResourceChoice {
@@ -12452,6 +12601,7 @@ export interface KnowledgeSuitesGetInput {
   namespace: string;
   suite: string;
   revision?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface SuiteCase {
@@ -12612,6 +12762,7 @@ export interface KnowledgeSynthesizeInput {
   max_windows?: number;
   include_turns?: boolean;
   include_hidden?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CitedChunk {
@@ -12690,6 +12841,7 @@ export interface KnowledgeUpdateMetadataInput {
   client_channel?: "dashboard" | "cli" | "cli_unattended" | "http";
   hidden_visible?: string[] | "all_current" | null;
   protected?: boolean | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ConfirmResultOut {
@@ -12749,6 +12901,7 @@ export interface KnowledgeUpsertInput {
   decisions?: string[];
   change_note?: string;
   expected_draft_sha256?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeUpsertOutput {
@@ -12872,6 +13025,7 @@ export interface LearningsListInput {
   status?: "pending" | "promoted" | "rejected" | null;
   limit?: number;
   source_kind?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface LearningEntry {
@@ -12989,6 +13143,7 @@ export interface LiveQueryInput {
   handle_ttl_s?: number | null;
   deadline_ms?: number | null;
   max_age_s?: number | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface LiveCallResult {
@@ -13127,6 +13282,7 @@ export interface LiveSourceAddInput {
   required_filters?: Record<string, string> | null;
   /** Let readers run read-only SQL on the source; left out keeps the stored value, null turns it off. */
   ad_hoc_sql?: boolean | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface LiveOperationCard {
@@ -13210,6 +13366,7 @@ export interface LiveSourceApproveInput {
   name: string;
   /** The pending spec's digest, as live.source.set_spec answered it. */
   digest: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface LiveSourceCheckInput {
@@ -13217,6 +13374,7 @@ export interface LiveSourceCheckInput {
   namespace: string;
   /** The source's name in the namespace. */
   name: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface LiveSourceListInput {
@@ -13226,6 +13384,7 @@ export interface LiveSourceListInput {
   namespace: string;
   /** Sources to return, at most; default 50. */
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface LiveSourceListOutput {
@@ -13257,6 +13416,7 @@ export interface LiveSourceRotateInput {
   credential: string;
   /** Another database user to log in as; default the stored one. */
   login?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface LiveSourceSetSpecInput {
@@ -13322,6 +13482,7 @@ export interface MemoryAggregateInput {
   group_by?: string[];
   filter?: Record<string, string>;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface AggregateRow {
@@ -13375,6 +13536,7 @@ export interface MemoryAppendBatchInput {
   session_id?: string;
   run_id?: string;
   entries: AppendBatchEntry[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface BulkSetResult {
@@ -13635,6 +13797,7 @@ export interface MemoryAskInput {
   recent_messages?: RecentMessage[];
   observation_date?: string;
   gh_items_fallback?: boolean | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemorySearchHit {
@@ -13813,6 +13976,7 @@ export interface MemoryAutoRetirementsInput {
   since?: string | null;
   limit?: number;
   cursor?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryAutoRetirement {
@@ -13851,6 +14015,7 @@ export interface MemoryBacklinksInput {
   run_id?: string;
   memory_key: string;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface BacklinkVersion {
@@ -13900,6 +14065,7 @@ export interface MemoryBriefInput {
   query: string;
   top_k?: number;
   tags?: string[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface BriefEvidence {
@@ -13939,6 +14105,7 @@ export interface MemoryBulkGetInput {
   /** World time: answer what held on that date. */
   as_of?: string | null;
   stated_dates_only?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryGetOutput {
@@ -14164,6 +14331,7 @@ export interface MemoryBulkSetInput {
   entries: BulkSetEntry[];
   contextualize?: boolean;
   detect_updates?: boolean | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryChainInput {
@@ -14173,6 +14341,7 @@ export interface MemoryChainInput {
   memory_key: string;
   direction?: "why" | "impact" | "both";
   depth?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ChainNode {
@@ -14249,6 +14418,7 @@ export interface MemoryChangesInput {
   kinds?: Array<"added" | "revised" | "retired" | "deleted" | "restored">;
   limit?: number;
   cursor?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryChange {
@@ -14309,6 +14479,7 @@ export interface MemoryConsolidateInput {
   min_age_seconds?: number;
   /** True previews: one model call per cluster, no memory written and no consolidation run recorded; a merging call asks the model again, so its merges can differ. */
   dry_run?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryConsolidateResult {
@@ -14641,6 +14812,7 @@ export interface MemoryDefinitionsDisputesInput {
   org: string;
   namespace: string;
   term?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface DefinitionDispute {
@@ -14706,6 +14878,7 @@ export interface MemoryDefinitionsListInput {
   org: string;
   namespace: string;
   known_as_of?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface DefinitionEntry {
@@ -14782,6 +14955,7 @@ export interface MemoryDemonstrateInput {
   namespace_scope?: "this" | "all_mine";
   min_margin?: number;
   max_block_chars?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface DemonstrationRow {
@@ -14826,6 +15000,7 @@ export interface MemoryDigestsInput {
   session_id?: string;
   run_id?: string;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface DigestRow {
@@ -14854,6 +15029,7 @@ export interface MemoryEvidenceInput {
   /** The memory whose evidence to list. */
   memory_key: string;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryEvidenceItem {
@@ -14897,6 +15073,7 @@ export interface MemoryExportEvidenceInput {
   cursor?: string;
   include_high?: boolean;
   own?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface EvidenceChunk {
@@ -15042,6 +15219,7 @@ export interface MemoryForFileInput {
   include_documents?: boolean;
   document_token_budget?: number;
   session_document_tokens?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryForFileHit {
@@ -15214,6 +15392,7 @@ export interface MemoryGetInput {
   follow?: boolean;
   include_reviews?: boolean;
   include_shared?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryGetByIdInput {
@@ -15227,6 +15406,7 @@ export interface MemoryGetByIdInput {
   stated_dates_only?: boolean;
   omit_high_value?: boolean;
   include_reviews?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryGetByIdOutput {
@@ -15301,6 +15481,7 @@ export interface MemoryHealthInput {
   top_k?: number;
   events_only?: boolean;
   correction_weeks?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryHealthTypeRow {
@@ -15420,6 +15601,7 @@ export interface MemoryHistoryInput {
   since?: string | null;
   until?: string | null;
   cursor?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryHistoryRow {
@@ -15519,6 +15701,7 @@ export interface MemoryImportCuratedInput {
   source_uri?: string;
   heading_level?: number;
   extra_tags?: string[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryImportCuratedRow {
@@ -15567,6 +15750,7 @@ export interface MemoryInspectInput {
   id: string;
   sample_limit?: number;
   window_seconds?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface InspectView {
@@ -15774,6 +15958,7 @@ export interface MemoryKeysInput {
   org: string;
   namespace: string;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryKeyRef {
@@ -15799,6 +15984,7 @@ export interface MemoryLineageInput {
   memory_key: string;
   scope?: "shared";
   candidate_match_window_s?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface LineageSupporter {
@@ -15921,6 +16107,7 @@ export interface MemoryListInput {
   undecided_only?: boolean;
   fields?: string[];
   known_version?: number | string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryListEntry {
@@ -16048,6 +16235,7 @@ export interface MemoryMoveInput {
   if_match_sha256?: string;
   /** Report what would happen — destination key, type, value preview, redirect or tombstone — without writing. */
   dry_run?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CarriedEdge {
@@ -16121,6 +16309,7 @@ export interface MemoryOutlineInput {
   sessions_limit?: number;
   hubs_limit?: number;
   communities_limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface OutlineSession {
@@ -16229,6 +16418,7 @@ export interface MemorySetInput {
   proposed?: boolean;
   /** With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. */
   citations?: Citation[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemorySetOutput {
@@ -16332,6 +16522,7 @@ export interface MemoryProposalsInput {
   mine?: boolean;
   offered_before?: string | null;
   corrected?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryProposal {
@@ -16432,6 +16623,7 @@ export interface MemoryProvenanceInput {
   run_id?: string;
   /** The memory to trace. */
   memory_key: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryProvenanceLink {
@@ -16487,6 +16679,7 @@ export interface MemoryRecallInput {
   offset?: number;
   max_chars?: number;
   read_scope?: "namespace" | "own_user" | "own_session";
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface RecallTurn {
@@ -16520,6 +16713,7 @@ export interface MemoryRecordConflictsInput {
   memory_key?: string;
   open_only?: boolean;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryRecordConflictRow {
@@ -16547,6 +16741,7 @@ export interface MemoryRecordHistoryInput {
   namespace: string;
   record_id: string;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryRecordRow {
@@ -16588,6 +16783,7 @@ export interface MemoryRecordQueryInput {
   as_of?: string | null;
   known_as_of?: string | null;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryRecordQueryOutput {
@@ -16614,6 +16810,7 @@ export interface MemoryRecordWriteInput {
   fields: Record<string, RecordFieldInput>;
   valid_at?: string | null;
   valid_to?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryRecordWriteOutput {
@@ -16687,6 +16884,7 @@ export interface MemoryRelatedInput {
   memory_key: string;
   top_k?: number;
   min_overlap?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryRelatedHit {
@@ -16835,6 +17033,7 @@ export interface MemorySearchInput {
   since?: string | null;
   until?: string | null;
   coverage?: "summary" | "full";
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemorySearchOutput {
@@ -16979,6 +17178,7 @@ export interface MemorySearchTraceInput {
   stated_dates_only?: boolean;
   since?: string | null;
   until?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface SearchTraceHit {
@@ -17011,6 +17211,7 @@ export interface MemorySearchTraceLogInput {
   agent?: string;
   run_id?: string;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface SearchTraceLogRow {
@@ -17044,6 +17245,7 @@ export interface MemorySetAsideInput {
   reason?: "priority" | "constraint" | "scope" | "premise" | "other" | null;
   note?: string;
   restore?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface SetAsideRow {
@@ -17105,6 +17307,7 @@ export interface MemorySetFromMessagesInput {
   pipeline_steps?: Array<Record<string, unknown>>;
   valid_at?: string | null;
   defer?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface RefusedFact {
@@ -17165,6 +17368,7 @@ export interface MemoryStackInput {
   knowledge_top_k?: number;
   seed_query?: string;
   procedure_limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface StackEntry {
@@ -17253,6 +17457,7 @@ export interface MemorySuggestionsInput {
   fresh?: boolean;
   limit?: number;
   cursor?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface Suggestion {
@@ -17324,6 +17529,7 @@ export interface MemoryTimelineInput {
   until?: string | null;
   top_k?: number;
   order?: "desc" | "asc";
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemoryTimelineEntry {
@@ -17528,6 +17734,7 @@ export interface MemoryUserCorrectionsListInput {
   include_dismissed?: boolean;
   limit?: number;
   offers_only?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface UserCorrectionEvent {
@@ -17629,6 +17836,7 @@ export interface MemorySchemaListInput {
   namespace: string;
   include_proposed?: boolean;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MemorySchemaSummary {
@@ -17823,6 +18031,7 @@ export interface NamespaceBrowseInput {
   limit?: number;
   include_closed?: boolean;
   kinds?: string[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface BrowseEntry {
@@ -17867,6 +18076,7 @@ export interface NamespaceConfirmOntologyInput {
   name: string;
   seen_commits: string[];
   note?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface OntologyRef {
@@ -17974,6 +18184,7 @@ export interface NamespaceGetInput {
   reply_chars?: number | null;
   org: string;
   namespace: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface NamespaceGetOutput {
@@ -18038,6 +18249,7 @@ export interface NamespaceGuideGetInput {
   namespace: string;
   revision?: number;
   known_as_of?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface NamespaceGuideGetOutput {
@@ -18058,6 +18270,7 @@ export interface NamespaceGuideHistoryInput {
   org: string;
   namespace: string;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface GuideRevision {
@@ -18080,6 +18293,7 @@ export interface NamespaceGuideSetInput {
   summary?: string | null;
   expected_revision: number;
   note?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface NamespaceGuideSetOutput {
@@ -18192,6 +18406,7 @@ export interface NamespaceListInput {
   tags?: string[];
   limit?: number;
   cursor?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface NamespaceEntry {
@@ -18244,6 +18459,7 @@ export interface NamespaceListCategoriesInput {
   reply_chars?: number | null;
   org: string;
   namespace: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CategoryEntry {
@@ -18262,6 +18478,7 @@ export interface NamespaceListMineInput {
   org: string;
   subject?: string | null;
   include_review_counts?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface MineEntry {
@@ -18306,6 +18523,7 @@ export interface NamespaceListOntologyInput {
   status?: "accepted" | "pending" | "tombstoned" | null;
   origin?: "seed" | "namespace" | null;
   names?: string[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface OntologyEntry {
@@ -18505,6 +18723,7 @@ export interface NamespaceRegisterOntologyInput {
   to_types?: string[] | null;
   attributes?: RelationAttributeIn[] | null;
   aliases?: string[] | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface NamespaceRegisterOntologyOutput {
@@ -18662,6 +18881,7 @@ export interface NamespaceSearchCategoriesInput {
   namespace: string;
   query: string;
   top_k?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CategoryHit {
@@ -18682,6 +18902,7 @@ export interface NamespaceSnapshotInput {
   namespace: string;
   include_embeddings?: boolean;
   include_audit_tail_n?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface NamespaceSummaryInput {
@@ -18690,6 +18911,7 @@ export interface NamespaceSummaryInput {
   namespace: string;
   top_entities_limit?: number;
   activity_seconds?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface NamespaceTypeCount {
@@ -18722,6 +18944,7 @@ export interface NamespaceTaxonomyInput {
   top_n_tags?: number;
   top_n_entities?: number;
   top_n_communities?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaxonomyEntry {
@@ -18765,6 +18988,7 @@ export interface NamespaceTryOntologyInput {
   repo?: string;
   seen?: string[];
   entry?: TryEntry | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TriedEntry {
@@ -18824,6 +19048,7 @@ export interface NamespaceTuneInput {
   sources?: Array<"memories" | "code">;
   max_code_proposals?: number;
   code_repos?: string[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TuneProposal {
@@ -18967,6 +19192,7 @@ export interface NamespaceValidateInput {
   embed_grace_seconds?: number;
   strict?: boolean;
   keys?: string[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface NamespaceValidateFinding {
@@ -19012,6 +19238,7 @@ export interface NamespaceWorklistInput {
   upstream_key?: string | null;
   count_only?: boolean;
   fresh?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface WorklistKind {
@@ -19142,6 +19369,7 @@ export interface ObserveRecordInput {
   action_type?: string;
   metadata?: Record<string, unknown>;
   observed_at?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ObserveRecordOutput {
@@ -19280,6 +19508,7 @@ export interface OpsProjectionFailuresListInput {
   projection?: string;
   status?: "active" | "resolved" | "abandoned" | "";
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ProjectionFailureRow {
@@ -19593,6 +19822,7 @@ export interface OrgListOutput {
 
 export interface OrgModelCallsInput {
   org: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface OrgModelCallsOutput {
@@ -19650,6 +19880,7 @@ export interface OrgSetModelCallsInput {
   enabled: boolean;
   reason?: string;
   locked?: boolean | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface OrgSetRetentionInput {
@@ -19874,6 +20105,7 @@ export interface PolicyListInput {
   org: string;
   namespace: string;
   include_disabled?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface PolicyRuleOut {
@@ -19908,6 +20140,7 @@ export interface PolicySetInput {
   enabled?: boolean;
   mode?: "inherit" | "shadow" | "enforce";
   created_by?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface PolicySetOutput {
@@ -19955,6 +20188,7 @@ export interface ProcedureEvolveInput {
   strike_limit?: number | null;
   gate_cost_tolerance?: number;
   gate_cost_min_samples?: number | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ProcedureEvolveOutput {
@@ -19992,6 +20226,7 @@ export interface ProcedureForkInput {
   memory_key: string;
   new_name?: string;
   reason?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ProcedureForkOutput {
@@ -20012,6 +20247,7 @@ export interface ProcedureListInput {
   prefix?: string;
   tags?: string[];
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ProcedureSummary {
@@ -20039,6 +20275,7 @@ export interface ProcedureLocateInput {
   hops?: number;
   include_notes?: boolean;
   max_notes?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ProcedureLocateOutput {
@@ -20077,6 +20314,7 @@ export interface ProcedureMatchInput {
   tool_boost?: number;
   utility_weight?: number | null;
   goal?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ProcedureMatch {
@@ -20145,6 +20383,7 @@ export interface ProcedureReviseInput {
   graph: Record<string, unknown>;
   reason?: string;
   force?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ProcedureReviseOutput {
@@ -20213,6 +20452,7 @@ export interface ProfileRenderInput {
   labels?: string[] | null;
   scope?: string;
   read_scope?: "namespace" | "own_user" | "own_session";
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ProfileRenderOutput {
@@ -20257,6 +20497,7 @@ export interface ProfileStructuredInput {
   session_id?: string;
   run_id?: string;
   read_scope?: "namespace" | "own_user";
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ProfileStructuredOutput {
@@ -20302,6 +20543,7 @@ export interface QuestionAnswerInput {
   choice: string;
   text?: string;
   note?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface QuestionAnswer {
@@ -20354,6 +20596,7 @@ export interface QuestionAskInput {
   question_id?: string;
   idempotency_key?: string;
   wait_seconds?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface QuestionPrecedent {
@@ -20402,6 +20645,7 @@ export interface RequirementRecordInput {
   source?: string;
   exception?: string;
   derived_from?: string[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface RequirementRecordOutput {
@@ -20438,6 +20682,7 @@ export interface RunActiveInput {
   closed_within_seconds?: number;
   stuck_idle_seconds?: number | null;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ActiveRun {
@@ -20752,6 +20997,7 @@ export interface RunGetInput {
   org: string;
   namespace: string;
   run_id: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface RunRow {
@@ -20950,6 +21196,7 @@ export interface RunIntentInput {
   summary?: string;
   source?: "edited" | "declared";
   subagent?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TrunkChange {
@@ -20983,6 +21230,7 @@ export interface RunListInput {
   served_key?: string;
   served_kind?: "memory" | "document" | "skill";
   fields?: string[] | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface RunListOutput {
@@ -21030,6 +21278,7 @@ export interface RunRelianceInput {
   namespaces?: string[];
   include_content?: boolean;
   keys?: string[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface RunRelianceItem {
@@ -21228,6 +21477,7 @@ export interface SearchQueryInput {
   sections?: Array<"memory" | "knowledge" | "profile" | "conversations" | "tracker"> | null;
   coverage?: "summary" | "full";
   lifecycle?: "include" | "down_rank" | "exclude_archived";
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface LiveSearchResults {
@@ -21332,6 +21582,7 @@ export interface SessionBriefGetInput {
   snapshot_id?: string;
   include_sections?: boolean;
   full?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface BriefSections {
@@ -21415,6 +21666,7 @@ export interface SessionBriefListInput {
   repo?: string;
   branch?: string;
   saved_within_days?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface SessionBriefSummary {
@@ -21477,6 +21729,7 @@ export interface SessionBriefSaveInput {
   event_cursor?: string;
   if_revision?: number | null;
   use_llm?: boolean | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface SessionBriefStats {
@@ -21520,6 +21773,7 @@ export interface SkillCheckInput {
   from_memories?: SkillMemoryRef[];
   name?: string;
   description?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface SkillNote {
@@ -21570,6 +21824,7 @@ export interface SkillDecideInput {
   approved_sha256?: string;
   note?: string;
   dry_run?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface SkillDecideOutput {
@@ -21606,6 +21861,7 @@ export interface SkillForkInput {
   name: string;
   expected_revision?: number;
   note?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface SkillCurrent {
@@ -21651,6 +21907,7 @@ export interface SkillGetInput {
   history?: boolean;
   known_as_of?: string | null;
   include_evidence?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface SkillBinding {
@@ -21752,6 +22009,7 @@ export interface SkillListInput {
   limit?: number;
   cursor?: string;
   count_only?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface SkillRow {
@@ -21791,6 +22049,7 @@ export interface SkillSaveInput {
   source?: SkillSource;
   source_class?: string | null;
   evidence?: SkillEvidence[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface SkillSaveOutput {
@@ -21863,6 +22122,7 @@ export interface StewardshipAssignInput {
   agent?: string;
   steward?: string | null;
   review_every_days?: number | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface StewardshipItem {
@@ -21904,6 +22164,7 @@ export interface StewardshipGetInput {
   target_kind: "memory" | "document" | "namespace";
   target_key?: string;
   agent?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface StewardshipReviewRow {
@@ -21931,6 +22192,7 @@ export interface StewardshipListInput {
   mine?: boolean;
   limit?: number;
   fields?: string[] | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface StewardshipCounts {
@@ -21956,6 +22218,7 @@ export interface StewardshipReviewInput {
   agent?: string;
   result: "confirmed" | "correction_requested" | "needs_evidence";
   if_match_sha256: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface StewardshipReviewOutput {
@@ -21970,6 +22233,7 @@ export interface TaskAcceptInput {
   priority?: number | null;
   constraints?: string | null;
   note?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskPayload {
@@ -22017,6 +22281,7 @@ export interface TaskBlockInput {
   fence: number;
   reason: string;
   blocked_on?: "sender" | "human" | "external";
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskReasonInput {
@@ -22026,6 +22291,7 @@ export interface TaskReasonInput {
   task_id: string;
   reason: string;
   fence?: number | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskClaimInput {
@@ -22034,6 +22300,7 @@ export interface TaskClaimInput {
   agent?: string;
   task_id: string;
   lease_seconds?: number | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskCompleteInput {
@@ -22044,6 +22311,7 @@ export interface TaskCompleteInput {
   fence: number;
   outcome?: Record<string, unknown>;
   note?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskCountsInput {
@@ -22053,6 +22321,7 @@ export interface TaskCountsInput {
   agent?: string;
   inbox?: string | null;
   question_namespaces?: string[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface InboxCount {
@@ -22094,6 +22363,7 @@ export interface TaskCreateInput {
   parent_task_id?: string | null;
   idempotency_key?: string;
   from_subject?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskCreateOutput {
@@ -22111,6 +22381,7 @@ export interface TaskDeferInput {
   fence: number;
   reason: string;
   resume_at?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskFailInput {
@@ -22121,6 +22392,7 @@ export interface TaskFailInput {
   fence: number;
   reason: string;
   outcome?: Record<string, unknown>;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskGetInput {
@@ -22129,6 +22401,7 @@ export interface TaskGetInput {
   namespace: string;
   agent?: string;
   task_id: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskGetOutput {
@@ -22143,6 +22416,7 @@ export interface TaskHeartbeatInput {
   task_id: string;
   fence: number;
   lease_seconds?: number | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskHistoryInput {
@@ -22152,6 +22426,7 @@ export interface TaskHistoryInput {
   agent?: string;
   task_id: string;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskEventPayload {
@@ -22191,6 +22466,7 @@ export interface TaskListInput {
   fields?: string[];
   newest_first?: boolean;
   for_me?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskListOutput {
@@ -22205,6 +22481,7 @@ export interface TaskProgressInput {
   task_id: string;
   fence: number;
   note: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskPullInput {
@@ -22217,6 +22494,7 @@ export interface TaskPullInput {
   wait_seconds?: number;
   lease_seconds?: number | null;
   status?: "todo" | "triage";
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskPullOutput {
@@ -22233,6 +22511,7 @@ export interface TaskReassignInput {
   task_id: string;
   to_inbox: string;
   reason: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskReassignOutput {
@@ -22246,6 +22525,7 @@ export interface TaskResumeInput {
   agent?: string;
   task_id: string;
   note?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskUnblockInput {
@@ -22254,6 +22534,7 @@ export interface TaskUnblockInput {
   agent?: string;
   task_id: string;
   note?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskUpdateInput {
@@ -22270,6 +22551,7 @@ export interface TaskUpdateInput {
   clear_deadline?: boolean;
   clear_not_before?: boolean;
   note?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskUpdateOutput {
@@ -22288,6 +22570,7 @@ export interface TaskUpdatesInput {
   limit?: number;
   wait_seconds?: number;
   from_subject?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TaskUpdatesOutput {
@@ -22304,6 +22587,7 @@ export interface TrackerAnswerInput {
   anchors?: Record<string, unknown>;
   limit?: number;
   explain_only?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TrackerAnswerOutput {
@@ -22337,6 +22621,7 @@ export interface TrackerComponentInput {
   namespace: string;
   component: string;
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TrackerComponentOutput {
@@ -22355,6 +22640,7 @@ export interface TrackerContractInput {
   database?: string;
   /** A tracker source whose readiness to report; empty reports declared inputs only. */
   source?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TemplateReadiness {
@@ -22409,6 +22695,7 @@ export interface TrackerDuplicateCheckInput {
   namespaces?: string[];
   related_prs?: boolean;
   rerank?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TrackerLegStatus {
@@ -22455,6 +22742,7 @@ export interface TrackerFlakyInput {
   limit?: number;
   include_signal?: boolean;
   window_days?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TrackerFlakyOutput {
@@ -22472,6 +22760,7 @@ export interface TrackerItemInput {
   org?: string;
   namespace: string;
   numbers: number[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TrackerItemOutput {
@@ -22488,6 +22777,7 @@ export interface TrackerLinksInput {
   pr_number?: number;
   limit?: number;
   include_record?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TrackerLinksOutput {
@@ -22505,6 +22795,7 @@ export interface TrackerReleaseInput {
   org?: string;
   namespace: string;
   version: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TrackerReleaseOutput {
@@ -22525,6 +22816,7 @@ export interface TrackerSimilarInput {
   kinds?: string[];
   top_k?: number;
   legs?: string[];
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TrackerSimilarOutput {
@@ -22760,6 +23052,7 @@ export interface TrackerTestSignalInput {
   include_churn?: boolean;
   pr_number?: number;
   include_smells?: boolean;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TrackerTestSignalOutput {
@@ -22990,6 +23283,7 @@ export interface WorkingMemoryGetInput {
   session_id?: string;
   run_id?: string;
   block_key?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface WorkingMemoryGetOutput {
@@ -23013,6 +23307,7 @@ export interface WorkingMemoryRenderInput {
   block_keys?: string[];
   format?: "xml" | "markdown";
   limit?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface WorkingMemoryBlock {

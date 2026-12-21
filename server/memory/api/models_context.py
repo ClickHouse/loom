@@ -22,7 +22,7 @@ from pydantic import (
 from server.code.domain.event_coverage import EventCoverage, OutOfDateGap
 from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import Applied, Coverage
 from server.identity.api.models_vocabulary import VocabularyManifest
 from server.identity.domain.vocabulary_match import MATCH_TEXT_CHARS
 from server.knowledge.api.models_discussion import DiscussionHit
@@ -31,11 +31,12 @@ from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
 
-class ContextPackInput(_Identity, ReplyChars):
+class ContextPackInput(_Identity, ReplyChars, PerItemInput):
     # The user the pack reads for; "-" reads every user in the memories, profile,
     # procedures, runs and other_namespaces sections, and the rows filed under no user
     # in the stack and working-memory sections.
@@ -376,3 +377,7 @@ class ContextPackOutput(BaseModel):
     # Startup with vocabulary_manifest: the compiled team vocabulary for local matching;
     # null when the namespace delivers no entry or delivery is off.
     vocabulary_manifest: VocabularyManifest | None = None
+    # Request options served differently from how they were asked: the
+    # `include_per_item` entry, with how many mirrored documents the caller may read
+    # that the knowledge section and the memory stack left out.
+    applied: list[Applied] = Field(default_factory=list)

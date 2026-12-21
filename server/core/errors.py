@@ -1500,10 +1500,11 @@ class OverloadedError(LoomServerError):
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
     `.update`), an assignment or its preview with `access: mirrored`, a
-    `knowledge.ingest` of an audio or video upload, and a live source's add, rotate
-    or remove while a live replica lacks the live source tables; a live source's add,
-    rotate or remove while another change of the namespace's live sources holds their
-    claim (`retry_after_s` 1; nothing was written); an archive import while the
+    `knowledge.ingest` of an audio or video upload, an explicit declaration of an item's
+    links or aliases before every live replica runs the link writers, and a live source's
+    add, rotate or remove while a live replica lacks the live source tables; a live
+    source's add, rotate or remove while another change of the namespace's live sources
+    holds their claim (`retry_after_s` 1; nothing was written); an archive import while the
     org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
     `retry_after_s` 60; nothing was written); a `cost.summary` grouped by `idp_group` under
     the Postgres authority while the process's `cost_group_reads_max_concurrent` slots for
@@ -1520,7 +1521,10 @@ class OverloadedError(LoomServerError):
     namespace holds `WAITING_BATCHES_MAX` batches that wait to be applied, or that would
     take the stored parts of its org's waiting batches past
     `code_paths_org_waiting_max_bytes` (`retry_after_s` 60; nothing was stored), or a part
-    whose start or part lease another upload holds (`retry_after_s` 1).
+    whose start or part lease another upload holds (`retry_after_s` 1); a result a code
+    op builds at one indexed head (a map, a drafted document, a bundle, a diagram, a rename
+    plan) while a shipped index is half applied to an entry another Loom instance indexes
+    (`reason: "shipment_unfinished"`, `retry_after_s` 60; nothing was built).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1635,8 +1639,9 @@ class BackendUnavailableError(LoomServerError):
     session-protection proof was not read. The router's lookup and operator API send the
     code for their directory. `retry_after_s` is the wait: 1 s, unless the router named
     one, the mirror read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most
-    60 s either way), a credit retraction's mutation check or a session-protection proof
-    that was not read asks for 5 s, a brief save whose insert was not confirmed asks for
+    60 s either way), a credit retraction's mutation check, a session-protection proof
+    that was not read or a source removal whose links could not be retracted (the source
+    is not removed) asks for 5 s, a brief save whose insert was not confirmed asks for
     30 s, or a memory deletion met a write fence left to expire, when it is the seconds
     until that fence expires (1 to 60). A knowledge report or a correction answers it
     when the directory that names the token's person could not be read, or when its

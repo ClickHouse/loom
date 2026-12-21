@@ -31,6 +31,8 @@ async def _rerank_stage(
     ranked: list[CodeUnit],
     work: dict[str, Any],
     result: Any,
+    *,
+    org: str,
 ) -> tuple[list[CodeUnit], frozenset[str]]:
     """The rerank seam: the reranker of `plan` (see `_rerank_plan`) over the head of the
     ranking, or its listwise pick (`_pick_units`). Fail-open; the fused order is kept on
@@ -41,17 +43,20 @@ async def _rerank_stage(
     if not rerank_endpoint:
         return ranked, frozenset()
     # under a budget: skipped when what is left cannot pay for it, cut at what is left. A
-    # builtin:local search waiting for its inference slot is cut here too, as the request's
-    # deadline (`partial_reason`), not as a busy reranker.
+    # builtin:local search still waiting for its slot is cut here too, as the request's
+    # deadline (`partial_reason`), not as busy, when this cut comes before the rerank
+    # timeout: its slot deadline is the sooner of the two (`_rerank_units`).
     budget = result.budget
     left_ms = None if budget is None else budget.left_ms() - _PAGE_RESERVE_MS
+    left_s = None if left_ms is None else left_ms / 1000.0
     floor_ms = _RERANK_MIN_MS if picker is None else MODEL_LEG_MIN_MS
     if budget is not None and left_ms is not None and left_ms < floor_ms:
         budget.drop("rerank skipped")
         return ranked, frozenset()
+    loop = asyncio.get_running_loop()
     with code_span("search.rerank", results=min(len(ranked), top)):
         try:
-            async with asyncio.timeout(None if left_ms is None else left_ms / 1000.0):
+            async with asyncio.timeout(left_s) as cut:
                 if picker is not None:
                     ranked, ordered, said = await _pick_units(picker, query, ranked)
                 else:
@@ -59,8 +64,10 @@ async def _rerank_stage(
                         rerank_endpoint,
                         query,
                         ranked,
+                        org=org,
                         top=top,
                         excerpt_chars=chars,
+                        left_s=left_s,
                     )
                     ordered, said = (min(len(ranked), top) if reranked else 0), ""
         except TimeoutError:
@@ -68,6 +75,12 @@ async def _rerank_stage(
                 budget.drop("rerank cut at the deadline")
             return ranked, frozenset()
     if not ordered and not said:
+        # A kept order returned at or past the cut is the deadline's, whichever reranker
+        # kept it: a stalled loop can resume a wait past the cut before the cut's timer
+        # runs, which then never fires (builtin:local's slot wait then answers busy).
+        when = cut.when()
+        if budget is not None and when is not None and loop.time() >= when:
+            budget.drop("rerank cut at the deadline")
         if picker is not None:
             work["pick_failed"] = 1  # the call or its reply: the answer is not replayed
         return ranked, frozenset()
@@ -151,12 +164,15 @@ async def _rerank_units(
     query: str,
     units: list[CodeUnit],
     *,
+    org: str,
     top: int = 50,
     excerpt_chars: int = 300,
+    left_s: float | None = None,
 ) -> tuple[list[CodeUnit], bool]:
     """Re-order the top-`top` units via the shared rerank service (fail-open).
     Returns (units, reranked): False when the call failed and the fused
-    order was kept, so the caller can count only real rerank assists."""
+    order was kept, so the caller can count only real rerank assists. `left_s` is what
+    the request's budget leaves the stage, which cuts the call there."""
     from server.memory.app.rerank import RerankCandidate, rerank
 
     head, tail = units[:top], units[top:]
@@ -182,7 +198,12 @@ async def _rerank_units(
                 prompt_template="",
                 query=query,
                 candidates=candidates,
+                org=org,
                 excerpt_chars=excerpt_chars,
+                # builtin:local's slot judges its turn by its deadline (`_Turns.admit`),
+                # this stage's cut when that is sooner: judged by a later time, a search
+                # the stage then cuts could take the wait from another
+                left_s=left_s,
             )
     except customer.HOLDS:
         raise  # a refusal or an unread switch, not a provider fault

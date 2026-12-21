@@ -62,6 +62,7 @@ from server.knowledge.domain.sources import (
     MAX_SLACK_CHANNELS,
     MAX_WALK_FOLDERS,
 )
+from server.operations.arguments import PerItemInput
 from server.operations.base import CREDENTIAL
 from server.operations.reply_shape import ReplyChars
 
@@ -531,7 +532,7 @@ class RuleOut(BaseModel):
     )
 
 
-class KnowledgeSourceSetRulesInput(BaseModel):
+class KnowledgeSourceSetRulesInput(PerItemInput):
     """Add, preview, remove or cancel one source's exclusion rules. A rule stops matching
     items before they are fetched, from the moment it is saved; it deletes the stored
     items it matches for good, an hour after the confirm (a `document` rule at once).
@@ -1009,6 +1010,33 @@ class KnowledgeSourceSync(BaseModel):
         description="The documents the last sync pass did not write because they hold a "
         "credential-shaped value and the source's secret policy is `refuse`; each is given "
         "up on its revision and tried again when it changes.",
+    )
+    links_written: int = Field(
+        default=0,
+        description="The link rows the last sync pass's writes stored: new links and links "
+        "whose relation, attributes, validity or authority changed.",
+    )
+    links_retracted: int = Field(
+        default=0,
+        description="The links the last sync pass tombstoned: no longer stated by their "
+        "item, or their item went.",
+    )
+    links_invalid: int = Field(
+        default=0,
+        description="The links the last sync pass did not store because an attribute, an "
+        "address or the validity was not of its type, or their asserter was outside the "
+        "writer's classes or of no known kind.",
+    )
+    links_capped: int = Field(
+        default=0,
+        description="The links the last sync pass did not store because their item already "
+        "states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links; strong links are kept first.",
+    )
+    links_refused: dict[str, int] = Field(
+        default_factory=dict,
+        description="The links the last sync pass did not store because the namespace's "
+        "relation registry refused them, by reason: relation_unknown, relation_retired, "
+        "endpoint_type or self_link. Empty when none was.",
     )
     # Files not written because a live document at their address is another writer's
     # or another source's.
@@ -1499,7 +1527,7 @@ class KnowledgeSourceEntry(BaseModel):
         return omit_none(handler(self), _ADMIN_FIELDS)
 
 
-class KnowledgeSourceListInput(ReplyChars):
+class KnowledgeSourceListInput(ReplyChars, PerItemInput):
     """A namespace's document sources, each with its sync state and who reads its copies.
     Any reader of the namespace may list them; the credential is never returned."""
 
@@ -1618,7 +1646,7 @@ class KnowledgeSourceCrawlProof(BaseModel):
     members: int
 
 
-class KnowledgeSourceAddInput(BaseModel):
+class KnowledgeSourceAddInput(PerItemInput):
     """Register a document source on a namespace, read with a shared credential, the
     caller's connected account, or a delegated Workspace crawl. It names a kind and what
     it reads (items and links, or a config). A namespace admin may with a shared
@@ -1807,7 +1835,7 @@ class KnowledgeSourceAddOutput(BaseModel):
     card: SourceCardSummary | None = Field(default=None, description=_CARD_ADDED)
 
 
-class KnowledgeSourceUpdateInput(BaseModel):
+class KnowledgeSourceUpdateInput(PerItemInput):
     """Add items to a registered document source or remove them, change a gdrive
     source's file kinds, turn a shared source's decision mining on or off
     (`mine_decisions`), a recording source's recording links (`recording_links`, turned
@@ -2102,7 +2130,7 @@ class KnowledgeSourceParseLinksOutput(BaseModel):
     links: list[KnowledgeSourceParsedLink] = Field(default_factory=list)
 
 
-class KnowledgeSourceInspectInput(ReplyChars):
+class KnowledgeSourceInspectInput(ReplyChars, PerItemInput):
     """One document source: its items, sync state, documents and who reads its copies.
     The documents are the 200 most recently ingested. Any reader of the namespace may;
     the credential is never returned."""
@@ -2417,7 +2445,7 @@ class KnowledgeSourceInspectOutput(BaseModel):
         return omit_none(handler(self), _ADMIN_FIELDS)
 
 
-class KnowledgeSourceCheckInput(BaseModel):
+class KnowledgeSourceCheckInput(PerItemInput):
     """Probe a registered document source with its stored credential or its owner's
     connection now (a check of every item, or of the 20 added last, and a listing),
     nothing written. A namespace admin may; a connected owner may also check their own
@@ -2466,7 +2494,7 @@ class KnowledgeSourceCheckOutput(BaseModel):
     missing_scope: str = ""
 
 
-class KnowledgeSourceRotateInput(BaseModel):
+class KnowledgeSourceRotateInput(PerItemInput):
     """Replace a registered document source's credential. A namespace admin may;
     the new credential is probed first, and a probe that fails stores nothing. A
     crawl credential requires current org and namespace administration and a

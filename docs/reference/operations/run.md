@@ -32,6 +32,7 @@ WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the `nam
 | `closed_within_seconds` | `int` | `0` | Also list the runs closed in this many seconds; 0 lists active runs only. |
 | `stuck_idle_seconds` | `int \| None` | `None` | Seconds with an open turn and no report after which a run reads `stuck` (`idle`), for this call; null reads `LOOM_RUN_STUCK_IDLE_SECONDS`. |
 | `limit` | `int` | `100` | At most this many runs. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -188,6 +189,7 @@ Replay one run: goal, status, final response, the memories it relied on, the mem
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `run_id` | `str` | required | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -263,6 +265,7 @@ Record what a run is changing (files, symbols, a diff) and hear of the other act
 | `summary` | `str` | `''` | What the run plans to change, one sentence; stored on declared intents only. |
 | `source` | `Literal['edited', 'declared']` | `'edited'` | `declared` for what the run plans (the answer then also lists `changed_on_trunk`), `edited` for what it has changed. |
 | `subagent` | `str` | `''` | The host's id of the subagent that made the change; "" for the main agent. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -296,6 +299,7 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 | `served_key` | `str` | `''` | Only the runs whose read receipts name this item: a memory key, a document's source URI or a skill's name, by `served_kind`. "" is no filter. |
 | `served_kind` | `Literal['memory', 'document', 'skill']` | `'memory'` | What `served_key` names; default `memory`. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -355,6 +359,7 @@ What run `run_id`, or the one request `request_id`, was served, at which revisio
 | `namespaces` | `list[str]` | *(computed)* | Also list what the run was served from these namespaces (`@me` is the end user's personal collection). |
 | `include_content` | `bool` | `False` | True adds, to each revision, the text the run was served where the history still holds it (`match`, `served`) and, to each item, what it says now (`now`); at most 200 items. |
 | `keys` | `list[str]` | *(computed)* | Only the items with these keys (memory keys, document URIs, skill names), at most 200; empty lists every item. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

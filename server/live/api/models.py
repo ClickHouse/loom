@@ -23,6 +23,7 @@ from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import Cut, Envelope
 from server.live.domain.formats import Format
 from server.live.domain.reduce import REDUCE_GROUPS_MAX
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
@@ -160,7 +161,7 @@ class LiveCallIn(ClosedModel):
         return self
 
 
-class LiveQueryInput(ReplyChars):
+class LiveQueryInput(ReplyChars, PerItemInput):
     org: str
     # The calls, run in parallel; at most live_query_max_calls. Not with handle.
     calls: list[LiveCallIn] | None = Field(

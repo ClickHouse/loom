@@ -8561,6 +8561,7 @@ class AssistantAskInput(TypedDict, total=False):
     namespace: Required[str]
     question: Required[str]
     history: NotRequired[list["AssistantMessage"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class AssistantMessage(TypedDict, total=False):
@@ -8573,6 +8574,7 @@ class AssistantAskBody(TypedDict, total=False):
     namespace: NotRequired[str]
     question: Required[str]
     history: NotRequired[list["AssistantMessage"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class AssistantAskOutput(TypedDict, total=False):
@@ -8700,6 +8702,7 @@ class BlacklistListInput(TypedDict, total=False):
     namespace: Required[str]
     scope: NotRequired[Optional[Literal["namespace", "org", "global"]]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class BlacklistListBody(TypedDict, total=False):
@@ -8708,6 +8711,7 @@ class BlacklistListBody(TypedDict, total=False):
     namespace: NotRequired[str]
     scope: NotRequired[Optional[Literal["namespace", "org", "global"]]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class BlacklistListOutput(TypedDict, total=False):
@@ -8862,6 +8866,7 @@ class CodeAgentUseInput(TypedDict, total=False):
     repo_group: NotRequired[str]
     since_days: NotRequired[int]
     client: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeAgentUseBody(TypedDict, total=False):
@@ -8874,6 +8879,7 @@ class CodeAgentUseBody(TypedDict, total=False):
     repo_group: NotRequired[str]
     since_days: NotRequired[int]
     client: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeAgentUseOutput(TypedDict, total=False):
@@ -8973,6 +8979,7 @@ class CodeAskInput(TypedDict, total=False):
     rerank: NotRequired[str]
     no_cache: NotRequired[bool]
     token_budget: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeAskBody(TypedDict, total=False):
@@ -8987,6 +8994,7 @@ class CodeAskBody(TypedDict, total=False):
     rerank: NotRequired[str]
     no_cache: NotRequired[bool]
     token_budget: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeAskOutput(TypedDict, total=False):
@@ -9025,6 +9033,7 @@ class CodeBackportGapInput(TypedDict, total=False):
     max_symbols: NotRequired[int]
     exact: NotRequired[bool]
     history: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeBackportGapBody(TypedDict, total=False):
@@ -9042,6 +9051,7 @@ class CodeBackportGapBody(TypedDict, total=False):
     max_symbols: NotRequired[int]
     exact: NotRequired[bool]
     history: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeBackportGapOutput(TypedDict, total=False):
@@ -9076,6 +9086,7 @@ class CodeBackportGapsInput(TypedDict, total=False):
     wanted_only: NotRequired[bool]
     days: NotRequired[int]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeBackportGapsBody(TypedDict, total=False):
@@ -9091,6 +9102,7 @@ class CodeBackportGapsBody(TypedDict, total=False):
     wanted_only: NotRequired[bool]
     days: NotRequired[int]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeBackportGapsOutput(TypedDict, total=False):
@@ -9136,6 +9148,7 @@ class CodeBisectCandidatesInput(TypedDict, total=False):
     rescan: NotRequired[bool]
     limit: NotRequired[int]
     marks: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeBisectCandidatesBody(TypedDict, total=False):
@@ -9165,6 +9178,7 @@ class CodeBisectCandidatesBody(TypedDict, total=False):
     rescan: NotRequired[bool]
     limit: NotRequired[int]
     marks: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeBisectCandidatesOutput(TypedDict, total=False):
@@ -9225,6 +9239,7 @@ class CodeBlameRangeInput(TypedDict, total=False):
     reviews_per_pr: NotRequired[int]
     stage: NotRequired[Literal["introduced", "last_touched"]]
     mentions: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeBlameRangeBody(TypedDict, total=False):
@@ -9247,6 +9262,7 @@ class CodeBlameRangeBody(TypedDict, total=False):
     reviews_per_pr: NotRequired[int]
     stage: NotRequired[Literal["introduced", "last_touched"]]
     mentions: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeBlameRangeOutput(TypedDict, total=False):
@@ -9285,6 +9301,7 @@ class CodeBranchDiffInput(TypedDict, total=False):
     path_prefix: NotRequired[str]
     overlaps: NotRequired[bool]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeBranchDiffBody(TypedDict, total=False):
@@ -9300,6 +9317,7 @@ class CodeBranchDiffBody(TypedDict, total=False):
     path_prefix: NotRequired[str]
     overlaps: NotRequired[bool]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeBranchDiffOutput(TypedDict, total=False):
@@ -9415,6 +9433,7 @@ class CodeCallersInput(TypedDict, total=False):
     pr_number: NotRequired[int]
     edge_kinds: NotRequired[list[str]]
     repo_group: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeCallersBody(TypedDict, total=False):
@@ -9440,6 +9459,7 @@ class CodeCallersBody(TypedDict, total=False):
     pr_number: NotRequired[int]
     edge_kinds: NotRequired[list[str]]
     repo_group: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeCallersOutput(TypedDict, total=False):
@@ -9680,6 +9700,7 @@ class CodeCatchUpInput(TypedDict, total=False):
     until: NotRequired[str]
     remember: NotRequired[bool]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeCatchUpBody(TypedDict, total=False):
@@ -9699,6 +9720,7 @@ class CodeCatchUpBody(TypedDict, total=False):
     until: NotRequired[str]
     remember: NotRequired[bool]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeCatchUpOutput(TypedDict, total=False):
@@ -9927,6 +9949,7 @@ class CodeChangedPathsInput(TypedDict, total=False):
     consumer: NotRequired[str]
     base_commit: Required[str]
     as_of: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeChangedPathsBody(TypedDict, total=False):
@@ -9940,6 +9963,7 @@ class CodeChangedPathsBody(TypedDict, total=False):
     consumer: NotRequired[str]
     base_commit: Required[str]
     as_of: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeChangedPathsOutput(TypedDict, total=False):
@@ -9967,6 +9991,7 @@ class CodeContextPackInput(TypedDict, total=False):
     sections: NotRequired[
         list[Literal["symbols", "co_change", "tests", "reviews", "prs", "qa", "files"]]
     ]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeContextPackBody(TypedDict, total=False):
@@ -9984,6 +10009,7 @@ class CodeContextPackBody(TypedDict, total=False):
     sections: NotRequired[
         list[Literal["symbols", "co_change", "tests", "reviews", "prs", "qa", "files"]]
     ]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeContextPackOutput(TypedDict, total=False):
@@ -10007,6 +10033,7 @@ class CodeContextPacksInput(TypedDict, total=False):
     limit: NotRequired[int]
     offset: NotRequired[int]
     pr_number: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeContextPacksBody(TypedDict, total=False):
@@ -10019,6 +10046,7 @@ class CodeContextPacksBody(TypedDict, total=False):
     limit: NotRequired[int]
     offset: NotRequired[int]
     pr_number: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeContextPacksOutput(TypedDict, total=False):
@@ -10050,6 +10078,7 @@ class CodeConventionsInput(TypedDict, total=False):
     files: NotRequired[list[str]]
     diff: NotRequired[str]
     rules: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeConventionsBody(TypedDict, total=False):
@@ -10066,6 +10095,7 @@ class CodeConventionsBody(TypedDict, total=False):
     files: NotRequired[list[str]]
     diff: NotRequired[str]
     rules: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeConventionsOutput(TypedDict, total=False):
@@ -10207,6 +10237,7 @@ class CodeCoverageWatchInput(TypedDict, total=False):
     consumer: NotRequired[str]
     commit: Required[str]
     inbox: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeCoverageWatchBody(TypedDict, total=False):
@@ -10217,6 +10248,7 @@ class CodeCoverageWatchBody(TypedDict, total=False):
     consumer: NotRequired[str]
     commit: Required[str]
     inbox: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeCoverageWatchOutput(TypedDict, total=False):
@@ -10271,6 +10303,7 @@ class CodeCoverageClaimInput(TypedDict, total=False):
     path: NotRequired[str]
     setting: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeCoverageClaimBody(TypedDict, total=False):
@@ -10286,6 +10319,7 @@ class CodeCoverageClaimBody(TypedDict, total=False):
     path: NotRequired[str]
     setting: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeCoverageClaimOutput(TypedDict, total=False):
@@ -10324,6 +10358,7 @@ class CodeDiagramInput(TypedDict, total=False):
     diff: NotRequired[str]
     max_nodes: NotRequired[int]
     max_edges: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeDiagramBody(TypedDict, total=False):
@@ -10346,6 +10381,7 @@ class CodeDiagramBody(TypedDict, total=False):
     diff: NotRequired[str]
     max_nodes: NotRequired[int]
     max_edges: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeDiagramOutput(TypedDict, total=False):
@@ -10387,6 +10423,7 @@ class CodeDraftDocInput(TypedDict, total=False):
     cursor: NotRequired[Optional[str]]
     again: NotRequired[bool]
     replace_edits: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeDraftDocBody(TypedDict, total=False):
@@ -10401,6 +10438,7 @@ class CodeDraftDocBody(TypedDict, total=False):
     cursor: NotRequired[Optional[str]]
     again: NotRequired[bool]
     replace_edits: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeDraftDocOutput(TypedDict, total=False):
@@ -10446,6 +10484,7 @@ class CodeDraftTargetsInput(TypedDict, total=False):
     org: NotRequired[str]
     repo: Required[str]
     path: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeDraftTargetsBody(TypedDict, total=False):
@@ -10455,6 +10494,7 @@ class CodeDraftTargetsBody(TypedDict, total=False):
     org: NotRequired[str]
     repo: Required[str]
     path: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeDraftTargetsOutput(TypedDict, total=False):
@@ -10492,6 +10532,7 @@ class CodeEditContextInput(TypedDict, total=False):
     at_commit: NotRequired[str]
     diff: NotRequired[str]
     token_budget: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeEditContextBody(TypedDict, total=False):
@@ -10510,6 +10551,7 @@ class CodeEditContextBody(TypedDict, total=False):
     at_commit: NotRequired[str]
     diff: NotRequired[str]
     token_budget: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeSymbolOutput(TypedDict, total=False):
@@ -10623,6 +10665,7 @@ class CodeEnclosingInput(TypedDict, total=False):
     token_budget: NotRequired[int]
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeEnclosingBody(TypedDict, total=False):
@@ -10641,6 +10684,7 @@ class CodeEnclosingBody(TypedDict, total=False):
     token_budget: NotRequired[int]
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeEnclosingOutput(TypedDict, total=False):
@@ -10671,6 +10715,7 @@ class CodeExamplesInput(TypedDict, total=False):
     name: NotRequired[str]
     symbol_id: NotRequired[str]
     top_k: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeExamplesBody(TypedDict, total=False):
@@ -10683,6 +10728,7 @@ class CodeExamplesBody(TypedDict, total=False):
     name: NotRequired[str]
     symbol_id: NotRequired[str]
     top_k: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeExamplesOutput(TypedDict, total=False):
@@ -10703,6 +10749,7 @@ class CodeFilesInput(TypedDict, total=False):
     stem: NotRequired[str]
     path_prefix: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeFilesBody(TypedDict, total=False):
@@ -10718,6 +10765,7 @@ class CodeFilesBody(TypedDict, total=False):
     stem: NotRequired[str]
     path_prefix: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeFilesOutput(TypedDict, total=False):
@@ -10741,6 +10789,7 @@ class CodeFirstBuildInput(TypedDict, total=False):
     consumer: NotRequired[str]
     sha: NotRequired[str]
     pr_number: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeFirstBuildBody(TypedDict, total=False):
@@ -10754,6 +10803,7 @@ class CodeFirstBuildBody(TypedDict, total=False):
     consumer: NotRequired[str]
     sha: NotRequired[str]
     pr_number: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeFirstBuildOutput(TypedDict, total=False):
@@ -10818,6 +10868,7 @@ class CodeGrepInput(TypedDict, total=False):
     deadline_ms: NotRequired[Optional[int]]
     lead: NotRequired[bool]
     at_commit: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeGrepBody(TypedDict, total=False):
@@ -10856,6 +10907,7 @@ class CodeGrepBody(TypedDict, total=False):
     deadline_ms: NotRequired[Optional[int]]
     lead: NotRequired[bool]
     at_commit: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeGrepOutput(TypedDict, total=False):
@@ -10931,6 +10983,7 @@ class CodeHistoryInput(TypedDict, total=False):
     limit: NotRequired[int]
     offset: NotRequired[int]
     reviews_per_pr: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeHistoryBody(TypedDict, total=False):
@@ -10947,6 +11000,7 @@ class CodeHistoryBody(TypedDict, total=False):
     limit: NotRequired[int]
     offset: NotRequired[int]
     reviews_per_pr: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeHistoryOutput(TypedDict, total=False):
@@ -11018,6 +11072,7 @@ class CodeImpactInput(TypedDict, total=False):
     new_side_sha: NotRequired[str]
     touched_ids: NotRequired[bool]
     repo_group: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeImpactBody(TypedDict, total=False):
@@ -11048,6 +11103,7 @@ class CodeImpactBody(TypedDict, total=False):
     new_side_sha: NotRequired[str]
     touched_ids: NotRequired[bool]
     repo_group: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeImpactOutput(TypedDict, total=False):
@@ -11088,6 +11144,7 @@ class CodeIndexErrorsInput(TypedDict, total=False):
     user_id: NotRequired[str]
     consumer: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeIndexErrorsBody(TypedDict, total=False):
@@ -11098,6 +11155,7 @@ class CodeIndexErrorsBody(TypedDict, total=False):
     user_id: NotRequired[str]
     consumer: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeIndexErrorsOutput(TypedDict, total=False):
@@ -11123,6 +11181,7 @@ class CodeIndexStatusInput(TypedDict, total=False):
     commit: NotRequired[str]
     paths: NotRequired[list[str]]
     brief: NotRequired[Optional[bool]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeIndexStatusBody(TypedDict, total=False):
@@ -11135,6 +11194,7 @@ class CodeIndexStatusBody(TypedDict, total=False):
     commit: NotRequired[str]
     paths: NotRequired[list[str]]
     brief: NotRequired[Optional[bool]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeIndexStatusOutput(TypedDict, total=False):
@@ -11261,6 +11321,7 @@ class CodeMapInput(TypedDict, total=False):
     consumer: NotRequired[str]
     token_budget: NotRequired[int]
     module_prefix: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeMapBody(TypedDict, total=False):
@@ -11272,6 +11333,7 @@ class CodeMapBody(TypedDict, total=False):
     consumer: NotRequired[str]
     token_budget: NotRequired[int]
     module_prefix: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeMapOutput(TypedDict, total=False):
@@ -11337,6 +11399,7 @@ class CodeOutlineInput(TypedDict, total=False):
     path: Required[str]
     kinds: NotRequired[list[str]]
     token_budget: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeOutlineBody(TypedDict, total=False):
@@ -11353,6 +11416,7 @@ class CodeOutlineBody(TypedDict, total=False):
     path: Required[str]
     kinds: NotRequired[list[str]]
     token_budget: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeOutlineOutput(TypedDict, total=False):
@@ -11387,6 +11451,7 @@ class CodePathGuardsInput(TypedDict, total=False):
     to_symbol: Required[str]
     mentions: NotRequired[str]
     depth: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodePathGuardsBody(TypedDict, total=False):
@@ -11402,6 +11467,7 @@ class CodePathGuardsBody(TypedDict, total=False):
     to_symbol: Required[str]
     mentions: NotRequired[str]
     depth: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodePathGuardsOutput(TypedDict, total=False):
@@ -11523,6 +11589,7 @@ class CodePrCheckInput(TypedDict, total=False):
     issues: NotRequired[list[int]]
     pr_number: NotRequired[int]
     top_k: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodePrCheckBody(TypedDict, total=False):
@@ -11541,6 +11608,7 @@ class CodePrCheckBody(TypedDict, total=False):
     issues: NotRequired[list[int]]
     pr_number: NotRequired[int]
     top_k: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodePrCheckOutput(TypedDict, total=False):
@@ -11570,6 +11638,7 @@ class CodeReadInput(TypedDict, total=False):
     prefix: NotRequired[Optional[str]]
     token_budget: NotRequired[Optional[int]]
     count_only: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeReadRangeInput(TypedDict, total=False):
@@ -11594,6 +11663,7 @@ class CodeReadBody(TypedDict, total=False):
     prefix: NotRequired[Optional[str]]
     token_budget: NotRequired[Optional[int]]
     count_only: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeReadOutput(TypedDict, total=False):
@@ -11670,6 +11740,7 @@ class CodeRecentCommitsInput(TypedDict, total=False):
     user_id: NotRequired[str]
     consumer: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeRecentCommitsBody(TypedDict, total=False):
@@ -11680,6 +11751,7 @@ class CodeRecentCommitsBody(TypedDict, total=False):
     user_id: NotRequired[str]
     consumer: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeRecentCommitsOutput(TypedDict, total=False):
@@ -11765,6 +11837,7 @@ class CodeRenamePlanInput(TypedDict, total=False):
     include_mentions: NotRequired[bool]
     offset: NotRequired[int]
     format: NotRequired[Literal["json", "patch"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeRenamePlanBody(TypedDict, total=False):
@@ -11781,6 +11854,7 @@ class CodeRenamePlanBody(TypedDict, total=False):
     include_mentions: NotRequired[bool]
     offset: NotRequired[int]
     format: NotRequired[Literal["json", "patch"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeRenamePlanOutput(TypedDict, total=False):
@@ -12068,6 +12142,7 @@ class CodeRepoSetDocumentsInput(TypedDict, total=False):
     description: NotRequired[Optional[str]]
     tags: NotRequired[Optional[list[str]]]
     item_descriptions: NotRequired[Optional[dict[str, str]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeRepoSetDocumentsBody(TypedDict, total=False):
@@ -12089,6 +12164,7 @@ class CodeRepoSetDocumentsBody(TypedDict, total=False):
     description: NotRequired[Optional[str]]
     tags: NotRequired[Optional[list[str]]]
     item_descriptions: NotRequired[Optional[dict[str, str]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeRepoSetDocumentsOutput(TypedDict, total=False):
@@ -12241,6 +12317,7 @@ class CodeRepoGroupListInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     member: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeRepoGroupListBody(TypedDict, total=False):
@@ -12249,6 +12326,7 @@ class CodeRepoGroupListBody(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     member: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeRepoGroupListOutput(TypedDict, total=False):
@@ -12276,6 +12354,7 @@ class CodeRepoGroupSetInput(TypedDict, total=False):
     members: Required[list[str]]
     description: NotRequired[str]
     if_version: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeRepoGroupSetBody(TypedDict, total=False):
@@ -12286,6 +12365,7 @@ class CodeRepoGroupSetBody(TypedDict, total=False):
     members: Required[list[str]]
     description: NotRequired[str]
     if_version: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeRepoGroupSetOutput(TypedDict, total=False):
@@ -12307,6 +12387,7 @@ class CodeReposInput(TypedDict, total=False):
     repo: NotRequired[str]
     repos: NotRequired[list[str]]
     fields: NotRequired[Optional[list[str]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeReposBody(TypedDict, total=False):
@@ -12321,6 +12402,7 @@ class CodeReposBody(TypedDict, total=False):
     repo: NotRequired[str]
     repos: NotRequired[list[str]]
     fields: NotRequired[Optional[list[str]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeReposOutput(TypedDict, total=False):
@@ -12451,6 +12533,7 @@ class CodeReviewBriefInput(TypedDict, total=False):
     open: NotRequired[bool]
     history_at_merge: NotRequired[bool]
     order: NotRequired[Literal["stored", "reading"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeReviewBriefBody(TypedDict, total=False):
@@ -12490,6 +12573,7 @@ class CodeReviewBriefBody(TypedDict, total=False):
     open: NotRequired[bool]
     history_at_merge: NotRequired[bool]
     order: NotRequired[Literal["stored", "reading"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeReviewBriefOutput(TypedDict, total=False):
@@ -12632,6 +12716,7 @@ class CodeSearchInput(TypedDict, total=False):
     deadline_ms: NotRequired[Optional[int]]
     namespaces: NotRequired[list[str]]
     repo_group: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeSearchBody(TypedDict, total=False):
@@ -12676,6 +12761,7 @@ class CodeSearchBody(TypedDict, total=False):
     deadline_ms: NotRequired[Optional[int]]
     namespaces: NotRequired[list[str]]
     repo_group: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeSearchOutput(TypedDict, total=False):
@@ -12735,6 +12821,7 @@ class CodeSessionTimelineInput(TypedDict, total=False):
     compare_with: NotRequired[str]
     limit: NotRequired[int]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeSessionTimelineBody(TypedDict, total=False):
@@ -12749,6 +12836,7 @@ class CodeSessionTimelineBody(TypedDict, total=False):
     compare_with: NotRequired[str]
     limit: NotRequired[int]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeSessionTimelineOutput(TypedDict, total=False):
@@ -12820,6 +12908,7 @@ class CodeSettingFactsInput(TypedDict, total=False):
     consumer: NotRequired[str]
     name: Required[str]
     history_limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeSettingFactsBody(TypedDict, total=False):
@@ -12833,6 +12922,7 @@ class CodeSettingFactsBody(TypedDict, total=False):
     consumer: NotRequired[str]
     name: Required[str]
     history_limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeSettingFactsOutput(TypedDict, total=False):
@@ -12879,6 +12969,7 @@ class CodeSymbolInput(TypedDict, total=False):
     neighbour_k: NotRequired[int]
     lead: NotRequired[bool]
     at_commit: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeSymbolBody(TypedDict, total=False):
@@ -12912,6 +13003,7 @@ class CodeSymbolBody(TypedDict, total=False):
     neighbour_k: NotRequired[int]
     lead: NotRequired[bool]
     at_commit: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeSymbolHistoryInput(TypedDict, total=False):
@@ -12927,6 +13019,7 @@ class CodeSymbolHistoryInput(TypedDict, total=False):
     symbol_id: NotRequired[str]
     limit: NotRequired[int]
     before: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeSymbolHistoryBody(TypedDict, total=False):
@@ -12942,6 +13035,7 @@ class CodeSymbolHistoryBody(TypedDict, total=False):
     symbol_id: NotRequired[str]
     limit: NotRequired[int]
     before: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeSymbolHistoryOutput(TypedDict, total=False):
@@ -12976,6 +13070,7 @@ class CodeTestGateInput(TypedDict, total=False):
     depth: NotRequired[int]
     limit: NotRequired[int]
     at_commit: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeTestGateBody(TypedDict, total=False):
@@ -12992,6 +13087,7 @@ class CodeTestGateBody(TypedDict, total=False):
     depth: NotRequired[int]
     limit: NotRequired[int]
     at_commit: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeTestGateOutput(TypedDict, total=False):
@@ -13031,6 +13127,7 @@ class CodeTestHomeInput(TypedDict, total=False):
     engine: NotRequired[str]
     symbols: NotRequired[list[str]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeTestHomeBody(TypedDict, total=False):
@@ -13047,6 +13144,7 @@ class CodeTestHomeBody(TypedDict, total=False):
     engine: NotRequired[str]
     symbols: NotRequired[list[str]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeTestHomeOutput(TypedDict, total=False):
@@ -13073,6 +13171,7 @@ class CodeTestsForInput(TypedDict, total=False):
     limit: NotRequired[int]
     closest: NotRequired[bool]
     at_commit: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeTestsForBody(TypedDict, total=False):
@@ -13088,6 +13187,7 @@ class CodeTestsForBody(TypedDict, total=False):
     limit: NotRequired[int]
     closest: NotRequired[bool]
     at_commit: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeTestsForOutput(TypedDict, total=False):
@@ -13117,6 +13217,7 @@ class CodeTraceInput(TypedDict, total=False):
     trace: Required[str]
     max_frames: NotRequired[int]
     token_budget: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeTraceBody(TypedDict, total=False):
@@ -13131,6 +13232,7 @@ class CodeTraceBody(TypedDict, total=False):
     trace: Required[str]
     max_frames: NotRequired[int]
     token_budget: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeTraceOutput(TypedDict, total=False):
@@ -13153,6 +13255,7 @@ class CodeVerifyInput(TypedDict, total=False):
     subject: Required[str]
     object: NotRequired[str]
     depth: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeVerifyBody(TypedDict, total=False):
@@ -13168,6 +13271,7 @@ class CodeVerifyBody(TypedDict, total=False):
     subject: Required[str]
     object: NotRequired[str]
     depth: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeVerifyOutput(TypedDict, total=False):
@@ -13198,6 +13302,7 @@ class CodeVerifyCitationsInput(TypedDict, total=False):
     pr_number: NotRequired[int]
     base_namespace: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeVerifyCitationsBody(TypedDict, total=False):
@@ -13218,6 +13323,7 @@ class CodeVerifyCitationsBody(TypedDict, total=False):
     pr_number: NotRequired[int]
     base_namespace: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeVerifyCitationsOutput(TypedDict, total=False):
@@ -13251,6 +13357,7 @@ class CodeWhyInput(TypedDict, total=False):
     end_line: Required[int]
     at_commit: NotRequired[str]
     limit_prs: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeWhyBody(TypedDict, total=False):
@@ -13268,6 +13375,7 @@ class CodeWhyBody(TypedDict, total=False):
     end_line: Required[int]
     at_commit: NotRequired[str]
     limit_prs: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeWhyOutput(TypedDict, total=False):
@@ -13439,6 +13547,7 @@ class CollectionListInput(TypedDict, total=False):
     limit: NotRequired[int]
     include_document_counts: NotRequired[bool]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CollectionListBody(TypedDict, total=False):
@@ -13449,6 +13558,7 @@ class CollectionListBody(TypedDict, total=False):
     limit: NotRequired[int]
     include_document_counts: NotRequired[bool]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CollectionListOutput(TypedDict, total=False):
@@ -13554,6 +13664,7 @@ class ConflictsAllowlistListInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConflictsAllowlistListBody(TypedDict, total=False):
@@ -13561,6 +13672,7 @@ class ConflictsAllowlistListBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConflictsAllowlistListOutput(TypedDict, total=False):
@@ -13646,6 +13758,7 @@ class ConflictsListInput(TypedDict, total=False):
     fresh: NotRequired[bool]
     keys_only: NotRequired[bool]
     fields: NotRequired[Optional[list[str]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConflictsListBody(TypedDict, total=False):
@@ -13658,6 +13771,7 @@ class ConflictsListBody(TypedDict, total=False):
     fresh: NotRequired[bool]
     keys_only: NotRequired[bool]
     fields: NotRequired[Optional[list[str]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConflictsListOutput(TypedDict, total=False):
@@ -13711,6 +13825,7 @@ class ConflictsProposeRevisionInput(TypedDict, total=False):
     namespace: Required[str]
     memory_id: Required[str]
     peer_id: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConflictsProposeRevisionBody(TypedDict, total=False):
@@ -13719,6 +13834,7 @@ class ConflictsProposeRevisionBody(TypedDict, total=False):
     namespace: NotRequired[str]
     memory_id: Required[str]
     peer_id: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConflictsProposeRevisionOutput(TypedDict, total=False):
@@ -13887,6 +14003,7 @@ class ContextFetchInput(TypedDict, total=False):
     limit: NotRequired[int]
     pattern: NotRequired[str]
     context_lines: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ContextFetchBody(TypedDict, total=False):
@@ -13902,6 +14019,7 @@ class ContextFetchBody(TypedDict, total=False):
     limit: NotRequired[int]
     pattern: NotRequired[str]
     context_lines: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ContextFetchOutput(TypedDict, total=False):
@@ -13930,6 +14048,7 @@ class ContextOffloadInput(TypedDict, total=False):
     content_type: NotRequired[str]
     summary: NotRequired[str]
     ttl_seconds: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ContextOffloadBody(TypedDict, total=False):
@@ -13944,6 +14063,7 @@ class ContextOffloadBody(TypedDict, total=False):
     content_type: NotRequired[str]
     summary: NotRequired[str]
     ttl_seconds: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ContextOffloadOutput(TypedDict, total=False):
@@ -14012,6 +14132,7 @@ class ContextPackInput(TypedDict, total=False):
     vocabulary_seen: NotRequired[list[str]]
     vocabulary_query: NotRequired[Optional[str]]
     vocabulary_manifest: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ContextPackBody(TypedDict, total=False):
@@ -14070,6 +14191,7 @@ class ContextPackBody(TypedDict, total=False):
     vocabulary_seen: NotRequired[list[str]]
     vocabulary_query: NotRequired[Optional[str]]
     vocabulary_manifest: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ContextPackOutput(TypedDict, total=False):
@@ -14096,6 +14218,7 @@ class ContextPackOutput(TypedDict, total=False):
     out_of_date: NotRequired[Optional["OutOfDateSlot"]]
     coverage: NotRequired[Optional["Coverage"]]
     vocabulary_manifest: NotRequired[Optional["VocabularyManifest"]]
+    applied: NotRequired[list["Applied"]]
 
 
 class ContextBlock(TypedDict, total=False):
@@ -14451,6 +14574,17 @@ class VocabularyKey(TypedDict, total=False):
     alias: NotRequired[str]
 
 
+class Applied(TypedDict, total=False):
+    "A request option the read served differently from how it was asked."
+
+    field: Required[str]
+    requested: Required[Any]
+    served: Required[Any]
+    setting: NotRequired[Optional[str]]
+    reason: NotRequired[Optional[str]]
+    left_out: NotRequired[Optional[int]]
+
+
 class ConversationAppendInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -14598,6 +14732,7 @@ class ConversationGetInput(TypedDict, total=False):
     limit: NotRequired[int]
     offset: NotRequired[int]
     order: NotRequired[Literal["asc", "desc"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConversationGetBody(TypedDict, total=False):
@@ -14615,6 +14750,7 @@ class ConversationGetBody(TypedDict, total=False):
     limit: NotRequired[int]
     offset: NotRequired[int]
     order: NotRequired[Literal["asc", "desc"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConversationGetOutput(TypedDict, total=False):
@@ -14706,6 +14842,7 @@ class ConversationListInput(TypedDict, total=False):
     run_id: NotRequired[Optional[str]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConversationListBody(TypedDict, total=False):
@@ -14717,6 +14854,7 @@ class ConversationListBody(TypedDict, total=False):
     run_id: NotRequired[Optional[str]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConversationListOutput(TypedDict, total=False):
@@ -14736,6 +14874,7 @@ class ConversationListSavedMessagesInput(TypedDict, total=False):
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     fields: NotRequired[Optional[list[str]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConversationListSavedMessagesBody(TypedDict, total=False):
@@ -14750,6 +14889,7 @@ class ConversationListSavedMessagesBody(TypedDict, total=False):
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     fields: NotRequired[Optional[list[str]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConversationListSavedMessagesOutput(TypedDict, total=False):
@@ -14859,6 +14999,7 @@ class ConversationSearchInput(TypedDict, total=False):
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     lexical_weight: NotRequired[float]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConversationSearchBody(TypedDict, total=False):
@@ -14883,6 +15024,7 @@ class ConversationSearchBody(TypedDict, total=False):
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     lexical_weight: NotRequired[float]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConversationSearchOutput(TypedDict, total=False):
@@ -14921,6 +15063,7 @@ class ConversationSearchSavedMessagesInput(TypedDict, total=False):
     top_k: NotRequired[int]
     search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
     lexical_weight: NotRequired[float]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConversationSearchSavedMessagesBody(TypedDict, total=False):
@@ -14937,6 +15080,7 @@ class ConversationSearchSavedMessagesBody(TypedDict, total=False):
     top_k: NotRequired[int]
     search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
     lexical_weight: NotRequired[float]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConversationSearchSavedMessagesOutput(TypedDict, total=False):
@@ -14974,6 +15118,7 @@ class ConversationThreadsInput(TypedDict, total=False):
     limit: NotRequired[int]
     offset: NotRequired[int]
     fields: NotRequired[Optional[list[str]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConversationThreadsBody(TypedDict, total=False):
@@ -14985,6 +15130,7 @@ class ConversationThreadsBody(TypedDict, total=False):
     limit: NotRequired[int]
     offset: NotRequired[int]
     fields: NotRequired[Optional[list[str]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConversationThreadsOutput(TypedDict, total=False):
@@ -15446,6 +15592,7 @@ class CuratorStatusInput(TypedDict, total=False):
     limit: NotRequired[int]
     memory_ids: NotRequired[list[str]]
     candidate_ids: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CuratorStatusBody(TypedDict, total=False):
@@ -15472,6 +15619,7 @@ class CuratorStatusBody(TypedDict, total=False):
     limit: NotRequired[int]
     memory_ids: NotRequired[list[str]]
     candidate_ids: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CuratorStatusOutput(TypedDict, total=False):
@@ -15776,6 +15924,7 @@ class DecisionOutcomeInput(TypedDict, total=False):
     realized_outcome: Required[str]
     success: NotRequired[Optional[bool]]
     agent: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class DecisionOutcomeBody(TypedDict, total=False):
@@ -15785,6 +15934,7 @@ class DecisionOutcomeBody(TypedDict, total=False):
     realized_outcome: Required[str]
     success: NotRequired[Optional[bool]]
     agent: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class DecisionOutcomeOutput(TypedDict, total=False):
@@ -15907,6 +16057,7 @@ class DecisionPrecedentsInput(TypedDict, total=False):
     top_k: NotRequired[int]
     with_outcome_only: NotRequired[bool]
     namespaces: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class DecisionPrecedentsBody(TypedDict, total=False):
@@ -15919,6 +16070,7 @@ class DecisionPrecedentsBody(TypedDict, total=False):
     top_k: NotRequired[int]
     with_outcome_only: NotRequired[bool]
     namespaces: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class DecisionPrecedentsOutput(TypedDict, total=False):
@@ -15951,6 +16103,7 @@ class DecisionRecordInput(TypedDict, total=False):
     source_resource_id: NotRequired[str]
     answered_via: NotRequired[str]
     supersedes: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class DecisionRecordBody(TypedDict, total=False):
@@ -15978,6 +16131,7 @@ class DecisionRecordBody(TypedDict, total=False):
     source_resource_id: NotRequired[str]
     answered_via: NotRequired[str]
     supersedes: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class DecisionRecordOutput(TypedDict, total=False):
@@ -16099,6 +16253,7 @@ class DecisionReviewQueueInput(TypedDict, total=False):
     include_quotes: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class DecisionReviewQueueBody(TypedDict, total=False):
@@ -16117,6 +16272,7 @@ class DecisionReviewQueueBody(TypedDict, total=False):
     include_quotes: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class DecisionReviewQueueOutput(TypedDict, total=False):
@@ -16197,6 +16353,7 @@ class EntityDecideInput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     allow_identifier_mismatch: NotRequired[bool]
     allow_unknown: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class EntityDecideBody(TypedDict, total=False):
@@ -16213,6 +16370,7 @@ class EntityDecideBody(TypedDict, total=False):
     dry_run: NotRequired[bool]
     allow_identifier_mismatch: NotRequired[bool]
     allow_unknown: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class EntityDecideOutput(TypedDict, total=False):
@@ -16317,6 +16475,7 @@ class EntityHistoryInput(TypedDict, total=False):
     ]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class EntityHistoryBody(TypedDict, total=False):
@@ -16339,6 +16498,7 @@ class EntityHistoryBody(TypedDict, total=False):
     ]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class EntityHistoryOutput(TypedDict, total=False):
@@ -16416,6 +16576,7 @@ class ErasureExportInput(TypedDict, total=False):
     requester: Required[str]
     include_tombstoned: NotRequired[bool]
     section_limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ErasureExportBody(TypedDict, total=False):
@@ -16425,6 +16586,7 @@ class ErasureExportBody(TypedDict, total=False):
     requester: Required[str]
     include_tombstoned: NotRequired[bool]
     section_limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ErasureExportOutput(TypedDict, total=False):
@@ -16580,6 +16742,7 @@ class ErasureSpeakerPreviewInput(TypedDict, total=False):
     selection: NotRequired[dict[str, dict[str, list[str]]]]
     earlier: NotRequired[dict[str, dict[str, list[str]]]]
     earlier_revisions: NotRequired[dict[str, dict[str, int]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SpeakerIdentifiersInput(TypedDict, total=False):
@@ -16602,6 +16765,7 @@ class ErasureSpeakerPreviewBody(TypedDict, total=False):
     selection: NotRequired[dict[str, dict[str, list[str]]]]
     earlier: NotRequired[dict[str, dict[str, list[str]]]]
     earlier_revisions: NotRequired[dict[str, dict[str, int]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ErasureSpeakerPreviewOutput(TypedDict, total=False):
@@ -16890,6 +17054,7 @@ class ExperimentRecordInput(TypedDict, total=False):
     status: Required[Literal["planned", "done"]]
     tests: NotRequired[list["TestedHypothesis"]]
     evidence_refs: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TestedHypothesis(TypedDict, total=False):
@@ -16915,6 +17080,7 @@ class ExperimentRecordBody(TypedDict, total=False):
     status: Required[Literal["planned", "done"]]
     tests: NotRequired[list["TestedHypothesis"]]
     evidence_refs: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ExperimentRecordOutput(TypedDict, total=False):
@@ -17042,6 +17208,7 @@ class FactsListInput(TypedDict, total=False):
     min_co_occur: NotRequired[int]
     as_of: NotRequired[Optional[str]]
     provenance: NotRequired[Optional[list[Literal["extracted", "inferred", "facet"]]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class FactsListBody(TypedDict, total=False):
@@ -17059,6 +17226,7 @@ class FactsListBody(TypedDict, total=False):
     min_co_occur: NotRequired[int]
     as_of: NotRequired[Optional[str]]
     provenance: NotRequired[Optional[list[Literal["extracted", "inferred", "facet"]]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class FactsListOutput(TypedDict, total=False):
@@ -17122,6 +17290,7 @@ class FactsPathInput(TypedDict, total=False):
     as_of: NotRequired[Optional[str]]
     relations: NotRequired[list[str]]
     labeled: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class FactsPathBody(TypedDict, total=False):
@@ -17138,6 +17307,7 @@ class FactsPathBody(TypedDict, total=False):
     as_of: NotRequired[Optional[str]]
     relations: NotRequired[list[str]]
     labeled: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class FactsPathOutput(TypedDict, total=False):
@@ -17169,6 +17339,7 @@ class FactsRelatedInput(TypedDict, total=False):
     entity: Required[str]
     top_k: NotRequired[int]
     as_of: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class FactsRelatedBody(TypedDict, total=False):
@@ -17178,6 +17349,7 @@ class FactsRelatedBody(TypedDict, total=False):
     entity: Required[str]
     top_k: NotRequired[int]
     as_of: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class FactsRelatedOutput(TypedDict, total=False):
@@ -17212,6 +17384,7 @@ class FactsTraverseInput(TypedDict, total=False):
     hub_share: NotRequired[Optional[float]]
     rank_by: NotRequired[Optional[Literal["co_occur", "specificity", "cosine"]]]
     closure: NotRequired[Optional[Literal["out", "in"]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class FactsTraverseBody(TypedDict, total=False):
@@ -17232,6 +17405,7 @@ class FactsTraverseBody(TypedDict, total=False):
     hub_share: NotRequired[Optional[float]]
     rank_by: NotRequired[Optional[Literal["co_occur", "specificity", "cosine"]]]
     closure: NotRequired[Optional[Literal["out", "in"]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class FactsTraverseOutput(TypedDict, total=False):
@@ -17630,6 +17804,7 @@ class HypothesisRecordInput(TypedDict, total=False):
     refutation_criterion: NotRequired[str]
     rationale: NotRequired[str]
     status: NotRequired[Optional[Literal["open", "supported", "refuted"]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class HypothesisRecordBody(TypedDict, total=False):
@@ -17648,6 +17823,7 @@ class HypothesisRecordBody(TypedDict, total=False):
     refutation_criterion: NotRequired[str]
     rationale: NotRequired[str]
     status: NotRequired[Optional[Literal["open", "supported", "refuted"]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class HypothesisRecordOutput(TypedDict, total=False):
@@ -17676,6 +17852,7 @@ class InboxListInput(TypedDict, total=False):
     agent: NotRequired[str]
     mine_everywhere: NotRequired[bool]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class InboxListBody(TypedDict, total=False):
@@ -17687,6 +17864,7 @@ class InboxListBody(TypedDict, total=False):
     agent: NotRequired[str]
     mine_everywhere: NotRequired[bool]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class InboxListOutput(TypedDict, total=False):
@@ -17830,6 +18008,7 @@ class InboxRegisterInput(TypedDict, total=False):
     webhook_url: NotRequired[str]
     webhook_secret_ref: NotRequired[str]
     if_match_version: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class InboxRegisterBody(TypedDict, total=False):
@@ -17850,6 +18029,7 @@ class InboxRegisterBody(TypedDict, total=False):
     webhook_url: NotRequired[str]
     webhook_secret_ref: NotRequired[str]
     if_match_version: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class InboxRegisterOutput(TypedDict, total=False):
@@ -17895,6 +18075,7 @@ class InsightsQueryInput(TypedDict, total=False):
     namespace: Required[str]
     sql: Required[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class InsightsQueryBody(TypedDict, total=False):
@@ -17903,6 +18084,7 @@ class InsightsQueryBody(TypedDict, total=False):
     namespace: NotRequired[str]
     sql: Required[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class InsightsQueryOutput(TypedDict, total=False):
@@ -17952,6 +18134,7 @@ class InstanceBundleGetPartInput(TypedDict, total=False):
 
     transfer_id: Required[str]
     seq: Required[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class InstanceBundleGetPartBody(TypedDict, total=False):
@@ -17959,6 +18142,7 @@ class InstanceBundleGetPartBody(TypedDict, total=False):
 
     transfer_id: Required[str]
     seq: Required[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class InstanceBundleGetPartOutput(TypedDict, total=False):
@@ -18154,6 +18338,7 @@ class KnowledgeAddInput(TypedDict, total=False):
     decisions: NotRequired[list[str]]
     change_note: NotRequired[str]
     expected_draft_sha256: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class DerivedFromIn(TypedDict, total=False):
@@ -18187,6 +18372,7 @@ class KnowledgeAddBody(TypedDict, total=False):
     decisions: NotRequired[list[str]]
     change_note: NotRequired[str]
     expected_draft_sha256: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeAddOutput(TypedDict, total=False):
@@ -18302,6 +18488,7 @@ class KnowledgeBulkAddInput(TypedDict, total=False):
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
     replace: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeBulkEntry(TypedDict, total=False):
@@ -18344,6 +18531,7 @@ class KnowledgeBulkAddBody(TypedDict, total=False):
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
     replace: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeBulkAddOutput(TypedDict, total=False):
@@ -18459,6 +18647,7 @@ class KnowledgeCatalogInput(TypedDict, total=False):
     include_items: NotRequired[bool]
     lint: NotRequired[bool]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeCatalogBody(TypedDict, total=False):
@@ -18493,6 +18682,7 @@ class KnowledgeCatalogBody(TypedDict, total=False):
     include_items: NotRequired[bool]
     lint: NotRequired[bool]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeCatalogOutput(TypedDict, total=False):
@@ -18508,16 +18698,6 @@ class KnowledgeCatalogOutput(TypedDict, total=False):
     pushed_sets: NotRequired[list["PushedSet"]]
     summary: NotRequired[list[str]]
     next: NotRequired[Optional["NextCall"]]
-
-
-class Applied(TypedDict, total=False):
-    "A request option the read served differently from how it was asked."
-
-    field: Required[str]
-    requested: Required[Any]
-    served: Required[Any]
-    setting: NotRequired[Optional[str]]
-    reason: NotRequired[Optional[str]]
 
 
 class Cut(TypedDict, total=False):
@@ -18574,6 +18754,7 @@ class CatalogCard(TypedDict, total=False):
     probe: NotRequired[Optional["ProbeView"]]
     missing_fields: NotRequired[list[str]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
+    cost_30d: NotRequired[Optional["CostView"]]
     continued: NotRequired[bool]
 
 
@@ -18664,6 +18845,15 @@ class KnowledgeSourceRate(TypedDict, total=False):
     rate_limited_24h: NotRequired[int]
 
 
+class CostView(TypedDict, total=False):
+    "A source's spend over the window, from the ledger rows booked to it, shown to"
+
+    embedding_usd: Required[float]
+    extraction_usd: Required[float]
+    includes_mirrors: Required[bool]
+    window_days: NotRequired[int]
+
+
 class PushedSet(TypedDict, total=False):
     namespace: Required[str]
     tag: Required[str]
@@ -18679,6 +18869,7 @@ class KnowledgeCitationsCheckInput(TypedDict, total=False):
     namespace: Required[str]
     citations: Required[list["Citation"]]
     include_turns: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class Citation(TypedDict, total=False):
@@ -18707,6 +18898,7 @@ class KnowledgeCitationsCheckBody(TypedDict, total=False):
     namespace: NotRequired[str]
     citations: Required[list["Citation"]]
     include_turns: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeCitationsCheckOutput(TypedDict, total=False):
@@ -18731,6 +18923,7 @@ class KnowledgeCorrectionsApplyInput(TypedDict, total=False):
     namespace: Required[str]
     correction_id: Required[str]
     approved_sha256: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeCorrectionsApplyBody(TypedDict, total=False):
@@ -18740,6 +18933,7 @@ class KnowledgeCorrectionsApplyBody(TypedDict, total=False):
     namespace: NotRequired[str]
     correction_id: Required[str]
     approved_sha256: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeCorrectionsApplyOutput(TypedDict, total=False):
@@ -18949,6 +19143,7 @@ class KnowledgeCorrectionsCancelInput(TypedDict, total=False):
     namespace: Required[str]
     correction_id: Required[str]
     reason: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeCorrectionsCancelBody(TypedDict, total=False):
@@ -18958,6 +19153,7 @@ class KnowledgeCorrectionsCancelBody(TypedDict, total=False):
     namespace: NotRequired[str]
     correction_id: Required[str]
     reason: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeCorrectionsCancelOutput(TypedDict, total=False):
@@ -18977,6 +19173,7 @@ class KnowledgeCorrectionsCheckpointInput(TypedDict, total=False):
     external: NotRequired[list["CorrectionExternalSource"]]
     outputs: NotRequired[list[str]]
     cost: NotRequired["CorrectionStageCost"]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CorrectionExternalSource(TypedDict, total=False):
@@ -19007,6 +19204,7 @@ class KnowledgeCorrectionsCheckpointBody(TypedDict, total=False):
     external: NotRequired[list["CorrectionExternalSource"]]
     outputs: NotRequired[list[str]]
     cost: NotRequired["CorrectionStageCost"]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeCorrectionsCheckpointOutput(TypedDict, total=False):
@@ -19026,6 +19224,7 @@ class KnowledgeCorrectionsCloseInput(TypedDict, total=False):
     ]
     reason: Required[str]
     plan: NotRequired[Optional[list["CorrectionPlanItem"]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CorrectionPlanItem(TypedDict, total=False):
@@ -19068,6 +19267,7 @@ class KnowledgeCorrectionsCloseBody(TypedDict, total=False):
     ]
     reason: Required[str]
     plan: NotRequired[Optional[list["CorrectionPlanItem"]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeCorrectionsCloseOutput(TypedDict, total=False):
@@ -19080,6 +19280,7 @@ class KnowledgeCorrectionsGetInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     correction_id: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeCorrectionsGetBody(TypedDict, total=False):
@@ -19088,6 +19289,7 @@ class KnowledgeCorrectionsGetBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     correction_id: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeCorrectionsGetOutput(TypedDict, total=False):
@@ -19108,6 +19310,7 @@ class KnowledgeCorrectionsListInput(TypedDict, total=False):
     report_id: NotRequired[str]
     limit: NotRequired[int]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeCorrectionsListBody(TypedDict, total=False):
@@ -19123,6 +19326,7 @@ class KnowledgeCorrectionsListBody(TypedDict, total=False):
     report_id: NotRequired[str]
     limit: NotRequired[int]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeCorrectionsListOutput(TypedDict, total=False):
@@ -19158,6 +19362,7 @@ class KnowledgeCorrectionsOpenInput(TypedDict, total=False):
     inputs: Required[list[str]]
     limits: NotRequired["CorrectionLimits"]
     run_id: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeCorrectionsOpenBody(TypedDict, total=False):
@@ -19171,6 +19376,7 @@ class KnowledgeCorrectionsOpenBody(TypedDict, total=False):
     inputs: Required[list[str]]
     limits: NotRequired["CorrectionLimits"]
     run_id: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeCorrectionsOpenOutput(TypedDict, total=False):
@@ -19189,6 +19395,7 @@ class KnowledgeCoveringInput(TypedDict, total=False):
     repo: Required[str]
     namespaces: NotRequired[list[str]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeCoveringBody(TypedDict, total=False):
@@ -19202,6 +19409,7 @@ class KnowledgeCoveringBody(TypedDict, total=False):
     repo: Required[str]
     namespaces: NotRequired[list[str]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeCoveringOutput(TypedDict, total=False):
@@ -19435,6 +19643,7 @@ class KnowledgeDatasetApproveInput(TypedDict, total=False):
     columns: NotRequired[
         dict[str, Literal["string", "number", "bool", "date", "datetime", "time", "duration"]]
     ]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeDatasetApproveBody(TypedDict, total=False):
@@ -19448,6 +19657,7 @@ class KnowledgeDatasetApproveBody(TypedDict, total=False):
     columns: NotRequired[
         dict[str, Literal["string", "number", "bool", "date", "datetime", "time", "duration"]]
     ]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeDatasetApproveOutput(TypedDict, total=False):
@@ -19506,6 +19716,7 @@ class KnowledgeDatasetGetInput(TypedDict, total=False):
     source_uri: Required[str]
     dataset_id: NotRequired[str]
     sample_rows: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeDatasetGetBody(TypedDict, total=False):
@@ -19517,6 +19728,7 @@ class KnowledgeDatasetGetBody(TypedDict, total=False):
     source_uri: Required[str]
     dataset_id: NotRequired[str]
     sample_rows: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeDatasetGetOutput(TypedDict, total=False):
@@ -19532,6 +19744,7 @@ class KnowledgeDedupListInput(TypedDict, total=False):
     namespace: Required[str]
     limit: NotRequired[int]
     include_chunk_clusters: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeDedupListBody(TypedDict, total=False):
@@ -19541,6 +19754,7 @@ class KnowledgeDedupListBody(TypedDict, total=False):
     namespace: NotRequired[str]
     limit: NotRequired[int]
     include_chunk_clusters: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeDedupListOutput(TypedDict, total=False):
@@ -19597,6 +19811,7 @@ class KnowledgeDeleteInput(TypedDict, total=False):
     namespace: Required[str]
     source_uri: Required[str]
     expected_revision: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeDeleteBody(TypedDict, total=False):
@@ -19606,6 +19821,7 @@ class KnowledgeDeleteBody(TypedDict, total=False):
     namespace: NotRequired[str]
     source_uri: Required[str]
     expected_revision: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeDeleteOutput(TypedDict, total=False):
@@ -19633,6 +19849,7 @@ class KnowledgeDraftDecideInput(TypedDict, total=False):
     approved_sha256: NotRequired[str]
     note: NotRequired[str]
     client_channel: NotRequired[Literal["dashboard", "cli", "cli_unattended", "http"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeDraftDecideBody(TypedDict, total=False):
@@ -19646,6 +19863,7 @@ class KnowledgeDraftDecideBody(TypedDict, total=False):
     approved_sha256: NotRequired[str]
     note: NotRequired[str]
     client_channel: NotRequired[Literal["dashboard", "cli", "cli_unattended", "http"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeDraftDecideOutput(TypedDict, total=False):
@@ -19785,6 +20003,7 @@ class KnowledgeGapsListInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeGapsListBody(TypedDict, total=False):
@@ -19793,6 +20012,7 @@ class KnowledgeGapsListBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeGapsListOutput(TypedDict, total=False):
@@ -19831,6 +20051,7 @@ class KnowledgeGetInput(TypedDict, total=False):
     turns_cursor: NotRequired[Optional[str]]
     draft: NotRequired[Optional[Literal["mine"]]]
     draft_id: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class LineRange(TypedDict, total=False):
@@ -19867,6 +20088,7 @@ class KnowledgeGetBody(TypedDict, total=False):
     turns_cursor: NotRequired[Optional[str]]
     draft: NotRequired[Optional[Literal["mine"]]]
     draft_id: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeGetOutput(TypedDict, total=False):
@@ -20033,6 +20255,7 @@ class KnowledgeGrepInput(TypedDict, total=False):
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     include_hidden: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeGrepBody(TypedDict, total=False):
@@ -20050,6 +20273,7 @@ class KnowledgeGrepBody(TypedDict, total=False):
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     include_hidden: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeGrepOutput(TypedDict, total=False):
@@ -20191,6 +20415,7 @@ class KnowledgeIngestStatusInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     ingestion_id: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeIngestStatusBody(TypedDict, total=False):
@@ -20200,6 +20425,7 @@ class KnowledgeIngestStatusBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     ingestion_id: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeIngestStatusOutput(TypedDict, total=False):
@@ -20245,6 +20471,7 @@ class KnowledgeInspectInput(TypedDict, total=False):
     section_budget_bytes: NotRequired[int]
     check_texts: NotRequired[list["CheckTextIn"]]
     decisions_of: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CheckTextIn(TypedDict, total=False):
@@ -20269,6 +20496,7 @@ class KnowledgeInspectBody(TypedDict, total=False):
     section_budget_bytes: NotRequired[int]
     check_texts: NotRequired[list["CheckTextIn"]]
     decisions_of: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeInspectOutput(TypedDict, total=False):
@@ -20803,6 +21031,7 @@ class KnowledgeLegalHoldGetInput(TypedDict, total=False):
     if_removed: NotRequired[list["HoldTargetInput"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class HoldTargetInput(TypedDict, total=False):
@@ -20821,6 +21050,7 @@ class KnowledgeLegalHoldGetBody(TypedDict, total=False):
     if_removed: NotRequired[list["HoldTargetInput"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeLegalHoldGetOutput(TypedDict, total=False):
@@ -20892,6 +21122,7 @@ class KnowledgeLegalHoldListInput(TypedDict, total=False):
     include_released: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeLegalHoldListBody(TypedDict, total=False):
@@ -20903,6 +21134,7 @@ class KnowledgeLegalHoldListBody(TypedDict, total=False):
     include_released: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeLegalHoldListOutput(TypedDict, total=False):
@@ -20920,6 +21152,7 @@ class KnowledgeLegalHoldPlaceInput(TypedDict, total=False):
     reason: Required[str]
     targets: Required[list["HoldTargetInput"]]
     dry_run: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeLegalHoldPlaceBody(TypedDict, total=False):
@@ -20930,6 +21163,7 @@ class KnowledgeLegalHoldPlaceBody(TypedDict, total=False):
     reason: Required[str]
     targets: Required[list["HoldTargetInput"]]
     dry_run: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeLegalHoldPlaceOutput(TypedDict, total=False):
@@ -20946,6 +21180,7 @@ class KnowledgeLegalHoldReleaseInput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     confirm: NotRequired[str]
     preview_sha256: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeLegalHoldReleaseBody(TypedDict, total=False):
@@ -20957,6 +21192,7 @@ class KnowledgeLegalHoldReleaseBody(TypedDict, total=False):
     dry_run: NotRequired[bool]
     confirm: NotRequired[str]
     preview_sha256: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeLegalHoldReleaseOutput(TypedDict, total=False):
@@ -21001,6 +21237,7 @@ class KnowledgeLegalHoldUpdateInput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     confirm: NotRequired[str]
     preview_sha256: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeLegalHoldUpdateBody(TypedDict, total=False):
@@ -21015,6 +21252,7 @@ class KnowledgeLegalHoldUpdateBody(TypedDict, total=False):
     dry_run: NotRequired[bool]
     confirm: NotRequired[str]
     preview_sha256: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeLegalHoldUpdateOutput(TypedDict, total=False):
@@ -21055,6 +21293,7 @@ class KnowledgeListInput(TypedDict, total=False):
     holds_hidden_text: NotRequired[bool]
     hidden_not_checked: NotRequired[bool]
     deleted_only: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeListBody(TypedDict, total=False):
@@ -21089,6 +21328,7 @@ class KnowledgeListBody(TypedDict, total=False):
     holds_hidden_text: NotRequired[bool]
     hidden_not_checked: NotRequired[bool]
     deleted_only: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeListOutput(TypedDict, total=False):
@@ -21205,6 +21445,7 @@ class KnowledgeOutlineInput(TypedDict, total=False):
     section_path: NotRequired[list[str]]
     include_children: NotRequired[bool]
     include_hidden: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeOutlineBody(TypedDict, total=False):
@@ -21217,6 +21458,7 @@ class KnowledgeOutlineBody(TypedDict, total=False):
     section_path: NotRequired[list[str]]
     include_children: NotRequired[bool]
     include_hidden: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeOutlineOutput(TypedDict, total=False):
@@ -21279,6 +21521,7 @@ class KnowledgeQueryInput(TypedDict, total=False):
     select: NotRequired[list["QueryColumn"]]
     order_by: NotRequired[list["QueryOrder"]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class QueryDataset(TypedDict, total=False):
@@ -21350,6 +21593,7 @@ class KnowledgeQueryBody(TypedDict, total=False):
     select: NotRequired[list["QueryColumn"]]
     order_by: NotRequired[list["QueryOrder"]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeQueryOutput(TypedDict, total=False):
@@ -21531,6 +21775,7 @@ class KnowledgeReportsGetInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     report_id: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeReportsGetBody(TypedDict, total=False):
@@ -21540,6 +21785,7 @@ class KnowledgeReportsGetBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     report_id: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeReportsGetOutput(TypedDict, total=False):
@@ -21631,6 +21877,7 @@ class KnowledgeReportsListInput(TypedDict, total=False):
     target_version: NotRequired[Union[int, str, None]]
     group_by: NotRequired[list[Literal["target"]]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeReportsListBody(TypedDict, total=False):
@@ -21650,6 +21897,7 @@ class KnowledgeReportsListBody(TypedDict, total=False):
     target_version: NotRequired[Union[int, str, None]]
     group_by: NotRequired[list[Literal["target"]]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeReportsListOutput(TypedDict, total=False):
@@ -22160,6 +22408,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     coverage: NotRequired[Literal["summary", "full"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
     include_hidden: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class LiveSourceRef(TypedDict, total=False):
@@ -22209,6 +22458,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     coverage: NotRequired[Literal["summary", "full"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
     include_hidden: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSearchOutput(TypedDict, total=False):
@@ -22416,6 +22666,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     discover_org_wide: NotRequired[Optional[bool]]
     dry_run: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceCrawlOptions(TypedDict, total=False):
@@ -22521,6 +22772,7 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     discover_org_wide: NotRequired[Optional[bool]]
     dry_run: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceAddOutput(TypedDict, total=False):
@@ -22600,6 +22852,7 @@ class KnowledgeSourceCheckInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     name: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceCheckBody(TypedDict, total=False):
@@ -22608,6 +22861,7 @@ class KnowledgeSourceCheckBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceCheckOutput(TypedDict, total=False):
@@ -22667,6 +22921,7 @@ class KnowledgeSourceHeldInput(TypedDict, total=False):
     item_id: NotRequired[str]
     confirm: NotRequired[str]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceHeldBody(TypedDict, total=False):
@@ -22679,6 +22934,7 @@ class KnowledgeSourceHeldBody(TypedDict, total=False):
     item_id: NotRequired[str]
     confirm: NotRequired[str]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceHeldOutput(TypedDict, total=False):
@@ -22788,6 +23044,7 @@ class KnowledgeSourceInspectInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     name: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceInspectBody(TypedDict, total=False):
@@ -22797,6 +23054,7 @@ class KnowledgeSourceInspectBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceInspectOutput(TypedDict, total=False):
@@ -22910,6 +23168,11 @@ class KnowledgeSourceSync(TypedDict, total=False):
     secrets_masked: NotRequired[int]
     secrets_held: NotRequired[int]
     documents_refused: NotRequired[int]
+    links_written: NotRequired[int]
+    links_retracted: NotRequired[int]
+    links_invalid: NotRequired[int]
+    links_capped: NotRequired[int]
+    links_refused: NotRequired[dict[str, int]]
     skipped: NotRequired[int]
     error: NotRequired[str]
     checks_held: NotRequired[list["DocumentChecksHeld"]]
@@ -23111,6 +23374,7 @@ class KnowledgeSourceListInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceListBody(TypedDict, total=False):
@@ -23119,6 +23383,7 @@ class KnowledgeSourceListBody(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceListOutput(TypedDict, total=False):
@@ -23264,6 +23529,7 @@ class KnowledgeSourceLiveInput(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     resource_id: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceLiveBody(TypedDict, total=False):
@@ -23274,6 +23540,7 @@ class KnowledgeSourceLiveBody(TypedDict, total=False):
     namespace: NotRequired[str]
     name: Required[str]
     resource_id: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceLiveOutput(TypedDict, total=False):
@@ -23443,6 +23710,7 @@ class KnowledgeSourceRotateInput(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     credential: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceRotateBody(TypedDict, total=False):
@@ -23452,6 +23720,7 @@ class KnowledgeSourceRotateBody(TypedDict, total=False):
     namespace: NotRequired[str]
     name: Required[str]
     credential: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceRotateOutput(TypedDict, total=False):
@@ -23545,6 +23814,7 @@ class KnowledgeSourceSetRulesInput(TypedDict, total=False):
     confirm: NotRequired[str]
     preview_sha256: NotRequired[str]
     cancel_pending: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceSetRulesBody(TypedDict, total=False):
@@ -23559,6 +23829,7 @@ class KnowledgeSourceSetRulesBody(TypedDict, total=False):
     confirm: NotRequired[str]
     preview_sha256: NotRequired[str]
     cancel_pending: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceSetRulesOutput(TypedDict, total=False):
@@ -23670,6 +23941,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     secret_policy: NotRequired[Optional[Literal["", "redact", "hold", "refuse"]]]
     secret_allow_patterns: NotRequired[Optional[list[str]]]
     discover_org_wide: NotRequired[Optional[bool]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -23710,6 +23982,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     secret_policy: NotRequired[Optional[Literal["", "redact", "hold", "refuse"]]]
     secret_allow_patterns: NotRequired[Optional[list[str]]]
     discover_org_wide: NotRequired[Optional[bool]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):
@@ -24540,6 +24813,7 @@ class KnowledgeSourceWorkerResourcesInput(TypedDict, total=False):
     connection_id: Required[str]
     query: NotRequired[str]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceWorkerResourcesBody(TypedDict, total=False):
@@ -24552,6 +24826,7 @@ class KnowledgeSourceWorkerResourcesBody(TypedDict, total=False):
     connection_id: Required[str]
     query: NotRequired[str]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceWorkerResourcesOutput(TypedDict, total=False):
@@ -24655,6 +24930,7 @@ class KnowledgeSuitesGetInput(TypedDict, total=False):
     namespace: Required[str]
     suite: Required[str]
     revision: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSuitesGetBody(TypedDict, total=False):
@@ -24662,6 +24938,7 @@ class KnowledgeSuitesGetBody(TypedDict, total=False):
     namespace: NotRequired[str]
     suite: Required[str]
     revision: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSuitesGetOutput(TypedDict, total=False):
@@ -24870,6 +25147,7 @@ class KnowledgeSynthesizeInput(TypedDict, total=False):
     max_windows: NotRequired[int]
     include_turns: NotRequired[bool]
     include_hidden: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSynthesizeBody(TypedDict, total=False):
@@ -24886,6 +25164,7 @@ class KnowledgeSynthesizeBody(TypedDict, total=False):
     max_windows: NotRequired[int]
     include_turns: NotRequired[bool]
     include_hidden: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSynthesizeOutput(TypedDict, total=False):
@@ -24949,6 +25228,7 @@ class KnowledgeUpdateMetadataInput(TypedDict, total=False):
     client_channel: NotRequired[Literal["dashboard", "cli", "cli_unattended", "http"]]
     hidden_visible: NotRequired[Union[list[str], Literal["all_current"], None]]
     protected: NotRequired[Optional[bool]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ConfirmIn(TypedDict, total=False):
@@ -24997,6 +25277,7 @@ class KnowledgeUpdateMetadataBody(TypedDict, total=False):
     client_channel: NotRequired[Literal["dashboard", "cli", "cli_unattended", "http"]]
     hidden_visible: NotRequired[Union[list[str], Literal["all_current"], None]]
     protected: NotRequired[Optional[bool]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeUpdateMetadataOutput(TypedDict, total=False):
@@ -25062,6 +25343,7 @@ class KnowledgeUpsertInput(TypedDict, total=False):
     decisions: NotRequired[list[str]]
     change_note: NotRequired[str]
     expected_draft_sha256: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeUpsertBody(TypedDict, total=False):
@@ -25089,6 +25371,7 @@ class KnowledgeUpsertBody(TypedDict, total=False):
     decisions: NotRequired[list[str]]
     change_note: NotRequired[str]
     expected_draft_sha256: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeUpsertOutput(TypedDict, total=False):
@@ -25273,6 +25556,7 @@ class LearningsListInput(TypedDict, total=False):
     status: NotRequired[Optional[Literal["pending", "promoted", "rejected"]]]
     limit: NotRequired[int]
     source_kind: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class LearningsListBody(TypedDict, total=False):
@@ -25282,6 +25566,7 @@ class LearningsListBody(TypedDict, total=False):
     status: NotRequired[Optional[Literal["pending", "promoted", "rejected"]]]
     limit: NotRequired[int]
     source_kind: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class LearningsListOutput(TypedDict, total=False):
@@ -25387,6 +25672,7 @@ class LiveQueryInput(TypedDict, total=False):
     handle_ttl_s: NotRequired[Optional[int]]
     deadline_ms: NotRequired[Optional[int]]
     max_age_s: NotRequired[Optional[float]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class LiveCallIn(TypedDict, total=False):
@@ -25441,6 +25727,7 @@ class LiveQueryBody(TypedDict, total=False):
     handle_ttl_s: NotRequired[Optional[int]]
     deadline_ms: NotRequired[Optional[int]]
     max_age_s: NotRequired[Optional[float]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class LiveQueryOutput(TypedDict, total=False):
@@ -25570,6 +25857,7 @@ class LiveSourceAddInput(TypedDict, total=False):
     value_columns: NotRequired[Optional[list[str]]]
     required_filters: NotRequired[Optional[dict[str, str]]]
     ad_hoc_sql: NotRequired[Optional[bool]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class LiveLimits(TypedDict, total=False):
@@ -25607,6 +25895,7 @@ class LiveSourceAddBody(TypedDict, total=False):
     value_columns: NotRequired[Optional[list[str]]]
     required_filters: NotRequired[Optional[dict[str, str]]]
     ad_hoc_sql: NotRequired[Optional[bool]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class LiveSourceRow(TypedDict, total=False):
@@ -25710,6 +25999,7 @@ class LiveSourceApproveInput(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     digest: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class LiveSourceApproveBody(TypedDict, total=False):
@@ -25719,6 +26009,7 @@ class LiveSourceApproveBody(TypedDict, total=False):
     namespace: NotRequired[str]
     name: Required[str]
     digest: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class LiveSourceCheckInput(TypedDict, total=False):
@@ -25727,6 +26018,7 @@ class LiveSourceCheckInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     name: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class LiveSourceCheckBody(TypedDict, total=False):
@@ -25735,6 +26027,7 @@ class LiveSourceCheckBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class LiveSourceListInput(TypedDict, total=False):
@@ -25745,6 +26038,7 @@ class LiveSourceListInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class LiveSourceListBody(TypedDict, total=False):
@@ -25755,6 +26049,7 @@ class LiveSourceListBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class LiveSourceListOutput(TypedDict, total=False):
@@ -25795,6 +26090,7 @@ class LiveSourceRotateInput(TypedDict, total=False):
     name: Required[str]
     credential: Required[str]
     login: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class LiveSourceRotateBody(TypedDict, total=False):
@@ -25805,6 +26101,7 @@ class LiveSourceRotateBody(TypedDict, total=False):
     name: Required[str]
     credential: Required[str]
     login: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class LiveSourceSetSpecInput(TypedDict, total=False):
@@ -25899,6 +26196,7 @@ class MemoryAggregateInput(TypedDict, total=False):
     group_by: NotRequired[list[str]]
     filter: NotRequired[dict[str, str]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryAggregateBody(TypedDict, total=False):
@@ -25916,6 +26214,7 @@ class MemoryAggregateBody(TypedDict, total=False):
     group_by: NotRequired[list[str]]
     filter: NotRequired[dict[str, str]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryAggregateOutput(TypedDict, total=False):
@@ -25983,6 +26282,7 @@ class MemoryAppendBatchInput(TypedDict, total=False):
     session_id: NotRequired[str]
     run_id: NotRequired[str]
     entries: Required[list["AppendBatchEntry"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class AppendBatchEntry(TypedDict, total=False):
@@ -26002,6 +26302,7 @@ class MemoryAppendBatchBody(TypedDict, total=False):
     session_id: NotRequired[str]
     run_id: NotRequired[str]
     entries: Required[list["AppendBatchEntry"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryBulkSetOutput(TypedDict, total=False):
@@ -26305,6 +26606,7 @@ class MemoryAskInput(TypedDict, total=False):
     recent_messages: NotRequired[list["RecentMessage"]]
     observation_date: NotRequired[str]
     gh_items_fallback: NotRequired[Optional[bool]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class RecentMessage(TypedDict, total=False):
@@ -26381,6 +26683,7 @@ class MemoryAskBody(TypedDict, total=False):
     recent_messages: NotRequired[list["RecentMessage"]]
     observation_date: NotRequired[str]
     gh_items_fallback: NotRequired[Optional[bool]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryAskOutput(TypedDict, total=False):
@@ -26583,6 +26886,7 @@ class MemoryAutoRetirementsInput(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryAutoRetirementsBody(TypedDict, total=False):
@@ -26594,6 +26898,7 @@ class MemoryAutoRetirementsBody(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryAutoRetirementsOutput(TypedDict, total=False):
@@ -26634,6 +26939,7 @@ class MemoryBacklinksInput(TypedDict, total=False):
     run_id: NotRequired[str]
     memory_key: Required[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryBacklinksBody(TypedDict, total=False):
@@ -26648,6 +26954,7 @@ class MemoryBacklinksBody(TypedDict, total=False):
     run_id: NotRequired[str]
     memory_key: Required[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryBacklinksOutput(TypedDict, total=False):
@@ -26699,6 +27006,7 @@ class MemoryBriefInput(TypedDict, total=False):
     query: Required[str]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryBriefBody(TypedDict, total=False):
@@ -26714,6 +27022,7 @@ class MemoryBriefBody(TypedDict, total=False):
     query: Required[str]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryBriefOutput(TypedDict, total=False):
@@ -26755,6 +27064,7 @@ class MemoryBulkGetInput(TypedDict, total=False):
     known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
     stated_dates_only: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryBulkGetBody(TypedDict, total=False):
@@ -26772,6 +27082,7 @@ class MemoryBulkGetBody(TypedDict, total=False):
     known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
     stated_dates_only: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryBulkGetOutput(TypedDict, total=False):
@@ -27000,6 +27311,7 @@ class MemoryBulkSetInput(TypedDict, total=False):
     entries: Required[list["BulkSetEntry"]]
     contextualize: NotRequired[bool]
     detect_updates: NotRequired[Optional[bool]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class BulkSetEntry(TypedDict, total=False):
@@ -27041,6 +27353,7 @@ class MemoryBulkSetBody(TypedDict, total=False):
     entries: Required[list["BulkSetEntry"]]
     contextualize: NotRequired[bool]
     detect_updates: NotRequired[Optional[bool]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryChainInput(TypedDict, total=False):
@@ -27052,6 +27365,7 @@ class MemoryChainInput(TypedDict, total=False):
     memory_key: Required[str]
     direction: NotRequired[Literal["why", "impact", "both"]]
     depth: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryChainBody(TypedDict, total=False):
@@ -27063,6 +27377,7 @@ class MemoryChainBody(TypedDict, total=False):
     memory_key: Required[str]
     direction: NotRequired[Literal["why", "impact", "both"]]
     depth: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryChainOutput(TypedDict, total=False):
@@ -27141,6 +27456,7 @@ class MemoryChangesInput(TypedDict, total=False):
     kinds: NotRequired[list[Literal["added", "revised", "retired", "deleted", "restored"]]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryChangesBody(TypedDict, total=False):
@@ -27157,6 +27473,7 @@ class MemoryChangesBody(TypedDict, total=False):
     kinds: NotRequired[list[Literal["added", "revised", "retired", "deleted", "restored"]]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryChangesOutput(TypedDict, total=False):
@@ -27233,6 +27550,7 @@ class MemoryConsolidateInput(TypedDict, total=False):
     similarity_threshold: NotRequired[float]
     min_age_seconds: NotRequired[int]
     dry_run: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryConsolidateBody(TypedDict, total=False):
@@ -27248,6 +27566,7 @@ class MemoryConsolidateBody(TypedDict, total=False):
     similarity_threshold: NotRequired[float]
     min_age_seconds: NotRequired[int]
     dry_run: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryConsolidateOutput(TypedDict, total=False):
@@ -27706,6 +28025,7 @@ class MemoryDefinitionsDisputesInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     term: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryDefinitionsDisputesBody(TypedDict, total=False):
@@ -27715,6 +28035,7 @@ class MemoryDefinitionsDisputesBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     term: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryDefinitionsDisputesOutput(TypedDict, total=False):
@@ -27790,6 +28111,7 @@ class MemoryDefinitionsListInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     known_as_of: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryDefinitionsListBody(TypedDict, total=False):
@@ -27798,6 +28120,7 @@ class MemoryDefinitionsListBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     known_as_of: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryDefinitionsListOutput(TypedDict, total=False):
@@ -27913,6 +28236,7 @@ class MemoryDemonstrateInput(TypedDict, total=False):
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     min_margin: NotRequired[float]
     max_block_chars: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryDemonstrateBody(TypedDict, total=False):
@@ -27927,6 +28251,7 @@ class MemoryDemonstrateBody(TypedDict, total=False):
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     min_margin: NotRequired[float]
     max_block_chars: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryDemonstrateOutput(TypedDict, total=False):
@@ -27980,6 +28305,7 @@ class MemoryDigestsInput(TypedDict, total=False):
     session_id: NotRequired[str]
     run_id: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryDigestsBody(TypedDict, total=False):
@@ -27993,6 +28319,7 @@ class MemoryDigestsBody(TypedDict, total=False):
     session_id: NotRequired[str]
     run_id: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryDigestsOutput(TypedDict, total=False):
@@ -28022,6 +28349,7 @@ class MemoryEvidenceInput(TypedDict, total=False):
     run_id: NotRequired[str]
     memory_key: Required[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryEvidenceBody(TypedDict, total=False):
@@ -28036,6 +28364,7 @@ class MemoryEvidenceBody(TypedDict, total=False):
     run_id: NotRequired[str]
     memory_key: Required[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryEvidenceOutput(TypedDict, total=False):
@@ -28079,6 +28408,7 @@ class MemoryExportEvidenceInput(TypedDict, total=False):
     cursor: NotRequired[str]
     include_high: NotRequired[bool]
     own: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryExportEvidenceBody(TypedDict, total=False):
@@ -28091,6 +28421,7 @@ class MemoryExportEvidenceBody(TypedDict, total=False):
     cursor: NotRequired[str]
     include_high: NotRequired[bool]
     own: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryExportEvidenceOutput(TypedDict, total=False):
@@ -28287,6 +28618,7 @@ class MemoryForFileInput(TypedDict, total=False):
     include_documents: NotRequired[bool]
     document_token_budget: NotRequired[int]
     session_document_tokens: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryForFileBody(TypedDict, total=False):
@@ -28303,6 +28635,7 @@ class MemoryForFileBody(TypedDict, total=False):
     include_documents: NotRequired[bool]
     document_token_budget: NotRequired[int]
     session_document_tokens: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryForFileOutput(TypedDict, total=False):
@@ -28502,6 +28835,7 @@ class MemoryGetInput(TypedDict, total=False):
     follow: NotRequired[bool]
     include_reviews: NotRequired[bool]
     include_shared: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryGetBody(TypedDict, total=False):
@@ -28523,6 +28857,7 @@ class MemoryGetBody(TypedDict, total=False):
     follow: NotRequired[bool]
     include_reviews: NotRequired[bool]
     include_shared: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryGetByIdInput(TypedDict, total=False):
@@ -28534,6 +28869,7 @@ class MemoryGetByIdInput(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     omit_high_value: NotRequired[bool]
     include_reviews: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryGetByIdBody(TypedDict, total=False):
@@ -28545,6 +28881,7 @@ class MemoryGetByIdBody(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     omit_high_value: NotRequired[bool]
     include_reviews: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryGetByIdOutput(TypedDict, total=False):
@@ -28633,6 +28970,7 @@ class MemoryHealthInput(TypedDict, total=False):
     top_k: NotRequired[int]
     events_only: NotRequired[bool]
     correction_weeks: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryHealthBody(TypedDict, total=False):
@@ -28649,6 +28987,7 @@ class MemoryHealthBody(TypedDict, total=False):
     top_k: NotRequired[int]
     events_only: NotRequired[bool]
     correction_weeks: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryHealthOutput(TypedDict, total=False):
@@ -28784,6 +29123,7 @@ class MemoryHistoryInput(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryHistoryBody(TypedDict, total=False):
@@ -28801,6 +29141,7 @@ class MemoryHistoryBody(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryHistoryOutput(TypedDict, total=False):
@@ -28950,6 +29291,7 @@ class MemoryImportCuratedInput(TypedDict, total=False):
     source_uri: NotRequired[str]
     heading_level: NotRequired[int]
     extra_tags: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryImportCuratedBody(TypedDict, total=False):
@@ -28959,6 +29301,7 @@ class MemoryImportCuratedBody(TypedDict, total=False):
     source_uri: NotRequired[str]
     heading_level: NotRequired[int]
     extra_tags: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryImportCuratedOutput(TypedDict, total=False):
@@ -29019,6 +29362,7 @@ class MemoryInspectInput(TypedDict, total=False):
     id: Required[str]
     sample_limit: NotRequired[int]
     window_seconds: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryInspectBody(TypedDict, total=False):
@@ -29031,6 +29375,7 @@ class MemoryInspectBody(TypedDict, total=False):
     id: Required[str]
     sample_limit: NotRequired[int]
     window_seconds: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryInspectOutput(TypedDict, total=False):
@@ -29324,6 +29669,7 @@ class MemoryKeysInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryKeysBody(TypedDict, total=False):
@@ -29331,6 +29677,7 @@ class MemoryKeysBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryKeysOutput(TypedDict, total=False):
@@ -29358,6 +29705,7 @@ class MemoryLineageInput(TypedDict, total=False):
     memory_key: Required[str]
     scope: NotRequired[Literal["shared"]]
     candidate_match_window_s: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryLineageBody(TypedDict, total=False):
@@ -29373,6 +29721,7 @@ class MemoryLineageBody(TypedDict, total=False):
     memory_key: Required[str]
     scope: NotRequired[Literal["shared"]]
     candidate_match_window_s: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryLineageOutput(TypedDict, total=False):
@@ -29522,6 +29871,7 @@ class MemoryListInput(TypedDict, total=False):
     undecided_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     known_version: NotRequired[Union[int, str, None]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryListBody(TypedDict, total=False):
@@ -29562,6 +29912,7 @@ class MemoryListBody(TypedDict, total=False):
     undecided_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     known_version: NotRequired[Union[int, str, None]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryListOutput(TypedDict, total=False):
@@ -29711,6 +30062,7 @@ class MemoryMoveInput(TypedDict, total=False):
     keep_redirect: NotRequired[bool]
     if_match_sha256: NotRequired[str]
     dry_run: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryMoveBody(TypedDict, total=False):
@@ -29733,6 +30085,7 @@ class MemoryMoveBody(TypedDict, total=False):
     keep_redirect: NotRequired[bool]
     if_match_sha256: NotRequired[str]
     dry_run: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryMoveOutput(TypedDict, total=False):
@@ -29841,6 +30194,7 @@ class MemoryOutlineInput(TypedDict, total=False):
     sessions_limit: NotRequired[int]
     hubs_limit: NotRequired[int]
     communities_limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryOutlineBody(TypedDict, total=False):
@@ -29856,6 +30210,7 @@ class MemoryOutlineBody(TypedDict, total=False):
     sessions_limit: NotRequired[int]
     hubs_limit: NotRequired[int]
     communities_limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryOutlineOutput(TypedDict, total=False):
@@ -29973,6 +30328,7 @@ class MemorySetInput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     proposed: NotRequired[bool]
     citations: NotRequired[list["Citation"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemorySetBody(TypedDict, total=False):
@@ -30007,6 +30363,7 @@ class MemorySetBody(TypedDict, total=False):
     dry_run: NotRequired[bool]
     proposed: NotRequired[bool]
     citations: NotRequired[list["Citation"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemorySetOutput(TypedDict, total=False):
@@ -30138,6 +30495,7 @@ class MemoryProposalsInput(TypedDict, total=False):
     mine: NotRequired[bool]
     offered_before: NotRequired[Optional[str]]
     corrected: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryProposalsBody(TypedDict, total=False):
@@ -30155,6 +30513,7 @@ class MemoryProposalsBody(TypedDict, total=False):
     mine: NotRequired[bool]
     offered_before: NotRequired[Optional[str]]
     corrected: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryProposalsOutput(TypedDict, total=False):
@@ -30260,6 +30619,7 @@ class MemoryProvenanceInput(TypedDict, total=False):
     session_id: NotRequired[str]
     run_id: NotRequired[str]
     memory_key: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryProvenanceBody(TypedDict, total=False):
@@ -30273,6 +30633,7 @@ class MemoryProvenanceBody(TypedDict, total=False):
     session_id: NotRequired[str]
     run_id: NotRequired[str]
     memory_key: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryProvenanceOutput(TypedDict, total=False):
@@ -30332,6 +30693,7 @@ class MemoryRecallInput(TypedDict, total=False):
     offset: NotRequired[int]
     max_chars: NotRequired[int]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryRecallBody(TypedDict, total=False):
@@ -30356,6 +30718,7 @@ class MemoryRecallBody(TypedDict, total=False):
     offset: NotRequired[int]
     max_chars: NotRequired[int]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryRecallOutput(TypedDict, total=False):
@@ -30391,6 +30754,7 @@ class MemoryRecordConflictsInput(TypedDict, total=False):
     memory_key: NotRequired[str]
     open_only: NotRequired[bool]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryRecordConflictsBody(TypedDict, total=False):
@@ -30403,6 +30767,7 @@ class MemoryRecordConflictsBody(TypedDict, total=False):
     memory_key: NotRequired[str]
     open_only: NotRequired[bool]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryRecordConflictsOutput(TypedDict, total=False):
@@ -30430,6 +30795,7 @@ class MemoryRecordHistoryInput(TypedDict, total=False):
     namespace: Required[str]
     record_id: Required[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryRecordHistoryBody(TypedDict, total=False):
@@ -30438,6 +30804,7 @@ class MemoryRecordHistoryBody(TypedDict, total=False):
     namespace: NotRequired[str]
     record_id: Required[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryRecordHistoryOutput(TypedDict, total=False):
@@ -30470,6 +30837,7 @@ class MemoryRecordQueryInput(TypedDict, total=False):
     as_of: NotRequired[Optional[str]]
     known_as_of: NotRequired[Optional[str]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class RecordPredicate(TypedDict, total=False):
@@ -30493,6 +30861,7 @@ class MemoryRecordQueryBody(TypedDict, total=False):
     as_of: NotRequired[Optional[str]]
     known_as_of: NotRequired[Optional[str]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryRecordQueryOutput(TypedDict, total=False):
@@ -30513,6 +30882,7 @@ class MemoryRecordWriteInput(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class RecordFieldInput(TypedDict, total=False):
@@ -30533,6 +30903,7 @@ class MemoryRecordWriteBody(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryRecordWriteOutput(TypedDict, total=False):
@@ -30643,6 +31014,7 @@ class MemoryRelatedInput(TypedDict, total=False):
     memory_key: Required[str]
     top_k: NotRequired[int]
     min_overlap: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryRelatedBody(TypedDict, total=False):
@@ -30658,6 +31030,7 @@ class MemoryRelatedBody(TypedDict, total=False):
     memory_key: Required[str]
     top_k: NotRequired[int]
     min_overlap: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryRelatedOutput(TypedDict, total=False):
@@ -30848,6 +31221,7 @@ class MemorySearchInput(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     coverage: NotRequired[Literal["summary", "full"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemorySearchBody(TypedDict, total=False):
@@ -30958,6 +31332,7 @@ class MemorySearchBody(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     coverage: NotRequired[Literal["summary", "full"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemorySearchOutput(TypedDict, total=False):
@@ -31126,6 +31501,7 @@ class MemorySearchTraceInput(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemorySearchTraceBody(TypedDict, total=False):
@@ -31235,6 +31611,7 @@ class MemorySearchTraceBody(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemorySearchTraceOutput(TypedDict, total=False):
@@ -31269,6 +31646,7 @@ class MemorySearchTraceLogInput(TypedDict, total=False):
     agent: NotRequired[str]
     run_id: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemorySearchTraceLogBody(TypedDict, total=False):
@@ -31281,6 +31659,7 @@ class MemorySearchTraceLogBody(TypedDict, total=False):
     agent: NotRequired[str]
     run_id: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemorySearchTraceLogOutput(TypedDict, total=False):
@@ -31314,6 +31693,7 @@ class MemorySetAsideInput(TypedDict, total=False):
     reason: NotRequired[Optional[Literal["priority", "constraint", "scope", "premise", "other"]]]
     note: NotRequired[str]
     restore: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemorySetAsideBody(TypedDict, total=False):
@@ -31326,6 +31706,7 @@ class MemorySetAsideBody(TypedDict, total=False):
     reason: NotRequired[Optional[Literal["priority", "constraint", "scope", "premise", "other"]]]
     note: NotRequired[str]
     restore: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemorySetAsideOutput(TypedDict, total=False):
@@ -31375,6 +31756,7 @@ class MemorySetFromMessagesInput(TypedDict, total=False):
     pipeline_steps: NotRequired[list[dict[str, Any]]]
     valid_at: NotRequired[Optional[str]]
     defer: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class Message(TypedDict, total=False):
@@ -31423,6 +31805,7 @@ class MemorySetFromMessagesBody(TypedDict, total=False):
     pipeline_steps: NotRequired[list[dict[str, Any]]]
     valid_at: NotRequired[Optional[str]]
     defer: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemorySetFromMessagesOutput(TypedDict, total=False):
@@ -31487,6 +31870,7 @@ class MemoryStackInput(TypedDict, total=False):
     knowledge_top_k: NotRequired[int]
     seed_query: NotRequired[str]
     procedure_limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryStackBody(TypedDict, total=False):
@@ -31506,6 +31890,7 @@ class MemoryStackBody(TypedDict, total=False):
     knowledge_top_k: NotRequired[int]
     seed_query: NotRequired[str]
     procedure_limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryStackOutput(TypedDict, total=False):
@@ -31621,6 +32006,7 @@ class MemorySuggestionsInput(TypedDict, total=False):
     fresh: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemorySuggestionsBody(TypedDict, total=False):
@@ -31637,6 +32023,7 @@ class MemorySuggestionsBody(TypedDict, total=False):
     fresh: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemorySuggestionsOutput(TypedDict, total=False):
@@ -31721,6 +32108,7 @@ class MemoryTimelineInput(TypedDict, total=False):
     until: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     order: NotRequired[Literal["desc", "asc"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryTimelineBody(TypedDict, total=False):
@@ -31740,6 +32128,7 @@ class MemoryTimelineBody(TypedDict, total=False):
     until: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     order: NotRequired[Literal["desc", "asc"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryTimelineOutput(TypedDict, total=False):
@@ -32071,6 +32460,7 @@ class MemoryUserCorrectionsListInput(TypedDict, total=False):
     include_dismissed: NotRequired[bool]
     limit: NotRequired[int]
     offers_only: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryUserCorrectionsListBody(TypedDict, total=False):
@@ -32084,6 +32474,7 @@ class MemoryUserCorrectionsListBody(TypedDict, total=False):
     include_dismissed: NotRequired[bool]
     limit: NotRequired[int]
     offers_only: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryUserCorrectionsListOutput(TypedDict, total=False):
@@ -32228,6 +32619,7 @@ class MemorySchemaListInput(TypedDict, total=False):
     namespace: Required[str]
     include_proposed: NotRequired[bool]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemorySchemaListBody(TypedDict, total=False):
@@ -32236,6 +32628,7 @@ class MemorySchemaListBody(TypedDict, total=False):
     namespace: NotRequired[str]
     include_proposed: NotRequired[bool]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemorySchemaListOutput(TypedDict, total=False):
@@ -32486,6 +32879,7 @@ class NamespaceBrowseInput(TypedDict, total=False):
     limit: NotRequired[int]
     include_closed: NotRequired[bool]
     kinds: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceBrowseBody(TypedDict, total=False):
@@ -32495,6 +32889,7 @@ class NamespaceBrowseBody(TypedDict, total=False):
     limit: NotRequired[int]
     include_closed: NotRequired[bool]
     kinds: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceBrowseOutput(TypedDict, total=False):
@@ -32551,6 +32946,7 @@ class NamespaceConfirmOntologyInput(TypedDict, total=False):
     name: Required[str]
     seen_commits: Required[list[str]]
     note: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceConfirmOntologyBody(TypedDict, total=False):
@@ -32562,6 +32958,7 @@ class NamespaceConfirmOntologyBody(TypedDict, total=False):
     name: Required[str]
     seen_commits: Required[list[str]]
     note: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceConfirmOntologyOutput(TypedDict, total=False):
@@ -32666,12 +33063,14 @@ class NamespaceGetInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceGetBody(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceGetOutput(TypedDict, total=False):
@@ -32735,6 +33134,7 @@ class NamespaceGuideGetInput(TypedDict, total=False):
     namespace: Required[str]
     revision: NotRequired[int]
     known_as_of: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceGuideGetBody(TypedDict, total=False):
@@ -32743,6 +33143,7 @@ class NamespaceGuideGetBody(TypedDict, total=False):
     namespace: NotRequired[str]
     revision: NotRequired[int]
     known_as_of: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceGuideGetOutput(TypedDict, total=False):
@@ -32763,6 +33164,7 @@ class NamespaceGuideHistoryInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceGuideHistoryBody(TypedDict, total=False):
@@ -32770,6 +33172,7 @@ class NamespaceGuideHistoryBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceGuideHistoryOutput(TypedDict, total=False):
@@ -32792,6 +33195,7 @@ class NamespaceGuideSetInput(TypedDict, total=False):
     summary: NotRequired[Optional[str]]
     expected_revision: Required[int]
     note: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceGuideSetBody(TypedDict, total=False):
@@ -32801,6 +33205,7 @@ class NamespaceGuideSetBody(TypedDict, total=False):
     summary: NotRequired[Optional[str]]
     expected_revision: Required[int]
     note: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceGuideSetOutput(TypedDict, total=False):
@@ -32958,6 +33363,7 @@ class NamespaceListInput(TypedDict, total=False):
     tags: NotRequired[list[str]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceListBody(TypedDict, total=False):
@@ -32966,6 +33372,7 @@ class NamespaceListBody(TypedDict, total=False):
     tags: NotRequired[list[str]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceListOutput(TypedDict, total=False):
@@ -33023,12 +33430,14 @@ class NamespaceListCategoriesInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceListCategoriesBody(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceListCategoriesOutput(TypedDict, total=False):
@@ -33047,6 +33456,7 @@ class NamespaceListMineInput(TypedDict, total=False):
     org: Required[str]
     subject: NotRequired[Optional[str]]
     include_review_counts: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceListMineBody(TypedDict, total=False):
@@ -33054,6 +33464,7 @@ class NamespaceListMineBody(TypedDict, total=False):
     org: NotRequired[str]
     subject: NotRequired[Optional[str]]
     include_review_counts: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceListMineOutput(TypedDict, total=False):
@@ -33098,6 +33509,7 @@ class NamespaceListOntologyInput(TypedDict, total=False):
     status: NotRequired[Optional[Literal["accepted", "pending", "tombstoned"]]]
     origin: NotRequired[Optional[Literal["seed", "namespace"]]]
     names: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceListOntologyBody(TypedDict, total=False):
@@ -33108,6 +33520,7 @@ class NamespaceListOntologyBody(TypedDict, total=False):
     status: NotRequired[Optional[Literal["accepted", "pending", "tombstoned"]]]
     origin: NotRequired[Optional[Literal["seed", "namespace"]]]
     names: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceListOntologyOutput(TypedDict, total=False):
@@ -33383,6 +33796,7 @@ class NamespaceRegisterOntologyInput(TypedDict, total=False):
     to_types: NotRequired[Optional[list[str]]]
     attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
     aliases: NotRequired[Optional[list[str]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class RelationAttributeIn(TypedDict, total=False):
@@ -33412,6 +33826,7 @@ class NamespaceRegisterOntologyBody(TypedDict, total=False):
     to_types: NotRequired[Optional[list[str]]]
     attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
     aliases: NotRequired[Optional[list[str]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceRegisterOntologyOutput(TypedDict, total=False):
@@ -33599,6 +34014,7 @@ class NamespaceSearchCategoriesInput(TypedDict, total=False):
     namespace: Required[str]
     query: Required[str]
     top_k: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceSearchCategoriesBody(TypedDict, total=False):
@@ -33607,6 +34023,7 @@ class NamespaceSearchCategoriesBody(TypedDict, total=False):
     namespace: NotRequired[str]
     query: Required[str]
     top_k: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceSearchCategoriesOutput(TypedDict, total=False):
@@ -33629,6 +34046,7 @@ class NamespaceSnapshotInput(TypedDict, total=False):
     namespace: Required[str]
     include_embeddings: NotRequired[bool]
     include_audit_tail_n: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceSnapshotBody(TypedDict, total=False):
@@ -33638,6 +34056,7 @@ class NamespaceSnapshotBody(TypedDict, total=False):
     namespace: NotRequired[str]
     include_embeddings: NotRequired[bool]
     include_audit_tail_n: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceSummaryInput(TypedDict, total=False):
@@ -33648,6 +34067,7 @@ class NamespaceSummaryInput(TypedDict, total=False):
     namespace: Required[str]
     top_entities_limit: NotRequired[int]
     activity_seconds: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceSummaryBody(TypedDict, total=False):
@@ -33658,6 +34078,7 @@ class NamespaceSummaryBody(TypedDict, total=False):
     namespace: NotRequired[str]
     top_entities_limit: NotRequired[int]
     activity_seconds: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceSummaryOutput(TypedDict, total=False):
@@ -33692,6 +34113,7 @@ class NamespaceTaxonomyInput(TypedDict, total=False):
     top_n_tags: NotRequired[int]
     top_n_entities: NotRequired[int]
     top_n_communities: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceTaxonomyBody(TypedDict, total=False):
@@ -33703,6 +34125,7 @@ class NamespaceTaxonomyBody(TypedDict, total=False):
     top_n_tags: NotRequired[int]
     top_n_entities: NotRequired[int]
     top_n_communities: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceTaxonomyOutput(TypedDict, total=False):
@@ -33739,6 +34162,7 @@ class NamespaceTryOntologyInput(TypedDict, total=False):
     repo: NotRequired[str]
     seen: NotRequired[list[str]]
     entry: NotRequired[Optional["TryEntry"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TryEntry(TypedDict, total=False):
@@ -33763,6 +34187,7 @@ class NamespaceTryOntologyBody(TypedDict, total=False):
     repo: NotRequired[str]
     seen: NotRequired[list[str]]
     entry: NotRequired[Optional["TryEntry"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceTryOntologyOutput(TypedDict, total=False):
@@ -33824,6 +34249,7 @@ class NamespaceTuneInput(TypedDict, total=False):
     sources: NotRequired[list[Literal["memories", "code"]]]
     max_code_proposals: NotRequired[int]
     code_repos: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceTuneBody(TypedDict, total=False):
@@ -33841,6 +34267,7 @@ class NamespaceTuneBody(TypedDict, total=False):
     sources: NotRequired[list[Literal["memories", "code"]]]
     max_code_proposals: NotRequired[int]
     code_repos: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceTuneOutput(TypedDict, total=False):
@@ -34046,6 +34473,7 @@ class NamespaceValidateInput(TypedDict, total=False):
     embed_grace_seconds: NotRequired[int]
     strict: NotRequired[bool]
     keys: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceValidateBody(TypedDict, total=False):
@@ -34060,6 +34488,7 @@ class NamespaceValidateBody(TypedDict, total=False):
     embed_grace_seconds: NotRequired[int]
     strict: NotRequired[bool]
     keys: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceValidateOutput(TypedDict, total=False):
@@ -34107,6 +34536,7 @@ class NamespaceWorklistInput(TypedDict, total=False):
     upstream_key: NotRequired[Optional[str]]
     count_only: NotRequired[bool]
     fresh: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceWorklistBody(TypedDict, total=False):
@@ -34121,6 +34551,7 @@ class NamespaceWorklistBody(TypedDict, total=False):
     upstream_key: NotRequired[Optional[str]]
     count_only: NotRequired[bool]
     fresh: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class NamespaceWorklistOutput(TypedDict, total=False):
@@ -34268,6 +34699,7 @@ class ObserveRecordInput(TypedDict, total=False):
     action_type: NotRequired[str]
     metadata: NotRequired[dict[str, Any]]
     observed_at: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ObserveRecordBody(TypedDict, total=False):
@@ -34287,6 +34719,7 @@ class ObserveRecordBody(TypedDict, total=False):
     action_type: NotRequired[str]
     metadata: NotRequired[dict[str, Any]]
     observed_at: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ObserveRecordOutput(TypedDict, total=False):
@@ -34464,6 +34897,7 @@ class OpsProjectionFailuresListInput(TypedDict, total=False):
     projection: NotRequired[str]
     status: NotRequired[Literal["active", "resolved", "abandoned", ""]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class OpsProjectionFailuresListBody(TypedDict, total=False):
@@ -34472,6 +34906,7 @@ class OpsProjectionFailuresListBody(TypedDict, total=False):
     projection: NotRequired[str]
     status: NotRequired[Literal["active", "resolved", "abandoned", ""]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class OpsProjectionFailuresListOutput(TypedDict, total=False):
@@ -34802,10 +35237,12 @@ class OrgListOutput(TypedDict, total=False):
 
 class OrgModelCallsInput(TypedDict, total=False):
     org: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class OrgModelCallsBody(TypedDict, total=False):
     org: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class OrgModelCallsOutput(TypedDict, total=False):
@@ -34868,6 +35305,7 @@ class OrgSetModelCallsInput(TypedDict, total=False):
     enabled: Required[bool]
     reason: NotRequired[str]
     locked: NotRequired[Optional[bool]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class OrgSetModelCallsBody(TypedDict, total=False):
@@ -34875,6 +35313,7 @@ class OrgSetModelCallsBody(TypedDict, total=False):
     enabled: Required[bool]
     reason: NotRequired[str]
     locked: NotRequired[Optional[bool]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class OrgSetRetentionInput(TypedDict, total=False):
@@ -35146,6 +35585,7 @@ class PolicyListInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     include_disabled: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class PolicyListBody(TypedDict, total=False):
@@ -35153,6 +35593,7 @@ class PolicyListBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     include_disabled: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class PolicyListOutput(TypedDict, total=False):
@@ -35185,6 +35626,7 @@ class PolicySetInput(TypedDict, total=False):
     enabled: NotRequired[bool]
     mode: NotRequired[Literal["inherit", "shadow", "enforce"]]
     created_by: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class PolicySetBody(TypedDict, total=False):
@@ -35198,6 +35640,7 @@ class PolicySetBody(TypedDict, total=False):
     enabled: NotRequired[bool]
     mode: NotRequired[Literal["inherit", "shadow", "enforce"]]
     created_by: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class PolicySetOutput(TypedDict, total=False):
@@ -35259,6 +35702,7 @@ class ProcedureEvolveInput(TypedDict, total=False):
     strike_limit: NotRequired[Optional[int]]
     gate_cost_tolerance: NotRequired[float]
     gate_cost_min_samples: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ProcedureEvolveBody(TypedDict, total=False):
@@ -35279,6 +35723,7 @@ class ProcedureEvolveBody(TypedDict, total=False):
     strike_limit: NotRequired[Optional[int]]
     gate_cost_tolerance: NotRequired[float]
     gate_cost_min_samples: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ProcedureEvolveOutput(TypedDict, total=False):
@@ -35318,6 +35763,7 @@ class ProcedureForkInput(TypedDict, total=False):
     memory_key: Required[str]
     new_name: NotRequired[str]
     reason: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ProcedureForkBody(TypedDict, total=False):
@@ -35333,6 +35779,7 @@ class ProcedureForkBody(TypedDict, total=False):
     memory_key: Required[str]
     new_name: NotRequired[str]
     reason: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ProcedureForkOutput(TypedDict, total=False):
@@ -35353,6 +35800,7 @@ class ProcedureListInput(TypedDict, total=False):
     prefix: NotRequired[str]
     tags: NotRequired[list[str]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ProcedureListBody(TypedDict, total=False):
@@ -35365,6 +35813,7 @@ class ProcedureListBody(TypedDict, total=False):
     prefix: NotRequired[str]
     tags: NotRequired[list[str]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ProcedureListOutput(TypedDict, total=False):
@@ -35392,6 +35841,7 @@ class ProcedureLocateInput(TypedDict, total=False):
     hops: NotRequired[int]
     include_notes: NotRequired[bool]
     max_notes: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ProcedureLocateBody(TypedDict, total=False):
@@ -35407,6 +35857,7 @@ class ProcedureLocateBody(TypedDict, total=False):
     hops: NotRequired[int]
     include_notes: NotRequired[bool]
     max_notes: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ProcedureLocateOutput(TypedDict, total=False):
@@ -35445,6 +35896,7 @@ class ProcedureMatchInput(TypedDict, total=False):
     tool_boost: NotRequired[float]
     utility_weight: NotRequired[Optional[float]]
     goal: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ProcedureMatchBody(TypedDict, total=False):
@@ -35465,6 +35917,7 @@ class ProcedureMatchBody(TypedDict, total=False):
     tool_boost: NotRequired[float]
     utility_weight: NotRequired[Optional[float]]
     goal: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ProcedureMatchOutput(TypedDict, total=False):
@@ -35549,6 +36002,7 @@ class ProcedureReviseInput(TypedDict, total=False):
     graph: Required[dict[str, Any]]
     reason: NotRequired[str]
     force: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ProcedureReviseBody(TypedDict, total=False):
@@ -35561,6 +36015,7 @@ class ProcedureReviseBody(TypedDict, total=False):
     graph: Required[dict[str, Any]]
     reason: NotRequired[str]
     force: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ProcedureReviseOutput(TypedDict, total=False):
@@ -35658,6 +36113,7 @@ class ProfileRenderInput(TypedDict, total=False):
     labels: NotRequired[Optional[list[str]]]
     scope: NotRequired[str]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ProfileRenderBody(TypedDict, total=False):
@@ -35674,6 +36130,7 @@ class ProfileRenderBody(TypedDict, total=False):
     labels: NotRequired[Optional[list[str]]]
     scope: NotRequired[str]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ProfileRenderOutput(TypedDict, total=False):
@@ -35744,6 +36201,7 @@ class ProfileStructuredInput(TypedDict, total=False):
     session_id: NotRequired[str]
     run_id: NotRequired[str]
     read_scope: NotRequired[Literal["namespace", "own_user"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ProfileStructuredBody(TypedDict, total=False):
@@ -35755,6 +36213,7 @@ class ProfileStructuredBody(TypedDict, total=False):
     session_id: NotRequired[str]
     run_id: NotRequired[str]
     read_scope: NotRequired[Literal["namespace", "own_user"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ProfileStructuredOutput(TypedDict, total=False):
@@ -35819,6 +36278,7 @@ class QuestionAnswerInput(TypedDict, total=False):
     choice: Required[str]
     text: NotRequired[str]
     note: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class QuestionAnswerBody(TypedDict, total=False):
@@ -35831,6 +36291,7 @@ class QuestionAnswerBody(TypedDict, total=False):
     choice: Required[str]
     text: NotRequired[str]
     note: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class QuestionAnswerOutput(TypedDict, total=False):
@@ -35875,6 +36336,7 @@ class QuestionAskInput(TypedDict, total=False):
     question_id: NotRequired[str]
     idempotency_key: NotRequired[str]
     wait_seconds: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class QuestionOption(TypedDict, total=False):
@@ -35908,6 +36370,7 @@ class QuestionAskBody(TypedDict, total=False):
     question_id: NotRequired[str]
     idempotency_key: NotRequired[str]
     wait_seconds: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class QuestionAskOutput(TypedDict, total=False):
@@ -35958,6 +36421,7 @@ class RequirementRecordInput(TypedDict, total=False):
     source: NotRequired[str]
     exception: NotRequired[str]
     derived_from: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class RequirementRecordBody(TypedDict, total=False):
@@ -35977,6 +36441,7 @@ class RequirementRecordBody(TypedDict, total=False):
     source: NotRequired[str]
     exception: NotRequired[str]
     derived_from: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class RequirementRecordOutput(TypedDict, total=False):
@@ -36025,6 +36490,7 @@ class RunActiveInput(TypedDict, total=False):
     closed_within_seconds: NotRequired[int]
     stuck_idle_seconds: NotRequired[Optional[int]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class RunActiveBody(TypedDict, total=False):
@@ -36056,6 +36522,7 @@ class RunActiveBody(TypedDict, total=False):
     closed_within_seconds: NotRequired[int]
     stuck_idle_seconds: NotRequired[Optional[int]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class RunActiveOutput(TypedDict, total=False):
@@ -36465,6 +36932,7 @@ class RunGetInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     run_id: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class RunGetBody(TypedDict, total=False):
@@ -36472,6 +36940,7 @@ class RunGetBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     run_id: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class RunGetOutput(TypedDict, total=False):
@@ -36697,6 +37166,7 @@ class RunIntentInput(TypedDict, total=False):
     summary: NotRequired[str]
     source: NotRequired[Literal["edited", "declared"]]
     subagent: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class RunIntentBody(TypedDict, total=False):
@@ -36716,6 +37186,7 @@ class RunIntentBody(TypedDict, total=False):
     summary: NotRequired[str]
     source: NotRequired[Literal["edited", "declared"]]
     subagent: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class RunIntentOutput(TypedDict, total=False):
@@ -36760,6 +37231,7 @@ class RunListInput(TypedDict, total=False):
     served_key: NotRequired[str]
     served_kind: NotRequired[Literal["memory", "document", "skill"]]
     fields: NotRequired[Optional[list[str]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class RunListBody(TypedDict, total=False):
@@ -36787,6 +37259,7 @@ class RunListBody(TypedDict, total=False):
     served_key: NotRequired[str]
     served_kind: NotRequired[Literal["memory", "document", "skill"]]
     fields: NotRequired[Optional[list[str]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class RunListOutput(TypedDict, total=False):
@@ -36857,6 +37330,7 @@ class RunRelianceInput(TypedDict, total=False):
     namespaces: NotRequired[list[str]]
     include_content: NotRequired[bool]
     keys: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class RunRelianceBody(TypedDict, total=False):
@@ -36870,6 +37344,7 @@ class RunRelianceBody(TypedDict, total=False):
     namespaces: NotRequired[list[str]]
     include_content: NotRequired[bool]
     keys: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class RunRelianceOutput(TypedDict, total=False):
@@ -37106,6 +37581,7 @@ class SearchQueryInput(TypedDict, total=False):
     ]
     coverage: NotRequired[Literal["summary", "full"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SearchQueryBody(TypedDict, total=False):
@@ -37148,6 +37624,7 @@ class SearchQueryBody(TypedDict, total=False):
     ]
     coverage: NotRequired[Literal["summary", "full"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SearchQueryOutput(TypedDict, total=False):
@@ -37261,6 +37738,7 @@ class SessionBriefGetInput(TypedDict, total=False):
     snapshot_id: NotRequired[str]
     include_sections: NotRequired[bool]
     full: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SessionBriefGetBody(TypedDict, total=False):
@@ -37280,6 +37758,7 @@ class SessionBriefGetBody(TypedDict, total=False):
     snapshot_id: NotRequired[str]
     include_sections: NotRequired[bool]
     full: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SessionBriefGetOutput(TypedDict, total=False):
@@ -37367,6 +37846,7 @@ class SessionBriefListInput(TypedDict, total=False):
     repo: NotRequired[str]
     branch: NotRequired[str]
     saved_within_days: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SessionBriefListBody(TypedDict, total=False):
@@ -37386,6 +37866,7 @@ class SessionBriefListBody(TypedDict, total=False):
     repo: NotRequired[str]
     branch: NotRequired[str]
     saved_within_days: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SessionBriefListOutput(TypedDict, total=False):
@@ -37437,6 +37918,7 @@ class SessionBriefSaveInput(TypedDict, total=False):
     event_cursor: NotRequired[str]
     if_revision: NotRequired[Optional[int]]
     use_llm: NotRequired[Optional[bool]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class BriefCheckout(TypedDict, total=False):
@@ -37490,6 +37972,7 @@ class SessionBriefSaveBody(TypedDict, total=False):
     event_cursor: NotRequired[str]
     if_revision: NotRequired[Optional[int]]
     use_llm: NotRequired[Optional[bool]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SessionBriefSaveOutput(TypedDict, total=False):
@@ -37525,6 +38008,7 @@ class SkillCheckInput(TypedDict, total=False):
     from_memories: NotRequired[list["SkillMemoryRef"]]
     name: NotRequired[str]
     description: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillFile(TypedDict, total=False):
@@ -37549,6 +38033,7 @@ class SkillCheckBody(TypedDict, total=False):
     from_memories: NotRequired[list["SkillMemoryRef"]]
     name: NotRequired[str]
     description: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillCheckOutput(TypedDict, total=False):
@@ -37603,6 +38088,7 @@ class SkillDecideInput(TypedDict, total=False):
     approved_sha256: NotRequired[str]
     note: NotRequired[str]
     dry_run: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillDecideBody(TypedDict, total=False):
@@ -37616,6 +38102,7 @@ class SkillDecideBody(TypedDict, total=False):
     approved_sha256: NotRequired[str]
     note: NotRequired[str]
     dry_run: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillDecideOutput(TypedDict, total=False):
@@ -37667,6 +38154,7 @@ class SkillForkInput(TypedDict, total=False):
     name: Required[str]
     expected_revision: NotRequired[int]
     note: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillForkBody(TypedDict, total=False):
@@ -37678,6 +38166,7 @@ class SkillForkBody(TypedDict, total=False):
     name: Required[str]
     expected_revision: NotRequired[int]
     note: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillForkOutput(TypedDict, total=False):
@@ -37727,6 +38216,7 @@ class SkillGetInput(TypedDict, total=False):
     history: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
     include_evidence: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillGetBody(TypedDict, total=False):
@@ -37743,6 +38233,7 @@ class SkillGetBody(TypedDict, total=False):
     history: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
     include_evidence: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillGetOutput(TypedDict, total=False):
@@ -37848,6 +38339,7 @@ class SkillListInput(TypedDict, total=False):
     limit: NotRequired[int]
     cursor: NotRequired[str]
     count_only: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillListBody(TypedDict, total=False):
@@ -37864,6 +38356,7 @@ class SkillListBody(TypedDict, total=False):
     limit: NotRequired[int]
     cursor: NotRequired[str]
     count_only: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillListOutput(TypedDict, total=False):
@@ -37899,6 +38392,7 @@ class SkillSaveInput(TypedDict, total=False):
     source: NotRequired["SkillSource"]
     source_class: NotRequired[Optional[str]]
     evidence: NotRequired[list["SkillEvidence"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillEvidence(TypedDict, total=False):
@@ -37920,6 +38414,7 @@ class SkillSaveBody(TypedDict, total=False):
     source: NotRequired["SkillSource"]
     source_class: NotRequired[Optional[str]]
     evidence: NotRequired[list["SkillEvidence"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillSaveOutput(TypedDict, total=False):
@@ -38009,6 +38504,7 @@ class StewardshipAssignInput(TypedDict, total=False):
     agent: NotRequired[str]
     steward: NotRequired[Optional[str]]
     review_every_days: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class StewardshipAssignBody(TypedDict, total=False):
@@ -38021,6 +38517,7 @@ class StewardshipAssignBody(TypedDict, total=False):
     agent: NotRequired[str]
     steward: NotRequired[Optional[str]]
     review_every_days: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class StewardshipAssignOutput(TypedDict, total=False):
@@ -38079,6 +38576,7 @@ class StewardshipGetInput(TypedDict, total=False):
     target_kind: Required[Literal["memory", "document", "namespace"]]
     target_key: NotRequired[str]
     agent: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class StewardshipGetBody(TypedDict, total=False):
@@ -38090,6 +38588,7 @@ class StewardshipGetBody(TypedDict, total=False):
     target_kind: Required[Literal["memory", "document", "namespace"]]
     target_key: NotRequired[str]
     agent: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class StewardshipGetOutput(TypedDict, total=False):
@@ -38132,6 +38631,7 @@ class StewardshipListInput(TypedDict, total=False):
     mine: NotRequired[bool]
     limit: NotRequired[int]
     fields: NotRequired[Optional[list[str]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class StewardshipListBody(TypedDict, total=False):
@@ -38158,6 +38658,7 @@ class StewardshipListBody(TypedDict, total=False):
     mine: NotRequired[bool]
     limit: NotRequired[int]
     fields: NotRequired[Optional[list[str]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class StewardshipListOutput(TypedDict, total=False):
@@ -38189,6 +38690,7 @@ class StewardshipReviewInput(TypedDict, total=False):
     agent: NotRequired[str]
     result: Required[Literal["confirmed", "correction_requested", "needs_evidence"]]
     if_match_sha256: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class StewardshipReviewBody(TypedDict, total=False):
@@ -38201,6 +38703,7 @@ class StewardshipReviewBody(TypedDict, total=False):
     agent: NotRequired[str]
     result: Required[Literal["confirmed", "correction_requested", "needs_evidence"]]
     if_match_sha256: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class StewardshipReviewOutput(TypedDict, total=False):
@@ -38215,6 +38718,7 @@ class TaskAcceptInput(TypedDict, total=False):
     priority: NotRequired[Optional[int]]
     constraints: NotRequired[Optional[str]]
     note: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskAcceptBody(TypedDict, total=False):
@@ -38225,6 +38729,7 @@ class TaskAcceptBody(TypedDict, total=False):
     priority: NotRequired[Optional[int]]
     constraints: NotRequired[Optional[str]]
     note: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskOutput(TypedDict, total=False):
@@ -38284,6 +38789,7 @@ class TaskBlockInput(TypedDict, total=False):
     fence: Required[int]
     reason: Required[str]
     blocked_on: NotRequired[Literal["sender", "human", "external"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskBlockBody(TypedDict, total=False):
@@ -38294,6 +38800,7 @@ class TaskBlockBody(TypedDict, total=False):
     fence: Required[int]
     reason: Required[str]
     blocked_on: NotRequired[Literal["sender", "human", "external"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskReasonInput(TypedDict, total=False):
@@ -38305,6 +38812,7 @@ class TaskReasonInput(TypedDict, total=False):
     task_id: Required[str]
     reason: Required[str]
     fence: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskReasonBody(TypedDict, total=False):
@@ -38316,6 +38824,7 @@ class TaskReasonBody(TypedDict, total=False):
     task_id: Required[str]
     reason: Required[str]
     fence: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskClaimInput(TypedDict, total=False):
@@ -38324,6 +38833,7 @@ class TaskClaimInput(TypedDict, total=False):
     agent: NotRequired[str]
     task_id: Required[str]
     lease_seconds: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskClaimBody(TypedDict, total=False):
@@ -38332,6 +38842,7 @@ class TaskClaimBody(TypedDict, total=False):
     agent: NotRequired[str]
     task_id: Required[str]
     lease_seconds: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskCompleteInput(TypedDict, total=False):
@@ -38342,6 +38853,7 @@ class TaskCompleteInput(TypedDict, total=False):
     fence: Required[int]
     outcome: NotRequired[dict[str, Any]]
     note: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskCompleteBody(TypedDict, total=False):
@@ -38352,6 +38864,7 @@ class TaskCompleteBody(TypedDict, total=False):
     fence: Required[int]
     outcome: NotRequired[dict[str, Any]]
     note: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskCountsInput(TypedDict, total=False):
@@ -38361,6 +38874,7 @@ class TaskCountsInput(TypedDict, total=False):
     agent: NotRequired[str]
     inbox: NotRequired[Optional[str]]
     question_namespaces: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskCountsBody(TypedDict, total=False):
@@ -38370,6 +38884,7 @@ class TaskCountsBody(TypedDict, total=False):
     agent: NotRequired[str]
     inbox: NotRequired[Optional[str]]
     question_namespaces: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskCountsOutput(TypedDict, total=False):
@@ -38413,6 +38928,7 @@ class TaskCreateInput(TypedDict, total=False):
     parent_task_id: NotRequired[Optional[str]]
     idempotency_key: NotRequired[str]
     from_subject: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskCreateBody(TypedDict, total=False):
@@ -38433,6 +38949,7 @@ class TaskCreateBody(TypedDict, total=False):
     parent_task_id: NotRequired[Optional[str]]
     idempotency_key: NotRequired[str]
     from_subject: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskCreateOutput(TypedDict, total=False):
@@ -38450,6 +38967,7 @@ class TaskDeferInput(TypedDict, total=False):
     fence: Required[int]
     reason: Required[str]
     resume_at: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskDeferBody(TypedDict, total=False):
@@ -38460,6 +38978,7 @@ class TaskDeferBody(TypedDict, total=False):
     fence: Required[int]
     reason: Required[str]
     resume_at: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskFailInput(TypedDict, total=False):
@@ -38470,6 +38989,7 @@ class TaskFailInput(TypedDict, total=False):
     fence: Required[int]
     reason: Required[str]
     outcome: NotRequired[dict[str, Any]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskFailBody(TypedDict, total=False):
@@ -38480,6 +39000,7 @@ class TaskFailBody(TypedDict, total=False):
     fence: Required[int]
     reason: Required[str]
     outcome: NotRequired[dict[str, Any]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskGetInput(TypedDict, total=False):
@@ -38488,6 +39009,7 @@ class TaskGetInput(TypedDict, total=False):
     namespace: Required[str]
     agent: NotRequired[str]
     task_id: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskGetBody(TypedDict, total=False):
@@ -38496,6 +39018,7 @@ class TaskGetBody(TypedDict, total=False):
     namespace: NotRequired[str]
     agent: NotRequired[str]
     task_id: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskGetOutput(TypedDict, total=False):
@@ -38510,6 +39033,7 @@ class TaskHeartbeatInput(TypedDict, total=False):
     task_id: Required[str]
     fence: Required[int]
     lease_seconds: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskHeartbeatBody(TypedDict, total=False):
@@ -38519,6 +39043,7 @@ class TaskHeartbeatBody(TypedDict, total=False):
     task_id: Required[str]
     fence: Required[int]
     lease_seconds: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskHistoryInput(TypedDict, total=False):
@@ -38528,6 +39053,7 @@ class TaskHistoryInput(TypedDict, total=False):
     agent: NotRequired[str]
     task_id: Required[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskHistoryBody(TypedDict, total=False):
@@ -38537,6 +39063,7 @@ class TaskHistoryBody(TypedDict, total=False):
     agent: NotRequired[str]
     task_id: Required[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskHistoryOutput(TypedDict, total=False):
@@ -38592,6 +39119,7 @@ class TaskListInput(TypedDict, total=False):
     fields: NotRequired[list[str]]
     newest_first: NotRequired[bool]
     for_me: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskListBody(TypedDict, total=False):
@@ -38625,6 +39153,7 @@ class TaskListBody(TypedDict, total=False):
     fields: NotRequired[list[str]]
     newest_first: NotRequired[bool]
     for_me: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskListOutput(TypedDict, total=False):
@@ -38639,6 +39168,7 @@ class TaskProgressInput(TypedDict, total=False):
     task_id: Required[str]
     fence: Required[int]
     note: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskProgressBody(TypedDict, total=False):
@@ -38648,6 +39178,7 @@ class TaskProgressBody(TypedDict, total=False):
     task_id: Required[str]
     fence: Required[int]
     note: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskPullInput(TypedDict, total=False):
@@ -38662,6 +39193,7 @@ class TaskPullInput(TypedDict, total=False):
     wait_seconds: NotRequired[int]
     lease_seconds: NotRequired[Optional[int]]
     status: NotRequired[Literal["todo", "triage"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskPullBody(TypedDict, total=False):
@@ -38676,6 +39208,7 @@ class TaskPullBody(TypedDict, total=False):
     wait_seconds: NotRequired[int]
     lease_seconds: NotRequired[Optional[int]]
     status: NotRequired[Literal["todo", "triage"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskPullOutput(TypedDict, total=False):
@@ -38692,6 +39225,7 @@ class TaskReassignInput(TypedDict, total=False):
     task_id: Required[str]
     to_inbox: Required[str]
     reason: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskReassignBody(TypedDict, total=False):
@@ -38701,6 +39235,7 @@ class TaskReassignBody(TypedDict, total=False):
     task_id: Required[str]
     to_inbox: Required[str]
     reason: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskReassignOutput(TypedDict, total=False):
@@ -38716,6 +39251,7 @@ class TaskResumeInput(TypedDict, total=False):
     agent: NotRequired[str]
     task_id: Required[str]
     note: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskResumeBody(TypedDict, total=False):
@@ -38726,6 +39262,7 @@ class TaskResumeBody(TypedDict, total=False):
     agent: NotRequired[str]
     task_id: Required[str]
     note: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskUnblockInput(TypedDict, total=False):
@@ -38734,6 +39271,7 @@ class TaskUnblockInput(TypedDict, total=False):
     agent: NotRequired[str]
     task_id: Required[str]
     note: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskUnblockBody(TypedDict, total=False):
@@ -38742,6 +39280,7 @@ class TaskUnblockBody(TypedDict, total=False):
     agent: NotRequired[str]
     task_id: Required[str]
     note: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskUpdateInput(TypedDict, total=False):
@@ -38760,6 +39299,7 @@ class TaskUpdateInput(TypedDict, total=False):
     clear_deadline: NotRequired[bool]
     clear_not_before: NotRequired[bool]
     note: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskUpdateBody(TypedDict, total=False):
@@ -38778,6 +39318,7 @@ class TaskUpdateBody(TypedDict, total=False):
     clear_deadline: NotRequired[bool]
     clear_not_before: NotRequired[bool]
     note: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskUpdateOutput(TypedDict, total=False):
@@ -38798,6 +39339,7 @@ class TaskUpdatesInput(TypedDict, total=False):
     limit: NotRequired[int]
     wait_seconds: NotRequired[int]
     from_subject: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskUpdatesBody(TypedDict, total=False):
@@ -38812,6 +39354,7 @@ class TaskUpdatesBody(TypedDict, total=False):
     limit: NotRequired[int]
     wait_seconds: NotRequired[int]
     from_subject: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TaskUpdatesOutput(TypedDict, total=False):
@@ -38830,6 +39373,7 @@ class TrackerAnswerInput(TypedDict, total=False):
     anchors: NotRequired[dict[str, Any]]
     limit: NotRequired[int]
     explain_only: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerAnswerBody(TypedDict, total=False):
@@ -38842,6 +39386,7 @@ class TrackerAnswerBody(TypedDict, total=False):
     anchors: NotRequired[dict[str, Any]]
     limit: NotRequired[int]
     explain_only: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerAnswerOutput(TypedDict, total=False):
@@ -38887,6 +39432,7 @@ class TrackerComponentInput(TypedDict, total=False):
     namespace: Required[str]
     component: Required[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerComponentBody(TypedDict, total=False):
@@ -38897,6 +39443,7 @@ class TrackerComponentBody(TypedDict, total=False):
     namespace: NotRequired[str]
     component: Required[str]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerComponentOutput(TypedDict, total=False):
@@ -38914,6 +39461,7 @@ class TrackerContractInput(TypedDict, total=False):
     org: Required[str]
     database: NotRequired[str]
     source: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerContractBody(TypedDict, total=False):
@@ -38923,6 +39471,7 @@ class TrackerContractBody(TypedDict, total=False):
     org: NotRequired[str]
     database: NotRequired[str]
     source: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerContractOutput(TypedDict, total=False):
@@ -38985,6 +39534,7 @@ class TrackerDuplicateCheckInput(TypedDict, total=False):
     namespaces: NotRequired[list[str]]
     related_prs: NotRequired[bool]
     rerank: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerDuplicateCheckBody(TypedDict, total=False):
@@ -39007,6 +39557,7 @@ class TrackerDuplicateCheckBody(TypedDict, total=False):
     namespaces: NotRequired[list[str]]
     related_prs: NotRequired[bool]
     rerank: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerDuplicateCheckOutput(TypedDict, total=False):
@@ -39057,6 +39608,7 @@ class TrackerFlakyInput(TypedDict, total=False):
     limit: NotRequired[int]
     include_signal: NotRequired[bool]
     window_days: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerFlakyBody(TypedDict, total=False):
@@ -39069,6 +39621,7 @@ class TrackerFlakyBody(TypedDict, total=False):
     limit: NotRequired[int]
     include_signal: NotRequired[bool]
     window_days: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerFlakyOutput(TypedDict, total=False):
@@ -39088,6 +39641,7 @@ class TrackerItemInput(TypedDict, total=False):
     org: NotRequired[str]
     namespace: Required[str]
     numbers: Required[list[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerItemBody(TypedDict, total=False):
@@ -39097,6 +39651,7 @@ class TrackerItemBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     numbers: Required[list[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerItemOutput(TypedDict, total=False):
@@ -39115,6 +39670,7 @@ class TrackerLinksInput(TypedDict, total=False):
     pr_number: NotRequired[int]
     limit: NotRequired[int]
     include_record: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerLinksBody(TypedDict, total=False):
@@ -39127,6 +39683,7 @@ class TrackerLinksBody(TypedDict, total=False):
     pr_number: NotRequired[int]
     limit: NotRequired[int]
     include_record: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerLinksOutput(TypedDict, total=False):
@@ -39146,6 +39703,7 @@ class TrackerReleaseInput(TypedDict, total=False):
     org: NotRequired[str]
     namespace: Required[str]
     version: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerReleaseBody(TypedDict, total=False):
@@ -39155,6 +39713,7 @@ class TrackerReleaseBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     version: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerReleaseOutput(TypedDict, total=False):
@@ -39177,6 +39736,7 @@ class TrackerSimilarInput(TypedDict, total=False):
     kinds: NotRequired[list[str]]
     top_k: NotRequired[int]
     legs: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerSimilarBody(TypedDict, total=False):
@@ -39191,6 +39751,7 @@ class TrackerSimilarBody(TypedDict, total=False):
     kinds: NotRequired[list[str]]
     top_k: NotRequired[int]
     legs: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerSimilarOutput(TypedDict, total=False):
@@ -39488,6 +40049,7 @@ class TrackerTestSignalInput(TypedDict, total=False):
     include_churn: NotRequired[bool]
     pr_number: NotRequired[int]
     include_smells: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerTestSignalBody(TypedDict, total=False):
@@ -39502,6 +40064,7 @@ class TrackerTestSignalBody(TypedDict, total=False):
     include_churn: NotRequired[bool]
     pr_number: NotRequired[int]
     include_smells: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerTestSignalOutput(TypedDict, total=False):
@@ -39830,6 +40393,7 @@ class WorkingMemoryGetInput(TypedDict, total=False):
     session_id: NotRequired[str]
     run_id: NotRequired[str]
     block_key: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class WorkingMemoryGetBody(TypedDict, total=False):
@@ -39841,6 +40405,7 @@ class WorkingMemoryGetBody(TypedDict, total=False):
     session_id: NotRequired[str]
     run_id: NotRequired[str]
     block_key: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class WorkingMemoryGetOutput(TypedDict, total=False):
@@ -39864,6 +40429,7 @@ class WorkingMemoryRenderInput(TypedDict, total=False):
     block_keys: NotRequired[list[str]]
     format: NotRequired[Literal["xml", "markdown"]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class WorkingMemoryRenderBody(TypedDict, total=False):
@@ -39877,6 +40443,7 @@ class WorkingMemoryRenderBody(TypedDict, total=False):
     block_keys: NotRequired[list[str]]
     format: NotRequired[Literal["xml", "markdown"]]
     limit: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class WorkingMemoryRenderOutput(TypedDict, total=False):

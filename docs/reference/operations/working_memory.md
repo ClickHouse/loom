@@ -71,6 +71,7 @@ Fetch one working-memory block by key.
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `block_key` | `str` | `'scratchpad'` | The block to read, within the caller's (agent, user, session, run) scope. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -100,6 +101,7 @@ Render working-memory blocks as XML or markdown. context.pack already includes t
 | `block_keys` | `list[str]` | *(computed)* | Only these blocks (at most 20); empty = every live block in the scope. |
 | `format` | `Literal['xml', 'markdown']` | `'xml'` | `xml` wraps each block in a `<working-memory block=...>` tag; `markdown` puts it under a `## <block_key>` heading. |
 | `limit` | `int` | `20` | At most this many blocks, in `block_key` order (1-100). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

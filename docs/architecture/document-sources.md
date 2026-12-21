@@ -325,10 +325,11 @@ worker starts at most 8.
 Some kinds list or feed changes in a way that cannot report a deletion, a move, or an edit
 to a child record that leaves the parent's revision alone. Such a kind registers a
 revalidator (`server/knowledge/app/revalidation.py`), and each turn of one of its sources
-ends with a revalidation pass: the turn's last phase, inside the turn's sync gate and on
-the turn's [upstream budget](upstream-budgets.md). The pass runs only after a turn that
-ended `ok`, while the pass's document and time bounds are not reached. A mirrored source
-runs none.
+ends with a revalidation pass: the turn's last phase that reads the upstream, inside the
+turn's sync gate and on the turn's [upstream budget](upstream-budgets.md); only the
+[links catch-up](links.md#writing-links), which fetches nothing, runs after it. The pass
+runs only after a turn that ended `ok`, while the pass's document and time bounds are
+not reached. A mirrored source runs none.
 
 - **What it hands over.** The pass reads the source's copies in address order from where
   the last pass stopped, 500 addresses a read and at most 40 reads a pass, so a source
@@ -2243,7 +2244,12 @@ the public fallback. No reranking provider receives the provisional pools.
   records, of recall credit (it writes none to `loom.memory_usage_events`), nor a
   generation's captured text, depends on the mirror. Every request that runs a mirror
   leg is marked, whether or not anything was admitted, since marking on admission would
-  tell existence. The costs are accepted:
+  tell existence. A count of the copies a call's per-item scope leaves out reads the
+  mirror and is no mirror leg: it serves no copy, counts only copies the caller's own
+  check admits, runs as private work, and its number reaches the answer's `applied`
+  entry alone, so it leaves the request unmarked whatever the mirror holds ([which reads
+  serve per-item
+  content](access-lists.md#which-reads-serve-per-item-content)). The costs are accepted:
   - `knowledge.reads` names no address a marked request read, a namespace document's
     included;
   - every marked knowledge read drops out of `cost.summary` by `user_id`, `operation`
@@ -2258,10 +2264,12 @@ the public fallback. No reranking provider receives the provisional pools.
     `unsupported`;
   - the assistant's step list cannot say a marked tool call failed;
   - every session whose request runs a mirror leg is flagged, and a prompt-recall
-    `context.pack` runs one, so while a namespace lists an active mirrored source every
-    Loom hook of a session over it stops after its first recall, reads included, and a
-    browser that has shown a flagged answer in the dashboard sends no `ui.vitals`
-    ([the session rule](#the-session-rule)).
+    `context.pack` that sends `include_per_item: true` runs one, so while a namespace
+    lists an active mirrored source every Loom hook of a session over it stops after
+    that recall, reads included, and a browser that has shown a flagged answer in the
+    dashboard sends no `ui.vitals` ([the session rule](#the-session-rule)). A pack that
+    does not send it serves no mirrored passage and only counts them, so it flags no
+    session and the hooks go on.
 
   The assistant front end's token record of a marked answer is a spend row under
   exception 2 that only the deployment's operator reads; the conversation itself lives

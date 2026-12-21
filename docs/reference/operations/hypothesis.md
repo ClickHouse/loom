@@ -31,6 +31,7 @@ Record a hypothesis: a claim the team expects to test, with what would show it w
 | `refutation_criterion` | `str` | `''` | What result would show the claim wrong. |
 | `rationale` | `str` | `''` | Why the team expects it to hold. |
 | `status` | `Literal['open', 'supported', 'refuted'] \| None` | `None` | open, supported or refuted, stated by the hypothesis's writer; unset keeps a status already set, and a first record, or one over a row nothing assessed, reads the evidence at the key. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
