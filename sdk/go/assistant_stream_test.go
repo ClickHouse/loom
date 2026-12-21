@@ -246,6 +246,34 @@ func TestAssistantStreamSkipsUnknownLoomEvents(t *testing.T) {
 	}
 }
 
+// The server's last event before [DONE] carries the answer's completion and no choices, so
+// it is no text after the final citations.
+func TestAssistantStreamReadsTheCompletionAfterTheCitations(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeAssistantEvent(w,
+			assistantDelta,
+			assistantFinal,
+			"data: {\"object\":\"loom.done\",\"id\":\"answer-1\",\"completion\":{\"cost_usd\":0.01,\"cost_status\":\"reported\"}}\n\n",
+			assistantDone,
+		)
+	}))
+	defer server.Close()
+	stream, err := assistantTestClient(server).Assistant.Stream(context.Background(), "Question")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if !stream.Next() || stream.Event() != (AssistantEvent{Text: "hello "}) {
+		t.Fatalf("wanted the text, got %+v, %v", stream.Event(), stream.Err())
+	}
+	if !stream.Next() || stream.Event().Answer == nil || stream.Event().Answer.Text != "hello " {
+		t.Fatalf("missing final answer: %+v, %v", stream.Event(), stream.Err())
+	}
+	if stream.Next() || stream.Err() != nil {
+		t.Fatalf("unexpected event after final answer: %+v, %v", stream.Event(), stream.Err())
+	}
+}
+
 func TestAssistantStreamDefaultsUnknownSupport(t *testing.T) {
 	for _, test := range []struct{ name, field string }{
 		{"missing", ""}, {"unrecognized", `,"support":"future"`}, {"not a string", `,"support":42`},

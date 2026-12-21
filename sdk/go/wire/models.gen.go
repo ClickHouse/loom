@@ -427,6 +427,7 @@ type ArchiveCountsOut struct {
 
 // AssistantAskInput is the request to assistant.ask.
 type AssistantAskInput struct {
+	AnswerChars    Optional[int64]     `json:"answer_chars,omitempty"`
 	Org            string              `json:"org"`
 	Namespace      string              `json:"namespace"`
 	Question       string              `json:"question"`
@@ -436,18 +437,19 @@ type AssistantAskInput struct {
 
 // AssistantAskOutput is the response from assistant.ask.
 type AssistantAskOutput struct {
-	IgnoredArgs  *[]string            `json:"ignored_args,omitempty"`
-	DidYouMean   *map[string]string   `json:"did_you_mean,omitempty"`
-	Mirrored     *bool                `json:"mirrored,omitempty"`
-	Degraded     *[]string            `json:"degraded,omitempty"`
-	Answer       *string              `json:"answer,omitempty"`
-	RunID        *string              `json:"run_id,omitempty"`
-	Model        *string              `json:"model,omitempty"`
-	Citations    *[]AssistantCitation `json:"citations,omitempty"`
-	Support      *string              `json:"support,omitempty"`
-	UnknownNames *[]string            `json:"unknown_names,omitempty"`
-	Searched     *[]string            `json:"searched,omitempty"`
-	Coverage     Optional[Coverage]   `json:"coverage,omitempty"`
+	IgnoredArgs  *[]string                     `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string            `json:"did_you_mean,omitempty"`
+	Mirrored     *bool                         `json:"mirrored,omitempty"`
+	Degraded     *[]string                     `json:"degraded,omitempty"`
+	Answer       *string                       `json:"answer,omitempty"`
+	RunID        *string                       `json:"run_id,omitempty"`
+	Model        *string                       `json:"model,omitempty"`
+	Citations    *[]AssistantCitation          `json:"citations,omitempty"`
+	Support      *string                       `json:"support,omitempty"`
+	UnknownNames *[]string                     `json:"unknown_names,omitempty"`
+	Searched     *[]string                     `json:"searched,omitempty"`
+	Coverage     Optional[Coverage]            `json:"coverage,omitempty"`
+	Completion   Optional[AssistantCompletion] `json:"completion,omitempty"`
 }
 
 // AssistantCitation is a model used by Loom operations.
@@ -477,10 +479,34 @@ type AssistantCitation struct {
 	SQLDigest  *string                              `json:"sql_digest,omitempty"`
 }
 
+// AssistantCompletion is a model used by Loom operations.
+type AssistantCompletion struct {
+	CostUsd    *float64       `json:"cost_usd"`
+	CostStatus string         `json:"cost_status"`
+	DurationMs int64          `json:"duration_ms"`
+	QueueMs    int64          `json:"queue_ms"`
+	Usage      AssistantUsage `json:"usage"`
+	Steps      int64          `json:"steps"`
+	ToolCalls  int64          `json:"tool_calls"`
+	RunID      string         `json:"run_id"`
+	Model      string         `json:"model"`
+	RequestID  string         `json:"request_id"`
+	Outcome    string         `json:"outcome"`
+}
+
 // AssistantMessage is a model used by Loom operations.
 type AssistantMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+}
+
+// AssistantUsage is a model used by Loom operations.
+type AssistantUsage struct {
+	Input      int64           `json:"input"`
+	Output     int64           `json:"output"`
+	CacheRead  int64           `json:"cache_read"`
+	CacheWrite int64           `json:"cache_write"`
+	Reasoning  Optional[int64] `json:"reasoning,omitempty"`
 }
 
 // AttributionPreview is a model used by Loom operations.
@@ -6170,6 +6196,8 @@ type CostSummaryRow struct {
 	LatencyP99Ms        float64             `json:"latency_p99_ms"`
 	CacheHits           *int64              `json:"cache_hits,omitempty"`
 	CacheSavedUsd       *float64            `json:"cache_saved_usd,omitempty"`
+	CacheReadTokens     *int64              `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens    *int64              `json:"cache_write_tokens,omitempty"`
 	ResponseTokens      Optional[int64]     `json:"response_tokens,omitempty"`
 	ResponseTokensBasis *string             `json:"response_tokens_basis,omitempty"`
 	UnpricedOps         *int64              `json:"unpriced_ops,omitempty"`

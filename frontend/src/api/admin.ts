@@ -1361,6 +1361,10 @@ export interface CostRow {
   // Estimated tokens the row's ops handed back (`response_tokens_basis`), not provider usage.
   response_tokens?: number | null;
   response_tokens_basis?: string;
+  // Prompt tokens the row's model calls read from, and wrote to, a provider's prompt cache;
+  // by model, that model's own. 0 on roll-up rows; absent from a server that sums none.
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
   // Grouped by turn, run or session: the id ('' = the undeclared group) and the turn's own
   // figures. Absent on every other grouping.
   prompt_id?: string | null;

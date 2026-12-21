@@ -18,7 +18,7 @@ import {
   type StoredIndex,
 } from "../../lib/assistantStorage";
 import { readIndex } from "./storedIndex";
-import { scopeOf, type AnswerScope, type Citation, type Step, type Support } from "../../api/assistantChat";
+import { scopeOf, type AnswerScope, type Citation, type Completion, type Step, type Support } from "../../api/assistantChat";
 import { isRecord } from "../../lib/guards";
 import type { AskContext } from "./pageContext";
 import { storedCard, type TurnCard } from "./cards/types";
@@ -52,6 +52,9 @@ export interface Turn {
   steps?: Step[];
   /** The run held more calls than `steps` lists. */
   stepsCut?: boolean;
+  /** How the answer ran: its cost and time; absent until it ends, and from a server that
+   *  sends none. */
+  completion?: Completion;
   /** The card of a starter: Loom's own read, shown above the answer. */
   card?: TurnCard;
   /** Stored only on a turn still answering: its text was complete and its sources were
@@ -168,6 +171,27 @@ function storedScope(t: Turn): Turn {
   return isRecord(scope) ? { ...rest, scope: scopeOf(scope.searched, scope.coverage) } : rest;
 }
 
+/** A stored completion that reads as one, else none: a copy another build wrote, or one
+ *  edited by hand, shows no line rather than a wrong one. */
+function keptCompletion(raw: unknown): Completion | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const c = raw as Record<string, unknown>;
+  const amount = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+  if (!amount(c.durationMs)) return undefined;
+  if (c.costStatus === "unknown" && c.costUsd === null) return c as unknown as Completion;
+  if ((c.costStatus === "reported" || c.costStatus === "estimated") && amount(c.costUsd))
+    return c as unknown as Completion;
+  return undefined;
+}
+
+/** A stored turn as it is, its completion only when it reads as one. */
+function keptTurn(t: Turn): Turn {
+  if (t.completion === undefined) return t;
+  const { completion, ...rest } = t;
+  const kept = keptCompletion(completion);
+  return kept ? { ...rest, completion: kept } : rest;
+}
+
 /** The stored conversation `id`, when it is `owner`'s. */
 export function readConversation(
   id: string,
@@ -183,6 +207,7 @@ export function readConversation(
       ...c,
       trimmed: c.trimmed === true,
       turns: c.turns
+        .map(keptTurn)
         .map((t) =>
           t.state === "answering" && (answering === "stopped" || Date.now() - t.at > ANSWER_MAX_MS) ? cutOffTurn(t) : t,
         )

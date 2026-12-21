@@ -820,8 +820,8 @@ describe("Spending by turn, run and session", () => {
     ...over,
   });
   const turns = [
-    turn("t-alpha", { cost_usd: 0.02, tokens: 50 }),
-    turn("t-beta", { first_evidence_ms: null }),
+    turn("t-alpha", { cost_usd: 0.02, tokens: 50, cache_read_tokens: 4200 }),
+    turn("t-beta", { first_evidence_ms: null, cache_read_tokens: 0 }),
     turn("", { calls: 9, first_evidence_ms: null }),
   ];
 
@@ -888,7 +888,7 @@ describe("Spending by turn, run and session", () => {
       within(table)
         .getAllByRole("columnheader")
         .map((h) => h.textContent),
-    ).toContain("Response tokens (estimated)");
+    ).toEqual(expect.arrayContaining(["Response tokens (estimated)", "Cache read"]));
     const row = (text: string) => within(table).getByText(text).closest("tr") as HTMLElement;
     expect(row("t-beta")).toHaveTextContent("—");
     // A $0 turn still shows, with no amount.
@@ -897,6 +897,16 @@ describe("Spending by turn, run and session", () => {
     expect(row("t-alpha")).toHaveTextContent("450");
     expect(row("t-alpha")).toHaveTextContent("memory.search ×3, memory.get ×1");
     expect(row("t-alpha")).toHaveTextContent("$0.0200");
+    // The prompt tokens read from the provider's cache; a dash from a server that sums none.
+    const cacheRead = (text: string) => {
+      const headers = within(table)
+        .getAllByRole("columnheader")
+        .map((h) => h.textContent);
+      // A cell repeats its column's label for narrow layouts: the figure follows it.
+      const cell = within(row(text)).getAllByRole("cell")[headers.indexOf("Cache read")];
+      return cell.textContent?.replace(/^Cache read/, "");
+    };
+    expect([cacheRead("t-alpha"), cacheRead("t-beta"), cacheRead("undeclared")]).toEqual(["4.2k", "0", "—"]);
     // No zero-cost switch: a turn with free calls is still a turn.
     expect(screen.queryByRole("checkbox", { name: /Show all operations/ })).toBeNull();
   });

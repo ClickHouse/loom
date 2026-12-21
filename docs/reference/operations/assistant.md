@@ -16,6 +16,7 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `answer_chars` | `int \| None` | `None` | About how many characters the answer should be: a hint the model is told, never a cut. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `question` | `str` | required | The question about this namespace, answered as the caller, at most 20,000 characters. |
@@ -33,5 +34,6 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `unknown_names` | `list[str]` | Op names the answer writes in backticks, and LOOM_* names anywhere in it, that this build neither serves nor documents: names it may have invented. |
 | `searched` | `list[str]` | What the answer's searches covered, one entry per distinct set of filters: the sources named, else 'all sources', then the other filters in parentheses. |
 | `coverage` | `Coverage \| None` | The union of the coverage blocks of the answer's searches; null when it made no search that reports one. |
+| `completion` | `AssistantCompletion \| None` | How the answer ran: its cost, time, usage, ids and outcome. |
 
 <!-- prettier-ignore-end -->

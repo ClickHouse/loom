@@ -11,6 +11,7 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from server.assistant.api.models import AskOptions
 from server.assistant.app import prompt_cache, service
 from server.assistant.app.search_results import documents
 from server.assistant.app.tools import Receipt, Tools
@@ -36,7 +37,21 @@ class State:
     # lifetimes), over the answer's model turns.
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    # The ceiling's figure: every tool send at the larger of its reservation and its
+    # reported cost, which overstates what a reported send cost.
     spent: float = 0.0
+    # What the answer cost, in parts: its reported model turns as priced, and the
+    # reservations of the model turns and tool sends that reported no usage, which are
+    # estimates. The tool calls' reported costs are on their receipts.
+    model_cost_usd: float = 0.0
+    estimated_usd: float = 0.0
+    # The reported turns' uncached input tokens, and their reasoning tokens while every
+    # reported turn gave a count (`reasoning_known`).
+    uncached_input_tokens: int = 0
+    reasoning_tokens: int = 0
+    reasoning_known: bool = True
+    # The `perf_counter()` the answer started at, once its slot was taken.
+    started: float = 0.0
     turns: int = 0
     # The (org, namespace) pairs beyond the answer's own whose text its receipts hold:
     # each model turn is judged by them too (`endpoint_posture.carrying`).
@@ -103,6 +118,7 @@ def _account(
         # A failed in-flight request has unknown spend. Its failed answer row holds
         # the reservation estimate, never invented token counts or a free call.
         state.spent += reserve
+        state.estimated_usd += reserve
         cost_accumulator.report_charge(model, reserve, estimated=True)
         generation.record_accounting(
             usage_status="unknown", price_model=model, estimated_cost=reserve
@@ -115,7 +131,12 @@ def _account(
     state.output_tokens += usage.output
     state.cache_read_tokens += usage.cache_read
     state.cache_write_tokens += usage.cache_write_5m + usage.cache_write_1h
-    state.spent += cost_accumulator.turn_cost_usd(
+    state.uncached_input_tokens += usage.input
+    if usage.reasoning is None:
+        state.reasoning_known = False
+    else:
+        state.reasoning_tokens += usage.reasoning
+    cost = cost_accumulator.turn_cost_usd(
         model,
         input_tokens=usage.input,
         output_tokens=usage.output,
@@ -123,6 +144,8 @@ def _account(
         cache_creation_5m_tokens=usage.cache_write_5m,
         cache_creation_1h_tokens=usage.cache_write_1h,
     )
+    state.spent += cost
+    state.model_cost_usd += cost
     cost_accumulator.report_llm(
         model,
         usage.input,
@@ -262,6 +285,7 @@ async def _call(
             receipt = await tools.call(op, args, origin=origin)
         finally:
             state.spent += budget.cost_usd
+            state.estimated_usd += budget.estimated_usd
     if receipt.op.startswith("code."):
         state.carried.add(tools.code_scope())
     # What the result holds of other namespaces' stored text, noted where the call put it
@@ -316,11 +340,13 @@ async def run(
     state: State,
     *,
     reads_mirrors: bool = False,
+    options: AskOptions | None = None,
 ) -> AsyncGenerator[dict[str, Any]]:
     """The answer's host context, then its model turns and the tools they ask for. The
     tools of an answer whose token `reads_mirrors` serve the namespace's mirrored
     documents under it, from whichever mirror holds them when they read, so its turns
-    carry text no namespace names (`endpoint_posture.UNNAMED`)."""
+    carry text no namespace names (`endpoint_posture.UNNAMED`). `options` are the
+    request's: a length hint ends the question, after the cached prefix."""
     # Imported here: the registry imports this module through the assistant's ops.
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -337,10 +363,15 @@ async def run(
     # block of instructions alone. What differs per caller or question follows it, so the
     # asker line opens the question.
     asked = history[-1]
+    content = f"Caller context: {asker}\n\n{asked['content']}"
+    if options is not None and options.answer_chars is not None:
+        # Clamped to the output bound, so a large hint never steers the answer past it.
+        hint = min(options.answer_chars, settings.assistant_max_output_chars)
+        content += f"\n\nWrite about {hint} characters."
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": definition.instructions},
         *history[:-1],
-        {**asked, "content": f"Caller context: {asker}\n\n{asked['content']}"},
+        {**asked, "content": content},
     ]
     plan = context.initial([m["content"] for m in history if m["role"] == "user"])
     # Built once and sent unchanged on every turn: the same tools in the same order.

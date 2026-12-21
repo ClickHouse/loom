@@ -19,10 +19,12 @@ import logging
 from collections.abc import AsyncIterator, Mapping
 from typing import Any, NoReturn
 
+import pydantic
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
+from server.assistant.api.models import AskOptions
 from server.assistant.app import outcomes, runtime, service
 from server.auth.authz import ActedForRefused, check_acted_for
 from server.auth.bearer import missing_bearer, verify_bearer_header
@@ -326,6 +328,25 @@ async def _body(request: Request) -> dict[str, Any]:
     return payload
 
 
+def ask_options(raw: Any) -> tuple[AskOptions, list[str]]:
+    """The body's `loom` object as the answer's options, and the keys of it this build
+    does not read, each as `loom.<key>`. Absent: the defaults. Not an object, or a value an
+    option refuses: 422 `option_invalid`, naming the option."""
+    if raw is None:
+        return AskOptions(), []
+    if not isinstance(raw, dict):
+        raise ValidationError("the loom options must be a JSON object", reason="option_invalid")
+    try:
+        options = AskOptions.model_validate(raw)
+    except pydantic.ValidationError as e:
+        first = e.errors()[0]
+        name = ".".join(str(part) for part in first["loc"])
+        raise ValidationError(f"loom.{name}: {first['msg']}", reason="option_invalid") from e
+    # Every key the model does not declare, transport and identity names too: inside
+    # `loom` they are options this build does not know.
+    return options, sorted(f"loom.{key}" for key in raw if key not in AskOptions.model_fields)
+
+
 def _charge(
     auth: AuthInfo, namespace: str, payload: dict[str, Any], slots: contextlib.ExitStack
 ) -> ratelimit.CallerCharge:
@@ -353,9 +374,10 @@ def _sent_namespace(row: _Row) -> str:
 @router.post("/v1/assistant/chat/completions")
 async def chat_completions(request: Request) -> Any:
     """One answer from the Loom assistant. Body: OpenAI's chat request (`messages`,
-    `stream`); any `model`, `conversation_id`, system message, tool or file is ignored.
-    The caller needs `viewer` on the namespace. Every response echoes the answer's
-    request id, the caller's `X-Request-Id` when it is one short token."""
+    `stream`) and the answer's options in `loom` (`AskOptions`); any `model`,
+    `conversation_id`, system message, tool or file is ignored. The caller needs `viewer`
+    on the namespace. Every response echoes the answer's request id, the caller's
+    `X-Request-Id` when it is one short token."""
     bearer, request_id = await _identified(request)
     # An org-wide token's `*` is no org a row can name, as the op transport keeps it out.
     org_seen = "-" if bearer.org == "*" else bearer.org
@@ -372,6 +394,8 @@ async def chat_completions(request: Request) -> Any:
         runtime.refuse_org_wide(auth)  # before anything reads under the org
         admission.identify(auth.org)  # the org holds the body's bytes as they arrive
         payload = await _body(request)
+        # Refused before anything is spent on the answer.
+        options, ignored = ask_options(payload.get("loom"))
         org = auth.org
         charge = _charge(auth, row.sent, payload, slots)
         namespace = _sent_namespace(row) or await default_namespace(auth, org)
@@ -406,6 +430,7 @@ async def chat_completions(request: Request) -> Any:
         row.write(e)
         _raise_failure(e, row.request_id)
     held = _Held(ticket, row, slots)
+    held.answer.request_id, held.answer.ignored_args = row.request_id, ignored
     try:
         await note_restricted_access(
             auth, op=runtime.ASSISTANT_OP, org=org, namespace=namespace, transport="http"
@@ -416,9 +441,9 @@ async def chat_completions(request: Request) -> Any:
     # Only a streamed answer sends its steps and the end of its text while it runs (a whole
     # one sends neither).
     if payload.get("stream"):
-        chunks = runtime.stream(ticket, messages, held.answer, live=True)
+        chunks = runtime.stream(ticket, messages, held.answer, live=True, options=options)
         return _AnswerStream(_streamed(chunks, held), held)
-    return await _whole(runtime.stream(ticket, messages, held.answer), held)
+    return await _whole(runtime.stream(ticket, messages, held.answer, options=options), held)
 
 
 async def _streamed(chunks: AsyncIterator[bytes], held: _Held) -> AsyncIterator[bytes]:
@@ -493,6 +518,8 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
                 "completion_tokens": answer.completion_tokens,
                 "total_tokens": answer.prompt_tokens + answer.completion_tokens,
             },
+            "completion": answer.completion.model_dump() if answer.completion else None,
+            **({"ignored_args": answer.ignored_args} if answer.ignored_args else {}),
         },
         headers={"X-Request-Id": held.row.request_id},
     )

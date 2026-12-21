@@ -282,10 +282,10 @@ const status = await loom.knowledge.ingestFile({
 
 ### The assistant
 
-`loom.assistant.stream({ namespace, question, history, signal, readTimeoutMs })` asks the
-Loom assistant through `POST /v1/assistant/chat/completions` as the client's token and
-yields `{ type: "text", text }` for each piece of the answer, then one `{ type: "answer",
-answer }` with its `runId`, usage and the citations the server checked (`{ kind, text,
+`loom.assistant.stream({ namespace, question, history, answerChars, signal, readTimeoutMs })`
+asks the Loom assistant through `POST /v1/assistant/chat/completions` as the client's token
+and yields `{ type: "text", text }` for each piece of the answer, then one `{ type:
+"answer", answer }` with its `runId`, usage and the citations the server checked (`{ kind, text,
 verified, reason, ref, anchor }`, and for a verified one the display fields of the item it
 matched: `title`, `link`, `date`, `dateKind`, `modifiedAt`, `createdAt`, `syncedAt`,
 `status`, `authority`, `complete`, `origin`, `namespace`, `source`, `sourceKind`, `tags`,
@@ -300,8 +300,14 @@ its first ones, and what its searches covered: `searched`, one entry per distinc
 filters such as `"all sources"`, and `coverage`, the union of their coverage blocks with
 the server's keys, or `null` when no search reported one
 ([what an answer searched](../architecture/assistant.md#what-an-answer-searched); `[]` and
-`null` from an older server). The live `loom.step` events, `loom.text_done` and any other
-`loom.*` event, such as one a newer server sends, are skipped. A refusal
+`null` from an older server), and `completion`, how it ran (`AssistantCompletion`:
+`costUsd`, null when unknown and never 0 for unknown, `costStatus`, `durationMs`,
+`queueMs`, `usage`, `steps`, `toolCalls`, `runId`, `model`, `requestId` and `outcome`;
+[how an answer ran](../architecture/assistant.md#how-an-answer-ran); `null` from an older
+server). `answerChars` asks for about that many characters, a hint the model is told, sent
+in the body's `loom` object; `ignoredArgs` names the options the server did not read. The
+live `loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a
+newer server sends, are skipped, and `loom.done` is read into `completion`. A refusal
 throws its typed error before any text; an `error` event after the answer began throws the
 same way. An answer that began is never resent, nor one refused with a 429; a 401 with a
 token provider, which comes before the answer starts, is sent once more with a fresh

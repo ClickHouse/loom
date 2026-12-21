@@ -781,8 +781,9 @@ function turnDetail(r: CostRow): string {
 }
 
 /** One row per turn, run or session: when it started, its calls and the reads among them that
- *  found nothing, the time to its first finding read, and where its time and money went. A
- *  phone shows the id, Started, Calls and $, and says the rest under the id. */
+ *  found nothing, the time to its first finding read, the prompt tokens its model calls read
+ *  from the provider's cache, and where its time and money went. A phone shows the id,
+ *  Started, Calls and $, and says the rest under the id. */
 function TurnTable({ rows, by, phone }: { rows: CostRow[]; by: TurnBreakdown; phone: boolean }) {
   const idCell = (r: CostRow) => {
     const id = turnId(r, by);
@@ -813,6 +814,12 @@ function TurnTable({ rows, by, phone }: { rows: CostRow[]; by: TurnBreakdown; ph
     {
       label: "First evidence ms",
       cell: (r) => <span className="tabular text-xs">{ms(r.first_evidence_ms)}</span>,
+    },
+    {
+      label: "Cache read",
+      cell: (r) => (
+        <span className="tabular text-xs">{r.cache_read_tokens == null ? "—" : fmt(r.cache_read_tokens)}</span>
+      ),
     },
     { label: "Loom ms", cell: (r) => <span className="tabular text-xs">{ms(r.loom_ms)}</span> },
     { label: "Provider wait ms", cell: (r) => <span className="tabular text-xs">{ms(r.provider_wait_ms)}</span> },
