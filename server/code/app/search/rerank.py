@@ -45,7 +45,8 @@ async def _rerank_stage(
     # under a budget: skipped when what is left cannot pay for it, cut at what is left. A
     # builtin:local search, whose timeout is no longer than that (`_rerank_units`), still
     # waiting for its inference slot is cut here too, as the request's deadline
-    # (`partial_reason`), not only as a busy reranker.
+    # (`partial_reason`), not as a busy reranker; a wait that answers busy past the cut is
+    # named as the cut too (below).
     budget = result.budget
     left_ms = None if budget is None else budget.left_ms() - _PAGE_RESERVE_MS
     left_s = None if left_ms is None else left_ms / 1000.0

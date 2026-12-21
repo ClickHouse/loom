@@ -1050,8 +1050,8 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     that finds the slot free scores at least its first candidate, so the rate stays
     current. One that finds the slot taken and fits none, before its wait or after it,
     keeps its order as `busy`: it starts no inference, which would end past its deadline
-    and hold the slot from the next search. Before the wait that time counts from when
-    the running inference should end, so a search that would fit were the running
+    and hold the slot from the next search. Before the wait, what is left counts from
+    when the running inference should end, so a search that would fit were the running
     inference faster can still keep its order; waiting on that chance, it would keep
     other searches from the wait.
   - **The stop.** An inference that runs slower than the last rate, as on denser text,

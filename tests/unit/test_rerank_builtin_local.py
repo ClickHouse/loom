@@ -2431,7 +2431,8 @@ async def test_code_search_names_its_cut_when_a_stalled_slot_wait_answers_busy_f
     # puts the waiter's resumption, which that end queues, ahead of the cut's timer.
     await asyncio.sleep(0)
     clock.advance(0.3)
-    assert await asyncio.wait_for(searching, 1) == (units, frozenset())
+    await _until(searching.done)
+    assert searching.result() == (units, frozenset())
     assert cut == ["rerank cut at the deadline"]
     assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
     assert turns.seat is None and stub_model.calls == []
