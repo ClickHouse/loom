@@ -2216,8 +2216,11 @@ show. An agent reads that call on the card as data, and the probe checks it:
   `from_source` (default true), to count only hits from this source; and `contains`, at
   most 200 characters that one counted hit must hold, in any case. The hits of a
   `search.query` answer are its `knowledge` section's, of `knowledge.get` the document
-  it found, and of `knowledge.list` its rows. A search hit counts only when it answers
-  the question, as for an example with no expected call.
+  it found, and of `knowledge.list` its rows. A hit of `search.query` or
+  `knowledge.search` counts only when it answers the question, as for an example with no
+  expected call, whatever similarity floor the arguments set. A search by words alone
+  (`search_mode: "lexical"`) or ordered by date holds only hits that share the
+  question's words, and each of them counts.
 
 An example with no `expected_call` runs the search described above, asking for
 `min_hits` hits when that is more than 5. A failing example's `reason` says why:
@@ -2229,12 +2232,13 @@ and flags nothing.
 Before each example's read, the probe searches the catalogue for the question
 (`search.query` with `sections: ["catalog"]`, the first 10 hits, as the same plain
 reader) and records the card's place in `card_rank`: 1 for first, 0 past the tenth, null
-when that search did not answer. The source's own hit and its items' hits both count as
-the card. `probe.hit_at_1` is the share of the ranked examples whose card ranked first; a
-rank never flags a card. The card's `catalog://` text lists each example's call and
-property under its question, then each example's outcome, reason and rank, and a line
-such as "Hit@1 on the examples: 3 of 5". The probe keeps outcomes, reasons and ranks,
-never what a read answered.
+when that search did not rank every card, because it failed or, with the embedder down,
+served only the cards the question names. The source's own hit and its items' hits both
+count as the card. `probe.hit_at_1` is the share of the ranked examples whose card ranked
+first; a rank never flags a card. The card's `catalog://` text lists each example's call
+and property under its question, then each example's outcome, reason and rank, and a
+line such as "Hit@1 on the examples: 3 of 5". The probe keeps outcomes, reasons and
+ranks, never what a read answered.
 
 ```bash
 loom knowledge source update --namespace support --name tickets \

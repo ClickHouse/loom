@@ -69,7 +69,8 @@ function ItemRow({ item }: { item: CatalogItem }) {
  * tier, state, authority grade), its description and tags, its clocks, capability words,
  * archive and items, the summary lines that name it, its probe and how often its examples
  * find it first. The spend, rate and lint lines show only when the answer carries them,
- * which is a namespace admin's; the card computes none of them. `onEdit` (an admin's source card) opens its Edit card dialog.
+ * which is a namespace admin's; the card computes none of them. `onEdit` (an admin's
+ * source card) opens its Edit card dialog.
  */
 export function CatalogueCard({
   card,

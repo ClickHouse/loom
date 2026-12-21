@@ -483,7 +483,8 @@ class ExampleResult(BaseModel):
     reason: str = ""
     # The card's place, from 1, among the catalogue hits a search for the question as a
     # plain reader answers; 0 when it is not in the first 10; null when that search did not
-    # answer, or for a probe that ran before the place was recorded.
+    # rank every card (it failed, or served only the cards the question names), or for a
+    # probe that ran before the place was recorded.
     card_rank: int | None = None
 
 

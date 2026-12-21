@@ -1,12 +1,13 @@
 """A card example's answer judged: the hits each read an example may call holds, whether
 they show the example's expected property, the card's place among a routing read's
 catalogue hits and the share of examples that rank it first (docs/features/knowledge.md,
-Example questions). Pure: the probe passes each answer as JSON."""
+Example questions). Pure: the probe passes each answer as JSON, and the catalogue hits
+as the routing read answers them."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from server.knowledge.domain.catalog_card import ExpectedProperty, card_uri
 
@@ -15,8 +16,15 @@ Hit = Mapping[str, Any]
 PropertyMiss = Literal["", "min_hits", "from_source", "contains"]
 # The reason of an example whose read was refused, before the refusal's code.
 CALL_REFUSED = "call_refused:"
-# The catalogue hits that read a source's card: the source's own and each of its items'.
-_SOURCE_CARD_TYPES = frozenset({"source", "item"})
+
+
+class CatalogHit(Protocol):
+    """What a catalogue hit says of the card it reads."""
+
+    @property
+    def namespace(self) -> str: ...
+    @property
+    def source_uri(self) -> str: ...
 
 
 def hits_of(op: str, answer: Mapping[str, Any]) -> list[Hit]:
@@ -53,7 +61,7 @@ def check_property(hits: Sequence[Hit], prop: ExpectedProperty, source_tag: str)
     return ""
 
 
-def card_rank(catalog_hits: Sequence[Hit], namespace: str, source: str) -> int:
+def card_rank(catalog_hits: Iterable[CatalogHit], namespace: str, source: str) -> int:
     """The 1-based place of the first catalogue hit that reads `source`'s card in
     `namespace`, the source's own hit or one of its items', which are addressed at the
     card; 0 when none does."""
@@ -62,9 +70,7 @@ def card_rank(catalog_hits: Sequence[Hit], namespace: str, source: str) -> int:
         (
             i
             for i, h in enumerate(catalog_hits, 1)
-            if h.get("type") in _SOURCE_CARD_TYPES
-            and h.get("namespace") == namespace
-            and h.get("source_uri") == uri
+            if h.namespace == namespace and h.source_uri == uri
         ),
         0,
     )

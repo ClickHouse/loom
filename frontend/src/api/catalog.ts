@@ -177,7 +177,7 @@ export interface PendingItem {
 
 /** One example's last run: `ok`, `no_hit` (it failed, `reason` saying why) or `unknown`.
  *  `card_rank` is the card's place among the catalogue hits for its question: 0 past the
- *  first ten, null when that search did not answer. */
+ *  first ten, null when that search did not rank every card. */
 export interface ExampleResult {
   example: number;
   outcome: string;

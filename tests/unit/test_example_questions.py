@@ -4,6 +4,7 @@ and the share of examples that rank it first."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
@@ -84,9 +85,15 @@ def test_the_default_property_asks_one_hit_from_the_source() -> None:
 # ---- the card's place among the catalogue hits
 
 
-def _card(namespace: str, name: str, kind: str = "source", source: str | None = None) -> Any:
-    uri = card_uri(namespace, source or name)
-    return {"type": kind, "name": name, "namespace": namespace, "source_uri": uri}
+@dataclass(frozen=True)
+class _CardHit:
+    name: str
+    namespace: str
+    source_uri: str
+
+
+def _card(namespace: str, name: str, source: str | None = None) -> _CardHit:
+    return _CardHit(name, namespace, card_uri(namespace, source or name))
 
 
 def test_the_card_ranks_where_its_first_hit_stands() -> None:
@@ -100,15 +107,13 @@ def test_the_card_ranks_where_its_first_hit_stands() -> None:
 
 def test_an_item_of_the_source_reads_its_card() -> None:
     """An item's hit is named after the item and addressed at its source's card."""
-    item = _card(NS, "Escalations", kind="item", source=SOURCE)
+    item = _card(NS, "Escalations", source=SOURCE)
     assert card_rank([_card(NS, "wiki"), item], NS, SOURCE) == 2
 
 
-def test_a_card_of_the_same_name_elsewhere_or_of_another_type_is_not_the_cards() -> None:
-    """Fails when a namespace's card of the name, or a repository set's, counts."""
-    elsewhere = _card("billing", SOURCE)
-    repository = _card(NS, SOURCE, kind="repository_set")
-    assert card_rank([elsewhere, repository], NS, SOURCE) == 0
+def test_a_card_of_the_same_name_elsewhere_is_not_the_cards() -> None:
+    """Fails when another namespace's card of the name counts."""
+    assert card_rank([_card("billing", SOURCE)], NS, SOURCE) == 0
 
 
 # ---- Hit@1

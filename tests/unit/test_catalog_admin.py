@@ -795,6 +795,7 @@ async def test_arguments_an_op_refuses_are_refused_by_field_and_write_nothing(
         field = "examples[1].expected_call.arguments"
         assert e.value.extra == {"reason": "example_call_arguments", "field": field}
         assert e.value.message.startswith(f"{field} do not fit knowledge.get: ")
+        assert e.value.message.count("knowledge.get") == 1  # the op is named once
         assert problem in e.value.message and secret not in e.value.message
     assert world.written() == [] and probes == []
 

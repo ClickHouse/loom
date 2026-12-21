@@ -445,8 +445,10 @@ Causes and remedies:
   items no longer hold what the example asks for. Fix the source, or change the example
   with `knowledge.source.update` (`examples`), which runs it at once.
 - **The expected call no longer fits.** A reason `call_refused:<CODE>` says the read an
-  example names was refused, such as a document address that is gone
-  (`RESOURCE_NOT_FOUND`). Change the example's `expected_call`
+  example names was refused, such as a search whose `sources` names a source the
+  namespace's readers can no longer read (`VALIDATION_FAILED`). A `knowledge.get` of an
+  address that is gone is not refused: it finds no document and reads `min_hits`. Change
+  the example's `expected_call`
   ([example questions](../features/knowledge.md#example-questions)).
 - **A mirrored source's items are private.** The probe reads as a viewer in no group, so
   it finds nothing a mirror's access lists keep to their readers. Choose examples any

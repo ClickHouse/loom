@@ -1,7 +1,7 @@
 // A catalogue card in words: each code to its word and title, the clock, spend and probe
 // lines, the headline, the summary lines a card takes, and the pages of one read merged.
 import { describe, expect, it } from "vitest";
-import type { CatalogCard, KnowledgeCatalogOutput, ProbeView } from "../api/catalog";
+import type { CatalogCard, ExampleResult, KnowledgeCatalogOutput, ProbeView } from "../api/catalog";
 import fixture from "../api/catalog.fixture.json";
 import {
   adviceWords,
@@ -149,6 +149,14 @@ describe("the admin lines", () => {
     expect(hitAt1Line(ranked)).toBe("Hit@1 2 of 3");
     expect(hitAt1Line(probe("ok"))).toBe("");
     expect(hitAt1Line(null)).toBe("");
+  });
+
+  // Fails when an earlier server's probe, whose examples carry no `card_rank`, counts each
+  // example as ranked and none first.
+  it("counts no example of a probe that recorded no places", () => {
+    const earlier = probe("ok", "ok", "no_hit");
+    earlier.examples = earlier.examples.map(({ card_rank: _, ...e }) => e as ExampleResult);
+    expect(hitAt1Line(earlier)).toBe("");
   });
 
   // Fails when a word the source does not declare gets a line, or an admin's reason is lost.

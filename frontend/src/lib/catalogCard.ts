@@ -283,9 +283,10 @@ export function probeLines(card: Pick<CatalogCard, "probe" | "missing_fields" | 
 }
 
 /** "Hit@1 3 of 5": of the examples the probe ranked the card for, how many ranked it first
- *  among the catalogue hits for their question; "" when it ranked it for none. */
+ *  among the catalogue hits for their question; "" when it ranked it for none. An example
+ *  of an earlier server's probe, which has no `card_rank`, is not ranked. */
 export function hitAt1Line(probe: ProbeView | null): string {
-  const ranked = (probe?.examples ?? []).filter((e) => e.card_rank !== null);
+  const ranked = (probe?.examples ?? []).filter((e) => typeof e.card_rank === "number");
   if (!ranked.length) return "";
   return `Hit@1 ${ranked.filter((e) => e.card_rank === 1).length} of ${ranked.length}`;
 }

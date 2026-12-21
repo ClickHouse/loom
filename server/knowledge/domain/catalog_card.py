@@ -523,6 +523,11 @@ class CardExample(ClosedModel):
 
 
 _EXAMPLE_KEYS = frozenset(CardExample.model_fields)
+# The keys of each part of an example that is an object of its own.
+_EXAMPLE_PART_KEYS = {
+    "expected_call": frozenset(ExpectedCall.model_fields),
+    "expected_property": frozenset(ExpectedProperty.model_fields),
+}
 
 
 def examples_json(examples: Sequence[CardExample]) -> str:
@@ -563,11 +568,25 @@ def example_texts(example: CardExample, field: str) -> list[tuple[str, str, int]
     return texts
 
 
+def _known(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """A stored example over the keys CardExample declares, and its expected call and
+    property each over theirs."""
+    out: dict[str, Any] = {}
+    for key, value in entry.items():
+        if key not in _EXAMPLE_KEYS:
+            continue
+        if (part := _EXAMPLE_PART_KEYS.get(key)) is not None and isinstance(value, dict):
+            value = {k: v for k, v in value.items() if k in part}
+        out[key] = value
+    return out
+
+
 def parse_examples(raw: str) -> list[CardExample]:
     """The examples a stored JSON list holds, at most EXAMPLES_MAX, each read over the keys
-    CardExample declares: a key a later build added is left out, so its example is read as
-    this build's part of it, and an entry that does not validate is skipped. [] for text
-    that is no JSON list."""
+    CardExample, ExpectedCall and ExpectedProperty declare (`_known`): a key a later build
+    added, at the top or inside the expected call or property, is left out, so its example
+    is read as this build's part of it, and an entry that does not validate is skipped. []
+    for text that is no JSON list."""
     try:
         found = json.loads(raw or "[]")
     except ValueError:
@@ -577,7 +596,7 @@ def parse_examples(raw: str) -> list[CardExample]:
         if not isinstance(entry, dict):
             continue
         try:
-            out.append(CardExample(**{k: v for k, v in entry.items() if k in _EXAMPLE_KEYS}))
+            out.append(CardExample(**_known(entry)))
         except ModelError:
             continue
     return out[:EXAMPLES_MAX]

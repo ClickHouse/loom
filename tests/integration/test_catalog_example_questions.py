@@ -4,13 +4,16 @@ run in the card probe as a plain reader, a failed one flags the card with its re
 lists a `card_probe_failing` contract incident until it is fixed; an expected call whose
 arguments its op refuses is refused with its field and stores nothing; the probe's Hit@1
 is the share of examples whose catalogue search, run by a viewer, ranks the card first;
-and a viewer of another namespace sees neither the card nor its probe."""
+with the embedder down every example is `unknown`, with no place, and flags nothing; and
+a viewer of another namespace sees neither the card nor its probe."""
 
 from __future__ import annotations
 
 import asyncio
 import time
 from typing import Any
+
+import pytest
 
 from tests.integration._resources import unique_org
 from tests.integration.test_catalog import _chat_source, _token
@@ -124,6 +127,7 @@ async def test_hit_at_1_is_the_share_of_examples_whose_catalogue_search_ranks_th
     served: Any, mint_test_token: Any
 ) -> None:
     from server.knowledge.app import catalog_section
+    from server.knowledge.domain.catalog_card import card_uri
 
     org, ns = unique_org("card-questions-rank"), "support"
     await _chat_source(org, ns)
@@ -150,13 +154,49 @@ async def test_hit_at_1_is_the_share_of_examples_whose_catalogue_search_ranks_th
         }
         r = await _call(served, viewer, "search.query", body)
         assert r.status_code == 200, r.text[:500]
+        legs = {leg["leg"]: leg["state"] for leg in r.json()["coverage"]["legs"]}
+        assert legs["catalog"] == "searched", legs  # the embedder ranked every card
+        # The card's first hit, its own or an item's: each is addressed at the card.
         hits = r.json()["catalog"]["results"]
-        ours = [i for i, h in enumerate(hits, 1) if (h["type"], h["name"]) == ("source", "chat")]
+        ours = [i for i, h in enumerate(hits, 1) if h["source_uri"] == card_uri(ns, "chat")]
         ranks.append(ours[0] if ours else 0)
     probe = card["probe"]
     assert [e["card_rank"] for e in probe["examples"]] == ranks
     assert ranks[0] == 1  # the question names the card
     assert probe["hit_at_1"] == round(ranks.count(1) / len(ranks), 3)
+
+
+async def test_an_embedder_outage_leaves_every_example_unknown_and_unranked(
+    served: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an example whose search could not embed its question flags the card, or
+    when the catalogue search that served only the cards a question names records a place,
+    which would put Hit@1 at 0 until the next probe."""
+    from server.embedding import get_embedder
+    from server.knowledge.app import catalog_section
+
+    org, ns = unique_org("card-questions-down"), "support"
+    await _chat_source(org, ns)
+    assert await catalog_section.refresh_index(org, ns)
+    admin = _token(mint_test_token, org, ns, "admin")
+
+    async def down(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("embedder down")
+
+    embedder = get_embedder()
+    monkeypatch.setattr(embedder, "embed", down)
+    monkeypatch.setattr(embedder, "embed_many", down)
+    examples = [
+        {"query": "an escalation thread while the embedder is down"},
+        {"query": "a thread to search while it is down", "expected_call": _search_call(2)},
+    ]
+    r = await _update(served, admin, org, ns, examples)
+    assert r.status_code == 200, r.text[:500]
+    card = await _probed(served, admin, org, ns, failing=False)
+    assert [e["outcome"] for e in card["probe"]["examples"]] == ["unknown"] * 2
+    assert [e["card_rank"] for e in card["probe"]["examples"]] == [None, None]
+    assert card["probe"]["hit_at_1"] is None
+    assert all(reason != "card_probe_failing" for reason, _ in await _contract(org))
 
 
 async def test_a_viewer_of_another_namespace_sees_no_card_or_probe(

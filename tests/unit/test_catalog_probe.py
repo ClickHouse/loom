@@ -13,11 +13,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
 from server.auth.context import current_auth_var
 from server.core import background
 from server.core.ch import sequential_reads_active
 from server.core.errors import BackendUnavailableError, NotFoundError, RateLimitedError
+from server.core.read_envelope import Coverage, LegCoverage, LegState
 from server.knowledge.api.models_catalog import ExampleResult
 from server.knowledge.api.models_knowledge import (
     KnowledgeGetInput,
@@ -76,6 +78,14 @@ def _card_hit(name: str = SRC.name, namespace: str = NS) -> dict[str, Any]:
         "state": "current",
         "source_uri": card_uri(namespace, name),
     }
+
+
+def _routed(hits: list[dict[str, Any]], state: LegState = "searched") -> SearchOutput:
+    """A routing read's answer: `hits` in its catalogue section, whose leg is `state`."""
+    reason = "EMBED_TIMEOUT" if state == "partial" else None
+    leg = LegCoverage(leg="catalog", state=state, reason=reason)
+    coverage = Coverage(complete=state == "searched", legs=[leg], summary="")
+    return SearchOutput.model_validate({"catalog": {"results": hits}, "coverage": coverage})
 
 
 def _sha(raw: str) -> str:
@@ -159,6 +169,7 @@ class _Run:
         self.hits: dict[str, float | Exception] = {"open incidents": 0.9, "zzqx nothing": 0.05}
         # Each query's catalogue hits, or what the routing read raises; none by default.
         self.routes: dict[str, list[dict[str, Any]] | Exception] = {}
+        self.route_leg: LegState = "searched"  # the routing read's catalogue leg
         # What a knowledge.get answers, or raises.
         self.got: KnowledgeGetOutput | Exception = KnowledgeGetOutput(found=False, source_uri="")
         self.fleet = True
@@ -208,7 +219,7 @@ class _Run:
             if isinstance(found, Exception):
                 raise found
             degradations.partial("catalog", "cards_unread")  # stays in the read's own scope
-            return SearchOutput(catalog={"results": found})
+            return _routed(found, self.route_leg)
 
         async def get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             self.gets.append(input)
@@ -400,9 +411,21 @@ def test_a_hit_answers_when_it_is_close_or_an_exact_key_match() -> None:
     def hit(similarity: float, keys: bool = False) -> Any:
         return SimpleNamespace(similarity=similarity, keys_matched=keys, matched_by=[])
 
-    far, close, keyed = hit(0.05), hit(0.9), hit(0.0, keys=True)
-    assert knowledge_search.answering([far, close, keyed]) == [close, keyed]
-    assert knowledge_search.answering([far]) == [] and knowledge_search.answering([]) == []
+    assert knowledge_search.answered([hit(0.05), hit(0.9)])
+    assert knowledge_search.answered([hit(0.0, keys=True)])
+    assert not knowledge_search.answered([hit(0.05)]) and not knowledge_search.answered([])
+
+
+def test_the_hits_of_an_answers_json_that_answer_are_kept_by_the_same_rule() -> None:
+    """Fails when the probe judges a search's hits as JSON by another rule than the gap
+    check's, or drops a hit listed by date, which has no closeness to judge."""
+    far, close = {"similarity": 0.05}, {"similarity": 0.9}
+    keyed = {"similarity": 0.0, "keys_matched": ["refunds"]}
+    literal = {"similarity": 0.0, "matched_by": ["literal", "words"]}
+    dated = {"similarity": 0.0, "source": "knowledge_recent"}
+    hits = [far, close, keyed, literal, dated, {"matched_by": ["words"]}]
+    assert knowledge_search.answering(hits) == [close, keyed, literal, dated]
+    assert knowledge_search.answering([]) == []
 
 
 # ---- expected calls, properties and the card's place ----
@@ -594,17 +617,58 @@ def test_an_expected_search_is_kept_to_the_namespace_with_the_question_by_defaul
 
 
 def test_an_expected_search_counts_only_the_hits_that_answer(world: _Run) -> None:
+    """Fails when a far hit of a search ranked by meaning counts, or when a hit of a search
+    by words alone, which shares the question's words, does not."""
     world.examples = _with(
-        CardExample(
-            query="zzqx nothing",
-            expected_call=ExpectedCall(op="knowledge.search"),
-            expected_property=ExpectedProperty(from_source=False),
+        *(
+            CardExample(
+                query="zzqx nothing",
+                expected_call=ExpectedCall(op="knowledge.search", arguments=arguments),
+                expected_property=ExpectedProperty(from_source=False),
+            )
+            for arguments in ({}, {"search_mode": "lexical"})
         )
     )
     probe = world.run()
     assert probe is not None and [(r.outcome, r.reason) for r in probe.results] == [
-        ("no_hit", "min_hits")
+        ("no_hit", "min_hits"),
+        ("ok", ""),
     ]
+
+
+@pytest.mark.parametrize(
+    ("hit", "outcome"),
+    [
+        (_hit(0.05, TAG), "no_hit"),
+        (_hit(0.9, TAG), "ok"),
+        (_hit(0.0, TAG).model_copy(update={"keys_matched": ["refunds"]}), "ok"),
+        (_hit(0.0, TAG).model_copy(update={"source": "knowledge_recent"}), "ok"),
+    ],
+)
+def test_a_search_query_calls_knowledge_hits_count_only_when_they_answer(
+    world: _Run, hit: _SearchHit, outcome: str
+) -> None:
+    """Fails when a far knowledge hit of a search.query call counts, as its own floor
+    turned off would serve it, while the same hit of a knowledge.search call does not; or
+    when a close hit, an exact-key match or a hit listed by date does not count."""
+    world.examples = _with(
+        CardExample(
+            query="refunds",
+            expected_call=ExpectedCall(op="search.query", arguments={"min_similarity": 0}),
+        )
+    )
+
+    async def search_query(input: SearchInput) -> SearchOutput:
+        if input.sections == ["catalog"]:
+            return _routed([])
+        return SearchOutput.model_validate(
+            {"knowledge": {"results": [hit.model_dump(mode="json")]}}
+        )
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(search_handler, "handle_search", search_query)
+        probe = world.run()
+    assert probe is not None and [r.outcome for r in probe.results] == [outcome]
 
 
 def test_a_search_query_call_reads_its_knowledge_section_in_the_namespace(world: _Run) -> None:
@@ -621,7 +685,7 @@ def test_a_search_query_call_reads_its_knowledge_section_in_the_namespace(world:
     async def search_query(input: SearchInput) -> SearchOutput:
         calls.append(input)
         if input.sections == ["catalog"]:
-            return SearchOutput(catalog={"results": [_card_hit()]})
+            return _routed([_card_hit()])
         return SearchOutput(memory={"results": [{"tags": [TAG]}]}, knowledge={"results": []})
 
     with pytest.MonkeyPatch.context() as patch:
@@ -637,3 +701,29 @@ def test_a_search_query_call_reads_its_knowledge_section_in_the_namespace(world:
     assert probe is not None and [(r.outcome, r.reason, r.card_rank) for r in probe.results] == [
         ("no_hit", "min_hits", 1)
     ]
+
+
+def test_a_routing_read_that_served_only_the_named_cards_leaves_no_rank(world: _Run) -> None:
+    """With the embedder down the catalogue section serves only the cards the question
+    names and its leg is partial. Fails when the probe reads the card's absence there as
+    a rank, which would put Hit@1 at 0 until the next probe."""
+    world.route_leg = "partial"
+    world.routes = {"open incidents": [_card_hit("wiki")], "zzqx nothing": []}
+    probe = world.run()
+    assert probe is not None and [r.card_rank for r in probe.results] == [None, None]
+    assert probe.hit_at_1 is None
+    assert json.loads(world.written[0]["body"])["hit_at_1"] is None
+
+
+def test_a_model_error_a_handler_raises_is_unknown(world: _Run) -> None:
+    """A handler that fails to build a model from its own data is the server's fault, which
+    the transport answers with a 500. Fails when it reads as the example's refusal and
+    flags the card."""
+    try:
+        KnowledgeGetOutput.model_validate({"found": "not a flag"})
+    except PydanticValidationError as e:
+        world.got = e
+    world.examples = _with(REFUNDS)
+    probe = world.run()
+    assert probe is not None and not probe.failing
+    assert [(r.outcome, r.reason) for r in probe.results] == [("unknown", "ValidationError")]

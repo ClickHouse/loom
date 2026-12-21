@@ -14054,7 +14054,8 @@ in ClickHouse as before.
      the bytes rule 544's build wrote. That build reads each stored entry by the keys it
      knows, so it runs an N example as a search for its question, and refuses an update
      whose example carries either key with 422, its example model being closed, and
-     stores nothing. An example's probe digest leaves out the fields at their default, so
+     stores nothing. N reads the keys inside an expected call and property the same way,
+     so a later build may add one there and N runs the example by the part it knows. An example's probe digest leaves out the fields at their default, so
      both builds share the probe rows of an example with neither key, while each takes
      the other's row of an example with one for a row of other examples: until the fleet
      runs N, such a card's examples run again at each pass of either build, and its probe

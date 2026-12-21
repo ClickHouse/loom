@@ -19,9 +19,10 @@ records the card's place among the hits, which never flags the card: `hit_at_1` 
 share of examples whose card ranks first. It then makes the example's read
 (`call_input`): its expected call, else a search of the source's own copies for the
 question. A search hit counts only when it answers the question
-(`knowledge_search.answering`). An example whose hits miss its expected property (one hit
-from the source, unless it says otherwise), or whose read is refused for the example's
-sake (a 4xx but 429), flags the card with the reason. One the probe could not run, or
+(`knowledge_search.answering`), a `search.query` call's knowledge hits as a
+`knowledge.search`'s. An example whose hits miss its expected property (one hit from the
+source, unless it says otherwise), or whose read is refused for the example's sake (a 4xx
+but 429), flags the card with the reason. One the probe could not run, or
 whose read missed while it noted a part it could not read (`degraded`), is `unknown` and
 flags nothing, so an outage of the embedder or of the mirror's evidence flags no card. A
 failed check of a mirror's candidates is noted nowhere, as for any reader, so that it
@@ -53,7 +54,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from pydantic import BaseModel
 from pydantic import ValidationError as ModelError
@@ -71,7 +72,6 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeGetInput,
     KnowledgeListInput,
     KnowledgeSearchInput,
-    KnowledgeSearchOutput,
 )
 from server.knowledge.app import (
     catalog_admin,
@@ -91,6 +91,7 @@ from server.knowledge.domain.catalog_card import (
 )
 from server.knowledge.domain.example_questions import (
     CALL_REFUSED,
+    Hit,
     card_rank,
     check_property,
     hit_at_1,
@@ -106,7 +107,7 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store.catalog import Clocked, stat_row
 from server.llm import customer
-from server.memory.api.models_loom_search import SearchInput
+from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.observability import degradations
 from server.operations.base import Role
 
@@ -122,6 +123,10 @@ PROBE_SUBJECT = "worker:catalog-probe"
 PARTIAL = "partial"
 # The read an example with no expected call makes: a search of the source's copies.
 DEFAULT_OP = "knowledge.search"
+# The reads that rank copies for a question, each of which ranks some copy for any.
+_SEARCH_OPS: Final = frozenset({"search.query", "knowledge.search"})
+# The reason of an example whose expected call's arguments its op does not take or refuses.
+_UNFIT: Final = CALL_REFUSED + ValidationError.code
 _SEARCH_TOP_K: Final[int] = KnowledgeSearchInput.model_fields["top_k"].default
 # The input model of each read an example may make, in `catalog_card.EXPECTED_CALL_OPS`'
 # order; `_handler` holds their handlers.
@@ -302,7 +307,7 @@ def call_input(src: KnowledgeSource, example: CardExample) -> tuple[str, BaseMod
         op, args = call.op, dict(call.arguments)
         fields = CALL_INPUTS[op].model_fields
         if unknown := sorted(args.keys() - fields.keys()):
-            raise ValidationError(f"{op} does not take the {unknown_keys(unknown)}")
+            raise ValidationError(f"the op does not take the {unknown_keys(unknown)}")
         if "query" in fields:
             args.setdefault("query", example.query)
     model = CALL_INPUTS[op]
@@ -313,12 +318,10 @@ def call_input(src: KnowledgeSource, example: CardExample) -> tuple[str, BaseMod
 
 
 def _refusal(e: Exception) -> str | None:
-    """`call_refused:<CODE>` of a read refused for the example's sake: a 4xx but 429, a
-    plain reader's PermissionError, or arguments the op no longer takes. None for one the
-    service could not serve, a 429, a 5xx or an access check that could not run, which
-    proves nothing."""
-    if isinstance(e, ModelError):
-        return CALL_REFUSED + ValidationError.code
+    """`call_refused:<CODE>` of a read refused for the example's sake: a 4xx but 429, or a
+    plain reader's PermissionError. None for one the service could not serve, a 429, a 5xx,
+    an access check that could not run or any other error, such as a model a handler
+    builds from its own data, which proves nothing."""
     if isinstance(e, LoomServerError):
         return None if e.status_code == 429 or e.status_code >= 500 else CALL_REFUSED + e.code
     if isinstance(e, PermissionError) and not getattr(e, "unverified", False):
@@ -326,19 +329,23 @@ def _refusal(e: Exception) -> str | None:
     return None
 
 
-def _answer_json(answer: BaseModel) -> dict[str, Any]:
-    """An answer as JSON, a search's results narrowed to those that answer its question:
-    a search ranks some copy for any question, however far."""
-    if isinstance(answer, KnowledgeSearchOutput):
-        answer = answer.model_copy(update={"results": knowledge_search.answering(answer.results)})
-    return answer.model_dump(mode="json")
+def _counted(op: str, payload: BaseModel, answer: BaseModel) -> list[Hit]:
+    """The hits of an answer (`hits_of`) its example's property counts: a search's narrowed
+    to those that answer its question (`knowledge_search.answering`), since a search ranks
+    some copy for any question, however far; but every hit of a search by words alone
+    (`search_mode: "lexical"`), which holds only copies that share the question's words."""
+    hits = hits_of(op, answer.model_dump(mode="json"))
+    if op not in _SEARCH_OPS or getattr(payload, "search_mode", None) == "lexical":
+        return hits
+    return knowledge_search.answering(hits)
 
 
 async def _route(src: KnowledgeSource, example: CardExample) -> int | None:
     """The card's place among the catalogue hits of a search for the example's question
-    in the source's namespace (`card_rank`); None when that search did not answer them:
-    it failed, ran past its time, or answered no catalogue section, as before every
-    replica runs the catalogue index's release."""
+    in the source's namespace (`card_rank`); None when that search did not rank every card:
+    it failed, ran past its time, served only the cards the question names, as when the
+    embedder fails (its catalogue leg not `searched`), or answered no catalogue section, as
+    before every replica runs the catalogue index's release."""
     query = SearchInput(
         org=src.org,
         namespace=src.namespace,
@@ -350,25 +357,31 @@ async def _route(src: KnowledgeSource, example: CardExample) -> int | None:
     try:
         with degradations.scoped():
             async with asyncio.timeout(PROBE_EXAMPLE_TIMEOUT_S):
-                out = await _handler("search.query")(query)
+                out = cast(SearchOutput, await _handler("search.query")(query))
     except Exception as e:  # noqa: BLE001 — a place the probe cannot read is none; the example still runs
         degradations.partial("catalog_probe", "route_unknown", error_kind(e))
         return None
-    section = out.model_dump(mode="json").get("catalog")
-    if not isinstance(section, dict) or "error" in section or "skipped" in section:
+    legs = out.coverage.legs if out.coverage is not None else ()
+    if out.catalog is None or not any(
+        leg.leg == "catalog" and leg.state == "searched" for leg in legs
+    ):
         return None
-    return card_rank(section.get("results") or [], src.namespace, src.name)
+    return card_rank(out.catalog.get("results") or (), src.namespace, src.name)
 
 
 async def _one(src: KnowledgeSource, i: int, example: CardExample) -> ExampleResult:
     """One example: the card's place for its question (`_route`), then its read
-    (`call_input`) and whether the answer shows its expected property. A read that missed
-    while it noted a part it could not read, such as a mirror's unread evidence, proves
-    nothing: `unknown`."""
+    (`call_input`) and whether the answer shows its expected property. Arguments its op
+    no longer takes or refuses are the example's fault, as a write would refuse them. A
+    read that missed while it noted a part it could not read, such as a mirror's unread
+    evidence, proves nothing: `unknown`."""
     rank = await _route(src, example)
     try:
+        op, payload = call_input(src, example)
+    except (ValidationError, ModelError):
+        return ExampleResult(example=i, outcome="no_hit", reason=_UNFIT, card_rank=rank)
+    try:
         with degradations.scoped():
-            op, payload = call_input(src, example)
             async with asyncio.timeout(PROBE_EXAMPLE_TIMEOUT_S):
                 answer = await _handler(op)(payload)
             partial = bool(degradations.current())
@@ -377,7 +390,7 @@ async def _one(src: KnowledgeSource, i: int, example: CardExample) -> ExampleRes
             return _unknown(i, error_kind(e), rank)
         return ExampleResult(example=i, outcome="no_hit", reason=refused, card_rank=rank)
     prop = example.expected_property or ExpectedProperty()
-    miss = check_property(hits_of(op, _answer_json(answer)), prop, source_tag(src.name))
+    miss = check_property(_counted(op, payload, answer), prop, source_tag(src.name))
     if not miss:
         return ExampleResult(example=i, outcome="ok", card_rank=rank)
     if partial:

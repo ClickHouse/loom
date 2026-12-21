@@ -110,6 +110,16 @@ def test_a_key_a_later_build_adds_is_left_out_of_the_read() -> None:
     assert read.expected_call == ExpectedCall(op="knowledge.search")
 
 
+def test_a_key_a_later_build_adds_inside_the_call_or_property_is_left_out_too() -> None:
+    """Fails when a key a later build adds to the expected call or property makes this
+    build skip the whole example, so it is neither shown nor probed."""
+    call = {"op": "knowledge.get", "arguments": {"source_uri": "a.md"}, "timeout_s": 5}
+    later = [{"query": "q", "expected_call": call, "expected_property": {"max_hits": 3}}]
+    [read] = parse_examples(json.dumps(later))
+    assert read.expected_call == ExpectedCall(op="knowledge.get", arguments={"source_uri": "a.md"})
+    assert read.expected_property == ExpectedProperty()
+
+
 def test_an_examples_texts_are_its_question_its_argument_strings_and_its_property_text() -> None:
     """Fails when a string the card shows readers escapes the lint: nested in a list or an
     object, or the text the property looks for."""
