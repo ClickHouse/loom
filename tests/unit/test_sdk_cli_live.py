@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import sys
 import typing
 from pathlib import Path
 from typing import Any
@@ -134,7 +135,7 @@ def test_each_source_subcommand_sends_its_op_and_body(
 
 
 def test_a_flag_and_a_field_for_one_name_or_a_bad_spec_file_exit_2(
-    wired: Wire, capsys: pytest.CaptureFixture[str], tmp_path: Path
+    wired: Wire, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     server = wired(ScriptedServer())
     listed = tmp_path / "list.json"
@@ -148,6 +149,11 @@ def test_a_flag_and_a_field_for_one_name_or_a_bad_spec_file_exit_2(
     assert code == 2 and "not JSON" in err
     assert _source(capsys, "set-spec", "--spec-file", str(tmp_path / "missing"))[0] == 2
     assert _source(capsys, "approve", "--digest", DIGEST, "name=x")[0] == 2
+    # --spec-file - reads standard input, so a token is refused before it reads it.
+    monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
+    code, _, err = _source(capsys, "set-spec", "--spec-file", "-", "spec:=@-")
+    assert code == 2 and "standard input can be read once" in err
+    assert sys.stdin.read() == "{}"
     assert server.bodies == {}
 
 
@@ -412,6 +418,7 @@ def test_a_refused_call_prints_the_servers_fix_and_exits_1(
         [ADDRESS, "a=1", "a=2"],
         [ADDRESS, "--calls-json", "-"],
         ["--calls-json", "-", "--estimate-only"],
+        ["--calls-json", "-", "--max-rows", "5"],
         [],
     ],
     ids=lambda args: " ".join(args) or "nothing",
@@ -425,15 +432,26 @@ def test_a_request_that_cannot_be_sent_exits_2(
     assert server.bodies == {}
 
 
-def test_a_cut_call_prints_its_rows_then_how_many_it_read(
+def test_a_cut_call_prints_its_rows_then_how_many_it_read_and_why(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
     cut = _call(status="cut_off", reason="bytes", truncated=True, rows_total_at_least=500)
-    wired(ScriptedServer(live_query=[_answer(cut), _answer(_call(truncated=True))]))
+    limited = _call(truncated=True, rows_total_at_least=3, cut={"reason": "limit"})
+    server = wired(
+        ScriptedServer(live_query=[_answer(cut), _answer(limited), _answer(_call(truncated=True))])
+    )
     code, out, err = _live(capsys, "query", ADDRESS)
     assert code == 0 and "checkout    12" in out
     assert err == "cut: 2 rows read, at least 500 in all (cut_off: bytes)\n"
+    code, _, err = _live(capsys, "query", ADDRESS, "--max-rows", "2")
+    assert (code, err) == (0, "cut: 2 rows read, at least 3 in all (limit)\n")
+    assert _sent(server, "live.query")[1] == {
+        "calls": [{"op": ADDRESS, "params": {}, "max_rows": 2}]
+    }
     assert _live(capsys, "query", ADDRESS)[2] == "cut: 2 rows read\n"
+    # Not a count of rows: refused by the parser, nothing sent.
+    assert _live(capsys, "query", ADDRESS, "--max-rows", "0")[0] == 2
+    assert len(server.sent("live.query")) == 3
 
 
 def test_calls_json_sends_the_calls_as_written_in_one_request(

@@ -20848,7 +20848,7 @@
         "catalog": {
          "prog": "loom sources catalog",
          "usage": null,
-         "description": "Each source's catalogue card in the namespaces you read (knowledge.catalog): its name, kind\nand type, the mode it is read at, how current it is, the documents you may read and the\nfirst sentence of its description, then the repository document sets and each namespace's\nlargest pushed sets. --lint adds, for a namespace admin, the findings on each card's texts:\n`refuse` keeps a text from being saved or served, `advise` does not. --source and --kind\nkeep the sources named. --json prints the operation's answers as one JSON array, one\nanswer per page read, each card with only the parts this command prints and no items.\n\n  loom sources catalog --namespace eng\n  loom sources catalog --namespace eng --kind slack --lint\n\nExit 0 when the cards printed; 1 when the server refused, did not answer, or with --lint a\ncard holds a refusing finding or the findings were not returned (they are shown to\nnamespace admins only); 2 for flags that do not go together.\n",
+         "description": "Each source's catalogue card in the namespaces you read (knowledge.catalog): its name, kind\nand type, the mode it is read at, how current it is, the documents you may read and the\nfirst sentence of its description, then the repository document sets and each namespace's\nlargest pushed sets. --lint adds, for a namespace admin, the findings on each card's texts:\n`refuse` keeps a text from being saved or served, `advise` does not. --source and --kind\nkeep the sources named. --json prints the operation's answers as one JSON array, one\nanswer per page read, each card with only the parts this command prints and no items, or\na refusal's code and detail.\n\n  loom sources catalog --namespace eng\n  loom sources catalog --namespace eng --kind slack --lint\n\nExit 0 when the cards printed; 1 when the server refused, did not answer, or with --lint a\ncard holds a refusing finding or the findings were not returned (they are shown to\nnamespace admins only); 2 for flags that do not go together.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -21186,13 +21186,16 @@
              "description": "Register a live source, or re-add one to change it (live.source.add). Loom runs its\nchecklist before it stores anything; a failing check prints `failed: <item>: <sentence>`,\nwhat failed and the statement that fixes it, and nothing is stored. The connection is\nfield tokens: host=…, login=…, port:=8443, 'objects:=[\"logs.events\"]',\n'limits:={\"max_execution_s\": 20}'. The credential is read from --credential-file PATH\n(- reads standard input) or --credential-env NAME; --credential or a credential=… token\nexits 2 with nothing sent, the value shown nowhere, and so does any argument that is no\noption of this command and no field of the op, a misspelt one included, since it may be\nthe credential. A re-add that keeps the host and the login may leave the credential out.\nNeeds a namespace admin.\n\n  loom live source add --namespace analytics --name events host=ch.example.com \\\n      login=loom_reader 'objects:=[\"logs.events\"]' --credential-file -\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send. A credential given as an argument, or an argument that\nis no option and no field, also exits 2.\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
-             "add_help": true,
+             "add_help": false,
              "allow_abbrev": false,
              "defaults": {
               "command": "loom live source add",
               "tokens_op": "live.source.add",
               "secret_fields": [
                "credential"
+              ],
+              "stdin_options": [
+               "credential_file"
               ]
              },
              "groups": [
@@ -21231,7 +21234,6 @@
              "arguments": [
               {
                "option_strings": [
-                "-h",
                 "--help"
                ],
                "dest": "help",
@@ -21407,7 +21409,10 @@
              "allow_abbrev": true,
              "defaults": {
               "command": "loom live source set-spec",
-              "tokens_op": "live.source.set_spec"
+              "tokens_op": "live.source.set_spec",
+              "stdin_options": [
+               "spec_file"
+              ]
              },
              "groups": [
               {
@@ -21985,13 +21990,16 @@
              "description": "Replace a live source's credential (live.source.rotate). Loom runs the checklist with the\nnew credential before it stores it; a failing check keeps the old one. The credential is\nread from --credential-file PATH (- reads standard input) or --credential-env NAME, never\nfrom an argument: an argument that is no option of this command and no field of the op, a\nmisspelt one included, exits 2 unshown, since it may be the credential. Needs a namespace\nadmin.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send. A credential given as an argument, an argument that is\nno option and no field, or no credential, also exits 2.\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
-             "add_help": true,
+             "add_help": false,
              "allow_abbrev": false,
              "defaults": {
               "command": "loom live source rotate",
               "tokens_op": "live.source.rotate",
               "secret_fields": [
                "credential"
+              ],
+              "stdin_options": [
+               "credential_file"
               ]
              },
              "groups": [
@@ -22029,7 +22037,6 @@
              "arguments": [
               {
                "option_strings": [
-                "-h",
                 "--help"
                ],
                "dest": "help",
@@ -22390,7 +22397,7 @@
         "query": {
          "prog": "loom live query",
          "usage": null,
-         "description": "Run one named operation of a live source (live.query) and print its estimate and rows.\nName it as <namespace>/<live source>/<operation>, as a catalogue hit or `loom live source\nlist` shows it, with its parameters as `name=text` or `name:=json` for a typed value\n(`limit:=100`, 'services:=[\"checkout\"]'). The server checks the parameters: a refusal\nprints its status, its reason and the fix it names. --estimate-only asks for the estimate\nalone and reads no rows. --calls-json PATH (- reads standard input) sends a JSON array of\ncalls as written, each with its `op` and `params` and any other call field, in one request.\n\n  loom live query analytics/events/errors_by_service start=now-1h service=checkout\n  loom live query --calls-json calls.json --json\n\nExit 0 when every call answered rows; 1 when a call or the request was refused, the server\ndid not answer, or it did not apply --max-age-s; 2, before any request, for an address\nthat is not one, a parameter that is not a token, or flags that do not go together.\n",
+         "description": "Run one named operation of a live source (live.query) and print its estimate and rows.\nName it as <namespace>/<live source>/<operation>, as a catalogue hit or `loom live source\nlist` shows it, with its parameters as `name=text` or `name:=json` for a typed value\n(`limit:=100`, 'services:=[\"checkout\"]'). The server checks the parameters: a refusal\nprints its status, its reason and the fix it names. --estimate-only asks for the estimate\nalone and reads no rows, and --max-rows N returns at most N rows. --calls-json PATH\n(- reads standard input) sends a JSON array of calls as written, each with its `op` and\n`params` and any other call field, in one request.\n\n  loom live query analytics/events/errors_by_service start=now-1h service=checkout\n  loom live query --calls-json calls.json --json\n\nExit 0 when every call answered rows; 1 when a call or the request was refused, the server\ndid not answer, or it did not apply --max-age-s; 2, before any request, for an address\nthat is not one, a parameter that is not a token, or flags that do not go together.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -22415,6 +22422,7 @@
             "help",
             "calls_json",
             "estimate_only",
+            "max_rows",
             "max_age_s",
             "json",
             "org",
@@ -22496,6 +22504,21 @@
            "required": false,
            "help": "answer the estimate alone; read no rows",
            "metavar": null
+          },
+          {
+           "option_strings": [
+            "--max-rows"
+           ],
+           "dest": "max_rows",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "loom.cli_docs:positive",
+           "required": false,
+           "help": "return at most N rows",
+           "metavar": "N"
           },
           {
            "option_strings": [

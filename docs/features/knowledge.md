@@ -2307,7 +2307,7 @@ kind and type, the mode it is read at, its state and the documents you may read,
 first sentence of its description. The repository sets follow as cards, then one line a
 pushed set. It reads every page through `next`, asking only for the card parts it prints
 and no items. `--source` and `--kind` keep the sources named, and `--json` prints the
-answers of the pages it read as one JSON array.
+answers of the pages it read as one JSON array, or a refusal's code and detail.
 
 `loom sources catalog --namespace eng --lint`, from a namespace admin, adds each card's
 findings, one line each with its action (`refuse` or `advise`), rule, field and the matched

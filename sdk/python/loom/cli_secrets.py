@@ -79,8 +79,9 @@ class _RefuseInline(argparse.Action):
 def add_secret_options(p: argparse.ArgumentParser, *, what: str) -> None:
     """`--<what>-file PATH|-` and `--<what>-env NAME`, one or the other, and `--<what>`,
     which always refuses. The parser's `secret_fields` names `what`, so a field token of
-    that name is refused too; the parser declares the op its tokens belong to
-    (`tokens_op`), whose fields a leftover argument is checked against."""
+    that name is refused too, and its `stdin_options` names `--<what>-file`, so a field
+    token does not read the standard input it reads; the parser declares the op its tokens
+    belong to (`tokens_op`), whose fields a leftover argument is checked against."""
     given = p.add_mutually_exclusive_group()
     given.add_argument(
         f"--{what}-file",
@@ -99,7 +100,7 @@ def add_secret_options(p: argparse.ArgumentParser, *, what: str) -> None:
         metavar="REFUSED",
         help=f"refused: a {what} is read from --{what}-file or --{what}-env only",
     )
-    p.set_defaults(secret_fields=(what,))
+    p.set_defaults(secret_fields=(what,), stdin_options=(f"{what}_file",))
 
 
 def secret_given(args: argparse.Namespace, *, what: str) -> bool:

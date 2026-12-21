@@ -1,7 +1,8 @@
 """`loom sources catalog` over a scripted server: the cards it prints and the lists it
 sends; with --lint the findings, a refusing one exiting 1 and lint the server ignored
-said once; every page read on, a continued card printed once, and --json one array; the
-server that lacks the op; and the wire names it reads, held to the generated ops."""
+said once; every page read on, a continued card printed once, and --json one array; a
+refusal, with --json its detail, and the server that lacks the op; and the wire names it
+reads, held to the generated ops."""
 
 from __future__ import annotations
 
@@ -184,12 +185,13 @@ def test_a_refusal_or_a_server_without_the_op_exits_1_saying_so(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
     detail = {"code": "AUTH_INSUFFICIENT", "message": "needs a reader of eng"}
-    wired(ScriptedServer(knowledge_catalog=[(403, {"detail": detail})]))
-    assert _catalog(capsys) == (
-        1,
-        "",
-        "loom sources catalog: AUTH_INSUFFICIENT: needs a reader of eng\n",
-    )
+    words = "loom sources catalog: AUTH_INSUFFICIENT: needs a reader of eng\n"
+    wired(ScriptedServer(knowledge_catalog=[(403, {"detail": detail})] * 2))
+    assert _catalog(capsys) == (1, "", words)
+    # With --json, a script reads the refusal on standard output.
+    code, out, err = _catalog(capsys, "--json")
+    assert (code, err) == (1, words)
+    assert {k: v for k, v in json.loads(out).items() if k in detail} == detail
     code, out, err = _catalog(capsys)
     assert (code, out) == (1, "")
     assert err == (

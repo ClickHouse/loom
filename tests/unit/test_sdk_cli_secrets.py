@@ -95,6 +95,9 @@ ON_THE_COMMAND_LINE = [
     ["--credntial", CANARY],
     [f"--cred={CANARY}"],
     ["--credential"],
+    # Not split into short options: argparse would refuse `-h` printing the rest.
+    [f"-h{CANARY}"],
+    [f"-h={CANARY}"],
 ]
 
 

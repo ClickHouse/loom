@@ -17,10 +17,10 @@ from typing import Any, Final
 
 from loom import cli_output
 from loom.cli_curator import _line, _session_options
-from loom.cli_docs import CLI_TEXT, docs_session
+from loom.cli_docs import docs_session
 from loom.cli_output import utc_minute
 from loom.cli_source_rules import EXIT_OK, EXIT_REFUSED, _say
-from loom.errors import LoomError, NotAppliedError, NotFound
+from loom.errors import LoomError, NotAppliedError
 
 OP: Final = "knowledge.catalog"
 # The most pages one run reads; a longer catalogue is narrowed with --source or --kind.
@@ -47,7 +47,8 @@ first sentence of its description, then the repository document sets and each na
 largest pushed sets. --lint adds, for a namespace admin, the findings on each card's texts:
 `refuse` keeps a text from being saved or served, `advise` does not. --source and --kind
 keep the sources named. --json prints the operation's answers as one JSON array, one
-answer per page read, each card with only the parts this command prints and no items.
+answer per page read, each card with only the parts this command prints and no items, or
+a refusal's code and detail.
 
   loom sources catalog --namespace eng
   loom sources catalog --namespace eng --kind slack --lint
@@ -227,13 +228,7 @@ async def _catalog(args: argparse.Namespace, base_url: str | None) -> int:
         except NotAppliedError:
             raise
         except LoomError as e:
-            if isinstance(e, NotFound) and not e.detail.get("code"):  # a server that lacks it
-                what = CLI_TEXT["cli.not_supported"].format(field=OP, what="read")
-                print(f"loom sources catalog: {what}", file=sys.stderr)
-            else:
-                message = _line(e.detail.get("message") or e)
-                print(f"loom sources catalog: {_line(e.code)}: {message}", file=sys.stderr)
-            return EXIT_REFUSED
+            return cli_output.refused_call(args.command, OP, e, what="read", json_out=args.json)
     findings = _printed(args, answers)
     lint_ignored = args.lint and any("lint" in (a.get("ignored_args") or []) for a in answers)
     # An ignored `lint` is said once, by the line that says why.

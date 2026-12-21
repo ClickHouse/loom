@@ -392,8 +392,9 @@ def _take_tokens(
     mistake. Sets `args.body` for `call` and `args.token_fields` for such a command.
     `loom call` with `--help` or `--list` sends no body: no token is typed and no file or
     standard input is read. A command that reads a secret (`secret_fields`) refuses a
-    leftover that is no token of another field of its op, and prints none of them, and
-    refuses a `name=@-` token when `--<what>-file -` reads the secret from standard input."""
+    leftover that is no token of another field of its op, and prints none of them. A
+    `name=@-` token is refused when an option the command declares reads standard input
+    (`set_defaults(stdin_options=...)`, the dests of such options) was given `-`."""
     tokens_op = getattr(args, "tokens_op", None)
     # Before anything else that prints a leftover argument: one may be a secret.
     secret = getattr(args, "secret_fields", ())
@@ -412,8 +413,9 @@ def _take_tokens(
             asks = args.list or getattr(args, "help", None) is not None
             args.body = None if asks else _body(args)
         elif tokens_op is not None:
-            secret_stdin = any(getattr(args, f"{what}_file", None) == "-" for what in secret)
-            args.token_fields = cli_fields.build_body(tokens_op, extra, stdin_taken=secret_stdin)
+            readers = getattr(args, "stdin_options", ())
+            taken = any(getattr(args, dest, None) == "-" for dest in readers)
+            args.token_fields = cli_fields.build_body(tokens_op, extra, stdin_taken=taken)
     except cli_fields.UnknownField as e:
         # The route sends the body as given, with no org: the server options alone.
         route = ["loom", "call", f"/v1/{e.op}"]

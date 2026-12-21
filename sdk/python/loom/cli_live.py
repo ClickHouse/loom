@@ -28,12 +28,12 @@ from typing import Any, Final
 
 from loom import cli_fields, cli_output
 from loom.cli_curator import _line, _session_options
-from loom.cli_docs import CLI_TEXT, docs_session
+from loom.cli_docs import docs_session, positive
 from loom.cli_output import THEN_RETRY, utc_minute
 from loom.cli_proposals import _age
 from loom.cli_secrets import add_secret_options, hint, read_secret, secret_given
 from loom.cli_source_rules import EXIT_OK, EXIT_REFUSED, EXIT_USAGE, _say
-from loom.errors import LoomError, NotAppliedError, NotFound
+from loom.errors import LoomError, NotAppliedError
 
 # The op each `loom live source` subcommand calls.
 OPS: Final[Mapping[str, str]] = MappingProxyType(
@@ -157,8 +157,9 @@ Name it as <namespace>/<live source>/<operation>, as a catalogue hit or `loom li
 list` shows it, with its parameters as `name=text` or `name:=json` for a typed value
 (`limit:=100`, 'services:=["checkout"]'). The server checks the parameters: a refusal
 prints its status, its reason and the fix it names. --estimate-only asks for the estimate
-alone and reads no rows. --calls-json PATH (- reads standard input) sends a JSON array of
-calls as written, each with its `op` and `params` and any other call field, in one request.
+alone and reads no rows, and --max-rows N returns at most N rows. --calls-json PATH
+(- reads standard input) sends a JSON array of calls as written, each with its `op` and
+`params` and any other call field, in one request.
 
   loom live query analytics/events/errors_by_service start=now-1h service=checkout
   loom live query --calls-json calls.json --json
@@ -197,6 +198,7 @@ def add_parser(sub: Any) -> None:
         metavar="PATH",
         help="the spec as JSON; - reads standard input",
     )
+    spec.set_defaults(stdin_options=("spec_file",))
     approve = _verb(verbs, "approve", "approve the pending spec by its digest", _APPROVE_HELP)
     approve.add_argument("--digest", required=True, help="the digest set-spec printed")
     _verb(verbs, "check", "run the checklist again", _CHECK_HELP)
@@ -210,12 +212,20 @@ def add_parser(sub: Any) -> None:
 
 def _verb(verbs: Any, verb: str, help_text: str, description: str) -> argparse.ArgumentParser:
     """One `loom live source` subcommand with the options every one takes. `add` and
-    `rotate`, which read a credential, take no abbreviated option, whose refusal would
-    print the argument whole; `add`, `rotate`, `set-spec` and `list` take field tokens."""
+    `rotate`, which read a credential, take no abbreviated option and no short one: argparse
+    refuses `--cred=…` or `-h…` by printing the argument whole, so such an argument is left
+    over and refused unshown. `add`, `rotate`, `set-spec` and `list` take field tokens."""
     secret = verb in ("add", "rotate")
     p: argparse.ArgumentParser = verbs.add_parser(
-        verb, help=help_text, description=description, formatter_class=_RAW, allow_abbrev=not secret
+        verb,
+        help=help_text,
+        description=description,
+        formatter_class=_RAW,
+        allow_abbrev=not secret,
+        add_help=not secret,
     )
+    if secret:
+        p.add_argument("--help", action="help", help="show this help message and exit")
     if verb != "list":
         p.add_argument("--name", required=True, help="the live source's name")
     p.add_argument("--namespace", help="its namespace (default: the token's)")
@@ -259,6 +269,7 @@ def _add_query(cmds: Any) -> None:
     q.add_argument(
         "--estimate-only", action="store_true", help="answer the estimate alone; read no rows"
     )
+    q.add_argument("--max-rows", type=positive, metavar="N", help="return at most N rows")
     q.add_argument(
         "--max-age-s",
         type=_seconds,
@@ -357,11 +368,15 @@ def _query_request(args: argparse.Namespace) -> tuple[list[dict[str, Any]], dict
         call: dict[str, Any] = {"op": args.address, "params": parse_params(args.params)}
         if args.estimate_only:
             call["estimate_only"] = True
+        if args.max_rows is not None:
+            call["max_rows"] = args.max_rows
         return [call], top
     if args.address is not None:
         raise ValueError("--calls-json goes in place of the address and its parameters")
     if args.estimate_only:
         raise ValueError("--estimate-only goes with an address; a call sets estimate_only")
+    if args.max_rows is not None:
+        raise ValueError("--max-rows goes with an address; a call sets max_rows")
     calls = _json_file("--calls-json", args.calls_json)
     if not (isinstance(calls, list) and calls and all(isinstance(c, dict) for c in calls)):
         raise ValueError(f"--calls-json {args.calls_json}: not a non-empty JSON array of calls")
@@ -540,18 +555,20 @@ def table_lines(call: Mapping[str, Any]) -> list[str]:
 
 def cut_line(call: Mapping[str, Any]) -> str:
     """For a call whose reading stopped short of every row: the rows read, the least
-    there are in all when known, and why; "" for a call that read every row."""
+    there are in all when known, and why: an `ok` call's `cut.reason` (`limit` at its
+    `max_rows`), another call's status and reason; "" for a call that read every row."""
     status = call.get("status")
     if status not in ("partial", "cut_off") and not call.get("truncated"):
         return ""
     line = f"cut: {_line(call.get('row_count', 0))} rows read"
     if (total := call.get("rows_total_at_least")) is not None:
         line += f", at least {_line(total)} in all"
-    if status != "ok":
-        line += f" ({_line(status)}" + (
-            f": {_line(call['reason'])})" if call.get("reason") else ")"
-        )
-    return line
+    if status == "ok":
+        cut = call.get("cut")
+        reason = cut.get("reason") if isinstance(cut, Mapping) else None
+        return line + (f" ({_line(reason)})" if reason else "")
+    reason = call.get("reason")
+    return line + f" ({_line(status)}" + (f": {_line(reason)})" if reason else ")")
 
 
 # ---------------------------------------------------------------- the calls
@@ -573,25 +590,17 @@ def _settled(code: int, answer: Mapping[str, Any], sent: Sequence[str], *, stand
 
 
 def _refused(args: argparse.Namespace, op: str, body: Mapping[str, Any], e: LoomError) -> int:
-    """A refused request, exit 1: the server's words on standard error, and the checks
-    that failed when the refusal carries them (a failed checklist, or an approval's failed
-    check); with --json its code and detail on standard output."""
-    command = args.command
-    if isinstance(e, NotFound) and not e.detail.get("code"):  # a server that lacks the op
-        what = "read" if op in (QUERY_OP, OPS["list"]) else "changed"
-        not_served = CLI_TEXT["cli.not_supported"].format(field=op, what=what)
-        print(f"{command}: {not_served}", file=sys.stderr)
-        return EXIT_REFUSED
-    if args.json:
-        print(json.dumps({"code": e.code, **e.detail}, indent=2, default=str))
+    """A refused request, exit 1 (`cli_output.refused_call`), printing the checks that failed
+    when the refusal carries them (a failed checklist, or an approval's failed check), and
+    the credential options when the server asks for a credential the command did not send."""
     checks = e.detail.get(CHECKS_FIELD)
-    if isinstance(checks, list) and not args.json:
-        _say(sys.stdout, check_lines({NAME_FIELD: getattr(args, "name", ""), CHECKS_FIELD: checks}))
-        sys.stdout.flush()
-    print(f"{command}: {_line(e.code)}: {_line(e.detail.get('message') or e)}", file=sys.stderr)
+    failed = {NAME_FIELD: getattr(args, "name", ""), CHECKS_FIELD: checks}
+    lines = check_lines(failed) if isinstance(checks, list) else []
+    what = "read" if op in (QUERY_OP, OPS["list"]) else "changed"
+    code = cli_output.refused_call(args.command, op, e, what=what, json_out=args.json, lines=lines)
     if e.detail.get("reason") == CREDENTIAL_REQUIRED and CREDENTIAL_FIELD not in body:
-        print(f"{command}: {hint(CREDENTIAL_FIELD)}", file=sys.stderr)
-    return EXIT_REFUSED
+        print(f"{args.command}: {hint(CREDENTIAL_FIELD)}", file=sys.stderr)
+    return code
 
 
 async def _source(args: argparse.Namespace, base_url: str | None, body: dict[str, Any]) -> int:
