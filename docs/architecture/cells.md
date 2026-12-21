@@ -1536,47 +1536,47 @@ read-only scope, lists any tenancy row the directory does not place.
   `RESET ALL` keeps it), and the migration session sets it after taking the migration
   lock, since a migration's data steps only copy or rewrite rows already stored. On each
   table of the authority with an `org` column (not `loom.tenancy` itself, nor
-  `loom.idempotency` and `loom.idempotency_fences`, keyed by the org a call acted in,
-  which is its caller's token org where the call acts in none, nor
-  the org registry's replica `loom.orgs`, copied from the router directory) a
-  row-level `AFTER INSERT` and `AFTER UPDATE` trigger, enabled as origin triggers, skips a
-  marked session in its `WHEN` (the update one also skips an update that leaves the row's
-  org alone, so an `ON CONFLICT DO UPDATE` that hits an existing row is not refused) and
-  calls one function (migration 011). On a partitioned table (`loom.memory_journal`) the
-  triggers go on the parent, and Postgres gives each partition, one created or attached
-  later included, a clone of them. The function follows the state rule (above): it
-  passes every row while the state is open or a first cell is recording, and in every
-  other state refuses, SQLSTATE `LT001` (503 `TENANCY_REFUSED` to a caller), a row for an
-  org with no tenancy row (never `''`, `'-'` or `'*'`); it reads the state once the row is
-  written, with no row lock, so no write queues behind attach, and step 4 (below) waits
-  out every transaction that could have read `recording`. A boot with migrations on
-  creates the triggers, on every such table it finds in the catalog, only on a fully
-  prepared cell in `enforced`, and, there, sets any it finds not at origin back to origin;
-  each table's DDL waits 100 ms a try for its lock, three tries a second apart (about 2.3
-  s for a busy table, so a boot that finds every guarded table busy waits that long for
-  each in turn, holding the migration lock other booting pods wait on), and the boot
-  serves past a table whose lock it cannot take, logged with the holders of its locks, or
-  one the role cannot alter, logged as such (the third exception under Invariants). A
-  first cell is `recording` until attach sets `enforced` while it runs, so no boot can
-  have created them: attach creates them with `cell_triggers.ensure_table`, passing
-  `recording_first=True`, before step 2 and again before setting `enforced`.
-  The cell goes `serving` only once `cell_triggers.missing` names no defect. A later cell is `enforced` from prepare
-  and gets them at its first migrating boot after prepare, which its attach requires the
-  same way. `loom doctor` names a disabled or altered one in any state, a missing one on
-  an `enforced` cell, and a disabled clone on a partition, which the boot enables through
-  its parent. Origin triggers do not fire for logical replication's apply or under
-  `session_replication_role = replica`, which a cell's scripts do not use. The marker is
-  no privilege boundary: a writer that sets it on purpose passes; the triggers stop
-  writers that do not know it, an older CLI, a pod downgraded past the check, or a script,
-  from adding a row for an org the cell does not hold or moving a row to one; an update
-  that keeps a row's org, and a delete, are not refused. The org triggers' cost is one
-  setting lookup per marked row, and one read of the state and a `loom.tenancy` lookup per
-  unmarked row; the gate they ship under is a `memory.set` p99 rise whose paired interval
-  is not wholly above 10 ms ([what the gate resolves](../benchmarks/results.md#a-cells-org-triggers))
-  and a delivery pass's rows per second at `LOOM_PG_DELIVERY_BATCH_ROWS` at most 10% lower, in
-  `enforced` with the orgs held. Every Loom write on a cell is marked, so it pays the
-  setting lookup alone, measured on the statements with the triggers on and off (no cost
-  distinguishable from zero: six rounds range from −0.36 to 0.49 µs a row, [benchmark
+  `loom.idempotency`, `loom.idempotency_fences` and `loom.answer_keys`, keyed by the org a
+  call acted in, which is its caller's token org where the call acts in none, nor the org
+  registry's replica `loom.orgs`, copied from the router directory) a row-level
+  `AFTER INSERT` and `AFTER UPDATE` trigger, enabled as origin triggers, skips a marked
+  session in its `WHEN` (the update one also skips an update that leaves the row's org
+  alone, so an `ON CONFLICT DO UPDATE` that hits an existing row is not refused) and calls
+  one function (migration 011). On a partitioned table (`loom.memory_journal`) the triggers
+  go on the parent, and Postgres gives each partition, one created or attached later
+  included, a clone of them. The function follows the state rule (above): it passes every
+  row while the state is open or a first cell is recording, and in every other state
+  refuses, SQLSTATE `LT001` (503 `TENANCY_REFUSED` to a caller), a row for an org with no
+  tenancy row (never `''`, `'-'` or `'*'`); it reads the state once the row is written, with
+  no row lock, so no write queues behind attach, and step 4 (below) waits out every
+  transaction that could have read `recording`. A boot with migrations on creates the
+  triggers, on every such table it finds in the catalog, only on a fully prepared cell in
+  `enforced`, and, there, sets any it finds not at origin back to origin; each table's DDL
+  waits 100 ms a try for its lock, three tries a second apart (about 2.3 s for a busy table,
+  so a boot that finds every guarded table busy waits that long for each in turn, holding
+  the migration lock other booting pods wait on), and the boot serves past a table whose
+  lock it cannot take, logged with the holders of its locks, or one the role cannot alter,
+  logged as such (the third exception under Invariants). A first cell is `recording` until
+  attach sets `enforced` while it runs, so no boot can have created them: attach creates
+  them with `cell_triggers.ensure_table`, passing `recording_first=True`, before step 2 and
+  again before setting `enforced`. The cell goes `serving` only once `cell_triggers.missing`
+  names no defect. A later cell is `enforced` from prepare and gets them at its first
+  migrating boot after prepare, which its attach requires the same way. `loom doctor` names
+  a disabled or altered one in any state, a missing one on an `enforced` cell, and a
+  disabled clone on a partition, which the boot enables through its parent. Origin triggers
+  do not fire for logical replication's apply or under `session_replication_role = replica`,
+  which a cell's scripts do not use. The marker is no privilege boundary: a writer that sets
+  it on purpose passes; the triggers stop writers that do not know it, an older CLI, a pod
+  downgraded past the check, or a script, from adding a row for an org the cell does not
+  hold or moving a row to one; an update that keeps a row's org, and a delete, are not
+  refused. The org triggers' cost is one setting lookup per marked row, and one read of the
+  state and a `loom.tenancy` lookup per unmarked row; the gate they ship under is a
+  `memory.set` p99 rise whose paired interval is not wholly above 10 ms
+  ([what the gate resolves](../benchmarks/results.md#a-cells-org-triggers)) and a delivery
+  pass's rows per second at `LOOM_PG_DELIVERY_BATCH_ROWS` at most 10% lower, in `enforced`
+  with the orgs held. Every Loom write on a cell is marked, so it pays the setting lookup
+  alone, measured on the statements with the triggers on and off (no cost distinguishable
+  from zero: six rounds range from −0.36 to 0.49 µs a row, [benchmark
   results](../benchmarks/results.md)). These statement timings do not establish either
   gate. Both require the end-to-end `memory.set` and delivery-pass acceptance workload on
   an attached cell. `loom.tenancy` itself has its own guard, since a tenancy row makes an

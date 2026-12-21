@@ -34,13 +34,15 @@ deletes every unconfirmed marker of the namespaces and marks the saga's step in 
 transaction: a digest send a page waited out commits its marker once its insert has
 landed, holding no lock a page takes.
 
-`pg_knowledge.delete` does the same for knowledge documents: it removes the scope's
-heads, deliveries, ingestion jobs, uploads and dataset catalog rows, and a namespace's
-source worker metadata (`_PG_WORKER_METADATA`) and its sources' sync states
-(`loom.cursors`, `loom.cursor_entries`), under the namespaces' document lock, keeps the
-document ids of every version of the scope's documents as evidence that refuses a
-write built from them (`loom.erased_documents`), and waits out the removed deliveries'
-publishers.
+`pg_knowledge.delete` does the same for knowledge documents: it removes the scope's heads,
+deliveries, ingestion jobs, uploads and dataset catalog rows, a namespace's source worker
+metadata (`_PG_WORKER_METADATA`) and its sources' sync states (`loom.cursors`,
+`loom.cursor_entries`), and the content keys of the sources it leaves no head or owed
+delivery of, under the namespaces' document lock, keeps the document ids of every version of
+the scope's documents as evidence that refuses a write built from them
+(`loom.erased_documents`), and waits out the removed deliveries' publishers. The replay
+answers' step deletes the org's answer keys with its fence, then rewrites the table of
+answer keys.
 
 `pg_records.delete` erases the record heads (`loom.records`) of the scope, their field rows
 going with them, a page of heads per transaction under their keys' record locks; it runs
@@ -133,12 +135,12 @@ from server.erasure.store.predicates import (
 from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.domain import reports as report_rules
 from server.knowledge.domain.conversations import STATE_PUBLISH_KIND, THREAD_PUBLISH_KIND
+from server.knowledge.domain.sealed_documents import DROP_KEYS, UNHELD_KEYS
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER, SYNC_STATE_COPY
 from server.knowledge.domain.suites import PG_TABLES
 from server.knowledge.domain.sweep_cursors import SWEEP_POSITIONS
 from server.memory.domain.assistant_rules import SOURCE_KIND as ASSISTANT_RULE_KIND
-from server.memory.domain.content_keys import key_sql, open_row
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND, writer_fence
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
@@ -150,6 +152,7 @@ from server.memory.domain.pg_followers import (
     lock_late_sql,
     lock_markers_sql,
 )
+from server.memory.domain.sealed_memory import key_sql, open_row
 from server.settings import settings
 from server.tasks.domain import outbox
 from server.tasks.domain.questions import QUESTION_KIND
@@ -827,9 +830,10 @@ async def _erase_knowledge_once(
             names = sorted(set(namespaces or []))
             where, arg, scoped = "org = $1 AND namespace = ANY($2::text[])", names, names
             await _lock_knowledge(conn, org, names)
+            locked = set(names)
         else:
             where, arg, scoped = "org = $1 AND user_id = $2", user_id, None
-            await _lock_user_knowledge(conn, org, user_id)
+            locked = await _lock_user_knowledge(conn, org, user_id)
         # The legal-hold filter of the step: the documents it keeps keep their heads,
         # deliveries and dataset rows, and no fence names their ids.
         f = current_doc_filter()
@@ -847,13 +851,18 @@ async def _erase_knowledge_once(
         # one's (taken over and finished) replaced request by its lease.
         leases = await conn.fetch(
             f"DELETE FROM loom.knowledge_deliveries d WHERE {doc_where} RETURNING d.namespace, "
-            f"d.row->>'doc_id' AS doc_id, {pg.LEASE_LEFT_S} AS left_s",
+            f"d.source_uri, d.row->>'doc_id' AS doc_id, {pg.LEASE_LEFT_S} AS left_s",
             *all_args,
         )
         heads = await conn.fetch(
             f"DELETE FROM loom.knowledge_heads WHERE {doc_where} "
-            "RETURNING namespace, row->>'doc_id' AS doc_id, NOT deleted AS live",
+            "RETURNING namespace, source_uri, row->>'doc_id' AS doc_id, NOT deleted AS live",
             *all_args,
+        )
+        # In the rows' transaction, so the key goes with them: the rewrite after the step
+        # leaves it out.
+        dropped, locked = await _drop_document_keys(
+            conn, org, {(r["namespace"], r["source_uri"]) for r in [*leases, *heads]}, locked
         )
         left = [float(r["left_s"]) for r in leases]
         # Every version's doc_id, ClickHouse's too, read under the namespaces' locks: a
@@ -864,7 +873,21 @@ async def _erase_knowledge_once(
         removed = sorted({(r["namespace"], r["doc_id"]) for r in [*leases, *heads] if r["doc_id"]})
         await _keep_evidence(conn, org, removed, quiet_s)
         async for page in documents_in_clickhouse(org, scoped, user_id):
-            await _keep_evidence(conn, org, page, quiet_s)
+            await _keep_evidence(conn, org, [(ns, doc_id) for ns, _, doc_id in page], quiet_s)
+            # A source ClickHouse alone holds still has its key when a writer took its head
+            # back while an older delivery of it was owed (`pg_documents.drop_version`).
+            # Only a namespace holding such a key is locked for it. An address Postgres
+            # cannot store has no key: a commit refuses it (`refuse_unstorable_keys`).
+            sources = sorted({(ns, uri) for ns, uri, _ in page if not pg.unstorable(uri)})
+            unheld = await conn.fetch(
+                UNHELD_KEYS, org, [ns for ns, _ in sources], [uri for _, uri in sources]
+            )
+            more, locked = await _drop_document_keys(
+                conn, org, {(r["namespace"], r["uri"]) for r in unheld}, locked
+            )
+            dropped |= more
+        if dropped:
+            await _mark_keys_deleted(conn, org)
         # A release runner or an erasable page changes only its documents' rows: the
         # erasure's own run deleted the scope's jobs, uploads, worker metadata and sync
         # states.
@@ -908,9 +931,12 @@ async def _erase_knowledge_once(
             *all_args,
         )
         await _mark_step(conn, org)
-        # Last: the counter row is held only to the commit, never across the reads above.
+        # Last: the counter row and then the key partition's, as `_erase_page` takes them,
+        # are held only to the commit, never across the reads above.
         live = sum(1 for r in heads if r["live"])
         await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -live, key=org)
+        if dropped:
+            await key_rewrite.count_delete(conn, org)
     count = (
         len(heads)
         + len(leases)
@@ -921,6 +947,22 @@ async def _erase_knowledge_once(
         + states
     )
     return count, [*left, *earlier]
+
+
+async def _drop_document_keys(
+    conn: Any, org: str, sources: set[tuple[str, str]], locked: set[str]
+) -> tuple[bool, set[str]]:
+    """Delete the keys of `sources` (namespace, source URI) that no head or owed delivery
+    holds (`DROP_KEYS`). A key goes only under its namespace's document lock: one not in
+    `locked`, the namespaces the transaction holds, is locked first. Returns whether a key
+    went, and the namespaces the transaction now holds."""
+    if not sources:
+        return False, locked
+    more = sorted({ns for ns, _ in sources} - locked)
+    await _lock_knowledge(conn, org, more)
+    ordered = sorted(sources)
+    done = await conn.execute(DROP_KEYS, org, [ns for ns, _ in ordered], [u for _, u in ordered])
+    return str(done) != "DELETE 0", locked | set(more)
 
 
 # Source worker metadata: a collection's approvals, and the enrollment challenges,
@@ -1041,14 +1083,14 @@ async def _delete_worker_metadata(conn: Any, org: str, namespaces: list[str]) ->
 
 async def documents_in_clickhouse(
     org: str, namespaces: list[str] | None, user_id: str | None, *, ch: Any = None
-) -> AsyncIterator[list[tuple[str, str]]]:
-    """The (namespace, doc_id) of every loom.documents version of the scope ClickHouse
-    holds, merged-away ones aside, page by page along the table's key (each namespace
-    by source URI), each read sequentially consistent: a version another replica
-    acknowledged is among them. A user's scope first reads the namespaces holding the
-    user's rows. Under a legal-hold filter, the ids of a document it keeps are not among
-    them: an `exclude` filter with hashes binds them (`doc_filter_sql`), and one by
-    address, which has none (`HeldScope.by_address`), has its addresses left out here.
+) -> AsyncIterator[list[tuple[str, str, str]]]:
+    """The (namespace, source_uri, doc_id) of every loom.documents version of the scope
+    ClickHouse holds, merged-away ones aside, page by page along the table's key (each
+    namespace by source URI), each read sequentially consistent: a version another replica
+    acknowledged is among them. A user's scope first reads the namespaces holding the user's
+    rows. Under a legal-hold filter, the ids of a document it keeps are not among them: an
+    `exclude` filter with hashes binds them (`doc_filter_sql`), and one by address, which
+    has none (`HeldScope.by_address`), has its addresses left out here.
     """
     from server.core.ch import get_client, sequential_reads
 
@@ -1092,7 +1134,7 @@ async def documents_in_clickhouse(
                     params=params,
                 )
             page = [(str(r["source_uri"]), str(r["id"])) for r in rows]
-            if found := [(ns, doc_id) for uri, doc_id in page if uri not in kept]:
+            if found := [(ns, uri, doc_id) for uri, doc_id in page if uri not in kept]:
                 yield found
             if len(page) < size:
                 break
@@ -1141,13 +1183,13 @@ async def _lock_knowledge(conn: Any, org: str, namespaces: list[str]) -> None:
         await conn.execute(f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, ns)
 
 
-async def _lock_user_knowledge(conn: Any, org: str, user_id: str) -> None:
+async def _lock_user_knowledge(conn: Any, org: str, user_id: str) -> set[str]:
     """Lock every namespace holding the user's documents or the dataset catalog rows
     Postgres holds of theirs (a headless source's, which an approval writes under this
     lock), reading again once they are locked until no namespace more holds one: a commit
     landed meanwhile is in scope. An approval adding a first Postgres row elsewhere (of a
-    dataset only ClickHouse held) is found by the residue census, and the saga runs
-    again."""
+    dataset only ClickHouse held) is found by the residue census, and the saga runs again.
+    Returns the namespaces locked."""
     locked: set[str] = set()
     while True:
         held = {
@@ -1163,7 +1205,7 @@ async def _lock_user_knowledge(conn: Any, org: str, user_id: str) -> None:
             )
         }
         if held <= locked:
-            return
+            return locked
         await _lock_knowledge(conn, org, sorted(held - locked))
         locked |= held
 
@@ -3602,13 +3644,15 @@ def erased_message_terms(erased: ErasedMessages) -> list[tuple[str, str, dict[st
 
 
 async def delete_pg_idempotency(org: str) -> int:
-    """The org's replay answers: as loom.idempotency's step, the scope is the org (no
-    column names the end user; `row_namespace` names only the namespace that held the
-    row of a call addressed by a row's id, and `handler_checks` the namespaces the call's
-    handler checked). A claim a request in flight holds is
-    fenced instead, its token advanced and its lease ended: that request's commit no
-    longer matches it and is refused (`pg_memory.IdempotencyFenced`), so no answer
-    it built from erased rows is stored, and a retry takes the claim over above it."""
+    """The org's replay answers: as loom.idempotency's step, the scope is the org (no column
+    names the end user; `row_namespace` names only the namespace that held the row of a call
+    addressed by a row's id, and `handler_checks` the namespaces the call's handler
+    checked). A claim a request in flight holds is fenced instead, its token advanced and
+    its lease ended: that request's commit no longer matches it and is refused
+    (`pg_memory.IdempotencyFenced`), so no answer it built from erased rows is stored, and a
+    retry takes the claim over above it. The org's answer keys go with the fence, and the
+    table of answer keys is rewritten last, so no copy of an answer this step deletes can be
+    opened."""
     if not pg.enabled() or pg.unstorable(org):
         return 0
     # Alone under the org's claim lock for the fence only: every claim is fenced here or
@@ -3627,6 +3671,11 @@ async def delete_pg_idempotency(org: str) -> int:
             "RETURNING fenced_at",
             org,
         )
+        # Every answer stored before the fence is sealed under one of these keys: a store
+        # holds the lock shared. A store after it stores only a claim made after it, under a
+        # new key.
+        if await conn.execute("DELETE FROM loom.answer_keys WHERE org = $1", org) != "DELETE 0":
+            await key_rewrite.count_answer_key_delete(conn)
     # Its own connection, with no statement timeout: an org keeps a day of keys.
     async with pg.dedicated(session_class="long") as conn:
         n = await conn.fetchval(
@@ -3635,6 +3684,9 @@ async def delete_pg_idempotency(org: str) -> int:
             org,
             fenced_at,
         )
+    # Every time: a run cut off after the fence left its delete counted and the key in the
+    # table's file.
+    await key_rewrite.rewrite_answer_keys()
     return int(n or 0)
 
 
@@ -4057,12 +4109,20 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "erasure deletes none."
     ),
     "loom.content_keys": (
-        "the key a memory's sealed rows are encrypted under, per (org, namespace, memory_id); "
-        "no content; deleted with the last row of its memory (`_erase_page`) and with the org."
+        "the key a memory's or a document source's sealed rows are encrypted under, per (org, "
+        "namespace, key_id); no content; deleted with the last row of its memory "
+        "(`_erase_page`) or of its source (`_erase_knowledge`), and with the org."
     ),
     "loom.content_key_rewrites": (
-        "how many transactions deleted a key in each content key partition, and how many "
-        "its last finished rewrite covered; no content; erasure deletes none."
+        "how many transactions deleted a key in each content key partition and in the table "
+        "of answer keys, and how many its last finished rewrite covered; no content; erasure "
+        "deletes none."
+    ),
+    "loom.answer_keys": (
+        "the keys an org's replay answers are sealed under, one per org and day of their "
+        "claims; no content; deleted by the fence of `idempotency.delete`, which then "
+        "rewrites the table, by the expiry sweep once a day's answers have expired, and with "
+        "the org."
     ),
     "loom.content_seal": "whether a boot sealed the rows stored plain; no tenant data.",
     "loom.pg_migrations": "the migration ledger; no tenant data.",

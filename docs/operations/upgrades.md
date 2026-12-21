@@ -1399,18 +1399,20 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
 
    Under the Postgres authority, an administrator creates the `pg_repack` extension in the
    database before the first process starts ([requirements](./postgres.md#requirements)):
-   the first boot seals every stored memory row under its content key and rewrites the three
-   tables that hold them before it serves, which lengthens that boot by the time a
-   `VACUUM FULL` of them takes
+   the first boot seals every stored memory row, knowledge document row and replay answer
+   under its content key and rewrites the six tables that hold them before it serves, which
+   lengthens that boot by the time a `VACUUM FULL` of them takes
    ([content keys](../architecture/storage-authority.md#content-keys)). Raise the startup
    probe's budget (`probes.startup.failureThreshold`) to cover it where that may pass 15
    minutes: a pod stopped mid-seal keeps the pages it sealed, but starts the rewrite over.
-   The volume needs room for it: the seal writes each row again, larger (the ciphertext is
-   base64), beside the old row it leaves dead, and `VACUUM FULL` then writes each of
-   `loom.memory_current`, `loom.memory_journal` and `loom.shared_current` anew, with its
-   indexes, before it drops its old files. Plan free space of about twice the largest of the
-   three tables with its indexes, plus the size of the other two; a volume that runs out
-   fails the boot mid-`VACUUM FULL`.
+   The volume needs room for it: the seal writes each row again beside the old row it leaves
+   dead, at about the same size (the sealed fields are compressed before they are
+   encrypted), and `VACUUM FULL` then writes each of `loom.memory_current`,
+   `loom.memory_journal`, `loom.shared_current`, `loom.knowledge_heads`,
+   `loom.knowledge_deliveries` and `loom.idempotency` anew, with its indexes, before it
+   drops its old files. Plan free space of a little over twice the largest of the six tables
+   with its indexes, plus the size of the other five; a volume that runs out fails the boot
+   mid-`VACUUM FULL`.
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
      `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's

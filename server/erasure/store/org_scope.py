@@ -228,6 +228,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     ),
     Batch("loom.idempotency", (("key_hash", "text"),)),
     Batch("loom.idempotency_fences", ()),
+    # After the answers sealed under them, as the content keys' batch below.
+    Batch("loom.answer_keys", (("day", "date"),)),
     # A job's part hash rows first, in batches of their own: an upload job may hold
     # hundreds, which the jobs batch would otherwise cascade in one transaction. No upload
     # records a part meanwhile: the gate refuses the org's writes.
@@ -364,8 +366,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         "loom.shared_sources",
         tuple((c, "text") for c in ("user_id", "namespace", "memory_key", "entry")),
     ),
-    # After every table a sealed row lives in (`pg_content_keys.STORED`): a deletion
-    # cancelled before this batch leaves no sealed row without its key.
+    # After every table a row sealed under a content key lives in (`boot.sealed_tables`): a
+    # deletion cancelled before this batch leaves no sealed row without its key.
     Batch("loom.content_keys", (("namespace", "text"), ("key_id", "uuid"))),
     # The document-source registry, its retirement queue and exclusion lists, with no
     # ClickHouse mirror.
@@ -663,6 +665,8 @@ async def delete_pg_batch(
         await pg_code_repos.mark(conn, org)
     if row["n"] and batch.table == "loom.content_keys":
         await key_rewrite.count_delete(conn, org)
+    if row["n"] and batch.table == key_rewrite.ANSWER_KEYS:
+        await key_rewrite.count_answer_key_delete(conn)
     left = None if row["left_s"] is None else float(row["left_s"])
     last = None if row["last"] is None else [str(v) for v in row["last"]]
     return int(row["n"]), left, last

@@ -1,9 +1,9 @@
-"""The lifespan's boot and shutdown steps: the fenced boot migration, the seal of the
-memory rows stored plain and the pg_repack check, the leader's tracker namespace rows,
-the one-shot boot tasks, the revocation snapshot and signing keyring, the embedder build
-and the startup heap freeze, the supervisor lease loop, the provider report, the vector
-capability probes, the similarity-gate calibration and the write drain before the
-ClickHouse client closes. `server.main.lifespan` runs them in order."""
+"""The lifespan's boot and shutdown steps: the fenced boot migration, the seal of the rows
+stored plain and the pg_repack check, the leader's tracker namespace rows, the one-shot boot
+tasks, the revocation snapshot and signing keyring, the embedder build and the startup heap
+freeze, the supervisor lease loop, the provider report, the vector capability probes, the
+similarity-gate calibration and the write drain before the ClickHouse client closes.
+`server.main.lifespan` runs them in order."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from server.core.cell_probe import Listener
     from server.core.leases import Lease
     from server.core.mode_steps import Split, Step
+    from server.core.seal import SealedTable
     from server.erasure.domain.scopes import Unfinished
 
 # What a process that skipped the boot step is serving without — the pending migration files
@@ -433,9 +434,9 @@ async def start_postgres(ch: Any) -> None:
     migrations and check its commit durability (`pg_profile.start`), then ready the memory
     journal (`pg_journal.start`) before this process's first commit and before its workers
     start, drop the scratch table of a reconcile cut off (`restore_backlog.drop_leftover`)
-    before an erasure can run, and check that its erasures can rewrite a content key
-    partition (`key_rewrite.check_pg_repack`): a problem `/v1/health` names, not a refused
-    boot, since only an erasure that deleted keys needs it. Before the ClickHouse
+    before an erasure can run, and check that its erasures and purges can rewrite a table of
+    keys (`key_rewrite.check_pg_repack`): a problem `/v1/health` names, not a refused boot,
+    since only a rewrite of a table that holds deleted keys needs it. Before the ClickHouse
     migrations: their fence, the provider configuration lock, is a `loom.leases` row, and
     Postgres's own migrations take no lease."""
     from server.core import key_rewrite, pg, pg_profile
@@ -451,6 +452,23 @@ async def start_postgres(ch: Any) -> None:
         await pg_journal.start(migrating=settings.boot_migrate)
         await restore_backlog.drop_leftover(ch)
         await key_rewrite.check_pg_repack()
+
+
+def sealed_tables() -> tuple[SealedTable, ...]:
+    """The tables whose writers seal what they store, which the boot seals where it finds
+    rows stored plain."""
+    from server.core import idempotency
+    from server.knowledge.domain import sealed_documents
+    from server.memory.domain import sealed_memory
+
+    return (
+        sealed_memory.HEADS,
+        sealed_memory.JOURNAL,
+        sealed_memory.SHARED_HEADS,
+        sealed_documents.HEADS,
+        sealed_documents.DELIVERIES,
+        idempotency.ANSWERS,
+    )
 
 
 def operator_orgs() -> set[str]:
@@ -496,16 +514,16 @@ async def point_sql_surface(ch: Any) -> None:
 
 
 async def carry_clickhouse_only_rows(ch: Any) -> None:
-    """The rows an earlier build kept in ClickHouse, moved into Postgres before this
-    process or a worker it leads serves them from Postgres alone: the regression suites
-    and instance transfers a ClickHouse-only deployment left, the conversation threads,
-    saved messages and context offloads every earlier build kept in ClickHouse alone, the
-    document sources' sync rows, which 1.4 kept in ClickHouse under the Postgres authority
-    too, the KeeperMap mirror latch an earlier build left, then each one-time step's copy;
-    last, the memory rows stored plain sealed under their content keys (`content_seal`),
-    these copies' among them. Under ClickHouse-only each returns before any statement.
-    Runs before `require_session_protection`, whose `ensure` reads the Postgres latch
-    alone."""
+    """The rows an earlier build kept in ClickHouse, moved into Postgres before this process
+    or a worker it leads serves them from Postgres alone: the regression suites and instance
+    transfers a ClickHouse-only deployment left, the conversation threads, saved messages
+    and context offloads every earlier build kept in ClickHouse alone, the document sources'
+    sync rows, which 1.4 kept in ClickHouse under the Postgres authority too, the KeeperMap
+    mirror latch an earlier build left, then each one-time step's copy; last, the rows
+    stored plain sealed under their content keys (`content_keys.seal_at_boot`), these
+    copies' among them. Under ClickHouse-only each returns before any statement. Runs before
+    `require_session_protection`, whose `ensure` reads the Postgres latch alone."""
+    from server.core import content_keys
     from server.identity.app import transfers_boot
     from server.knowledge.app import (
         latch_boot,
@@ -514,7 +532,7 @@ async def carry_clickhouse_only_rows(ch: Any) -> None:
         suites_boot,
         threads_boot,
     )
-    from server.memory.app import content_seal, offloads_boot
+    from server.memory.app import offloads_boot
 
     await suites_boot.copy_at_boot(ch)
     await transfers_boot.carry_at_boot(ch)
@@ -524,7 +542,7 @@ async def carry_clickhouse_only_rows(ch: Any) -> None:
     await source_states_boot.copy_at_boot(ch)
     await latch_boot.copy_at_boot(ch)
     await carry_moved_queues(ch)
-    await content_seal.seal_at_boot()
+    await content_keys.seal_at_boot(sealed_tables())
 
 
 def _carry_delete_version_checks(ch: Any, unfinished: Unfinished) -> Step:
