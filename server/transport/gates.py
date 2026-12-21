@@ -185,8 +185,8 @@ def authz_target(op: Operation, *, org: Any, namespace: Any, auth: AuthInfo | No
     `namespace`. Raises IdentityIncompleteError when a call names a namespace with no
     resolvable org: an authenticated one, and one without a token on a server whose
     identity provider is not `single-user` (sign-in off under another provider, or MCP in
-    open mode). Only that provider fills the org of such a call
-    (`with_single_user_identity`); refusing it keeps rows out of an empty org."""
+    open mode), where `caller_org` gives none and only a `code.*` call takes an org
+    (`plane_org_for`). Refusing it keeps rows out of an empty org."""
     from server.settings import settings
 
     named_ns = present(namespace)
