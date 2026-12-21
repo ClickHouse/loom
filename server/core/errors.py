@@ -1625,6 +1625,9 @@ class BackendUnavailableError(LoomServerError):
     call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
+    `namespace.confirm_ontology` answers it with `reason: "ref_access_unread"` when the
+    repository registry or a grant that decides whether the caller reads a stale ref's
+    repository could not be read: nothing was written; resend the call.
     `namespace.register` and `collection.settings_set` answer it with `reason:
     "optout_unreadable"` and a 5 s wait when a change to the attribution opt-out list
     finds the stored list unreadable: nothing was changed, so resend the call.

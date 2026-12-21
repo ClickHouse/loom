@@ -38,6 +38,7 @@ class _Plane:
         self.configured = {c for _, c in REPOS}
         self.owned: set[str] | None = None  # None: every repository
         self.live = {c for _, c in REPOS}
+        self.live_reads: list[str] = []  # the code namespaces asked whether they hold a row
         self.refused: list[str] | None = []
         self.busy: set[str] = set()
         self.erased: set[str] = set()
@@ -74,6 +75,7 @@ class _Plane:
         return list(self.listed)
 
     async def _holds_live(self, org: str, cns: str, **_: Any) -> bool:
+        self.live_reads.append(cns)
         return cns in self.live
 
     async def _owed(self) -> set[tuple[str, str]]:
@@ -133,6 +135,8 @@ async def test_every_listed_repository_this_host_follows_gets_a_slice(plane: _Pl
     await _pass(plane)
     assert sorted(c for c, _ in plane.slices) == ["code-a", "code-c"]
     assert set(plane.waits) == {0.0}  # never waits for a lease
+    # asked once each, and not for an owed one: it has work whatever its rows
+    assert sorted(plane.live_reads) == ["code-a"]
 
 
 async def test_shards_org_picks_and_an_unread_refusal_list(plane: _Plane) -> None:
@@ -215,9 +219,10 @@ async def test_code_refresh_follows_a_repository_only_while_the_worker_is_on(
     monkeypatch.setattr(settings, "ontology_code_refs_enabled", True)
     plane.live = set()
     assert await refs_pass.follow_repository(ORG, "code-a") is None
-    plane.live = {"code-a"}
+    plane.live, plane.live_reads = {"code-a"}, []
     result = await refs_pass.follow_repository(ORG, "code-a")
     assert result is not None and plane.slices[-1][0] == "code-a"
+    assert plane.live_reads == ["code-a"]  # one read: the slice does not ask again
     plane.busy = {refs_pass.lease_name(ORG, "code-a")}
     with pytest.raises(leases.LeaseBusy):
         await refs_pass.follow_repository(ORG, "code-a")

@@ -14,6 +14,7 @@ import pytest
 
 from server.auth import context as auth_ctx
 from server.core.errors import (
+    BackendUnavailableError,
     ErasureRunningError,
     OverloadedError,
     PreconditionFailedError,
@@ -26,6 +27,8 @@ from server.identity.app import namespace_ontology_confirm as confirm
 from server.identity.app.ontology_refs import lease_name
 from server.identity.store.ontology_refs import ref_row
 from tests.unit.ontology_refs_fake import CNS, NS, ORG, RID, Entries, Leases, RefsTable, row
+from tests.unit.test_ontology_refs_follow import ACCOUNT, _baselined, _followed, _Repo
+from tests.unit.test_ontology_refs_follow import repo as repo  # the fixture
 
 A = f"{RID}:models/customer.py#Customer"
 B = f"{RID}:models/plan.py"
@@ -177,6 +180,37 @@ async def test_a_confirmation_re_baselines_each_stale_ref_at_its_checked_prints(
     assert leases.taken == [LEASE]
 
 
+async def test_a_confirmed_member_rename_stays_confirmed(
+    table: RefsTable, entries: Entries, leases: Leases, erased: set[str], repo: _Repo
+) -> None:
+    # Fails when a confirmation keeps the members print it was flagged against: the class
+    # would read changed again at the next edit of any member.
+    c0 = repo.commit({"a.py": ACCOUNT})
+    row = await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    entries.put([row["declared"]])
+    renamed = ACCOUNT.replace("def close(", "def close_account(")
+    c1 = repo.commit({"a.py": renamed})
+    flagged, _ = await _followed(table, c0, c1)
+    assert (flagged["shown_state"], flagged["change_kind"]) == ("changed", "members")
+    out = await _confirm(c1[:12])
+    assert (out.confirmed, out.commits) == (True, [c1])
+    edited = renamed.replace("return True", "return 1")
+    c2 = repo.commit({"a.py": edited})
+    quiet, result = await _followed(table, c1, c2)
+    assert (quiet["shown_state"], quiet["confirmed_by"], result.flagged) == ("current", "a@x", 0)
+    # a second member rename reads changed again, its members before as confirmed
+    c3 = repo.commit({"a.py": edited.replace("def open(", "def open_account(")})
+    again, _ = await _followed(table, c2, c3)
+    assert (again["shown_state"], again["change_kind"], again["last_change_commit"]) == (
+        "changed",
+        "members",
+        c3,
+    )
+    assert "def close_account(self):" in again["members_before"]
+    assert "def close(self):" not in again["members_before"]
+    assert "def open_account(self, owner):" in again["members_now"]
+
+
 async def test_an_entry_that_is_not_accepted_is_refused(
     table: RefsTable, entries: Entries, leases: Leases, erased: set[str]
 ) -> None:
@@ -242,6 +276,51 @@ async def test_a_stale_ref_the_caller_cannot_read_is_refused(
     assert refused.value.extra == {"current_sha256": "", "reason": "ontology_ref_unreadable"}
     assert "acme/secret" not in refused.value.message
     assert sorted(leases.taken) == sorted([LEASE, lease_name(ORG, "code-secret")])
+
+
+async def test_an_unread_registry_or_grant_refuses_to_try_again_not_as_unreadable(
+    table: RefsTable,
+    entries: Entries,
+    leases: Leases,
+    erased: set[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The admin may read the repository: a failed read is the server's, retried, never
+    the 409 that tells them to find another admin."""
+    from server.auth import fail_closed
+    from server.code.domain.index.repos import RegistryUnread
+    from server.core import request_work
+
+    table.put(_changed())
+
+    async def grant_unread(_org: str, _ids: Any) -> frozenset[str]:
+        fail_closed.note_answered_unverified()
+        return frozenset()
+
+    def registry_unread(_org: str) -> Any:
+        raise RegistryUnread("not read yet")
+
+    for target, name, failed in (
+        (code_refs, "readable_repo_ids", grant_unread),
+        (onto, "repositories_by_id", registry_unread),
+    ):
+        with monkeypatch.context() as patched:
+            patched.setattr(target, name, failed)
+            with (
+                request_work.bind(request_work.begin()),
+                pytest.raises(BackendUnavailableError) as refused,
+            ):
+                await _confirm()
+        assert (refused.value.status_code, refused.value.extra["reason"]) == (
+            503,
+            "ref_access_unread",
+        )
+        assert refused.value.message == (
+            "Not confirmed: whether you can read the repository of a changed code ref of "
+            "customer could not be checked; try again."
+        )
+    assert all(r["version"] == 1 for r in table.inserted)
+    assert (leases.released, leases.expired) == ([LEASE, LEASE], [])
 
 
 async def test_a_row_of_a_ref_no_longer_stored_is_not_confirmed(

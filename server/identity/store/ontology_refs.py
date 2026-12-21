@@ -121,11 +121,6 @@ def ref_row(
     return cast(RefRow, row)
 
 
-def owner_key(r: Mapping[str, Any]) -> tuple[str, str, str, str]:
-    """The ref's identity whatever its place: (namespace, kind, name, ref_key)."""
-    return str(r["namespace"]), str(r["kind"]), str(r["name"]), str(r["ref_key"])
-
-
 def key_of(r: Mapping[str, Any]) -> tuple[str, ...]:
     """The row's key below its (org, code_namespace): a page cursor, and a row's identity
     within one repository."""
@@ -215,20 +210,6 @@ async def for_namespace(
         org, namespace, _SELECT, where=where, live=_KEPT if kept else _LIVE, params=params, ch=ch
     )
     return _rows(found)
-
-
-async def states_for_namespace(
-    org: str, namespace: str, *, ch: _CHClient | None = None
-) -> list[dict[str, Any]]:
-    """What the vocabulary build reads of each live row: the ref, its place and state."""
-    return await _by_namespace(
-        org,
-        namespace,
-        "kind, name, ref_key, declared, repo_id, code_namespace, path, qualified_name, "
-        "anchored_path, anchored_name, shown_state, change_kind, symbol_kind, def_kind, "
-        "confirmed_at",
-        ch=ch,
-    )
 
 
 async def stale_rows(
@@ -415,20 +396,25 @@ async def holds_live(org: str, cns: str, *, ch: _CHClient | None = None) -> bool
     return bool(row and int(row["n"]))
 
 
-async def code_namespaces(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
-    """(org, code namespace) of every repository with a row that was live in some version:
-    no FINAL, so a superset each listed one confirms with `holds_live`."""
+async def code_namespaces(
+    *, live: bool = True, ch: _CHClient | None = None
+) -> list[tuple[str, str]]:
+    """(org, code namespace) of every repository with a row that was live in some version,
+    or with `live` False with any row, tombstones included: no FINAL, so a superset each
+    listed one confirms with `holds_live`, or the retirement sweep with the registry."""
+    where = f" WHERE {_LIVE}" if live else ""
     rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT org, code_namespace FROM {TABLE} WHERE {_LIVE}"
+        f"SELECT DISTINCT org, code_namespace FROM {TABLE}{where}"
     )
     return [(str(r["org"]), str(r["code_namespace"])) for r in rows]
 
 
-async def live_namespaces(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
-    """(org, ontology namespace) of every namespace with a row that was live in some
-    version: no FINAL, a superset the reconcile pass reads again by key."""
+async def held_namespaces(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
+    """(org, ontology namespace) of every namespace with a row that was live or kept for a
+    restore in some version: no FINAL, a superset the reconcile pass reads again by key.
+    A kept row counts: one whose ref its entry no longer stores loses its keep there."""
     rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT org, namespace FROM {TABLE} WHERE {_LIVE}"
+        f"SELECT DISTINCT org, namespace FROM {TABLE} WHERE ({_LIVE}) OR ({_KEPT})"
     )
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 

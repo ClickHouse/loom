@@ -18,6 +18,7 @@ from server.identity.app.code_refs import ResolvedRef
 from server.identity.domain.code_refs import ref_key
 from server.identity.store import ontology as ontology_store
 from server.identity.store import ontology_refs as store
+from tests.unit.clock_fake import ManualClock
 from tests.unit.ontology_refs_fake import CNS, NS, ORG, RID, T0, Entries, Leases, RefsTable, row
 
 A = f"{RID}:models/customer.py#Customer"
@@ -225,8 +226,14 @@ def plane(
     monkeypatch: pytest.MonkeyPatch, table: RefsTable, entries: Entries, leases: Leases
 ) -> dict[str, Any]:
     """The reconcile pass's reads: every org takes work, CNS is configured and nothing is
-    retired, unless a test says otherwise."""
-    state: dict[str, Any] = {"configured": {CNS}, "retired": set(), "listed": [], "forgot": []}
+    retired, unless a test says otherwise; `cursors` holds the pass's cursor."""
+    state: dict[str, Any] = {
+        "configured": {CNS},
+        "retired": set(),
+        "listed": [],
+        "forgot": [],
+        "cursors": {},
+    }
 
     async def work_refused() -> list[str]:
         return []
@@ -253,13 +260,23 @@ def plane(
     async def being_erased(_org: str, _cns: str) -> bool:
         return False
 
+    async def named_cursors(names: list[str], *, namespace: str) -> dict[str, str]:
+        assert namespace == refs.CURSOR_NS
+        return {n: state["cursors"][n] for n in names if state["cursors"].get(n)}
+
+    async def write_cursors(values: dict[str, str], *, namespace: str) -> None:
+        assert namespace == refs.CURSOR_NS
+        state["cursors"].update(values)
+
     from server.code.app.index import repo_registry
 
     monkeypatch.setattr(refs, "registry_unread", lambda: False)
     monkeypatch.setattr(refs.org_registry, "work_refused", work_refused)
     monkeypatch.setattr(refs.org_registry, "takes_work", lambda _o, _r: True)
     monkeypatch.setattr(ontology_store, "vocabulary_namespaces", vocabulary_namespaces)
-    monkeypatch.setattr(store, "live_namespaces", none)
+    monkeypatch.setattr(store, "held_namespaces", none)
+    monkeypatch.setattr(refs.code, "named_worker_cursors", named_cursors)
+    monkeypatch.setattr(refs.code, "write_worker_cursors", write_cursors)
     monkeypatch.setattr(store, "code_namespaces", listed)
     monkeypatch.setattr(refs, "owed_code_namespaces", owed)
     monkeypatch.setattr(refs, "forget_owed", forget_owed)
@@ -288,14 +305,97 @@ async def test_the_pass_makes_every_entrys_rows_match_in_one_insert_per_reposito
     assert leases.taken == [refs.lease_name(ORG, CNS)]
 
 
-async def test_a_busy_repository_is_left_to_the_next_run(
-    plane: dict[str, Any], table: RefsTable, entries: Entries, leases: Leases, resolved: list[str]
+@pytest.mark.parametrize("held", ["busy", "unavailable"])
+async def test_a_busy_or_unanswered_lease_leaves_the_repository_to_the_next_run(
+    plane: dict[str, Any],
+    table: RefsTable,
+    entries: Entries,
+    leases: Leases,
+    resolved: list[str],
+    held: str,
 ) -> None:
     entries.put([A])
-    leases.busy.add(refs.lease_name(ORG, CNS))
+    entries.put([B], name="account")
+    getattr(leases, held).add(refs.lease_name(ORG, CNS))
     result = refs.RefsReconcileResult()
     await refs.reconcile(result, until=time.monotonic() + 60)
-    assert (result.busy, table.inserted) == (1, [])
+    # counted busy, not a failed namespace
+    assert (result.busy, result.namespaces, result.errors, table.inserted) == (1, 1, [], [])
+
+
+async def test_a_kept_row_of_a_ref_no_longer_stored_loses_its_keep_where_no_other_row_is(
+    plane: dict[str, Any],
+    table: RefsTable,
+    entries: Entries,
+    leases: Leases,
+    resolved: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An earlier build's register removed the ref of a retired entry and left its row kept:
+    # the entry stores no ref, and no live row is in the namespace or the code namespace.
+    entries.put([], status="tombstoned")
+    table.put(*store.tombstones([row(C)], T0, keep=True))
+
+    async def none(**_: Any) -> list[tuple[str, str]]:
+        return []
+
+    monkeypatch.setattr(ontology_store, "vocabulary_namespaces", none)
+    monkeypatch.setattr(store, "held_namespaces", table.held_namespaces)
+    result = refs.RefsReconcileResult()
+    await refs.reconcile(result, until=time.monotonic() + 60)
+    [gone] = table.final()
+    assert (gone["tombstoned_at"], gone["kept_for_restore"]) == (T0, 0)
+    assert (result.namespaces, result.tombstoned, leases.taken) == (
+        1,
+        1,
+        [refs.lease_name(ORG, CNS)],
+    )
+    # a restore of the ref now starts from a new baseline: nothing is kept to revive
+    entries.put([C])
+    await _reconcile()
+    [back] = table.live()
+    assert (back["state"], back["fingerprint_version"]) == ("pending", "")
+
+
+async def test_a_pass_cut_by_its_budget_is_taken_up_where_it_stopped(
+    plane: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(refs, "time", SimpleNamespace(monotonic=clock.monotonic))
+    names = [(ORG, "a"), (ORG, "b"), (ORG, "c")]
+
+    async def listed(**_: Any) -> list[tuple[str, str]]:
+        return names
+
+    reached: list[str] = []
+
+    async def one_second(org: str, ns: str, result: Any) -> None:
+        reached.append(ns)
+        clock.advance(1.0)
+
+    monkeypatch.setattr(ontology_store, "vocabulary_namespaces", listed)
+    monkeypatch.setattr(refs, "_reconcile_namespace", one_second)
+    passes = []
+    for budget in (1.5, 1.5, 60.0):
+        reached.clear()
+        await refs.reconcile(refs.RefsReconcileResult(), until=clock.monotonic() + budget)
+        passes.append((list(reached), plane["cursors"].get(refs.RECONCILE_START)))
+    assert passes == [
+        (["a", "b"], f'["{ORG}", "c"]'),
+        (["c", "a"], f'["{ORG}", "b"]'),
+        (["b", "c", "a"], ""),  # every namespace reached: the next pass starts at the first
+    ]
+
+
+async def test_a_retired_repository_that_holds_only_tombstones_is_emptied(
+    plane: dict[str, Any], table: RefsTable, leases: Leases, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    table.put(*store.tombstones([row(A, code_namespace="code-gone")], T0))
+    monkeypatch.setattr(store, "code_namespaces", table.code_namespaces)
+    plane["retired"] = {"code-gone"}
+    result = refs.RefsReconcileResult()
+    await refs._retired(result, [])
+    assert (table.final(), result.retired_repositories) == ([], 1)
 
 
 async def test_only_a_retired_repositorys_rows_are_deleted(

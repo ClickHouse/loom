@@ -335,11 +335,13 @@ def _commands(row: Mapping[str, Any], namespace: str) -> dict[str, str]:
 class RefView:
     """What a reader may see of an entry's code refs: the repositories it may read, every
     configured repository's owner/name by id, and whether it is an admin of the
-    namespace, the only reader told a ref is unresolved."""
+    namespace, the only reader told a ref is unresolved. `unread`: the registry or a
+    grant could not be read, so a repository left out may be one the reader reads."""
 
     readable: frozenset[str] = frozenset()
     names: Mapping[str, str] = field(default_factory=dict)
     admin: bool = False
+    unread: bool = False
 
     def repository(self, repo_id: str) -> str | None:
         """The owner/name of a repository the reader may read; None for any other."""
@@ -455,11 +457,12 @@ async def ref_view(org: str, refs: Sequence[str], *, admin: bool = False) -> Ref
         names = {rid: r.name for rid, r in repositories_by_id(org).items()}
     except RegistryUnread as e:
         degradations.partial("identity", "repo_registry_unread", e)
-        return RefView(admin=admin)
+        return RefView(admin=admin, unread=True)
     readable = await code_refs.readable_repo_ids(org, (split_stored(r)[0] for r in refs))
-    if answered_unverified():
+    unread = answered_unverified()
+    if unread:
         degradations.partial("identity", "repo_access_unverified")
-    return RefView(readable, names, admin)
+    return RefView(readable, names, admin, unread)
 
 
 def _candidate(

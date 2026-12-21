@@ -354,6 +354,29 @@ async def test_a_message_without_a_grammar_reads_its_fields_and_ignores_comments
     assert "string id = 1;" in row["members_now"]
 
 
+async def test_a_class_moved_to_another_file_reads_current_at_its_new_path(
+    table: RefsTable, repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def containing(self: RepoReads, base: str, head: str, literal: str, *, limit: int) -> Any:
+        # the mirror's grep: the files the range added or changed that hold the word
+        changed = git(repo.root, "diff", "--name-only", base, head).split()
+        return [p for p in changed if literal in git(repo.root, "show", f"{head}:{p}")]
+
+    monkeypatch.setattr(RepoReads, "containing", containing)
+    rest = "TAX = 1\n"
+    c0 = repo.commit({"a.py": ACCOUNT + "\n\n" + rest})
+    row = await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    c1 = repo.commit({"a.py": rest, "b.py": ACCOUNT})
+    moved, result = await _followed(table, c0, c1)
+    assert (moved["path"], moved["state"], moved["shown_state"]) == ("b.py", "moved", "current")
+    assert moved["qualified_name"] == await _qualified(c1, "b.py", "Account")
+    assert (moved["declared"], moved["last_change_commit"], result.flagged) == (
+        row["declared"],
+        "",
+        0,
+    )
+
+
 async def test_a_file_ref_never_reads_changed_and_reads_missing_once_removed(
     table: RefsTable, repo: _Repo
 ) -> None:

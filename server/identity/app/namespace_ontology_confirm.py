@@ -20,7 +20,12 @@ from server.code.app.index import erasing
 from server.core import leases
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_ms
-from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.identity.api.models_ontology_confirm import (
     NamespaceConfirmOntologyInput,
     NamespaceConfirmOntologyOutput,
@@ -52,6 +57,10 @@ _TEXT: Final = {
     "ontology_ref_unreadable": (
         "Not confirmed: a changed code ref of {name} is in a repository you cannot read; an "
         "admin who can read it confirms it."
+    ),
+    "ref_access_unread": (
+        "Not confirmed: whether you can read the repository of a changed code ref of {name} "
+        "could not be checked; try again."
     ),
     "ontology_ref_missing": (
         "Not confirmed: code ref {ref} of {name} is Missing; remove or replace it first: "
@@ -124,9 +133,13 @@ async def _accepted(input: NamespaceConfirmOntologyInput) -> dict[str, Any]:
 def _check(input: NamespaceConfirmOntologyInput, stale: Sequence[RefRow], view: RefView) -> None:
     """409 when a stale ref is in a repository the caller cannot read, is Missing (no
     confirmation brings removed code back), or changed at a commit the caller did not
-    read. A seen commit that matches no stale ref is ignored: the follow may have settled
-    the change since it was read."""
+    read; 503 instead of the first when the registry or a grant could not be read, since
+    the caller may read it. A seen commit that matches no stale ref is ignored: the follow
+    may have settled the change since it was read."""
     if any(view.repository(r["repo_id"]) is None for r in stale):
+        if view.unread:
+            text = _TEXT["ref_access_unread"].format(name=input.name)
+            raise BackendUnavailableError(text, reason="ref_access_unread")
         text = _TEXT["ontology_ref_unreadable"].format(name=input.name)
         raise PreconditionFailedError(text, reason="ontology_ref_unreadable")
     shown = {r["declared"]: _shown(r, view) for r in stale}

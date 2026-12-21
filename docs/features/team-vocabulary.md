@@ -173,14 +173,15 @@ Every refusal of `namespace.register_ontology` is 422 `VALIDATION_FAILED` with `
 
 The refusals of `namespace.confirm_ontology`:
 
-| Status                    | Reason                        | When                                                                                               |
-| ------------------------- | ----------------------------- | -------------------------------------------------------------------------------------------------- |
-| 422 `VALIDATION_FAILED`   | `ontology_not_accepted`       | the term is not accepted: only an accepted term's refs are followed                                |
-| 409 `PRECONDITION_FAILED` | `ontology_ref_unreadable`     | a stale ref is in a repository you cannot read; an admin who can read it confirms it               |
-| 409 `PRECONDITION_FAILED` | `ontology_ref_missing`        | a ref is missing; the message names the command that removes it                                    |
-| 409 `PRECONDITION_FAILED` | `ontology_changed_since_seen` | a ref changed at a commit not in `seen_commits`; `unseen` lists each `{ref, commit}`               |
-| 409 `ERASURE_RUNNING`     |                               | an erasure of a stale ref's code namespace is under way, a repository's retirement included        |
-| 503 `OVERLOADED`          | `repository_busy`             | a check of the term's repository held it for 10 seconds; `retry_after_s` is 10 and `repo` names it |
+| Status                    | Reason                        | When                                                                                                            |
+| ------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| 422 `VALIDATION_FAILED`   | `ontology_not_accepted`       | the term is not accepted: only an accepted term's refs are followed                                             |
+| 409 `PRECONDITION_FAILED` | `ontology_ref_unreadable`     | a stale ref is in a repository you cannot read; an admin who can read it confirms it                            |
+| 409 `PRECONDITION_FAILED` | `ontology_ref_missing`        | a ref is missing; the message names the command that removes it                                                 |
+| 409 `PRECONDITION_FAILED` | `ontology_changed_since_seen` | a ref changed at a commit not in `seen_commits`; `unseen` lists each `{ref, commit}`                            |
+| 409 `ERASURE_RUNNING`     |                               | an erasure of a stale ref's code namespace is under way, a repository's retirement included                     |
+| 503 `OVERLOADED`          | `repository_busy`             | a check of the term's repository held it for 10 seconds; `retry_after_s` is 10 and `repo` names it              |
+| 503 `BACKEND_UNAVAILABLE` | `ref_access_unread`           | the registry or a grant that decides whether you read a stale ref's repository could not be read; send it again |
 
 A write of `usage_notes`, `code_refs`, `transitive` or an entity type's `aliases` while a replica of an earlier build serves answers 503 `OVERLOADED` with `reason: "rollout_incomplete"`, and nothing is written; so does a write of `code_refs` while a replica serves that cannot follow them ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules)).
 

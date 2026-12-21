@@ -68,7 +68,7 @@ class RefsTable:
             "owed",
             "holds_live",
             "code_namespaces",
-            "live_namespaces",
+            "held_namespaces",
         ):
             monkeypatch.setattr(store, name, self._counted(getattr(self, name)))
 
@@ -201,14 +201,22 @@ class RefsTable:
     async def holds_live(self, org: str, cns: str, **_: Any) -> bool:
         return bool(self._repo(org, cns))
 
-    async def code_namespaces(self, **_: Any) -> list[tuple[str, str]]:
+    async def code_namespaces(self, *, live: bool = True, **_: Any) -> list[tuple[str, str]]:
         return sorted(
-            {(r["org"], r["code_namespace"]) for r in self.inserted if r["tombstoned_at"] is None}
+            {
+                (r["org"], r["code_namespace"])
+                for r in self.inserted
+                if not live or r["tombstoned_at"] is None
+            }
         )
 
-    async def live_namespaces(self, **_: Any) -> list[tuple[str, str]]:
+    async def held_namespaces(self, **_: Any) -> list[tuple[str, str]]:
         return sorted(
-            {(r["org"], r["namespace"]) for r in self.inserted if r["tombstoned_at"] is None}
+            {
+                (r["org"], r["namespace"])
+                for r in self.inserted
+                if r["tombstoned_at"] is None or r["kept_for_restore"] == 1
+            }
         )
 
     async def code_namespaces_among(self, org: str, cnss: Iterable[str], **_: Any) -> list[str]:

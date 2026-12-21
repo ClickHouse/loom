@@ -123,9 +123,12 @@ async def _turn(
     until: float,
     released: dict[tuple[str, str], float],
 ) -> None:
-    """One slice of a repository; noted in `released` when it left work."""
+    """One slice of a repository; noted in `released` when it left work. A repository
+    listed from the superset gets nothing when it holds no live row and no owed item."""
     try:
-        if await _repository(org, cns, owed, result, until):
+        if not owed and not await store.holds_live(org, cns):
+            return
+        if await _repository(org, cns, result, until):
             released[(org, cns)] = time.monotonic()
     except Exception as e:  # noqa: BLE001 — one repository's failure never stops the pass
         log.warning("ontology refs: %s/%s failed: %s: %s", org, cns, type(e).__name__, e)
@@ -142,14 +145,13 @@ async def follow_repository(org: str, cns: str) -> RefsResult | None:
         owed = (org, cns) in await ontology_refs.owed_code_namespaces()
         if not owed and not await store.holds_live(org, cns):
             return None
-        await _repository(org, cns, owed, result, math.inf, raise_busy=True)
+        await _repository(org, cns, result, math.inf, raise_busy=True)
     return result
 
 
 async def _repository(
     org: str,
     cns: str,
-    owed: bool,
     result: RefsResult,
     until: float,
     *,
@@ -157,12 +159,11 @@ async def _repository(
 ) -> bool | None:
     """One slice of the repository under its lease: whether work is left; None when
     another holder keeps the lease (`raise_busy` lets LeaseBusy through). A repository
-    this host has no mirror of, or that holds no live row and no owed item, gets nothing."""
+    this host has no mirror of gets nothing; the callers check that it holds a live row
+    or an owed item."""
     gap = await code.mirror_gap(org, cns)
     if gap:
         result.skipped.append(f"{org}/{cns}: {gap}")
-        return False
-    if not owed and not await store.holds_live(org, cns):
         return False
     result.repositories += 1
     try:
