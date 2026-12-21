@@ -599,6 +599,15 @@ async def _key_partition(conn: Any) -> tuple[str, int]:
     return part, await conn.fetchval("SELECT $1::regclass::oid", part)
 
 
+async def _counts(conn: Any) -> tuple[int, int]:
+    """The test org's key partition's count of key deletes, and the count its last finished
+    rewrite covered."""
+    from server.core import key_rewrite
+
+    _, deletes, covered = await conn.fetchrow(key_rewrite._COUNTS, "o")
+    return deletes, covered
+
+
 async def test_after_an_erasure_and_its_rewrite_no_page_holds_the_key(
     conn: Any,
     admin: Any,
@@ -637,12 +646,15 @@ async def test_after_an_erasure_and_its_rewrite_no_page_holds_the_key(
     # Deleted, the key is still in the partition's dead row, and the page counted its
     # delete: a decision purge of the key rewrites the partition before its edges.
     assert await _pages_holding(admin, part, key) == 1
-    assert await key_rewrite.rewrite_owed("o")
+    assert await _counts(conn) == (1, 0)
     await key_rewrite.rewrite("o")
     assert await _pages_holding(admin, part, key) == 0
-    assert not await key_rewrite.rewrite_owed("o")
-    counts = await conn.fetch("SELECT deletes, covered FROM loom.content_key_rewrites")
-    assert [tuple(r) for r in counts] == [(1, 1)]
+    assert await _counts(conn) == (1, 1)
+    # The rewrite read the count after the page's delete: a later ask, such as the saga's
+    # own step after another erasure's rewrite, runs no pg_repack.
+    swapped = await conn.fetchval(key_rewrite._FILENODE, part)
+    await key_rewrite.rewrite("o")
+    assert await conn.fetchval(key_rewrite._FILENODE, part) == swapped
 
 
 async def test_a_decision_purge_owes_a_rewrite_until_one_begins_after_its_delete(
@@ -685,14 +697,14 @@ async def test_a_decision_purge_owes_a_rewrite_until_one_begins_after_its_delete
     await copy.start()
     try:
         await other.fetchval("SELECT pg_current_xact_id()")
-        assert not await key_rewrite.rewrite_owed("o")
+        assert await _counts(conn) == (0, 0)
         await purge()
         assert ("n", OTHER_ID) not in await _keys(conn)
-        assert await key_rewrite.rewrite_owed("o")
+        assert await _counts(conn) == (1, 0)
         await key_rewrite.rewrite("o")
-        assert not await key_rewrite.rewrite_owed("o")
+        assert await _counts(conn) == (1, 1)
         await purge()
-        assert not await key_rewrite.rewrite_owed("o")
+        assert await _counts(conn) == (1, 1)
     finally:
         await copy.rollback()
         await other.close()
@@ -742,17 +754,21 @@ async def test_two_rewrites_of_one_partition_both_finish(
 
     caplog.set_level(logging.INFO, logger=key_rewrite.__name__)
     part, _ = await _key_partition(conn)
+    await key_rewrite.count_delete(conn, "o")
     async with admin.transaction():
         # pg_repack tries its first lock again and again while this holds the partition.
         await admin.execute(f"SELECT count(*) FROM {part}")
         first = asyncio.ensure_future(key_rewrite.rewrite("o"))
         await _until(lambda: _repack_running(admin))
+        await key_rewrite.count_delete(conn, "o")
         second = asyncio.ensure_future(key_rewrite.rewrite("o"))
         await _until(lambda: _asks_for_the_partition(admin))
     # It takes the lock now, then its snapshot, with the second caller in it.
     await asyncio.wait_for(asyncio.gather(first, second), 60)
-    # The second asked after the first began, so it ran a rewrite of its own.
+    # The second owes a delete counted after the first read the count, so it ran a
+    # rewrite of its own.
     assert sum("rewritten" in r.getMessage() for r in caplog.records) == 2
+    assert await _counts(conn) == (2, 2)
 
 
 async def _asks_for_the_partition(admin: Any) -> bool:
@@ -766,6 +782,7 @@ async def test_a_cut_off_rewrite_interrupts_its_pg_repack_which_leaves_nothing(
     from server.core import key_rewrite
 
     part, oid = await _key_partition(conn)
+    await key_rewrite.count_delete(conn, "o")
     # An open transaction keeps pg_repack waiting after its copy, its trigger in place.
     async with admin.transaction():
         await admin.execute("SELECT txid_current()")
@@ -820,6 +837,7 @@ async def test_a_rewrite_drops_what_a_killed_pg_repack_left(
         f"table_{oid}",
     ]
     before = await conn.fetchval("SELECT pg_relation_filenode($1::regclass)", part)
+    await key_rewrite.count_delete(conn, "o")
     await key_rewrite.rewrite("o")
     assert await _left_on(admin, part, oid) == []
     assert await conn.fetchval("SELECT pg_relation_filenode($1::regclass)", part) != before
@@ -838,6 +856,7 @@ async def test_a_rewrite_that_cannot_lock_the_partition_gives_up_within_seconds(
     from server.core import key_rewrite
 
     part, oid = await _key_partition(conn)
+    await key_rewrite.count_delete(conn, "o")
     async with admin.transaction():
         await admin.execute(f"SELECT count(*) FROM {part}")
         began = asyncio.get_running_loop().time()
@@ -847,7 +866,7 @@ async def test_a_rewrite_that_cannot_lock_the_partition_gives_up_within_seconds(
             await key_rewrite.rewrite("o")
         assert asyncio.get_running_loop().time() - began < 30
     assert await _left_on(admin, part, oid) == []
-    assert await conn.fetchval("SELECT count(*) FROM loom.content_key_rewrites") == 0
+    assert await _counts(conn) == (1, 0)
 
 
 async def test_a_run_that_cannot_swap_exits_1_and_the_next_try_drops_what_it_left(
@@ -860,6 +879,7 @@ async def test_a_run_that_cannot_swap_exits_1_and_the_next_try_drops_what_it_lef
     from server.core import key_rewrite
 
     part, oid = await _key_partition(conn)
+    await key_rewrite.count_delete(conn, "o")
     before = await conn.fetchval(key_rewrite._FILENODE, part)
     # An older transaction keeps pg_repack waiting before its swap, after its copy.
     older = conn.transaction()
@@ -882,7 +902,7 @@ async def test_a_run_that_cannot_swap_exits_1_and_the_next_try_drops_what_it_lef
     await asyncio.wait_for(run, 60)
     assert await _left_on(admin, part, oid) == []
     assert await conn.fetchval(key_rewrite._FILENODE, part) != before
-    assert await conn.fetchval("SELECT count(*) FROM loom.content_key_rewrites") == 1
+    assert await _counts(conn) == (1, 1)
 
 
 async def test_a_run_that_cannot_drop_the_old_file_has_rewritten_the_partition(
@@ -899,6 +919,7 @@ async def test_a_run_that_cannot_drop_the_old_file_has_rewritten_the_partition(
 
     caplog.set_level(logging.WARNING, logger=key_rewrite.__name__)
     part, oid = await _key_partition(conn)
+    await key_rewrite.count_delete(conn, "o")
     before = await conn.fetchval(key_rewrite._FILENODE, part)
     # An older transaction keeps pg_repack waiting before its swap, after its copy.
     older = conn.transaction()
@@ -925,7 +946,7 @@ async def test_a_run_that_cannot_drop_the_old_file_has_rewritten_the_partition(
         assert any("dropped what a failed" in r.getMessage() for r in caplog.records)
         assert await _left_on(admin, part, oid) == []
         assert await conn.fetchval(key_rewrite._FILENODE, part) == swapped
-        assert await conn.fetchval("SELECT count(*) FROM loom.content_key_rewrites") == 1
+        assert await _counts(conn) == (1, 1)
         await held.commit()
     finally:
         await reader.close()

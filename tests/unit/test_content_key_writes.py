@@ -15,7 +15,6 @@ import re
 import stat
 import textwrap
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -217,17 +216,18 @@ async def test_the_boot_seal_seals_every_table_of_memory_rows_then_rewrites_them
 
 
 class _Session:
-    """The rewrite's session: partition 7 (oid 700), whose last finished rewrite started
-    at `last`, the partition's file before and after each `pg_repack`, and how many tries
-    of the partition's lock find it taken. Its clock reads `asked`, then 5 s later at
-    each read."""
+    """The rewrite's session: partition 7 (oid 700), the partition's file before and after
+    each `pg_repack`, and how many tries of the partition's lock find it taken."""
 
-    def __init__(self, last: datetime | None, files: list[int], *, busy: int = 0) -> None:
-        self.last, self.files, self.busy = last, files, busy
-        self.asked = datetime(2026, 1, 1, 12, 0, 0)
-        self.clock = (self.asked + timedelta(seconds=5 * n) for n in itertools.count())
-        # The partition's count of key deletes, one more at each run's start.
+    def __init__(self, files: list[int], *, busy: int = 0) -> None:
+        self.files, self.busy = files, busy
+        # The partition's count of key deletes and the count its last finished rewrite
+        # covered, as the caller asks; that covered count once the lock is taken; and the
+        # count of key deletes, one more at each run's start.
+        self.ask = (3, 0)
+        self.covered = 0
         self.deletes = itertools.count(3)
+        self.opened = False
         self.recorded: list[tuple[Any, ...]] = []
         self.statements: list[str] = []
         # Whether a pg_repack still runs on the partition, what one left on it at each look
@@ -241,11 +241,6 @@ class _Session:
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         self.statements.append(sql)
-        if "satisfies_hash_partition" in sql:
-            assert args == ("o",)
-            return 7
-        if "clock_timestamp" in sql:
-            return next(self.clock)
         if "pg_try_advisory_lock($1, $2)" in sql:
             assert args == (key_rewrite._LOCK_CLASS, 7)
             self.busy -= 1
@@ -263,16 +258,14 @@ class _Session:
             return self.trigger
         if "::regclass::oid" in sql:
             return 700
-        if "content_key_rewrites" in sql:
-            return self.last
+        if sql == key_rewrite._COVERED:
+            assert args == (7,)
+            return self.covered
+        if sql == key_rewrite._DELETES:
+            assert args == (7,)
+            return next(self.deletes)
         assert sql == key_rewrite._FILENODE and args == ("loom.content_keys_7",)
         return self.files.pop(0)
-
-    async def fetchrow(self, sql: str, *args: Any) -> tuple[datetime, int]:
-        """A run's start: the clock and the partition's count of key deletes."""
-        self.statements.append(sql)
-        assert sql == key_rewrite._REWRITE_START and args == (7,)
-        return next(self.clock), next(self.deletes)
 
     async def execute(self, sql: str, *args: Any) -> None:
         import asyncpg
@@ -321,25 +314,31 @@ def rewriting(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def _on(monkeypatch: pytest.MonkeyPatch, session: _Session) -> None:
+    async def fetchrow(sql: str, *args: Any) -> tuple[int, int, int]:
+        assert sql == key_rewrite._COUNTS and args == ("o",)
+        return 7, *session.ask
+
     @contextlib.asynccontextmanager
     async def dedicated(**_kw: Any) -> AsyncIterator[_Session]:
+        session.opened = True
         yield session
 
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
     monkeypatch.setattr(pg, "dedicated", dedicated)
 
 
-@pytest.mark.parametrize("last", [None, -1])
-async def test_a_rewrite_runs_pg_repack_and_records_when_it_started(
-    monkeypatch: pytest.MonkeyPatch, rewriting: list[str], last: int | None
+@pytest.mark.parametrize("covered", [0, 2])
+async def test_a_rewrite_runs_pg_repack_and_records_the_count_it_read(
+    monkeypatch: pytest.MonkeyPatch, rewriting: list[str], covered: int
 ) -> None:
-    """No rewrite yet, or the last one started before this caller asked."""
-    session = _Session(None, [10, 11])
-    if last is not None:
-        session.last = session.asked + timedelta(seconds=last)
+    """No rewrite yet, or the last one read the count before the caller's delete."""
+    session = _Session([10, 11])
+    session.ask = (3, covered)
+    session.covered = covered
     _on(monkeypatch, session)
     await key_rewrite.rewrite("o")
     assert rewriting == ["loom.content_keys_7"]
-    assert session.recorded == [(7, session.asked + timedelta(seconds=5), 3)]
+    assert session.recorded == [(7, 3)]
     # Nothing was left on the partition: no exclusive lock, nothing dropped.
     assert not any("LOCK TABLE" in s or "DROP" in s for s in session.statements)
 
@@ -349,7 +348,7 @@ async def test_a_rewrite_tries_the_partition_lock_and_never_waits_in_postgres(
 ) -> None:
     """A session waiting in pg_advisory_lock holds a transaction open, which the holder's
     pg_repack waits for before its swap: the lock is tried until it is free."""
-    session = _Session(None, [10, 11], busy=2)
+    session = _Session([10, 11], busy=2)
     _on(monkeypatch, session)
     monkeypatch.setattr(key_rewrite, "_LOCK_RETRY_S", 0)
     await key_rewrite.rewrite("o")
@@ -358,14 +357,28 @@ async def test_a_rewrite_tries_the_partition_lock_and_never_waits_in_postgres(
     assert rewriting == ["loom.content_keys_7"]
 
 
-async def test_a_rewrite_that_started_after_the_ask_serves_it(
+@pytest.mark.parametrize("ask", [(0, 0), (3, 3)])
+async def test_a_caller_whose_deletes_a_rewrite_covered_opens_no_session(
+    monkeypatch: pytest.MonkeyPatch, rewriting: list[str], ask: tuple[int, int]
+) -> None:
+    """No key delete was counted in the partition, or the last finished rewrite read the
+    count after every one, whenever it began: its copy holds none of the keys."""
+    session = _Session([])
+    session.ask = ask
+    _on(monkeypatch, session)
+    await key_rewrite.rewrite("o")
+    assert not session.opened and rewriting == [] and session.recorded == []
+
+
+async def test_a_rewrite_that_covered_the_ask_meanwhile_serves_it(
     monkeypatch: pytest.MonkeyPatch, rewriting: list[str]
 ) -> None:
-    """Another erasure's rewrite of the partition began after this one asked, and has
-    finished once the lock is taken: its copy holds none of this erasure's keys."""
-    session = _Session(None, [])
-    session.last = session.asked + timedelta(milliseconds=1)
+    """Another caller's rewrite of the partition held its lock, and had read the count
+    after this caller's delete: once the lock is taken, nothing runs."""
+    session = _Session([], busy=1)
+    session.covered = 3
     _on(monkeypatch, session)
+    monkeypatch.setattr(key_rewrite, "_LOCK_RETRY_S", 0)
     await key_rewrite.rewrite("o")
     assert rewriting == [] and session.recorded == []
 
@@ -376,7 +389,7 @@ async def test_a_rewrite_drops_what_a_killed_pg_repack_left_first(
     """Its trigger and tables keep copying keys, an erased one included, and the next
     pg_repack refuses to start beside them: dropped under pg_repack's own lock, the
     partition locked first as pg_repack's cleanup locks it."""
-    session = _Session(None, [10, 11])
+    session = _Session([10, 11])
     session.left = [True]
     _on(monkeypatch, session)
     await key_rewrite.rewrite("o")
@@ -397,7 +410,7 @@ async def test_a_rewrite_drops_what_a_killed_pg_repack_left_first(
 async def test_a_pg_repack_still_running_on_the_partition_fails_the_rewrite(
     monkeypatch: pytest.MonkeyPatch, rewriting: list[str]
 ) -> None:
-    session = _Session(None, [10, 11])
+    session = _Session([10, 11])
     session.repacking = True
     _on(monkeypatch, session)
     with pytest.raises(RuntimeError, match="pg_repack of loom.content_keys_7 is still running"):
@@ -429,16 +442,15 @@ async def test_a_rewrite_runs_pg_repack_again_until_it_rewrites_the_partition(
     """A run that could not take its swap lock exits 1 and leaves its trigger and tables,
     which the next try drops first; one that gave up its first lock exits 0 and changes
     nothing. The third run swaps a new file in."""
-    session = _Session(None, [10, 10, 10, 10, 10, 11])
+    session = _Session([10, 10, 10, 10, 10, 11])
     session.left = [False, True, False]
     _on(monkeypatch, session)
     ran = _runs(monkeypatch, [_EXITED_1, "", ""])
     await key_rewrite.rewrite("o")
     assert ran == ["loom.content_keys_7"] * 3
     assert session.dropped() == 1
-    # The clock read at the ask, then at each run's start: the third's is recorded with the
-    # count of key deletes it read.
-    assert session.recorded == [(7, session.asked + timedelta(seconds=15), 5)]
+    # The count is read at each run's start: the third's is recorded.
+    assert session.recorded == [(7, 5)]
 
 
 async def test_a_rewrite_whose_runs_all_fail_drops_what_the_last_left_and_fails(
@@ -446,7 +458,7 @@ async def test_a_rewrite_whose_runs_all_fail_drops_what_the_last_left_and_fails(
 ) -> None:
     """The trigger the last run left would copy every key write in the partition into
     its log table until the next rewrite: it goes before the partition's lock does."""
-    session = _Session(None, [10] * 6)
+    session = _Session([10] * 6)
     session.left = [False, True, True, True]
     _on(monkeypatch, session)
     ran = _runs(monkeypatch, [_EXITED_1] * 3)
@@ -464,7 +476,7 @@ async def test_a_run_that_gave_up_its_first_lock_is_tried_again_then_fails(
 ) -> None:
     """pg_repack exits 0 when it gives up the lock at its start: the unchanged file shows
     it."""
-    session = _Session(None, [10] * 6)
+    session = _Session([10] * 6)
     session.left = [False] * 4
     _on(monkeypatch, session)
     _runs(monkeypatch, ["", "", ""])
@@ -480,7 +492,7 @@ async def test_a_run_that_swapped_in_and_could_not_drop_has_rewritten_the_partit
     the old file: it exits 1, its copy table holding the old file. The new file shows the
     rewrite ran: what it left is dropped, and no other run starts. The swap dropped the
     trigger, so the drop does not ask for the partition the read still holds."""
-    session = _Session(None, [10, 11])
+    session = _Session([10, 11])
     session.left = [False, True]
     session.trigger = False
     session.locked = key_rewrite._DROP_TRIES
@@ -490,7 +502,7 @@ async def test_a_run_that_swapped_in_and_could_not_drop_has_rewritten_the_partit
     assert ran == ["loom.content_keys_7"]
     assert not any(s.startswith(("LOCK TABLE", "DROP TRIGGER")) for s in session.statements)
     assert session.dropped() == 1 and session.left == []
-    assert session.recorded == [(7, session.asked + timedelta(seconds=5), 3)]
+    assert session.recorded == [(7, 3)]
 
 
 async def test_a_swapped_in_run_whose_old_file_cannot_be_dropped_fails_the_rewrite(
@@ -500,7 +512,7 @@ async def test_a_swapped_in_run_whose_old_file_cannot_be_dropped_fails_the_rewri
     recorded, until it is dropped."""
     import asyncpg
 
-    session = _Session(None, [10, 11])
+    session = _Session([10, 11])
     session.left = [False, True]
     session.trigger = False
     session.blocked = "DROP TABLE"
@@ -517,7 +529,7 @@ async def test_a_last_drop_that_cannot_lock_still_fails_with_why_the_rewrite_did
 ) -> None:
     import asyncpg
 
-    session = _Session(None, [10] * 6)
+    session = _Session([10] * 6)
     session.left = [False, False, False, True]
     session.locked = key_rewrite._DROP_TRIES
     _on(monkeypatch, session)
@@ -537,7 +549,7 @@ async def test_a_drop_tries_the_partitions_lock_a_few_times(
     pg_repack's own lock either way."""
     import asyncpg
 
-    session = _Session(None, [10, 11])
+    session = _Session([10, 11])
     session.left = [True]
     session.locked = locked
     _on(monkeypatch, session)

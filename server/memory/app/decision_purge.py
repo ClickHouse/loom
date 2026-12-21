@@ -116,7 +116,7 @@ async def purge_decisions(
                 ready = await _purge_group(org, namespace, group, vectors=vectors, due_by=due_by)
             if ready:
                 clean.append((namespace, ready))
-    if clean and pg.enabled() and await key_rewrite.rewrite_owed(org):
+    if clean and pg.enabled():
         # The keys' content keys went with their rows, in this call, an earlier one or an
         # erasure page: no edge reads `deleted` before a rewrite of their partition has
         # dropped them, so a rewrite that fails leaves the keys to the caller's next call.

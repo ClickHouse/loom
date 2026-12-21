@@ -218,7 +218,7 @@ that moves it.
 | `loom.memory_vector_stage`              | `(org, namespace, memory_id, version)`                     | UNLOGGED: the vectors and conflict resolver mark of a writer's search document for one version, written by its commit, until a send publishes them or, when its clear left a marker, the marker goes                                                                                                                                                                                                                                                                                                                                                                                          |
 | `loom.memory_redactions`                | `(org, memory_id, version)`                                | each redaction applied to ClickHouse history, with the redacted version's identity: a row for each version a redaction scrubs in Postgres, and for the redacted version and its later copies, which only ClickHouse's history may hold                                                                                                                                                                                                                                                                                                                                                        |
 | `loom.content_keys`                     | `(org, namespace, key_id)`                                 | the random 32-byte key a memory's sealed rows in its namespace are encrypted under, made by Postgres in the commit that first writes the memory, hash-partitioned by `org` into 64 ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                                                                                            |
-| `loom.content_key_rewrites`             | `part`                                                     | when each key partition's last rewrite began, so erasures waiting on a partition share one, the count of transactions that deleted a key in it, and that count as the last finished rewrite read it before its copy ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                                                           |
+| `loom.content_key_rewrites`             | `part`                                                     | the count of transactions that deleted a key in each key partition, and that count as the last finished rewrite read it before its copy, so callers waiting on a partition share one ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                                                                                          |
 | `loom.content_seal`                     | singleton                                                  | set once a boot sealed every memory row stored plain ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `loom.memory_usage_counters`            | `(org, namespace, memory_id)`                              | the usage fold's `evidence_count`, `recall_count` and `last_recalled_at` of a memory, each only raised ([usage counters](#usage-counters))                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `loom.idempotency`                      | `(org, key_hash)`                                          | an op's request digest, its state (`running`, `committed`, `done`), the revisions it committed, its answer, the roles the answer records its handler was admitted at on a namespace, the namespace the answer of a call by a row's id records, a lease and its token                                                                                                                                                                                                                                                                                                                          |
@@ -598,14 +598,17 @@ marks the saga's ledger row in its transaction (`keys_deleted`), and a saga that
 none, such as a repository's removal or a user with no Postgres row, rewrites nothing; one
 whose ledger row is missing rewrites. Every transaction that deletes a key, an erasure
 page's, a purge's or a batch of an org's deletion, adds one to its partition's `deletes` in
-`loom.content_key_rewrites`, and each finished rewrite records the count it read before its
-copy began (`covered`): that read sees only the deletes committed by then, which the copy
-leaves out. A purge call rewrites only while `deletes` is above `covered`, so the calls that
-wait out a purge's mutations or repeat it rewrite nothing once a rewrite has covered every
-key delete in the partition, while a key an erasure page deleted before the purge reached
-it, in a saga whose own rewrite has not run yet, is rewritten out of the file before its
-edges read `deleted`. `pg_repack` copies the live rows to a new file while writes go on and
-takes the partition's exclusive lock three times: at its start to put its trigger on the
+`loom.content_key_rewrites`, last, holding the partition's row to its commit, so the
+increments commit in count order. Each finished rewrite records the count it read before its
+copy began (`covered`): every delete counted up to it committed before that read, and the
+copy leaves it out. A caller asks for a rewrite after its delete committed and owes the
+count it reads then, and the rewrite runs nothing when `covered` has reached that count,
+checked at the ask and again after the caller takes the partition's advisory lock. So the
+callers waiting on one partition share a rewrite, a saga step or purge call whose deletes an
+earlier rewrite covered rewrites nothing, and a key an erasure page deleted before the purge
+reached it, in a saga whose own rewrite has not run yet, is rewritten out of the file before
+its edges read `deleted`. `pg_repack` copies the live rows to a new file while writes go on
+and takes the partition's exclusive lock three times: at its start to put its trigger on the
 partition, at the end to swap the files in and drop the trigger, and after the swap commits
 to drop its log table and the old file. A key read selects from every partition (the key's
 org comes from the row it is read beside, so the planner prunes none), so while any of these
@@ -623,21 +626,19 @@ partition's lock (three tries of a second each), failing if it cannot, as the ol
 holds the erased keys. Unchanged, the step drops what the run left, its trigger under the
 partition's exclusive lock, and runs `pg_repack` again, up to three runs one to four seconds
 apart, before it fails and the saga runs it again. What it could not drop waits for the
-partition's next rewrite. Only a copy that starts after the delete committed leaves the key
-out: the erasures waiting on one partition take turns under a session advisory lock, which
-each tries again every half second rather than waits for, since a session waiting for it
-would hold a transaction open that the holder's `pg_repack` waits on before its swap. One
-whose ask came before the start of the last finished rewrite (`loom.content_key_rewrites`)
-is served by it, so they share one. A rewrite cut off is interrupted and waited for, as only
-an interrupt makes `pg_repack` drop its trigger and tables; a run killed outright leaves
-them, copying every key a commit inserts, and the next rewrite drops them before it starts
-(a trigger under the partition's lock), or fails while that run still holds `pg_repack`'s
-own lock on the partition. The step marks itself in the ledger row (`PG_ONLY_STEPS`), so a
-restore to a point before it runs it again, and a census that reopens a step that deletes
-keys reopens it too. An org's deletion deletes its keys after every table a sealed row lives
-in, then rewrites the partition. The ciphertext left in freed pages, the WAL and base
-backups is unreadable once the rewrite has run and the base backups and WAL archived before
-it have expired.
+partition's next rewrite. The callers waiting on one partition take turns under a session
+advisory lock on it, which each tries again every half second rather than waits for, since a
+session waiting for it would hold a transaction open that the holder's `pg_repack` waits on
+before its swap. A rewrite cut off is interrupted and waited for, as only an interrupt makes
+`pg_repack` drop its trigger and tables; a run killed outright leaves them, copying every
+key a commit inserts, and the next rewrite drops them before it starts (a trigger under the
+partition's lock), or fails while that run still holds `pg_repack`'s own lock on the
+partition. The step marks itself in the ledger row (`PG_ONLY_STEPS`), so a restore to a
+point before it runs it again, and a census that reopens a step that deletes keys reopens it
+too. An org's deletion deletes its keys after every table a sealed row lives in, then
+rewrites the partition. The ciphertext left in freed pages, the WAL and base backups is
+unreadable once the rewrite has run and the base backups and WAL archived before it have
+expired.
 
 A rewrite costs more than its lock requests. `pg_repack` writes about the partition's size,
 its heap and indexes, to the WAL, and under synchronous replication every commit in the cell

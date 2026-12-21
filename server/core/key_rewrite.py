@@ -5,12 +5,13 @@ A deleted key stays in its partition's dead row until the partition is rewritten
 key that can still be read opens the ciphertext the erasure left in freed pages and
 backups. `rewrite` runs `pg_repack` on the partition, which copies the live rows to a new
 file while writes go on, then swaps it in and drops the old file. Only a copy that
-starts after the delete committed leaves the key behind, so a caller waits for one:
-the erasures waiting on one partition share the first rewrite that starts after them all
-(`loom.content_key_rewrites`). Every transaction that deletes keys adds one to their
-partition's `deletes` (`count_delete`), and a finished rewrite records the count it read
-before its copy began (`covered`): a decision purge call rewrites only while `deletes` is
-above `covered` (`rewrite_owed`).
+starts after the delete committed leaves the key behind. Every transaction that deletes
+keys adds one to their partition's `deletes` (`count_delete`,
+`loom.content_key_rewrites`), and a finished rewrite records the count it read before its
+copy began (`covered`). The increments wait on the partition's row, so they commit in
+count order, and every delete counted up to `covered` committed before that copy. A
+caller owes the count it reads when it asks, and a rewrite whose `covered` reaches it
+serves the caller, so the callers waiting on one partition share a rewrite.
 
 `pg_repack` takes the partition's exclusive lock three times: at its start, at its swap,
 and after the swap commits, to drop its log table and the old file. It gives up a lock it
@@ -71,17 +72,18 @@ _COUNT_DELETE = (
     "ON CONFLICT (part) DO UPDATE SET deletes = w.deletes + 1"
 )
 
-# Read before `pg_repack` starts: the count holds only deletes committed by then, which its
-# copy leaves out, and one still in flight stays owed.
-_REWRITE_START = (
-    "SELECT clock_timestamp(), "
-    "coalesce((SELECT deletes FROM loom.content_key_rewrites WHERE part = $1), 0)"
+# Org $1's partition, its count of key deletes and the count its last finished rewrite
+# covered: 0 and 0 before the partition's first counted delete.
+_COUNTS = (
+    "SELECT p.r, coalesce(w.deletes, 0), coalesce(w.covered, 0) "
+    f"FROM ({_PARTITION}) AS p LEFT JOIN loom.content_key_rewrites w ON w.part = p.r"
 )
 
-_REWRITE_OWED = (
-    "SELECT EXISTS (SELECT 1 FROM loom.content_key_rewrites "
-    f"WHERE part = ({_PARTITION}) AND deletes > covered)"
-)
+_COVERED = "SELECT covered FROM loom.content_key_rewrites WHERE part = $1"
+
+# Read before `pg_repack` starts: the count holds only deletes committed by then, which its
+# copy leaves out, and one still in flight stays owed.
+_DELETES = "SELECT deletes FROM loom.content_key_rewrites WHERE part = $1"
 
 # pg_repack's own session lock on a table it repacks, (16185446, the table's oid - 2^31):
 # taken, no pg_repack runs on the table.
@@ -109,12 +111,13 @@ _unusable = ""
 
 
 async def rewrite(org: str) -> None:
-    """Rewrite `org`'s key partition with a copy that starts after this call, or wait for
-    a caller's that does."""
+    """Rewrite `org`'s key partition with a copy that leaves out every key delete counted
+    in it when this is called, unless a finished rewrite's copy already left them out."""
+    part, owed, covered = await pg.fetchrow(_COUNTS, org)
+    if covered >= owed:
+        return
+    table = f"loom.content_keys_{part}"
     async with pg.dedicated(session_class="long") as conn:
-        part = await conn.fetchval(_PARTITION, org)
-        table = f"loom.content_keys_{part}"
-        asked = await conn.fetchval("SELECT clock_timestamp()")
         # Tried, never waited on: a session waiting in pg_advisory_lock is a transaction
         # the holder's pg_repack waits for before its swap, and neither would finish.
         # Held until the session closes.
@@ -122,15 +125,12 @@ async def rewrite(org: str) -> None:
             if await conn.fetchval("SELECT pg_try_advisory_lock($1, $2)", _LOCK_CLASS, part):
                 break
             await asyncio.sleep(_LOCK_RETRY_S)
-        last = await conn.fetchval(
-            "SELECT started_at FROM loom.content_key_rewrites WHERE part = $1", part
-        )
-        if last is not None and last > asked:
-            return  # a rewrite that started after the ask finished meanwhile
+        if await conn.fetchval(_COVERED, part) >= owed:
+            return  # another caller's rewrite covered them meanwhile
         oid = await conn.fetchval("SELECT $1::regclass::oid", table)
         for attempt in range(1, _REPACK_RUNS + 1):
             await _drop_left_behind(conn, table, oid)
-            started, covered = await conn.fetchrow(_REWRITE_START, part)
+            covered = await conn.fetchval(_DELETES, part)
             before = await conn.fetchval(_FILENODE, table)
             failure = await _pg_repack(table)
             if await conn.fetchval(_FILENODE, table) != before:
@@ -151,26 +151,15 @@ async def rewrite(org: str) -> None:
                 raise failed
             await asyncio.sleep(random.uniform(*_REPACK_PAUSE_S))
         await conn.execute(
-            "INSERT INTO loom.content_key_rewrites (part, started_at, covered) "
-            "VALUES ($1, $2, $3) ON CONFLICT (part) DO UPDATE "
-            "SET started_at = EXCLUDED.started_at, covered = EXCLUDED.covered",
-            part,
-            started,
-            covered,
+            "UPDATE loom.content_key_rewrites SET covered = $2 WHERE part = $1", part, covered
         )
     log.info("content keys: %s rewritten for an erasure of org %s", table, org)
 
 
 async def count_delete(conn: Any, org: str) -> None:
     """Count, on `conn` and in the transaction that deleted keys of `org`, one more delete
-    on their partition (`rewrite_owed`). The partition's row is held to the commit."""
+    on their partition. The partition's row is held to the commit."""
     await conn.execute(_COUNT_DELETE, org)
-
-
-async def rewrite_owed(org: str) -> bool:
-    """Whether a key of `org`'s partition was deleted in a transaction that had not
-    committed when the last finished rewrite of it began, so that rewrite may hold it."""
-    return bool(await pg.fetchval(_REWRITE_OWED, org))
 
 
 async def _drop_left_behind(conn: Any, table: str, oid: int) -> None:

@@ -3785,8 +3785,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "no content; deleted with the last row of its memory (`_erase_page`) and with the org."
     ),
     "loom.content_key_rewrites": (
-        "when each content key partition was last rewritten, and how many transactions "
-        "deleted a key in it; no content; erasure deletes none."
+        "how many transactions deleted a key in each content key partition, and how many "
+        "its last finished rewrite covered; no content; erasure deletes none."
     ),
     "loom.content_seal": "whether a boot sealed the rows stored plain; no tenant data.",
     "loom.pg_migrations": "the migration ledger; no tenant data.",
