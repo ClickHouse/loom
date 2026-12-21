@@ -1755,12 +1755,24 @@ async def test_a_renewal_link_beside_a_revoke_never_extends_the_tombstone(
 
 
 @pytest.mark.parametrize(
-    ("notice", "left_days", "due"),
-    [(7, 8, False), (7, 7, True), (7, 0.5, True), (0, 1, False)],
+    ("notice", "max_days", "left_days", "due"),
+    [
+        (7, 90, 8, False),
+        (7, 90, 7, True),
+        (7, 90, 0.5, True),
+        (0, 90, 1, False),
+        # A notice at or past the consent's life is cut to half of it: a consent just
+        # approved or renewed is not due.
+        (7, 7, 7, False),
+        (7, 7, 3.5, True),
+        (7, 1, 1, False),
+        (7, 1, 0.5, True),
+    ],
 )
 def test_a_consent_is_due_for_renewal_within_the_notice(
-    notice: int, left_days: float, due: bool, monkeypatch: pytest.MonkeyPatch
+    notice: int, max_days: int, left_days: float, due: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "auth_delegation_renew_notice_days", notice)
+    monkeypatch.setattr(settings, "auth_delegation_max_days", max_days)
     now = _now()
     assert consent.renewal_due(now + timedelta(days=left_days), now) is due

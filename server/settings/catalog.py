@@ -9144,11 +9144,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The bot's row, the person's directory rows and view, the link's nonce, then, under
     # the consent's claim, its version read, its row and its journal record.
     "delegation.grant": 300,
-    # The caller's directory spellings and org-wide view, one page of consents on the
-    # table's key prefix, then the last token issued under each from the audit log's key:
-    # a parse of every token row of the org in 30 days, about a second of one core for
-    # three million rows, so it stops at consent.LAST_USE_READ_S (150 ms) and the page
-    # answers `last_use_unread` past it.
+    # Directory, view, one page of consents, then last uses capped at consent.LAST_USE_READ_S.
     "delegation.list": 300,
     # The consent by id, the caller's checks (its spellings, view or namespace roles),
     # then, under the consent's claim, its version read, the revocation, the restrictive

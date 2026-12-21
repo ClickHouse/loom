@@ -103,6 +103,8 @@ Then it writes from each build and reads from the other, and checks:
   delegation is off by default (skipped where N-1 carries the delegation gate migration);
 - N answers a signed-in person's `delegation.list` with their consents, none here, and N-1
   answers it as an op it does not serve (skipped where N-1 declares the op);
+- a consent the person revokes on N stops N-1 taking a token whose parents name it within
+  the `effective_within_s` the revoke answers;
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -361,6 +363,9 @@ LINK_WAIT_S = 30.0
 # default `instance_heartbeat_seconds` is 10); the live window (three beats) bounds it
 # when that last beat is lost.
 REOPEN_WAIT_S = 60.0
+# How long past the refresh the revoke answers a build may take to read a revocation:
+# one refresh's own time.
+REVOCATION_WAIT_S = 10.0
 # How long a process may take to adopt an override of a setting: the default of
 # `runtime_overrides_refresh_seconds`, which no build of the gate changes, and one
 # refresh's own time.
@@ -700,10 +705,12 @@ def mint(
     person: bool = False,
     bot_flags: dict[str, Any] | None = None,
     session_id: str | None = None,
+    parents: list[str] | None = None,
 ) -> str:
     """A token every build verifies; `person`: a person's, which the admin routes that
     make lasting credentials require; `bot_flags`: the flags a bot's row gives its token;
-    `session_id`: the sign-in session it comes from, which a person's own ops require."""
+    `session_id`: the sign-in session it comes from, which a person's own ops require;
+    `parents`: the ids whose revocation ends it."""
     os.environ.setdefault("LOOM_JWT_SECRET", JWT_SECRET)
     import jwt
 
@@ -719,6 +726,7 @@ def mint(
         is_service_account=not person,
         bot_flags=bot_flags,
         session_id=session_id,
+        parents=parents,
     )
     # Signed as kid `default` (the root secret), which every build verifies.
     claims = jwt.decode(raw, JWT_SECRET, algorithms=["HS256"], options={"verify_aud": False})
@@ -820,6 +828,7 @@ class Scenario:
         self.bot_quota_across()
         self.delegation_waits_for_the_fleet()
         self.delegation_list_across()
+        self.consent_revoke_across()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -2379,6 +2388,68 @@ class Scenario:
         status = listed("N-1")[0]
         self.check(
             status == 404, f"N-1 answers delegation.list as an op it does not serve {status}"
+        )
+
+    def consent_revoke_across(self) -> None:
+        """A consent N revokes stops N-1 taking a token whose parents name it, as a
+        delegation token's do, within the `effective_within_s` the revoke answers: N writes
+        the revocation before the tombstone, and every build's revocation list reads it.
+        N-1's whoami runs the verifier every op runs. The token carries no `act`, since
+        delegation is off here; the parents check refuses a delegation token before any
+        check of its own."""
+        from server.auth import consent
+
+        ns, person, consent_id = self.ident["namespace"], "consent@example.com", uuid.uuid4().hex
+        stamp = "%Y-%m-%d %H:%M:%S"
+        now = datetime.now(UTC)
+        row = {
+            "org": self.org,
+            "bot_id": "gate-bot",
+            "person_id": person,
+            "consent_id": consent_id,
+            "ns_roles": [[ns, "viewer"]],
+            "granted_at": now.strftime(stamp),
+            "expires_at": (now + timedelta(days=1)).strftime(stamp),
+            "version": 1,  # N's tombstone is written past it, on ClickHouse's clock
+        }
+        sql(self.ch_port, f"INSERT INTO {consent.TABLE} FORMAT JSONEachRow\n{json.dumps(row)}")
+        held = mint(self.org, ns, "viewer", person, person=True, parents=[consent_id])
+
+        def taken() -> object:
+            r = httpx.get(
+                f"{self.builds['N-1'].url}/v1/whoami",
+                headers={"Authorization": f"Bearer {held}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            with contextlib.suppress(ValueError, AttributeError):
+                return r.json().get("authenticated")
+            return r.status_code
+
+        got = taken()
+        self.check(got is True, f"N-1 takes a token whose parents name a live consent {got}")
+        session = mint(self.org, ns, "viewer", person, person=True, session_id="gate-consent")
+        r = httpx.post(
+            f"{self.new.url}/v1/delegation.revoke",
+            json={"org": self.org, "consent_id": consent_id},
+            headers={"Authorization": f"Bearer {session}"},
+            timeout=CALL_TIMEOUT_S,
+        )
+        answer: dict[str, Any] = {}
+        with contextlib.suppress(ValueError, AttributeError):
+            answer = dict(r.json())
+        revoked = r.status_code == 200 and answer.get("revoked") is True
+        self.check(revoked, f"N revokes the person's consent {r.status_code} {answer}")
+        if not revoked:
+            return
+        within = float(answer.get("effective_within_s") or 0)
+        deadline = time.monotonic() + within + REVOCATION_WAIT_S
+        got = taken()
+        while got is True and time.monotonic() < deadline:
+            time.sleep(2)  # until N-1's revocation list reads N's revocation
+            got = taken()
+        self.check(
+            got is False,
+            f"N-1 refuses the consent's token within {within:g} s of N's revoke {got}",
         )
 
     def access_lists_wait_for_the_fleet(self) -> None:

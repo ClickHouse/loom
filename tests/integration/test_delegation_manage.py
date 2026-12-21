@@ -131,6 +131,9 @@ async def test_a_renewal_link_extends_the_same_consent_and_the_grant_is_re_signe
     token, grant = await _tokens(w, bot, key)
     cid = pyjwt.decode(token, options={"verify_signature": False})["delegation_id"]
 
+    # The notice is at most half a consent's life: under a 12-day life it reaches 6 days,
+    # and this consent of 5 is within it.
+    monkeypatch.setattr(settings, "auth_delegation_max_days", 12)
     form = {"consent_code_challenge": CHALLENGE, "consent_return_url": RETURN}
     exchanged = await _exchange(w, bot, key, grant, **form)
     assert exchanged.status_code == 200, exchanged.text[:400]
