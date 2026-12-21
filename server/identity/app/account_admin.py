@@ -729,7 +729,7 @@ async def _refuse_unended_consents(
     that stopped part way, or an approval that raced it, would leave a consent that no
     person gave the bot this save makes. A replace of the active bot in its org keeps
     them."""
-    from server.auth import bot_flags, consent
+    from server.auth import consent
 
     if not bot_flags.from_row(existing).delegation or (active and existing["org"] == bot["org"]):
         return
@@ -1066,7 +1066,7 @@ async def disable_bot(name: str, *, by: str, admit: Admit | None = None) -> bool
     `admit` is awaited for the bot's org before the bot's lock is taken, and a bot of an
     org it refuses is no such bot; raises GrantBusyError (retry) when a replace moved the
     bot to another org meanwhile."""
-    from server.auth import bot_flags, consent
+    from server.auth import consent
 
     admitted = None
     if admit:

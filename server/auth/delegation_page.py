@@ -169,6 +169,7 @@ async def delegate_password(request: Request) -> Response:
     from server.auth.login import (
         LoginThrottled,
         SignInUnavailable,
+        handle_refusal,
         password_org,
         resolve_user_credentials,
         sso_only_refusal,
@@ -191,6 +192,8 @@ async def delegate_password(request: Request) -> Response:
         return _said("Too many sign-ins", "Try again in 15 minutes.", 429)
     if identity is None:
         return _said("Not signed in", "The email or password is wrong. Go back and retry.", 401)
+    if refused := handle_refusal(identity[0]):  # as every other sign-in refuses it
+        return _said("Sign-in denied", refused + ".", 403)
     try:
         if await scim.refuses_subject(identity[0], org=identity[1]):
             return _said("Sign-in denied", "This account is not allowed to sign in.", 403)

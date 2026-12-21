@@ -790,7 +790,7 @@ once: a second approval answers 409 and records nothing.
 
 Nothing is issued until `LOOM_AUTH_DELEGATION_ENABLED` is on: the link answers 403
 `AUTH_INSUFFICIENT` with `reason: delegation_disabled`, and the page says bots cannot read
-as people here. The link and the page also wait until every replica runs migration 319
+as people here. The link and the page also wait until every replica runs migration 322
 (503 `rollout_incomplete` until then). A replace of an active consented bot sends
 `--delegation consented` and its `--redirect-uri` values again, or it is refused, so a key
 rotation never turns delegation off by omission. To stop one bot reading as people, disable

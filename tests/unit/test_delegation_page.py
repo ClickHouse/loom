@@ -291,6 +291,20 @@ def test_a_person_of_another_org_gets_the_refusal_page(site: dict[str, Any], sto
     assert page.status_code == 403 and store.rows == []
 
 
+def test_an_account_whose_handle_no_token_carries_is_refused_at_the_password_form(
+    site: dict[str, Any], store: Store
+) -> None:
+    """Fails when the password form signs in an account whose login handle no Loom token
+    carries (`login.handle_refusal`), which every other sign-in refuses."""
+    PEOPLE["public"] = ("public", "acme", ["public"], ["writer"])
+    try:
+        page = _sign_in(_client(), _link(), who="public")
+    finally:
+        del PEOPLE["public"]
+    assert page.status_code == 403 and "no Loom token carries" in page.text
+    assert 'name="ticket"' not in page.text and store.rows == []
+
+
 def test_an_expired_link_answers_gone_and_records_nothing(
     site: dict[str, Any], store: Store
 ) -> None:
