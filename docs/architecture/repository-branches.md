@@ -1,16 +1,6 @@
 # Repositories with several branches
 
-A repository indexed on several branches stores each branch's chunks separately and picks its trunk, the branch that links and repository-level memories resolve against, by branch name. This page describes how branches of one repository share chunk storage, and two contracts a repository-level feature needs next: a recorded primary branch and a home for repository-level memories. What a caller does with branches is in [repositories](../features/code-index/repositories.md); how files become chunks is in [code index architecture](code-index-architecture.md).
-
-## Status
-
-| Part                                                                                            | State                         |
-| ----------------------------------------------------------------------------------------------- | ----------------------------- |
-| One namespace per branch, the trunk by name, the reserved `crs-` form                           | In main                       |
-| Shared chunk storage: `content_store`, `loom.code_chunk_members`, shared branches, pin, freeing | Part A, described for review  |
-| A recorded primary branch, a repository memory home, moving memories                            | Part B, proposed, no code yet |
-
-Part A describes the change that adds shared chunk storage. Part B shares no code with it and asks for review of the contracts only.
+Loom indexes each branch in its own namespace. A repository's trunk is selected by branch name, and memory links use that branch as their code reference. Part A describes the design for sharing chunk storage across branches while keeping their namespaces. Part B proposes a recorded primary branch and a home for repository-level memories. See [repositories](../features/code-index/repositories.md) for branch operations and [code index architecture](code-index-architecture.md) for how files become chunks.
 
 ## What main does today
 
@@ -22,24 +12,24 @@ Part A describes the change that adds shared chunk storage. Part B shares no cod
 
 ## Part A: branches share chunk storage
 
-A branch added to a repository costs the files that differ from a sibling, in indexing time and in storage. Reading the main line does not slow down however many branches exist, no answer mixes commits, and removing a branch never takes a chunk another branch reads.
+Sharing reuses eligible chunks across branches and leaves the branch graph in its own namespace. The design keeps the pinned read path and its existing SQL. Publication must serve one indexed revision, and erasing a branch must preserve chunks another branch still names.
 
 ### Shape
 
-| Piece                                | Holds                                                                                                                                                 |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The branch's namespace               | Its manifest, graph, grants, memories and trunk role. It never changes when a branch shares or is pinned.                                             |
-| `content_store` on `loom.code_repos` | Where the branch's chunk rows are read: empty for rows in its own namespace, else the repository's store. It is a storage attribute and nothing else. |
-| The store (`crs-<24 hex>`)           | The content of chunks that branches share, written once. Private by the reserved-name contract above; no memory is written there.                     |
-| `loom.code_chunk_members`            | Per branch and chunk: its own `start_line`, `end_line`, `kind`, `doc_lines` and `indexed_commit`.                                                     |
+| Piece                                | Holds                                                                                                                 |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| The branch's namespace               | Its manifest, graph, grants and memories. The same namespace serves the branch when shared or pinned.                 |
+| `content_store` on `loom.code_repos` | The branch's chunk read route. An empty value selects its own namespace. A store name selects the repository's store. |
+| The store (`crs-<24 hex>`)           | Shared chunk payloads. The reserved-name contract limits access to Loom's internal store paths.                       |
+| `loom.code_chunk_members`            | Per branch and chunk: its own `start_line`, `end_line`, `kind`, `doc_lines` and `indexed_commit`.                     |
 
-The chunk rows of two branches that hold the same chunk differ in these per-branch fields only. Content, lexemes, symbol ids, description and vector are equal, so they are stored once and the member row carries the rest. Main keeps `loom.code_repos` on both authorities, mirrors it and tells every process of a change.
+A shared row represents a payload both branches can use. The member row carries branch-specific positions and the indexed commit. Content, lexemes, symbol IDs, description and vector may be shared when they are equivalent for both branches. An identical file can still acquire branch-specific retrieval metadata, as in the caller-context limit below. Branches keep their existing registry entries on both storage authorities.
 
 ### Adding a branch
 
-A new branch shares by default. `code.repo.add_branch` builds it from its nearest indexed sibling, from the `base` the caller names, or from the repository's reference branch set with `code.repo.set_reference`, and the build writes into the store the content rows it lacks and the member rows. Main's reconcile then indexes the rest through the one write function below. A branch with a restriction always has rows of its own. A shared branch is made only once every live server runs a build that reads it (`machines.require_fleet`).
+A new branch shares by default where its access rules allow it. The caller can name a seed source with `base`. Otherwise the build uses a configured seed reference (`code.repo.set_reference`) or selects the nearest eligible sibling. The build writes shared payloads and member rows, and reconcile indexes the remaining files. A restricted branch keeps rows of its own. A shared branch can be published once every serving build can read it. The fleet check uses `machines.require_fleet`.
 
-An existing entry keeps its own rows. It reads them as it does today, so no installation migrates anything on upgrade, and a repository with one branch never has a store.
+An upgrade leaves existing entries serving from their local rows. The first shared branch creates the store. Storage adoption and pinning preserve the repository's trunk selection and memory ownership. Background adoption of branches that already have local rows is a separate step in the series.
 
 ### Writing a chunk
 
@@ -49,28 +39,30 @@ One function replaces the direct insert into `code_chunks` for a shared branch:
 2. A chunk that moves in the file moves its member row. A chunk that is gone tombstones its member row.
 3. It does not check whether the chunk is in the store, and keeps no list of what it intends to write.
 
+Publication requires the member and its payload to be readable together. A stopped write must resume without publishing a member that refers to a missing payload.
+
 ### Reading
 
 One function turns a branch's chunk statement into a read of the store, limited to the branch's member rows. For a branch with rows of its own the statement is today's, unchanged. A chunk read that is not classified one way or the other fails a unit test.
 
 ### Freeing
 
-A branch's removal, and a pass once a day, free the store rows no member names. Under one lease per store (`pass_lease` in `server/code/app/index/entry_lock.py`, the lease kind the ingest pass takes), the pass takes a bound, reads the member rows, and deletes the store rows older than the bound that no member names. It is safe because a writer always writes a fresh version of the chunks it names, and the one step that names rows without writing them, the build's copy from a sibling, holds the same lease.
+Branch removal and periodic cleanup can free a store row once no active member names it. Cleanup coordinates with the sibling copy through a per-store lease (`pass_lease` in `server/code/app/index/entry_lock.py`). The prototype takes a time bound under that lease and checks membership before deleting older rows. The design must show that publication and ordinary writes cannot race reclamation on either authority, including Lite.
 
 ### Pin
 
-`code.repo.pin` materializes a branch's chunks in its own namespace, in place on the same entry: it copies the branch's view of the store into rows of its own, clears `content_store`, and the member rows go at the next freeing. A reader that has not seen the change yet still reads the store correctly. The move goes one way. A grant to someone outside the org's read rule, or a restriction, on a shared branch is refused with the answer "pin it first", so an outsider never reads shared rows. The grant is accepted once the pin has finished and the branch reads its own rows.
+`code.repo.pin` materializes the branch's chunks in its own namespace and clears `content_store` once the local rows are ready. Keep the shared member rows until serving readers have stopped using the old route. A shared branch refuses an outside grant or a restriction change that requires isolated rows and directs the caller to pin first. A read admitted under that grant must use the isolated route, including on a replica that has an older registry view.
 
 ### Mixed versions and rollback
 
-A shared branch exists only when every live server can read it, and builds N-1 and N serve side by side by the [rolling-upgrade rules](rolling-upgrades.md). To return to a build that cannot read the store, pin every shared branch first: the branches then read rows of their own, which every build reads. Both authorities, the KeeperMap-backed one included, use the same registry column and the same lease, and so does [Loom Lite](loom-lite.md).
+Existing branches keep serving while builds N-1 and N overlap under the [rolling-upgrade rules](rolling-upgrades.md). Stop publishing shared branches before a downgrade. Pin every shared branch and verify that each branch is served from complete local rows before a build that cannot read the store begins serving. Test publication, rollback and erasure racing publication on both authorities, including the KeeperMap-backed path in [Loom Lite](loom-lite.md).
 
 ### Limits
 
-1. A branch with rows of its own cannot be turned shared in place: remove it and add it again. Branches added before the store keep their rows and do not share with each other.
-2. With `--context-callees` the caller names in a shared chunk's text are those of the last writer.
-3. The bound the freeing pass takes is a time. Whether a deployment on a Keeper needs a bound that does not depend on a clock is open.
-4. Read speed of a shared branch is what the store read costs. Tuning the index is a separate change.
+1. Existing branches keep their local rows until background adoption is available. Removing a code namespace erases the memories it owns.
+2. With `--context-callees`, caller names can differ across branches for the same chunk. The prototype shares the last writer's text. The implementation must account for that branch-dependent data when deciding what to share.
+3. The prototype's reclamation bound depends on writer clocks. Correctness under concurrent writers and on the KeeperMap path remains to be demonstrated.
+4. The performance check compares pinned `code.search`, `code.grep` and `code.read` p95 and vector recall at five and about twenty branches with a single-branch index, with search memo hits disabled. Report the cost of publishing a pinned commit when that path is used.
 
 ### Example
 
@@ -79,7 +71,7 @@ A repository `team/app` has `develop` as its remote default and one indexed entr
 1. **Upgrade.** The entry keeps its rows, its note and its links. `content_store` is empty, so nothing is read from a store and no store exists.
 2. **A release branch.** `code.repo.add_branch` adds `release-2.4`. It shares: the store `crs-…` is created, the build copies the content rows `release-2.4` needs from `develop` into it, and writes the member rows. Its namespace, `code-app-release-2.4`, holds its graph, grants and memories. The trunk is still `develop`, which sorts first of the two names.
 3. **A second shared branch.** `feature-x` is added the same way. Its member rows name some of the chunks `release-2.4` also names, and the store holds each of them once.
-4. **Pin.** `code.repo.pin` on `release-2.4` copies its chunks into rows of `code-app-release-2.4`, switches its reads there and clears `content_store`. The namespace, graph, grants and memories are the ones it had. A grant to someone outside the org's read rule, refused before, is now accepted.
+4. **Pin.** `code.repo.pin` on `release-2.4` copies its chunks into rows of `code-app-release-2.4`, switches its reads there and clears `content_store`. The namespace, graph, grants and memories are the ones it had. An outside grant can take effect once serving reads use the isolated route.
 5. **Removal while another member serves.** `code.repo.remove` erases `code-app-release-2.4`: its rows, its memories and its member rows. The freeing pass then deletes store rows that no member names and keeps every row `feature-x` names. The note in `code-app` is untouched.
 
 ## Part B: the next contracts
@@ -93,19 +85,19 @@ Links and repository-level memories resolve against the trunk, and the trunk fol
 The proposal is a repository's primary reference branch, recorded as a role:
 
 1. Its initial value is the remote's default branch (`code.repo.remote_branches` answers `default_branch`). A name such as `main` or `master` has no special meaning.
-2. It changes by an explicit operation, so a branch added, renamed or removed never moves it.
-3. Links resolve against its indexed head, through the store when the repository has one. A link read on another branch is still checked against the branch it names, as today.
-4. When the primary entry is retired, links stay unresolved until a primary is chosen, and are then made again by an explicit relink. Today the relink starts only when a namespace not seen before appears, so a removed trunk leaves its links hidden and not repaired (`server/memory/workers/code_links.py`).
-5. The primary is not the base a new branch is built from. That is the nearest eligible sibling, and it differs for every new branch.
+2. An explicit operation changes the primary. Adding, renaming or retiring an entry does not appoint a different branch.
+3. Links are checked against the primary's published revision and its branch-local files and symbols. A branch-scoped read checks the branch it names.
+4. Retiring the primary leaves the reference unresolved until a replacement is chosen and relinked. The current backfill wakes when a namespace appears. Retiring a namespace can hide old links without triggering that backfill (`server/memory/workers/code_links.py`).
+5. Seed selection is independent of the primary reference. Each new branch uses an eligible sibling or an explicitly selected seed source.
 
 ### Where repository-level memories live
 
-A memory that belongs to a repository and not to one branch lives today in a branch's code namespace, and the removal of that branch erases it (point 4 above). Two contracts keep it:
+A team memory written into a branch namespace shares that namespace's lifetime. Memories with a repository tag can also live in an ordinary memory namespace. The proposal asks where to keep team memories that should outlive a branch.
 
-| Option                                                                                 | What it changes                                                                                                                                                                                                                         |
-| -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Guard the removal of the primary entry while it holds memories or other branches exist | The memories stay where they are. `code.repo.remove` refuses, or names the memories it would erase, until the primary is changed.                                                                                                       |
-| An ordinary memory namespace for the repository, outliving every branch                | The memories have the ordinary gates and no dependence on a branch. Links are made for memories tagged `repo:<id>`, which `code_namespace_for` already accepts, against the primary. Existing memories stay where they are until moved. |
+| Option                                                                  | What it changes                                                                                                                                                                                                                         |
+| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Guard removal where a branch owns team memories                         | The operation makes the erasure explicit or refuses retirement while the memories are needed. Reassigning the primary changes the link target. Memory ownership stays with the original namespace.                                      |
+| An ordinary memory namespace for the repository, outliving every branch | The memories have the ordinary gates and no dependence on a branch. Links are made for memories tagged `repo:<id>`, which `code_namespace_for` already accepts, against the primary. Existing memories stay where they are until moved. |
 
 A `crs-` namespace is not a candidate. The gate refuses every request that names one, `refuse_unwritable_name` (`server/identity/app/namespace.py`) refuses to write one, the link worker selects memories only from code namespaces and `repo:` tags, and org-wide reads leave the form out.
 
@@ -113,11 +105,11 @@ A `crs-` namespace is not a candidate. The gate refuses every request that names
 
 If memories are ever moved from a branch's namespace to a repository home, the move is a procedure with checks, not one write that switches a pointer. A copy at revision 7 in the new home, a delete of the memory in the source before the switch, and an idempotent retry of the switch publish revision 7 again: the deleted memory comes back. The move therefore:
 
-1. Catches up writes and tombstones made in the source after the copy, until the two homes agree.
-2. Checks, before the switch, that every reader of a moved memory may read it in the new home and that its links are made.
-3. Keeps the old home readable until every older reader is retired.
+1. Copies the memories and catches up writes and tombstones through a cutover boundary.
+2. Checks before switching that the destination preserves the intended readers and that its links are ready.
+3. Switches serving readers to the verified destination and retires the source after it is safe to do so.
 
-A compare-and-set on the row that records the choice publishes it atomically. It is not a transaction across the memory, link and registry stores, so the checks above cannot be replaced by it.
+A compare-and-set can publish the selected route once those conditions hold. The memory, link and registry stores keep their own write boundaries.
 
 ### Example
 
@@ -129,8 +121,8 @@ A repository `team/app` records `develop` as its primary. A repository-level mem
 
 ## Open questions
 
-1. Does background adoption of already indexed branches into the store belong in the change that adds shared storage, or in the next one? Adoption fills the store and the member rows while the entry keeps serving, and each branch then switches its read route by itself.
-2. For repository-level memories: a guard on removing the primary entry, or an ordinary memory namespace that outlives every branch?
+1. Should background adoption of existing indexes ship with shared storage or in a follow-up in the series? Adoption fills the store and member rows while the entry keeps serving, then each branch switches its own read route.
+2. Should repository-level memories have an ordinary namespace that outlives every branch? What retirement behavior should protect team memories that already live in branch namespaces?
 
 ## Source entry points
 
@@ -146,7 +138,7 @@ A repository `team/app` records `develop` as its primary. A repository-level mem
 
 ## Invariants
 
-1. A namespace is one repository branch. Its memories, grants and graph never move with its storage.
+1. Each indexed branch keeps its namespace, memories, grants and graph when its storage changes.
 2. No answer mixes commits.
 3. A chunk row a member names is never deleted.
 4. A branch with a grant outside the org's read rule never reads shared rows.
