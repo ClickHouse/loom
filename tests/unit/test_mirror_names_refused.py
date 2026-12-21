@@ -346,7 +346,7 @@ class _Held:
     def __init__(self, pairs: dict[str, list[tuple[str, str]]]) -> None:
         self.pairs = pairs
 
-    def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
+    def query(self, sql: str, parameters: Any = None) -> Any:
         if "system.tables" in sql:
             return SimpleNamespace(result_rows=[(name,) for name in parameters["names"]])
         table = re.findall(r"FROM loom\.(\w+)", sql)[0]
