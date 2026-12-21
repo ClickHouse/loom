@@ -1502,7 +1502,9 @@ def test_a_waiter_displaced_as_the_running_inference_ends_holds_nothing(
             displacing.append(asyncio.eager_task_factory(loop, search))
             if release == "with the displacement":
                 turns.release()
-                # the waiter's acquire, first in the queue, has won; the displacing one waits
+                # No public signal says which waiter a release woke (`locked()` is True
+                # whichever won): the waiter's acquire, first in the queue, has won, and
+                # the displacing one waits.
                 won.append([f.done() for f in turns.slot._waiters or ()])
             else:
                 loop.call_soon(turns.release)
