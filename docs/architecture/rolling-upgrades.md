@@ -12784,9 +12784,10 @@ in ClickHouse as before.
      replica runs `VOCABULARY_MIGRATION` (entry 582), since accepting a draft stores its
      code refs; until then it answers `code_skipped` `rollout_incomplete`. N's ontology
      drafts send their drafted description in `reject` as well as `apply`, which N-1's
-     register stores as it stores any description. N-1's dashboard and CLI ignore the new
-     answer fields and decide a draft from code with its own `apply` and `reject`, as any
-     ontology draft. Nothing is stored apart from what a person accepts or rejects, so a
+     register stores as it stores any description. N-1's dashboard and CLI never send
+     `sources`, whose default is `["memories"]`, so N drafts nothing from code for them,
+     and N-1's `loom namespace tune --from` applies no ontology draft, one from code
+     included. Nothing is stored apart from what a person accepts or rejects, so a
      rollback leaves nothing behind. `tests/unit/test_namespace_tune_code.py` checks N's
      side; the mixed-version gate does not check this rule.
 

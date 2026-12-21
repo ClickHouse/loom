@@ -391,9 +391,21 @@ def test_each_cause_of_a_refusal_names_its_command_for_the_namespace() -> None:
     text, _ = not_transitive_text("call", "calls", retired, ns)
     assert text.endswith("--namespace 'team a' --apply`") and "then marks" not in text
 
-    for index in (_index(), _index(RelationDef("calls", status="pending"))):
-        text, name = not_transitive_text("call", "calls", index, ns)
+    # Fails when a pending relation is called missing: the step is to accept it.
+    for transitive in (False, True):
+        pending = _index(RelationDef("calls", status="pending", transitive=transitive))
+        text, name = not_transitive_text("call", "calls", pending, ns)
         assert name == "calls" and text == (
-            "no relation calls in namespace team a; its relations are listed by "
-            "`loom ontology list --kind relation_verb --namespace 'team a'`"
+            "relation calls is pending in namespace team a; an admin accepts and marks it "
+            "with `loom ontology set calls --kind relation_verb --status accepted "
+            "--transitive --namespace 'team a' --apply` "
+            "(namespace.register_ontology status=accepted transitive=true)"
         )
+    both = _index(RelationDef("calls", status="pending"), RelationDef("call", status="tombstoned"))
+    assert not_transitive_text("call", "calls", both, ns)[0].startswith("relation calls is pending")
+
+    text, name = not_transitive_text("call", "calls", _index(), ns)
+    assert name == "calls" and text == (
+        "no relation calls in namespace team a; its relations are listed by "
+        "`loom ontology list --kind relation_verb --namespace 'team a'`"
+    )

@@ -155,21 +155,30 @@ def not_transitive_text(
 ) -> tuple[str, str]:
     """(the refusal's words, the relation they name) for `rel`, a stored form no accepted
     transitive verb of the namespace has: an accepted verb not marked transitive, a
-    retired one, or none. Each command names `--namespace`, so a shell whose default
-    namespace is another one changes this one."""
+    pending one, a retired one, or none. Each command names `--namespace`, so a shell
+    whose default namespace is another one changes this one."""
     same = [d for d in index.relations.values() if lemma_relation(d.name) == rel]
     accepted = next((d for d in same if d.status == "accepted"), None)
+    pending = next((d for d in same if d.status == "pending"), None)
     retired = next((d for d in same if d.status == "tombstoned"), None)
     ns = shlex.quote(namespace)
 
-    def mark(name: str) -> str:
-        command = f"loom ontology set {shlex.quote(name)} --kind relation_verb --transitive"
-        return f"`{command} --namespace {ns} --apply`"
+    def mark(name: str, *, accept: bool = False) -> str:
+        status = " --status accepted" if accept else ""
+        command = f"loom ontology set {shlex.quote(name)} --kind relation_verb{status}"
+        return f"`{command} --transitive --namespace {ns} --apply`"
 
     if accepted is not None:
         text = f"relation {accepted.name} is not marked transitive in namespace {namespace}; "
         text += f"an admin marks it with {mark(accepted.name)} "
         return text + "(namespace.register_ontology transitive=true)", accepted.name
+    if pending is not None:
+        # the relation exists, so "no relation" would be false; one register accepts and
+        # marks it
+        text = f"relation {pending.name} is pending in namespace {namespace}; an admin "
+        text += f"accepts and marks it with {mark(pending.name, accept=True)} "
+        text += "(namespace.register_ontology status=accepted transitive=true)"
+        return text, pending.name
     if retired is not None:
         restore = f"loom ontology restore {shlex.quote(retired.name)} --kind relation_verb"
         text = f"relation {retired.name} is retired in namespace {namespace}; "

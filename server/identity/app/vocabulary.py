@@ -329,14 +329,16 @@ def manifest_wire(data: render.ManifestData) -> VocabularyManifest:
     )
 
 
-async def find_matches(v: CompiledVocabulary, text: str, *, limit: int | None) -> list[Match]:
-    """The entries `text` names, read up to `MATCH_TEXT_CHARS`; a text longer than the
-    plugins send is matched in a thread, so a pasted log costs the loop nothing."""
+async def find_matches(v: CompiledVocabulary, text: str) -> list[Match]:
+    """Every entry `text` names, read up to `MATCH_TEXT_CHARS`; a text longer than the
+    plugins send is matched in a thread, so a pasted log costs the loop nothing. No
+    limit: the section's meta counts the terms past the five a block serves, and a
+    scan folds the whole text before its first lookup whatever its limit."""
     cut = match_text(text)
     if len(cut) > _MATCH_INLINE_CHARS:
-        scan = await asyncio.to_thread(v.matcher.scan, cut, limit=limit)
+        scan = await asyncio.to_thread(v.matcher.scan, cut)
     else:
-        scan = v.matcher.scan(cut, limit=limit)
+        scan = v.matcher.scan(cut)
     return list(scan.found)
 
 
@@ -347,7 +349,7 @@ class VocabularyPlan:
     compiled: CompiledVocabulary
     view: render.ReaderView
     mode: str
-    matches: tuple[Match, ...]  # task modes
+    matches: tuple[Match, ...]  # every entry the text names (task modes)
     # The prompt's block with nothing shadowed (task modes), which the section prints
     # less the entries a governed definition replaced.
     block: render.Block | None
@@ -383,7 +385,7 @@ async def plan(
         if manifest:
             wire = await manifest_for(org, namespace, v, view)
     else:
-        matches = await find_matches(v, text, limit=render.PROMPT_ENTRIES + len(held))
+        matches = await find_matches(v, text)
         block = render.prompt_block(v, matches, view, tokens=tokens, seen=held)
     with_refs = [
         e

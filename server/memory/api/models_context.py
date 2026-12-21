@@ -175,10 +175,10 @@ class ContextPackInput(_Identity, ReplyChars, PerItemInput):
     # leaves the memories it lists out of its own sections, because the hook prints them
     # in slot 1. The MCP transport always sends false.
     attention_slot: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
-    # The "Team vocabulary" section: None follows the mode (on in startup and task modes
-    # unless only_sections leaves it out); true adds it even when only_sections leaves it
-    # out, and always answers section_meta.vocabulary (`none` when nothing is delivered
-    # here, `dropped` when it could not be decided); false leaves it out.
+    # The "Team vocabulary" section: None serves it in every mode unless only_sections
+    # leaves it out; true adds it even when only_sections leaves it out, and always
+    # answers section_meta.vocabulary (`none` when nothing is delivered here, `dropped`
+    # when it could not be decided); false leaves it out.
     include_vocabulary: bool | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # Vocabulary entries ('<kind>/<name>') the session already holds: not served again,
     # and still counted as held when a governed definition of the same term is weighed.

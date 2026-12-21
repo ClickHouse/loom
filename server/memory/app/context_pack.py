@@ -2692,7 +2692,10 @@ def _put_vocabulary(st: _PackState) -> None:
         served = tuple(i for i in plan.block.served if i not in gone)
         # the block's own lines: no later match moves up into a shadowed line's room
         body = vocabulary_render.joined([line_of[i] for i in served])
-        complete = not plan.block.left_out
+        # every named term the session does not hold has its line in the block: none past
+        # the five a prompt delivers, none over the budget
+        unseen = sum(plan.compiled.entries[m.entry].id not in plan.seen for m in plan.matches)
+        complete = len(plan.block.served) == unseen
     meta: dict[str, Any] = {
         "served_ids": list(served),
         "shadowed": shadowed,
