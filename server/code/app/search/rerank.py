@@ -20,7 +20,7 @@ from server.llm import customer, endpoint_posture
 from server.llm.traits import is_complete_stop
 from server.memory.domain.rerank_names import BUILTIN_PICK
 from server.observability import degradations
-from server.settings import local_rerank_alias, settings
+from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ async def _rerank_stage(
     if not rerank_endpoint:
         return ranked, frozenset()
     # under a budget: skipped when what is left cannot pay for it, cut at what is left. A
-    # builtin:local search, whose timeout is no longer than that (`_rerank_units`), still
+    # builtin:local search, whose inference ends by then too (`_rerank_units`), still
     # waiting for its inference slot is cut here too, as the request's deadline
     # (`partial_reason`), not as a busy reranker.
     budget = result.budget
@@ -177,13 +177,6 @@ async def _rerank_units(
     the request's budget leaves the stage, which cuts the call there."""
     from server.memory.app.rerank import RerankCandidate, ordered_count, rerank
 
-    # builtin:local fits its head to its timeout and judges its turn at the slot by it
-    # (`_Turns.admit`): one past the stage's cut would fit a head the stage then cuts, and
-    # let a search the stage then cuts take the wait from another.
-    timeout_s = None
-    if left_s is not None and local_rerank_alias(endpoint) is not None:
-        timeout_s = min(left_s, settings.memory_search_rerank_timeout_s)
-
     head, tail = units[:top], units[top:]
     by_id = {u.unit_id: u for u in head}
     candidates = [
@@ -209,7 +202,11 @@ async def _rerank_units(
                 candidates=candidates,
                 org=org,
                 excerpt_chars=excerpt_chars,
-                timeout_s=timeout_s,
+                # builtin:local fits its head to when its inference must end, and its slot
+                # judges its turn by it (`_Turns.admit`): by a later time than the stage's
+                # cut, it would fit a head the stage then cuts, and a search the stage then
+                # cuts could take the wait from another
+                left_s=left_s,
             )
     except customer.HOLDS:
         raise  # a refusal or an unread switch, not a provider fault

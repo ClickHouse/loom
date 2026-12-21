@@ -208,9 +208,8 @@ class Busy(Exception):
 
 
 class Spent(Exception):
-    """The slot is free, but what its caller spent of its timeout before asking leaves the
-    inference too little, though the whole timeout would have fit it (`_Turns.admit`): a
-    kept order, not a failed call."""
+    """No inference on a free slot, for want of the time spent before the call
+    (`_Turns.admit` says when): a kept order, not a failed call."""
 
     def __init__(self, alias: str) -> None:
         super().__init__(f"builtin:local:{alias} has too little of its timeout left")
@@ -284,18 +283,19 @@ class _Turns:
         return len(heads)
 
     async def admit(
-        self, alias: str, deadline: float, heads: list[int], org: str, *, since: float
+        self, alias: str, deadline: float, heads: list[int], org: str, *, timeout_s: float
     ) -> int:
-        """Take the slot for `org`'s inference of `alias` that must end by `deadline`, a
-        timeout that began at `since`, both in loop time, and return how many of the first
-        pairs, whose heads count `heads` characters, it scores: those that fit the time left
-        then (`fits`), and at least one for a search that found the slot free, so a model
-        slower than the whole timeout fails as such and the estimate stays current. The slot
-        is held on return.
+        """Take the slot for `org`'s inference of `alias` that must end by `deadline`, in loop
+        time, in a rerank whose configured timeout is `timeout_s`, and return how many of the
+        first pairs, whose heads count `heads` characters, it scores: those that fit the time
+        left then (`fits`), and at least one for a search that found the slot free, so a model
+        slower than the timeout fails as such and the estimate stays current. The slot is held
+        on return.
 
-        Raises Spent, holding nothing, when the slot is free and no pair fits the time left
-        but the first would fit the timeout started at `since`: the time before the call is
-        what leaves none fitting.
+        Raises Spent, holding nothing, when the slot is free, no pair fits the time left, and
+        `alias`'s last finished inference here, at its rate, says the first pair alone ends
+        HANDOFF_S within `timeout_s`: the time spent before the call (the checks before the
+        inference, a caller's earlier stages) is what leaves none fitting.
 
         Raises Busy, holding nothing:
         - the slot is free but the caller's cut is due;
@@ -327,13 +327,11 @@ class _Turns:
             if cut_deadline.left_s() <= 0:
                 raise Busy(alias)
             # Read before the slot is taken, so nothing between taking it and the return can
-            # raise and leave it held. At least one pair runs, so a model slower than the
-            # whole timeout fails as such; but when the time before the call is what leaves
-            # none fitting, that one would fail for that time alone, counted as the
-            # provider's, holding the slot for scores nobody reads.
+            # raise and leave it held. Started, an inference refused here would be cut for the
+            # time spent before the call alone, holding the slot for scores nobody reads.
             n = self.fits(alias, deadline, heads)
             # `fits` finds none only with a rate
-            if not n and self.rate[alias] * heads[0] <= deadline - HANDOFF_S - since:
+            if not n and self.rate[alias] * heads[0] <= timeout_s - HANDOFF_S:
                 raise Spent(alias)
             n = max(1, n)
             chars = heads[n - 1]
@@ -445,28 +443,26 @@ class LocalReranker:
         raise Unready(self.alias)
 
     async def scores(
-        self, query: str, passages: list[str], budget_s: float, *, org: str, spent_s: float = 0.0
+        self, query: str, passages: list[str], *, deadline: float, timeout_s: float, org: str
     ) -> list[float]:
-        """The scores of the first passages, in input order, within `budget_s` for the wait
-        for the slot and the inference, what is left of a timeout of which the caller spent
-        `spent_s` before the call: every passage while the alias has no estimate here, else
-        the run of first ones the estimate says ends within the budget left once the slot is
-        taken (`_Turns.admit`), at least one, and of those the ones scored before the
-        inference stops short of the budget's end (`score`). Only the inference is a
-        provider wait. Raises Unready while the model is not loaded, Busy when the search,
-        which addresses `org`, gets no turn at the slot, Spent when the time the caller spent
-        is what leaves no passage fitting on a free slot, and TimeoutError when the budget
-        ends during a batch, which keeps the slot until it ends. The caller's cut does not
-        bound the inference (`BudgetDeadline`)."""
+        """The scores of the first passages, in input order, by `deadline`, in loop time, for
+        the wait for the slot and the inference, in a rerank whose configured timeout is
+        `timeout_s`: every passage while the alias has no estimate here, else the run of
+        first ones the estimate says ends by the deadline once the slot is taken
+        (`_Turns.admit`), at least one, and of those the ones scored before the inference
+        stops short of the deadline (`score`). Only the inference is a provider wait. Raises
+        Unready while the model is not loaded, Busy when the search, which addresses `org`,
+        gets no turn at the slot, Spent when it starts none for want of the time spent before
+        the call (both `_Turns.admit`), and TimeoutError when `deadline` passes during a
+        batch, which keeps the slot until it ends. The caller's cut does not bound the
+        inference (`BudgetDeadline`)."""
         model = self.model()
         query = query[:QUERY_CHARS]
         batch = batch_for(self._threads)
         heads = _head_sizes(query, passages, batch)
         loop = asyncio.get_running_loop()
-        now = loop.time()
-        deadline = now + budget_s
         turns = _turns()
-        n = await turns.admit(self.alias, deadline, heads, org, since=now - spent_s)
+        n = await turns.admit(self.alias, deadline, heads, org, timeout_s=timeout_s)
         head = passages[:n]
         # Nothing suspends from here until `_done` is attached, which alone releases the slot,
         # so no cancellation can leave it held.

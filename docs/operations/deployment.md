@@ -1022,9 +1022,10 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   candidate slower than expected can still pass the timeout, and the search then serves
   its fused order and names `rerank:local: input_order_kept (TimeoutError)` in
   `degraded`: knowledge.search, whose own deadline that timeout is, counts no provider
-  failure, and memory search counts one. To score every candidate, give each web process
-  more threads (fewer web workers per pod, or more CPUs) or raise
-  `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
+  failure, and memory search counts one, as code.search does unless its `deadline_ms`
+  cuts the stage first, which names `rerank cut at the deadline` in `partial_reason`
+  instead. To score every candidate, give each web process more threads (fewer web
+  workers per pod, or more CPUs) or raise `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
 - **Local reranker turns.** A process runs one inference at a time over at most the first
   30 candidates, on its share of the CPUs (the CPUs divided by `LOOM_WEB_WORKERS`), and
   lets one more search wait for it. A search that gets no turn keeps its fused order and
@@ -1048,13 +1049,13 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     of the inference's org, which cannot take it back.
   - **The rate.** Once an inference of the alias has finished in the process, a search
     scores only the run of first candidates that the last one's rate says, started when
-    it takes the slot, ends 50 ms before its rerank timeout, the time its scores take to
-    reach it; it keeps the rest after them in fused order and names `partly_reranked`
+    it takes the slot, ends 50 ms before its deadline (below), the time its scores take
+    to reach it; it keeps the rest after them in fused order and names `partly_reranked`
     with the count in `degraded`. A search that finds the slot free scores at least its
     first candidate, so an alias slower than the rerank timeout fails as such and the
-    rate stays current, unless the checks before the inference are what leave it fitting
-    none: the rate fits its first candidate in the whole timeout but none in what they
-    left. It then starts no inference and names
+    rate stays current, unless the time spent before the inference is what leaves it
+    fitting none: the rate fits its first candidate in the rerank timeout less 50 ms but
+    none in the time left to its deadline. It then starts no inference and names
     `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`,
     which counts no provider failure. One that finds the slot taken and fits none,
     before its wait or after it, keeps its order as `busy`: it starts no inference,
@@ -1063,20 +1064,19 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     that would fit were the running inference faster can still keep its order; waiting
     on that chance, it would keep other searches from the wait.
   - **The stop.** An inference that runs slower than the last rate, as on denser text or
-    a busier CPU, or the first after a load, which has none, stops between batches before
-    one that would end later than 50 ms before the rerank timeout at the slowest seconds
-    per character of the batches it ran, and keeps the scores it has, named as
+    a busier CPU, or the first after a load, which has none, stops between batches
+    before one that would end later than 50 ms before its deadline at the slowest
+    seconds per character of the batches it ran, and keeps the scores it has, named as
     `partly_reranked` too. A long candidate prices only its own batch. A batch that runs
-    past the timeout all the same ends the rerank, the search keeps its fused order, and
-    the inference stops after that batch.
-  - **The cut.** A waiting search keeps its order when its rerank timeout passes or its
-    `search.query` section deadline comes within 500 ms. In `code.search` the head fits
-    the rerank timeout or what `deadline_ms` leaves the stage, whichever ends first, and
-    that deadline cuts the rerank as it cuts any stage, named in `partial_reason`. The
-    rerank timeout counts from the rerank's call, so the checks it makes before the
-    inference count against it; a search whose checks spend all of it starts no inference
-    and names `rerank:local: input_order_kept (timeout spent before inference)` in
-    `degraded`.
+    past the deadline all the same ends the rerank, the search keeps its fused order,
+    and the inference stops after that batch.
+  - **The cut.** A search's deadline is its rerank timeout from the rerank's call, so
+    the checks it makes before the inference count against it, or in `code.search` what
+    `deadline_ms` leaves the stage when that ends first, which cuts the rerank as it
+    cuts any stage, named in `partial_reason`. A waiting search keeps its order when its
+    deadline passes or its `search.query` section deadline comes within 500 ms. A search
+    whose deadline passes before the inference starts none and names
+    `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
   `fake*` → fake), else from the key present (`OPENAI_API_KEY`, then
