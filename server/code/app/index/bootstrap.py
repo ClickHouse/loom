@@ -139,17 +139,21 @@ async def _tree_in_scope(cfg: Any, sha: str) -> dict[str, str]:
 _REUSE_SOURCE_SHARE = 0.25
 
 
-async def reuse_source(cfg: Any, repo: Any, head: str, stop_after: float | None = None) -> str:
+async def reuse_source(
+    cfg: Any, repo: Any, head: str, *, embedder: Any, stop_after: float | None = None
+) -> str:
     """The namespace a first index takes vectors from: the indexed sibling (same repository,
     its mirror and commit on this worker, no stricter than the branch) whose tree differs from
-    `head` in the fewest files, else `cfg.embed_reuse_from`: on a tie, with no sibling, or on
-    any error. A vector is reused only for the same text under the same model, so the source
+    `head` in the fewest files, else `cfg.embed_reuse_from`: on a tie, with no sibling, on any
+    error, or without an `embedder`, when `ingest_file` reuses no vector. A vector is reused only for the same text under the same model, so the source
     changes the cost of the index and never its rows. With `stop_after` (a monotonic instant)
     the choice takes at most `_REUSE_SOURCE_SHARE` of the time left, then gives up: every pass
     keeps time for its files."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.repos import repo_members
 
+    if embedder is None:
+        return str(cfg.embed_reuse_from)
     now = time.monotonic()
     share = None if stop_after is None else max(0.0, stop_after - now) * _REUSE_SOURCE_SHARE
     try:
@@ -688,10 +692,7 @@ async def index_slice(
 
     model_name = get_embedder().model_name
     embedder = bootstrap_embedder()
-    # Without an embedder no vector is reused (`ingest_file`): there is no source to choose.
-    reuse_from = cfg.embed_reuse_from
-    if embedder is not None:
-        reuse_from = await reuse_source(cfg, repo, head, stop_after)
+    reuse_from = await reuse_source(cfg, repo, head, embedder=embedder, stop_after=stop_after)
     denylist = await load_denylist(cfg, head, gitrepo.show_file)
     sem = asyncio.Semaphore(4)
     counters = {"files": 0, "errors": 0, "embedded": 0, "embed_stubs": 0}

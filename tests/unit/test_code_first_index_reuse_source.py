@@ -70,7 +70,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _World:
 
 
 async def _source(world: _World, branch: Any) -> str:
-    return await bootstrap.reuse_source(branch, world.repo(), "b" * 40)
+    return await bootstrap.reuse_source(branch, world.repo(), "b" * 40, embedder=object())
 
 
 async def test_the_nearest_sibling_wins_over_the_entry_the_branch_was_added_from(
@@ -234,5 +234,7 @@ async def test_a_choice_within_its_share_of_the_pass_takes_the_nearest_sibling(
     branch = world.entry("code-branch", embed_reuse_from="code-from")
     for ns in ("code-from", "code-near"):
         world.entry(ns)
-    got = await bootstrap.reuse_source(branch, world.repo(), "b" * 40, clock.now + 100.0)
+    got = await bootstrap.reuse_source(
+        branch, world.repo(), "b" * 40, embedder=object(), stop_after=clock.now + 100.0
+    )
     assert got == "code-near"
