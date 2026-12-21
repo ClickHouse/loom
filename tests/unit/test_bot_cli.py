@@ -283,7 +283,8 @@ def _stored_bots(monkeypatch, saved: dict[str, Any]) -> list[Any]:
     writes: list[Any] = []
 
     async def get(name: str, *, active_only: bool = True) -> Any:
-        return saved.get(name)
+        row = saved.get(name)
+        return None if row is None or (active_only and not row.get("active", True)) else row
 
     async def save(m: machines.Machine, *, by: str, active: bool = True) -> None:
         writes.append(m)
@@ -320,6 +321,19 @@ def test_a_replace_of_a_delegating_bot_names_what_it_must_send_again(
     assert bots._cmd_create(again) == 0
     assert writes[0]["delegation"] == "consented"
     assert writes[0]["redirect_uris"] == ["https://helpdesk.example.com/other"]
+
+
+def test_a_disabled_delegating_bot_is_created_again_without_delegation(
+    monkeypatch, tmp_path
+) -> None:
+    """Fails when only retiring the name turns delegation off: the refusal of a replace
+    that leaves it out holds over the active bot alone."""
+    held: dict[str, Any] = {"name": "triage", "org": "acme", "ns_roles": [("triage", "writer")]}
+    held |= {"delegation": "consented", "redirect_uris": [_CALLBACK], "public_keys": "k"}
+    held |= {"active": False}
+    writes = _stored_bots(monkeypatch, {"triage": held})
+    assert bots._cmd_create(_args(tmp_path / "bot.pem")) == 0
+    assert (writes[0]["delegation"], writes[0]["redirect_uris"]) == ("", [])
 
 
 def test_bot_list_says_a_bot_reads_as_consenting_people(monkeypatch, capsys) -> None:

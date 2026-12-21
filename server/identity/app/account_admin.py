@@ -684,10 +684,14 @@ def _delegation_checked(
     return uris
 
 
-def _refuse_dropping_flags(existing: machines.Machine, bot: machines.Machine) -> None:
-    """Refuse a replace that would drop a flag or an attribute of the bot's row: one this
-    build cannot set, or its delegation left out of the replace, so a key rotation never
-    turns delegation off by omission. A changed list of redirect URIs drops nothing."""
+def _refuse_dropping_flags(
+    existing: machines.Machine, bot: machines.Machine, *, active: bool
+) -> None:
+    """Refuse a save that would drop a flag or an attribute of the bot's row: one this
+    build cannot set, or, over an `active` bot, its delegation left out of the replace, so
+    a key rotation never turns delegation off by omission. A disabled bot created again may
+    leave delegation out: that is how one bot stops reading as people. A changed list of
+    redirect URIs drops nothing."""
     from server.auth import bot_flags
 
     flags = bot_flags.from_row(existing)
@@ -701,7 +705,7 @@ def _refuse_dropping_flags(existing: machines.Machine, bot: machines.Machine) ->
             f"bot {existing['name']!r} carries flags or attributes this build cannot set "
             f"({held}); replace it from a build that sets them, or disable it"
         )
-    if flags.delegation and not bot["delegation"]:
+    if active and flags.delegation and not bot["delegation"]:
         again = " ".join(
             [
                 f"--delegation {flags.delegation}",
@@ -710,7 +714,7 @@ def _refuse_dropping_flags(existing: machines.Machine, bot: machines.Machine) ->
         )
         raise ValueError(
             f"bot {existing['name']!r} reads as consenting people: send {again} with the "
-            "replace, or disable it"
+            "replace, or disable the bot and create it again without them"
         )
 
 
@@ -864,7 +868,7 @@ async def _save_checked(
             if admitted is not None and existing is not None and existing["org"] not in admitted:
                 raise machines.moved(name)
             if existing is not None:
-                _refuse_dropping_flags(existing, bot)
+                _refuse_dropping_flags(existing, bot, active=live is not None)
             if bot["agent_claim"]:
                 await _refuse_overlap(name, may_name)
             if bot["issuer"]:

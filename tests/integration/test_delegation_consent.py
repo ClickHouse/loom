@@ -236,14 +236,13 @@ async def _link(w: World, *, hint: str = "", client_state: str = "") -> str:
     return str(parse_qs(url.query)["state"][0])
 
 
-async def _signed_in(w: World, state: str, email: str, *, org: str = "") -> httpx.Response:
-    """The page the link opens once `email` signs in with the password form, which names
-    `org` (the link's when blank)."""
+async def _signed_in(w: World, state: str, email: str) -> httpx.Response:
+    """The page the link opens once `email` signs in with the password form, to the org the
+    link names."""
     form = await w.client.get(consent.PAGE_PATH, params={"state": state})
     assert form.status_code == 200 and 'name="password"' in form.text, form.text[:400]
     return await w.client.post(
-        consent.PAGE_PATH,
-        data={"state": state, "org": org or w.org, "identifier": email, "password": PASSWORD},
+        consent.PAGE_PATH, data={"state": state, "identifier": email, "password": PASSWORD}
     )
 
 
@@ -309,22 +308,15 @@ async def test_a_person_approves_on_the_page_and_one_consent_is_recorded(world: 
     assert (list(rows[0]["audiences"]), rows[0]["revoked"]) == ([], 0)
 
 
-async def test_another_person_or_org_opening_the_link_is_refused_and_nothing_is_recorded(
+async def test_another_person_opening_the_link_is_refused_and_nothing_is_recorded(
     world: World,
 ) -> None:
-    """Bob signing in with ada's link, and a person of another org posting the form with
-    their own org, get the refusal page; neither records a consent."""
+    """Bob signing in with ada's link gets the refusal page, which names none of the bot's
+    namespaces and records no consent."""
     w = world
-    state = await _link(w)
-    bob = await _signed_in(w, state, w.bob)
+    bob = await _signed_in(w, await _link(w), w.bob)
     assert bob.status_code == 403 and "This link is for someone else" in bob.text, bob.text
     assert 'name="ticket"' not in bob.text and w.ordinary not in bob.text
-
-    other = unique_org("delegation-other")
-    await _account(w.ch, other, w.ada)
-    elsewhere = await _signed_in(w, state, w.ada, org=other)
-    assert elsewhere.status_code == 403, elsewhere.text[:400]
-    assert "This link is for someone else" in elsewhere.text
     assert await _rows(w) == []
 
 

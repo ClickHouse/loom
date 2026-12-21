@@ -309,7 +309,7 @@ async def prm_metadata(request: Request) -> JSONResponse:
 
 
 MAX_REDIRECT_URIS = 10
-MAX_URI_CHARS = 2048
+_MAX_URI_CHARS = 2048
 # Schemes a browser would execute or read locally instead of handing a code
 # to a client.
 _BAD_SCHEMES = frozenset({"javascript", "data", "file", "vbscript", "blob", "about"})
@@ -340,7 +340,7 @@ def valid_redirect_uri(uri: str) -> bool:
     loopback host (native apps, RFC 8252 §7.3), or a private-use app scheme
     (`cursor://…`, RFC 8252 §7.1). The code goes to this URI, so a scheme the
     browser would run (`javascript:`) or a plain-http remote host is refused."""
-    if not uri or len(uri) > MAX_URI_CHARS or any(c.isspace() for c in uri):
+    if not uri or len(uri) > _MAX_URI_CHARS or any(c.isspace() for c in uri):
         return False
     parts = urlsplit(uri)
     scheme = parts.scheme.lower()
