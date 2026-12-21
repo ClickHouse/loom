@@ -280,6 +280,56 @@ full listing completed.
 and 1; at 1 no retirement is held
 ([configuration](../reference/configuration.md)).
 
+## Draft and check a spec
+
+The `loom-source-spec` skill of the coding-agent plugins
+(`/clickhouse-loom:loom-source-spec` under Claude Code, `$loom-source-spec` under Codex)
+drafts a read mapping from the API reference you give it, and a profile when the worker
+reads the upstream as a service. It maps read calls only, writes a credential only as
+the path of a file you mount, and runs `spec-check` until the files pass, at most three
+rounds. It calls no upstream: recording fixtures and qualifying stay with you, where the
+credential is.
+
+`spec-check` reads a mapping, a profile or both, offline:
+
+```bash
+loom-source-sync spec-check mapping.json --profile profile.json
+loom-source-sync spec-check --profile /etc/loom-source-sync/profiles/docs.json
+```
+
+It reads only the files it is given: no settings file, no connection, and never the
+credential file a profile names, which is held to be an absolute path and not opened.
+When both files pass, it prints each one's digest, the value a source is assigned:
+
+```text
+ok 0089bcb117000e0cc2cd0fe3349e763da4b9f3fe480e229b0f54bb3902f8a7e0  mapping.json
+ok d34bce3602eac7f89290867918809f64e3475b949c37ff2726510d6a805d65ea  profile.json
+```
+
+Otherwise each line names the file, the JSON path of the key at fault, the reason and
+a code, one line for each key:
+
+```text
+mapping.json: $.fetch.http: a call names no credential header: the worker adds it (invalid)
+mapping.json: $.fetch.http.headers.Authorization: a credential's value: name a file the operator mounts instead (credential_inline)
+mapping.json: $.list.items_path: Field required (missing)
+mapping.json: $.removed: Field required (missing)
+```
+
+| Code                | The key at the path                                                                                                                                                       |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `missing`           | is required and absent                                                                                                                                                    |
+| `invalid`           | is not of the format: an unknown key, a wrong type, a rule of the format or of the profile's reader                                                                       |
+| `credential_inline` | holds a credential: a key named like a secret, token, password, private key or API key with a value written in the file, or a value that starts `Bearer ` or `-----BEGIN` |
+| `budget:<rule>`     | breaks a rule of the mapping's [complexity budget](../architecture/source-mapping.md#the-complexity-budget)                                                               |
+| `too_large`         | the file is over its size bound and is not parsed                                                                                                                         |
+
+A line never shows a value, since a spec may hold a token pasted by mistake. The
+command exits 0 when nothing is found, 1 with a finding, and 2 for a usage error or a
+file that cannot be read. `qualify` runs the same checks on its `--mapping` or
+`--profile` before it builds a reader, and exits 2 with the same lines on standard
+error.
+
 ## Qualify a profile
 
 A source's mode rises only on the capability words a qualification proved
@@ -337,7 +387,8 @@ Each claimed word prints a line: the word, `proven` or `failed`, and for a failu
 rule it broke, a code such as `transient_gone:rate_limited` or `fixture_miss`. `--json`
 prints the report instead. The command reads no settings file and calls no Loom op. It
 exits 0 when every claimed word is proven, 1 when one failed, and 2 for a usage error, a
-profile that cannot be read or one with no `conformance` block.
+profile that cannot be read, one [`spec-check`](#draft-and-check-a-spec) refuses, or one
+with no `conformance` block.
 
 The worker runs the same check on the source: once the source is assigned the
 profile's digest, Loom asks its turns to qualify until a report for that digest is

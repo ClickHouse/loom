@@ -160,31 +160,47 @@ class ReaderClass(Protocol):
 READERS: dict[str, ReaderClass] = {"sitemap": SitemapSite, "table": TableSource}
 
 
+class ProfileRefused(ValueError):
+    """A profile `parse_profile` refuses: `where` is the JSON path of the key at fault,
+    `$` for the whole file. The message names no value."""
+
+    def __init__(self, message: str, where: str) -> None:
+        super().__init__(message)
+        self.where = where
+
+
 def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = None) -> Profile:
-    """The profile `raw` holds; `ValueError` for bytes that are no profile."""
+    """The profile `raw` holds; `ValueError` for bytes that are no profile, and
+    `ProfileRefused` for a JSON object that is not."""
     document = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs)
     if not isinstance(document, dict):
-        raise ValueError("a profile is a JSON object")
+        raise ProfileRefused("a profile is a JSON object", "$")
     reader, origin = document.get("reader"), document.get("origin")
     credential = document.get("credential_file")
     if not isinstance(reader, str) or not _READER.fullmatch(reader):
-        raise ValueError("a profile names its reader")
+        raise ProfileRefused("a profile names its reader", "$.reader")
     encrypted = isinstance(origin, str) and https_origin(origin)
     if origin is not None and not (
         encrypted or (isinstance(origin, str) and loopback_http_origin(origin))
     ):
-        raise ValueError("a profile's origin is https, or http at a loopback address")
+        raise ProfileRefused(
+            "a profile's origin is https, or http at a loopback address", "$.origin"
+        )
     # A credential file is sent as a bearer token, so never over plain text.
     if credential is not None and not (
         isinstance(credential, str) and Path(credential).is_absolute() and encrypted
     ):
-        raise ValueError("a credential file is an absolute path beside an https origin")
+        raise ProfileRefused(
+            "a credential file is an absolute path beside an https origin", "$.credential_file"
+        )
     conformance = None
     if "conformance" in document:
         try:
             conformance = Conformance.model_validate_json(canonical(document["conformance"]))
         except (ValidationError, ValueError, TypeError):
-            raise ValueError("a profile's conformance block is malformed") from None
+            raise ProfileRefused(
+                "a profile's conformance block is malformed", "$.conformance"
+            ) from None
     upstream = None
     if origin is not None:
         upstream = Upstream(

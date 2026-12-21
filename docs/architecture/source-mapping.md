@@ -22,6 +22,10 @@ mapping and no tool channel.
   `fill` (an argument template with its values).
 - `source_worker/loom_source_worker/mapping_budget.py` (`check`, `MappingRefused`): the
   [complexity budget](#the-complexity-budget) `load` holds a mapping to first.
+- `source_worker/loom_source_worker/spec_check.py` (`mapping_findings`,
+  `profile_findings`): the offline checks of `loom-source-sync spec-check` and
+  `qualify`, which name each key the format, the budget or the credential rule refuses
+  by its JSON path.
 - `source_worker/loom_source_worker/jsonpath.py` (`parse`, `select`): the JSON paths of
   [version 2](#version-2).
 - `source_worker/loom_source_worker/mapping_read.py`: how the reader reads a result
@@ -222,10 +226,12 @@ and prints `spec <digest>  the mapping loads, and holds no conformance block to 
 (with `--json`, `{"conformance": null, "spec_digest": "<digest>"}`), and a host loads
 the file. For a file it cannot qualify it exits 2 and prints why:
 
-- `mapping refused by the <rule> rule at <key path>`: the complexity budget refuses the
-  file, and a host's run stops on it;
-- `the mapping is refused: <reason>`: the format refuses the file, and a host's run
-  stops on it; a key written twice is `a key written twice at <key path>`;
+- a line for each key `loom-source-sync spec-check` refuses, which names the file, the
+  key's JSON path, the reason and a code
+  ([draft and check a spec](../guides/document-worker-as-a-service.md#draft-and-check-a-spec)):
+  `budget:<rule>` or `too_large` for the complexity budget, `missing` or `invalid` for
+  the format (a key written twice is `a key written twice at <key path>`), and a host's
+  run stops on each of these; `credential_inline` for a credential written in the file;
 - `this worker does not run <features>`: a host leaves the file out.
 
 `--live` takes no mapping, since a mapping qualifies live on its host's turn. The golden

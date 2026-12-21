@@ -178,7 +178,7 @@ observations](../../docs/operations/monitoring.md#loom-call-observations).
 
 ## Skills
 
-`skills/` carries the same eleven skills as the Claude Code plugin:
+`skills/` carries the same twelve skills as the Claude Code plugin:
 `loom-memory` (what to write and where, how to read what comes back, the
 end-of-task review), `loom-code` (route-then-read on an indexed repository),
 `loom-mentor` (which plane and op a hint points at), `loom-promote` (write the
@@ -189,7 +189,8 @@ block for the repository's `AGENTS.md`, or the one to remove where prompts get
 pointers; `--write` makes the change), `loom-status` (why Loom is quiet),
 `loom-switch` (relays a `loom:` switch, on request only), `loom-runs` (lists
 your active runs and the questions waiting for you, read only, on request
-only) and `improve-loom-for-my-repo`. Codex loads them from the plugin; invoke
+only), `loom-source-spec` (drafts a read mapping from an API reference and checks
+it offline, writing no credential) and `improve-loom-for-my-repo`. Codex loads them from the plugin; invoke
 one by name (`$loom-memory`) or let the description trigger it.
 
 A `loom:` switch typed as a prompt's first line steers one session:
