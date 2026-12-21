@@ -2442,7 +2442,9 @@ lightweight `DELETE` on each of `loom.memory_records`, `loom.memory_record_versi
 `loom.memory_record_fields` and `loom.memory_record_conflicts`, bounded by org, namespace,
 the `decision` schema and, where the sort key has it, the key. A conflict row goes when it
 names a deleted record as its prior or incoming one, since it holds that record's value of
-the field. The purge runs after the version rows are scrubbed and before the key's
+the field, and a proposal of the key in `loom.decision_proposals` when it is built on a
+deleted record (`base_record_id`), since it holds that record with the changes its source
+stated. The purge runs after the version rows are scrubbed and before the key's
 embedding and chunk purges; a failed read or purge fails the redaction, and
 `records_deleted` counts the records. The mirror `loom.memory_record_versions` is purged
 last, because the purge finds a record by its version rows: a repeat reaches what a failed
@@ -2757,10 +2759,10 @@ the subquery first and mutates by what it returned, bound as an array a slice at
 stored free text (a triple, an edge, a community's entity or label, a document's
 `source_uri`) is bound as its `cityHash64`, computed by ClickHouse on both sides: nothing
 bounds a stored name, and one name can be longer than the form field a bound value travels
-in. A slice's mutation tag hashes the step that submits it and its bound values but not
-the stamp, so each slice waits for its own mutation, two steps that submit one statement
-wait for their own, and a step re-run after a crash re-reads its slices and waits for any
-of its own still pending.
+in. A slice's mutation tag carries the saga ID and a SHA-256 digest of the step, table,
+statement and bound values. The digest excludes the timestamp the step writes. Two steps
+that submit the same statement wait for their own mutations, and a step that resumes
+after a crash can find its pending mutations even when it binds a later timestamp.
 
 The user-scope steps read the user's memory keys from `loom.memory`, so a user erasure
 stamps those rows in `memory.tombstone`, which hides them from every read, and deletes

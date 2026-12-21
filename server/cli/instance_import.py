@@ -1049,7 +1049,10 @@ async def _grants(run: _Run) -> None:
     docs/operations/consolidation.md says: written as `grants.create` writes one, with
     the person matched as the gate matches them (`gate_fold`). Its version is above the
     row's as read and as this run last wrote it, so a change made since the run began
-    does not outrank it, while one made after the read does."""
+    does not outrank it, while a writer's change made after the read does. A user
+    erasure's rewrite of a grant under the Postgres authority takes one version above
+    its row, so one made after the read does not: where it blanked the granter, this
+    run's row, which names the import as granter, replaces it."""
     from server.auth.aliases import canonical_subject, spellings, verified_spellings
     from server.operations.base import grant_rank
 
@@ -1122,7 +1125,8 @@ async def _grants(run: _Run) -> None:
 async def _write_grants(run: _Run, rows: list[dict[str, Any]]) -> None:
     """One write per target org, in order: an org's watermark move that raises stops the run
     before the next org's rows, which the rerun then writes and announces. The head keeps
-    each row's version as ClickHouse does, so a change made there after the read stands."""
+    each row's version as ClickHouse does, so a writer's change made there after the read
+    stands."""
     from server.identity.store import grants as grants_repo
 
     with _identity():
@@ -1160,7 +1164,7 @@ async def _links(run: _Run) -> None:
             continue
         row = {**link, "org": d.target_org, "namespace": d.target, "linked_by": run.actor}
         if pg.enabled() and not pg_sso_links.storable(row):
-            # A missing link reaches no account, and no link keeps anyone out.
+            # A missing link reaches no account and verifies none.
             log.warning(
                 "instance import: the link of %r to %r of org %r holds text or a key "
                 "Postgres cannot store; not imported",
@@ -1708,7 +1712,9 @@ async def _documents(run: _Run) -> None:
     source_uri the target namespace serves or has served is left as it is, whether an
     earlier run wrote it or the target's owners did, before the run or during it: each
     is read just before its write. A document a required regression suite of the target
-    holds is left out and counted `documents_checks_required`, and the import goes on."""
+    holds is left out and counted `documents_checks_required`, and the import goes on.
+    Each is screened under the policy of the target's source its tag names
+    (`screening.owner_policy`), which masks where it would refuse."""
     from server.core.errors import ChecksRequiredError
     from server.core.pg_lease import PublicationPending
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
@@ -1753,7 +1759,12 @@ async def _documents(run: _Run) -> None:
             # PublicationPending: committed, and the delivery worker publishes it.
             with _for(d), contextlib.suppress(PublicationPending):
                 await handle_knowledge_upsert(
-                    request, review_route="instance.import", hidden=hidden
+                    request,
+                    review_route="instance.import",
+                    hidden=hidden,
+                    # The target's source of the same name screens it; text another
+                    # instance stored is masked where a policy refuses, never left out.
+                    rewrite=True,
                 )
         except ChecksRequiredError:
             # Held by a required regression suite of the target until it has passing

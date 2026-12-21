@@ -2062,6 +2062,24 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSourceWorkerPutOutput>, crate::CallFailure> {
         self.call("knowledge.source.worker.put", &request, options)
     }
+    /// Call `knowledge.source.worker.renew`.
+    pub fn knowledge_source_worker_renew(
+        &self,
+        request: crate::KnowledgeSourceWorkerRenewInput,
+    ) -> Result<crate::KnowledgeSourceWorkerRenewOutput, crate::Error> {
+        self.knowledge_source_worker_renew_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker.renew` with per-request options and metadata.
+    pub fn knowledge_source_worker_renew_with_options(
+        &self,
+        request: crate::KnowledgeSourceWorkerRenewInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceWorkerRenewOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.worker.renew", &request, options)
+    }
     /// Call `knowledge.source.list`.
     pub fn knowledge_source_list(
         &self,
@@ -2325,6 +2343,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeCatalogOutput>, crate::CallFailure> {
         self.call("knowledge.catalog", &request, options)
     }
+    /// Call `knowledge.access.explain`.
+    pub fn knowledge_access_explain(
+        &self,
+        request: crate::KnowledgeAccessExplainInput,
+    ) -> Result<crate::KnowledgeAccessExplainOutput, crate::Error> {
+        self.knowledge_access_explain_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.access.explain` with per-request options and metadata.
+    pub fn knowledge_access_explain_with_options(
+        &self,
+        request: crate::KnowledgeAccessExplainInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeAccessExplainOutput>, crate::CallFailure> {
+        self.call("knowledge.access.explain", &request, options)
+    }
     /// Call `knowledge.source.import_archive`.
     pub fn knowledge_source_import_archive(
         &self,
@@ -2427,6 +2462,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::KnowledgeLegalHoldGetOutput>, crate::CallFailure> {
         self.call("knowledge.legal_hold.get", &request, options)
+    }
+    /// Call `knowledge.source.held`.
+    pub fn knowledge_source_held(
+        &self,
+        request: crate::KnowledgeSourceHeldInput,
+    ) -> Result<crate::KnowledgeSourceHeldOutput, crate::Error> {
+        self.knowledge_source_held_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.held` with per-request options and metadata.
+    pub fn knowledge_source_held_with_options(
+        &self,
+        request: crate::KnowledgeSourceHeldInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceHeldOutput>, crate::CallFailure> {
+        self.call("knowledge.source.held", &request, options)
     }
     /// Call `knowledge.source.live`.
     pub fn knowledge_source_live(
@@ -3198,6 +3250,57 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::LiveSourceRow>, crate::CallFailure> {
         self.call("live.source.check", &request, options)
+    }
+    /// Call `live.source.set_spec`.
+    pub fn live_source_set_spec(
+        &self,
+        request: crate::LiveSourceSetSpecInput,
+    ) -> Result<crate::LiveSourceSetSpecOutput, crate::Error> {
+        self.live_source_set_spec_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `live.source.set_spec` with per-request options and metadata.
+    pub fn live_source_set_spec_with_options(
+        &self,
+        request: crate::LiveSourceSetSpecInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::LiveSourceSetSpecOutput>, crate::CallFailure> {
+        self.call("live.source.set_spec", &request, options)
+    }
+    /// Call `live.source.approve`.
+    pub fn live_source_approve(
+        &self,
+        request: crate::LiveSourceApproveInput,
+    ) -> Result<crate::LiveSourceRow, crate::Error> {
+        self.live_source_approve_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `live.source.approve` with per-request options and metadata.
+    pub fn live_source_approve_with_options(
+        &self,
+        request: crate::LiveSourceApproveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::LiveSourceRow>, crate::CallFailure> {
+        self.call("live.source.approve", &request, options)
+    }
+    /// Call `live.query`.
+    pub fn live_query(
+        &self,
+        request: crate::LiveQueryInput,
+    ) -> Result<crate::LiveQueryOutput, crate::Error> {
+        self.live_query_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `live.query` with per-request options and metadata.
+    pub fn live_query_with_options(
+        &self,
+        request: crate::LiveQueryInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::LiveQueryOutput>, crate::CallFailure> {
+        self.call("live.query", &request, options)
     }
     /// Call `help.search`.
     pub fn help_search(
@@ -4629,6 +4732,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::NamespaceListMineOutput>, crate::CallFailure> {
         self.call("namespace.list_mine", &request, options)
     }
+    /// Call `namespace.list_accessible`.
+    pub fn namespace_list_accessible(
+        &self,
+        request: crate::NamespaceListAccessibleInput,
+    ) -> Result<crate::NamespaceListAccessibleOutput, crate::Error> {
+        self.namespace_list_accessible_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.list_accessible` with per-request options and metadata.
+    pub fn namespace_list_accessible_with_options(
+        &self,
+        request: crate::NamespaceListAccessibleInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceListAccessibleOutput>, crate::CallFailure> {
+        self.call("namespace.list_accessible", &request, options)
+    }
     /// Call `namespace.mark_seen`.
     pub fn namespace_mark_seen(
         &self,
@@ -5378,6 +5498,23 @@ impl crate::blocking::Client {
     {
         self.call("collection.document_rules_set", &request, options)
     }
+    /// Call `collection.settings_set`.
+    pub fn collection_settings_set(
+        &self,
+        request: crate::CollectionSettingsSetInput,
+    ) -> Result<crate::CollectionSettingsSetOutput, crate::Error> {
+        self.collection_settings_set_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `collection.settings_set` with per-request options and metadata.
+    pub fn collection_settings_set_with_options(
+        &self,
+        request: crate::CollectionSettingsSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CollectionSettingsSetOutput>, crate::CallFailure> {
+        self.call("collection.settings_set", &request, options)
+    }
     /// Call `collection.move`.
     pub fn collection_move(
         &self,
@@ -5967,6 +6104,57 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::OrgDomainRemoveOutput>, crate::CallFailure> {
         self.call("org.domain.remove", &request, options)
     }
+    /// Call `person.alias_add`.
+    pub fn person_alias_add(
+        &self,
+        request: crate::AliasAddInput,
+    ) -> Result<crate::AliasAddOutput, crate::Error> {
+        self.person_alias_add_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `person.alias_add` with per-request options and metadata.
+    pub fn person_alias_add_with_options(
+        &self,
+        request: crate::AliasAddInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AliasAddOutput>, crate::CallFailure> {
+        self.call("person.alias_add", &request, options)
+    }
+    /// Call `person.alias_remove`.
+    pub fn person_alias_remove(
+        &self,
+        request: crate::AliasRemoveInput,
+    ) -> Result<crate::AliasRemoveOutput, crate::Error> {
+        self.person_alias_remove_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `person.alias_remove` with per-request options and metadata.
+    pub fn person_alias_remove_with_options(
+        &self,
+        request: crate::AliasRemoveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AliasRemoveOutput>, crate::CallFailure> {
+        self.call("person.alias_remove", &request, options)
+    }
+    /// Call `person.alias_confirm`.
+    pub fn person_alias_confirm(
+        &self,
+        request: crate::AliasConfirmInput,
+    ) -> Result<crate::AliasConfirmOutput, crate::Error> {
+        self.person_alias_confirm_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `person.alias_confirm` with per-request options and metadata.
+    pub fn person_alias_confirm_with_options(
+        &self,
+        request: crate::AliasConfirmInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AliasConfirmOutput>, crate::CallFailure> {
+        self.call("person.alias_confirm", &request, options)
+    }
     /// Call `facts.list`.
     pub fn facts_list(
         &self,
@@ -6174,7 +6362,7 @@ impl crate::blocking::Client {
     /// Call `profile_schema.get`.
     pub fn profile_schema_get(
         &self,
-        request: crate::ProfileSchemaInput,
+        request: crate::ProfileSchemaGetInput,
     ) -> Result<crate::ProfileSchemaOutput, crate::Error> {
         self.profile_schema_get_with_options(request, crate::CallOptions::default())
             .map(|result| result.data)
@@ -6183,7 +6371,7 @@ impl crate::blocking::Client {
     /// Call `profile_schema.get` with per-request options and metadata.
     pub fn profile_schema_get_with_options(
         &self,
-        request: crate::ProfileSchemaInput,
+        request: crate::ProfileSchemaGetInput,
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::ProfileSchemaOutput>, crate::CallFailure> {
         self.call("profile_schema.get", &request, options)

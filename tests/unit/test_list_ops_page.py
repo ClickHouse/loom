@@ -40,6 +40,7 @@ _PEOPLE = (
     ddl("namespaces"),
     ddl("namespace_grants"),
     ddl("sso_links"),
+    ddl("person_aliases"),
     ddl("audit_log"),
     "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, password_hash,"
     " active, created_at, updated_at) VALUES"

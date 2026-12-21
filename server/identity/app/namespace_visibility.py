@@ -74,7 +74,7 @@ async def visibility_map(org: str, namespaces: list[str]) -> dict[str, str]:
 
     from server.observability.otel import traced
 
-    heard = _cache.heard(org)
+    before = _cache.before_read(org)
     store = "pg" if pg.enabled() else "ch"
     try:
         with traced(
@@ -107,6 +107,6 @@ async def visibility_map(org: str, namespaces: list[str]) -> dict[str, str]:
     for r in rows:
         ns = str(r["namespace"])
         vis = str(r.get("visibility") or "private")
-        _cache.put((org, ns), vis, heard)
+        _cache.put((org, ns), vis, before)
         out[ns] = vis
     return out

@@ -1,6 +1,8 @@
 """The transcriber's start: `sweep` clears the working directories a stopped process
 left, and `check_capabilities` runs a job on the bundled two-speaker clip and stops
-the start when a declared capability is not delivered."""
+the start when a declared capability is not delivered. On the openai_compatible
+backend the clip goes through the endpoint, which decides whether word times are
+declared."""
 
 from __future__ import annotations
 
@@ -9,8 +11,10 @@ import json
 import shutil
 import statistics
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from loom_extractor.service import Config, Refused
 from loom_extractor.stt import pipeline, scoring, transcript
@@ -113,22 +117,37 @@ async def _transcribe(
         job.remove()
 
 
-def check_capabilities(config: Config, declared: Declared) -> None:
+def _origin(url: str) -> str:
+    """The endpoint's scheme and host, never its path, which may carry a key."""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def check_capabilities(config: Config, declared: Declared) -> Declared:
     """With any format declared: the bundled clip transcribed as the first declared
     format (`audio` when it is), diarized when `speakers` is declared, under the same
-    limits as a call; SystemExit naming the first capability it did not deliver."""
+    limits as a call; SystemExit naming the first capability it did not deliver. What
+    is declared comes back, without `word_times` when a remote endpoint's answer timed
+    no word of a region."""
     if not declared.formats:
-        return
-    assert config.stt is not None
+        return declared
+    stt = config.stt
+    assert stt is not None
     fmt, caps = next(iter(declared.formats.items()))
-    opts = JobOptions("auto", caps.speakers, config.stt.max_media_seconds, 1.0)
+    opts = JobOptions("auto", caps.speakers, stt.max_media_seconds, 1.0)
     try:
         done = asyncio.run(_transcribe(config, fmt, opts, caps))
     except Refused as e:
         raise SystemExit(f"the bundled clip was refused: {e.code}") from e
+    except pipeline.RemoteUnavailable as e:
+        raise _failed(f"{e}, at {_origin(stt.remote_url)}") from None
     except Exception as e:  # any failure of the clip must stop the start, which names it
         raise SystemExit(f"the bundled clip was refused: {type(e).__name__}") from e
     turns = json.loads(done.artifact)["transcript"]["turns"]
+    untimed = any(w["start"] is None for t in turns for w in t["words"])
+    if stt.backend == "openai_compatible" and caps.word_times and untimed:
+        declared = Declared({f: replace(c, word_times=False) for f, c in declared.formats.items()})
+        caps = declared.formats[fmt]
     reference = json.loads(REFERENCE.read_text())["turns"]
     if caps.speakers:
         _check_speakers(turns)
@@ -142,3 +161,4 @@ def check_capabilities(config: Config, declared: Declared) -> None:
         raise _failed("the bundled clip's words are too far from its reference")
     if abs(done.seconds - CLIP_SECONDS) > SECONDS_TOLERANCE:
         raise _failed(f"the bundled clip decoded to {done.seconds:.1f} s, not {CLIP_SECONDS:.0f} s")
+    return declared

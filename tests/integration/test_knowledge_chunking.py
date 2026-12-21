@@ -36,7 +36,12 @@ def test_short_content_is_one_chunk() -> None:
     chunks = chunk_text("hello world")
     assert _pairs(chunks) == [(0, "hello world")]
     assert chunks[0].section_path == ()
-    assert chunks[0].meta == {"content_class": "prose", "tokens": chunks[0].tokens}
+    assert chunks[0].meta == {
+        "content_class": "prose",
+        "tokens": chunks[0].tokens,
+        "char_start": 0,
+        "line_start": 1,
+    }
     assert chunks[0].tokens > 0
 
 

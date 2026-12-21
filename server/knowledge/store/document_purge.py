@@ -51,7 +51,7 @@ from server.core.vectors.index import state as index_state
 from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL
 from server.knowledge.domain.removals import PURGE_ACTOR, record_doc_id
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import blobs, chunks, documents, pg_documents
+from server.knowledge.store import blobs, chunks, documents, held_items, pg_documents
 
 log = logging.getLogger(__name__)
 
@@ -153,6 +153,7 @@ PURGED_TABLES: Final = (
     "loom.chunk_vectors",
     "loom.document_parses",
     "loom.discussion_turns",
+    "loom.knowledge_held_items",
     "loom.document_anchors",
     "loom.dataset_rows",
     "loom.datasets",
@@ -163,6 +164,7 @@ PURGED_TABLES: Final = (
     "loom.document_links",
     "loom.document_link_targets",
     "loom.document_drafts",
+    "loom.decision_proposals",
     "loom.document_blobs",
     "loom.documents",
     "copy:loom.knowledge_heads",
@@ -199,8 +201,10 @@ VER: Final = "doc_version < " + _FLOOR % "vers"
 PVER: Final = "version < " + _FLOOR % "pvers"
 _SYNC: Final = " SETTINGS lightweight_deletes_sync = 2"
 # Tables with no revision column (knowledge_ingestions written before revisions read 0):
-# only a whole purge deletes their rows, so a purge below a live head's revision keeps
-# the live document's ingestions, marks, links and drafts.
+# only a whole purge deletes their rows. A purge below a live head's revision keeps the
+# live document's ingestions, marks, links and drafts, and every decision proposal that
+# quotes the address, one mined from a purged revision too: a proposal stores no
+# revision.
 WHOLE_ONLY: Final = (
     "loom.knowledge_ingestions",
     "loom.document_open_marks",
@@ -209,6 +213,7 @@ WHOLE_ONLY: Final = (
     "loom.document_links",
     "loom.document_link_targets",
     "loom.document_drafts",
+    "loom.decision_proposals",
 )
 # The tables of WHOLE_ONLY a new write at an address reaches before any `loom.documents`
 # row (a queued ingestion, a draft of a document not yet published): a whole purge takes
@@ -219,6 +224,11 @@ _BEFORE_REMOVAL: Final = (
     " AND created_at < transform(source_uri, {full:Array(String)},"
     " {removed_at:Array(DateTime64(3))}, toDateTime64(0, 3))"
 )
+# A decision proposal's `namespace` is its decision's; the quoted document's is
+# `doc_namespace`, and a proposal of a decision in any namespace may quote it.
+_QUOTING_SCOPE: Final = (
+    "org = {org:String} AND doc_namespace = {ns:String} AND source_uri IN {full:Array(String)}"
+)
 # Each table `residue_by_uri` counts below a floor, the floor array it binds, and its
 # predicate. `loom.chunk_terms` has no source column: its rows go with their chunks'.
 _FLOORED: Final = (
@@ -227,6 +237,7 @@ _FLOORED: Final = (
     ("loom.chunk_supersessions", "vers", VER),
     ("loom.document_parses", "revs", REV),
     ("loom.discussion_turns", "revs", REV),
+    ("loom.knowledge_held_items", "revs", REV),
     ("loom.document_anchors", "pvers", PVER),
     ("loom.dataset_rows", "vers", VER),
     ("loom.datasets", "revs", REV),
@@ -238,6 +249,7 @@ _MUTATED: Final = (
     "chunk_supersessions",
     "document_parses",
     "discussion_turns",
+    "knowledge_held_items",
     "document_anchors",
     "datasets",
     "dataset_rows",
@@ -248,6 +260,7 @@ _MUTATED: Final = (
     "document_links",
     "document_link_targets",
     "document_drafts",
+    "decision_proposals",
     "documents",
     "document_blobs",
 )
@@ -339,12 +352,15 @@ def _whole_only(
     org: str, namespace: str, full: list[str], removed_at: Mapping[str, datetime]
 ) -> Iterator[tuple[str, str, dict[str, Any]]]:
     """Each table of `WHOLE_ONLY` with its predicate over the whole addresses `full` and
-    its parameters: a table of `WRITTEN_FIRST` only below each address's removal time."""
+    its parameters: a table of `WRITTEN_FIRST` only below each address's removal time,
+    and the decision proposals by the document they quote."""
     scope = {"org": org, "ns": namespace, "full": full}
     before = {**scope, "removed_at": [removed_at[u] for u in full]}
     for table in WHOLE_ONLY:
         if table in WRITTEN_FIRST:
             yield table, _WHOLE_SCOPE + _BEFORE_REMOVAL, before
+        elif table == "loom.decision_proposals":
+            yield table, _QUOTING_SCOPE, scope
         else:
             yield table, _WHOLE_SCOPE, scope
 
@@ -468,11 +484,14 @@ async def purge_documents(
     `removed_at`, when it removed them (naive UTC, as a ClickHouse time reads): an ingestion
     or a draft written since stays. `vectors`: `window` joins the namespace's purge window,
     closed no later than `due_by`; `now` asks for the rebuild at the next audit. Each delete
-    names literal keys or a floor read before the first, so a repeat is a no-op. An
-    exception propagates; the deletes sent before it stand. Under the ClickHouse authority,
-    every call that named an address, a retry and one that then raised too, takes the
-    namespace out of a `loom authority migrate` pre-copy after its deletes; a stopped pass
-    leaves that to its next walk, which purges the batch again."""
+    names literal keys or a floor read before the first, so a repeat is a no-op. Below a
+    floor that keeps the document, a held value's released or purged row is stored again
+    at the floor first, without the purged revisions' text: the decision outlives the
+    versions it was made on (`held_items.carry_decisions`). An exception propagates; the
+    deletes sent before it stand. Under the ClickHouse authority, every call that named an
+    address, a retry and one that then raised too, takes the namespace out of a `loom
+    authority migrate` pre-copy after its deletes; a stopped pass leaves that to its next
+    walk, which purges the batch again."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     wanted = _checked(uris, below_revision, removed_doc_ids, removed_at)
@@ -592,10 +611,18 @@ async def _purge_slice(
     else:
         await index_state.request_purge(DOCUMENT_INDEX, org, namespace, actor=PURGE_ACTOR, ch=ch)
     sent += 1
-    # 5: section paths hold transcript words; 5b: speakers and participants; 6: anchors
+    # 5c first: a released or purged value's row is stored again at its address's floor
+    # without its text, so the delete below keeps the person's decision
+    whole = set(plan.whole)
+    if floors := {u: f for u, f in zip(plan.uris, plan.revs, strict=True) if u not in whole and f}:
+        await held_items.carry_decisions(org, namespace, floors, ch=ch)
+        sent += 1
+    # 5: section paths hold transcript words; 5b: speakers and participants; 5c: held
+    # values, sealed, and their previews; 6: anchors
     for table, floor, below in (
         ("loom.document_parses", "revs", REV),
         ("loom.discussion_turns", "revs", REV),
+        ("loom.knowledge_held_items", "revs", REV),
         ("loom.document_anchors", "pvers", PVER),
     ):
         await ch.execute(

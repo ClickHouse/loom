@@ -621,6 +621,7 @@ class KnowledgeClient:
         source_link: str | None = None,
         source_modified_at: str | None = None,
         source_class: str | None = None,
+        transcription: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Extract an uploaded file and publish it as the next revision of
         `source_uri`, as a job: returns `{"ingestion_id", "state", "source_uri",
@@ -629,7 +630,11 @@ class KnowledgeClient:
         `source_link` is an https link to where the file came from and
         `source_modified_at` when its source last changed, ISO 8601 with an offset;
         `source_class` declares content that is not the writer's own (`derived`,
-        `external` or `imported`)."""
+        `external` or `imported`). `transcription` holds the speech-to-text options of
+        an audio or video upload (`language`, `diarize`, `vocabulary`, `participants`,
+        `recording_link`, `started_at`). Sent with any other file, or to a server that
+        does not transcribe, it is not applied: the job is queued without it and then
+        `NotAppliedError` is raised (`stored` True), so a retry queues a second job."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -647,6 +652,8 @@ class KnowledgeClient:
         payload.update(_source_fields(source_link, source_modified_at))
         if source_class is not None:
             payload["source_class"] = source_class
+        if transcription is not None:
+            payload["transcription"] = transcription
         return await self._agent.transport.post("/v1/knowledge.ingest", payload)
 
     async def ingest_status(self, ingestion_id: str) -> dict[str, Any]:
@@ -957,6 +964,7 @@ class KnowledgeClient:
         top_k: int = 5,
         uri_prefix: builtins.list[str] | None = None,
         tags_every: bool = False,
+        exclude_tags: builtins.list[str] | None = None,
         since: datetime | str | None = None,
         until: datetime | str | None = None,
         order: Literal["relevance", "recent"] = "relevance",
@@ -973,6 +981,8 @@ class KnowledgeClient:
         source_uri starts with one of the prefixes (a
         primary-key range, not a post-filter). `tags` keeps the chunks carrying
         any one of them, exact case; `tags_every=True` needs every one.
+        `exclude_tags` leaves out the chunks carrying any one of them, exact case,
+        and raises `NotAppliedError` when the server that answered does not know it.
         `since_seconds` reads the time Loom wrote a chunk; `since` and `until`
         keep the documents dated inside them, both inclusive (a datetime with a
         zone, or ISO 8601 text with an offset): a document's date is its
@@ -1006,6 +1016,7 @@ class KnowledgeClient:
             top_k=top_k,
             uri_prefix=uri_prefix,
             tags_every=tags_every,
+            exclude_tags=exclude_tags,
             since=since,
             until=until,
             order=order,
@@ -1029,6 +1040,7 @@ class KnowledgeClient:
         top_k: int = 5,
         uri_prefix: builtins.list[str] | None = None,
         tags_every: bool = False,
+        exclude_tags: builtins.list[str] | None = None,
         since: datetime | str | None = None,
         until: datetime | str | None = None,
         order: Literal["relevance", "recent"] = "recent",
@@ -1062,6 +1074,8 @@ class KnowledgeClient:
             payload["uri_prefix"] = list(uri_prefix)
         if tags_every:
             payload["tags_every"] = True
+        if exclude_tags:
+            payload["exclude_tags"] = list(exclude_tags)
         payload.update(_date_range(since, until))
         if order != "relevance":
             payload["order"] = order

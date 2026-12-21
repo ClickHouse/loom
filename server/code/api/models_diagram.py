@@ -7,9 +7,10 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from server.code.api.models_common import _NamedNamespace
+from server.operations.reply_shape import ReplyChars
 
 
-class CodeDiagramInput(_NamedNamespace):
+class CodeDiagramInput(_NamedNamespace, ReplyChars):
     """One Mermaid flowchart drawn from index rows."""
 
     kind: Literal["module", "calls", "service", "change"] = Field(

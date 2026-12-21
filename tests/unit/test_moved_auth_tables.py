@@ -352,6 +352,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/reader_identity.py:resolve_reader": "pg:server.auth.pg_sso_links.reader_rows",
         "server/auth/scim.py:_subjects": "pg:server.auth.pg_sso_links.reaching",
         "server/auth/scim.py:_held_by_another_inactive": "pg:server.auth.pg_scim.inactive_reaching",
+        "server/auth/scim_people.py:_Decision.linked_since": (
+            "pg:server.auth.pg_sso_links.linked_since"
+        ),
         "server/cli/instance_export.py:_identity_sections": (
             "pg:server.auth.pg_sso_links.export_rows"
         ),
@@ -366,6 +369,22 @@ MOVED: dict[str, dict[str, str]] = {
             "pg:server.erasure.store.steps_pg.pg_holds_namespace"
         ),
     },
+    "person_aliases": {
+        # TABLE, which only the ClickHouse statements and the copy load.
+        "server/auth/alias_rows.py:<module>": "ch_only",
+        "server/auth/alias_rows.py:own": "pg:server.auth.pg_alias_rows.own",
+        "server/auth/alias_rows.py:_held_in_clickhouse": "pg:server.auth.pg_alias_rows.held",
+        "server/auth/alias_rows.py:write": "pg:server.auth.pg_alias_rows.upsert",
+        "server/auth/alias_rows.py:copy_step": "copy",
+        # The tie's statement with the alias rows, and its Postgres form beside it.
+        "server/auth/aliases.py:_rows_in_clickhouse": "pg:server.auth.aliases._rows_in_postgres",
+        "server/auth/aliases.py:_rows_in_postgres": "pg:server.auth.aliases._rows_in_postgres",
+        "server/auth/reader_identity.py:resolve_reader": "pg:server.auth.pg_sso_links.reader_rows",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+        # A user erasure's delete, of the copy's frozen rows too under Postgres.
+        "server/erasure/store/steps_principals.py:delete_person_aliases_by_user": "copy",
+    },
     "namespace_types": {
         "server/memory/app/namespace_types.py:_type_row": "pg:server.core.pg_namespace_types.row",
         "server/memory/app/namespace_types.py:_type_rows": (
@@ -373,7 +392,7 @@ MOVED: dict[str, dict[str, str]] = {
         ),
         "server/boot.py:_copy_types": "copy",
         # The types commit in the head's transaction (`_write_registered`).
-        "server/identity/app/namespace.py:handle_namespace_register": (
+        "server/identity/app/namespace.py:_after_registered": (
             "pg:server.core.pg_namespace_types.put"
         ),
         "server/identity/app/namespace_snapshot.py:_restore_types": (

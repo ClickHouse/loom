@@ -24,7 +24,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from server.code.app.index.pass_budget import PassBudget
 from server.core import governance_journal, leases, pg
@@ -33,7 +33,14 @@ from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
-from server.knowledge.app import document_removals, legal_holds, private_sync, source_sync, writes
+from server.knowledge.app import (
+    document_removals,
+    legal_holds,
+    mirrors,
+    private_sync,
+    source_sync,
+    writes,
+)
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.restore import RESTORE_WINDOW
@@ -42,6 +49,7 @@ from server.knowledge.domain.assigned_source import (
     AssignedSourceRefused,
     assigned_prefix,
     decode_assigned_source,
+    stated_bound_s,
 )
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import (
@@ -54,6 +62,7 @@ from server.knowledge.domain.removals import (
 )
 from server.knowledge.domain.source_controls import Change, decode_change, new_pass_id
 from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
     SYNC_WORKER_ACTOR,
     TURN_LEASE_TTL_S,
     KnowledgeSource,
@@ -95,12 +104,15 @@ class Expired:
     stopped asking) and `waiting` when they wait for a person (needs_reconnect, blocked,
     revoked) or are paused; and `silent_over_day`, the sources `schedule.silent` holds
     for: inside the bound and not paused, their last turn ended ok or importing, and
-    nobody has verified them for more than a day. Each is one page of the scan, so on a
-    deployment with more assigned sources than a page it is not a total."""
+    nobody has verified them for more than a day; and `stale_lists`, the mirrored sources,
+    not paused, holding a copy whose access list is past the source's bound, which no
+    reader is shown. Each is one page of the scan, so on a deployment with more assigned
+    sources than a page it is not a total."""
 
     silent: int = 0
     waiting: int = 0
     silent_over_day: int = 0
+    stale_lists: int = 0
 
 
 def _after() -> tuple[tuple[str, str], tuple[str, str, str]]:
@@ -149,14 +161,15 @@ async def run_once() -> None:
             await _run_once(found)
     finally:
         # Outside the private scope, whose pass row holds a code and these counts only:
-        # they count assigned sources, whose copies live in their own namespace, never a
-        # mirror's. Declared on every pass, a failed one's and zeros included, so a
-        # count of 0 says a pass ran and saw none.
+        # they count assigned sources, whose registrations every reader of their namespace
+        # lists, never their copies. Declared on every pass, a failed one's and zeros
+        # included, so a count of 0 says a pass ran and saw none.
         pass_context.public_counts(
             expired_silent=found.silent,
             expired_waiting=found.waiting,
             silent_over_day=found.silent_over_day,
         )
+        metrics.record_access_stale_sources(found.stale_lists)
         if found.silent or found.waiting or found.silent_over_day:
             log.info(
                 "%s: expired_silent=%d expired_waiting=%d silent_over_day=%d",
@@ -218,9 +231,11 @@ async def _expire_unverified(
 
     One statement lists the page; each namespace in it costs one read of its sources'
     states, and each source past the bound one read of its copies and one of its turn
-    lease before its namespace's sources lease is taken. A page, state, copy or lease
-    read that fails ends the scan where it stands and queues nothing more: a state that
-    cannot be read is never taken for one that is missing."""
+    lease before its namespace's sources lease is taken. A namespace with a mirrored
+    source costs one read of its mirror and one count of the stale lists there
+    (`_stale_lists`). A page, state, copy or lease read that fails ends the scan where it
+    stands and queues nothing more: a state that cannot be read is never taken for one
+    that is missing."""
     at = after
     try:
         page = await store.assigned_sources_page(after)
@@ -232,6 +247,7 @@ async def _expire_unverified(
             )
             for row in rows:
                 await _judge(row, states.get(row.name) or {}, found)
+            found.stale_lists += await _stale_lists(org, namespace, rows)
             at = (rows[-1].org_cursor, namespace, rows[-1].name)
             if budget.exhausted():
                 return at
@@ -239,6 +255,28 @@ async def _expire_unverified(
         _failure()
         return at
     return at if len(page) >= store.ASSIGNED_PAGE_SIZE else _SCAN_START
+
+
+async def _stale_lists(org: str, namespace: str, rows: list[store.AssignedRow]) -> int:
+    """How many of the mirrored sources of `rows`, the namespace's in the scan's page, hold
+    a copy whose access list is past the source's bound now, so no reader is shown it. A
+    paused source is left out: its worker stopped on purpose. A count that fails counts
+    none and stops nothing."""
+    now = utc_now()
+    cutoffs = {
+        row.source_id: now - timedelta(seconds=stated_bound_s(row.stated_bound_s))
+        for row in rows
+        if row.access == MIRRORED_ACCESS and not row.paused
+    }
+    if not cutoffs:
+        return 0
+    try:
+        mirror = await mirrors.live_mirror(org, namespace)
+        stale = await store.count_stale_lists(org, mirror, cutoffs) if mirror else {}
+    except Exception:  # noqa: BLE001 — the count must not stop the copy age scan
+        _failure()
+        return 0
+    return sum(1 for n in stale.values() if n)
 
 
 async def _judge(row: store.AssignedRow, stored: dict[str, str], found: Expired) -> None:
@@ -254,7 +292,10 @@ async def _judge(row: store.AssignedRow, stored: dict[str, str], found: Expired)
             found.silent_over_day += 1
         return
     with sequential_reads():  # a replica behind the retirement would say a copy is held
-        if not await store.assigned_copies(row.org, row.namespace, row.source_id, "", 1):
+        home = row.namespace
+        if row.access == MIRRORED_ACCESS:
+            home = await mirrors.live_mirror(row.org, row.namespace)
+        if not home or not await store.assigned_copies(row.org, home, row.source_id, "", 1):
             return
     if await leases.has_live_holder(turn_lease_name(row.org, row.namespace, row.name)):
         return  # its turn may end verified: the next pass reads the state it leaves
@@ -330,16 +371,23 @@ async def _retire(item: queue.Retirement, run: source_sync.Pass) -> None:
         if _blocks_retirement(item, current):
             return
     src = item.source()
-    change = await _queued_change(item)
+    change = await _queued_change(item, current)
     # The registration the entry names, for its profile digest: the stored row of the
     # source's id, a removed one included.
     registered = current if current is not None and current.source_id == item.source_id else None
     async with _retirement(item):
         if change is not None:
-            decided = decided_of(item, registered)
-            if not (
-                await remove_for_good(src, change, decided=decided, assigned=item.assigned, run=run)
-            ).done:
+            # Decided by the removal, whichever entry takes its change.
+            decided = document_removals.decided_for(registered, RECORDED[queue.REMOVED][1])
+            removed = await remove_for_good(
+                src,
+                change,
+                decided=decided,
+                assigned=item.assigned,
+                uploaded=_uploaded(item, current),
+                run=run,
+            )
+            if not removed.done:
                 return
         elif item.assigned:
             # Pages of the bulk delete's size inside the pass's time, not the per-pass
@@ -372,19 +420,28 @@ def _retirement(item: queue.Retirement) -> AbstractAsyncContextManager[list[str]
     )
 
 
-async def _queued_change(item: queue.Retirement) -> Change | None:
-    """The change of the removal for good that queued `item`; None for an entry that
-    keeps its copies restorable. A removal stamps its entry and its change with one time,
-    so a change at any other time is another request's, an earlier one that failed before
-    it retired the source, and an entry with no time was queued by a build before the
-    change. Unread, it raises: the entry waits, never retired restorably in place of a
-    removal for good."""
-    if item.reason != queue.REMOVED or not item.queued_at:
+async def _queued_change(item: queue.Retirement, current: KnowledgeSource | None) -> Change | None:
+    """The change of the removal for good whose copies `item` retires; None for an entry
+    that keeps its copies restorable. A removal stamps its entry and its change with one
+    time, so a change at any other time is another request's, an earlier one that failed
+    before it retired the source, and an entry with no time was queued by a build before
+    the change. The entry a switch of the source's access queued at its previous home
+    takes the change of a removal for good written since, once `current`, the latest
+    registration of the name, no longer holds the source active: the copies the switch
+    left there go for good with the rest. Unread, it raises: the entry waits, never
+    retired restorably in place of a removal for good."""
+    if not item.queued_at or item.reason not in (queue.REMOVED, queue.ACCESS_CHANGED):
+        return None
+    switched = item.reason == queue.ACCESS_CHANGED
+    if switched and current is not None and current.source_id == item.source_id and current.active:
         return None
     change = await removal_change_of(item.source())
-    if change is None or change.changed_at != as_aware_utc(datetime.fromisoformat(item.queued_at)):
+    if change is None:
         return None
-    return change
+    queued = as_aware_utc(datetime.fromisoformat(item.queued_at))
+    if change.changed_at == queued or (switched and change.changed_at > queued):
+        return change
+    return None
 
 
 async def removal_change_of(src: KnowledgeSource) -> Change | None:
@@ -411,23 +468,26 @@ async def remove_for_good(
     *,
     decided: Decided,
     assigned: bool = False,
+    uploaded: bool = False,
     run: source_sync.Pass | None = None,
 ) -> ForGood:
     """Remove for privacy the copies of the removed source `src` under the change its
-    removal wrote: those of its key range for an assigned source (`assigned`), those at
-    `home(src)` for any other, document_removals.MAX_ADDRESSES a call to `privacy_remove`.
-    First the live copies; then those deleted restorably inside the restore window since
-    the source was registered (by a removal that kept them restorable, an exclusion, the
-    sync; `_restorable_since`), each recorded so a restore answers `purged` and the purge
-    deletes every version, one a privacy record already covers left alone. A held copy
-    gets its deferred record, which the release leg runs once nothing holds it, and a copy
-    deferred under the change already is left to that leg. Each record names `decided`.
-    The caller holds the source's
-    turn lease. Inside a worker pass (`run`) it stops at the pass's time budget, and at its
-    document bound too, which each copy removed lowers, but for an assigned source, whose
-    copies stay readable until they go, as its restorable retirement does; in a request,
-    REQUEST_SECONDS from now. HoldsUnreadable when the holds cannot be read: nothing is
-    removed."""
+    removal wrote, document_removals.MAX_ADDRESSES a call to `privacy_remove`: those at
+    `home(src)`, or for a source assigned to a worker subject (`uploaded`; `assigned` for
+    one whose copies live in the namespace) those of its key range at each of its homes
+    (`mirrors.assigned_homes`), so the copies a switch of its access left at the previous
+    one go too. At each home, first the live copies; then those deleted restorably inside
+    the restore window since the source was registered (by a removal that kept them
+    restorable, an exclusion, the sync, a switch; `_restorable_since`), each recorded so a
+    restore answers `purged` and the purge deletes every version, one a privacy record
+    already covers left alone. A held copy gets its deferred record, which the release leg
+    runs once nothing holds it, and a copy deferred under the change already is left to
+    that leg. Each record names `decided`. The caller holds the source's turn lease.
+    Inside a worker pass (`run`) it stops at the pass's time budget, and at its document
+    bound too, which each copy removed lowers, but for a source whose copies live in the
+    namespace (`assigned`), readable until they go, as its restorable retirement does; in
+    a request, REQUEST_SECONDS from now. HoldsUnreadable when the holds cannot be read:
+    nothing more is removed."""
     deadline = time.monotonic() + REQUEST_SECONDS
     counted = run if run is not None and not assigned else None  # the pass whose bound counts
 
@@ -441,51 +501,63 @@ async def remove_for_good(
         n = document_removals.MAX_ADDRESSES
         return min(n, counted.left) if counted is not None else n
 
-    namespace, tag = (src.namespace, "") if assigned else home(src)
-    held = await legal_holds.held_set(src.org, namespace)
-    waiting = await _deferred_under(src.org, namespace, change.change_id)
+    if assigned or uploaded:
+        homes = [(namespace, "") for namespace in await mirrors.assigned_homes(src)]
+    else:
+        homes = [home(src)]
     pass_id = new_pass_id()
     out = ForGood()
 
-    async def remove(uris: list[str]) -> list[str]:
-        """The copies at `uris` removed, counted; answers those a legal hold defers."""
-        result = await _removed_for_good(
-            src, change, namespace, uris, held=held, pass_id=pass_id, decided=decided
-        )
-        out.removed += len(result.removed)
-        if counted is not None:
-            counted.left -= len(result.removed)
-        return result.deferred
+    async def remove_at(namespace: str, tag: str) -> bool:
+        """The copies at `namespace` that `tag` marks (the source's key range for '')
+        removed; whether both pages read them to their end."""
+        held = await legal_holds.held_set(src.org, namespace)
+        waiting = await _deferred_under(src.org, namespace, change.change_id)
 
-    after = ""
-    while True:
-        if spent():
+        async def remove(uris: list[str]) -> list[str]:
+            """The copies at `uris` removed, counted; answers those a legal hold defers."""
+            result = await _removed_for_good(
+                src, change, namespace, uris, held=held, pass_id=pass_id, decided=decided
+            )
+            out.removed += len(result.removed)
+            if counted is not None:
+                counted.left -= len(result.removed)
+            return result.deferred
+
+        after = ""
+        while True:
+            if spent():
+                return False
+            n = size()
+            live = await _live_page(src, namespace, tag, after=after, n=n)
+            pass_context.check_stop()
+            todo = [uri for uri in live if uri not in waiting]
+            out.held += len(live) - len(todo)  # live copies only: what the removal waits on
+            if todo:
+                out.held += len(await remove(todo))
+            if len(live) < n:
+                break
+            after = live[-1]
+        since, after = _restorable_since(src), ""
+        while True:
+            if spent():
+                return False
+            n = size()
+            page, uncovered = await _deleted_page(
+                src, namespace, tag, since=since, after=after, n=n
+            )
+            pass_context.check_stop()
+            if todo := [uri for uri in uncovered if uri not in waiting]:
+                await remove(todo)
+            if len(page) < n:
+                return True
+            after = page[-1]
+
+    for namespace, tag in homes:
+        if not await remove_at(namespace, tag):
             return out
-        n = size()
-        live = await _live_page(src, namespace, tag, assigned=assigned, after=after, n=n)
-        pass_context.check_stop()
-        todo = [uri for uri in live if uri not in waiting]
-        out.held += len(live) - len(todo)  # live copies only: what the removal waits on
-        if todo:
-            out.held += len(await remove(todo))
-        if len(live) < n:
-            break
-        after = live[-1]
-    since, after = _restorable_since(src), ""
-    while True:
-        if spent():
-            return out
-        n = size()
-        page, uncovered = await _deleted_page(
-            src, namespace, tag, assigned=assigned, since=since, after=after, n=n
-        )
-        pass_context.check_stop()
-        if todo := [uri for uri in uncovered if uri not in waiting]:
-            await remove(todo)
-        if len(page) < n:
-            out.done = True
-            return out
-        after = page[-1]
+    out.done = True
+    return out
 
 
 def _restorable_since(src: KnowledgeSource) -> datetime:
@@ -498,11 +570,12 @@ def _restorable_since(src: KnowledgeSource) -> datetime:
 
 
 async def _live_page(
-    src: KnowledgeSource, namespace: str, tag: str, *, assigned: bool, after: str, n: int
+    src: KnowledgeSource, namespace: str, tag: str, *, after: str, n: int
 ) -> list[str]:
-    """One keyset page of the live copies `remove_for_good` removes."""
+    """One keyset page of the live copies `remove_for_good` removes: those `tag` marks,
+    or for '' those of the source's key range."""
     with sequential_reads():  # a replica behind the last page would end the copies early
-        if assigned:
+        if not tag:
             return await store.assigned_copies(src.org, namespace, src.source_id, after, n)
         return await gov_store.stored_addresses(src.org, namespace, tag, after=after, page=n)
 
@@ -512,14 +585,14 @@ async def _deleted_page(
     namespace: str,
     tag: str,
     *,
-    assigned: bool,
     since: datetime,
     after: str,
     n: int,
 ) -> tuple[list[str], list[str]]:
     """One keyset page of the copies deleted since `since`, a restore can still bring back,
-    and those of them no privacy record covers yet: what `remove_for_good` records next."""
-    prefix = assigned_prefix(src.source_id) if assigned else ""  # an assigned one's key range
+    and those of them no privacy record covers yet: what `remove_for_good` records next.
+    Those `tag` marks, or for '' those of the source's key range."""
+    prefix = "" if tag else assigned_prefix(src.source_id)
     with sequential_reads():  # and the records just written of the live copies
         page = await store.deleted_copies(
             src.org, namespace, tag=tag, prefix=prefix, since=since, after=after, limit=n
@@ -590,12 +663,14 @@ async def _deferred_under(org: str, namespace: str, change_id: str) -> set[str]:
 
 
 # The restorable cause of the records a retirement for the reason writes, and how it was
-# decided: the source's removal, its connection's revoked or expired access, the worker's
-# report, the source's exclusion list, or a person erasure's keep-out. An excluded or
-# kept-out copy reads `store_retired`, as one the store reported gone does: only the
-# exclusion list as read now says `excluded`.
+# decided: the source's removal, its connection's revoked or expired access, a switch of
+# who reads its copies (they leave their home), the worker's report, the source's
+# exclusion list, or a person erasure's keep-out. An excluded or kept-out copy reads
+# `store_retired`, as one the store reported gone does: only the exclusion list as read
+# now says `excluded`.
 RECORDED: Mapping[str, tuple[str, Mechanism]] = {
     queue.REMOVED: ("source_retired", "source_removed"),
+    queue.ACCESS_CHANGED: ("source_retired", "scope_change"),
     queue.EXPIRED: ("copy_expired", "revocation"),
     queue.REVOKED: ("copy_expired", "revocation"),
     queue.REPORTED: ("store_retired", "feed"),
@@ -616,6 +691,7 @@ def decided_of(item: queue.Retirement, src: KnowledgeSource | None) -> Decided:
 # leg retires it. EXCLUDED writes none: every claim retires an excluded copy again.
 _DEFERRAL: Mapping[str, str] = {
     queue.REMOVED: RETIREMENT_QUEUE,
+    queue.ACCESS_CHANGED: RETIREMENT_QUEUE,
     queue.EXPIRED: RETIREMENT_QUEUE,
     queue.REVOKED: RETIREMENT_QUEUE,
     queue.REPORTED: "",
@@ -654,7 +730,7 @@ class Deferrals:
             after = ("", "")
             while page := await document_removals.removals_where(
                 item.org,
-                item.namespace,
+                item.home,
                 state="deferred",
                 cause=self.cause,
                 change_id=self.change_id,
@@ -671,7 +747,7 @@ class Deferrals:
             return 0
         written = await document_removals.defer_restorable(
             item.org,
-            item.namespace,
+            item.home,
             todo,
             cause=self.cause,
             source_name=item.name,
@@ -687,9 +763,10 @@ class Deferrals:
 async def retire_copies(
     item: queue.Retirement, spent: Callable[[], bool], decided: Decided
 ) -> bool:
-    """Retire the live copies of an assigned source, a page of its key range at a time:
-    one commit, one record insert before and one after, and one audit row a page, never
-    a row a document, each record naming `decided` (`decided_of`). True once a page ends
+    """Retire the live copies of an assigned source where they live (`item.home`), a page
+    of its key range at a time: one commit, one record insert before and one after, and
+    one audit row a page, never a row a document, each record naming `decided`
+    (`decided_of`). True once a page ends
     the range, False when `spent()` stopped it first. Under the Postgres authority the
     range also covers the copies whose newest commit has not reached ClickHouse yet. The
     caller holds the source's turn lease."""
@@ -697,7 +774,7 @@ async def retire_copies(
     async def published(after: str) -> list[str]:
         with sequential_reads():  # a replica behind an upload would end the range early
             return await store.assigned_copies(
-                item.org, item.namespace, item.source_id, after, ASSIGNED_PAGE
+                item.org, item.home, item.source_id, after, ASSIGNED_PAGE
             )
 
     async def owed(after: str) -> list[str]:
@@ -741,7 +818,7 @@ async def _owed(
 ) -> list[str]:
     return await documents.copies_owed(
         item.org,
-        item.namespace,
+        item.home,
         assigned_prefix(item.source_id),
         SYNC_WORKER_ACTOR,
         after,
@@ -876,13 +953,15 @@ async def remove_removed(src: KnowledgeSource, change: Change, *, assigned: bool
     """What a removal with its documents does once its change is written and its row
     inactive: remove its copies for good (`remove_for_good`) for at most REQUEST_SECONDS
     (`_in_request`), and answer how many live ones are left that no legal hold keeps.
-    `src` is the source whose `home` holds the copies."""
+    `src` is the source whose `home` holds the copies, or one assigned to a worker
+    subject, whose copies are in its key range at each of its homes."""
+    uploaded = is_assigned(src)
     # The entry names the source for the turn lease and the governance journal alone: a
     # namespace source queues none, and `remove_for_good` reads where the copies live
-    # from `src` and `assigned`, never from the entry.
+    # from `src`, never from the entry.
     item = (
         _assigned_entry(src)
-        if assigned
+        if uploaded
         else queue.Retirement(
             src.org, src.namespace, src.name, src.source_id, src.kind, home(src)[0]
         )
@@ -891,10 +970,11 @@ async def remove_removed(src: KnowledgeSource, change: Change, *, assigned: bool
     out = await _in_request(
         item,
         "removing",
-        lambda: remove_for_good(src, change, decided=decided, assigned=assigned),
+        lambda: remove_for_good(src, change, decided=decided, assigned=assigned, uploaded=uploaded),
     )
-    if assigned:
-        left = await copies_left(item)
+    if uploaded:
+        homes = await mirrors.assigned_homes(src)
+        left = sum([await copies_left_at(src, at) for at in homes])
     else:
         with sequential_reads():
             left = await store.count_documents(src.org, *home(src))
@@ -913,10 +993,16 @@ async def copies_left(item: queue.Retirement) -> int:
         owed = set(await _owed(item, "", ASSIGNED_PAGE))
         if owed:
             owed -= set(
-                await store.assigned_held(item.org, item.namespace, item.source_id, sorted(owed))
+                await store.assigned_held(item.org, item.home, item.source_id, sorted(owed))
             )
-        live = await store.count_assigned_copies(item.org, item.namespace, item.source_id)
+        live = await store.count_assigned_copies(item.org, item.home, item.source_id)
     return live + len(owed)
+
+
+async def copies_left_at(src: KnowledgeSource, home: str) -> int:
+    """How many live copies the assigned source `src` holds at `home`, one of the places
+    they can live (`mirrors.assigned_homes`), as `copies_left` counts them."""
+    return await copies_left(dataclasses.replace(_assigned_entry(src), home=home))
 
 
 async def copies_at(item: queue.Retirement, uris: list[str]) -> list[str]:
@@ -924,9 +1010,9 @@ async def copies_at(item: queue.Retirement, uris: list[str]) -> list[str]:
     copies, in address order: those ClickHouse holds and, under the Postgres authority,
     those whose newest commit has not reached ClickHouse yet."""
     # Postgres first: a copy it no longer names as owed is in ClickHouse by then.
-    owed = await documents.copies_owed_at(item.org, item.namespace, uris, SYNC_WORKER_ACTOR)
+    owed = await documents.copies_owed_at(item.org, item.home, uris, SYNC_WORKER_ACTOR)
     with sequential_reads():  # a replica behind an upload would say not held
-        held = await store.assigned_held(item.org, item.namespace, item.source_id, uris)
+        held = await store.assigned_held(item.org, item.home, item.source_id, uris)
     return sorted({*owed, *held})
 
 
@@ -938,9 +1024,16 @@ def _aged(item: queue.Retirement) -> bool:
     return age.total_seconds() > bound
 
 
-async def _settled(item: queue.Retirement) -> bool:
-    """Whether nothing of the source is left to retire. The caller holds the sources
-    lease and reads sequentially."""
+def _uploaded(item: queue.Retirement, current: KnowledgeSource | None) -> bool:
+    """Whether the copies `item` retires are a worker's uploads: the registration of its
+    source id, `current`, is an assignment, mirrored or not."""
+    return current is not None and current.source_id == item.source_id and is_assigned(current)
+
+
+async def _settled(item: queue.Retirement, current: KnowledgeSource | None) -> bool:
+    """Whether nothing of the source is left to retire; `current` is the latest
+    registration of its name. The caller holds the sources lease and reads
+    sequentially."""
     if item.assigned:
         # An empty range alone does not clear the entry: an upload in flight at the
         # removal lands after it, so the entry also outlives a sync turn. Under the
@@ -950,6 +1043,10 @@ async def _settled(item: queue.Retirement) -> bool:
         if not _aged(item) or await _owed(item, "", 1, tombstones=True):
             return False
         return not await store.assigned_copies(item.org, item.namespace, item.source_id, "", 1)
+    # A mirrored assignment's copies are uploads too, each a request of its own, which
+    # the turn's lease does not hold: the entry outlives a sync turn as above.
+    if _uploaded(item, current) and item.queued_at and not _aged(item):
+        return False
     if await store.count_documents(item.org, *home(item.source())):
         return False
     if await documents.publications_owed(item.org, item.home, mirror_uri_suffix(item.source_id)):
@@ -967,7 +1064,7 @@ async def _finish(item: queue.Retirement) -> None:
             current = await store.latest_source(item.org, item.namespace, item.name)
             if _blocks_retirement(item, current):
                 return
-            if not await _settled(item):
+            if not await _settled(item, current):
                 return
         if current is not None and current.source_id == item.source_id and current.pending_delete:
             await store.insert_source(dataclasses.replace(current, pending_delete=False))

@@ -565,3 +565,109 @@ def test_the_job_reads_leave_out_a_row_past_the_tables_ttl() -> None:
     _go(store.format_unavailable_sources("o", "ns", lease_s=LEASE_S, cancels=None, ch=ch))
     reads = [sql for sql in sent if "knowledge_ingestions FINAL" in sql]
     assert len(reads) == 4 and all(UNEXPIRED in sql for sql in reads)
+
+
+def test_an_audio_job_no_transcriber_takes_is_a_format_no_extractor_takes() -> None:
+    """An audio or video job's format is its row's (its options declare none), so one
+    with no file name to read it by is listed under its format too."""
+    setup = [
+        ddl("documents"),
+        ddl("knowledge_ingestions"),
+        ddl("knowledge_ingest_cancels"),
+        _job(
+            "files/call.mp3",
+            30,
+            "failed",
+            age_s=60,
+            error_code="no_extractor",
+            filename="call.mp3",
+            content_type="audio/mpeg",
+            format="audio",
+        ),
+        _job(
+            "files/clip",
+            31,
+            "failed",
+            age_s=60,
+            error_code="no_extractor",
+            format="video",
+            options='{"format":"text"}',
+        ),
+        _job("files/down.sql", 5, "failed", age_s=60, error_code="format_unavailable"),
+    ]
+
+    class _Media(_Local):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+            return run(setup, sql, params)
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+            rows = run(setup, sql, params)
+            return rows[0] if rows else None
+
+    rows = _go(
+        store.format_unavailable_sources("o", "ns", lease_s=LEASE_S, cancels=None, ch=_Media())
+    )
+    assert {r["source_uri"]: r["declared_format"] for r in rows} == {
+        "files/call.mp3": "audio",
+        "files/clip": "video",
+        "files/down.sql": "",
+    }
+    h = _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, cancels=None, ch=_Media()))
+    assert _samples(h, "extractor_unavailable") == {
+        "files/call.mp3": _id(30),
+        "files/clip": _id(31),
+        "files/down.sql": _id(5),
+    }
+
+
+def test_an_audio_jobs_waits_are_the_backlogs_and_the_transcribers_codes_the_extractors() -> None:
+    """An audio or video job waiting for a quota, the spend share, a busy transcriber or an
+    unread opt-out list runs again by itself: the backlog's, never the file's. One waiting
+    for a transcriber that cannot be reached, or whose remote transcriber has no price set,
+    is the deployment's to answer."""
+    waits = ["over_quota", "over_budget", "quota_unread", "extractor_busy", "optout_unreadable"]
+    setup = [
+        ddl("documents"),
+        ddl("knowledge_ingestions"),
+        ddl("knowledge_ingest_cancels"),
+        *(
+            _job(
+                f"files/{code}.mp3",
+                40 + n,
+                "pending",
+                age_s=60,
+                error_code=code,
+                error_message="the job waits",
+                format="audio",
+            )
+            for n, code in enumerate(waits)
+        ),
+        _job(
+            "files/unreachable.mp3",
+            50,
+            "pending",
+            age_s=60,
+            error_code="extractor_unavailable",
+            error_message="the transcriber cannot be reached; the job waits for it",
+            format="audio",
+        ),
+        _job(
+            "files/unpriced.mp3", 51, "failed", age_s=60, error_code="stt_unpriced", format="audio"
+        ),
+    ]
+
+    class _Media(_Local):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+            return run(setup, sql, params)
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+            rows = run(setup, sql, params)
+            return rows[0] if rows else None
+
+    h = _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, cancels=None, ch=_Media()))
+    assert set(_samples(h, "ingest_backlog")) == {f"files/{code}.mp3" for code in waits}
+    assert _samples(h, "extractor_unavailable") == {
+        "files/unreachable.mp3": _id(50),
+        "files/unpriced.mp3": _id(51),
+    }
+    assert _samples(h, "ingest_content_rejected") == {}

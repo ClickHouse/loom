@@ -251,8 +251,10 @@ NOT_READS: dict[str, frozenset[str]] = {
 # Readers that apply the bound, and the helpers they apply it through.
 APPLIES = frozenset(
     {
+        "knowledge.app.access_explain._withheld",
         "knowledge.app.citations._compared",
         "knowledge.app.citations._identified",
+        "knowledge.app.copy_freshness.withheld_at",
         "knowledge.app.covering._read_page",
         "knowledge.app.covering._rows",
         "knowledge.app.covering.covering_rows",
@@ -274,7 +276,9 @@ APPLIES = frozenset(
         "knowledge.app.download_routes._download",
         "knowledge.app.drafts._replaced",
         "knowledge.app.grep.run_grep",
-        "knowledge.app.hit_documents._withheld",
+        "knowledge.app.held_items._admitted_item",
+        "knowledge.app.held_items._listable",
+        "knowledge.app.held_items.handle_knowledge_source_held",
         "knowledge.app.hit_documents.fill",
         "knowledge.app.hit_documents.page_rows",
         "knowledge.app.hit_documents.source_states",
@@ -377,6 +381,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the lineage of a mined decision records its document's head as stored
     "knowledge.app.document_state.head_facts": "writer",
     "knowledge.app.grep.served": ("inner", "knowledge.app.grep.run_grep"),
+    # the title of the one item `_admitted_item` admitted, which applied the bound
+    "knowledge.app.held_items._confirm_required": (
+        "inner",
+        "knowledge.app.held_items.handle_knowledge_source_held",
+    ),
+    "knowledge.app.held_items._head": "writer",
     "knowledge.app.hold_release._retire": "retirement and sync",
     "knowledge.app.ingest._recheck": "writer",
     "knowledge.app.ingest.handle_knowledge_ingest": "writer",
@@ -432,6 +442,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_retirements.copies_at": "retirement and sync",
     "knowledge.app.source_retirements._settled": "retirement and sync",
     "knowledge.app.source_sync._free": "retirement and sync",
+    "knowledge.app.source_sync._retire_kept_out": "retirement and sync",
     "knowledge.app.source_sync_connected.turn": "retirement and sync",
     "knowledge.app.source_sync_crawl._publish": "retirement and sync",
     "knowledge.app.source_sync_linear._refresh_permissions": "retirement and sync",
@@ -497,6 +508,8 @@ TABLE_MODULES: dict[str, str] = {
     "server/core/hashing.py": "text",
     "server/core/retention_stamps.py": "text",
     "server/core/schema/migrate.py": "text",
+    # A migration's precheck counts the live heads that would break its constraint.
+    "server/core/schema/prechecks.py": "offline",
     "server/core/schema/chunks_text_index_merges.py": "text",
     "server/core/vectors/codes_state.py": "text",
     "server/core/vectors/index/classes.py": "text",
@@ -603,7 +616,10 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/pg_documents.py": "store",
     "server/knowledge/store/restore.py": "writer",
     "server/knowledge/store/retired_purge.py": "retirement and sync",
-    "server/knowledge/store/source_access.py": "mirror",
+    # Explain reads the namespace's own document at the item's address beside its mirrored
+    # copies, and drops the rows a read withholds.
+    "server/knowledge/store/source_access.py": "mirror, "
+    "through: knowledge.app.access_explain._withheld",
     "server/knowledge/store/source_candidates.py": "through: knowledge.app.search._where, mirror",
     "server/knowledge/store/source_documents.py": "mirror",
     # A source's retention plan reads its own copies, a withheld one too, to delete those

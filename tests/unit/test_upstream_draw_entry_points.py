@@ -44,9 +44,14 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.crawl_sources": (_OPENS, "add; check, rotate, update: sources' scope"),
     "server.knowledge.app.live_provider_search": (_UNDER, "the live broker's budget_scope"),
     "server.knowledge.app.live_search": (_OPENS, "_renew: budget_scope; legs: the broker's"),
+    "server.knowledge.app.person_directory": (
+        _OPENS,
+        "member_names: live_scope on the workspace's drawer",
+    ),
     "server.knowledge.app.read_item_native": (_UNDER, "a fresh read's verify leg: the broker's"),
     "server.knowledge.app.slack_sources": (_UNDER, "sources' op scopes, the sync turn's"),
     "server.knowledge.app.source_access": (_NONE, "crawl_authority's scope and approval only"),
+    "server.knowledge.app.source_draw": (_NONE, "imports a constant: slack.METHOD_CLASSES"),
     "server.knowledge.app.source_gate": (_NONE, "a constant of source_sync_recording"),
     "server.knowledge.app.source_gdrive_items": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_probes": (_UNDER, "sources' and connected_sources' op scopes"),
@@ -65,6 +70,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.speaker_documents": (_OPENS, "resolve_slack_org: live_scope per token"),
     "server.knowledge.app.store_check": (_OPENS, "_slice: sync_scope"),
     "server.knowledge.app.turn_backfill": (_OPENS, "run_backfill: sync_scope per source"),
+    "server.knowledge.app.worklist": (_NONE, "a notice's digest: namespace title, controls row"),
     "server.live.app.broker": (_OPENS, "_attempt: budget_scope around a leg's runner"),
     "server.tracker.app.linear_feed": (_NONE, "the operator's feed: linear.graphql_undrawn"),
 }

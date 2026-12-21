@@ -22,7 +22,7 @@ from urllib.parse import urlencode
 from server.code.domain.anchor import bare_name
 from server.code.domain.extract.context_text import module_of
 from server.code.domain.index import repo_documents
-from server.code.domain.index.remote import host_owner_name
+from server.code.domain.index.remote import entry_host_owner_name
 from server.knowledge.domain.anchor_grammar import AnchorWarning, Declared, parse_entry
 
 Section = Literal["entry_points", "public", "called_by", "calls_into", "tests"]
@@ -619,8 +619,11 @@ def citation_link(
 ) -> Callable[[str, int, int], str | None]:
     """A citation's link: the repository's link template at the indexed commit (which
     fills `{branch}` too), plus the line anchor GitHub and Forgejo read. None without a
-    template."""
+    template, and for one that names `{doc_path}`: it links a rendered documentation
+    site, which holds no source file."""
     lines = forge in ("github", "forgejo")
+    if repo_documents.DOC_PATH in template:
+        template = ""
 
     def link(path: str, start: int, end: int) -> str | None:
         url = repo_documents.link(template, branch=commit, path=path, commit=commit)
@@ -730,10 +733,12 @@ def publisher(*, in_trunk: bool, repo_label: str, namespace: str) -> str:
     return f"a maintainer of {repo_label}" if in_trunk else f"a writer of {namespace}"
 
 
-def repo_ref(git_remote: str, repo_id: str) -> str:
+def repo_ref(git_remote: str, repo: str, repo_id: str) -> str:
     """How a document names its repository (`loom-repo`, and its address outside the
-    trunk): `host/owner/name` of the remote, else `repo:<id>`."""
-    return host_owner_name(git_remote) or f"repo:{repo_id}"
+    trunk): `host/owner/name` of the entry `repo` fetched from `git_remote`, else
+    `repo:<id>` where the entry names no host, owner and name. An entry whose remote is
+    a path on the machine is named by its name, never by the folders of a path."""
+    return entry_host_owner_name(git_remote, repo) or f"repo:{repo_id}"
 
 
 def address(*, scope: Scope, in_trunk: bool, repo_ref: str) -> str:

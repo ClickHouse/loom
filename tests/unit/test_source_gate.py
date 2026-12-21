@@ -1,7 +1,7 @@
 """The sync gate a served source's turn opens before it lists: an item past the source's
 retention is kept out before any fetch, a Drive export recognized once is skipped while
-its time is unchanged, an unreadable retention, hold or speaker suppression state blocks
-the turn before any listing, and the ids kept out stay within their bounds."""
+its time is unchanged, an unreadable retention, hold, speaker suppression or attribution
+opt-out state blocks the turn before any listing, and the ids kept out stay within their bounds."""
 
 from __future__ import annotations
 
@@ -13,9 +13,10 @@ from typing import Any
 import pytest
 
 from server.erasure.app import speaker_entries
-from server.knowledge.app import source_gate
+from server.knowledge.app import attribution_optout, source_gate
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.source_gate import PER_REASON, TOTAL, Blocked, Gate, _iso
+from server.knowledge.domain.attribution_optout import OptOut
 from server.knowledge.domain.discussion import ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.source_controls import Controls, ControlsUnreadable
@@ -501,6 +502,44 @@ class TestOpen:
         gate = await source_gate.open_gate(_src(), {"state_value": "s", "detail": "{}"})
         assert gate.suppressor is not None and gate.suppressor.entries == ()
         assert "suppression_unreadable" in gate.checked
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_attribution_opt_out_blocks_a_meeting_turn_alone(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A turn that cannot read who opted out of attribution writes no meeting map, and
+        one that writes none never reads the list; an open gate carries what it read."""
+        read: list[str] = []
+        listed = OptOut("acme", ())
+
+        async def controls(src: KnowledgeSource) -> Controls:
+            return Controls(SID, 0, "all")
+
+        async def holds(org: str, ns: str) -> HeldSet:
+            return HeldSet({}, {})
+
+        async def unreadable(org: str, ns: str) -> OptOut:
+            read.append(ns)
+            raise attribution_optout.OptOutUnreadable("RuntimeError")
+
+        async def readable(org: str, ns: str) -> OptOut:
+            read.append(ns)
+            return listed
+
+        monkeypatch.setattr(source_gate.source_controls, "controls_for_turn", controls)
+        monkeypatch.setattr(source_gate.legal_holds, "held_set", holds)
+        monkeypatch.setattr(attribution_optout, "read", unreadable)
+        for kind in ("recording", "gdrive"):
+            with pytest.raises(Blocked) as e:
+                await source_gate.open_gate(_src(kind), {})
+            assert e.value.found == ("optout_unreadable",)
+            assert "optout_unreadable" in e.value.checked
+        assert read == ["legal", "legal"]
+        gate = await source_gate.open_gate(_src("notion"), {})
+        assert gate.optout is None and "optout_unreadable" not in gate.checked
+        assert read == ["legal", "legal"]
+        monkeypatch.setattr(attribution_optout, "read", readable)
+        assert (await source_gate.open_gate(_src(), {})).optout is listed
 
     @pytest.mark.asyncio
     async def test_a_mirrored_sources_gate_reads_the_held_set_of_its_mirror(

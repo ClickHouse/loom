@@ -119,14 +119,16 @@ def _no_search_scope_state() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_live_broker_state() -> Iterator[None]:
     """The live broker keeps a breaker per registration, each org's and registration's
-    legs in flight, a result cache, whose weight bound follows the process's memory
-    share, and the upstream calls identical legs share per process, and writes audit
-    rows. Each test starts with none, and the rows go nowhere unless the test captures
+    legs in flight, a result cache and a bound on the result bytes it holds, both of
+    which follow the process's memory share, and the upstream calls identical legs share
+    per process, and writes audit rows; the ClickHouse runner keeps its clients. Each
+    test starts with none, and the rows go nowhere unless the test captures
     `broker._emit` itself. A shared call runs on after the legs that waited for it end,
     and the tests share one event loop: one left running is cancelled, so a later test
     neither joins it nor finds its result in the cache. Set by hand, not through
     `monkeypatch`, which would then undo the test's settings after their check."""
     from server.live.app import broker
+    from server.live.app.engines import clickhouse
 
     async def no_rows(*args: Any, **kwargs: Any) -> None:
         return None
@@ -137,6 +139,9 @@ def _no_live_broker_state() -> Iterator[None]:
         broker._CACHE.clear()
         broker._CACHE.maxweight = 0
         broker.memory_share.cache_clear()
+        broker.result_bytes_per_process.cache_clear()
+        broker._RESULTS = broker._ResultBytes()
+        clickhouse._CLIENTS = clickhouse._Clients()
         for call in broker._FLIGHTS._running.values():
             call.cancel()
         broker._FLIGHTS._running.clear()
@@ -230,6 +235,44 @@ def _no_speaker_suppressions() -> Iterator[None]:
         speaker_entries.entry_ids,
         speaker_entries.erased_whole_at,
     ) = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _no_attribution_opt_outs() -> Iterator[None]:
+    """A meeting write and the sync gate read their namespace's attribution opt-out list,
+    and the governance worker the namespaces that hold one; here none holds one, with no
+    read. A test of the list replaces `attribution_optout.read`, or these two reads.
+    (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.knowledge.store import attribution_optout
+
+    async def no_row(org: str, namespace: str, **_: Any) -> str | None:
+        return None
+
+    async def none_listed(**_: Any) -> list[Any]:
+        return []
+
+    real = (attribution_optout.read_list, attribution_optout.namespaces_with_lists)
+    attribution_optout.read_list = no_row  # type: ignore[assignment]
+    attribution_optout.namespaces_with_lists = none_listed  # type: ignore[assignment]
+    yield
+    attribution_optout.read_list, attribution_optout.namespaces_with_lists = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _no_lifecycle_read() -> Iterator[None]:
+    """A search reads no archive of its hits' sources and namespaces, so they stay
+    unlabelled, with no read and no note; a test of archives replaces the read with
+    `monkeypatch.setattr(lifecycle, "read", ...)`. (Not `monkeypatch`, as
+    `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import lifecycle
+
+    async def unread(org: str, hits: Any, reach: Any) -> None:
+        return None
+
+    real = lifecycle.read
+    lifecycle.read = unread  # type: ignore[assignment]
+    yield
+    lifecycle.read = real  # type: ignore[assignment]
 
 
 @pytest.fixture
@@ -1617,22 +1660,27 @@ def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_assigned_sources(request: pytest.FixtureRequest) -> Iterator[None]:
     """A statement that reads documents or chunks first reads its namespaces' assigned
-    sources and their stamps (`copy_freshness.stamps`), which a process keeps. Unit
-    fakes answer statements by shape, so the read answers no source unless a test is
-    marked `copy_stamps`, and no test sees the stamps another kept."""
+    sources, their stamps and the switches still retiring copies there
+    (`copy_freshness.stamps`), which a process keeps. Unit fakes answer statements by
+    shape, so the read answers no source unless a test is marked `copy_stamps`, and no
+    test sees the stamps another kept."""
     from server.knowledge.app import copy_freshness
 
-    before = copy_freshness.store.assigned_in
+    before = copy_freshness.store.assigned_in, copy_freshness.retirements.switched_in
     if not request.node.get_closest_marker("copy_stamps"):
 
         async def _none(org: str, namespaces: list[str], **_k: object) -> list[object]:
             return []
 
+        async def _no_switch(org: str, namespaces: list[str], **_k: object) -> set[object]:
+            return set()
+
         copy_freshness.store.assigned_in = _none  # type: ignore[assignment]
+        copy_freshness.retirements.switched_in = _no_switch  # type: ignore[assignment]
     copy_freshness.reset()
     yield
     copy_freshness.reset()
-    copy_freshness.store.assigned_in = before
+    copy_freshness.store.assigned_in, copy_freshness.retirements.switched_in = before
 
 
 @pytest.fixture(autouse=True)
@@ -2709,3 +2757,24 @@ def memory_insert_keeper(monkeypatch):
     # A forget's ordered take refuses a zero wait; uncontended it never waits.
     monkeypatch.setattr(write_fence, "_deletion_wait_s", lambda: 1.0)
     return keeper
+
+
+@pytest.fixture
+def ts_compiler(monkeypatch: pytest.MonkeyPatch) -> str:
+    """The TypeScript compiler `tsconfig_files.mjs` reads project file lists with.
+
+    The TypeScript tier's harness stops without it, as it has no index to build,
+    so the tests that discover, plan or merge projects run it for real. A tree
+    without node or the `typescript` package skips them.
+    """
+    if not shutil.which("node"):
+        pytest.skip("node is absent")
+    for candidate in (
+        os.environ.get("SCIP_TS_ORACLE_TYPESCRIPT"),
+        _REPO / "frontend" / "node_modules",
+        _REPO / "sdk" / "typescript" / "node_modules",
+    ):
+        if candidate and (Path(candidate) / "typescript" / "package.json").is_file():
+            monkeypatch.setenv("SCIP_TS_ORACLE_TYPESCRIPT", str(candidate))
+            return str(candidate)
+    pytest.skip("the typescript package is absent")

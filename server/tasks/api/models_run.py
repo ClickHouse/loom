@@ -36,6 +36,7 @@ from server.memory.api.models_common import IdentityName, version_number
 from server.memory.api.models_decision import DecisionRow
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
+from server.operations.reply_shape import ReplyChars
 from server.tasks.api.models_question import QuestionSummary
 from server.tasks.domain.budgets import BudgetKind
 from server.tasks.domain.intents import (
@@ -789,8 +790,8 @@ class VisibleTo(BaseModel):
     # `you`; `namespace_readers`, the readers of the namespace `name`; `repo_maintainers`
     # or `repo_readers`, the maintainers (admin on its code namespace) or every reader of
     # the code index of the repository `name` (owner/name, or its id when the run gave no
-    # name or the name holds an `@`, a `?` or a `#`), who see the run's presence when the
-    # code index holds the repository.
+    # name or the name holds an `@`, a `?` or a `#`, written or percent-encoded, or a
+    # `\`), who see the run's presence when the code index holds the repository.
     kind: VisibleKind
     # The namespace or the repository; "" for `you`.
     name: str = ""
@@ -991,7 +992,7 @@ class RunGradeOutput(BaseModel):
     proposals_decided: list[RunGradeProposal] = Field(default_factory=list)
 
 
-class RunGetInput(BaseModel):
+class RunGetInput(ReplyChars):
     org: str
     namespace: str
     run_id: str = Field(min_length=1, max_length=128)
@@ -1012,7 +1013,7 @@ class RunStateView(BaseModel):
     # Since when the state holds, ISO UTC.
     state_since: str = ""
     # The repository as owner/name, for display; "" when none was reported or the name
-    # holds an `@`, a `?` or a `#`.
+    # holds an `@`, a `?` or a `#`, written or percent-encoded, or a `\`.
     repo: str = ""
     # The repository's 10-hex id; "" when the reference named none Loom can identify.
     repo_id: str = ""
@@ -1120,7 +1121,7 @@ class RunGetOutput(BaseModel):
     cwd: str | None = None
 
 
-class RunActiveInput(BaseModel):
+class RunActiveInput(ReplyChars):
     org: str
     namespace: str
     # Other namespaces whose runs are listed beside `namespace`'s, at most 20 (`@me` is
@@ -1203,7 +1204,7 @@ class ActiveRun(BaseModel):
     # The principal whose run it is: the first to begin it.
     actor: str
     # The repository as owner/name; "" when none was reported or the name holds an `@`, a
-    # `?` or a `#`.
+    # `?` or a `#`, written or percent-encoded, or a `\`.
     repo: str
     # The repository's 10-hex id; "" when the reference named none Loom can identify.
     repo_id: str
@@ -1309,7 +1310,7 @@ class RunActiveOutput(BaseModel):
     generated_at: str = ""
 
 
-class RunRelianceInput(BaseModel):
+class RunRelianceInput(ReplyChars):
     """What run `run_id`, or the one request `request_id`, was served, at which revisions, and
     what the run's client reported relying on.
 
@@ -1477,7 +1478,7 @@ class RunRelianceOutput(BaseModel):
     coverage: Coverage | None = None
 
 
-class RunListInput(BaseModel):
+class RunListInput(ReplyChars):
     org: str
     namespace: str
     # Only this agent's runs; "", "*" or "-" = every agent.

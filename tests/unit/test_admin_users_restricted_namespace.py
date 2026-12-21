@@ -43,6 +43,7 @@ _ROWS = (
     ddl("namespaces"),
     ddl("namespace_grants"),
     ddl("sso_links"),
+    ddl("person_aliases"),
     ddl("audit_log"),
     "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, classification,"
     " active, created_at, updated_at) VALUES"
@@ -253,8 +254,9 @@ async def test_more_restricted_namespaces_than_one_parameter_carries_are_all_lef
     out = await _users(_caller("boss", "*"))
     assert _memberships(out) == _OUTSIDE_VAULT
     assert (out.total, out.total_pending_elevations) == (4, 0)
-    # the subjects, their count, their memberships, their last activity, their contacts
-    assert client.statements == 5
+    # the subjects, their count, their memberships, their last activity, their contacts,
+    # their aliases
+    assert client.statements == 6
 
 
 @needs_clickhouse
@@ -361,7 +363,7 @@ def test_a_call_repeated_with_one_idempotency_key_runs_the_handler_again(
         served.auth = caller
         handler_client.sent.clear()
         assert _listed(_sent(served, transport, "one-key")) == memberships
-        assert len(handler_client.sent) == 5  # the handler's statements, sent for this call
+        assert len(handler_client.sent) == 6  # the handler's statements, sent for this call
     assert noted == []
 
     served.auth = names_vault
@@ -427,6 +429,7 @@ _KINDS_ROWS = (
     ddl("namespaces"),
     ddl("namespace_grants"),
     ddl("sso_links"),
+    ddl("person_aliases"),
     ddl("audit_log"),
     "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, classification,"
     " active, created_at, updated_at) VALUES"

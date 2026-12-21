@@ -166,6 +166,18 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await source_store.failing_sources(
         ORG, sample=5, scope=SOURCES_SCOPE, scope_params=SOURCES_SCOPE_PARAMS, ch=ch
     )
+    # The sources whose oldest followed channel waits for its notice past the cutoff.
+    await source_store.notice_waiting_sources(
+        ORG,
+        sample=5,
+        cutoff="2026-01-01T00:00:00+00:00",
+        scope=SOURCES_SCOPE,
+        scope_params=SOURCES_SCOPE_PARAMS,
+        ch=ch,
+    )
+    # namespace.worklist: the members of each Slack source's state its count of the
+    # channels waiting for their notice reads.
+    await source_store.read_follow_states(ORG, NS, {"chat": "s1", "eng": "s2"}, ch=ch)
     # The cost-cap verdict for a pass's namespaces in one statement.
     from server.observability import budget
 
@@ -197,14 +209,27 @@ async def _usage_reconcile(ch: RecordingCH, c: dict[str, Any]) -> None:
     await usage.usage_slice_totals(ORG, after, upto, since=at, before=at, ch=ch)
 
 
+def _many() -> list[str]:
+    """1,100 names of 64 characters: more than one bound parameter carries
+    (`ch_params.FIELD_BYTES`), so a statement binds them in two."""
+    return [f"m{i:063d}" for i in range(1100)]
+
+
 async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every reader of the admin store, by its signature: as an operator and as any other
+    caller, over one org and over an org list that needs two parameters, with no hidden
+    pair and with a pair list that needs two parameters, and `fleet_cost` in each
+    grouping. The combination holds a flag for each list, not its names: a drive's error
+    line prints the combination whole."""
     import inspect
 
     from server.insights.store import admin as admin_repo
 
     org = ORG if c["scoped"] else None
+    orgs = _many() if c["orgs"] == "two_parameters" else [ORG]
+    hidden = [(ORG, name) for name in _many()] if c["hidden"] == "two_parameters" else []
     for name, fn in inspect.getmembers(admin_repo, inspect.iscoroutinefunction):
-        if name.startswith("_") or name in ("list_loom_tables", "budget_violations"):
+        if name.startswith("_") or name == "list_loom_tables":
             continue
         sig = inspect.signature(fn)
         kwargs: dict[str, Any] = {}
@@ -217,11 +242,15 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
                 if pname in ("org", "namespace") and org is not None:
                     kwargs[pname] = org if pname == "org" else NS
                 elif pname == "orgs" and org is not None:
-                    kwargs[pname] = [org]
+                    kwargs[pname] = orgs
+                elif pname == "operator":
+                    kwargs[pname] = c["operator"]
+                elif pname == "hidden":
+                    kwargs[pname] = hidden
                 continue
             value: Any
             if pname == "group_by":
-                value = "agent"
+                value = c["group_by"]
             elif pname == "org":
                 value = ORG
             elif pname in ("namespace", "ns"):
@@ -251,6 +280,15 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
 _ADMIN_ROWS = rows_by_substring(
     {"system.columns": [{"name": "consumer", "n": 1}], "count()": [{"n": 1}]}
 )
+
+
+async def _restricted_sets(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The restricted or closed directory rows of the orgs a platform-admin diagnostic
+    reads: of one org, and of an org list that needs two parameters."""
+    from server.identity.app import namespace_classification
+
+    orgs = _many() if c["orgs"] == "two_parameters" else [ORG]
+    await namespace_classification.restricted_sets(orgs)
 
 
 async def _usage_credit(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -685,35 +723,115 @@ async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """A kind's record retired with its writer's row, a decision's superseded once none of
-    its rows stands, and the record a live decision writer holds; under Postgres, against
-    the live writers the authority holds (one, and none: an empty typed array) and by the
-    server's send deadline."""
+    """A kind's record retired with its writer's row and a decision's superseded once none
+    of its rows stands (under Postgres a reconcile's, against the writers whose heads the
+    authority holds: one, and none, an empty typed array, by the server's send deadline),
+    the record a live decision writer holds, each writer's active kind record, the decision
+    record versions pairs name, the decision keys of runs and the records of ids. Under
+    Postgres the heads answer, here with none, and the versions and records no head holds
+    are read from the history and the projection, with no FINAL."""
     from server.core import rmt_carry
-    from server.memory.store import pg_memory, records
+    from server.memory.app import records as record_ops
+    from server.memory.store import pg_records, records
+
+    async def _none(*_: Any, **__: Any) -> Any:
+        return []
+
+    async def _no_head(*_: Any, **__: Any) -> Any:
+        return None
+
+    async def _no_heads_by_ids(*_: Any, **__: Any) -> Any:
+        return [], {}
 
     async def _deadline(*_: Any) -> float:
         return 1_700_000_000.0
 
-    real, deadline = pg_memory.live_kind_writers, rmt_carry.measured_send_deadline
+    stubs = {
+        "live_writer_head": _no_head,
+        "heads_of_pairs": _none,
+        "current_records": _none,
+        "heads_by_ids": _no_heads_by_ids,
+        "writer_records": _none,
+    }
+    real = {name: getattr(pg_records, name) for name in stubs}
+    deadline = rmt_carry.measured_send_deadline
+    for name, stub in stubs.items():
+        setattr(pg_records, name, stub)
     rmt_carry.measured_send_deadline = _deadline  # type: ignore[assignment]
     try:
         for live in ([("k1", "a", "-", "-")], []):
-
-            async def _writers(*_: Any, live: list[Any] = live, **__: Any) -> list[Any]:
-                return live
-
-            pg_memory.live_kind_writers = _writers  # type: ignore[assignment]
             await records.tombstone_kind_records(
-                ORG, NS, ["k1"], schema="hypothesis", version=7, ch=ch
+                ORG, NS, ["k1"], schema="hypothesis", version=7, ch=ch, live=live
             )
             await records.tombstone_kind_records(
-                ORG, NS, ["k1"], schema="decision", version=7, ch=ch, status="superseded"
+                ORG, NS, ["k1"], schema="decision", version=7, ch=ch, status="superseded", live=live
             )
-            await records.live_writer_record(ORG, NS, "k1", ch=ch)
+        await records.live_writer_record(ORG, NS, "k1", ch=ch)
+        await records.active_kind_records(ORG, NS, "hypothesis", [("k1", "a", "-", "-")], ch=ch)
+        await records.decision_record_versions(ORG, NS, [("decision:k", _RECORD_ID)], ch=ch)
+        await records.run_decision_keys(ORG, NS, ["r1"], per_run=50, ch=ch)
+        await record_ops._records_by_ids(ORG, NS, [_RECORD_ID], schema_name="vendor")
     finally:
-        pg_memory.live_kind_writers = real  # type: ignore[assignment]
+        for name, f in real.items():
+            setattr(pg_records, name, f)
         rmt_carry.measured_send_deadline = deadline  # type: ignore[assignment]
+
+
+_RECORD_ID = "00000000-0000-4000-8000-000000000002"
+# A field row names a record, so the states read follows, and a record with no key its
+# field states read.
+_KIND_RECORD_ROWS = rows_by_substring(
+    {
+        "AND memory_key = '' AND record_id IN": [
+            {
+                "rid": _RECORD_ID,
+                "memory_key": "",
+                "mid": "",
+                "record_json": "{}",
+                "status": "active",
+                "valid_at": None,
+                "valid_to": None,
+                "updated_at": datetime(2026, 1, 1),
+            }
+        ],
+        "FROM loom.memory_record_fields": [
+            {"rec": _RECORD_ID, "rid": "r1", "field_name": "f", "value_state": "value"}
+        ],
+    }
+)
+
+
+async def _records_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The first boot's copy of the keyed records' heads and of their field rows into
+    Postgres, from the start and past a page's last key: the next keys with no FINAL,
+    then the page's rows FINAL; and the reconcile's reads after a restore."""
+    from server.memory.store import records_copy
+
+    await records_copy.copy_heads_page(None, ch=ch)
+    await records_copy.copy_heads_page((ORG, NS, "vendor", "k1"), ch=ch)
+    await records_copy.copy_fields_page(None, ch=ch)
+    await records_copy.copy_fields_page((ORG, NS, "vendor", "rating", _RECORD_ID), ch=ch)
+    await records_copy.projection_keys_since(datetime(2026, 1, 1), ch=ch)
+    await records_copy.projection_of_keys(ORG, NS, [("vendor", "k1")], ch=ch)
+
+
+# Each first read answers one key, so the page's FINAL read follows.
+_RECORDS_COPY_ROWS = rows_by_substring(
+    {
+        "SELECT org, namespace, schema_name, memory_key FROM": [
+            {"org": ORG, "namespace": NS, "schema_name": "vendor", "memory_key": "k1"}
+        ],
+        "SELECT org, namespace, schema_name, field_name, record_id FROM": [
+            {
+                "org": ORG,
+                "namespace": NS,
+                "schema_name": "vendor",
+                "field_name": "rating",
+                "record_id": _RECORD_ID,
+            }
+        ],
+    }
+)
 
 
 # One experiment record holding the assessment id read.
@@ -785,6 +903,9 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await queue.page(("", ""), ch=ch)
     await queue.pending(item, ch=ch)
+    # The copy freshness read: the sources whose switch to mirrored still waits for the
+    # retirement it queued in their namespace, several namespaces in one statement.
+    await queue.switched_in(ORG, [NS, "team-ops"], limit=10_001, ch=ch)
     await queue.write(item, pending=True, ch=ch)
     await queue.write(item, pending=False, ch=ch)
     # An assigned source's copies, by the key range its id names: one page of addresses,
@@ -797,6 +918,12 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     # statement, grouped by the source id each address names.
     await sources.count_copies_by_source(
         ORG, NS, [item.source_id, "00000000-0000-0000-0000-000000000002"], ch=ch
+    )
+    # A mirrored source's copies whose access list is past each source's own cutoff, in
+    # the namespace's mirror: several sources in one statement.
+    cut = datetime(2026, 1, 1, tzinfo=UTC)
+    await sources.count_stale_lists(
+        ORG, item.home, {item.source_id: cut, "00000000-0000-0000-0000-000000000002": cut}, ch=ch
     )
     # The copies of the documents a turn names: at most 500 addresses, each a point of
     # the documents' sort key inside (org, namespace) and a granule of the chunks',
@@ -951,6 +1078,14 @@ def cases() -> list[Case]:
             "server.memory.store.records",
             _kind_records,
             {"storage_authority": ("clickhouse", "postgres")},
+            rows=_KIND_RECORD_ROWS,
+        ),
+        Case(
+            "workers.records_copy",
+            "server.memory.store.records",
+            _records_copy,
+            {},
+            rows=_RECORDS_COPY_ROWS,
         ),
         Case(
             "workers.assessed_fields",
@@ -1084,7 +1219,19 @@ def cases() -> list[Case]:
             "admin_repo.readers",
             "server.insights.store.admin",
             _admin_readers,
-            {"scoped": (False, True)},
+            {
+                "scoped": (False, True),
+                "operator": (False, True),
+                "orgs": ("one", "two_parameters"),
+                "hidden": ("none", "two_parameters"),
+                "group_by": ("namespace", "agent", "org"),
+            },
             rows=_ADMIN_ROWS,
+        ),
+        Case(
+            "namespace_classification.restricted_sets",
+            "server.identity.app.namespace_classification",
+            _restricted_sets,
+            {"orgs": ("one", "two_parameters")},
         ),
     ]

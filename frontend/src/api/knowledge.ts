@@ -6,6 +6,7 @@ import type { Coverage, Identity, KnowledgeInspection, RequestOpts } from "../ap
 import type { Draft, OpenDraft } from "./documentDrafts";
 import { ApiError } from "../lib/errors";
 import type { Locator } from "../lib/locator";
+import type { HitLifecycle } from "../lib/sourceArchive";
 
 /** POST a file's bytes as the body (`/v1/knowledge.upload?...`), parsed as JSON. Pass a
  *  `signal` for a large file: without one the call is bounded like any other. */
@@ -869,6 +870,9 @@ export interface KnowledgeDocument {
   properties?: Record<string, string> | null;
   /** With `include_hidden`: each passage the original hid, with its offsets in `content`. */
   hidden_passages?: HiddenPassage[];
+  /** How many bidirectional control characters `content` holds, which can make text read
+   *  in another order than it displays; absent at 0 and from an older server. */
+  bidi_controls?: number;
   /** To a writer of its namespace, every author's drafts of the document from the last 30
    *  days, open first, without their text; null to another reader. */
   drafts?: Draft[] | null;
@@ -1179,7 +1183,14 @@ export interface KnowledgeHit {
   /** How the passage may be used. `freshness.source` is `not_syncing` for a copy whose
    *  source needs a person, failed its last turn or was verified by nobody for over a
    *  day; a server older than the field sends none. */
-  use_guidance?: { next_step: string; reasons: string[]; freshness?: { source?: string } } | null;
+  use_guidance?: {
+    next_step: string;
+    reasons: string[];
+    freshness?: { source?: string };
+    /** `archived` for a passage of an archived source or place, with its date and the
+     *  replacements the caller can read. */
+    lifecycle?: HitLifecycle;
+  } | null;
   // The passage's document; a server older than these fields sends none.
   /** Its title; "" when it has none. */
   title?: string;
@@ -1320,8 +1331,8 @@ export interface LiveSourceRef {
 }
 
 /** What happened to one named source, in the server's words: `status` is `searched`,
- *  `skipped`, `unavailable`, `cut_off` or `not_found`, and `reason` says why it was
- *  skipped or cut off. A later server may send another word. */
+ *  `skipped`, `unavailable`, `rate_limited`, `cut_off` or `not_found`, and `reason`
+ *  says why it was skipped or cut off. A later server may send another word. */
 export interface LiveSourceOutcome extends LiveSourceRef {
   status: string;
   /** How many of the section's `results` came from this source. */

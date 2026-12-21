@@ -12,7 +12,7 @@ from server.knowledge.app.source_corpus import LostCorpus
 from server.memory.api.models_search import MemorySearchOutput
 from server.memory.app.loom_search import fanout
 from server.memory.app.loom_search.answer_first import Lead
-from tests.unit._search_plan import NO_DEADLINE, search_plan, turns_found
+from tests.unit._search_plan import NO_DEADLINE, knowledge_plan, search_plan, turns_found
 
 
 def hit(uri, score):
@@ -220,6 +220,8 @@ async def test_a_wider_ranking_over_a_sample_leaves_the_section_incomplete():
         asked.append(k)
         return wider
 
-    section, lexical, _ = await fanout._filtered_knowledge(first, widen, "support-bot", 2)
+    section, lexical, *_ = await fanout._filtered_knowledge(
+        first, widen, knowledge_plan("support-bot"), 2
+    )
     assert asked and [h["source_uri"] for h in section["results"]] == ["a", "b"]
     assert lexical == "capped" and "_lexical" not in section

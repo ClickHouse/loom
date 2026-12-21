@@ -9,9 +9,9 @@ kind's listing is proven per person.
 
 The contract is pure code with no I/O and no settings: a caller passes the bounds it
 reads. `loom knowledge source worker-capabilities` prints its eight worker words in
-contract order. No path stores a qualification report or serves by mode, so a source
-reads as its kind and its settings decide. The catalogue shows each source's mode, from
-the words its kind declares with none proven, and its clocks
+contract order. No path serves by mode, so a source reads as its kind and its settings
+decide. The catalogue shows each source's mode, from the words its spec declares and
+those a qualification proved ([qualification](#qualification)), and its clocks
 ([clocks on a card](#clocks-on-a-card)).
 
 ## Capability words
@@ -61,18 +61,103 @@ having an unreadable report. A key the parser does not know is ignored.
 
 Each word then has a state: declared, proven, when it was proven, and a reason.
 
-| Reason          | When                                                                     |
-| --------------- | ------------------------------------------------------------------------ |
-| empty           | proven, or not declared                                                  |
-| `no_report`     | the source has no report                                                 |
-| `unreadable`    | the stored report does not parse                                         |
-| `other_digest`  | the report ran against another spec digest, or the source has no digest  |
-| `not_claimed`   | the report has no result for the word, or a result that is `not_claimed` |
-| `failed:<rule>` | a result for the word failed, naming the rule it broke                   |
-| `partial`       | proven, and the kind holds the word in part (`PARTIAL_WORDS`)            |
+| Reason             | When                                                                     |
+| ------------------ | ------------------------------------------------------------------------ |
+| empty              | proven, or not declared                                                  |
+| `no_report`        | the source has no report                                                 |
+| `unreadable`       | the stored report does not parse                                         |
+| `other_digest`     | the report ran against another spec digest, or the source has no digest  |
+| `not_claimed`      | the report has no result for the word, or a result that is `not_claimed` |
+| `failed:<rule>`    | a result for the word failed, naming the rule it broke                   |
+| `partial`          | proven, and the kind holds the word in part (`PARTIAL_WORDS`)            |
+| `live_pending`     | the report for the current digest ran offline only                       |
+| `no_release_proof` | a native kind declares the word and its release does not prove it        |
 
 A word with several results is proven only when every one of them is `proven`, and any
-`failed` result fails it.
+`failed` result fails it. A namespace admin sees each word's reason on the card; any
+other reader sees whether it is declared and proven, with no reason.
+
+## Qualification
+
+A qualification runs the conformance harness of the source worker
+(`source_worker/loom_source_worker/conformance/`) over a spec: a worker's reader profile
+or [read mapping](source-mapping.md#version-2), or a native kind's adapter in CI. The
+spec claims its words in a `conformance` block and names the fixtures they are judged
+on, recorded from the upstream once before and once after a few seeded changes (epochs
+`e0` and `e1`). Each claimed word runs its criterion on a fresh reader over one epoch of
+the recording, through a fake upstream that answers only what was recorded: a request
+the fixtures do not hold fails the word `fixture_miss`.
+
+| Word                   | Holds when, on the fixtures                                                                                                                                 | Live check                                                       |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `listing`              | a walk of `e0` reads at least two pages, the first with a checkpoint; ids are unique, the same on a second walk, and are the recorded set                   | two pages, twice: unique ids, the same both times                |
+| `list_changes`         | from the last checkpoint of a walk of `e0`, the changed-since listing of `e1` names the edits, the one at the newest second included, and nothing unchanged | none                                                             |
+| `revisions`            | an unchanged document keeps its revision across the epochs, and the edited one gets another                                                                 | none                                                             |
+| `removal_evidence`     | the deleted document reads `gone` in `e1`, and under each transient fault no present document does                                                          | a lookup of a document listed now answers, and not `gone`        |
+| `complete_enumeration` | a walk of `e0` ends on a complete page naming the recorded set, and a walk whose second call fails ends on none                                             | none                                                             |
+| `document_permissions` | each recorded grant arrives as the fetched document's access list                                                                                           | none                                                             |
+| `identities`           | the identity reader lists the recorded users, groups and memberships                                                                                        | every membership names a listed user and group                   |
+| `service_auth`         | the credential is a service's and every granted scope reads as read-only                                                                                    | the live checks ran on that credential, with no person's session |
+| `live_ops`             | each recorded op's binding is read-only, its golden run ends within its deadline and its result validates against its schema                                | the golden runs, against the upstream                            |
+
+A transient failure is never evidence of a removal: `removal_evidence` injects a server
+error, a rate limit, a timeout and a refusal on the fetch, on the lookup and on a
+listing's second call, and any of them read as `gone` fails the word
+`transient_gone:<fault>`. A fault on the fetch or the lookup fails each call that names
+the document: in a segment of its path, a query value or its body over HTTP, or in a
+tool call's arguments. Live, a lookup the reader raises on, such as a rate limit,
+proves nothing either: the word fails `live:reader:<code>`. A claimed word with no
+criterion (`search`, `subscriptions`, `relations`, `facets`) fails `no_criterion`, so no
+claim lifts a mode unchecked. A criterion that raises fails its own word alone
+(`harness_error`), a word the recording holds no evidence for fails `no_fixtures`, and a
+walk of the recording that passes 10,512 pages, one for each file a recording may hold
+and one for each id its manifest may name, fails `too_many_pages`, so a reader whose
+cursors cycle through the recorded answers ends before the deadline.
+
+**The digest binding.** The `conformance` block sits inside the spec and pins its
+fixtures by `fixtures_sha256`: the SHA-256 over the sorted lines
+`<relative path>\t<SHA-256 of the file>`. So one changed fixture byte changes the spec's
+digest, and every report the old bytes proved stops applying. A fixtures directory that
+holds a symlink, is over its bounds or does not match its pin fails every claimed word
+`fixtures_<rule>`.
+
+**A worker source.** A claim from a server that lists `contract_v2` in its
+`server_features` names `qualify` on the turn while no report is stored for the assigned
+profile's digest (`first`), or while the stored one failed a word on what a later run
+may not meet (`retry`): a live check, which read the upstream as it was then, a reader's
+error, a deadline, fixtures as the worker found them mounted, or a harness that could
+not run. A criterion's verdict on the recording stands until the spec changes. Once a
+turn reported on the digest, stored or not, no turn is asked again for a day, and once
+two stored reports in a row ran out of time (`deadline` or a reader's `timeout`, offline
+or live), not again until the digest changes: a reader that waits longer between
+requests than the run's bound allows would spend that bound of a turn every day. The
+worker runs the harness on the bound profile, its fixtures and then the upstream, before
+the listing; each call of a live check is a step of the turn's upstream share, and a
+rate limit the upstream answers, a stop or a lost claim ends the turn as at any step,
+with no further live call. The turn's last commit carries the report, and the server
+stores it in the source's sync state when its `spec_digest` is the assigned digest, in
+place of the one before. The card reads the stored report fail closed:
+
+- no report, or one that does not parse, proves nothing;
+- a report for another digest proves none of its words (`other_digest`);
+- an offline report proves none (`live_pending`);
+- a `document_permissions` pass is stored as failed, `leak_probe_pending`, since the
+  worker alone never proves who may read a copy.
+
+A worker of the release before reads no `qualify` and sends no report, so the source's
+words stay unproven until the worker is upgraded.
+
+**A native kind.** A native kind runs no turn of its own, so its release proves its
+words: CI runs the same harness over each kind's recorded client fixtures
+(`tests/integration/native_conformance.py`), and `NATIVE_PROVEN`
+(`server/knowledge/domain/native_proof.py`) lists the words that run proves. The card
+shows them proven with no run time, and every other declared word unproven,
+`no_release_proof`. [Release proof](#release-proof) lists what each kind proves. A
+kind's spec digest is the SHA-256 of its declared and proven words, so a release that
+changes either is another spec.
+
+Each stored report adds one to the counter `loom.source.qualification` a word, by stage,
+word and outcome ([telemetry](../features/observability/telemetry.md)).
 
 ## Terms
 
@@ -182,6 +267,46 @@ compares that time with its own, so the incident starts on time between refreshe
 removed source, or a source of a deactivated namespace, raises none: no pass refreshes
 it, and its last clocks row stays until the table's TTL.
 
+### Card examples
+
+A card's examples are the questions its admin says the source answers, each with the
+facet tags it filters by and the fields it relies on
+([card examples](../features/knowledge.md#card-examples-and-field-checks)).
+`catalog_probe.run` searches each example the card shows over the source's copies as a
+viewer of the namespace in no group, so it proves what any reader finds and nothing a
+mirror's access lists keep to their readers; its results index the shown list, so an
+example the lint now catches is neither run nor shown. It calls the search past the
+transport, so it passes the namespace's gate itself first: a collection admits only
+through grants and a restricted namespace only through a grant of the reader's own, and
+the probe holds none, so there every example is `unknown`. It takes no lease: it writes
+only its probe row in the source's namespace, and of two runs at once the newest row is
+read. The update that changes the examples starts a run without waiting for it; the
+catalogue leg's probe lane runs the examples again when the probe row was made for other
+examples (it names their digest) or is a day old, one card at a time beside the retags. A
+run that could not search an example, or whose search found nothing while it noted a part
+it could not read (a mirror's unread evidence), records it as `unknown`, which flags
+nothing, so an embedder or evidence outage raises no incident. A failed check of a
+mirror's candidates is noted for no reader, so that the answer says nothing of what
+matched, and the probe reads it as any reader does: `no_hit`.
+
+A source's fields come from the server, not from its worker. At the end of a full
+listing that completed (a worker's `done` commit of a whole listing, or a native turn
+that was full, complete and `ok`), `catalog_probe.record_fields` starts a task that reads
+the distinct tag prefixes of the source's live copies and keeps them in its fields row,
+so neither the commit's answer nor the sync turn waits for the read. After such a
+listing those copies are the documents it listed, the unchanged ones a worker did not
+send included, so a field only unchanged documents carry is never flagged as missing.
+An example field outside that set is missing. When it changes the verdict, or the last
+probe flags the card, the examples run again, so a card flagged before its source's
+first listing clears once that listing ends. A mirrored source's fields are not read:
+the governance figures are public and nothing of a mirror leaves it.
+
+A probe row that flags its card is an `ops.incidents` incident of kind `source_contract`
+with reason `card_probe_failing`, in the same statement as `deletion_lag`
+(`catalog_store.contract_incidents`), and each governance pass publishes the count of
+active sources whose newest probe row flags their card as
+`loom.catalog.cards_probe_failing`, which the alert `LoomCatalogCardProbeFailing` reads.
+
 ## Native kinds
 
 Each native kind declares a fixed set of words (`NATIVE_WORDS`). A word it holds in
@@ -200,6 +325,46 @@ from the content clock's bound.
 
 The `slack` row is a private channel's. A public channel's items are namespace-wide, so
 it needs no `document_permissions`.
+
+### Release proof
+
+Each adapter in `tests/integration/native_conformance.py` reads through the calls its
+kind's sync makes, replaying `tests/fixtures/native_conformance/<kind>/`. A kind whose
+sync reads its whole listing in one call is listed in pages of two. The `repository`
+adapter replays the documents leg's git reads (`head_sha`, `ls_tree_blobs`,
+`show_file`) as calls by those names. A word no adapter proves stays unproven on every
+card:
+
+- `identities` and `live_ops`: no adapter records an identity reader or a live
+  operation.
+- `service_auth`: no recording holds the granted scopes, from which the criterion reads
+  a read-only credential.
+- `subscriptions`: the word has no criterion.
+
+| Kind         | Proven                                                                             | Also unproven                                                               |
+| ------------ | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `gdrive`     | `listing`, `list_changes`, `revisions`, `removal_evidence`, `document_permissions` | `complete_enumeration`                                                      |
+| `linear`     | `listing`, `revisions`, `removal_evidence`                                         | `list_changes`, `complete_enumeration`, `document_permissions`              |
+| `notion`     | `listing`, `list_changes`, `revisions`, `removal_evidence`                         | —                                                                           |
+| `repository` | `listing`, `revisions`, `complete_enumeration`                                     | `list_changes`, `removal_evidence`                                          |
+| `slack`      | `listing`, `removal_evidence`                                                      | `revisions`, `list_changes`, `complete_enumeration`, `document_permissions` |
+
+Why each of those stays unproven:
+
+- `complete_enumeration`: the `gdrive`, `linear` and `notion` syncs retire a document
+  that a whole listing misses only when its lookup reads it gone, so their adapters end
+  no listing complete. The `slack` history may end above the channel's older messages.
+- `list_changes`: every `linear` turn reads each project's whole list, and the
+  `repository` leg compares the head's whole tree with the stored documents. The
+  `slack` history lists a thread by its first message, so the sync finds a reply to an
+  older thread by reading that thread again.
+- `removal_evidence` (`repository`): the leg looks up no single path. It retires a path
+  that the head's tree no longer selects.
+- `revisions` (`slack`): a thread's revision is its newest reply's time, so an edit
+  keeps it. The sync reads an edited thread again by the edit's time.
+- `document_permissions`: the `linear` adapter reads no permission list. The `slack`
+  sync removes the copies of a channel that turns private, so no `slack` copy carries
+  an access list.
 
 ## Person listing
 
@@ -382,11 +547,19 @@ A result reads `proven`, `failed: <probe> (<rule>)` or `not run`, and enumeratio
   `judge_set`, `walk`, `Replay`, `content_digest`.
 - `server/knowledge/app/catalog_stats.py`: `bounds_for`, `clocks_of`, `refresh`; and
   `server/knowledge/app/catalog.py`: the card's mode and clocks.
+- `server/knowledge/app/conformance.py`: `qualify_due`, `recorded`, `spec_digest`,
+  `capabilities_for`; `server/knowledge/domain/native_proof.py`: `NATIVE_PROVEN`,
+  `native_digest`.
+- `source_worker/loom_source_worker/conformance/`: `spec.Conformance`,
+  `fixtures.load_fixtures`, `fixtures.fixtures_digest`, `fake_upstream.Recorded`,
+  `criteria.CRITERIA`, `harness.qualify`, and the `qualify` command (`cli.py`).
 
 ## Invariants
 
-- A word is proven only by a report for the source's current spec digest; a declared
-  word alone proves nothing.
+- A word is proven only by a live report for the source's current spec digest, or for
+  a native kind by its release; a declared word alone proves nothing.
+- A transient upstream failure never reads as a removal
+  (`tests/unit/test_transient_never_gone.py`).
 - The computed mode ranks at or below each of the three ceilings and sits on a provable
   rung.
 - An admin tightens terms and bounds and never loosens them.

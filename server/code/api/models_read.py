@@ -10,12 +10,12 @@ from server.code.api.models_common import _CodeIdentity, _LessonsOut, _ResultLes
 from server.code.domain.bundle import (
     DEFAULT_BUDGET,
     HTTP_MAX,
-    MCP_EFFECTIVE_MAX,
     MCP_FILL,
     MCP_MAX,
     MIN_BUDGET,
 )
 from server.code.domain.units import TOKENIZER_NOTE
+from server.operations.reply_shape import ReplyChars
 
 # not a setting: the request schema publishes this string length.
 CODE_READ_RANGE_TEXT_MAX_CHARS = 1024
@@ -36,7 +36,7 @@ class CodeReadRangeInput(BaseModel):
     end_line: _SourceLine | None = None
 
 
-class CodeReadInput(_CodeIdentity, _ResultLessons):
+class CodeReadInput(_CodeIdentity, _ResultLessons, ReplyChars):
     # Inclusive one-based ranges as path:start-end strings, objects with path and line
     # bounds, or [start, end] pairs sharing the top-level path.
     ranges: (
@@ -63,7 +63,7 @@ class CodeReadInput(_CodeIdentity, _ResultLessons):
         le=HTTP_MAX,
         description=(
             f"Bundle cap in estimated tokens: default {DEFAULT_BUDGET}; over MCP at most "
-            f"{MCP_MAX}, filled to {MCP_FILL:.0%} and never over {MCP_EFFECTIVE_MAX}."
+            f"{MCP_MAX} and the reply budget, filled to {MCP_FILL:.0%}."
         ),
     )
     count_only: bool = Field(

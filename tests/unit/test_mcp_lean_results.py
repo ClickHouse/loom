@@ -8,14 +8,16 @@ import inspect
 import json
 import re
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
+import jsonschema
 import pytest
 
 from server.core.invisible_chars import json_literal
 from server.core.read_envelope import Coverage, LegCoverage, finish_coverage
 from server.memory.api.models_loom_search import SearchOutput
-from server.memory.domain.use_guidance import guidance_for_row
+from server.memory.domain.use_guidance import document_guidance, guidance_for_row, with_lifecycle
 from server.operations import read_projection
 from server.transport import mcp_call, mcp_outcome, mcp_tools
 from server.transport.lean_results import (
@@ -25,7 +27,6 @@ from server.transport.lean_results import (
     lean_result,
     lean_search_result,
 )
-from server.transport.mcp_runs import caller_session
 from tests.unit._search_plan import SEARCHED
 
 # A representative loom_search payload, cut down: two fact hits, one episodic chunk, the reader paragraph, the
@@ -259,16 +260,23 @@ def test_both_return_sites_go_through_the_trim() -> None:
     assert "mcp_op_result(" in body, "success return (lean_result inside)"
     assert "lean_result(" in body, "idempotent replay"
     assert re.search(
-        r"lean_search_result\(\s*payload,\s*arguments,\s*namespace,\s*why_note,?\s*\)",
+        r"lean_search_result\(\s*payload,\s*arguments,\s*namespace,\s*why_note\b",
         inspect.getsource(mcp_tools),
     )
 
 
 def _served(
-    monkeypatch: pytest.MonkeyPatch, op_name: str, arguments: dict[str, Any], result: Any
+    monkeypatch: pytest.MonkeyPatch,
+    op_name: str,
+    arguments: dict[str, Any],
+    result: Any,
+    *,
+    toolset: str | None = None,
+    schema_profile: str | None = None,
 ) -> dict[str, Any]:
     """The `tools/call` result an admitted call of `op_name` answers with for `result`,
-    its post-handler rows not written."""
+    its post-handler rows not written, on a connection to `?toolset=` and
+    `?schema_profile=` (the deployment's defaults with None)."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import gates, post_rows
 
@@ -280,8 +288,22 @@ def _served(
     org, namespace = arguments["org"], arguments["namespace"]
     target = gates.authz_target(op, org=org, namespace=namespace, auth=None)
     call = mcp_call._AdmittedCall(
-        1, op, op.input_model(**arguments), arguments, None, "req-1", "", namespace, org, target
+        1,
+        op,
+        op.input_model(**arguments),
+        arguments,
+        None,
+        "req-1",
+        "",
+        namespace,
+        org,
+        target,
+        toolset=toolset,
+        schema_profile=schema_profile,
     )
+    if op_name == "search.query":
+        dumped = SimpleNamespace(model_dump=lambda: copy.deepcopy(result))
+        return asyncio.run(mcp_outcome._search_answer(call, dumped))  # type: ignore[arg-type]
     reply = asyncio.run(mcp_outcome._success_response(call, result, 0, (None, None), None))
     return reply["result"]
 
@@ -312,6 +334,228 @@ def test_a_by_name_search_that_found_nothing_carries_no_request_id(
         text, structured = served(op_name, result)
         assert "request_id" not in text and "request_id" not in structured, (op_name, result)
         assert text == structured
+
+
+def _document_hit(**fields: Any) -> dict[str, Any]:
+    """A `knowledge.search` hit as the op answers it, its evidence at the documented
+    defaults, read by a chat's two passages."""
+    authors = [
+        {
+            "name": "Ana Lima",
+            "at": "2026-12-03T14:04:00+00:00",
+            "permalink": "https://c.example.com/1",
+        },
+        {
+            "name": "Ana Lima",
+            "at": "2026-12-03T14:09:00+00:00",
+            "permalink": "https://c.example.com/2",
+        },
+    ]
+    return {
+        "ref": "doc:791bbcee2c17d2f6cfc37911",
+        "created_at": None,
+        "authority": "unrated",
+        "evidence": "discovery",
+        "matched_by": ["meaning"],
+        "text_range": {"char_start": 18, "char_end": 94, "line_start": 3, "line_end": 6},
+        "rerank_score": None,
+        "ranked_by": "fusion",
+        "next": {
+            "op": "knowledge.get",
+            "arguments": {"source_uri": "doc://a", "namespace": "team"},
+        },
+        "source_uri": "doc://a",
+        "namespace": "team",
+        "content": "Monitor: disk usage high. Ana Lima: on it.",
+        "locator": {"authors": authors, "authors_total": 2},
+        "noise": False,
+        **fields,
+    }
+
+
+def test_a_by_name_document_search_leaves_out_default_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `knowledge.search` hit called by name over MCP renders a value equal to
+    its documented default, the read of its own whole document, a `discussion` value at
+    its default or the hit's title; a `next` that reads the document at another time
+    stays, named as the connection calls it. HTTP's body keeps every field, each
+    passage's author and the whole `discussion` included."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.arg_check import response_body
+
+    turn = {"turn_id": 1, "speaker": "Ana Lima", "said_at": "2026-12-03T14:04:00Z"}
+    turn |= {"char_start": 0, "char_end": 25}
+    discussion = {
+        "kind": "chat",
+        "title": "#ops",
+        "recording_files": 0,
+        "time_precision": "turn",
+        "confidence_available": False,
+        "turns": [{**turn, "recording_file": 0}],
+        "turn_count": 2,
+        "speakers": ["Ana Lima"],
+        "turns_truncated": False,
+    }
+    past = {"source_uri": "doc://a", "namespace": "team", "known_as_of": "2026-01-01T00:00:00Z"}
+    hits = [
+        _document_hit(title="#ops", discussion=discussion),
+        _document_hit(next={"op": "knowledge.get", "arguments": past}),
+    ]
+    result = {"results": hits, "embedding_model": "m"}
+    arguments = {"org": "acme", "namespace": "team", "query": "disk"}
+    answer = _served(
+        monkeypatch, "knowledge.search", arguments, copy.deepcopy(result), toolset="core"
+    )
+    today, then = answer["structuredContent"]["results"]
+    for key in ("authority", "evidence", "ranked_by", "noise", "created_at", "rerank_score"):
+        assert key not in today, key
+    assert "next" not in today
+    assert today["locator"] == {"authors": ["Ana Lima"], "authors_total": 2}
+    assert today["discussion"] == {
+        "kind": "chat",
+        "time_precision": "turn",
+        "turns": [turn],
+        "turn_count": 2,
+        "speakers": ["Ana Lima"],
+    }
+    assert today["ref"] and today["matched_by"] == ["meaning"] and today["text_range"]
+    assert then["next"] == {
+        "tool": "loom_op",
+        "arguments": {"op": "knowledge.get", "arguments": past},
+    }
+    assert json.loads(answer["content"][0]["text"]) == answer["structuredContent"]
+    explained = _served(
+        monkeypatch, "knowledge.search", {**arguments, "explain": True}, copy.deepcopy(result)
+    )
+    assert explained["structuredContent"]["results"][0]["authority"] == "unrated"
+
+    http = response_body(OPERATIONS_BY_NAME["knowledge.search"], arguments, copy.deepcopy(result))
+    assert http["results"] == hits
+
+
+@pytest.mark.parametrize("schema_profile", ["compact", "plugin"])
+def test_a_compact_listing_keeps_the_default_next(
+    monkeypatch: pytest.MonkeyPatch, schema_profile: str
+) -> None:
+    """Fails when a document hit on a connection whose `loom_search` description stops at
+    its first paragraph, before the rule that a hit without `next` is read whole by its
+    address, leaves out that read: there the hit keeps its `next`, named as the
+    connection calls it, through `loom_search` and by name. The default profile leaves
+    it out."""
+    listing = asyncio.run(mcp_tools._tools_descriptor(schema_profile=schema_profile))
+    described = next(d["description"] for d in listing if d["name"] == "loom_search")
+    assert "source_uri" not in described
+    arguments = {"org": "acme", "namespace": "team", "query": "disk"}
+    found = {"results": [_document_hit()], "embedding_model": "m"}
+    searched = {**copy.deepcopy(PAYLOAD), "knowledge": {"results": [_document_hit()]}}
+    read = {"source_uri": "doc://a", "namespace": "team"}
+    call = {"tool": "loom_op", "arguments": {"op": "knowledge.get", "arguments": read}}
+    for profile in (schema_profile, None):
+        by_name = _served(
+            monkeypatch,
+            "knowledge.search",
+            arguments,
+            copy.deepcopy(found),
+            toolset="core",
+            schema_profile=profile,
+        )
+        search = _served(
+            monkeypatch, "search.query", arguments, searched, toolset="core", schema_profile=profile
+        )
+        hits = [by_name["structuredContent"]["results"][0]]
+        hits.append(search["structuredContent"]["knowledge"]["results"][0])
+        assert all("authority" not in hit for hit in hits)
+        assert [hit.get("next") for hit in hits] == [call if profile else None] * 2
+
+
+def test_a_task_brief_is_served_as_its_poster_wrote_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when an MCP `task.pull` rewrites, drops or fails on JSON a poster wrote in a
+    task's brief: a `next` naming an op no build serves, a list where an op name goes and
+    a real op's call stay as written, as HTTP serves them."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.arg_check import response_body
+
+    brief = {
+        "next": {"op": "deploy"},
+        "steps": [
+            {"next": {"op": ["x"]}},
+            {"next": {"op": "knowledge.get", "arguments": {"source_uri": "doc://a"}}},
+        ],
+    }
+    at = datetime(2026, 12, 3, 14, 4, tzinfo=UTC)
+    task = {
+        "task_id": "t-1",
+        "org": "acme",
+        "inbox": "ops",
+        "namespace": "team",
+        "kind": "review",
+        "priority": 1,
+        "disclosure": "internal",
+        "status": "in_progress",
+        "title": "Check the rota",
+        "brief": brief,
+        "from_agent": "planner",
+        "created_at": at,
+        "updated_at": at,
+        "version": 1,
+    }
+    op = OPERATIONS_BY_NAME["task.pull"]
+    pulled = {"tasks": [task], "waited_ms": 0, "backend": "clickhouse"}
+    arguments = {"org": "acme", "namespace": "team", "inbox": "ops"}
+    answer = _served(monkeypatch, "task.pull", arguments, op.output_model(**pulled))
+    assert answer["isError"] is False
+    assert answer["structuredContent"]["tasks"][0]["brief"] == brief
+    assert response_body(op, arguments, op.output_model(**pulled))["tasks"][0]["brief"] == brief
+
+
+# The keys whose MCP shape the full profile's `outputSchema` declares in place of the
+# model's (`mcp_schemas._leaf_served_shape`): a continuation and a hit's lifecycle.
+_SERVED_SHAPE_KEYS = frozenset({"next", "next_live", "lifecycle"})
+
+
+def _served_shape_errors(tool: str, reply: dict[str, Any]) -> list[str]:
+    """Where `reply` breaks the `outputSchema` that `tool` declares on `?toolset=all` and
+    `?schema_profile=full`, at a continuation or a lifecycle. A required value the lean
+    pass drops elsewhere (`embedding_model`, an empty list) breaks it too, and is not
+    counted here."""
+    listing = asyncio.run(mcp_tools._tools_descriptor(schema_profile="full", toolset="all"))
+    schema = next(d["outputSchema"] for d in listing if d["name"] == tool)
+    errors = jsonschema.Draft202012Validator(schema).iter_errors(reply)
+    return [
+        f"{list(e.absolute_path)}: {e.message}"
+        for e in errors
+        if _SERVED_SHAPE_KEYS & {str(part) for part in e.absolute_path}
+    ]
+
+
+@pytest.mark.parametrize("tool", ["loom_knowledge_search", "loom_search"])
+def test_the_full_profile_declares_the_continuations_and_lifecycle_it_serves(
+    monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    """Fails when a document search reply on `?schema_profile=full` holds a continuation
+    or a lifecycle its declared `outputSchema` refuses: a continuation named as the
+    connection calls it, `{tool, arguments}`, or a lifecycle without the `current`
+    status the lean pass leaves out. A client that checks `structuredContent` against
+    the schema would refuse the reply."""
+    current = with_lifecycle(document_guidance("imported", "fresh"), "current", None, [])
+    guidance = current.model_dump(mode="json")
+    past = {"source_uri": "doc://a", "namespace": "team", "known_as_of": "2026-01-01T00:00:00Z"}
+    hits = [
+        _document_hit(use_guidance=guidance),
+        _document_hit(use_guidance=guidance, next={"op": "knowledge.get", "arguments": past}),
+    ]
+    arguments = {"org": "acme", "namespace": "team", "query": "disk"}
+    if tool == "loom_search":
+        op, result = "search.query", {**copy.deepcopy(PAYLOAD), "knowledge": {"results": hits}}
+    else:
+        op, result = "knowledge.search", {"results": hits, "embedding_model": "m"}
+    reply = _served(monkeypatch, op, arguments, result, toolset="all", schema_profile="full")
+    structured = reply["structuredContent"]
+    served = structured["knowledge" if tool == "loom_search" else "results"]
+    served = served["results"] if tool == "loom_search" else served
+    assert "tool" in served[1]["next"] and "status" not in served[0]["use_guidance"]["lifecycle"]
+    assert _served_shape_errors(tool, structured) == []
 
 
 def test_a_definition_never_carries_the_compiler_tiers_placeholder_signature() -> None:
@@ -659,16 +903,14 @@ def test_search_text_starts_with_coverage_sentence() -> None:
     sentence, which names the namespace and that only it was searched; with no time
     field it starts with the sentence of the legs searched, then the count line."""
     full = _past_search()
-    answer = mcp_tools.search_answer(
-        copy.deepcopy(full), {"query": "plan"}, "team", caller_session(None, "")
-    )
+    answer = mcp_tools.search_answer(copy.deepcopy(full), {"query": "plan"}, "team")
     text = answer["content"][0]["text"]
     summary = full["coverage"]["summary"]
     assert text.startswith(summary) and "namespace team" in summary
     assert "Only this namespace was searched." in summary
     assert answer["structuredContent"]["coverage"] == full["coverage"]
     today = SearchOutput(coverage=_searched_memory()).model_dump(mode="json")
-    answer = mcp_tools.search_answer(today, {"query": "plan"}, "team", caller_session(None, ""))
+    answer = mcp_tools.search_answer(today, {"query": "plan"}, "team")
     first, second = answer["content"][0]["text"].splitlines()[:2]
     assert first == "Searched memory. An empty result is not evidence of absence."
     assert second.startswith("loom_search 'plan':")

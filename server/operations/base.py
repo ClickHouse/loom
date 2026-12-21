@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from pydantic import BaseModel
 from pydantic.config import JsonDict
@@ -17,6 +17,9 @@ from pydantic.config import JsonDict
 from server.core.admission import Criticality
 from server.operations.wildcard_namespace import ADMITTED
 from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
+
+if TYPE_CHECKING:
+    from server.operations.reply_shape import ReplyShape
 
 
 class Role(IntEnum):
@@ -70,6 +73,21 @@ MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
 # whose input holds one is served over MCP (tests/unit/test_mcp_credential_ops_hidden.py).
 # The marker changes neither validation nor what the HTTP schema means.
 CREDENTIAL: JsonDict = {"x-loom-credential": True}
+
+
+class _ExampleHidden:
+    def __repr__(self) -> str:
+        return "EXAMPLE_HIDDEN"
+
+
+# An input field whose value the example of a refused call does not repeat: the example
+# shows `…` there (`server.transport.arg_feedback.masked`). Written
+# `Annotated[T, EXAMPLE_HIDDEN]` and read by identity from the field's metadata, so the
+# mark changes neither validation nor the schema. An optional field writes
+# `Annotated[T | None, EXAMPLE_HIDDEN]` and a list field
+# `Annotated[list[T], EXAMPLE_HIDDEN]`: a mark inside a union or on a list's items is
+# not in the metadata.
+EXAMPLE_HIDDEN = _ExampleHidden()
 
 # The `client_timeout_s` of an op that, under the Postgres storage authority, first
 # waits until no process can still be copying what it removes into ClickHouse
@@ -196,6 +214,10 @@ class Operation:
     # handler can take where that outlasts the default: `PUBLISHER_WAIT_TIMEOUT_S` for an
     # op that waits out publishers.
     client_timeout_s: int = 0
+    # How the transport cuts the reply to its reply budget; None: a read op's reply is cut
+    # in its largest top-level list or longest top-level text, found on the reply
+    # (`server.transport.reply_budget.DEFAULT_SHAPE`), and any other op's is not cut.
+    reply_shape: ReplyShape | None = None
     # How this op's requests are shed when the process is near its request limit
     # (server/core/admission.py): batch past admission_share_batch of the pool,
     # background past admission_share_background, interactive only when it is full.

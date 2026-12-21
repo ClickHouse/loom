@@ -33,15 +33,18 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
+from contextlib import nullcontext
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg
+from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.memory.domain.code_change import UNLINKED
 from server.memory.domain.search_types import RowKey, hit_row_key
+from server.memory.store.sql import read_your_writes_enabled
 from server.observability import degradations
 from server.settings import settings
 
@@ -50,6 +53,12 @@ if TYPE_CHECKING:
 
 PAGE_PREFIX = "page/"
 PAGE_VERSION = 2
+# A parked page as `read_parked` reads it: (blob key, offset, page).
+ParkedPage = tuple[str, int, dict[str, Any]]
+# Why a page answers empty with `abstain_code` `page_expired`.
+PAGE_EXPIRED_REASON = (
+    "page handle is unknown, not yet flushed, or has expired; run the search again"
+)
 
 
 def split_tail(pool: list[Any], final: list[Any]) -> tuple[int, list[Any]]:
@@ -279,6 +288,26 @@ async def store_page(
         settings=PARK_INSERT_SETTINGS,
     )
     return key
+
+
+async def read_parked(ch: Any, org: str, namespace: str, handle: str) -> ParkedPage | None:
+    """The parked page `handle` names, read through `ch`; None when the handle is unknown,
+    not yet flushed or expired, or names a page no search serves: one parked before the
+    first page's scope was kept, which cannot prove its writer scope or its first-page
+    rows, or a `replay` page, which holds today's rows filtered by a date.
+
+    The handle was minted milliseconds ago by an insert that may not have reached this
+    replica yet: the page is read with sequential consistency, as the evidence readers
+    do, or page three of a quick walk can read "expired"."""
+    parsed = parse_handle(handle)
+    if parsed is None:
+        return None
+    blob_key, offset = parsed
+    with sequential_reads() if read_your_writes_enabled() else nullcontext():
+        payload = await load_page(ch, org=org, namespace=namespace, blob_key=blob_key)
+    if payload is None or "first_page_scope" not in payload or payload.get("replay"):
+        return None
+    return blob_key, offset, payload
 
 
 async def load_page(ch: Any, *, org: str, namespace: str, blob_key: str) -> dict[str, Any] | None:

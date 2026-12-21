@@ -67,9 +67,9 @@ DASHBOARD_REQUEST = (
 # The next step for a namespace the token may not read. A namespace that does not exist
 # is refused alike, so the step is the same for both and confirms neither.
 NAMESPACE_NEXT = (
-    "namespace.list_mine (the loom_namespace_list_mine tool, or through loom_op) lists the "
-    "namespaces this token can use: check the namespace name against it before requesting "
-    "a grant"
+    "Call namespace.list_accessible (through loom_op) to check which namespaces "
+    "this token can read and its role in each. A scoped token may have less "
+    "access than the memberships shown by namespace.list_mine"
 )
 
 
@@ -137,7 +137,7 @@ def _not_accessible_result(
                 org,
                 role,
             )
-    msg = f"{noun} {ns!r} is not in your accessible list and you don't have an active grant on it."
+    msg = not_listed
     grant = f"a grant from the dashboard {DASHBOARD_REQUEST}"
     omit = "Omit the namespace argument to use your default namespace"
     if assistant:
@@ -489,7 +489,7 @@ def _served_without_token(request: Request, error: TokenError) -> bool:
     token, so a client with a mis-templated header still works: not a person SCIM
     refuses, and not an answer token or one delegated from one (`claims_answer_token`).
     An answer's tool calls read under its viewer token for one namespace; served with no
-    token they would reach what the single user reaches, so that bearer is refused."""
+    token they would read any namespace the call names, so that bearer is refused."""
     from server.auth.answer_tokens import claims_answer_token
     from server.auth.bearer import bearer_token
     from server.auth.jwt import TokenError
@@ -564,7 +564,7 @@ async def _screen_tool_call(
         # the one the call named.
         _ledger_refusal(tool_name, auth, error_code="ORG_MISMATCH", consumer=consumer)
         msg = authz.unwielded_note(
-            f"token org {auth.org!r} != request org {quoted_name(req_org)}",
+            f"token org {quoted_name(auth.org)} != request org {quoted_name(req_org)}",
             authz.wielding_admits(auth),
             auth,
         )

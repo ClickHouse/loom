@@ -19,6 +19,8 @@ from server.identity.api.models import (
     NamespaceJoinOutput,
     NamespaceLeaveInput,
     NamespaceLeaveOutput,
+    NamespaceListAccessibleInput,
+    NamespaceListAccessibleOutput,
     NamespaceListInput,
     NamespaceListMineInput,
     NamespaceListMineOutput,
@@ -77,6 +79,8 @@ from server.identity.api.models_namespace_tune import (
     NamespaceTuneOutput,
 )
 from server.identity.api.models_worklist import NamespaceWorklistInput, NamespaceWorklistOutput
+from server.identity.app.attribution_settings import audit_subject as attribution_audit_subject
+from server.identity.app.attribution_settings import person_fields as attribution_person_fields
 from server.identity.app.namespace import (
     handle_namespace_browse,
     handle_namespace_delete,
@@ -106,6 +110,7 @@ from server.identity.app.namespace_membership import (
     handle_namespace_cancel_request,
     handle_namespace_join,
     handle_namespace_leave,
+    handle_namespace_list_accessible,
     handle_namespace_list_mine,
     handle_namespace_mark_seen,
 )
@@ -140,6 +145,8 @@ namespace_register = Operation(
     # writes, one with a write claim only a name the claim covers.
     required_role=Role.VIEWER,
     audit=True,
+    audit_subject=attribution_audit_subject,
+    person_fields=attribution_person_fields,
     skip_namespace_authz=True,
     deployment_scoped=True,  # The handler checks the namespace it names
 )
@@ -254,6 +261,19 @@ namespace_list_mine = Operation(
     # The caller's own memberships, no namespace — a scoped
     # token is gated on its best namespace role, not refused as
     # IDENTITY_INCOMPLETE.
+    deployment_scoped=True,
+)
+
+
+namespace_list_accessible = Operation(
+    name="namespace.list_accessible",
+    maturity="experimental",
+    input_model=NamespaceListAccessibleInput,
+    output_model=NamespaceListAccessibleOutput,
+    handler=handle_namespace_list_accessible,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=False,
     deployment_scoped=True,
 )
 
@@ -543,6 +563,7 @@ OPERATIONS: list[Operation] = [
     namespace_leave,
     namespace_cancel_request,
     namespace_list_mine,
+    namespace_list_accessible,
     namespace_mark_seen,
     namespace_snapshot,
     namespace_restore,

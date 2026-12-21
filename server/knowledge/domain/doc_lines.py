@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from array import array
 from bisect import bisect_left
+from collections.abc import Sequence
 
 from server.core.errors import ValidationError
 
@@ -31,6 +32,24 @@ def split_lines(text: str) -> list[str]:
     if "\r" not in text:  # one scan in C; the strip below costs about as much as the split
         return parts
     return [p[:-1] if p.endswith("\r") else p for p in parts]
+
+
+def line_feeds(text: str) -> array[int]:
+    """The offsets of `text`'s line feeds, in order, which `line_of` numbers its lines by:
+    found once for a text whose lines are numbered at many offsets."""
+    feeds = array("I")
+    at = text.find("\n")
+    while at != -1:
+        feeds.append(at)
+        at = text.find("\n", at + 1)
+    return feeds
+
+
+def line_of(feeds: Sequence[int], offset: int) -> int:
+    """The number, from 1, of the line that holds offset `offset` of a text whose line
+    feeds are at `feeds` (`line_feeds`), as `split_lines` counts lines: a line feed
+    belongs to the line it ends."""
+    return bisect_left(feeds, offset) + 1
 
 
 class LineIndex:
@@ -64,9 +83,8 @@ class LineIndex:
         return (line[:-1] if line.endswith(b"\r") else line).decode("utf-8")
 
     def line_of(self, offset: int) -> int:
-        """The number of the line that holds the byte at `offset` (a line feed belongs to
-        the line it ends)."""
-        return bisect_left(self._feeds, offset) + 1
+        """The number of the line that holds the byte at `offset` (`line_of`)."""
+        return line_of(self._feeds, offset)
 
     def end_of(self, line: int) -> int:
         """The offset of line `line`'s line feed, or the text's length for a last line
@@ -99,6 +117,8 @@ __all__ = [
     "LINES_PAST_TIME",
     "LineIndex",
     "check_range",
+    "line_feeds",
+    "line_of",
     "select_lines",
     "split_lines",
 ]

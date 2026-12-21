@@ -391,8 +391,8 @@ def test_every_read_and_write_first_checks_the_step() -> None:
 async def test_a_user_erasure_refuses_until_the_step_passed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`loom erasure-re-verify --resume` beside a booting server: the grant step fails
-    and runs again, rather than taking the user off only the invitations copied so far."""
+    """`loom erasure-re-verify --resume` beside a booting server: the invitations' step
+    fails and runs again, rather than taking the user off only the invitations copied so far."""
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(mode_steps, "_passed", set())
     asked: list[str] = []

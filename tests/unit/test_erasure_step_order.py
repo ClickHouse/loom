@@ -329,6 +329,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.knowledge_ingest_cancels"),
             (D, "loom.datasets"),
             (D, "loom.dataset_rows"),
+            (D, "loom.knowledge_held_items"),
             (L, "loom.documents"),
         ),
     ),
@@ -619,6 +620,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.knowledge_ingest_cancels"),
             (D, "loom.datasets"),
             (D, "loom.dataset_rows"),
+            (D, "loom.knowledge_held_items"),
             (U, "loom.documents"),
             (L, "loom.documents"),
             (U, "loom.documents"),  # the user's name on others' documents, as `<erased>`
@@ -628,6 +630,17 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _LIVING_DOCUMENTS_USER,
     _DISCUSSION_TURNS_USER,
     _ARCHIVE_IMPORTS_USER,
+    # The user's email aliases, then their name off the aliases they entered for others,
+    # under the org's alias lease.
+    (
+        "person_aliases.delete",
+        (
+            ("OTHER", "INSERT"),
+            (D, "loom.person_aliases"),
+            (U, "loom.person_aliases"),
+            (D, "loom._migration_lock"),
+        ),
+    ),
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
@@ -657,6 +670,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             ("OTHER", "INSERT"),
         ),
     ),
+    ("namespaces.forget_optout_adder", ()),
     ("subject_last_seen.delete", ((D, "loom.subject_last_seen"),)),
     ("tasks.delete", (("OTHER", "INSERT"), (D, "loom.task_events"), (D, "loom._migration_lock"))),
     (

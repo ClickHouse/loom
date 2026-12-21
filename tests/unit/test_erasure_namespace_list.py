@@ -3,6 +3,7 @@ table for the whole list, deleting the rows as a single-namespace erasure does."
 
 from __future__ import annotations
 
+import hashlib
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -89,8 +90,9 @@ async def test_residue_census_counts_the_whole_list() -> None:
     ch = _CensusCH()
     out = await erasure_census.residue_census("o", "namespace", ["a", "b"], ch=ch)
     assert out and all(v == 0 for v in out.values())
-    # loom.idempotency and loom.instance_transfer_orgs have no namespace column and are
-    # counted org-wide.
+    # Neither table is scoped by a namespace, so both are counted org-wide: a stored
+    # answer names one only in what it records for its replay (`row_namespace`,
+    # `handler_checks`), and `loom.instance_transfer_orgs` has no namespace column.
     org_wide = ("FROM loom.idempotency", "FROM loom.instance_transfer_orgs")
     scoped = [q for q, _ in ch.queries if not any(t in q for t in org_wide)]
     assert all("namespace IN {ns:Array(String)}" in q for q in scoped)
@@ -517,6 +519,15 @@ async def test_the_census_counts_every_row_not_only_live_ones() -> None:
 # ---------------------------------------------------------------------------
 # A re-run step finds its own pending mutation.
 # ---------------------------------------------------------------------------
+
+
+def test_a_user_mutation_tag_carries_the_full_sha256_of_the_step_and_statement() -> None:
+    with erasure_mutations.saga_scope("e-123"), erasure_mutations.step_scope("memory.retire"):
+        tag = erasure_mutations.mutation_tag(
+            "loom.memory", "DELETE", "user_id = {uid:String}", {"uid": "alice"}
+        )
+    statement = b'memory.retire\nloom.memory\nDELETE\nuser_id = {uid:String}\n{"uid": "alice"}'
+    assert tag == f"erasure:e-123:{hashlib.sha256(statement).hexdigest()}"
 
 
 async def test_inside_a_saga_the_tag_is_deterministic_and_a_pending_mutation_is_awaited_not_resubmitted(

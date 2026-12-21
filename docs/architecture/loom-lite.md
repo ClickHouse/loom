@@ -9,7 +9,8 @@ Loom Lite is the Loom server with its ClickHouse engine running inside the serve
 process, through chDB, instead of on a ClickHouse server. It is for one user on one
 machine: memory shared by every coding-agent session, a code index of their own
 repositories, and the dashboard, with no Docker and no database to run. A team runs the
-full server.
+full server. A git repository can hold its memory and restore it on another machine
+([keep memory in a git repository](../features/integrations/okf.md#keep-memory-in-a-git-repository)).
 
 `loom lite` starts it, and the `clickhouse-loom-lite` package installs it with
 everything it runs. That package is published once the chdb-core release it pins
@@ -143,15 +144,70 @@ can stop both when it receives Ctrl-C.
   a kernel without Landlock, a data directory that holds the Python it loads, a setting it
   refuses) would refuse again, so `loom lite` says once that documents are stored but not
   extracted and leaves it stopped.
+- `--port 0` serves on a free loopback port. The supervisor picks it last, as it starts
+  the server, and `lite.json` and the banner name it. A service takes a fixed port.
+  - The server binds its port at the end of its start, after the migrations, so
+    another process can take a picked port first. The server then exits, and the
+    supervisor picks another port and starts the server again while the extractor
+    runs on: three picks in all, then the start fails.
+  - A server that exits while its picked port is still free failed for a reason of
+    its own, and a named port is the caller's: neither is started again.
+- `--ready-file FILE` is for a caller that does not know the data directory or the
+  port. Once the server is ready the supervisor writes `lite.json`'s content and the
+  directory (`path`) to FILE (`0600`, replaced whole). On the way out it removes FILE
+  while FILE still names it. Each start takes a FILE of its own.
+  - Once the start holds its directory, and before any child starts, it removes a FILE
+    an earlier start left and checks that FILE's directory takes a file. From then on
+    FILE names this start or none.
+  - Until then a FILE that a killed start left still names that start. A caller removes
+    it before the start, or names a path that does not exist.
+  - A start that finds Lite already serving its directory leaves FILE alone.
+- `--stop-on-stdin-close` ties a start in the foreground to the caller that holds a
+  pipe to its standard input. Once the pipe is at its end, because the caller closed it
+  or exited in any way, a kill included, the supervisor stops as on Ctrl-C.
+  - It looks at the pipe wherever it waits: for another start on the directory, for
+    the server to become ready, and while it serves.
+  - It does not look during a model download, which finishes first, or while it stops
+    its children, so a pipe that closes after another stop request does not cut the
+    stop short.
+  - What a caller writes to the pipe is read and dropped.
+  - A caller that also held standard output takes it along: the stop notices then go
+    nowhere, and the children are stopped all the same.
+  - A start given no pipe stops when its standard input is at its end: at once on a
+    null device or a closed descriptor, and on a Windows console; on a Unix terminal,
+    at Ctrl-D.
 - On Windows the server writes its process ID to `lite.pid`. A virtual environment
   can start an intermediary whose process ID differs from the one in the health response.
   Creating `lite.stop` in the data directory requests a clean stop without a console,
   including while the supervisor waits for the server to become ready.
   The supervisor closes a pipe to each child. Each handles the closure as Ctrl-C.
 - On Unix the supervisor sends SIGTERM to both children. On all platforms it waits
-  up to 30 seconds for both children to exit, then kills any that remain. A second Ctrl-C while it stops leaves no child running, and `lite.json` is
-  removed even when the stop is cut short. A Ctrl-C while it waits for another start on
-  the directory exits with 130.
+  up to 30 seconds for both children to exit, then kills any that remain.
+  - Once the supervisor starts its children, a Ctrl-C or a termination signal is
+    recorded and interrupts nothing. The supervisor stops at its next look, within a
+    quarter second while it serves.
+  - So a child that was starting as the signal came is stopped with the other, and
+    two signals at once make one stop.
+  - Before it serves, between two looks the supervisor waits on its requests: up to
+    three health requests as the server starts, and behind the banner two settings
+    requests and one to a local model server. An ephemeral start with `--port` makes
+    one health request to that port before its first look. A health request and the
+    one to the model server wait 2 seconds for the connection and for each read of
+    the answer, a settings request 5, so a peer that keeps sending holds the
+    supervisor for as long as it does. A model server named by a host name is looked
+    up first, for as long as the system's resolver takes, and each of its addresses
+    gets the 2 seconds.
+  - A write of the supervisor's own output is one more wait. While its standard
+    output is a pipe that is full and that nobody reads, the write does not return,
+    and the stop begins when the pipe is read.
+  - A signal that comes while the children stop leaves no child running: on Unix it
+    kills them at once.
+  - A Ctrl-C or a hangup the process started out ignoring (a script's background job,
+    `nohup clickhouse-loom-lite`) stays ignored. A start through `npx` ignores
+    neither: Node resets signal handling as it starts, so a hangup stops a Lite
+    started as `nohup npx @clickhouse/loom-lite`.
+  - `lite.json` is removed even when the stop is cut short. A Ctrl-C while it waits
+    for another start on the directory exits with 130.
 - The workers run in the serving process (`LOOM_BACKGROUND_WORKERS=on`).
 - The plugins, SDKs and MCP clients connect over HTTP and MCP as they do to a server. An
   application that embeds Loom does the same: `loom.lite.start(path)` returns the URL of
@@ -164,6 +220,79 @@ can stop both when it receives Ctrl-C.
 The settings refuse what would open the directory from a second process:
 `LOOM_WEB_WORKERS` above 1, and workers in a child process
 (`LOOM_WORKERS_PROCESS=child` with `auto` workers in a deployment).
+
+### An ephemeral start
+
+`loom lite --ephemeral` is for a test, a CI job or an evaluation run that keeps
+nothing. The supervisor makes a directory (`0700`) under the system's temporary
+directory (`TMPDIR`), serves it on a free port unless `--port` names one, and removes it
+when it stops. Each start has its own directory, lock, key and port, so any number run
+side by side and none meets the Lite on `~/.loom/lite`.
+
+- The supervisor removes the directory when it stops: on Ctrl-C, on a termination
+  signal (during the model download and the server's start too), when the server exits
+  and when the start fails.
+  - An ephemeral start records a Ctrl-C or a termination signal from its first step,
+    so one interrupts neither the making of the directory nor its removal, and a
+    repeated stop request leaves no half of it.
+  - Read-only entries go with it: a clone's pack files, a Go module cache.
+- A Ctrl-C or a termination signal during the model download ends the download, which
+  can leave its unfinished `.partial` file in the model directory. A supervisor that
+  is killed removes nothing and stops no child.
+- It sends no [adoption report](../features/observability/telemetry.md) unless the
+  start is given the setting: `LOOM_ADOPTION_TELEMETRY_ENABLED` in the environment or
+  in the file `LOOM_ENV_FILE` names, or `adoption_telemetry_enabled` in the settings
+  file `LOOM_SETTINGS_FILE` names. Every new directory would count as one more
+  installation.
+- The start reads the environment and no `loom.env`: a new directory has none.
+  `LOOM_ENV_FILE` names one to read. `LOOM_CHDB_PATH` is not read.
+- `--ephemeral` goes without `--path` and `--restore-cleanup`, so it removes only a
+  directory it made, and a service is never ephemeral.
+- The local embedding model stays where every Lite reads it
+  (`LOOM_LOCAL_EMBEDDING_MODEL_DIR`, `~/.loom/models`), so only the first start on a
+  machine downloads it. A run with a home directory of its own sets that variable to a
+  directory that outlives the run, or downloads the model each time.
+- The caller reads the URL from `--ready-file`, or from the banner.
+
+`loom.lite.ephemeral()` in the Python SDK is the same start as a context manager. It
+yields the URL once Lite serves. Lite runs with `--stop-on-stdin-close`, on a pipe the
+application holds and in a session of its own:
+
+- Leaving the block closes the pipe, and the block waits until Lite has stopped and
+  removed its directory.
+- An application that ends without leaving the block (a kill, a crash) closes the
+  pipe too, so Lite stops then as well. What stays is the application's own temporary
+  directory, which holds Lite's output.
+- A process forked from the application closes its copy of the pipe, so a worker
+  that outlives the application does not keep Lite running. A forked process that
+  leaves the block stops nothing and removes nothing: Lite and its output stay the
+  application's.
+- A terminal's Ctrl-C reaches Lite as the block ends, so code in the block can use
+  Lite until then.
+- A Lite still running 60 s after the pipe closed (it downloads the model) is sent
+  a termination signal, and is killed 60 s after that. On Windows the termination is
+  a kill: the supervisor ends at once, its children stop as their pipes close, and
+  the directory stays. So does the application's temporary directory while a child
+  still holds Lite's output file open.
+- A Lite that fails while the block runs is a `RuntimeWarning` as the block ends,
+  with the end of Lite's output.
+- `uvx` runs the Lite of the SDK's release, and the newest published Lite for a
+  candidate SDK. A Lite older than these flags, whether `uvx` ran it or
+  `clickhouse-loom-lite` is installed, refuses `--ephemeral`, and
+  `loom.lite.start(port=0)` on it ends at its timeout: that Lite serves a port it does
+  not name. It stays up and holds the directory, so the next start there fails until
+  its process is stopped.
+
+```python
+import pytest
+from loom import lite
+
+
+@pytest.fixture(scope="session")
+def loom_url():
+    with lite.ephemeral() as url:
+        yield url
+```
 
 ## User service
 
@@ -210,6 +339,9 @@ to match `lite.json`, the server PID to match `/v1/health` and `/v1/health/ready
 to return 200. `service status` shows the manager state and server health.
 `service logs` prints recent output and `--follow` keeps it open.
 All three managers allow 35 seconds for the supervisor's 30-second shutdown.
+A stop that begins more than 5 seconds late, behind requests the supervisor was
+waiting on, and then waits a child's whole 30 seconds outlasts the 35, and the
+manager ends it as it ends a supervisor that hangs.
 On Windows, if the supervisor hangs, the command checks its process creation time
 before ending it. The server and extractor drain when their pipes close.
 The server holds its own lock in the service directory until it exits. The

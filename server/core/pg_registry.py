@@ -10,7 +10,10 @@ account ties from (`grants`), the org's grants generation and policy. A writer a
 the sender landed its row, as its last step (`landing`), so a ClickHouse statement that
 reads the mirror outside Loom's barrier sees it as on main (the SQL surface reads the head,
 `server.insights.app.sql_surface_pg`). A row is written whole, as an insert
-replaces it in ClickHouse: a column it leaves out takes the table's default.
+replaces it in ClickHouse: a column it leaves out takes the table's default. A row read to
+be edited and written back holds only the columns this build knows (`COLUMNS`), so the
+build serves on a later build's head and keeps the columns that build added; the mirror's
+read takes every column, which the ClickHouse table, migrated beside the head, holds.
 
 ClickHouse-only deployments never run this module's statements: each caller branches on
 `pg.enabled()`. A `landing` block runs in both modes and, with nothing written, waits on
@@ -33,7 +36,7 @@ from collections.abc import (
     Sequence,
 )
 from contextvars import ContextVar
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from server.core import (
@@ -109,6 +112,10 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("conversation_logging_set_at", "UInt64"),
     ("user_corrections", "Nullable(Bool)"),
     ("link_suggestions", "Nullable(Bool)"),
+    ("archived_on", "Nullable(Date)"),
+    ("preferred_namespaces", "Array(String)"),
+    ("archived_down_rank_factor", "Nullable(Float32)"),
+    ("attribution_opt_out", "String"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
@@ -137,6 +144,9 @@ _VERSION = "updated_at"
 _NEXT_VERSION = (
     "GREATEST(n.updated_at + interval '1 second', date_trunc('second', clock_timestamp()))"
 )
+# An erasure's rewrite: one second above the row it replaces and never the clock, so
+# `updated_at` still dates the row's last write by a writer.
+_KEPT_DATE = "n.updated_at + interval '1 second'"
 
 
 def _kind(column: str) -> str:
@@ -147,6 +157,8 @@ def _kind(column: str) -> str:
         return "seconds"
     if t == "DateTime64(3)":
         return "millis"
+    if "Date" in t:
+        return "date"
     if "Float" in t:
         return "float"
     if "UInt" in t:
@@ -169,6 +181,19 @@ def _time(column: str, value: Any) -> datetime:
     return aware.replace(microsecond=aware.microsecond // 1000 * 1000)
 
 
+def _date(column: str, value: Any) -> date | None:
+    """A nullable date column's value: None for none, a day for a day or its ISO text."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        return date.fromisoformat(value)
+    raise ValidationError(f"{column} is not a date")
+
+
 def head_values(row: Mapping[str, Any]) -> dict[str, Any]:
     """A registry row as a writer builds it for ClickHouse, as the head's values: times
     aware UTC at their column's precision. A column the table lacks, text Postgres cannot
@@ -185,6 +210,8 @@ def head_values(row: Mapping[str, Any]) -> dict[str, Any]:
         kind = _kind(column)
         if kind in ("seconds", "millis"):
             value = _time(column, value)
+        elif kind == "date":
+            value = _date(column, value)
         elif kind == "list":
             value = [str(v) for v in value or []]
         elif kind == "int":
@@ -223,7 +250,10 @@ def as_row(record: Mapping[str, Any]) -> dict[str, Any]:
 
 # -- reads --------------------------------------------------------------------------------
 
-_ROW = "SELECT * FROM loom.namespaces WHERE org = $1 AND namespace = $2"
+# This build's columns, never `*`: a later build's migration may add a column this build
+# does not know, which `head_values` would refuse when an edit writes the row back, and
+# which the upsert leaves as stored (`_upsert_sql`).
+_ROW = f"SELECT {', '.join(NAMES)} FROM loom.namespaces WHERE org = $1 AND namespace = $2"
 
 
 async def fetch(
@@ -237,8 +267,8 @@ async def fetch(
 
 
 async def row(org: str, namespace: str, columns: Sequence[str] = ()) -> dict[str, Any] | None:
-    """The head row of (org, namespace), active or not, every column or only `columns`;
-    None for a name never registered."""
+    """The head row of (org, namespace), active or not, every column this build knows or
+    only `columns`; None for a name never registered."""
     if pg.unstorable((org, namespace)):
         return None
     sql = _ROW
@@ -469,17 +499,20 @@ def register_mirror() -> None:
 # -- writes -------------------------------------------------------------------------------
 
 
-def _upsert_sql(columns: Sequence[str], *, versioned: bool) -> str:
+def _upsert_sql(columns: Sequence[str], *, versioned: bool, keep_date: bool = False) -> str:
     """Insert a row of `columns`, or replace the row of its key whole: every column it
-    leaves out takes its default, as in ClickHouse. `versioned`: the row carries its own
-    `updated_at` and replaces only a row of a lower one (an autoregistration)."""
+    leaves out takes its default, as in ClickHouse, but one a later build added, which
+    this build does not name, keeps its stored value. `versioned`: the row carries its own
+    `updated_at` and replaces only a row of a lower one (an autoregistration).
+    `keep_date`: the row replaces a stored one a second above it whatever the clock says
+    (an erasure's rewrite)."""
     values = ", ".join(f"${i}" for i in range(1, len(columns) + 1))
     kept = [c for c in NAMES if c not in ("org", "namespace", _VERSION)]
     sets = ", ".join(f"{c} = EXCLUDED.{c}" for c in kept)
     if versioned:
         tail = f", {_VERSION} = EXCLUDED.{_VERSION} WHERE n.{_VERSION} < EXCLUDED.{_VERSION}"
     else:
-        tail = f", {_VERSION} = {_NEXT_VERSION}"
+        tail = f", {_VERSION} = {_KEPT_DATE if keep_date else _NEXT_VERSION}"
     return (
         f"INSERT INTO loom.namespaces AS n ({', '.join(columns)}) VALUES ({values}) "
         f"ON CONFLICT (org, namespace) DO UPDATE SET {sets}{tail} RETURNING namespace"
@@ -554,18 +587,33 @@ async def land(owed: Mapping[str, Sequence[int]]) -> None:
         await pg_mirrors.landed(org, seqs)
 
 
+def refuse(rows: Sequence[Mapping[str, Any]]) -> None:
+    """ValidationError (422) for a row `write` or `autoregister` would refuse. A governed
+    write's caller runs it before `governed_write`."""
+    for row in rows:
+        head_values(row)
+
+
 async def put(
-    w: grant_cache.Writing, rows: Sequence[Mapping[str, Any]], *, grants: bool = False
+    w: grant_cache.Writing,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    grants: bool = False,
+    keep_date: bool = False,
 ) -> dict[str, list[int]]:
     """Write `rows` whole in the `writing` transaction `w`, in key order (the lock order),
     each owing its mirror delivery and recording its change, and with `grants` a change of
-    every grant map of each org written; the deliveries' seqs by org."""
+    every grant map of each org written; the deliveries' seqs by org. With `keep_date` (an
+    erasure's rewrite) each takes a second above the row it replaces whatever the clock
+    says, so `updated_at` still dates the row's last write by a writer, which the check
+    after a Postgres failover reads (`steps_pg._ACCESS_WRITES`)."""
     heads = sorted((head_values(r) for r in rows), key=lambda h: (h["org"], h["namespace"]))
     owed: dict[str, list[int]] = {}
     for head in heads:
         head.pop(_VERSION, None)
         columns = list(head)
-        await w.conn.execute(_upsert_sql(columns, versioned=False), *head.values())
+        upsert = _upsert_sql(columns, versioned=False, keep_date=keep_date)
+        await w.conn.execute(upsert, *head.values())
         org, namespace = head["org"], head["namespace"]
         owed.setdefault(org, []).append(await pg_mirrors.owe(w.conn, org, TABLE, [namespace]))
         w.changing(org, kind=grant_cache.NAMESPACES, namespace=namespace)
@@ -624,9 +672,11 @@ async def change_all(
     *,
     grants: bool = False,
     journal: Journal | None = None,
+    keep_date: bool = False,
 ) -> list[dict[str, Any]]:
     """`change` for each of `namespaces` of `org`, in one transaction that locks them in
-    key order, its write run through `journal` when given; the rows written."""
+    key order, its write run through `journal` when given; the rows written. `keep_date`
+    as `put` reads it."""
     async with grant_cache.writing() as w:
         held: list[dict[str, Any]] = []
         rows: list[dict[str, Any]] = []
@@ -639,7 +689,7 @@ async def change_all(
                     held.append(row)
 
         def write() -> Awaitable[Owed]:
-            return put(w, rows, grants=grants)
+            return put(w, rows, grants=grants, keep_date=keep_date)
 
         owed = await (write() if journal is None else journal(held, rows, write, w.conn))
     await land(owed)

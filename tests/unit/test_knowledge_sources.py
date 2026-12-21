@@ -52,6 +52,7 @@ from server.knowledge.domain.source_profile import is_profile_kind
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
 from server.observability import degradations
+from server.observability.event_args import bounded_error
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
@@ -135,6 +136,17 @@ class _Store:
         self, org: str, ns: str, names: dict[str, str], **_: Any
     ) -> dict[str, Any]:
         return {n: self.states[n] for n in names if n in self.states}
+
+    async def read_follow_states(
+        self, org: str, ns: str, names: dict[str, str]
+    ) -> dict[str, dict[str, Any]]:
+        details = {
+            n: json.loads(s["detail"]) for n, s in (await self.read_states(org, ns, names)).items()
+        }
+        return {
+            n: {m: d.get(m) or {} for m in ("slack_channels", "follow_confirmed", "slack_config")}
+            for n, d in details.items()
+        }
 
     async def write_state(
         self, org: str, ns: str, name: str, *, source_id: str, state_value: str, detail: Any
@@ -416,7 +428,9 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assigned_only |= {"last_full_at", "absent_held", "copies", "reader_stats"}
     # Derived from the setting when shown, never stored; empty with no revoked token.
     derived = {"revoked_purge_at"}
-    shown = set(domain.SYNC_FIELDS) | assigned_only | derived
+    # Counted by the list from the source's held values, never stored.
+    counted = {"held_now"}
+    shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted
     assert set(sync) == shown and sync["pending_extract"] == 1
     assert not any(sync[field] for field in assigned_only | derived)
     # A source that is not assigned is in none of the list's counts.
@@ -499,6 +513,8 @@ def test_every_source_answer_states_its_access_rule(
             "stores_copy": True,
             "later_matches": True,  # a folder lists what is in it on each pass
             "limits": [],
+            "permission_lag_bound_s": None,  # only a mirrored source has a bound
+            "capped": False,
         }
     # A worker row states no rule, and nothing that follows from its items.
     key = (ORG, NS, "design-decks")
@@ -2467,6 +2483,60 @@ def test_an_unknown_repo_whose_reduction_holds_an_at_sign_is_not_named(
     assert fake.probes == [] and fake.rows == {}
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/srv/git/acme/nothing.git",
+        "file:///srv/git/acme/nothing.git",
+        "C:/Users/ci/acme/nothing",
+    ],
+)
+def test_an_unknown_repo_named_by_a_path_on_the_machine_is_not_named(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Fails when the refusal names a source's `repo` that is a path on the machine,
+    plain, as a `file` URL or with a drive letter: it then holds a folder of the path."""
+
+    async def unknown(org: str, ref: str) -> None:
+        return None
+
+    monkeypatch.setattr(app, "readable_repo", unknown)
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(_add(repo=path)))
+    assert refused.value.message == (
+        "repo: the repository named is unknown to this server, or you cannot read it"
+    )
+    assert fake.probes == [] and fake.rows == {}
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        "ssh://ci:made-up%40git.example/acme/nothing.git",
+        "ci%40git.example:acme/nothing.git",
+        "git.example/acme/nothing%3Fmade-up",
+        "https://git.example/acme/nothing%23made-up",
+    ],
+)
+def test_an_unknown_repo_written_with_a_percent_encoded_character_is_not_named(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, sent: str
+) -> None:
+    """Fails when the refusal, or the first line the ledger keeps of it, names a
+    source's `repo` that holds a percent-encoded `@`, `?` or `#`: either then holds a
+    part of the value sent."""
+
+    async def unknown(org: str, ref: str) -> None:
+        return None
+
+    monkeypatch.setattr(app, "readable_repo", unknown)
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(_add(repo=sent)))
+    refusal = "repo: the repository named is unknown to this server, or you cannot read it"
+    assert refused.value.message == refusal
+    assert bounded_error(refused.value) == ("BadConfigError", refusal)
+    assert fake.probes == [] and fake.rows == {}
+
+
 def test_a_filter_names_no_person() -> None:
     # An owner email would stay in the registry after the person's erasure.
     with pytest.raises(BadConfigError, match="unknown"):
@@ -2576,6 +2646,22 @@ def test_a_request_made_again_in_the_same_second_is_a_new_request(
     asyncio.run(source_sync._write_state(src, read, source_sync.TurnResult()))
     detail = json.loads(fake.states["design-decks"]["detail"])
     assert detail["status"] == "ok" and detail["requested_at"] == again
+
+
+def test_a_turn_recorded_for_a_source_that_never_followed_writes_no_follow_key(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when recording a turn of a source that never held a follow item adds the
+    follow keys a removed one is cleared to."""
+    from server.knowledge.app import source_sync
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    monkeypatch.setattr(source_sync, "store", fake)
+    src = fake.rows[(ORG, NS, "design-decks")]
+    asyncio.run(source_sync._write_state(src, {}, source_sync.TurnResult()))
+    detail = json.loads(fake.states["design-decks"]["detail"])
+    assert detail["status"] == "ok"
+    assert [key for key in detail if key.startswith("follow_")] == []
 
 
 @pytest.mark.parametrize("writer", ["sync_now", "sync_now_full", "full_sync", "update"])
@@ -3623,6 +3709,8 @@ class _Governed:
             "follow_store": 0,
             "recording_links": 0,
             "optout_reaction": "",
+            "secret_policy": "",
+            "secret_allow_patterns": [],
             "version": 3,
             **over,
         }
@@ -4269,6 +4357,8 @@ def _switched_on(fake: _Store, links: dict[str, Any]) -> None:
         "follow_store": 0,
         "recording_links": 1,
         "optout_reaction": "",
+        "secret_policy": "",
+        "secret_allow_patterns": [],
         "version": 1,
     }
 

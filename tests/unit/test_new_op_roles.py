@@ -109,14 +109,20 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "live.source.remove",
             "live.source.rotate",
             "live.source.set_spec",
+            "person.alias_add",
+            "person.alias_confirm",
+            "person.alias_remove",
             "tracker.source.set_audience",
         ),
         "new",
     ),
     **dict.fromkeys(
         (
+            "admin.users",
             "assistant.ask",
             "code.repo.add_branch",
+            "code.repo.remove",
+            "code.repo.remove_all",
             "code.repo.set_access",
             "code.repo.set_documents",
             "code.repos",
@@ -159,6 +165,7 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "knowledge.source.worker.claim",
             "knowledge.source.worker.commit",
             "knowledge.source.worker.put",
+            "knowledge.source.worker.stored",
             "knowledge.source.worker_approve",
             "knowledge.source.worker_assign",
             "knowledge.source.worker_profiles",
@@ -172,6 +179,7 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "namespace.register_ontology",
             "namespace.worklist",
             "ops.capabilities",
+            "ops.incidents",
             "org.issuers.set",
             "org.sso.set",
             "search.query",
@@ -188,6 +196,15 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
 # it: the op → what it writes and what it answers. Every other new op has an out-of-reach
 # case under tests/integration/, and so does one an org-wide id alone addresses.
 WRITE_ONLY: dict[str, str] = {}
+
+# A hidden op that no command finishes, only a page in the person's browser: its refusal
+# names the place alone. The op → why no command finishes it.
+PLACE_ONLY: dict[str, str] = {
+    "person.alias_confirm": (
+        "the proof is a sign-in from a form the person's own browser posts, so no command "
+        "finishes it"
+    ),
+}
 
 COLUMNS = (
     "op",
@@ -278,11 +295,12 @@ def dashboard_problems(row: dict[str, Any], called: bool, reason: str | None) ->
     return out
 
 
-def refusal_problems(text: str, *, new: bool) -> list[str]:
+def refusal_problems(text: str, *, new: bool, place_only: bool = False) -> list[str]:
     """How a hidden op's MCP refusal breaks the one form the three builders render. A new op's
     text opens with one of their openings; any text that does ends with the same tail and
     holds its place between them, and a person's decision or an operator's read names a
-    command after the place."""
+    command after the place, unless `place_only` (`PLACE_ONLY`) says no command finishes
+    it."""
     opening = next((o for o in _OPENINGS if text.startswith(o)), None)
     if opening is None:
         return (
@@ -293,7 +311,7 @@ def refusal_problems(text: str, *, new: bool) -> list[str]:
     middle = text[len(opening) : -len(_ENDING)]
     if not middle.strip():
         return ["a built refusal names where the user does it"]
-    if opening != _CREDENTIAL_OPENING and ", or " not in middle:
+    if opening != _CREDENTIAL_OPENING and not place_only and ", or " not in middle:
         return [
             "a person's decision or an operator's read names the place, then ', or ', the command"
         ]
@@ -391,14 +409,22 @@ def test_id_addressed_rows_are_row_scoped(row: dict[str, Any]) -> None:
 def test_the_mcp_placement_is_the_toolsets(row: dict[str, Any]) -> None:
     assert row["mcp"] == placement(row["op"])
     if row["mcp"] == "hidden":
-        problems = refusal_problems(_INSTEAD.get(row["op"], ""), new=row["kind"] == "new")
+        problems = refusal_problems(
+            _INSTEAD.get(row["op"], ""),
+            new=row["kind"] == "new",
+            place_only=row["op"] in PLACE_ONLY,
+        )
         assert not problems, (row["op"], problems)
 
 
 def test_every_built_refusal_keeps_the_one_form() -> None:
     """Any hidden op's refusal, in the census or not, that opens as a built one."""
-    broken = {name: refusal_problems(text, new=False) for name, text in _INSTEAD.items()}
+    broken = {
+        name: refusal_problems(text, new=False, place_only=name in PLACE_ONLY)
+        for name, text in _INSTEAD.items()
+    }
     assert not {name: p for name, p in broken.items() if p}
+    assert set(PLACE_ONLY) <= set(_INSTEAD), "a PLACE_ONLY op has no refusal"
 
 
 def test_the_refusal_builders_render_one_form_and_name_no_op() -> None:
@@ -412,6 +438,12 @@ def test_the_refusal_builders_render_one_form_and_name_no_op() -> None:
         for command in ("loom call memory.set", "the `loom_memory_set` tool"):
             with pytest.raises(ValueError, match="names"):
                 build("on the dashboard's page", command)
+    place_alone = person_decision("in the dashboard's X")
+    assert (
+        place_alone == f"{PERSON_DECISION}: in the dashboard's X. Tell the user. {_NO_WORKAROUND}"
+    )
+    assert not refusal_problems(place_alone, new=True, place_only=True)
+    assert refusal_problems(place_alone, new=True)
 
 
 def test_a_hand_written_refusal_fails_the_form() -> None:

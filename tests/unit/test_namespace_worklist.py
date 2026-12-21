@@ -44,6 +44,8 @@ from server.identity.store import skills as skills_store
 from server.knowledge.app import suite_stores
 from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.domain.drafts import OpenCounts, OpenDraft, OpenRow
+from server.knowledge.domain.reports import ReportPage
+from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import corrections as corrections_store
 from server.knowledge.store import reports as reports_store
 from server.memory.api.models_kinds import KindState
@@ -202,6 +204,7 @@ FIXED_ORDER = [
     "skill_draft",
     "document_draft",
     "suite_draft",
+    "channel_pending_notice",
     "question",
     "correction",
 ]
@@ -747,9 +750,9 @@ def open_reports(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         }
         return {**counts, "oldest_at": min((r["created_at"] for r in rows), default=None)}
 
-    async def list_reports(org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
+    async def list_reports(org: str, namespace: str, **kw: Any) -> ReportPage:
         assert (org, namespace, kw["oldest_first"]) == ("o", "n", True)
-        return rows[: kw["limit"]]
+        return ReportPage(rows[: kw["limit"]])
 
     monkeypatch.setattr(reports_store, "open_counts", open_counts)
     monkeypatch.setattr(reports_store, "list_reports", list_reports)
@@ -810,6 +813,44 @@ def suites_with_drafts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
     monkeypatch.setattr(suite_stores, "pending_suites", pending_suites)
     return rows
+
+
+class _SlackSources:
+    """The namespace's sources as the registry answers them and their sync states' detail
+    by name: none until a test adds one, so no channel waits for its notice."""
+
+    def __init__(self) -> None:
+        self.rows: list[KnowledgeSource] = []
+        self.details: dict[str, dict[str, Any]] = {}
+
+    def waiting(self, name: str, *channels: str) -> None:
+        """A Slack source following channels, each of `channels` waiting since `AT`."""
+        follow = {"type": "follow", "include": [], "exclude": []}
+        self.rows.append(KnowledgeSource("o", "n", name, "slack", f"id-{name}", items=[follow]))
+        since = AT.replace(tzinfo=UTC).isoformat()
+        self.details[name] = {
+            "slack_channels": {
+                cid: {"name": cid.lower(), "follow": "pending_notice", "pending_since": since}
+                for cid in channels
+            }
+        }
+
+    async def list_sources(self, org: str, namespace: str) -> list[KnowledgeSource]:
+        assert (org, namespace) == ("o", "n")
+        return self.rows
+
+    async def read_follow_states(
+        self, org: str, namespace: str, names: dict[str, str]
+    ) -> dict[str, dict[str, Any]]:
+        assert (org, namespace) == ("o", "n")
+        return {n: self.details[n] for n in names}
+
+
+@pytest.fixture(autouse=True)
+def slack_sources(monkeypatch: pytest.MonkeyPatch) -> _SlackSources:
+    found = _SlackSources()
+    monkeypatch.setattr(knowledge_worklist, "sources_store", found)
+    return found
 
 
 @pytest.fixture(autouse=True)
@@ -979,6 +1020,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "skill_draft",
         "document_draft",
         "suite_draft",
+        "channel_pending_notice",
         "question",
         "correction",
     ]
@@ -1081,6 +1123,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("skill_draft", 0),
         ("document_draft", 0),
         ("suite_draft", 0),
+        ("channel_pending_notice", 0),
         ("question", 0),
         ("correction", 0),
     ]
@@ -1256,6 +1299,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("skill_draft", 0),
         ("document_draft", 0),
         ("suite_draft", 0),
+        ("channel_pending_notice", 0),
         ("question", 0),
         ("correction", 0),
     ]
@@ -1541,6 +1585,42 @@ def test_skill_drafts_are_listed_oldest_first_then_by_name(
     assert (_skill_kind(out).total, out.entries) == (5, [])
 
 
+@pytest.mark.parametrize("role", ["viewer", "writer"])
+def test_a_channel_waiting_for_its_notice_is_listed_to_an_admin_alone(
+    monkeypatch: pytest.MonkeyPatch, slack_sources: _SlackSources, role: str
+) -> None:
+    """Fails when a caller below admin, the role that confirms a notice, is told of a
+    waiting channel or its count, or when two admins are answered differently."""
+    slack_sources.waiting("eng-slack", "C0API", "C0WEB")
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, role)
+    out = _run(kinds=["channel_pending_notice"])
+    assert all(k.kind != "channel_pending_notice" for k in out.kinds) and out.entries == []
+    assert {"kind": "channel_pending_notice", "cause": "role", "listing_role": "admin"} in [
+        n.model_dump(exclude={"code"}) for n in out.not_listed
+    ]
+    assert "C0API" not in str(out) and "eng-slack" not in str(out)
+    answers = []
+    for admin in ("ann", "bo"):
+        _as(monkeypatch, "admin", admin)
+        out = _run(kinds=["channel_pending_notice"])
+        totals = {k.kind: k.total for k in out.kinds}
+        assert totals["channel_pending_notice"] == 2 and out.not_listed == []
+        answers.append([(e.target_kind, e.target_key, e.ref, e.label) for e in out.entries])
+        # A badge's count reads the same total and lists none.
+        counted = _run(kinds=["channel_pending_notice"], count_only=True, limit=1)
+        assert [(k.kind, k.total) for k in counted.kinds] == [("channel_pending_notice", 2)]
+        assert counted.entries == []
+    assert (
+        answers[0]
+        == answers[1]
+        == [
+            ("channel", "eng-slack", "C0API", "#c0api"),
+            ("channel", "eng-slack", "C0WEB", "#c0web"),
+        ]
+    )
+
+
 def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the skill read runs for a caller below writer, or when a viewer learns
     a draft or a count."""
@@ -1563,6 +1643,12 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
             {"kind": "skill_draft", "cause": "role", "listing_role": "writer", "code": ""},
             {"kind": "document_draft", "cause": "role", "listing_role": "writer", "code": ""},
             {"kind": "suite_draft", "cause": "role", "listing_role": "admin", "code": ""},
+            {
+                "kind": "channel_pending_notice",
+                "cause": "role",
+                "listing_role": "admin",
+                "code": "",
+            },
             {"kind": "correction", "cause": "role", "listing_role": "writer", "code": ""},
         ]
         assert out.entries == []
@@ -1570,7 +1656,13 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
     # A writer is listed the skill drafts and not the reports, the duplicates, the
     # curator's drafted answers or the suites whose draft cases wait, which an admin
     # lists.
-    withheld_below_admin = ["report", "duplicate", "curator_draft", "suite_draft"]
+    withheld_below_admin = [
+        "report",
+        "duplicate",
+        "curator_draft",
+        "suite_draft",
+        "channel_pending_notice",
+    ]
     for role, withheld in (("writer", withheld_below_admin), ("admin", [])):
         _as(monkeypatch, role)
         out = _run()
@@ -1603,8 +1695,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     # decision.review admits a participant with read access for a meeting it was in, and a
     # writer for any decision. memory.proposal_decide admits a writer for the session
     # memories it wrote in its own namespace; an accept takes an admin who did not propose
-    # the row.
-    assert above_op == ["discussion_decision", "proposal"]
+    # the row. knowledge.source.update changes a source only for an admin of its namespace.
+    assert above_op == ["discussion_decision", "proposal", "channel_pending_notice"]
     # The kinds of memory rows are listed to every reader of the namespace, but the
     # duplicates, which only an admin lists, as memory.dedup_list. The proposals leave out
     # another writer's captures outside the caller's own namespace since rule 2.
@@ -1655,6 +1747,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # A suite and its draft cases are its admins' to read, and a draft leaves the
         # wait when an admin publishes a case under its id.
         "suite_draft": ("admin", "knowledge.suites.publish", "admin", 1),
+        # A channel waiting for its notice is its admins' to list and to confirm.
+        "channel_pending_notice": ("admin", "knowledge.source.update", "admin", 1),
         # A stale section is every reader's to see and a writer's to fix or confirm.
         "stale_section": ("viewer", "knowledge.update_metadata", "writer", 1),
         # A memory resting on a changed upstream is every reader's to see and a writer's
@@ -1672,6 +1766,9 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     assert worklist_app.LISTERS["suite_draft"] is knowledge_worklist.suite_drafts_waiting
     # The suite read names no caller: one read answers every admin's call.
     assert "suite_draft" in worklist_app.ANY_CALLER
+    # Nor does the waiting channels' read.
+    assert worklist_app.LISTERS["channel_pending_notice"] is knowledge_worklist.channels_waiting
+    assert "channel_pending_notice" in worklist_app.ANY_CALLER
     assert worklist_app.LISTERS["report"] is knowledge_worklist.open_reports
     assert worklist_app.LISTERS["curator_draft"] is worklist_app._curator_drafts
     assert worklist_app.LISTERS["correction"] is knowledge_worklist.corrections_waiting
@@ -2074,10 +2171,12 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
     contradicted: list[dict[str, Any]],
     suites_with_drafts: list[dict[str, Any]],
     decision_queue: _DecisionQueue,
+    slack_sources: _SlackSources,
 ) -> None:
     """Fails when a kind is named in `ANY_CALLER` and its lister reads the caller: the
     answer made for one caller would be served to another."""
     assert set(worklist_app.LISTERS) >= worklist_app.ANY_CALLER
+    slack_sources.waiting("eng-slack", "C0API")
     drafts.rows.append(_draft(1))
     decision_queue.keys.append(_decision_key(1))
     suites_with_drafts.append({"suite": "billing", "pending": 2, "oldest_at": AT})
@@ -2105,6 +2204,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         }
 
     assert asyncio.run(scenario()) == {
+        "channel_pending_notice": 1,
         "curator_draft": 1,
         "definition_dispute": 1,
         "discussion_decision": 1,
@@ -2427,6 +2527,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("skill_draft", 0),
         ("document_draft", 0),
         ("suite_draft", 0),
+        ("channel_pending_notice", 0),
         ("question", 0),
         ("correction", 0),
     ]
@@ -2584,6 +2685,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "skill_draft",
         "document_draft",
         "suite_draft",
+        "channel_pending_notice",
         "question",
         "correction",
     ]

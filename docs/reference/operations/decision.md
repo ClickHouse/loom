@@ -40,6 +40,7 @@ Render the Loom decisions block of a pull request's description: the current dec
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The caller's namespace: where the run `run_id` names lives, and the caller's runs on `branch`. |
 | `repo` | `str` | `''` | The repository, `host/owner/name` or `repo:<id>`; default the request's X-Loom-Repo header. |
@@ -84,6 +85,7 @@ BEFORE deciding, ask what was decided in similar situations: semantic search ove
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'*'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -124,7 +126,7 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `influenced_by` | `list[str]` | *(computed)* | What shaped the decision without causing it; never flagged. |
 | `depends_on` | `list[str]` | *(computed)* | Memory keys of facts that must stay true for this decision to hold: when one changes, the decision is flagged. |
 | `tags` | `list[str]` | *(computed)* | Extra tags on the memory row, beside `decision` and `decision:category:<category>`; a `decision:proposed` tag here is dropped (set it with `stage`). |
-| `valid_at` | `datetime \| None` | `None` | Real-world time the decision took effect; None = now. |
+| `valid_at` | `datetime \| None` | `None` | Real-world time the decision took effect, between 1970 and 2106; None = now. |
 | `files` | `list[str] \| None` | `None` | The repo files this decision governs (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `source_class` | `Literal['derived', 'external', 'imported'] \| None` | `None` | Declare that this decision was derived from other content (`derived`) or came from outside (`external`, `imported`). |
 | `source_resource_id` | `str` | `''` | The file path, document id or URL this decision was taken from, cited on its hits. |
@@ -193,6 +195,7 @@ The discussion decisions of `namespace` that wait for a person, newest item firs
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `origin` | `Literal['meeting', 'chat'] \| None` | `None` | meeting or chat; unset lists both (with marked_wrong, every origin). |

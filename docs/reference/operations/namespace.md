@@ -16,6 +16,7 @@ Usage report for one namespace: is it being used as a memory, or as an object st
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `window_seconds` | `int` | `604800` | Ledger window for the read/search counts and the hot-key join. |
@@ -44,6 +45,7 @@ Discover the namespaces in the org a person can join or ask for: public ones and
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `query` | `str` | `''` | Substring match on the namespace name or description, or on a public namespace's guide summary. |
 | `limit` | `int` | `50` | At most this many rows, most members first. |
@@ -99,6 +101,7 @@ Read a namespace's stored finding counts by day, newest first: how many findings
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The organization that holds the namespace. |
 | `namespace` | `str` | required | The namespace whose stored finding counts are read. |
 | `days` | `int` | `30` | How many UTC days, ending today, to answer; 1 to 90, default 30. |
@@ -122,6 +125,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 
@@ -173,6 +177,10 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `guide_summary` | `str \| None` | The guide's one-line summary; empty when there is no guide or it was cleared. |
 | `document_rules` | `DocumentRulesOut \| None` | The repository the namespace's documents describe when they name none, whether their names written as code become anchors, its protected prefixes and whether Agent drafts hold agents' edits. |
 | `document_rules_note` | `str` | To a person whose token writes as a person where documents are protected or Agent drafts is on: that neither holds that token's writes. '' otherwise. |
+| `archived_on` | `date \| None` | The date the namespace is archived from; None when none is set. |
+| `preferred_namespaces` | `list[str] \| None` | The namespaces that replace it, only those the caller reaches; None when not found. |
+| `archived_down_rank_factor` | `float \| None` | The factor a search's lifecycle down_rank multiplies its archived hits by; None when the server's search_archived_down_rank_factor applies. |
+| `attribution_opt_out` | `list[OptOutEntryOut] \| None` | The attribution opt-out list, oldest first; null unless the caller administers the namespace. |
 | `created_at` | `datetime \| None` | When the namespace was first registered (UTC). |
 | `updated_at` | `datetime \| None` | When the registry row was last written (UTC). |
 
@@ -184,6 +192,7 @@ The namespace's guide: Markdown its writers keep on what it holds, its key layou
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `revision` | `int` | `0` | A past revision to read; 0 (the default) reads the current guide. |
@@ -210,6 +219,7 @@ The guide's revisions, newest first, with summary, note, writer and length.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `20` | Newest revisions to list, at most 200. |
@@ -248,6 +258,7 @@ State what a read of a namespace at another time can answer for, without reading
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `known_as_of` | `datetime \| None` | `None` | Record time of the instant, now when unset: what the namespace held by then. |
@@ -269,6 +280,7 @@ What one namespace holds and who appears in it, with what was not counted.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | `own_user` / `own_session` bound the memory and run counts and the observed populations to `user_id` (and `session_id`); documents and members stay namespace-wide, records and integrations are not counted. |
@@ -345,6 +357,21 @@ List the org's namespaces with their settings, but for the collections and the r
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
 | `truncated` | `bool` | True when more rows follow this page (`next_cursor` is set). |
 
+## `namespace.list_accessible`
+
+List namespaces the current token can read and its highest role in each.
+
+`POST /v1/namespace.list_accessible` · MCP `loom_namespace_list_accessible` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rows` | `list[NamespaceAccessibleEntry]` |  |
+| `wildcard_role` | `Literal['viewer', 'writer', 'admin'] \| None` | The default role on standard namespaces covered by the wildcard. |
+
 ## `namespace.list_categories`
 
 Enumerate registered categories with item counts.
@@ -353,6 +380,7 @@ Enumerate registered categories with item counts.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 
@@ -368,6 +396,7 @@ List namespaces the caller is a member of (own + granted).
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `subject` | `str \| None` | `None` | Whose memberships to list, used only when the request carries no authenticated caller (dev mode). |
 | `include_review_counts` | `bool` | `False` | Also count, on collections and other namespaces where you can publish, their open document drafts and open marks. |
@@ -376,21 +405,23 @@ List namespaces the caller is a member of (own + granted).
 | --- | --- | --- |
 | `rows` | `list[_MineEntry]` | The caller's grant rows (newest first), then namespaces named only by the token (role `jwt`), then those a client token reads through its creator. |
 | `token_roles_read` | `bool` | True when the gate answered `token_role` on each row it is asked on (a `jwt` row, and every row but a pending one of a token scoped per namespace or delegated): a null there is no role. |
-| `completes_registration` | `list[_CompletableEntry]` | The namespaces whose registration the caller may complete as the owner a first write named (`namespace.owner_completes`), whether or not it holds a role there: a first write grants nothing. |
+| `completes_registration` | `list[_CompletableEntry]` | The namespaces whose registration the caller may complete as the owner a first write named (`namespace.owner_completes`), whether or not it holds a role there: a token's first write grants nothing. |
 
 ## `namespace.list_ontology`
 
-List the ontology terms (entity and relation kinds) registered for a namespace, with the seed relations the namespace does not register itself.
+List the ontology terms (entity and relation kinds) registered for a namespace, with the seed relations the namespace does not register itself; with `names`, those with one of the names or aliases…
 
 `POST /v1/namespace.list_ontology` · MCP `loom_namespace_list_ontology` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | None = both |
 | `status` | `Literal['accepted', 'pending', 'tombstoned'] \| None` | `'accepted'` | Only entries with this status; None lists every status. |
 | `origin` | `Literal['seed', 'namespace'] \| None` | `None` | Only `seed` or only `namespace` entries; None lists both. |
+| `names` | `list[str]` | *(computed)* | Only the entries with one of these names or aliases, compared with case, '-', '_', spaces, CamelCase and plurals folded. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -464,6 +495,13 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | `None` | How reads treat this namespace's code-linked memories when their code changes: `retire_removed` (the default: search leaves out a memory whose code is all gone, and serves it again when the code returns), `flag` (only the links are marked)… |
 | `curator_mode` | `Literal['off', 'findings', 'assist'] \| None` | `None` | `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not… |
 | `review_policy` | `Literal['off', 'independent'] \| None` | `None` | Whether new shared memory (no `user_id` and no `session_id`) from a service account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason `review_required`: `off` (the default) or `independent`. |
+| `archived_on` | `date \| None` | `None` | The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. |
+| `preferred_namespaces` | `list[str] \| None` | `None` | The namespaces that replace this one, at most 8; [] clears them and null keeps them. |
+| `archived_down_rank_factor` | `float \| None` | `None` | The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. |
+| `attribution_opt_out_add` | `list[str] \| None` | `None` | People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. |
+| `attribution_opt_out_remove` | `list[str] \| None` | `None` | Emails to take off the attribution opt-out list. |
+| `dry_run` | `bool` | `False` | Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. |
+| `preview_sha256` | `str \| None` | `None` | The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -474,6 +512,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `retention_applies_by` | `datetime \| None` | When a change of `retention_days` reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
 | `review_policy` | `str` | The review rule stored by this write: `off`, or the stored word. |
 | `document_rules` | `DocumentRulesOut \| None` | The namespace's document rules as stored, when the call named `document_repo`, `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise. |
+| `attribution_preview` | `AttributionPreview \| None` | The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. |
 
 ## `namespace.register_category`
 
@@ -508,7 +547,10 @@ Register an entity type or relation verb for a namespace.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `kind` | `Literal['entity_type', 'relation_verb', 'attribute']` | required | `entity_type`, `relation_verb` or `attribute` (a memory-key attribute). |
 | `name` | `str` | required | The name the extractor should prefer; registering it again replaces the entry. |
-| `description` | `str` | `''` | Free text on what the name means; the extraction prompt shows an accepted entity type's first 160 characters. |
+| `description` | `str` | `''` | Free text on what the name means, at most 4000 characters (a stored description is accepted back unchanged whatever its length); the extraction prompt shows an accepted entity type's first 160 characters. |
+| `usage_notes` | `str \| None` | `None` | Operational facts about the term: units, canonical filters, the other sense of the word. |
+| `code_refs` | `list[str] \| None` | `None` | Up to 8 refs to the code that implements the term, each '<repo>:<path>#<Symbol>' (repo optional when the namespace has one repository; symbol optional). |
+| `transitive` | `bool \| None` | `None` | relation_verb only: A r B and B r C imply A r C. |
 | `status` | `Literal['accepted', 'pending', 'tombstoned']` | `'accepted'` | `accepted` names are read by the extractor; `pending` ones are on file only; `tombstoned` retires a name. |
 | `cardinality` | `Literal['', 'one', 'many']` | `''` | relation_verb and attribute. "one": a subject holds ONE current object — a newer value closes the older interval on write (employer, location, status). "many": never auto-closed, even if the seed list would ("addresses" the verb vs the… |
 | `inverse` | `str \| None` | `None` | The relation's name as read from the other end: '' for none, its own name if symmetric. |
@@ -517,7 +559,7 @@ Register an entity type or relation verb for a namespace.
 | `from_types` | `list[str] \| None` | `None` | Endpoint types allowed at the from end: item, item:<kind>, entity or entity:<kind>; [] allows any. |
 | `to_types` | `list[str] \| None` | `None` | Endpoint types allowed at the to end, as from_types. |
 | `attributes` | `list[RelationAttributeIn] \| None` | `None` | Typed attributes a link of this relation carries, at most knowledge_relation_attributes_max. |
-| `aliases` | `list[str] \| None` | `None` | Upstream spellings stored under this name. |
+| `aliases` | `list[str] \| None` | `None` | Other spellings of the name. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -589,6 +631,7 @@ Cosine-rank the category registry against a query.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `query` | `str` | required | Text embedded and compared with each category's embedding. |
@@ -635,6 +678,7 @@ Aggregated read-only metadata for one namespace, for a single-shot dashboard til
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `top_entities_limit` | `int` | `10` | At most this many entities in `top_entities`; 0 skips the lookup. |
@@ -661,6 +705,7 @@ The de-facto taxonomy of a namespace — tags + entities across its memories.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `top_n_tags` | `int` | `50` | Top-N by frequency descending; rare values are cut. |
@@ -684,6 +729,7 @@ Draft changes to a namespace's rules, categories, guide, ontology and document s
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `window_seconds` | `int` | `604800` | Ledger window the audit's usage checks cover, in seconds (default 7 days, 1 hour to 90 days). |
@@ -739,6 +785,7 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `sample_limit` | `int` | `5` | Sample rows per finding, 0 to 50; 0 lists none and still counts every finding. |
@@ -770,6 +817,7 @@ List what waits for a person's decision in one namespace, by kind.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `window_days` | `int` | `30` | Served reads are counted over this many UTC days, today included. |

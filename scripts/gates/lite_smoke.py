@@ -5,7 +5,9 @@ dashboard is served, and the supervisor stops cleanly. Then the backup and
 restore of docs/operations/backup-and-recovery.md#loom-lite: the stopped directory is
 copied, `--restore-cleanup` runs on the copy (a dry run, then `--apply`), and the copy,
 started with its workers off on another port, serves the same memory and the Word
-file's original.
+file's original. Last, two ephemeral Lites (`loom.lite.ephemeral`) run side by side
+under a home directory and a temporary directory of their own: neither holds what the
+other was told, and once stopped they leave no directory there.
 
     uv run --no-project --with ./sdk/python python scripts/gates/lite_smoke.py <data dir>
 
@@ -21,9 +23,11 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 from loom import Agent, lite
 
@@ -60,6 +64,44 @@ async def exercise_copy(url: str, ingestion_id: str) -> None:
         assert status["found"] and status["state"] == "ready", status
         original = await agent.knowledge.download(f"file://{DOCUMENT}")
         assert original == DOCUMENT.read_bytes(), "the copy lost the stored original"
+
+
+async def exercise_pair(first: str, second: str) -> None:
+    """Each of two Lites finds the memory written to it, and not the other's."""
+    async with _agent(first) as one, _agent(second) as two:
+        await one.memory.set("harbour_rule", "Boats leave the harbour before the tide turns.")
+        await two.memory.set("orchard_rule", "Apples in the orchard are picked in October.")
+        own = [h.memory_key for h in await one.memory.search("when do boats leave the harbour")]
+        assert own[:1] == ["harbour_rule"] and "orchard_rule" not in own, own
+        other = [h.memory_key for h in await two.memory.search("when do boats leave the harbour")]
+        assert "harbour_rule" not in other, other
+
+
+def ephemeral_pair() -> None:
+    """Two ephemeral Lites side by side. Their temporary directories go under a directory
+    of this run's, and on Linux and macOS their home is another, with the embedding model
+    read from where the first start left it; both must be empty once the two stopped."""
+    models = os.environ.get("LOOM_LOCAL_EMBEDDING_MODEL_DIR") or "~/.loom/models"
+    with tempfile.TemporaryDirectory() as scratch:
+        home, tmp = Path(scratch, "home"), Path(scratch, "tmp")
+        home.mkdir()
+        tmp.mkdir()
+        own = {"TMPDIR": str(tmp), "LOOM_LOCAL_EMBEDDING_MODEL_DIR": str(Path(models).expanduser())}
+        if sys.platform != "win32":
+            own["HOME"] = str(home)
+        # For the block alone. The two Lites inherit the environment. This process has
+        # already settled on its temporary directory, so the one `loom.lite` makes for
+        # each start goes under `tmp` only once `tempfile.tempdir` names it.
+        with (
+            patch.dict(os.environ, own),
+            patch.object(tempfile, "tempdir", str(tmp)),
+            lite.ephemeral() as first,
+            lite.ephemeral() as second,
+        ):
+            assert first != second, f"both ephemeral instances serve {first}"
+            asyncio.run(exercise_pair(first, second))
+        left = sorted(p.relative_to(scratch).as_posix() for d in (home, tmp) for p in d.iterdir())
+        assert not left, f"the ephemeral instances left {left}"
 
 
 def stop(data: Path) -> None:
@@ -115,13 +157,17 @@ def main(data: Path) -> None:
         shutil.copytree(data, copy, symlinks=True, dirs_exist_ok=True)
     restore_cleanup(copy)
     restore_cleanup(copy, "--apply")
-    os.environ["LOOM_BACKGROUND_WORKERS"] = "off"  # the re-issue pass of the restore
-    url = lite.start(copy, port=PORT + 1)
+    # Workers off for the copy alone (the re-issue pass of the restore).
+    with patch.dict(os.environ, {"LOOM_BACKGROUND_WORKERS": "off"}):
+        url = lite.start(copy, port=PORT + 1)
     try:
         asyncio.run(exercise_copy(url, ingestion_id))
     finally:
         stop(copy)
     print("Loom Lite: a stopped, copied and cleaned directory serves the same memory and file")
+
+    ephemeral_pair()
+    print("Loom Lite: two ephemeral instances kept their memories apart and left no directory")
 
 
 if __name__ == "__main__":

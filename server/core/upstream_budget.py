@@ -560,7 +560,8 @@ async def reserve(
         return Reservation(rps, _at(until), _paused(new, now), _at(now)), new, True
 
     def contended(now: float) -> Reservation:
-        return Reservation(0.0, _at(now + 1.0), None, _at(now))
+        # Nothing for one lease, so the holder renews no sooner than a granted share.
+        return Reservation(0.0, _at(now + pol.lease_s), None, _at(now))
 
     return await _decided(key, "reserve", decide, contended, within_s=within_s)
 
@@ -587,23 +588,25 @@ async def release(key: BudgetKey, *, holder: str) -> None:
 
 async def report(
     key: BudgetKey, obs: gcra.Observation, *, declared: Declared | None = None
-) -> None:
+) -> datetime | None:
     """Teach the budget what an upstream answer says about its limit, as
     `gcra.parse_headers` read it: a throttle, a pause or a limit in its headers. Writes
     only when that changes the state, durably, so a pause outlives the process; never
-    raised. An observation the store does not take counts in
-    `STATS["unwritten_reports"]` alone."""
+    raised. Answers the budget's pause after the answer, on the store's clock, so every
+    surface names the instant `states_for` reads; None for none, and when the store did
+    not take the observation, which counts in `STATS["unwritten_reports"]` alone."""
     if obs.empty:
-        return
+        return None
     pol = policy(declared)
 
-    def decide(state: gcra.State, now: float) -> tuple[None, gcra.State | None, bool]:
-        return None, gcra.observe(state, obs, now, pol), True
+    def decide(state: gcra.State, now: float) -> tuple[datetime | None, gcra.State | None, bool]:
+        new = gcra.observe(state, obs, now, pol)
+        return _paused(new or state, now), new, True
 
     try:
-        await _decided(key, "report", decide, lambda _now: None, within_s=None)
+        return await _decided(key, "report", decide, lambda _now: None, within_s=None)
     except Unavailable:  # counted and logged: an unwritten observation costs only learning
-        return
+        return None
 
 
 async def states_for(

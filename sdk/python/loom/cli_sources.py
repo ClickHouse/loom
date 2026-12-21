@@ -1,6 +1,6 @@
 """`loom sources`: one source's retention and exclusion rules, read, previewed, confirmed
-and cancelled, a Zoom source's recording links turned on or off, and a Slack source's
-opt-out reaction set or cleared.
+and cancelled, its held values listed, released or purged, a Zoom source's recording links
+turned on or off, and a Slack source's opt-out reaction set or cleared.
 
   loom sources show --namespace legal --name board-calls
   loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
@@ -9,6 +9,7 @@ opt-out reaction set or cleared.
   loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\
       --dry-run
   loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_32
+  loom sources held --namespace eng --name wiki
   loom sources links --namespace legal --name board-calls --on
   loom sources optout-reaction --namespace eng --name eng-chat --reaction no_entry_sign \\
       --confirm eng-chat
@@ -35,10 +36,11 @@ from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any, Final, TextIO
 
-from loom import cli_output, cli_source_rules
+from loom import cli_output, cli_source_held, cli_source_rules
 from loom.cli_curator import _line, _session_options
 from loom.cli_docs import CLI_TEXT, docs_session, on_terminal
 from loom.cli_holds import cause_words
+from loom.cli_output import utc_minute
 from loom.errors import LoomError, NotAppliedError, NotFound
 
 SET_RETENTION: Final = "knowledge.source.set_retention"
@@ -161,8 +163,8 @@ EXIT_OK, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "sources",
-        help="one source's retention and exclusion rules, previewed and confirmed, and a "
-        "Zoom source's links",
+        help="one source's retention, exclusion rules and held values, previewed and "
+        "confirmed, and a Zoom source's links",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -244,6 +246,7 @@ def add_parser(sub: Any) -> None:
     )
     _add_optout_reaction(cmds)
     cli_source_rules.add_parser(cmds, _common)
+    cli_source_held.add_parser(cmds, _common)
 
 
 def _add_optout_reaction(cmds: Any) -> None:
@@ -282,16 +285,6 @@ def _common(p: argparse.ArgumentParser) -> None:
 def _plural(n: object, one: str, many: str = "") -> str:
     count = n if isinstance(n, int) else 0
     return f"{count} {one}" if count == 1 else f"{count} {many or one + 's'}"
-
-
-def _when(value: object) -> str:
-    """A time of an answer as `2026-12-13 15:05 UTC`."""
-    try:
-        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return _line(value)
-    at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
-    return at.strftime("%Y-%m-%d %H:%M UTC")
 
 
 def typed_counts(by_type: object) -> str:
@@ -572,7 +565,7 @@ def follow_preview_lines(
         lines += would_delete_lines(would)
         digest = str(would.get("preview_sha256") or "")
         flags += ["--confirm", name, "--preview-sha256", digest]
-        expires = f" This preview expires at {_when(would.get('expires_at'))}."
+        expires = f" This preview expires at {utc_minute(would.get('expires_at'))}."
     else:
         expires = ""
     lines.append(f"Nothing was changed (--dry-run).{expires} Apply it with:")
@@ -619,7 +612,7 @@ def preview_lines(
     if _found(would) or _cuts(would):
         digest = str(would.get("preview_sha256") or "")
         flags += ["--confirm", name, "--preview-sha256", digest]
-        expires = f" This preview expires at {_when(would.get('expires_at'))}."
+        expires = f" This preview expires at {utc_minute(would.get('expires_at'))}."
     else:
         expires = ""
     lines.append(f"Nothing was changed (--dry-run).{expires} Apply it with:")
@@ -660,7 +653,7 @@ def answer_lines(
             if change.get("cause") == "store_check"
             else f"Retention change {change_id}"
         )
-        when = _when(change.get("deletes_at"))
+        when = utc_minute(change.get("deletes_at"))
         lines.append(f"{lead}: {_change_counts(change, kind)} will be deleted at {when}.")
         lines += shortened_lines(shortened)
         lines += _stop_line(namespace, name, args, change)
@@ -799,7 +792,7 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
         lines.append(
             f"Pending {_line(change.get('id'))} ({_line(cause)}): "
             f"{_change_counts(change, kind)} will be deleted at "
-            f"{_when(change.get('deletes_at'))}."
+            f"{utc_minute(change.get('deletes_at'))}."
         )
         if change.get("confirmed_by") is not None:  # an admin's view
             lines += [f"  {line}" for line in _stop_line(namespace, name, args, change)]
@@ -807,6 +800,8 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
         lines.append(f"Recording links: {'on' if answer.get('recording_links') else 'off'}.")
     if holds := [str(h) for h in answer.get("hold_ids") or []]:
         lines.append(f"On legal holds: {', '.join(_line(h) for h in holds)}.")
+    if "secret_policy" in answer:
+        lines.append(_secrets_line(answer))
     deferred = answer.get("deferred_deletions")
     if isinstance(deferred, Mapping):
         counts = {str(c): n for c, n in deferred.items() if isinstance(n, int) and n > 0}
@@ -814,6 +809,24 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
             words = ", ".join(f"{cause_words(c, kind)} {n}" for c, n in sorted(counts.items()))
             lines.append(f"Deferred by legal holds: {sum(counts.values())} ({words}).")
     return lines + cli_source_rules.excluded_lines(answer, namespace, args)
+
+
+# What a source's documents do with a credential-shaped value, by its secret policy.
+_SECRET_WORDS = {
+    "redact": "masked",
+    "hold": "held apart behind a placeholder",
+    "refuse": "the document is not stored",
+}
+
+
+def _secrets_line(answer: Mapping[str, Any]) -> str:
+    """The source's secret policy ('' follows the deployment's default) and how many
+    allow patterns it keeps."""
+    policy = str(answer.get("secret_policy") or "")
+    words = _SECRET_WORDS.get(policy, "as the deployment's default policy says")
+    allowed = answer.get("secret_allow_pattern_count")
+    tail = f"; {_plural(allowed, 'allow pattern')}" if isinstance(allowed, int) and allowed else ""
+    return f"Secrets: {words}{tail}."
 
 
 def _follow_lines(
@@ -1042,6 +1055,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom sources`."""
     if args.sources_cmd == "rules":
         return cli_source_rules.run(args, base_url)
+    if args.sources_cmd == "held":
+        return cli_source_held.run(args, base_url)
     if args.sources_cmd == "optout-reaction":
         if args.clear and args.confirm:
             print(_CONFIRM_WITH_CLEAR, file=sys.stderr)

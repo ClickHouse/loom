@@ -315,7 +315,7 @@
     "call": {
      "prog": "loom call",
      "usage": null,
-     "description": "`loom login | logout | whoami | call | token | connect | pointers | curator | skill |\ncopy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |\nerasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |\nrename-plan | lookup | suites | definitions | learnings | stewardship | tasks | git-hook |\nruns | guardrails | why | pr | catch-up | questions | parity`:\nuse the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it\nwith only the SDK installed; the server's `loom` command hands these commands to it.\n\n`loom call` reaches the whole API with the stored session (or LOOM_API_KEY):\n\n  loom call memory.search query=\"deploy window\" top_k=5 --namespace support\n  loom call /v1/me/service_accounts\n  loom call /v1/me/service_accounts.create --data '{\"name\": \"ci\", \"namespaces\": [\"support\"]}'\n\n`loom call <op> --help` prints the op's reference as the server documents it, and the\nfields the installed SDK knows when the server cannot be asked. `loom call --list\n[PREFIX]` lists the server's operations with the role each needs and marks the ones\nthis SDK lacks.\n\n`loom token` makes, lists and revokes your own tokens (`loom token --help`).\n\n`loom pointers` reads a task prompt on standard input and prints the code pointer\nblock to put above it (`loom pointers --help`).\n\n`loom curator status` reports a namespace's proposal queue and the facts that need a\nsecond look (`loom curator --help`).\n\n`loom skill list` and `loom skill show` read the skills the server holds,\n`loom skill check <dir>` checks a skill folder against the server's package rules,\n`loom skill save <dir>` saves one as a namespace's draft, `loom skill delete` deletes\na revision or a whole skill, `loom skill pull` writes a published skill to a folder and\n`loom skill status` compares such folders with the server (`loom skill --help`).\n\n`loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`\nproposes each new match; `loom copy-rule schedule <rule_id>` stores the owner's consent\nthat the rule runs unattended at the revision previewed, and `loom copy-rule list`\nprints a namespace's rules with their schedules (`loom copy-rule --help`).\n\n`loom proposals list` prints a namespace's pending proposals, `loom proposals show`\nprints one whole with the hash of that read, and `loom proposals accept` and\n`loom proposals reject` decide by that hash (`loom proposals --help`).\n\n`loom history get <memory_key>` reads what a key held at another time and prints what\nthe answer covers (`loom history --help`).\n\n`loom corrections list` prints a namespace's corrections with the interrupted ones\nmarked, `loom corrections show` prints one with its inputs and the review calls the\ncaller may make, `loom corrections cancel` ends an open one with a reason, and\n`loom corrections accept` publishes a change plan named by its hash\n(`loom corrections --help`).\n\n`loom reports list` prints a namespace's reports on memories and documents, `loom\nreports show` prints one, `loom reports file` files one and `loom reports evidence` adds\nreferences to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,\n`dismiss` and `reopen` settle one under the version they read (`loom reports --help`).\n`loom report`, without the `s`, prints a bug report about Loom itself.\n\n`loom worklist` prints what waits for a person's decision in a namespace, by kind, and\nwith `--kind` one kind's rows, then how many join requests wait for you\n(`loom worklist --help`).\n\n`loom erasure speaker preview` lists where one person's words are in a namespace's\nmeetings and chats and what an erasure would change, and changes nothing in the sources;\n`loom erasure speaker erase` erases what a saved preview answered, and `loom erasure\nstatus` and `list` follow the erasures (`loom erasure --help`).\n\n`loom memory apply` previews one change over a set of memories, with the pinned and\nverified rows counted, saves the rows that would change as a plan file with `--out`, and\napplies a plan file with `--from` and `--apply`. `loom memory consolidate` previews the\nmerges of one agent's near-duplicate memories to a file with `--out`, and merges the\nclusters named with `--apply <file> --only <hash>` (`loom memory --help`).\n\n`loom namespace list` prints the namespaces you reach and whether each is in your\nsessions, `loom namespace requests` the join requests that wait for you, and\n`loom namespace approve` and `loom namespace deny` decide one (`loom namespace --help`).\n\n`loom instructions sync` renders one instruction file into the files other coding agents\nread, and with `--check` names each copy that drifted (`loom instructions --help`).\n\n`loom repo-group list` prints the repository groups you can see, `loom repo-group set`\ncreates a group or sets or changes its members, and `loom repo-group delete` deletes one\n(`loom repo-group --help`).\n\n`loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a\ndocument or a range of its lines, and `loom docs grep` prints the lines that match a\npattern as `path:line:text`. `loom docs stale` lists the sections whose code changed since\nthey were written, `loom docs confirm` records that one still holds, `loom docs enable`\nturns a repository's Markdown files into documents, and `loom docs check` checks stored\ndocuments, or a branch's Markdown files before they merge (`loom docs --help`).\n\n`loom agent-use` prints how coding agents used the code index, one line per repository,\nfor every repository you can read, a repository group or one repository\n(`loom agent-use --help`).\n\n`loom rename-plan NAME NEW_NAME` prints the code index's plan to rename a definition, a\npage at a time, and with `--patch` the whole diff for `git apply`, made without the files\nthe checkout changed (`loom rename-plan --help`).\n\n`loom lookup def NAME`, `loom lookup callers NAME` and `loom lookup outline PATH` print\nwhere a name is defined, what calls it and what a file declares, from the code index, one\nplace a line (`loom lookup --help`).\n\n`loom suites list` prints a namespace's regression suites and `loom suites show` one\nwith its cases and waiting drafts, or with `--out` the file `loom suites publish`\ntakes; `publish` prints what a suite file would change and with `--apply` publishes it,\n`loom suites retire` publishes a suite's cases with nothing covered, `loom suites\ndrafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases\nwent for one content and `loom suites submit` records a result set\n(`loom suites --help`).\n\n`loom definitions disputes` prints the names whose definitions in a namespace differ,\n`loom definitions allow` and `loom definitions confirm` record, under the hashes of the\ntwo texts read, that two definitions both apply or that they disagree, and\n`loom definitions withdraw` removes such a record (`loom definitions --help`).\n\n`loom learnings list` prints the candidates that wait for review in a namespace,\n`loom learnings show` prints one whole with the hash the server serves for a curator's\ndraft, and `loom learnings accept`, `reject` and `rewrite` decide a pending one, a draft\nby that hash (`loom learnings --help`).\n\n`loom stewardship list` prints who answers for a namespace's shared memories and\ndocuments, `loom stewardship show` prints one item with its reviews and the content\nunder review, `loom stewardship assign` names a steward and a review interval, and\n`loom stewardship review` records a review by the hash of the content read\n(`loom stewardship --help`).\n\n`loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`\nprints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,\n`dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes\n(`loom tasks --help`).\n\n`loom git-hook install` adds a block to a repository's prepare-commit-msg hook that\nwrites `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,\n`loom git-hook uninstall` removes it and `loom git-hook status` says whether it is\ninstalled (`loom git-hook --help`).\n`loom runs` lists your active runs with their state, worktree, branch and checks, or with\n`--pr` the runs of a pull request, `loom runs show` prints one run whole, `loom runs list`\nprints a namespace's runs, `loom runs grade` records whether a closed run's result held\nup, and `loom runs retract-credit` cancels a run's memory credit (`loom runs --help`).\n\n`loom guardrails rules show` prints the extraction rules an org or a namespace runs\nunder, `loom guardrails rules set` and `clear` change them, and `loom guardrails\nnever-save list`, `add`, `remove` and `sweep` manage the patterns a namespace never\nsaves (`loom guardrails --help`).\n\n`loom why PATH:L1-L2` prints why lines of a file exist: the merged pull requests that last\nchanged them, the runs you can read linked to each, with their goal, decisions and\nchecks, and the decisions linked to the file (`loom why --help`).\n\n`loom pr decisions [N]` prints the Loom decisions block of a pull request's description,\nfrom the decisions of the runs behind it, with a preview and the command that applies it\nwith gh, and with `--apply` writes it (`loom pr decisions --help`).\n\n`loom catch-up SCOPE` prints what merged in a folder, a file or a symbol since your last\ncatch-up there: the merged pull requests, oldest first by module, with the runs you can\nread behind each; at your terminal it remembers where you got to (`loom catch-up --help`).\n\n`loom questions` lists the questions agents asked you in the namespaces you read,\n`loom questions show` prints one with its options numbered, and `loom questions answer`\nand `loom questions dismiss` answer or close one by its id or the first characters of it\n(`loom questions --help`).\n\n`loom parity run` replays a baseline search system's recorded queries against the server\nunder read-only tokens and writes a report of coverage, recall and identifier parity, with\nan exit code from its thresholds (`loom parity --help`).\n\nAn op name is POSTed to /v1/<op> with org and namespace filled in from the\ntoken (`--org`, `--namespace` override). Its fields are typed from the op table of\nthe installed SDK. `name=text` sends a number or a boolean where the field takes\nonly that (`top_k=5`, `explain=true`; the booleans are `true` and `false`) and the\ntext as typed where it takes text (`memory_key=2024` stays text). A list field\ntakes one token per element (`tags=a tags=b`), and `lines.start=10` sets the key\n`start` inside the object `lines`. `name:=json` sends a JSON value and replaces what\nthe body holds there (`tags:='[\"a\"]'`); an object or a list of objects is written\nthat way. `value=@notes.txt` reads the text from a file, less one trailing newline,\nand `value=@-` reads it from standard input, which one field or `--data -` may read;\n`name:=@file` reads JSON. A text that starts with `@` is written as JSON\n(`name:='\"@x\"'`). A text another program supplies is passed as JSON (`name:=`) or in\n`--data`, never as `name=$TEXT`, which reads a file when the text starts with `@`.\n`--data` is the body the fields are applied to: a field wins over it, a list field\nappends to its list, and its keys are sent as given. A name the op lacks, a field\nthat is not a list given twice, and text where the field takes a number, a boolean\nor JSON are refused before any request (exit 2); a field this SDK does not know goes\nin `--data`.\n\nA path starting with `/` is sent as given: GET without a body, POST with one. Its\n`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed, read\nfrom a file or checked.\n\nA field the server served the call without is named on standard error after the\nanswer: `not applied by the server: <field>`.\n\n`--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so\nthe run lists what the call read; it adds nothing to the body and filters nothing.\n`--show-request-id` prints `request-id: <id>` on standard error after the answer:\nthe id that names the call in the server's ledger and in a report about a search.\n\nA command declares session protection when its standard output is a terminal and it\ndoes not run as a workload agent, so the worker source operations answer a person at a\nterminal. A host that sets LOOM_SESSION_PROTECTION decides instead: `v1` declares, with\noutput piped too, and any other non-empty value does not. `loom call --list` sends no\ndeclaration.\n",
+     "description": "`loom login | logout | whoami | call | token | connect | pointers | curator | skill |\ncopy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |\nerasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |\nrename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |\ngit-hook | runs | guardrails | why | pr | catch-up | questions | parity`:\nuse the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it\nwith only the SDK installed; the server's `loom` command hands these commands to it.\n\n`loom call` reaches the whole API with the stored session (or LOOM_API_KEY):\n\n  loom call memory.search query=\"deploy window\" top_k=5 --namespace support\n  loom call /v1/me/service_accounts\n  loom call /v1/me/service_accounts.create --data '{\"name\": \"ci\", \"namespaces\": [\"support\"]}'\n\n`loom call <op> --help` prints the op's reference as the server documents it, and the\nfields the installed SDK knows when the server cannot be asked. `loom call --list\n[PREFIX]` lists the server's operations with the role each needs and marks the ones\nthis SDK lacks.\n\n`loom token` makes, lists and revokes your own tokens (`loom token --help`).\n\n`loom pointers` reads a task prompt on standard input and prints the code pointer\nblock to put above it (`loom pointers --help`).\n\n`loom curator status` reports a namespace's proposal queue and the facts that need a\nsecond look (`loom curator --help`).\n\n`loom skill list` and `loom skill show` read the skills the server holds,\n`loom skill check <dir>` checks a skill folder against the server's package rules,\n`loom skill save <dir>` saves one as a namespace's draft, `loom skill delete` deletes\na revision or a whole skill, `loom skill pull` writes a published skill to a folder and\n`loom skill status` compares such folders with the server (`loom skill --help`).\n\n`loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`\nproposes each new match; `loom copy-rule schedule <rule_id>` stores the owner's consent\nthat the rule runs unattended at the revision previewed, and `loom copy-rule list`\nprints a namespace's rules with their schedules (`loom copy-rule --help`).\n\n`loom proposals list` prints a namespace's pending proposals, `loom proposals show`\nprints one whole with the hash of that read, and `loom proposals accept` and\n`loom proposals reject` decide by that hash (`loom proposals --help`).\n\n`loom history get <memory_key>` reads what a key held at another time and prints what\nthe answer covers (`loom history --help`).\n\n`loom corrections list` prints a namespace's corrections with the interrupted ones\nmarked, `loom corrections show` prints one with its inputs and the review calls the\ncaller may make, `loom corrections cancel` ends an open one with a reason, and\n`loom corrections accept` publishes a change plan named by its hash\n(`loom corrections --help`).\n\n`loom reports list` prints a namespace's reports on memories and documents, `loom\nreports show` prints one, `loom reports file` files one and `loom reports evidence` adds\nreferences to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,\n`dismiss` and `reopen` settle one under the version they read (`loom reports --help`).\n`loom report`, without the `s`, prints a bug report about Loom itself.\n\n`loom worklist` prints what waits for a person's decision in a namespace, by kind, and\nwith `--kind` one kind's rows, then how many join requests wait for you\n(`loom worklist --help`).\n\n`loom erasure speaker preview` lists where one person's words and items are across a\nnamespace's sources and what an erasure would change, and changes nothing in the sources;\n`loom erasure speaker erase` erases what a saved preview answered, and `loom erasure\nstatus` and `list` follow the erasures (`loom erasure --help`).\n\n`loom memory apply` previews one change over a set of memories, with the pinned and\nverified rows counted, saves the rows that would change as a plan file with `--out`, and\napplies a plan file with `--from` and `--apply`. `loom memory consolidate` previews the\nmerges of one agent's near-duplicate memories to a file with `--out`, and merges the\nclusters named with `--apply <file> --only <hash>` (`loom memory --help`).\n\n`loom namespace list` prints the namespaces you reach and whether each is in your\nsessions, `loom namespace requests` the join requests that wait for you, and\n`loom namespace approve` and `loom namespace deny` decide one (`loom namespace --help`).\n\n`loom instructions sync` renders one instruction file into the files other coding agents\nread, and with `--check` names each copy that drifted (`loom instructions --help`).\n\n`loom repo-group list` prints the repository groups you can see, `loom repo-group set`\ncreates a group or sets or changes its members, and `loom repo-group delete` deletes one\n(`loom repo-group --help`).\n\n`loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a\ndocument or a range of its lines, and `loom docs grep` prints the lines that match a\npattern as `path:line:text`. `loom docs stale` lists the sections whose code changed since\nthey were written, `loom docs confirm` records that one still holds, `loom docs enable`\nturns a repository's Markdown files into documents, and `loom docs check` checks stored\ndocuments, or a branch's Markdown files before they merge (`loom docs --help`).\n\n`loom agent-use` prints how coding agents used the code index, one line per repository,\nfor every repository you can read, a repository group or one repository\n(`loom agent-use --help`).\n\n`loom rename-plan NAME NEW_NAME` prints the code index's plan to rename a definition, a\npage at a time, and with `--patch` the whole diff for `git apply`, made without the files\nthe checkout changed (`loom rename-plan --help`).\n\n`loom lookup def NAME`, `loom lookup callers NAME` and `loom lookup outline PATH` print\nwhere a name is defined, what calls it and what a file declares, from the code index, one\nplace a line (`loom lookup --help`).\n\n`loom suites list` prints a namespace's regression suites and `loom suites show` one\nwith its cases and waiting drafts, or with `--out` the file `loom suites publish`\ntakes; `publish` prints what a suite file would change and with `--apply` publishes it,\n`loom suites retire` publishes a suite's cases with nothing covered, `loom suites\ndrafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases\nwent for one content and `loom suites submit` records a result set\n(`loom suites --help`).\n\n`loom definitions disputes` prints the names whose definitions in a namespace differ,\n`loom definitions allow` and `loom definitions confirm` record, under the hashes of the\ntwo texts read, that two definitions both apply or that they disagree, and\n`loom definitions withdraw` removes such a record (`loom definitions --help`).\n\n`loom learnings list` prints the candidates that wait for review in a namespace,\n`loom learnings show` prints one whole with the hash the server serves for a curator's\ndraft, and `loom learnings accept`, `reject` and `rewrite` decide a pending one, a draft\nby that hash (`loom learnings --help`).\n\n`loom stewardship list` prints who answers for a namespace's shared memories and\ndocuments, `loom stewardship show` prints one item with its reviews and the content\nunder review, `loom stewardship assign` names a steward and a review interval, and\n`loom stewardship review` records a review by the hash of the content read\n(`loom stewardship --help`).\n\n`loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`\nprints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,\n`dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes\n(`loom tasks --help`).\n\n`loom git-hook install` adds a block to a repository's prepare-commit-msg hook that\nwrites `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,\n`loom git-hook uninstall` removes it and `loom git-hook status` says whether it is\ninstalled (`loom git-hook --help`).\n`loom runs` lists your active runs with their state, worktree, branch and checks, or with\n`--pr` the runs of a pull request, `loom runs show` prints one run whole, `loom runs list`\nprints a namespace's runs, `loom runs grade` records whether a closed run's result held\nup, and `loom runs retract-credit` cancels a run's memory credit (`loom runs --help`).\n\n`loom guardrails rules show` prints the extraction rules an org or a namespace runs\nunder, `loom guardrails rules set` and `clear` change them, and `loom guardrails\nnever-save list`, `add`, `remove` and `sweep` manage the patterns a namespace never\nsaves (`loom guardrails --help`).\n\n`loom why PATH:L1-L2` prints why lines of a file exist: the merged pull requests that last\nchanged them, the runs you can read linked to each, with their goal, decisions and\nchecks, and the decisions linked to the file (`loom why --help`).\n\n`loom pr decisions [N]` prints the Loom decisions block of a pull request's description,\nfrom the decisions of the runs behind it, with a preview and the command that applies it\nwith gh, and with `--apply` writes it (`loom pr decisions --help`).\n\n`loom catch-up SCOPE` prints what merged in a folder, a file or a symbol since your last\ncatch-up there: the merged pull requests, oldest first by module, with the runs you can\nread behind each; at your terminal it remembers where you got to (`loom catch-up --help`).\n\n`loom questions` lists the questions agents asked you in the namespaces you read,\n`loom questions show` prints one with its options numbered, and `loom questions answer`\nand `loom questions dismiss` answer or close one by its id or the first characters of it\n(`loom questions --help`).\n\n`loom parity run` replays a baseline search system's recorded queries against the server\nunder read-only tokens and writes a report of coverage, recall and identifier parity, with\nan exit code from its thresholds (`loom parity --help`).\n\nAn op name is POSTed to /v1/<op> with org and namespace filled in from the\ntoken (`--org`, `--namespace` override). Its fields are typed from the op table of\nthe installed SDK. `name=text` sends a number or a boolean where the field takes\nonly that (`top_k=5`, `explain=true`; the booleans are `true` and `false`) and the\ntext as typed where it takes text (`memory_key=2024` stays text). A list field\ntakes one token per element (`tags=a tags=b`), and `lines.start=10` sets the key\n`start` inside the object `lines`. `name:=json` sends a JSON value and replaces what\nthe body holds there (`tags:='[\"a\"]'`); an object or a list of objects is written\nthat way. `value=@notes.txt` reads the text from a file, less one trailing newline,\nand `value=@-` reads it from standard input, which one field or `--data -` may read;\n`name:=@file` reads JSON. A text that starts with `@` is written as JSON\n(`name:='\"@x\"'`). A text another program supplies is passed as JSON (`name:=`) or in\n`--data`, never as `name=$TEXT`, which reads a file when the text starts with `@`.\n`--data` is the body the fields are applied to: a field wins over it, a list field\nappends to its list, and its keys are sent as given. A name the op lacks, a field\nthat is not a list given twice, and text where the field takes a number, a boolean\nor JSON are refused before any request (exit 2); a field this SDK does not know goes\nin `--data`.\n\nA path starting with `/` is sent as given: GET without a body, POST with one. Its\n`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed, read\nfrom a file or checked.\n\nA field the server served the call without is named on standard error after the\nanswer: `not applied by the server: <field>`.\n\n`--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so\nthe run lists what the call read; it adds nothing to the body and filters nothing.\n`--show-request-id` prints `request-id: <id>` on standard error after the answer:\nthe id that names the call in the server's ledger and in a report about a search.\n\nA command declares session protection when its standard output is a terminal and it\ndoes not run as a workload agent, so the worker source operations answer a person at a\nterminal. A host that sets LOOM_SESSION_PROTECTION decides instead: `v1` declares, with\noutput piped too, and any other non-empty value does not. `loom call --list` sends no\ndeclaration.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": false,
@@ -15243,7 +15243,7 @@
     "worklist": {
      "prog": "loom worklist",
      "usage": null,
-     "description": "`loom worklist`: what waits for a person's decision in a namespace, by kind.\n\n  loom worklist\n  loom worklist --namespace team -v\n  loom worklist --namespace team --kind conflict --limit 20\n  loom worklist --namespace team --kind proposal --window-days 7\n  loom worklist --namespace team --kind upstream_changed\n  loom worklist --namespace team --upstream runbooks/deploy\n  loom worklist --namespace team --json\n\n`--namespace` defaults to the token's default namespace, as `loom call` reads it, and the\ncommand says so on standard error.\n\nWithout `--kind` the command prints each kind `namespace.worklist` read for you that has\nsomething waiting, in the server's fixed order, on three lines: its name, how many things\nof it wait (`at least N` when the read stopped at a scan cap) and, for `upstream_changed`,\non how many changed upstream keys or, for `conflict`, in how many open conflicts, and the\nrole and the operation that settle it; why its rows wait; and the command to run next.\nThat is the command that reads one row of the kind (for `duplicate`, the listing that\nholds the ids its settling operation takes; for `link_suggestion`, the listing that holds\nthe hash an accept takes), or `loom call <operation>` on its settling operation where no\ncommand reads one, to which `--help` adds the operation's fields. When no new suggestions\nare being made, a fourth line under `link_suggestion` says why: they are off, or their\ncost limit is reached. Nothing is listed. One line counts the kinds with\nnothing waiting, `nothing waiting in the other N kinds`, or, when nothing waits at all,\n`nothing waiting in the N kinds read in <namespace>`; `-v` prints them as the others,\neach with its reason, and `--kind` prints the kind it names either way.\n\nIn a printed command `REF` stands for the first cell of a row as `--kind` lists it,\n`KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SEEDER` for\nthe producer a learning names after its reference, and `N` for its revision.\n\nA kind that was not read is printed under `not listed` with its cause and never with a\nnumber: `not shown to your role` names the role that lists it, and `could not be read`\nnames the error code. Nothing there says whether anything of the kind waits, and no\ncommand is named for it.\n\n`--kind K` also lists that kind: at most `--limit` rows (1 to 100; default: the\noperation's), with how many of the kind's total they are. A memory row prints its key,\nits writer, how often its key was served to agents in the window and how long ago it was\nwritten; then, each when there is one, who verified it, the runs its key was served to in\nthe window with their grades, and its steward with what keeps the steward from acting\nand who acts instead. It never prints a value or an id. A row of `evidence_changed`\nprints after its key whether the document it cites changed (`source_changed`) or is gone\n(`source_gone`). Anything else that waits prints its reference first, which is what the\nkind's command takes; then its label when that says more, its state, what it names with\nthe agent of a memory, for how long it has waited, and its steward.\n\n`--kind upstream_changed` lists the memories resting on an upstream key that changed\nafter they were written or confirmed, under one header per upstream key: the key, how it\nchanged, when and by whom, how many memories rest on it and the key that replaced it.\nEach memory prints its key, the relation of its link, its writer and how many rows of\nother writers at its key the same settle covers. Under it a `settle:` line is the\n`call memory.link` the server sent as the entry's `keep_call`, which keeps the memory\nresting on the upstream, moved to the key that replaced it when one did. Under a memory\nwhose upstream was retired or expired, a `remove:` line is the `call memory.link` that\nremoves the link, for when the memory no longer rests on that upstream. Under a memory set\naside for its premise whose upstream holds again (`reinstated`), the `settle:` line keeps\nit set aside and a `restore:` line is the `call memory.set_aside` that brings it back.\nEach is printed as the kind's command is. `--upstream KEY` lists the memories resting on\nthat one key.\n\n`--window-days` sets the UTC days, today included, the served reads and the runs are\ncounted over (1 to 90; default: the operation's).\n\nAbove the rows one line says when no run number could be printed: `runs are not\nrecorded` on a deployment that keeps no read receipts, `the runs could not be read`\nwhen their read failed. A run number is printed only when the server read it. Under rows\nthat print grades, `grades:` says what a grade covers. `fallback steward:` names the\naccount that acts for a steward who cannot, under rows of memories or documents.\n\nLast, one line counts the join requests of the org that wait for you to decide them\n(`grants.pending_for_me`), with the command that lists them, `loom namespace requests`.\nIt is left out when none waits; when they could not be read, a line on standard error\nsays so.\n\n`--json` prints the operation's answer, and reads no join request. Without it, what the\nanswer says about itself is printed on standard error after the text: the fields the\nserver did not apply and each part of the answer that is missing. With `--json` they are\ninside the answer.\n\nExit 0 when the worklist was printed, also when nothing waits. Exit 1 when the server\ndoes not know the kind `--kind` names (`upstream_changed` with `--upstream`), and when\nthe server refuses the call. Exit 2, before any request, for a `--limit` or a\n`--window-days` outside its bounds.\n",
+     "description": "`loom worklist`: what waits for a person's decision in a namespace, by kind.\n\n  loom worklist\n  loom worklist --namespace team -v\n  loom worklist --namespace team --kind conflict --limit 20\n  loom worklist --namespace team --kind proposal --window-days 7\n  loom worklist --namespace team --kind upstream_changed\n  loom worklist --namespace team --upstream runbooks/deploy\n  loom worklist --namespace team --json\n\n`--namespace` defaults to the token's default namespace, as `loom call` reads it, and the\ncommand says so on standard error.\n\nWithout `--kind` the command prints each kind `namespace.worklist` read for you that has\nsomething waiting, in the server's fixed order, on three lines: its name, how many things\nof it wait (`at least N` when the read stopped at a scan cap) and, for `upstream_changed`,\non how many changed upstream keys or, for `conflict`, in how many open conflicts, and the\nrole and the operation that settle it; why its rows wait; and the command to run next.\nThat is the command that reads one row of the kind (for `duplicate`, the listing that\nholds the ids its settling operation takes; for `link_suggestion`, the listing that holds\nthe hash an accept takes), or the command that settles one: for `channel_pending_notice`\nthe server CLI's `loom knowledge source update`, which prints the channel's notice and the\ncommand that confirms it, with the dashboard place to use without it and how to settle a\nchannel without reading it, and for any other kind `loom call <operation>` on its settling\noperation, to which `--help` adds the operation's fields. When no new suggestions are\nbeing made, a fourth line under `link_suggestion` says why: they are off, or their cost\nlimit is reached. Nothing is listed. One line counts the kinds with nothing waiting,\n`nothing waiting in the other N kinds`, or, when nothing waits at all,\n`nothing waiting in the N kinds read in <namespace>`; `-v` prints them as the others,\neach with its reason, and `--kind` prints the kind it names either way.\n\nIn a printed command `REF` stands for the first cell of a row as `--kind` lists it,\n`KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SOURCE` for\nits target key, `SEEDER` for the producer a learning names after its reference, and `N`\nfor its revision.\n\nA kind that was not read is printed under `not listed` with its cause and never with a\nnumber: `not shown to your role` names the role that lists it, and `could not be read`\nnames the error code. Nothing there says whether anything of the kind waits, and no\ncommand is named for it.\n\n`--kind K` also lists that kind: at most `--limit` rows (1 to 100; default: the\noperation's), with how many of the kind's total they are. A memory row prints its key,\nits writer, how often its key was served to agents in the window and how long ago it was\nwritten; then, each when there is one, who verified it, the runs its key was served to in\nthe window with their grades, and its steward with what keeps the steward from acting\nand who acts instead. It never prints a value or an id. A row of `evidence_changed`\nprints after its key whether the document it cites changed (`source_changed`) or is gone\n(`source_gone`). Anything else that waits prints its reference first, which is what the\nkind's command takes; then its label when that says more, its state, what it names with\nthe agent of a memory, for how long it has waited, and its steward.\n\n`--kind upstream_changed` lists the memories resting on an upstream key that changed\nafter they were written or confirmed, under one header per upstream key: the key, how it\nchanged, when and by whom, how many memories rest on it and the key that replaced it.\nEach memory prints its key, the relation of its link, its writer and how many rows of\nother writers at its key the same settle covers. Under it a `settle:` line is the\n`call memory.link` the server sent as the entry's `keep_call`, which keeps the memory\nresting on the upstream, moved to the key that replaced it when one did. Under a memory\nwhose upstream was retired or expired, a `remove:` line is the `call memory.link` that\nremoves the link, for when the memory no longer rests on that upstream. Under a memory set\naside for its premise whose upstream holds again (`reinstated`), the `settle:` line keeps\nit set aside and a `restore:` line is the `call memory.set_aside` that brings it back.\nEach is printed as the kind's command is. `--upstream KEY` lists the memories resting on\nthat one key.\n\n`--window-days` sets the UTC days, today included, the served reads and the runs are\ncounted over (1 to 90; default: the operation's).\n\nAbove the rows one line says when no run number could be printed: `runs are not\nrecorded` on a deployment that keeps no read receipts, `the runs could not be read`\nwhen their read failed. A run number is printed only when the server read it. Under rows\nthat print grades, `grades:` says what a grade covers. `fallback steward:` names the\naccount that acts for a steward who cannot, under rows of memories or documents.\n\nLast, one line counts the join requests of the org that wait for you to decide them\n(`grants.pending_for_me`), with the command that lists them, `loom namespace requests`.\nIt is left out when none waits; when they could not be read, a line on standard error\nsays so.\n\n`--json` prints the operation's answer, and reads no join request. Without it, what the\nanswer says about itself is printed on standard error after the text: the fields the\nserver did not apply and each part of the answer that is missing. With `--json` they are\ninside the answer.\n\nExit 0 when the worklist was printed, also when nothing waits. Exit 1 when the server\ndoes not know the kind `--kind` names (`upstream_changed` with `--upstream`), and when\nthe server refuses the call. Exit 2, before any request, for a `--limit` or a\n`--window-days` outside its bounds.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -15668,7 +15668,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": false,
            "help": "hold every document of this repository's document set, by repo:<id>, id or remote (repeatable)",
            "metavar": "REPO"
@@ -15891,7 +15891,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": false,
            "help": "add this repository's document set (repeatable)",
            "metavar": "REPO"
@@ -15906,7 +15906,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": false,
            "help": "remove this repository's document set (repeatable)",
            "metavar": "REPO"
@@ -16387,7 +16387,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": false,
            "help": "list what removing this repository's document set from the hold lets go (repeatable)",
            "metavar": "REPO"
@@ -16907,7 +16907,7 @@
     "erasure": {
      "prog": "loom erasure",
      "usage": null,
-     "description": "`loom erasure speaker preview`: where one person's words are in meetings and chats;\n`loom erasure request` and `export` (`loom.cli_erasure_saga`) erase or export what is filed\nunder a user id or namespaces; `loom erasure speaker erase`, `status` and `list` erase what\na saved preview answered and follow the erasures; `loom erasure suppressions`\n(`loom.cli_erasure_suppressions`) lists the words they keep out of later syncs and removes\nan entry.\n\n  loom erasure speaker preview --namespace eng --email ana@acme.com [--speaker-name \"Ana R.\"]... [--save ana.json]\n  loom erasure speaker preview --all-namespaces --email ana@acme.com\n  loom erasure speaker preview --from-preview ana.json --speaker-name \"Ana R.\" --skip-document eng/ADDRESS --save ana.json\n  loom erasure speaker preview --unchecked-from ana.json --save ana-2.json\n\nLists, per namespace, the documents and turns that match the person (by email, Slack\nmember id or name), what could not be checked and why, names the person may appear under,\ntitles that name them, documents on legal hold, and the decisions that quote or name\nthem. Nothing is changed: the server keeps a record of what it listed (hashes, no text)\nfor the erasure to read, and one audit row with the identifiers hashed. Each document\nline ends with its NS/ADDRESS, the token --skip-document takes to leave that document out\nof a later preview. --save writes the request and answer to a file only you can read;\n--from-preview reads one back and previews again with what the flags add.\n--unchecked-from reads one back and previews the next 500 namespaces it did not check,\nfor the same person; the answer, and the file --save writes, list the rest as not\nchecked, so further previews reach every namespace once.\nNeeds admin on each namespace (an org admin for several, or for --all-namespaces).\n--json prints the server's answer and no lines. Exit 0 on an answer, 1 when the server\nrefuses, 2 on a usage error.\n",
+     "description": "`loom erasure speaker preview`: where one person's words and items are across sources;\n`loom erasure request` and `export` (`loom.cli_erasure_saga`) erase or export what is filed\nunder a user id or namespaces; `loom erasure speaker erase`, `status` and `list` erase what\na saved preview answered and follow the erasures; `loom erasure suppressions`\n(`loom.cli_erasure_suppressions`) lists the words they keep out of later syncs and removes\nan entry.\n\n  loom erasure speaker preview --namespace eng --email ana@acme.com [--speaker-name \"Ana R.\"]... [--save ana.json]\n  loom erasure speaker preview --all-namespaces --email ana@acme.com\n  loom erasure speaker preview --namespace code-app --email ana@acme.com --upstream-id github:octo\n  loom erasure speaker preview --from-preview ana.json --speaker-name \"Ana R.\" --skip-document eng/ADDRESS --save ana.json\n  loom erasure speaker preview --from-preview ana.json --leave-out-slack-user-id U0123ABC --save ana.json\n  loom erasure speaker preview --unchecked-from ana.json --save ana-2.json\n\nLists, per namespace, the documents and turns that match the person (by email, Slack\nmember id, account or name) in meetings, chats and written threads, each account matched\nwith how it was found, a repository's change-history rows by the person's login, the\nmirrors of per-item sources, what could not be checked and why, names the person may\nappear under, titles that name them, documents on legal hold, and the decisions that\nquote or name them. Nothing is changed: the server keeps a record of what it listed\n(hashes, no text) for the erasure to read, and one audit row with the identifiers hashed;\nthe matched accounts are printed for you and stored nowhere. A Slack member id found from\nthe email that is not this person's is left out with --leave-out-slack-user-id. Each\ndocument line ends with its NS/ADDRESS, the token --skip-document takes to leave that document out\nof a later preview. --save writes the request and answer to a file only you can read;\n--from-preview reads one back and previews again with what the flags add.\n--unchecked-from reads one back and previews the next 500 namespaces it did not check,\nfor the same person; the answer, and the file --save writes, list the rest as not\nchecked, so further previews reach every namespace once.\nNeeds admin on each namespace (an org admin for several, or for --all-namespaces).\n--json prints the server's answer and no lines. Exit 0 on an answer, 1 when the server\nrefuses, 2 on a usage error.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -17019,7 +17019,7 @@
             "preview": {
              "prog": "loom erasure speaker preview",
              "usage": null,
-             "description": null,
+             "description": "List where one person's words and items are across sources (erasure.speaker_preview): the accounts matched and the step that found each, the documents with the person's turns, what could not be checked, a repository's change-history rows by their login and the mirrors of per-item sources. Nothing in the sources changes. Needs admin on each namespace (an org admin for several, or for --all-namespaces). Exit 0 on an answer; 1 when the server refuses or does not answer; 2 on a usage error.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -17042,6 +17042,8 @@
                 "email",
                 "slack_user_id",
                 "speaker_name",
+                "upstream_id",
+                "leave_out_slack_user_id",
                 "from_preview",
                 "skip_document",
                 "limit",
@@ -17107,7 +17109,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "every namespace with meetings or chats, the first 500 by name (org admin)",
+               "help": "every namespace with meetings, chats or the person's change history, the first 500 by name (org admin)",
                "metavar": null
               },
               {
@@ -17169,6 +17171,36 @@
                "required": false,
                "help": "a name exactly as transcripts show it (repeatable)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--upstream-id"
+               ],
+               "dest": "upstream_id",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "the person's account in a source that names authors by account, as the source writes it, such as the code-host login github:octo (repeatable)",
+               "metavar": "KIND:ID"
+              },
+              {
+               "option_strings": [
+                "--leave-out-slack-user-id"
+               ],
+               "dest": "leave_out_slack_user_id",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "a Slack member id the preview matched that is not this person's, such as another member's account under a reused email: it matches no document, though one that stores the email beside it still matches by the email, and the erasure leaves it out (repeatable)",
+               "metavar": "ID"
               },
               {
                "option_strings": [
@@ -18599,7 +18631,7 @@
        "choices_help": [
         {
          "dest": "speaker",
-         "help": "one person's words in meetings and chats",
+         "help": "a person's words and items across sources",
          "metavar": "speaker"
         },
         {
@@ -18634,7 +18666,7 @@
     "sources": {
      "prog": "loom sources",
      "usage": null,
-     "description": "`loom sources`: one source's retention and exclusion rules, read, previewed, confirmed\nand cancelled, a Zoom source's recording links turned on or off, and a Slack source's\nopt-out reaction set or cleared.\n\n  loom sources show --namespace legal --name board-calls\n  loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run\n  loom sources retention --namespace legal --name board-calls --cancel-pending pc_31\n  loom sources retention --namespace legal --name board-calls --check-store\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_32\n  loom sources links --namespace legal --name board-calls --on\n  loom sources optout-reaction --namespace eng --name eng-chat --reaction no_entry_sign \\\n      --confirm eng-chat\n\nSigns in with the `loom login` session (pip install clickhouse-loom). `show` prints what the\ncaller may read of the source; every other command needs a namespace admin. A change that\ndeletes stored documents is previewed first and confirmed with the source's name and the\npreview's hash; turning recording links on and setting an opt-out reaction are confirmed\nwith the source's name. Adding a\nsource, its items or channels, and letting an excluded document back in are the server\nCLI's `loom knowledge source` (in the server package and image; it reaches a remote server\nwith --server-url and a minted token).\n",
+     "description": "`loom sources`: one source's retention and exclusion rules, read, previewed, confirmed\nand cancelled, its held values listed, released or purged, a Zoom source's recording links\nturned on or off, and a Slack source's opt-out reaction set or cleared.\n\n  loom sources show --namespace legal --name board-calls\n  loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run\n  loom sources retention --namespace legal --name board-calls --cancel-pending pc_31\n  loom sources retention --namespace legal --name board-calls --check-store\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_32\n  loom sources held --namespace eng --name wiki\n  loom sources links --namespace legal --name board-calls --on\n  loom sources optout-reaction --namespace eng --name eng-chat --reaction no_entry_sign \\\n      --confirm eng-chat\n\nSigns in with the `loom login` session (pip install clickhouse-loom). `show` prints what the\ncaller may read of the source; every other command needs a namespace admin. A change that\ndeletes stored documents is previewed first and confirmed with the source's name and the\npreview's hash; turning recording links on and setting an opt-out reaction are confirmed\nwith the source's name. Adding a\nsource, its items or channels, and letting an excluded document back in are the server\nCLI's `loom knowledge source` (in the server package and image; it reaches a remote server\nwith --server-url and a minted token).\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -20617,6 +20649,201 @@
            ]
           }
          ]
+        },
+        "held": {
+         "prog": "loom sources held",
+         "usage": null,
+         "description": "The values a source's documents hold aside under the `hold` secret policy\n(knowledge.source.held): each with its item id, kind, document and when it was held, and a\npreview that shows the value's placeholder and masks every other credential. --release ID\nputs the value back into its document's text, which is then embedded and searchable;\n--purge ID replaces it with a mask and deletes the document's earlier versions and the\nvalue for good. Without --confirm ID the command prints what it would act on, then asks\nat a terminal; elsewhere it prints the command that confirms and changes nothing. Needs a\nnamespace admin. Exit 0 when the list printed or the value was released or purged; 1 when\nthe server refused, the change was not confirmed, or the server did not answer; 2 for\nflags that do not go together.\n\n  loom sources held --namespace eng --name wiki\n  loom sources held --namespace eng --name wiki --release 0123456789abcdef01234567\n  loom sources held --namespace eng --name wiki --purge 0123456789abcdef01234567 \\\n      --confirm 0123456789abcdef01234567\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "name",
+            "namespace",
+            "json",
+            "org",
+            "server",
+            "profile",
+            "release",
+            "purge",
+            "confirm"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "release",
+            "purge"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--name"
+           ],
+           "dest": "name",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the source's name",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the source's namespace (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the operation's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--release"
+           ],
+           "dest": "release",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "put this held value back into its text",
+           "metavar": "ID"
+          },
+          {
+           "option_strings": [
+            "--purge"
+           ],
+           "dest": "purge",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "mask this held value and delete its document's earlier versions for good",
+           "metavar": "ID"
+          },
+          {
+           "option_strings": [
+            "--confirm"
+           ],
+           "dest": "confirm",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the item id again, to apply the change",
+           "metavar": "ID"
+          }
+         ]
         }
        },
        "aliases_of": {
@@ -20624,7 +20851,8 @@
         "show": "loom sources show",
         "links": "loom sources links",
         "optout-reaction": "loom sources optout-reaction",
-        "rules": "loom sources rules"
+        "rules": "loom sources rules",
+        "held": "loom sources held"
        },
        "choices_help": [
         {
@@ -20651,6 +20879,11 @@
          "dest": "rules",
          "help": "one source's exclusion rules",
          "metavar": "rules"
+        },
+        {
+         "dest": "held",
+         "help": "list a source's held values; release or purge one",
+         "metavar": "held"
         }
        ]
       }
@@ -23651,7 +23884,7 @@
         "set": {
          "prog": "loom namespace set",
          "usage": null,
-         "description": "Change settings of a registered namespace.\n\n  loom namespace set support retention_days=30 visibility=public\n  loom namespace set support retention_days=30 visibility=public --apply\n  loom namespace set support tags=team tags=billing --apply\n  loom namespace set support proposal_policy.mode=auto proposal_policy.reject_after_fails=3\n  loom namespace set support coverage_sweep:=null --apply\n\nA setting is one token: `name=text`, or `name:=json` for a list, an object or any JSON\nvalue. A list takes one `name=text` token for each element, and `a.b=text` sets one\nkey of an object. The names are the fields of `namespace.register`:\n`loom call namespace.register --help` lists them with their types and choices.\n\nThe command reads the namespace's row with `namespace.get` and prints each setting\ngiven with its stored value and the new one. With `--apply` it sends one\n`namespace.register`: the stored owner and tags, and only\nthe fields that differ from the stored row, so every other setting keeps its value.\nWhen nothing differs it sends nothing. It creates no namespace.\n\nWhat the settings `loom namespace show` prints first take:\n\n  owner_email       the owner; an account with a login keeps its stored owner\n  tags              the labels; the list is replaced whole (`tags=a tags=b`)\n  visibility        `private` or `public`\n  retention_days    the days rows are kept; `retention_days=0` inherits the\n                    deployment's retention\n  review_policy     `off` or `independent`; only a signed-in person who administers\n                    the namespace changes it\n  curator_mode      `off`, `findings` or `assist`; `loom curator mode --help` lists\n                    what `assist` sends to the deployment's model provider\n  reminder_inbox    a task inbox the namespace owns; `reminder_inbox=` with nothing\n                    after it turns the reminder off\n  proposal_policy   `proposal_policy.mode` (`manual` or `auto`), `.min_passes`,\n                    `.max_fails` and `.reject_after_fails`; `auto` rejects a\n                    proposal at `.reject_after_fails` failed graded runs, so it\n                    needs a count above 0, and no mode accepts one\n  user_corrections  `user_corrections=false` counts no user correction from the\n                    namespace's sessions\n  link_suggestions  `link_suggestions=false` makes no link or kind suggestion from\n                    the namespace's coding sessions\n  coverage_sweep    `true` or `false` forces the extraction coverage sweep on or\n                    off; `coverage_sweep:=null` lets the density gates decide\n\nAn object given is laid over the stored one, so `proposal_policy.reject_after_fails=3`\nkeeps the stored mode; `name:='{}'` clears the object. `name:=null` is taken only by\n`capture_generation_io`, `coverage_sweep` and `conflict_threshold`, which it returns to\nthe inherited value. It is refused for every other setting, where the operation reads\na null as \"keep the stored value\". `tag_registry` is not set here: the operation adds or\nreplaces an entry and removes none, so it goes through `loom call namespace.register`.\n`protected_prefixes` is a person's change: `--apply` asks the person at the terminal\nbefore it sends one, and without a terminal sends nothing and exits 2.\nThe namespace is the first argument and the org is `--org`: neither is a token.\n\n`--json` prints the row a dry run would send, and with `--apply` the operation's answer.\nThe caller is an admin of the namespace; a refusal is printed as the server gave it.\n\nExit codes: 0 when the dry run was printed, the change was applied or nothing differed;\n1 when the namespace has no row, the server refused the call or did not apply a changed\nfield, or the person at the terminal said no; 2 for a usage error, before any request,\nor a person's change with no terminal.\n",
+         "description": "Change settings of a registered namespace.\n\n  loom namespace set support retention_days=30 visibility=public\n  loom namespace set support retention_days=30 visibility=public --apply\n  loom namespace set support tags=team tags=billing --apply\n  loom namespace set support proposal_policy.mode=auto proposal_policy.reject_after_fails=3\n  loom namespace set support coverage_sweep:=null --apply\n\nA setting is one token: `name=text`, or `name:=json` for a list, an object or any JSON\nvalue. A list takes one `name=text` token for each element, and `a.b=text` sets one\nkey of an object. The names are the fields of `namespace.register`:\n`loom call namespace.register --help` lists them with their types and choices.\n\nThe command reads the namespace's row with `namespace.get` and prints each setting\ngiven with its stored value and the new one. With `--apply` it sends one\n`namespace.register`: the stored owner and tags, and only\nthe fields that differ from the stored row, so every other setting keeps its value.\nWhen nothing differs it sends nothing. It creates no namespace.\n\nWhat the settings `loom namespace show` prints first take:\n\n  owner_email       the owner; an account with a login keeps its stored owner\n  tags              the labels; the list is replaced whole (`tags=a tags=b`)\n  visibility        `private` or `public`\n  retention_days    the days rows are kept; `retention_days=0` inherits the\n                    deployment's retention\n  review_policy     `off` or `independent`; only a signed-in person who administers\n                    the namespace changes it\n  curator_mode      `off`, `findings` or `assist`; `loom curator mode --help` lists\n                    what `assist` sends to the deployment's model provider\n  reminder_inbox    a task inbox the namespace owns; `reminder_inbox=` with nothing\n                    after it turns the reminder off\n  proposal_policy   `proposal_policy.mode` (`manual` or `auto`), `.min_passes`,\n                    `.max_fails` and `.reject_after_fails`; `auto` rejects a\n                    proposal at `.reject_after_fails` failed graded runs, so it\n                    needs a count above 0, and no mode accepts one\n  user_corrections  `user_corrections=false` counts no user correction from the\n                    namespace's sessions\n  link_suggestions  `link_suggestions=false` makes no link or kind suggestion from\n                    the namespace's coding sessions\n  coverage_sweep    `true` or `false` forces the extraction coverage sweep on or\n                    off; `coverage_sweep:=null` lets the density gates decide\n\nAn object given is laid over the stored one, so `proposal_policy.reject_after_fails=3`\nkeeps the stored mode; `name:='{}'` clears the object. `name:=null` is taken only by\n`capture_generation_io`, `coverage_sweep` and `conflict_threshold`, which it returns to\nthe inherited value. It is refused for every other setting, where the operation reads\na null as \"keep the stored value\". `tag_registry` is not set here: the operation adds or\nreplaces an entry and removes none, so it goes through `loom call namespace.register`.\n`protected_prefixes` is a person's change: `--apply` asks the person at the terminal\nbefore it sends one, and without a terminal sends nothing and exits 2.\nThe namespace is the first argument and the org is `--org`: neither is a token.\n\nThe attribution opt-out list is changed in two steps:\n\n  loom namespace set support attribution_opt_out_add:='[\"Ana Ruiz <ana@example.com>\"]'\n\n`attribution_opt_out_add` names people as an email or `Name <email>`, and\n`attribution_opt_out_remove` takes emails off the list. Without `--apply`, a run that\ngives either sends `namespace.register` with `dry_run: true`, the stored owner and tags\nand only those two fields; the server writes nothing and answers how many stored meeting\nmaps the change rewrites to read the people as `Participant`. The command prints those\ncounts and the line that applies the change: the same command with\n`preview_sha256=<hash>` and `--apply`. `--apply` without `preview_sha256` sends nothing\nand exits 2; a namespace that changed since the dry run is refused, and its dry run is\nrun again.\n\n`--json` prints the row a dry run would send, the server's answer to an attribution\nopt-out dry run (the apply line goes to standard error), and with `--apply` the\noperation's answer. The caller is an admin of the namespace; a refusal is printed as the\nserver gave it.\n\nExit codes: 0 when the dry run was printed, the change was applied or nothing differed;\n1 when the namespace has no row, the server refused the call or did not apply a changed\nfield, or the person at the terminal said no; 2 for a usage error, before any request,\nor a person's change with no terminal.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -23748,7 +23981,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "print what --apply would send, send nothing (the default)",
+           "help": "print what --apply would send, send nothing; with attribution_opt_out_add or attribution_opt_out_remove, send their dry run (dry_run: true), which writes nothing (the default)",
            "metavar": null
           },
           {
@@ -23763,7 +23996,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "print the row a dry run would send, or the operation's answer",
+           "help": "print the row a dry run would send, the answer to an attribution_opt_out_add or attribution_opt_out_remove dry run, or the operation's answer",
            "metavar": null
           },
           {
@@ -27863,7 +28096,7 @@
         "enable": {
          "prog": "loom docs enable",
          "usage": null,
-         "description": "Turn a repository's own Markdown files into documents: what turning\nit on does is printed first, and a person at a terminal answers before anything changes.\nOnly an admin of the repository can turn it on. The paths are --paths, else the stored\nones, else the server's default; the link template is kept.\n\nExit 0 when the documents are on (now or already), 1 when you answered no, 2 when it could\nnot run: no terminal, not an admin, an unknown repository, one whose remote names no host,\nowner and name, or a server that does not support it.",
+         "description": "Turn a repository's own Markdown files into documents: what turning\nit on does is printed first, and a person at a terminal answers before anything changes.\nOnly an admin of the repository can turn it on. The paths are --paths, else the stored\nones, else the server's default; the link template is kept.\n\nExit 0 when the documents are on (now or already), 1 when you answered no, 2 when it could\nnot run: no terminal, not an admin, an unknown repository, one whose entry names no host,\nowner and name, or a server that does not support it.",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -32882,6 +33115,1276 @@
          "dest": "withdraw",
          "help": "remove a recorded allow or confirmation; a dry run without --apply",
          "metavar": "withdraw"
+        }
+       ]
+      }
+     ]
+    },
+    "ontology": {
+     "prog": "loom ontology",
+     "usage": null,
+     "description": "`loom ontology`: list, read and edit a namespace's team vocabulary, its terms: an entity\ntype, a relation or an attribute, each with its description, usage notes, aliases, code\nrefs and, for a relation, whether it is transitive.\n\n  loom ontology list --namespace billing\n  loom ontology show customer --namespace billing\n  loom ontology set customer --usage-notes \"Excludes test accounts (is_test).\" \\\n      --add-code-ref acme/billing:models/customer.py#Customer --namespace billing\n  loom ontology retire customer --namespace billing --apply\n  loom ontology restore customer --namespace billing --apply\n\n`list` prints one line per term: KIND (the value --kind takes), NAME, STATUS (accepted,\npending, retired, or rejected for a retired term that was never accepted) and REFS, the\ncode refs you can read with the others counted as hidden. Without --status it lists\nevery status.\n\nA term is found by its name or an alias with case, `-`, `_`, spaces, CamelCase and\nplurals folded, so `show Customers` finds `customer`. Where\nseveral terms of one kind answer, the one whose name is written exactly as given is\ntaken, else the accepted one, else the latest; the others are named on standard error.\nWithout --kind, a name of one kind takes that kind, and `set` of a name no term has adds\nan entity type.\n\nA code ref is `<repo>:<path>#<Symbol>`: the repository as --repo takes it (owner/name, a\nremote, an id or a code namespace; left out when the namespace has one repository), the\npath from the repository root, and the symbol, left out for a whole file. The server\nchecks each new ref against the code index of a repository you can read.\n\n`set`, `retire` and `restore` print what they would change and send nothing without\n--apply. `set` re-sends the stored description, cardinality and status, so editing a\npending term's notes keeps it pending; --code-ref and --alias replace a list, --add-...\nand --remove-... change the stored one, and --no-code-refs and --no-aliases clear it\n(refs in repositories you cannot read are kept). `retire` of a pending term rejects it,\nand `restore` brings a rejected term back as pending and any other retired term back as\naccepted.\n\n`--json` prints the operation's answer: the term as listed for `show`, and for a run\nwithout --apply `{\"register_ontology\": <the body --apply sends>}`, with `preview` and\n`new` for `set`.\n\nExit 0 when the command did what it printed, a run without --apply included; 1 when the\nserver refused or did not apply the call, or no term has the name; 2 for a usage error.\n",
+     "epilog": null,
+     "formatter_class": "argparse:RawDescriptionHelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "action"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "action",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "list": {
+         "prog": "loom ontology list",
+         "usage": null,
+         "description": "`loom ontology`: list, read and edit a namespace's team vocabulary, its terms: an entity\ntype, a relation or an attribute, each with its description, usage notes, aliases, code\nrefs and, for a relation, whether it is transitive.\n\n  loom ontology list --namespace billing\n  loom ontology show customer --namespace billing\n  loom ontology set customer --usage-notes \"Excludes test accounts (is_test).\" \\\n      --add-code-ref acme/billing:models/customer.py#Customer --namespace billing\n  loom ontology retire customer --namespace billing --apply\n  loom ontology restore customer --namespace billing --apply\n\n`list` prints one line per term: KIND (the value --kind takes), NAME, STATUS (accepted,\npending, retired, or rejected for a retired term that was never accepted) and REFS, the\ncode refs you can read with the others counted as hidden. Without --status it lists\nevery status.\n\nA term is found by its name or an alias with case, `-`, `_`, spaces, CamelCase and\nplurals folded, so `show Customers` finds `customer`. Where\nseveral terms of one kind answer, the one whose name is written exactly as given is\ntaken, else the accepted one, else the latest; the others are named on standard error.\nWithout --kind, a name of one kind takes that kind, and `set` of a name no term has adds\nan entity type.\n\nA code ref is `<repo>:<path>#<Symbol>`: the repository as --repo takes it (owner/name, a\nremote, an id or a code namespace; left out when the namespace has one repository), the\npath from the repository root, and the symbol, left out for a whole file. The server\nchecks each new ref against the code index of a repository you can read.\n\n`set`, `retire` and `restore` print what they would change and send nothing without\n--apply. `set` re-sends the stored description, cardinality and status, so editing a\npending term's notes keeps it pending; --code-ref and --alias replace a list, --add-...\nand --remove-... change the stored one, and --no-code-refs and --no-aliases clear it\n(refs in repositories you cannot read are kept). `retire` of a pending term rejects it,\nand `restore` brings a rejected term back as pending and any other retired term back as\naccepted.\n\n`--json` prints the operation's answer: the term as listed for `show`, and for a run\nwithout --apply `{\"register_ontology\": <the body --apply sends>}`, with `preview` and\n`new` for `set`.\n\nExit 0 when the command did what it printed, a run without --apply included; 1 when the\nserver refused or did not apply the call, or no term has the name; 2 for a usage error.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace",
+            "json",
+            "org",
+            "server",
+            "profile",
+            "kind",
+            "status",
+            "status"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "status",
+            "status"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the namespace (default: the session's)",
+           "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the operation's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--kind"
+           ],
+           "dest": "kind",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "entity_type",
+            "relation_verb",
+            "attribute"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the term's kind as KIND prints it: entity_type, relation_verb or attribute",
+           "metavar": "KIND"
+          },
+          {
+           "option_strings": [
+            "--status"
+           ],
+           "dest": "status",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "accepted",
+            "pending",
+            "retired"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "accepted, pending or retired (retired: retired and rejected terms, which the wire calls tombstoned) (default: every status)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--retired"
+           ],
+           "dest": "status",
+           "action": "_StoreConstAction",
+           "default": null,
+           "const": "retired",
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "only retired and rejected terms: --status retired",
+           "metavar": null
+          }
+         ]
+        },
+        "show": {
+         "prog": "loom ontology show",
+         "usage": null,
+         "description": "`loom ontology`: list, read and edit a namespace's team vocabulary, its terms: an entity\ntype, a relation or an attribute, each with its description, usage notes, aliases, code\nrefs and, for a relation, whether it is transitive.\n\n  loom ontology list --namespace billing\n  loom ontology show customer --namespace billing\n  loom ontology set customer --usage-notes \"Excludes test accounts (is_test).\" \\\n      --add-code-ref acme/billing:models/customer.py#Customer --namespace billing\n  loom ontology retire customer --namespace billing --apply\n  loom ontology restore customer --namespace billing --apply\n\n`list` prints one line per term: KIND (the value --kind takes), NAME, STATUS (accepted,\npending, retired, or rejected for a retired term that was never accepted) and REFS, the\ncode refs you can read with the others counted as hidden. Without --status it lists\nevery status.\n\nA term is found by its name or an alias with case, `-`, `_`, spaces, CamelCase and\nplurals folded, so `show Customers` finds `customer`. Where\nseveral terms of one kind answer, the one whose name is written exactly as given is\ntaken, else the accepted one, else the latest; the others are named on standard error.\nWithout --kind, a name of one kind takes that kind, and `set` of a name no term has adds\nan entity type.\n\nA code ref is `<repo>:<path>#<Symbol>`: the repository as --repo takes it (owner/name, a\nremote, an id or a code namespace; left out when the namespace has one repository), the\npath from the repository root, and the symbol, left out for a whole file. The server\nchecks each new ref against the code index of a repository you can read.\n\n`set`, `retire` and `restore` print what they would change and send nothing without\n--apply. `set` re-sends the stored description, cardinality and status, so editing a\npending term's notes keeps it pending; --code-ref and --alias replace a list, --add-...\nand --remove-... change the stored one, and --no-code-refs and --no-aliases clear it\n(refs in repositories you cannot read are kept). `retire` of a pending term rejects it,\nand `restore` brings a rejected term back as pending and any other retired term back as\naccepted.\n\n`--json` prints the operation's answer: the term as listed for `show`, and for a run\nwithout --apply `{\"register_ontology\": <the body --apply sends>}`, with `preview` and\n`new` for `set`.\n\nExit 0 when the command did what it printed, a run without --apply included; 1 when the\nserver refused or did not apply the call, or no term has the name; 2 for a usage error.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "name"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace",
+            "json",
+            "org",
+            "server",
+            "profile",
+            "kind"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the namespace (default: the session's)",
+           "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the operation's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "name",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the term, or KIND/NAME",
+           "metavar": "NAME"
+          },
+          {
+           "option_strings": [
+            "--kind"
+           ],
+           "dest": "kind",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "entity_type",
+            "relation_verb",
+            "attribute"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the term's kind as KIND prints it: entity_type, relation_verb or attribute",
+           "metavar": "KIND"
+          }
+         ]
+        },
+        "set": {
+         "prog": "loom ontology set",
+         "usage": null,
+         "description": "`loom ontology`: list, read and edit a namespace's team vocabulary, its terms: an entity\ntype, a relation or an attribute, each with its description, usage notes, aliases, code\nrefs and, for a relation, whether it is transitive.\n\n  loom ontology list --namespace billing\n  loom ontology show customer --namespace billing\n  loom ontology set customer --usage-notes \"Excludes test accounts (is_test).\" \\\n      --add-code-ref acme/billing:models/customer.py#Customer --namespace billing\n  loom ontology retire customer --namespace billing --apply\n  loom ontology restore customer --namespace billing --apply\n\n`list` prints one line per term: KIND (the value --kind takes), NAME, STATUS (accepted,\npending, retired, or rejected for a retired term that was never accepted) and REFS, the\ncode refs you can read with the others counted as hidden. Without --status it lists\nevery status.\n\nA term is found by its name or an alias with case, `-`, `_`, spaces, CamelCase and\nplurals folded, so `show Customers` finds `customer`. Where\nseveral terms of one kind answer, the one whose name is written exactly as given is\ntaken, else the accepted one, else the latest; the others are named on standard error.\nWithout --kind, a name of one kind takes that kind, and `set` of a name no term has adds\nan entity type.\n\nA code ref is `<repo>:<path>#<Symbol>`: the repository as --repo takes it (owner/name, a\nremote, an id or a code namespace; left out when the namespace has one repository), the\npath from the repository root, and the symbol, left out for a whole file. The server\nchecks each new ref against the code index of a repository you can read.\n\n`set`, `retire` and `restore` print what they would change and send nothing without\n--apply. `set` re-sends the stored description, cardinality and status, so editing a\npending term's notes keeps it pending; --code-ref and --alias replace a list, --add-...\nand --remove-... change the stored one, and --no-code-refs and --no-aliases clear it\n(refs in repositories you cannot read are kept). `retire` of a pending term rejects it,\nand `restore` brings a rejected term back as pending and any other retired term back as\naccepted.\n\n`--json` prints the operation's answer: the term as listed for `show`, and for a run\nwithout --apply `{\"register_ontology\": <the body --apply sends>}`, with `preview` and\n`new` for `set`.\n\nExit 0 when the command did what it printed, a run without --apply included; 1 when the\nserver refused or did not apply the call, or no term has the name; 2 for a usage error.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "name"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace",
+            "json",
+            "org",
+            "server",
+            "profile",
+            "kind",
+            "description",
+            "usage_notes",
+            "transitive",
+            "transitive",
+            "status",
+            "dry_run",
+            "dry_run"
+           ]
+          },
+          {
+           "title": "code refs, each <repo>:<path>#<Symbol>",
+           "description": null,
+           "dests": [
+            "code_ref",
+            "add_code_ref",
+            "remove_code_ref",
+            "no_code_refs"
+           ]
+          },
+          {
+           "title": "aliases: other names of the term",
+           "description": null,
+           "dests": [
+            "alias",
+            "add_alias",
+            "remove_alias",
+            "no_aliases"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "transitive",
+            "transitive"
+           ]
+          },
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the namespace (default: the session's)",
+           "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the operation's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "name",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the term; a name no term has adds one",
+           "metavar": "NAME"
+          },
+          {
+           "option_strings": [
+            "--kind"
+           ],
+           "dest": "kind",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "entity_type",
+            "relation_verb",
+            "attribute"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the term's kind as KIND prints it: entity_type, relation_verb or attribute",
+           "metavar": "KIND"
+          },
+          {
+           "option_strings": [
+            "--description"
+           ],
+           "dest": "description",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "what the name means; the extraction prompt shows its first 160 characters",
+           "metavar": "TEXT"
+          },
+          {
+           "option_strings": [
+            "--usage-notes"
+           ],
+           "dest": "usage_notes",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "operational facts about the term, at most 300 characters; \"\" clears them",
+           "metavar": "TEXT"
+          },
+          {
+           "option_strings": [
+            "--code-ref"
+           ],
+           "dest": "code_ref",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "replace the refs",
+           "metavar": "REF"
+          },
+          {
+           "option_strings": [
+            "--add-code-ref"
+           ],
+           "dest": "add_code_ref",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "add a ref",
+           "metavar": "REF"
+          },
+          {
+           "option_strings": [
+            "--remove-code-ref"
+           ],
+           "dest": "remove_code_ref",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "remove a ref",
+           "metavar": "REF"
+          },
+          {
+           "option_strings": [
+            "--no-code-refs"
+           ],
+           "dest": "no_code_refs",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "clear the refs you can read",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--alias"
+           ],
+           "dest": "alias",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "replace the aliases",
+           "metavar": "ALIAS"
+          },
+          {
+           "option_strings": [
+            "--add-alias"
+           ],
+           "dest": "add_alias",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "add an alias",
+           "metavar": "ALIAS"
+          },
+          {
+           "option_strings": [
+            "--remove-alias"
+           ],
+           "dest": "remove_alias",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "remove a stored alias",
+           "metavar": "ALIAS"
+          },
+          {
+           "option_strings": [
+            "--no-aliases"
+           ],
+           "dest": "no_aliases",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "clear the aliases",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--transitive"
+           ],
+           "dest": "transitive",
+           "action": "_StoreConstAction",
+           "default": null,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "a relation only: A r B and B r C imply A r C",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--no-transitive"
+           ],
+           "dest": "transitive",
+           "action": "_StoreConstAction",
+           "default": null,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "not transitive",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--status"
+           ],
+           "dest": "status",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "accepted",
+            "pending",
+            "retired"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "accepted, pending or retired (retired: retired and rejected terms, which the wire calls tombstoned) (default: the stored status; accepted for a new term)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "register the term (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print what --apply would send, send nothing (the default)",
+           "metavar": null
+          }
+         ]
+        },
+        "retire": {
+         "prog": "loom ontology retire",
+         "usage": null,
+         "description": "`loom ontology`: list, read and edit a namespace's team vocabulary, its terms: an entity\ntype, a relation or an attribute, each with its description, usage notes, aliases, code\nrefs and, for a relation, whether it is transitive.\n\n  loom ontology list --namespace billing\n  loom ontology show customer --namespace billing\n  loom ontology set customer --usage-notes \"Excludes test accounts (is_test).\" \\\n      --add-code-ref acme/billing:models/customer.py#Customer --namespace billing\n  loom ontology retire customer --namespace billing --apply\n  loom ontology restore customer --namespace billing --apply\n\n`list` prints one line per term: KIND (the value --kind takes), NAME, STATUS (accepted,\npending, retired, or rejected for a retired term that was never accepted) and REFS, the\ncode refs you can read with the others counted as hidden. Without --status it lists\nevery status.\n\nA term is found by its name or an alias with case, `-`, `_`, spaces, CamelCase and\nplurals folded, so `show Customers` finds `customer`. Where\nseveral terms of one kind answer, the one whose name is written exactly as given is\ntaken, else the accepted one, else the latest; the others are named on standard error.\nWithout --kind, a name of one kind takes that kind, and `set` of a name no term has adds\nan entity type.\n\nA code ref is `<repo>:<path>#<Symbol>`: the repository as --repo takes it (owner/name, a\nremote, an id or a code namespace; left out when the namespace has one repository), the\npath from the repository root, and the symbol, left out for a whole file. The server\nchecks each new ref against the code index of a repository you can read.\n\n`set`, `retire` and `restore` print what they would change and send nothing without\n--apply. `set` re-sends the stored description, cardinality and status, so editing a\npending term's notes keeps it pending; --code-ref and --alias replace a list, --add-...\nand --remove-... change the stored one, and --no-code-refs and --no-aliases clear it\n(refs in repositories you cannot read are kept). `retire` of a pending term rejects it,\nand `restore` brings a rejected term back as pending and any other retired term back as\naccepted.\n\n`--json` prints the operation's answer: the term as listed for `show`, and for a run\nwithout --apply `{\"register_ontology\": <the body --apply sends>}`, with `preview` and\n`new` for `set`.\n\nExit 0 when the command did what it printed, a run without --apply included; 1 when the\nserver refused or did not apply the call, or no term has the name; 2 for a usage error.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "name"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace",
+            "json",
+            "org",
+            "server",
+            "profile",
+            "kind",
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the namespace (default: the session's)",
+           "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the operation's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "name",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the term",
+           "metavar": "NAME"
+          },
+          {
+           "option_strings": [
+            "--kind"
+           ],
+           "dest": "kind",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "entity_type",
+            "relation_verb",
+            "attribute"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the term's kind as KIND prints it: entity_type, relation_verb or attribute",
+           "metavar": "KIND"
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "retire the term (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print what --apply would send, send nothing (the default)",
+           "metavar": null
+          }
+         ]
+        },
+        "restore": {
+         "prog": "loom ontology restore",
+         "usage": null,
+         "description": "`loom ontology`: list, read and edit a namespace's team vocabulary, its terms: an entity\ntype, a relation or an attribute, each with its description, usage notes, aliases, code\nrefs and, for a relation, whether it is transitive.\n\n  loom ontology list --namespace billing\n  loom ontology show customer --namespace billing\n  loom ontology set customer --usage-notes \"Excludes test accounts (is_test).\" \\\n      --add-code-ref acme/billing:models/customer.py#Customer --namespace billing\n  loom ontology retire customer --namespace billing --apply\n  loom ontology restore customer --namespace billing --apply\n\n`list` prints one line per term: KIND (the value --kind takes), NAME, STATUS (accepted,\npending, retired, or rejected for a retired term that was never accepted) and REFS, the\ncode refs you can read with the others counted as hidden. Without --status it lists\nevery status.\n\nA term is found by its name or an alias with case, `-`, `_`, spaces, CamelCase and\nplurals folded, so `show Customers` finds `customer`. Where\nseveral terms of one kind answer, the one whose name is written exactly as given is\ntaken, else the accepted one, else the latest; the others are named on standard error.\nWithout --kind, a name of one kind takes that kind, and `set` of a name no term has adds\nan entity type.\n\nA code ref is `<repo>:<path>#<Symbol>`: the repository as --repo takes it (owner/name, a\nremote, an id or a code namespace; left out when the namespace has one repository), the\npath from the repository root, and the symbol, left out for a whole file. The server\nchecks each new ref against the code index of a repository you can read.\n\n`set`, `retire` and `restore` print what they would change and send nothing without\n--apply. `set` re-sends the stored description, cardinality and status, so editing a\npending term's notes keeps it pending; --code-ref and --alias replace a list, --add-...\nand --remove-... change the stored one, and --no-code-refs and --no-aliases clear it\n(refs in repositories you cannot read are kept). `retire` of a pending term rejects it,\nand `restore` brings a rejected term back as pending and any other retired term back as\naccepted.\n\n`--json` prints the operation's answer: the term as listed for `show`, and for a run\nwithout --apply `{\"register_ontology\": <the body --apply sends>}`, with `preview` and\n`new` for `set`.\n\nExit 0 when the command did what it printed, a run without --apply included; 1 when the\nserver refused or did not apply the call, or no term has the name; 2 for a usage error.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "name"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace",
+            "json",
+            "org",
+            "server",
+            "profile",
+            "kind",
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the namespace (default: the session's)",
+           "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the operation's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "name",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the term",
+           "metavar": "NAME"
+          },
+          {
+           "option_strings": [
+            "--kind"
+           ],
+           "dest": "kind",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "entity_type",
+            "relation_verb",
+            "attribute"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the term's kind as KIND prints it: entity_type, relation_verb or attribute",
+           "metavar": "KIND"
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "restore the term (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print what --apply would send, send nothing (the default)",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "list": "loom ontology list",
+        "show": "loom ontology show",
+        "set": "loom ontology set",
+        "retire": "loom ontology retire",
+        "restore": "loom ontology restore"
+       },
+       "choices_help": [
+        {
+         "dest": "list",
+         "help": "one line per term",
+         "metavar": "list"
+        },
+        {
+         "dest": "show",
+         "help": "every field of one term",
+         "metavar": "show"
+        },
+        {
+         "dest": "set",
+         "help": "add a term or change its fields; a dry run without --apply",
+         "metavar": "set"
+        },
+        {
+         "dest": "retire",
+         "help": "retire a term, or reject a pending one; a dry run without --apply",
+         "metavar": "retire"
+        },
+        {
+         "dest": "restore",
+         "help": "bring a retired or rejected term back; a dry run without --apply",
+         "metavar": "restore"
         }
        ]
       }
@@ -39062,7 +40565,7 @@
     "why": {
      "prog": "loom why",
      "usage": null,
-     "description": "`loom why`: why lines of a file exist, from the merged pull requests that last changed\nthem to the runs that made those changes and the decisions linked to the file.\n\n  loom why src/billing/rounding.py:40-60\n  loom why src/billing/rounding.py:42 --at 1a2b3c4d\n  loom why lib/x.py:10-12 --repo github.com/acme/api --json\n\nIn a checkout the repository is the checkout's origin, the path is read from the current\ndirectory, and the lines are read as of the newest commit of HEAD that the origin's\ndefault branch holds (`--at` names another commit). The server places those lines at the\ncommit it indexed, so lines your branch moved still name the right change. A file that\ndiffers from that commit in the checkout is named on standard error: its line numbers\nmay not be the ones read. When the indexed commit does not contain that commit yet, as\nright after a pull, the lines are read at the indexed commit, where the checkout's line\nnumbers may name other lines: standard error says so, and `--json` adds\n`at_commit_refused` to the answer. Outside a checkout, with `--namespace` and no\n`--repo`, or with a `--repo` that names another repository than the checkout's origin,\n`--repo` or `--namespace` (a code namespace, such as a release branch's) names the\nrepository, the path is the file's path in it, and the lines are read at the indexed\ncommit.\n\nThe answer names each pull request with the runs linked to it that you read in full:\ntheir goal, what they did and dropped, the decisions they recorded, their checks and the\nrequirements no check covered. A run whose namespace you cannot read, but whose presence\nyou see (by default as a maintainer of the repository), is listed with its checks and\n\"Details hidden\" with whom to ask for read; any other is not shown or counted. Then the\ndecisions and constraints linked to the file. When no change can be\nnamed, each reason is printed. A part of the answer that could not be read, such as the\nruns of the pull requests, is named on standard error. `--json` prints the server's\nanswer as served, with `at_commit_refused` added as above.\n\nExit 0 for every answer, one that names no change included. Exit 2 when the command\ncould not run: a malformed range, no repository named outside a checkout, a refusal of\nthe server, a server out of reach, or a server that does not serve `code.why`.\n",
+     "description": "`loom why`: why lines of a file exist, from the merged pull requests that last changed\nthem to the runs that made those changes and the decisions linked to the file.\n\n  loom why src/billing/rounding.py:40-60\n  loom why src/billing/rounding.py:42 --at 1a2b3c4d\n  loom why lib/x.py:10-12 --repo github.com/acme/api --json\n\nIn a checkout the repository is the checkout's origin, the path is read from the current\ndirectory, and the lines are read as of the newest commit of HEAD that the origin's\ndefault branch holds (`--at` names another commit). The server places those lines at the\ncommit it indexed, so lines your branch moved still name the right change. A file that\ndiffers from that commit in the checkout is named on standard error: its line numbers\nmay not be the ones read. When the indexed commit does not contain that commit yet, as\nright after a pull, the lines are read at the indexed commit, where the checkout's line\nnumbers may name other lines: standard error says so, and `--json` adds\n`at_commit_refused` to the answer. Outside a checkout, with `--namespace` and no\n`--repo`, or with a `--repo` the command does not read as the checkout, `--repo` or\n`--namespace` (a code namespace, such as a release branch's) names the repository, the\npath is the file's path in it, and the lines are read at the indexed commit.\n\nThe answer names each pull request with the runs linked to it that you read in full:\ntheir goal, what they did and dropped, the decisions they recorded, their checks and the\nrequirements no check covered. A run whose namespace you cannot read, but whose presence\nyou see (by default as a maintainer of the repository), is listed with its checks and\n\"Details hidden\" with whom to ask for read; any other is not shown or counted. Then the\ndecisions and constraints linked to the file. When no change can be\nnamed, each reason is printed. A part of the answer that could not be read, such as the\nruns of the pull requests, is named on standard error. `--json` prints the server's\nanswer as served, with `at_commit_refused` added as above.\n\nExit 0 for every answer, one that names no change included. Exit 2 when the command\ncould not run: a malformed range, no repository named outside a checkout, a refusal of\nthe server, a server out of reach, or a server that does not serve `code.why`.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -39552,7 +41055,7 @@
     "catch-up": {
      "prog": "loom catch-up",
      "usage": null,
-     "description": "`loom catch-up`: what merged in an area of a repository since you last caught up there:\nthe merged pull requests that touched a folder, a file or a symbol's definition files,\noldest first and grouped by module, with the runs behind each.\n\n  loom catch-up src/billing/\n  loom catch-up src/billing/rounding.py --since 2026-11-01\n  loom catch-up Invoice.total --kind symbol --repo github.com/acme/api\n  loom catch-up / --no-remember\n\nSCOPE is a folder, a file or a symbol. `--kind` says which; without it a trailing `/`\nor a folder of the checkout reads as a folder (`/` is the whole repository), an existing\nfile or a name holding a `/` as a file, and any other name as a symbol. In a checkout the\nrepository is the checkout's origin and a path is read from the current directory.\nOutside a checkout, with `--namespace` and no `--repo`, or with a `--repo` that names\nanother repository than the checkout's origin, `--repo` or `--namespace` (a code\nnamespace, such as a release branch's) names the repository and a path is sent as given.\n\nThe list starts after your last catch-up here, else 30 days back; `--since` names a\ndate, a date and time, a commit, or the token a long list prints for the rest. At your\nterminal the command remembers the newest pull request listed, so the next run starts\nafter it; a position past it, kept by an earlier run, stays. In an agent's shell (Claude\nCode, Codex, a run of the Loom plugins, a workload agent) or with its output piped it\nremembers nothing. `--remember` and `--no-remember` decide either way.\n\nEach pull request is printed under its module with its stored review brief's headline,\nthe runs linked to it that you read in full, and those whose presence you see (by\ndefault as a maintainer of the repository), with their checks and \"Details hidden\" (the\nlinked runs past the server's bounds are counted), its decisions and its runs' checks. Any other run\nis not shown or counted. A part of the answer that could not be read is named on\nstandard error.\n`--json` prints the server's answer as served.\n\nExit 0 for every answer, an empty one included. Exit 2 when the command could not run:\na path outside the checkout, no repository named outside a checkout, a refusal of the\nserver, a server out of reach, or a server that does not serve `code.catch_up`.\n",
+     "description": "`loom catch-up`: what merged in an area of a repository since you last caught up there:\nthe merged pull requests that touched a folder, a file or a symbol's definition files,\noldest first and grouped by module, with the runs behind each.\n\n  loom catch-up src/billing/\n  loom catch-up src/billing/rounding.py --since 2026-11-01\n  loom catch-up Invoice.total --kind symbol --repo github.com/acme/api\n  loom catch-up / --no-remember\n\nSCOPE is a folder, a file or a symbol. `--kind` says which; without it a trailing `/`\nor a folder of the checkout reads as a folder (`/` is the whole repository), an existing\nfile or a name holding a `/` as a file, and any other name as a symbol. In a checkout the\nrepository is the checkout's origin and a path is read from the current directory.\nOutside a checkout, with `--namespace` and no `--repo`, or with a `--repo` the command\ndoes not read as the checkout, `--repo` or `--namespace` (a code namespace, such as a\nrelease branch's) names the repository and a path is sent as given.\n\nThe list starts after your last catch-up here, else 30 days back; `--since` names a\ndate, a date and time, a commit, or the token a long list prints for the rest. At your\nterminal the command remembers the newest pull request listed, so the next run starts\nafter it; a position past it, kept by an earlier run, stays. In an agent's shell (Claude\nCode, Codex, a run of the Loom plugins, a workload agent) or with its output piped it\nremembers nothing. `--remember` and `--no-remember` decide either way.\n\nEach pull request is printed under its module with its stored review brief's headline,\nthe runs linked to it that you read in full, and those whose presence you see (by\ndefault as a maintainer of the repository), with their checks and \"Details hidden\" (the\nlinked runs past the server's bounds are counted), its decisions and its runs' checks. Any other run\nis not shown or counted. A part of the answer that could not be read is named on\nstandard error.\n`--json` prints the server's answer as served.\n\nExit 0 for every answer, an empty one included. Exit 2 when the command could not run:\na path outside the checkout, no repository named outside a checkout, a refusal of the\nserver, a server out of reach, or a server that does not serve `code.catch_up`.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -45167,7 +46670,7 @@
             "inspect": {
              "prog": "loom knowledge source inspect",
              "usage": null,
-             "description": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions and, to an admin of its namespace, its recent retirements (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
+             "description": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions and, to an admin of its namespace, its recent retirements, its declared upstream rate and its budget (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -45525,7 +47028,10 @@
                 "no_mining",
                 "backfill_days",
                 "members_notified",
-                "kind_option"
+                "kind_option",
+                "declared_rps",
+                "burst",
+                "class_rps"
                ]
               }
              ],
@@ -45918,6 +47424,51 @@
                "required": false,
                "help": "A shared native source's option, such as author_tags=true: TEXT typed as the option is, JSON after :=; repeatable",
                "metavar": "KEY=TEXT|KEY:=JSON"
+              },
+              {
+               "option_strings": [
+                "--declared-rps"
+               ],
+               "dest": "declared_rps",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_declared_rps",
+               "required": false,
+               "help": "Namespace admins: requests a second of every kind of request the source sends that --class-rps does not name; default the upstream's documented rate. A source assigned to a worker stores it, but its worker's own requests do not run at it",
+               "metavar": "RPS"
+              },
+              {
+               "option_strings": [
+                "--burst"
+               ],
+               "dest": "burst",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_burst",
+               "required": false,
+               "help": "With a declared rate: requests sent back to back at most, up to 100 seconds of requests at the lowest rate declared; default the larger of 1 and the rate",
+               "metavar": "N"
+              },
+              {
+               "option_strings": [
+                "--class-rps"
+               ],
+               "dest": "class_rps",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_class_rps",
+               "required": false,
+               "help": "Requests a second of one method class of the kind's client, such as conversations.history=0.8; repeatable",
+               "metavar": "CLASS=RPS"
               }
              ]
             },
@@ -45973,7 +47524,15 @@
                 "item_description",
                 "item_tag",
                 "authority",
-                "kind_option"
+                "example_json",
+                "clear_examples",
+                "archived_on",
+                "preferred",
+                "kind_option",
+                "declared_rps",
+                "burst",
+                "class_rps",
+                "no_rate_budget"
                ]
               }
              ],
@@ -46468,6 +48027,66 @@
               },
               {
                "option_strings": [
+                "--example-json"
+               ],
+               "dest": "example_json",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A question the source answers, as JSON: {\"query\": \"open incidents\", \"tags\": [\"state:open\"], \"fields\": [\"severity\"]}, run at once and daily as a plain reader; repeat for more, at most 5. The examples given replace the stored list",
+               "metavar": "E"
+              },
+              {
+               "option_strings": [
+                "--clear-examples"
+               ],
+               "dest": "clear_examples",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Remove every example of the card",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--archived-on"
+               ],
+               "dest": "archived_on",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The date the source is archived from: searches label its hits archived and name its replacements; sync continues. '' clears it",
+               "metavar": "YYYY-MM-DD"
+              },
+              {
+               "option_strings": [
+                "--preferred"
+               ],
+               "dest": "preferred",
+               "action": "_AppendAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A source that replaces this one, name or namespace/name; repeatable. A bare name must be an active source of the namespace; a namespace/name entry is not checked, and readers see only those they can reach. The sources given replace the stored list; --preferred '' clears it",
+               "metavar": "SOURCE"
+              },
+              {
+               "option_strings": [
                 "--kind-option"
                ],
                "dest": "kind_option",
@@ -46480,6 +48099,66 @@
                "required": false,
                "help": "A shared native source's option, such as author_tags=true: TEXT typed as the option is, JSON after :=; repeatable",
                "metavar": "KEY=TEXT|KEY:=JSON"
+              },
+              {
+               "option_strings": [
+                "--declared-rps"
+               ],
+               "dest": "declared_rps",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_declared_rps",
+               "required": false,
+               "help": "Namespace admins: requests a second of every kind of request the source sends that --class-rps does not name; default the upstream's documented rate. A source assigned to a worker stores it, but its worker's own requests do not run at it; an update keeps the stored burst and class rates",
+               "metavar": "RPS"
+              },
+              {
+               "option_strings": [
+                "--burst"
+               ],
+               "dest": "burst",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_burst",
+               "required": false,
+               "help": "With a declared rate: requests sent back to back at most, up to 100 seconds of requests at the lowest rate declared; default the larger of 1 and the rate; an update keeps the stored rate and class rates",
+               "metavar": "N"
+              },
+              {
+               "option_strings": [
+                "--class-rps"
+               ],
+               "dest": "class_rps",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_class_rps",
+               "required": false,
+               "help": "Requests a second of one method class of the kind's client, such as conversations.history=0.8; repeatable; an update keeps the stored rate, burst and other classes",
+               "metavar": "CLASS=RPS"
+              },
+              {
+               "option_strings": [
+                "--no-rate-budget"
+               ],
+               "dest": "no_rate_budget",
+               "action": "_StoreTrueAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Clear the source's declared rate, its burst and every class rate: each request runs at its documented rate. To drop one class rate or the burst, clear the rate, then declare again what stays",
+               "metavar": null
               }
              ]
             },
@@ -46853,6 +48532,9 @@
                 "changed_since",
                 "max_documents",
                 "paused",
+                "access",
+                "permission_lag_bound_s",
+                "preview_sha256",
                 "dry_run"
                ]
               }
@@ -47118,6 +48800,54 @@
                "required": false,
                "help": "Keep the assignment and stop its sync",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--access"
+               ],
+               "dest": "access",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "namespace",
+                "mirrored"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Who reads the copies: namespace, every reader of the namespace; mirrored, only the readers each upload's access list names. Left out: namespace for a new source, and an assigned source keeps its own access and bound. Another access switches the source: its copies are retired and every document is sent again; a switch to namespace needs --preview-sha256",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--permission-lag-bound-s"
+               ],
+               "dest": "permission_lag_bound_s",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "With --access mirrored: seconds a copy's access list is trusted after the worker read it; left out, the deployment's default",
+               "metavar": "SECONDS"
+              },
+              {
+               "option_strings": [
+                "--preview-sha256"
+               ],
+               "dest": "preview_sha256",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Confirms a switch to --access namespace: the preview_sha256 its --dry-run printed. Without it the switch is refused, and its preview is printed with the command that confirms it",
+               "metavar": "HASH"
               },
               {
                "option_strings": [
@@ -51151,7 +52881,7 @@
             },
             {
              "dest": "inspect",
-             "help": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions and, to an admin of its namespace, its recent retirements (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
+             "help": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions and, to an admin of its namespace, its recent retirements, its declared upstream rate and its budget (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
              "metavar": "inspect"
             },
             {
@@ -51161,12 +52891,12 @@
             },
             {
              "dest": "add",
-             "help": "Register a source from links or items (a recording source: Zoom meeting ids), probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace (knowledge.source.add).",
+             "help": "Register a source from links or items (a recording source: Zoom meeting ids), probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace; a namespace admin may declare its upstream rate (knowledge.source.add).",
              "metavar": "add"
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a worker source; or set a source's card (knowledge.source.update).",
+             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a worker source; set a source's card; or declare its upstream rate (knowledge.source.update).",
              "metavar": "update"
             },
             {
@@ -51181,7 +52911,7 @@
             },
             {
              "dest": "assign",
-             "help": "Assign a source to a worker subject, or change that assignment; every reader of the namespace reads the copies (knowledge.source.worker_assign, experimental).",
+             "help": "Assign a source to a worker subject, or change that assignment; who reads the copies is set by --access (knowledge.source.worker_assign, experimental).",
              "metavar": "assign"
             },
             {
@@ -53572,8 +55302,8 @@
       }
      ]
     },
-    "export-okf": {
-     "prog": "loom export-okf",
+    "export": {
+     "prog": "loom export",
      "usage": null,
      "description": null,
      "epilog": null,
@@ -53686,7 +55416,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Org (default: the token's `org` claim)",
+       "help": "Org (default: the token's `org` claim; without a token, a single-user server's own; needed without a token on another server without sign-in)",
        "metavar": null
       },
       {
@@ -53700,8 +55430,8 @@
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": true,
-       "help": "Namespace to export, or to import into",
+       "required": false,
+       "help": "Namespace to export, or to import into. Without it, export writes every memory namespace the token holds a role on (an org admin: the org's; without a token, a single-user server's) into a folder of its name, and import reads each such folder into the namespace it names",
        "metavar": null
       },
       {
@@ -53716,7 +55446,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "Bundle directory (created if missing)",
+       "help": "Bundle directory (created if missing); without --namespace, the folder that holds one bundle per namespace. A complete export also removes the files an earlier export wrote there that this one no longer writes; a namespace no longer listed keeps its folder",
        "metavar": null
       },
       {
@@ -53731,7 +55461,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Root index title (default: namespace)",
+       "help": "Root index title (default: the namespace); needs --namespace",
        "metavar": null
       },
       {
@@ -53776,7 +55506,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Read the namespace and list the files it would write; write nothing",
+       "help": "Read the namespace and list the files it would write and remove; write nothing",
        "metavar": null
       },
       {
@@ -53826,8 +55556,8 @@
       }
      ]
     },
-    "import-okf": {
-     "prog": "loom import-okf",
+    "import": {
+     "prog": "loom import",
      "usage": null,
      "description": null,
      "epilog": null,
@@ -53897,7 +55627,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "Bundle directory (contains index.md)",
+       "help": "Bundle directory (contains index.md), or a folder of them, one per namespace",
        "metavar": null
       },
       {
@@ -53958,7 +55688,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Org (default: the token's `org` claim)",
+       "help": "Org (default: the token's `org` claim; without a token, a single-user server's own; needed without a token on another server without sign-in)",
        "metavar": null
       },
       {
@@ -53972,8 +55702,8 @@
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": true,
-       "help": "Namespace to export, or to import into",
+       "required": false,
+       "help": "Namespace to export, or to import into. Without it, export writes every memory namespace the token holds a role on (an org admin: the org's; without a token, a single-user server's) into a folder of its name, and import reads each such folder into the namespace it names",
        "metavar": null
       },
       {
@@ -53988,7 +55718,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Writer agent of the imported rows (default: okf-import). Required with --prune; use one agent per bundle imported into a namespace.",
+       "help": "Write every row under this agent. Without it, each row comes back under the agent, user and session it was exported with. Required with --prune; use one agent per bundle imported into a namespace.",
        "metavar": null
       },
       {
@@ -53997,13 +55727,13 @@
        ],
        "dest": "user_id",
        "action": "_StoreAction",
-       "default": "-",
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "user_id of the imported rows (default: -)",
+       "help": "With --agent: user_id of the imported rows (default: -)",
        "metavar": null
       },
       {
@@ -54012,13 +55742,13 @@
        ],
        "dest": "session_id",
        "action": "_StoreAction",
-       "default": "-",
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "session_id of the imported rows (default: -)",
+       "help": "With --agent: session_id of the imported rows (default: -)",
        "metavar": null
       },
       {
@@ -54033,7 +55763,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Write each concept under the session recorded in its `loom.session_id` so a key that lived under several sessions stays several rows; --session-id is the fallback for rows that had none.",
+       "help": "With --agent: write each concept under the session recorded in its `loom.session_id` so a key that lived under several sessions stays several rows; --session-id is the fallback for rows that had none.",
        "metavar": null
       },
       {
@@ -54138,13 +55868,13 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Delete the rows an earlier import wrote (this --agent and token, an okf: source_trace) whose key is no longer in the bundle. Refuses an empty bundle or one that does not match its loom.corpus_digest; a bundle its export did not mark complete is written but not pruned. With --dry-run, lists the rows it would delete.",
+       "help": "Delete the rows an earlier import wrote (this --agent, an okf: source_trace, and the token this run sends, or none when it sends none) whose key is no longer in the bundle. Refuses an empty bundle (but not a namespace's folder imported through the folder that holds it) or one that does not match its loom.corpus_digest; a bundle its export did not mark complete is written but not pruned. With --dry-run, lists the rows it would delete.",
        "metavar": null
       }
      ]
     },
-    "okf-lint": {
-     "prog": "loom okf-lint",
+    "lint": {
+     "prog": "loom lint",
      "usage": null,
      "description": null,
      "epilog": null,
@@ -54200,7 +55930,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "Bundle directory (contains index.md)",
+       "help": "Bundle directory (contains index.md), or a folder of them, one per namespace",
        "metavar": null
       },
       {
@@ -58323,8 +60053,7 @@
      "add_help": true,
      "allow_abbrev": true,
      "defaults": {
-      "func": "server.cli.serve:_cmd_lite",
-      "port": 7777
+      "func": "server.cli.serve:_cmd_lite"
      },
      "groups": [
       {
@@ -58342,6 +60071,9 @@
         "port",
         "path",
         "open",
+        "ephemeral",
+        "ready_file",
+        "stop_on_stdin_close",
         "restore_cleanup",
         "apply"
        ]
@@ -58371,13 +60103,13 @@
        ],
        "dest": "port",
        "action": "_StoreAction",
-       "default": 7777,
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": "Loopback port to serve on (default: 7777)",
+       "help": "Loopback port to serve on (default: 7777). 0 takes a free port, for a start in the foreground",
        "metavar": null
       },
       {
@@ -58408,6 +60140,51 @@
        "type": null,
        "required": false,
        "help": "Open the dashboard in a browser once it is up",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--ephemeral"
+       ],
+       "dest": "ephemeral",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Serve a new temporary directory, removed when Lite stops, on a free port unless --port names one: for a test or a run that keeps nothing",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--ready-file"
+       ],
+       "dest": "ready_file",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Once Lite serves, write {\"pid\", \"server_pid\", \"port\", \"url\", \"path\"} to FILE, and remove it when Lite stops. A FILE an earlier start left is removed first",
+       "metavar": "FILE"
+      },
+      {
+       "option_strings": [
+        "--stop-on-stdin-close"
+       ],
+       "dest": "stop_on_stdin_close",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Stop Lite when its standard input closes, for a caller that holds a pipe to it: Lite then stops when the caller closes the pipe or exits",
        "metavar": null
       },
       {
@@ -60711,7 +62488,7 @@
        "nargs": "?",
        "type": null,
        "required": false,
-       "help": "Write the token to PATH (default ~/.loom/token — the file the SDK, `loom import-*`, `loom okf` and the Claude Code hooks read) with mode 0600, creating ~/.loom as 0700, and print the path instead of the token.",
+       "help": "Write the token to PATH (default ~/.loom/token — the file the SDK, `loom export`, `loom import`, `loom import-*` and the Claude Code hooks read) with mode 0600, creating ~/.loom as 0700, and print the path instead of the token.",
        "metavar": "PATH"
       },
       {
@@ -69805,6 +71582,7 @@
     "lookup": "loom lookup",
     "suites": "loom suites",
     "definitions": "loom definitions",
+    "ontology": "loom ontology",
     "learnings": "loom learnings",
     "stewardship": "loom stewardship",
     "tasks": "loom tasks",
@@ -69819,9 +71597,9 @@
     "code": "loom code",
     "decisions": "loom decisions",
     "knowledge": "loom knowledge",
-    "export-okf": "loom export-okf",
-    "import-okf": "loom import-okf",
-    "okf-lint": "loom okf-lint",
+    "export": "loom export",
+    "import": "loom import",
+    "lint": "loom lint",
     "up": "loom up",
     "down": "loom down",
     "ch-setup": "loom ch-setup",
@@ -69985,7 +71763,7 @@
     },
     {
      "dest": "erasure",
-     "help": "Erase or export what is filed under a user id or namespaces; preview one person's words in a namespace's meetings and chats, with what could not be checked, names they may appear under and titles that name them, and erase what the preview answered; follow the erasures, and list or remove the words they keep out of later syncs (`loom erasure --help`).",
+     "help": "Erase or export what is filed under a user id or namespaces; preview one person's words and items across a namespace's sources, with the accounts matched, what could not be checked, names they may appear under and titles that name them, and erase what the preview answered; follow the erasures, and list or remove the words they keep out of later syncs (`loom erasure --help`).",
      "metavar": "erasure"
     },
     {
@@ -70042,6 +71820,11 @@
      "dest": "definitions",
      "help": "List the names whose definitions in a namespace differ, and record by hash that two both apply or that they disagree, or withdraw that record (`loom definitions --help`).",
      "metavar": "definitions"
+    },
+    {
+     "dest": "ontology",
+     "help": "List, read and edit a namespace's team vocabulary (descriptions, usage notes, aliases, code refs, transitive verbs) (`loom ontology --help`).",
+     "metavar": "ontology"
     },
     {
      "dest": "learnings",
@@ -70114,19 +71897,19 @@
      "metavar": "knowledge"
     },
     {
-     "dest": "export-okf",
-     "help": "Render a namespace as an OKF v0.2 bundle (Markdown + frontmatter) — the git-reviewable projection of Loom memory.",
-     "metavar": "export-okf"
+     "dest": "export",
+     "help": "Write a namespace's memories, or every namespace's, to a folder as Markdown files, one per memory, ready to commit to git.",
+     "metavar": "export"
     },
     {
-     "dest": "import-okf",
-     "help": "Write the concepts of an OKF v0.2 bundle into a namespace via memory.set.",
-     "metavar": "import-okf"
+     "dest": "import",
+     "help": "Write the memories in a folder from `loom export` into a namespace, or each namespace's folder into its namespace.",
+     "metavar": "import"
     },
     {
-     "dest": "okf-lint",
-     "help": "Lint an OKF bundle directory offline — the compile gate a mirror repository's CI runs. Exit 2 critical, 1 warnings, 0 clean.",
-     "metavar": "okf-lint"
+     "dest": "lint",
+     "help": "Check a folder `loom export` wrote, offline: the gate a memory repository's CI runs. Exit 2 critical, 1 warnings, 0 clean.",
+     "metavar": "lint"
     },
     {
      "dest": "up",

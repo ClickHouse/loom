@@ -56,13 +56,18 @@ def _names(steps: Any) -> set[str]:
     return {name for name, _ in steps}
 
 
-# A user's access steps: each Postgres step, and the ClickHouse step that follows it.
+# A user's access steps: each Postgres step, and the ClickHouse step it runs ahead of. The
+# grants' step and the invitations' both run ahead of `grants.revoke`.
 _ACCESS = {
     "pg_grants.revoke": "grants.revoke",
+    "pg_invites.forget_maker": "grants.revoke",
     "pg_groups.remove_member": "groups.remove_member",
     "pg_personal.retire": "personal.retire",
     "pg_collections.forget_owner": "collections.forget_owner",
 }
+# A user's email aliases: the head's step, and the ClickHouse step after it, both finding the
+# rows by the user's spellings.
+_ALIASES = {"pg_person_aliases.delete": "person_aliases.delete"}
 
 
 async def _zero_knowledge(*a: Any, **k: Any) -> int:
@@ -121,6 +126,14 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sources_boot, "copy_after_restore", _zero_knowledge)
     monkeypatch.setattr(knowledge_reconcile, "request_full_listings", _zero_knowledge)
 
+    # Nor any record head or projection record written past the point.
+    from server.memory.app import records_boot
+
+    async def no_records(*a: Any, **k: Any) -> tuple[int, int]:
+        return 0, 0
+
+    monkeypatch.setattr(records_boot, "reconcile_after_restore", no_records)
+
 
 @pytest.fixture(autouse=True)
 def _republication(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -142,8 +155,8 @@ def _republication(monkeypatch: pytest.MonkeyPatch) -> None:
 def _namespaces_mirror(monkeypatch: pytest.MonkeyPatch) -> None:
     """`reconcile` copies the namespace and repository registries, the grants, the groups and
     the tree to their heads if it must and rebuilds the registries' mirrors; no Postgres or
-    ClickHouse here."""
-    from server.core import mode_steps, pg_code_repos, pg_registry
+    ClickHouse here, and the namespace registry's mirror is owed no delivery."""
+    from server.core import mode_steps, pg_code_repos, pg_mirrors, pg_registry
 
     async def nothing(*args: Any) -> int:
         return 0
@@ -151,10 +164,14 @@ def _namespaces_mirror(monkeypatch: pytest.MonkeyPatch) -> None:
     async def passed(steps: list[str]) -> list[str]:
         return []
 
+    async def none_owed(table: str) -> pg_mirrors.Backlog:
+        return pg_mirrors.Backlog(0, 0, None)
+
     monkeypatch.setattr(mode_steps, "run_once", nothing)
     monkeypatch.setattr(mode_steps, "open_steps", passed)
     monkeypatch.setattr(pg_registry, "rebuild_mirror", nothing)
     monkeypatch.setattr(pg_code_repos, "rebuild_mirror", nothing)
+    monkeypatch.setattr(pg_mirrors, "backlog", none_owed)
 
 
 @pytest.fixture(autouse=True)
@@ -204,7 +221,7 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
         "pg_source_push.delete",
         "pg_knowledge_mirrors.forget",
     }
-    other = namespace_only if scope_type == "user_id" else set(_ACCESS)
+    other = namespace_only if scope_type == "user_id" else {*_ACCESS, *_ALIASES}
     assert PG_ONLY_STEPS - other <= ran and "idempotency.delete" in ran
     assert ("pg_vector_state.delete" in ran) == (scope_type == "namespace")
     # Not the capture of what the removed deliveries landed: ClickHouse holds what the
@@ -659,7 +676,9 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
         assert k == {"session_class": "long"}
         yield _Conn()
 
-    async def held_reports(org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+    async def held_reports(
+        _conn: Any, org: str, pairs: list[tuple[str, str]]
+    ) -> set[tuple[str, str]]:
         assert org == "o" and pairs == [("a", "gone"), ("a", "held")]
         return {("a", "held")}
 
@@ -752,15 +771,20 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     every = set(PG_ONLY_STEPS)
     assert asyncio.run(steps_pg.pg_session_written_after("o", "n", "s\x00", after, every)) == 0
     assert not asked
-    # A user's access steps: the grants naming the user as subject or issuer and the groups
-    # listing the user, by their version, then the personal collection's row and the
-    # collections the user made, in the registry by a write time in whole seconds, from the
-    # second `after` names, and in the tree by their version.
-    assert asyncio.run(count("o", "user_id", "u1", after, set(_ACCESS))) == 8
-    grants, groups, personal, collections = asked
+    # A user's access steps: the grants naming the user as subject or issuer, by their
+    # version, the invitations the user made, by when they were made, and the groups listing
+    # the user, by their version, then the personal collection's row and the collections the
+    # user made, in the registry by a write time in whole seconds, from the second `after`
+    # names, and in the tree by their version.
+    assert asyncio.run(count("o", "user_id", "u1", after, set(_ACCESS))) == 10
+    grants, invitations, groups, personal, collections = asked
     asked.clear()
     assert grants == (steps_pg._ACCESS_WRITES["pg_grants.revoke"][0], ("o", "user:u1", after))
     assert "(subject = $2 OR granted_by = $2) AND to_timestamp(version / 1e9) > $3" in grants[0]
+    assert invitations[1] == ("o", "user:u1", after)
+    assert invitations[0].endswith(
+        "FROM loom.namespace_invites WHERE org = $1 AND created_by = $2 AND created_at > $3"
+    )
     assert groups[1] == ("o", "user:u1", after)
     assert "m.member = $2 AND NOT g.deleted AND to_timestamp(g.version / 1e9) > $3" in groups[0]
     assert personal[1] == ("o", personal_name("o", "user:u1"), after)
@@ -770,6 +794,22 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert "owner = $2 AND to_timestamp(version / 1e9) > $3" in collections[0]
     assert asyncio.run(count("o", "user_id", "u\x00", after, set(_ACCESS))) == 0
     assert not asked
+    # The alias rows holding one of the user's spellings as their person, their address or
+    # who entered them, by their version; a spelling Postgres cannot store is left out of the
+    # statement. An entrant wider than ASCII, which `lower` cannot fold, and a row at an email
+    # of the user no provider vouched for count as written: an over-count reruns the step.
+    spellings = ["u1", "u1@example.com", "u\x00"]
+    assert asyncio.run(count("o", "user_id", "u1", after, set(_ALIASES), spellings=spellings)) == 2
+    ((aliases_sql, aliases_args),) = asked
+    asked.clear()
+    assert aliases_args == ("o", ["u1", "u1@example.com"], after)
+    assert aliases_sql == (
+        "SELECT count(*) FROM loom.person_aliases WHERE org = $1 AND"
+        " (person = ANY($2::text[]) OR address = ANY($2::text[])"
+        ' OR (lower(entered_by COLLATE "C") = ANY($2::text[])'
+        " OR octet_length(entered_by) > length(entered_by)))"
+        " AND to_timestamp(version / 1e9) > $3"
+    )
 
 
 def test_pg_written_after_counts_the_conversation_heads_written_since(
@@ -1058,10 +1098,11 @@ def test_a_restore_asks_every_document_index_to_be_built_again_after_the_erasure
         return 0
 
     monkeypatch.setattr(index_state, "request_restore_reset", reset)
-    # The conversation and offload steps work from the Postgres heads; they have tests of
-    # their own.
+    # The conversation and offload steps work from the Postgres heads, the transfers step
+    # from the jobs; they have tests of their own.
     monkeypatch.setattr(cli_restore, "_conversations", no_projection)
     monkeypatch.setattr(cli_restore, "_context_offloads", no_projection)
+    monkeypatch.setattr(cli_restore, "_transfers", no_projection)
     rc = asyncio.run(cli_restore.reconcile(restored, _now(), apply=True, ch=_CH(), steps=[]))
     assert rc == 0
     assert [n for n in order if n in ("erase", "requeue", "reset")] == ["erase", "requeue", "reset"]
@@ -1263,6 +1304,9 @@ def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     monkeypatch.setattr(offload_restore, "reconcile", taking(0, offload_restore.Reconciled()))
     # The shared copies are not in Postgres yet: their step does not run.
     monkeypatch.setattr(restore_reconcile, "shared_heads_follow", taking(0, False))
+    from server.memory.app import records_boot
+
+    monkeypatch.setattr(records_boot, "reconcile_after_restore", taking(8, (2, 1)))
 
 
 def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
@@ -1286,6 +1330,7 @@ def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
         "  index_reset: 9.000 s",
         "  republish: 6.000 s, rows: 2",
         "  publish: 1.000 s, rows: 1",
+        "  records: 8.000 s, rows: 3",
         "  redactions: 7.000 s, rows: 1",
     ]
     for step in steps:
@@ -1324,11 +1369,12 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
                 "erasures",
                 "open_erasures",
                 "index_reset",
+                "records",
                 "redactions",
             ],
         ),
-        ("clickhouse", False, ["list", "source_cleanup"]),
-        ("postgres", False, ["list", "source_cleanup", "source_requests"]),
+        ("clickhouse", False, ["list", "source_cleanup", "records"]),
+        ("postgres", False, ["list", "source_cleanup", "source_requests", "records"]),
     ],
 )
 def test_each_step_that_runs_is_timed(
@@ -1529,6 +1575,7 @@ def test_json_prints_the_step_times_alone_on_stdout(
     assert [(s["step"], s["seconds"], s["rows"]) for s in steps] == [
         ("list", 1.0, 3),
         ("source_cleanup", 3.0, None),
+        ("records", 8.0, 3),
     ]
     assert all(s["started"] <= s["ended"] for s in steps)
     # The report goes to stderr.
@@ -1905,21 +1952,26 @@ def test_each_restore_replays_its_own_half_of_a_users_access_erasure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under Postgres a user's grants, groups and tree rows and the registry's personal and
-    collection rows are heads, each erased by a Postgres step that marks itself, then a
-    ClickHouse step for the invitations and the rows the heads' copies left frozen. A
-    restore replays only its own store's half: run over the other store, which holds what
-    the user was given after the erasure, a step would revoke or retire it. A requeue after
-    a Postgres restore reopens the Postgres halves the restored ledger row does not mark."""
+    collection rows are heads and the invitations a Postgres table, each erased by a
+    Postgres step that marks itself, then a ClickHouse step for the rows the heads' copies
+    left frozen. A restore replays only its own store's half: run over the other store,
+    which holds what the user was given or made after the erasure, a step would revoke,
+    retire or close it. A requeue after a Postgres restore reopens the Postgres halves the
+    restored ledger row does not mark."""
     from server.erasure.store import pg_ledger
 
     names = [n for n, _ in USER_STEPS]
     on_postgres = _names(replay._replayed("user_id", "postgres"))
     on_clickhouse = _names(replay._replayed("user_id", "clickhouse"))
-    for postgres, clickhouse in _ACCESS.items():
-        assert names.index(postgres) + 1 == names.index(clickhouse)
+    for postgres, clickhouse in {**_ACCESS, **_ALIASES}.items():
+        # Ahead of its ClickHouse step, with only Postgres steps between the two.
+        ahead, behind = names.index(postgres), names.index(clickhouse)
+        assert ahead < behind and set(names[ahead:behind]) <= PG_ONLY_STEPS
         assert postgres in PG_ONLY_STEPS
         assert postgres in on_postgres and clickhouse not in on_postgres
         assert clickhouse in on_clickhouse and postgres not in on_clickhouse
+    # The maker's grants are revoked before the invitations are rewritten.
+    assert names.index("pg_grants.revoke") + 1 == names.index("pg_invites.forget_maker")
 
     written: list[dict[str, Any]] = []
 
@@ -1938,9 +1990,161 @@ def test_each_restore_replays_its_own_half_of_a_users_access_erasure(
     done = ["memory.tombstone", *_ACCESS, *_ACCESS.values()]
     asyncio.run(replay.requeue(_open(done), "postgres", _now()))
     (ck,) = written
+    # The marked step and the ClickHouse steps stay done; the invitations' step, which the
+    # restored row does not mark, is left for the resume with the other three.
     assert ck["steps_completed"] == sorted(
-        ["memory.tombstone", "pg_grants.revoke", *_ACCESS.values()]
+        {"memory.tombstone", "pg_grants.revoke", *_ACCESS.values()}
     )
+
+
+def test_a_postgres_restore_replays_the_opt_out_adder_step_of_a_user_erasure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user erasure's `namespaces.forget_optout_adder` rewrites the registry row that
+    holds a namespace's attribution opt-out list: under Postgres the head, which a Postgres
+    restore puts back. The replay after one runs the step and a requeue reopens it. A saga
+    of either authority runs the step and it marks nothing in the ledger row, so it is not
+    one of the Postgres authority's own, and the replay after a ClickHouse restore runs it
+    with every step but each authority's own."""
+    from server.core import pg
+    from server.erasure.app.saga_steps import authority_steps
+    from server.erasure.store import pg_ledger
+
+    step = "namespaces.forget_optout_adder"
+    assert step in _names(USER_STEPS) and step not in _names(NAMESPACE_STEPS)
+    assert step in _names(replay._replayed("user_id", "postgres"))
+    on_clickhouse = _names(replay._replayed("user_id", "clickhouse"))
+    assert on_clickhouse == _names(USER_STEPS) - PG_AUTHORITY_STEPS - CH_AUTHORITY_STEPS
+    assert step in on_clickhouse
+    assert step not in PG_AUTHORITY_STEPS
+    for postgres in (False, True):
+        monkeypatch.setattr(pg, "enabled", lambda postgres=postgres: postgres)
+        assert step in _names(authority_steps(USER_STEPS))
+
+    written: list[dict[str, Any]] = []
+
+    async def checkpoint(**kw: Any) -> None:
+        written.append(kw)
+
+    async def record(row: Any) -> None:
+        return None
+
+    async def none_marked(org: str, erasure_id: str) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(replay, "checkpoint", checkpoint)
+    monkeypatch.setattr(pg_ledger, "record", record)
+    monkeypatch.setattr(pg_ledger, "pg_steps", none_marked)
+    asyncio.run(replay.requeue(_open(["memory.tombstone", step]), "postgres", _now()))
+    (ck,) = written
+    assert ck["steps_completed"] == ["memory.tombstone"]
+
+
+def _postgres_replay(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
+    """A Postgres replay of a user erasure over fake steps that record their names in
+    `order`, with the ledger's writes recorded there too and no step marked."""
+    from server.erasure.store import pg_ledger
+
+    async def record(row: Any) -> None:
+        order.append("record")
+
+    async def complete(org: str, erasure_id: str, at: datetime) -> None:
+        order.append("complete")
+
+    async def none_marked(org: str, erasure_id: str) -> set[str]:
+        return set()
+
+    _steps(monkeypatch, order)
+    monkeypatch.setattr(pg_ledger, "record", record)
+    monkeypatch.setattr(pg_ledger, "pg_steps", none_marked)
+    monkeypatch.setattr(pg_ledger, "complete", complete)
+
+
+def test_a_postgres_replay_does_not_fail_on_a_registry_row_no_sender_lands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The opt-out adder step writes a registry row whole, a write that answers once a
+    sender landed the row's mirror delivery. A reconcile of a stopped deployment runs
+    beside no sender: the wait is left until every step ran, and one that runs out fails
+    nothing, so the steps after the write run and the ledger row is completed."""
+    from server.core import pg_lease, pg_mirrors, pg_registry
+    from server.erasure.app import saga_steps
+
+    order: list[str] = []
+    step = "namespaces.forget_optout_adder"
+
+    async def never_landed(org: str, seqs: Any) -> None:
+        order.append(f"wait:{org}:{list(seqs)}")
+        raise pg_lease.PublicationPending()
+
+    async def rewrite(org: str, user_id: str) -> int:
+        order.append(step)
+        await pg_registry.land({org: [7]})
+        return 1
+
+    _postgres_replay(monkeypatch, order)
+    steps = tuple((n, rewrite if n == step else run) for n, run in saga_steps.USER_STEPS)
+    monkeypatch.setattr(saga_steps, "USER_STEPS", steps)
+    monkeypatch.setattr(pg_mirrors, "landed", never_landed)
+    assert asyncio.run(replay.replay(_completed(), "postgres", _now())) == "completed"
+    ran = [n for n, _ in replay._replayed("user_id", "postgres")]
+    assert order == ["record", "bump", *ran, "wait:o:[7]", "complete"]
+    assert ran.index(step) < len(ran) - 1  # a later step shows the wait did not stop them
+
+
+def test_a_postgres_replay_fails_on_a_pending_publication_a_step_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the wait for the mirror deliveries, after every step ran, may run out: the same
+    error raised by a step fails the replay under the step's name, and the ledger row
+    stays open."""
+    from server.core import pg_lease
+    from server.erasure.app import saga_steps
+
+    order: list[str] = []
+    step = "namespaces.forget_optout_adder"
+
+    async def pending(org: str, user_id: str) -> int:
+        raise pg_lease.PublicationPending()
+
+    _postgres_replay(monkeypatch, order)
+    steps = tuple((n, pending if n == step else run) for n, run in saga_steps.USER_STEPS)
+    monkeypatch.setattr(saga_steps, "USER_STEPS", steps)
+    with pytest.raises(saga_steps.ErasureStepError) as e:
+        asyncio.run(replay.replay(_completed(), "postgres", _now()))
+    assert e.value.step == step and "complete" not in order
+
+
+@pytest.mark.parametrize("restored", ["postgres", "clickhouse"])
+def test_a_replay_names_the_second_its_erasure_completed_in_to_its_steps(
+    monkeypatch: pytest.MonkeyPatch, restored: Any
+) -> None:
+    """An erasure covers what its user wrote by its completion. A replay after either
+    restore names that second to its steps, so the opt-out adder step leaves an entry the
+    user added in a later second; outside a replay no completion is named."""
+    from server.erasure.app import saga_steps
+    from server.erasure.store import mutations
+
+    order: list[str] = []
+    step = "namespaces.forget_optout_adder"
+    named: list[datetime | None] = []
+
+    async def bounded(org: str, user_id: str) -> int:
+        named.append(mutations.completed())
+        return 0
+
+    async def none(**kw: Any) -> None:
+        return None
+
+    _postgres_replay(monkeypatch, order)
+    steps = tuple((n, bounded if n == step else run) for n, run in saga_steps.USER_STEPS)
+    monkeypatch.setattr(saga_steps, "USER_STEPS", steps)
+    monkeypatch.setattr(replay, "checkpoint", none)
+    monkeypatch.setattr(replay.audit, "emit", none)
+    entry = _completed(completed_at=datetime(2026, 1, 2, 3, 4, 5))
+    assert asyncio.run(replay.replay(entry, restored, _now())) == "completed"
+    assert named == [datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)]
+    assert mutations.completed() is None
 
 
 def test_a_clickhouse_replay_under_postgres_sends_postgres_nothing_for_access(
@@ -1949,8 +2153,8 @@ def test_a_clickhouse_replay_under_postgres_sends_postgres_nothing_for_access(
     """The access steps a ClickHouse restore replays send their statements to ClickHouse
     alone, which the restore rolled back: the frozen grant rows naming the user as subject
     or issuer, the frozen groups listing them and the frozen tree rows naming them are
-    counted there, and no Postgres statement is sent, so no grant, group, personal
-    collection or collection owner written after the erasure is touched."""
+    counted there, and no Postgres statement is sent, so no grant, invitation, group,
+    personal collection or collection owner written after the erasure is touched."""
     from server.core import ch, pg
     from server.erasure.app import saga_steps
     from server.identity.app import invites
@@ -1969,8 +2173,7 @@ def test_a_clickhouse_replay_under_postgres_sends_postgres_nothing_for_access(
         yield
 
     async def forget_maker(org: str, maker: str) -> int:
-        order.append(f"forget_maker {maker}")
-        return 0
+        raise AssertionError("a ClickHouse replay rewrote the invitations Postgres holds")
 
     def no_postgres(*a: Any, **k: Any) -> Any:
         raise AssertionError("a ClickHouse replay sent Postgres a statement")
@@ -2001,7 +2204,6 @@ def test_a_clickhouse_replay_under_postgres_sends_postgres_nothing_for_access(
     monkeypatch.setattr(replay, "checkpoint", none)
     monkeypatch.setattr(replay.audit, "emit", none)
     assert asyncio.run(replay.replay(_completed(), "clickhouse", _now())) == "completed"
-    assert "forget_maker user:u" in order
     grants, groups, tree = restored.sent
     assert "FROM loom.namespace_grants" in grants
     assert grants.endswith("AND (subject = {p:String} OR granted_by = {p:String})")
@@ -2013,24 +2215,30 @@ def test_the_failover_check_counts_the_access_heads_left_to_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """On a promoted node an access step the ledger row does not mark would change the grant,
-    group, registry and tree rows naming the user, those committed after the erasure among
+    invitation, group, registry and tree rows naming the user, those committed after the erasure among
     them: the later-writes count asks for them."""
     from server.erasure.store import pg_ledger, steps_pg
 
     asked: list[set[str]] = []
 
     async def marked(org: str, erasure_id: str) -> set[str]:
-        return set(PG_ONLY_STEPS) - set(_ACCESS)
+        return set(PG_ONLY_STEPS) - {*_ACCESS, *_ALIASES}
 
     async def written_after(*args: Any, **kw: Any) -> int:
         asked.append(args[-1])
+        assert kw == {"spellings": ["u", "u@example.com"]}
         return 1
+
+    async def census_spellings(org: str, scope_type: str, value: str) -> list[str]:
+        return [value, f"{value}@example.com"]
 
     monkeypatch.setattr(pg_ledger, "pg_steps", marked)
     monkeypatch.setattr(steps_pg, "pg_written_after", written_after)
+    # The alias step finds the rows by the user's spellings.
+    monkeypatch.setattr(replay, "census_spellings", census_spellings)
     entry = {**_completed(), "completed_at": _now()}
     assert asyncio.run(replay._written_after(entry)) == 1
-    assert asked == [set(_ACCESS)]
+    assert asked == [{*_ACCESS, *_ALIASES}]
 
 
 def _steps(monkeypatch: pytest.MonkeyPatch, order: list[str], fail: bool = False) -> None:
@@ -2746,6 +2954,67 @@ def test_the_repository_mirror_is_rebuilt_once_before_the_registry_read(
         assert order == ["rebuild", "read"]
     else:
         assert order == [pg_code_repos.STEP, "rebuild", "passed", "read"]
+
+
+@pytest.mark.parametrize(
+    ("restored", "apply", "owed", "parked", "replayed", "rebuilds"),
+    [
+        ("postgres", True, 1, 0, "completed", 2),
+        ("postgres", True, 0, 1, "completed", 2),  # a parked delivery is owed too
+        ("postgres", True, 1, 0, "failed", 2),  # whatever the replay did
+        ("postgres", True, 0, 0, "completed", 1),
+        ("postgres", False, 1, 0, "completed", 0),
+        ("clickhouse", True, 1, 0, "completed", 1),
+    ],
+)
+def test_a_postgres_restore_rebuilds_the_registry_mirror_again_once_the_erasures_ran(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    restored: str,
+    apply: bool,
+    owed: int,
+    parked: int,
+    replayed: str,
+    rebuilds: int,
+) -> None:
+    """A replayed user erasure rewrites registry rows, whose mirror rows only a sender
+    lands, and none runs. Fails when an applied Postgres reconcile that ran its erasures
+    leaves the mirror owed a delivery, parked or not, or rebuilds it when none is owed, on
+    a dry run or after a ClickHouse restore; the second rebuild comes after the erasures
+    and before the index reset, and adds its own step time."""
+    from server.core import pg_mirrors, pg_registry
+
+    order: list[str] = []
+    _erasure_order(monkeypatch, order)
+    asked: list[str] = []
+
+    async def rebuild(ch: Any) -> int:
+        order.append("rebuild")
+        return 4
+
+    async def backlog(table: str) -> pg_mirrors.Backlog:
+        asked.append(table)
+        return pg_mirrors.Backlog(owed, parked, None)
+
+    async def erase(*a: Any, **k: Any) -> str:
+        order.append("erase")
+        return replayed
+
+    monkeypatch.setattr(pg_registry, "rebuild_mirror", rebuild)
+    monkeypatch.setattr(pg_mirrors, "backlog", backlog)
+    monkeypatch.setattr(replay, "replay", erase)
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(cli_restore.reconcile(restored, _now(), apply=apply, ch=_CH(), steps=steps))
+    assert rc == (0 if replayed == "completed" else 1)
+    ran = [name for name in order if name in ("rebuild", "erase", "requeue", "reset")]
+    after = (
+        ["erase", "requeue", "rebuild", "reset"] if rebuilds == 2 else ["erase", "requeue", "reset"]
+    )
+    assert ran == ["rebuild"] * min(rebuilds, 1) + (after if apply else [])
+    assert [s.step for s in steps].count("namespaces_mirror") == rebuilds
+    line = "namespaces mirror: rebuilt from the Postgres head (4 rows)"
+    assert capsys.readouterr().out.count(line) == rebuilds
+    assert asked == ([pg_registry.TABLE] if apply and restored == "postgres" else [])
 
 
 def test_erasures_are_read_from_the_point_and_revisions_from_before_it(
@@ -3473,6 +3742,142 @@ def test_allow_live_leaves_the_offload_step_out_and_fails_naming_it(
     assert "context_offloads" not in names and "redactions" in names
     assert (cli_restore.OFFLOADS_NOT_RECONCILED_LIVE in err) is postgres
     assert rc == (1 if postgres else 0)
+
+
+def _transfers_found(monkeypatch: pytest.MonkeyPatch, found: Any) -> AsyncMock:
+    """Under the Postgres authority, the transfers pass finding `found` (an exception: its
+    read fails); the stand-in for the ending of one slice of them."""
+    from server.core import pg
+    from server.erasure.store import steps_ledgers
+    from server.identity.app import transfers_restore
+
+    failing = isinstance(found, Exception)
+    find = AsyncMock(side_effect=found) if failing else AsyncMock(return_value=found)
+    ended = AsyncMock()
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(transfers_restore, "unindexed", find)
+    monkeypatch.setattr(steps_ledgers, "end_instance_transfers", ended)
+    return ended
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_postgres_reconcile_ends_the_transfers_the_org_index_does_not_name_for_an_org(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], apply: bool
+) -> None:
+    """The step is timed as `transfers` with how many it found. A dry run prints the count
+    and ends none; one with a map that does not parse is listed by its id alone."""
+    from server.identity.app.transfers_restore import Unindexed
+
+    ended = _transfers_found(monkeypatch, Unindexed(ids=["t-1", "t-2"], unparsed=["t-2"]))
+    ch = _CH()
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(cli_restore._transfers(ch, "postgres", apply=apply, live=False, steps=steps))
+    assert rc == 0
+    assert [(step.step, step.rows) for step in steps] == [("transfers", 2)]
+    verb = "ended" if apply else "to end"
+    assert capsys.readouterr().out.splitlines() == [
+        f"  instance transfers the org index does not name for each of their orgs, {verb}: 2",
+        "    among them, with a map that does not parse: t-2",
+    ]
+    assert ended.await_args_list == ([((["t-1", "t-2"],), {"ch": ch})] if apply else [])
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_reconcile_runs_the_transfers_step_last(
+    monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    from server.identity.app.transfers_restore import Unindexed
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    _transfers_found(monkeypatch, Unindexed())
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(
+        cli_restore._reconcile("postgres", _now(), apply=apply, live=False, ch=_CH(), steps=steps)
+    )
+    assert rc == 0
+    assert [step.step for step in steps][-1] == "transfers"
+
+
+def test_a_clickhouse_restore_ends_no_transfer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The org index is ClickHouse's own: a restore of it takes the index back with it."""
+    ended = _transfers_found(monkeypatch, AssertionError("the jobs were read"))
+    steps: list[cli_restore.StepTime] = []
+    for apply in (False, True):
+        coro = cli_restore._transfers(_CH(), "clickhouse", apply=apply, live=False, steps=steps)
+        assert asyncio.run(coro) == 0
+    assert steps == [] and ended.await_args_list == []
+
+
+@pytest.mark.parametrize("postgres", [True, False])
+def test_allow_live_leaves_the_transfers_step_out_and_fails_naming_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], postgres: bool
+) -> None:
+    """A transfer queued under the comparison has its job before its index rows, so an
+    applied live reconcile leaves the step out and exits 1, and the step alone answers 1
+    whatever the other steps answer. Under the ClickHouse authority a transfer is no job
+    and there is no step."""
+    from server.core import pg
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    ended = _transfers_found(monkeypatch, AssertionError("the jobs were read"))
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(
+        cli_restore.reconcile("postgres", _now(), apply=True, live=True, ch=_CH(), steps=steps)
+    )
+    err = capsys.readouterr().err
+    names = [step.step for step in steps]
+    assert "transfers" not in names and "redactions" in names
+    assert (cli_restore.TRANSFERS_NOT_ENDED_LIVE in err) is postgres
+    assert "run again with every server and worker stopped" in cli_restore.TRANSFERS_NOT_ENDED_LIVE
+    assert rc == (1 if postgres else 0) and ended.await_args_list == []
+    alone = cli_restore._transfers(_CH(), "postgres", apply=True, live=True, steps=[])
+    assert asyncio.run(alone) == (1 if postgres else 0)
+    assert capsys.readouterr().err.splitlines() == (
+        [cli_restore.TRANSFERS_NOT_ENDED_LIVE] if postgres else []
+    )
+
+
+@pytest.mark.parametrize("apply, state", [(False, "counted"), (True, "ended")])
+def test_a_transfers_step_whose_read_fails_fails_the_run_with_the_errors_type_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], apply: bool, state: str
+) -> None:
+    """Two lines: the error's type, then what to do. The error's text, which could quote a
+    stored value, is not printed."""
+    ended = _transfers_found(monkeypatch, RuntimeError("the read failed"))
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(
+        cli_restore._transfers(_CH(), "postgres", apply=apply, live=False, steps=steps)
+    )
+    assert rc == 1 and ended.await_args_list == []
+    printed = capsys.readouterr()
+    assert printed.out == "" and printed.err.splitlines() == [
+        "  failed: RuntimeError",
+        f"loom reconcile: instance transfers not {state}; run again",
+    ]
+
+
+def test_a_transfers_step_whose_ending_fails_fails_the_run_with_the_errors_type_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The ending of a later slice raises: the step answers 1 and says to run again. The
+    error's text, which could quote a stored value, is not printed, and no count is."""
+    from server.identity.app.transfers_restore import Unindexed
+
+    ids = [f"{i:05d}-" + "x" * 40 for i in range(3000)]  # more than one slice
+    ended = _transfers_found(monkeypatch, Unindexed(ids=ids))
+    ended.side_effect = [None, RuntimeError("the map names u1@example.com")]
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(cli_restore._transfers(_CH(), "postgres", apply=True, live=False, steps=steps))
+    assert rc == 1 and ended.await_count == 2
+    sent = [i for call in ended.await_args_list for i in call.args[0]]
+    assert sent == ids[: len(sent)]
+    printed = capsys.readouterr()
+    assert printed.out == "" and printed.err.splitlines() == [
+        "  failed: RuntimeError",
+        "loom reconcile: instance transfers not ended; run again",
+    ]
+    assert [(step.step, step.rows) for step in steps] == [("transfers", None)]
 
 
 def test_the_republication_names_no_shared_table() -> None:

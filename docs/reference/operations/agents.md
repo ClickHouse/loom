@@ -16,6 +16,7 @@ The agents active in a window: last seen, operations and cost per agent.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str \| None` | `None` | Empty → org-wide rollup across every namespace the caller can see. |
 | `window_hours` | `int` | `24` | How far back to look. 24h is the right default for the "did my restart take effect" check; bump up for trend-style inspection. |

@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 from server.core.naming import SENTINEL
 from server.knowledge.api.models_discussion import LowConfidenceSpan
 from server.knowledge.api.models_knowledge import NamedNamespaces
-from server.memory.api.models_common import FileRefs, IdentityName
+from server.memory.api.models_common import FileRefs, IdentityName, RecordTime
 from server.memory.api.models_trust import Confirmation, DecisionTrustOut, QuoteOut
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain.decision_schema import Stage
@@ -30,6 +30,7 @@ from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.review_state import MAX_NOTE_CHARS, MAX_REASON_CHARS, CallerReview
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 
 class DecisionRecordInput(BaseModel):
@@ -81,8 +82,8 @@ class DecisionRecordInput(BaseModel):
     # Extra tags on the memory row, beside `decision` and `decision:category:<category>`;
     # a `decision:proposed` tag here is dropped (set it with `stage`).
     tags: list[str] = Field(default_factory=list, max_length=16)
-    # Real-world time the decision took effect; None = now.
-    valid_at: datetime | None = None
+    # Real-world time the decision took effect, between 1970 and 2106; None = now.
+    valid_at: RecordTime | None = None
     # The repo files this decision governs (repo-relative path or bare filename);
     # memory.for_file serves it before an edit of them. Unset = detected from the
     # decision's text; a rewrite that detects none keeps the row's; [] clears.
@@ -216,7 +217,7 @@ class DecisionRow(DecisionTrustOut):
     record_id: str = ""
 
 
-class DecisionPrecedentsInput(BaseModel):
+class DecisionPrecedentsInput(ReplyChars):
     org: str
     namespace: str
     agent: str = "*"
@@ -345,7 +346,7 @@ class DecisionReviewOutput(BaseModel):
     as_admin: bool = False
 
 
-class DecisionReviewQueueInput(BaseModel):
+class DecisionReviewQueueInput(ReplyChars):
     org: str
     namespace: str
     # meeting or chat; unset lists both (with marked_wrong, every origin).

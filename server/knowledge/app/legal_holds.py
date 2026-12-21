@@ -499,11 +499,12 @@ async def held_params_of(org: str, namespaces: Sequence[str]) -> dict[str, Any]:
         raise HoldsUnreadable(type(e).__name__) from e
 
 
-async def holds_version(org: str, namespace: str) -> int:
-    """The newest version of any of the namespace's legal holds, 0 with none: it moves
-    when a hold is placed, changed or released."""
+async def holds_version(org: str, namespaces: Sequence[str]) -> int:
+    """The newest version of any legal hold of `namespaces`, 0 with none, in one read: it
+    moves when a hold of any of them is placed, changed or released."""
     with sequential_reads():
-        return (await store.holds_versions([(org, namespace)])).get((org, namespace), 0)
+        found = await store.holds_versions([(org, namespace) for namespace in namespaces])
+    return max(found.values(), default=0)
 
 
 async def namespaces_with_active_holds(

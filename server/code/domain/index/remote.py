@@ -49,6 +49,13 @@ class RemoteSpec:
     host: str
 
 
+class CredentialInUrl(ValueError):
+    """The refusal of a URL for the credential its user info can hold: `parse_remote`'s
+    for a user name under https and a password under https or ssh, and
+    `require_local_file_url`'s for an `@` in the authority of a `file` URL. A caller whose
+    requester did not name the URL catches it and words its own refusal."""
+
+
 def _clean_path(path: str) -> str:
     clean = path.strip("/")
     if clean.lower().endswith(".git"):
@@ -90,11 +97,12 @@ def parse_remote(value: str) -> RemoteSpec:
     if parsed.scheme not in {"https", "ssh"} or not parsed.hostname:
         raise ValueError("repository must use HTTPS or SSH; local and file remotes are not allowed")
     if parsed.username and parsed.scheme == "https":
-        raise ValueError(
+        raise CredentialInUrl(
             "repository URLs must not contain credentials; pass the access token separately"
         )
     if parsed.password or parsed.query or parsed.fragment:
-        raise ValueError("repository URL must not contain credentials, a query, or a fragment")
+        refusal = CredentialInUrl if parsed.password else ValueError
+        raise refusal("repository URL must not contain credentials, a query, or a fragment")
     host = parsed.hostname.lower()
     if not host.isascii() or "%" in host:
         raise ValueError("repository host must be an ASCII name (punycode for any other)")
@@ -108,6 +116,19 @@ def parse_remote(value: str) -> RemoteSpec:
         netloc = f"{parsed.username}@{netloc}"
     url = urlunsplit((parsed.scheme, netloc, f"/{path}.git", "", ""))
     return RemoteSpec(repo, url, provider, host)
+
+
+def require_local_file_url(remote: str) -> None:
+    """ValueError unless the `file` URL `remote` is one a registry row can hold: one with
+    an empty authority, `file:///<path>`. A repository job mounts the text after `file://`
+    as the path, so behind an authority, `localhost` included, it mounts no repository.
+    Every authority is refused: as `CredentialInUrl` where it holds an `@`, since what
+    stands before one can be a credential."""
+    authority = remote.removeprefix("file://").split("/", 1)[0]
+    if "@" in authority:
+        raise CredentialInUrl("a file URL must not contain user info")
+    if authority:
+        raise ValueError("a file URL names a path on this host and no host, as file:///<path>")
 
 
 # Hosts that serve one host's repositories under another name, and the hosts that take
@@ -199,13 +220,6 @@ def stated_repo_key(value: str) -> str:
         if "." not in first or not rest:
             return ""
     return repo_key(raw, "")
-
-
-def provider_for(remote: str) -> str:
-    try:
-        return parse_remote(remote).provider
-    except ValueError:
-        return "git"
 
 
 def _forgejo_repo_url(remote: str) -> tuple[str, str, str]:
@@ -390,49 +404,147 @@ RepoReference = Annotated[str, READ_REFERENCE]
 OptionalRepoReference = Annotated[str | None, READ_REFERENCE]
 
 
+# A host in brackets, after what a login that holds an `@` leaves before it: read whole,
+# with the `:` it holds.
+_BRACKETED = re.compile(r"(?:[^@/:\[]*@)*\[[^\]/?#@]*\]")
+# What a path on the machine starts with, after the remote-helper prefixes (`_address`):
+# `file://` in any letter case, `/`, `~/`, `./`, `../`, or one letter followed by `:`
+# and a `/` or a `\`. No host is `~`; an owner that starts with one stands after a
+# host. git reads a value with no `:` before its first `/` as a path, so such a value
+# is one too where its login, the text up to its first `@` that the reduction cuts,
+# stands right before `/`, `~/`, `./` or `../`, or holds a `\`: the cut would leave
+# the folders that follow it. With a `:` before the first `/` the value names a host.
+_LOCAL_PATH = re.compile(
+    r"file://|(?:~|\.\.?)?/|[a-z]:[\\/]"
+    r"|(?![^/:]*:)(?:[^@/]+@(?:~|\.\.?)?/|[^@/\\]*\\[^@/]*@)",
+    re.IGNORECASE,
+)
+# A percent-encoded `@`, `?` or `#`, with hex digits in either case: that character in
+# another spelling, so a reference that holds one in a part has no more identity than
+# one that holds the character.
+ESCAPED = re.compile(r"%(?:40|3f|23)", re.IGNORECASE)
+
+
+def _address(remote: str) -> str:
+    """A remote or a reference as `without_user_info` reads it, without the
+    remote-helper prefixes it starts with."""
+    return _HELPERS.sub("", without_user_info(remote or ""), count=1)
+
+
+def _parts(address: str) -> list[str]:
+    """The reduction `remote_parts` describes, of an address (`_address`), so a caller
+    that judges the address first reads the value once."""
+    u, schemes = re.subn(r"^[a-z+]+://", "", address, flags=re.I)
+    login = re.match(r"[^@/]+@", u)
+    if login:
+        u = u[login.end() :]
+    # `login@host:path` has no port number. A `:` before the `@` is a user info written
+    # without its scheme, where a port can follow the host.
+    portless = not schemes and login is not None and ":" not in login.group()
+    host = _BRACKETED.match(u)
+    at = host.end() if host else 0
+    rest = re.sub(r":/" if portless else r":(\d+)?/", "/", u[at:], count=1).replace(":", "/", 1)
+    u = re.sub(r"\.git$", "", (u[:at] + rest).rstrip("/"), flags=re.I).rstrip("/").lower()
+    parts = [p for p in u.split("/") if p]
+    # A path on the machine of two parts has an owner and no host before its name, and
+    # the owner keeps its `@`: `repo_slug` in server/code/app/repos.py reads the key of a
+    # path from it.
+    if parts and not (len(parts) == 2 and _LOCAL_PATH.match(address)):
+        parts[0] = parts[0].rpartition("@")[2]
+    return parts
+
+
 def remote_parts(remote: str) -> list[str]:
     """The path parts of a remote or a `host/owner/name` reference as `without_user_info`
-    reads it, lower-cased, with the scheme, the login of `user@host:path`, the port and
-    `.git` dropped."""
-    u = re.sub(r"^[a-z+]+://", "", without_user_info(remote or ""), flags=re.I)
-    u = re.sub(r"^[^@/]+@", "", u)
-    u = re.sub(r":(\d+)?/", "/", u, count=1).replace(":", "/", 1)
-    u = re.sub(r"\.git$", "", u.rstrip("/"), flags=re.I).rstrip("/").lower()
-    return [p for p in u.split("/") if p]
+    reads it, lower-cased, with the remote-helper prefixes it starts with, the scheme,
+    the login of `login@host:path`, a port and `.git` dropped. The prefixes name the
+    program git hands the address to, and the address names the repository. A port
+    stands after the host of a URL with a scheme, of a `host:port/path` written with
+    none, and of a value with no scheme whose text before the `@` holds a `:`; in
+    `login@host:path` the digits after the `:` are a part of the path, as git reads
+    them. A host written in brackets is one part, with the `:` it holds. The first part
+    is read after its last `@`: a host holds no `@`, so what stands before it is a
+    login. Where nothing follows that `@` the first part is the empty text, so no
+    later part stands in the host's place. A path on the machine (`_LOCAL_PATH`) that
+    has two parts is the one exception: they are an owner and a name, and the owner
+    keeps its `@`. A path on the machine is reduced to its
+    folders, which name no repository: a registry entry whose remote is one is read by
+    its name (`entry_host_owner_name`), and a reference has the parts `identity_parts`
+    gives it."""
+    return _parts(_address(remote))
 
 
 def host_owner_name(remote: str) -> str:
-    """`host/owner/name` of a registry entry's remote (`remote_parts`); '' when it has
-    no owner/name. It takes the remote of an entry alone: a reference a request, a
-    document, a command or a checkout names is reduced by `identity_parts`."""
+    """`host/owner/name` of a remote (`remote_parts`); '' when it has no owner/name. A
+    registry entry is read by `entry_host_owner_name`, which gives this function the
+    text that names the entry, and a reference a request, a document, a command or a
+    checkout names is reduced by `identity_parts`."""
     parts = remote_parts(remote)
     return "/".join(parts[:3]) if len(parts) >= 3 else ""
 
 
 def repo_tag(remote: str) -> str:
-    """The `repo:<id>` tag of a registry entry's remote: 10 hex of sha256 over its
-    `host/owner/name`. '' when the remote has no owner/name. It takes the remote of an
-    entry alone, whose id it keeps whatever the remote's path holds: a reference is
-    hashed by `reference_tag`."""
+    """The `repo:<id>` tag of a remote: 10 hex of sha256 over its `host/owner/name`. ''
+    when the remote has no owner/name. A registry entry is hashed by `entry_tag`, which
+    gives this function the text that names the entry, whose id it keeps whatever the
+    path of that text holds: a reference is hashed by `reference_tag`."""
     path = host_owner_name(remote)
     return "repo:" + hashlib.sha256(path.encode()).hexdigest()[:10] if path else ""
 
 
+def _entry_remote(git_remote: str, repo: str) -> str:
+    """The text that names the repository of the registry entry `repo` fetched from
+    `git_remote`: its remote, and its name where it has none. Where the remote is a path
+    on the machine (`_LOCAL_PATH`, after any remote-helper prefix) it is the name as
+    `repo_key` reads one: the folders of a path name no repository, so the name decides
+    the id as it decides the key. A name that is itself written as such a path is no
+    name of a repository either: '' for it, so the entry has no id."""
+    if not _LOCAL_PATH.match(_address(git_remote)):
+        return git_remote or repo
+    return "" if _LOCAL_PATH.match(_address(repo)) else repo_key(repo, "")
+
+
+def entry_host_owner_name(git_remote: str, repo: str) -> str:
+    """`host/owner/name` of the registry entry `repo` fetched from `git_remote`: that of
+    its remote, which is the one a checkout of the repository names. An entry whose
+    remote is a path on the machine has that of its name: `host/owner/name` as written,
+    and `owner/name` on PUBLIC_HOST, as an entry added by that name has. '' when the
+    entry names no host, owner and name, as one over a path whose name is neither of the
+    two: one part, a host and one part, or a path on the machine."""
+    return host_owner_name(_entry_remote(git_remote, repo))
+
+
+def entry_tag(git_remote: str, repo: str) -> str:
+    """The `repo:<id>` tag of the registry entry `repo` fetched from `git_remote`: 10 hex
+    of sha256 over its `entry_host_owner_name`, '' when it has none. It is the one
+    derivation of an entry's id: tests/unit/test_code_remote_spec.py counts its callers."""
+    return repo_tag(_entry_remote(git_remote, repo))
+
+
 def identity_parts(ref: str) -> list[str]:
     """The parts (`remote_parts`) of a reference that has a repository identity: what a
-    request, a document, a command or a checkout names, never a registry entry. In a
-    reduction of three parts or more the host part is read after its last `@`: a host
-    holds no `@`, so what stands before it is a login. [] for a reference with no
-    identity: one with an empty host, or with an `@`, a `?` or a `#` in any part, the
-    first three or one past them. The reader cuts a user info only where it knows its
-    end, so the text before an `@` that is left can be a part of one, and a query or a
-    fragment is no part of a repository's name. The Python SDK (`_identity_parts` in
-    loom/_checkout.py) holds the same rule. The reference is reduced once and its parts
-    are scanned once."""
-    parts = remote_parts(ref)
-    if len(parts) >= 3:
-        parts[0] = parts[0].rpartition("@")[2]
-    if not parts or not parts[0] or any(c in part for part in parts for c in "@?#"):
+    request, a document, a command or a checkout names, never a registry entry. The
+    host part is read after its last `@` (`remote_parts`), so it holds none. [] for a
+    reference with no identity: a path on the machine (`_LOCAL_PATH`), one with an empty
+    host, or one with an `@`, a `?` or a `#`, written or percent-encoded (`ESCAPED`), or
+    a `\\` in any part, the first three or one past them. The folders of a path are no
+    host, owner or name, and a `\\` stands between them where the reduction splits at
+    `/` alone. The reader cuts a user info only where it knows its end, so the text
+    before an `@` that is left can be a part of one, and a query or a fragment is no
+    part of a repository's name. An escape inside a user info the reader cuts is
+    dropped with it. The Python SDK (`_identity_parts` in loom/_checkout.py) holds the
+    same rule. The reference is read and reduced once, and each scan of its parts is
+    linear in its length."""
+    address = _address(ref)
+    if _LOCAL_PATH.match(address):
+        return []
+    parts = _parts(address)
+    if (
+        not parts
+        or not parts[0]
+        or any(c in part for part in parts for c in "@?#\\")
+        or any(ESCAPED.search(part) for part in parts)
+    ):
         return []
     return parts
 
@@ -453,15 +565,20 @@ def written_ref(ref: str) -> str:
     much of it as it names, so no scheme, user info, port or `.git` is kept. '' when the
     reference has no identity, as for an `@` in a part of the reduction, one past the
     three it shows included: the refusal then names no reference. '' as well for a
-    value that holds a `?` or a `#`, with a scheme or without one: a query or a fragment
-    is no part of a repository's name, and the refusal names no reference that holds
-    one."""
+    value that holds a `?` or a `#`, or a percent-encoded `@`, `?` or `#` (`ESCAPED`)
+    anywhere, with a scheme or without one: a query or a fragment is no part of a
+    repository's name, an escape is its character in another spelling, and the refusal
+    names no reference that holds one. A value typed with no scheme and no `@` is named
+    as typed, and by '' where `identity_parts` gives it no part: a path on the machine
+    and a value whose reduction holds a `\\` are named by no refusal, which then holds
+    no folder of a path."""
     ref = ref.strip()
-    if "?" in ref or "#" in ref:
+    if "?" in ref or "#" in ref or ESCAPED.search(ref):
         return ""
-    if "://" not in ref and "@" not in ref:
+    parts = identity_parts(ref)
+    if parts and "://" not in ref and "@" not in ref:
         return ref
-    return "/".join(identity_parts(ref)[:3])
+    return "/".join(parts[:3])
 
 
 def repo_id_of(ref: str) -> str:

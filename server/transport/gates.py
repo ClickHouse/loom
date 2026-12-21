@@ -182,18 +182,30 @@ class Target:
 
 def authz_target(op: Operation, *, org: Any, namespace: Any, auth: AuthInfo | None) -> Target:
     """The authorization target of a call whose request carries `org` /
-    `namespace`. Raises IdentityIncompleteError when an authenticated call
-    names a namespace with no resolvable org (auth off authorizes nothing)."""
+    `namespace`. Raises IdentityIncompleteError when a call names a namespace with no
+    resolvable org: an authenticated one, and one without a token on a server whose
+    identity provider is not `single-user` (sign-in off under another provider, or MCP in
+    open mode), where `caller_org` gives none and a `code.*` call takes only
+    `LOOM_CODE_ORG` (`plane_org_for`). Refusing it keeps rows out of an empty org."""
+    from server.settings import settings
+
     named_ns = present(namespace)
     resolved_org = resolve_org(op, org, auth)
     note_gate_default_refused(None)
     resolved_ns = named_ns or present(_plane_default(op, resolved_org))
     authz_ns = None if op.skip_namespace_authz else resolved_ns
-    if auth is not None and authz_ns is not None and resolved_org is None:
-        raise IdentityIncompleteError(
-            f"{op.name} names namespace {quoted_name(authz_ns)} but no org, and the token has no "
-            "single org to take it from; put `org` in the request"
-        )
+    if authz_ns is not None and resolved_org is None:
+        if auth is not None:
+            raise IdentityIncompleteError(
+                f"{op.name} names namespace {quoted_name(authz_ns)} but no org, and the token "
+                "has no single org to take it from; put `org` in the request"
+            )
+        if settings.effective_identity_provider() != "single-user":
+            raise IdentityIncompleteError(
+                f"{op.name} names namespace {quoted_name(authz_ns)} but no org, and a call "
+                "without a token takes one only on a single-user server; put `org` in the "
+                "request"
+            )
     return Target(
         org=resolved_org,
         namespace=authz_ns,
@@ -516,7 +528,7 @@ async def authorize(
             raise
         if auth.org not in ("*", target.org):
             raise PermissionError(
-                f"token of org {auth.org!r} cannot act in org {target.org!r}"
+                f"token of org {quoted_name(auth.org)} cannot act in org {quoted_name(target.org)}"
             ) from None
         raise refused from None
     except PermissionError as e:
@@ -607,17 +619,17 @@ async def admitted(op: Operation, auth: AuthInfo | None, target: Target, *, tran
     unauthorized or rate-limited write registers nothing; an op that skips the namespace
     check registers nothing here, its handler authorizes what it names). The registration
     raises NewNameRefused for a new name of another alphabet than the rule's
-    (`namespace_autoregister.refuse_new_name`), which each transport answers. Nothing with
-    auth off. Both are waits the op's budget does not price (`request_work.gate_wait`)."""
-    if auth is None:
-        return
+    (`namespace_autoregister.refuse_new_name`), which each transport answers. A call
+    without a token leaves only the registration, and only on a single-user server. Both
+    are waits the op's budget does not price (`request_work.gate_wait`)."""
     from server.identity.app.namespace_autoregister import maybe_autoregister
     from server.identity.app.restricted_access import note_restricted_access
 
     with request_work.gate_wait():
-        await note_restricted_access(
-            auth, op=op.name, org=target.org, namespace=target.namespace, transport=transport
-        )
+        if auth is not None:
+            await note_restricted_access(
+                auth, op=op.name, org=target.org, namespace=target.namespace, transport=transport
+            )
         await maybe_autoregister(op, org=target.org, namespace=target.namespace, auth=auth)
 
 
@@ -726,12 +738,14 @@ async def policy(
     the role gate authorized: the org, the namespace the role gate checked the caller's
     role on, and the agent, user and session the call's ledger row is filed under
     (`ledger_identity`), which a rule's leaves over the event trace read and its decision
-    row carries. A `breadth_within` leaf counts under the labels a read's exposure rows
-    carry: the validated input's agent, and its user and session without the white space
-    around them (`-` when nothing is left). It reads the marked calls recorded under
-    those and under the ledger row's. Raises PolicyForbiddenError when an enforcing rule
-    denies; a no-op with no rule. Its reads are a wait the op's budget does not price
-    (`request_work.gate_wait`).
+    row carries. A `breadth_within` leaf counts under the labels the call's exposure rows
+    carry: the validated input's agent, which is noted for the filer of those rows
+    (`request_work.note_exposed_agent`), the user the token is pinned to, else the
+    validated input's, and the validated input's session; the user and the session
+    without the white space around them (`-` when nothing is left). It reads the marked
+    calls recorded under those and under the ledger row's. Raises PolicyForbiddenError
+    when an enforcing rule denies; a no-op with no rule. Its reads are a wait the op's
+    budget does not price (`request_work.gate_wait`).
 
     For an op that skips the role gate's namespace check that is no namespace, and no rule
     is read here: a namespace the call names, or the plane's default, judges the call only
@@ -739,14 +753,20 @@ async def policy(
 
     The call is kept with the pair asked here and those labels: a handler that finds the
     namespace of the row the call acts on asks the gate for that namespace with them
-    (`policy_gate.gate_row`). With `LOOM_POLICY_MODE=off` nothing is computed, kept or
-    asked."""
+    (`policy_gate.gate_row`). With `LOOM_POLICY_MODE=off` the agent is noted and nothing
+    else is computed, kept or asked."""
     from server.identity.app import policy_gate
 
+    # In every policy mode: the agent of a row does not follow the mode.
+    agent = str(getattr(input_obj, "agent", None) or "-")
+    request_work.note_exposed_agent(agent)
     if not policy_gate.keeps_calls():
         return
+    from server.auth.context import current_auth
+    from server.identity.domain.read_scope import pinned_user
     from server.transport._common import ledger_identity
 
+    user, session = (str(getattr(input_obj, k, None) or "-") for k in ("user_id", "session_id"))
     asked = (target.org or "-", target.namespace or "-")
     filed = ledger_identity(op.name, raw_args)
     labels = {k: filed[k] for k in ("agent", "user_id", "session_id")}
@@ -754,7 +774,7 @@ async def policy(
         "org": asked[0],
         "namespace": asked[1],
         **labels,
-        "exposed_as": tuple(str(getattr(input_obj, k, None) or "-") for k in labels),
+        "exposed_as": (agent, pinned_user(current_auth()) or user, session),
     }
     policy_gate.keep_call(op, labels, raw_args, request_id=request_id, asked=asked)
     with request_work.gate_wait():

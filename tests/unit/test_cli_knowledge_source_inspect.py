@@ -139,10 +139,12 @@ def test_inspect_prints_each_section_of_an_assigned_source(
         "max_documents: 2000",
         f"uri_prefix: {PREFIX}",
         "mine_decisions: no",
+        "discover_org_wide: no",
         "access_rule:",
         "  reader_policy: collection_wide",
         "  stores_copy: yes",
         "  later_matches: yes",
+        "  capped: no",
         "sync:",
         "  status: failed",
         "  reason: rate_limited",
@@ -179,6 +181,33 @@ def test_the_decisions_mined_from_the_source_print_as_their_blocks(
     )
     lines = _shown(monkeypatch, capsys, answer)
     assert lines[-5:] == ["cascade:", "  retired: 3", "  kept: 1", "decisions:", "  unfrozen: 5"]
+
+
+def test_an_admin_s_declared_rate_and_budget_print_as_their_blocks(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = _plain(
+        rate_budget={"declared_rps": 0.5, "classes": {"users.info": 1.0}},
+        rate={
+            "state": "paused",
+            "declared_rps": 0.5,
+            "rate_rps": 0.5,
+            "paused_until": "2026-03-02T12:01:30+00:00",
+            "rate_limited_24h": 2,
+        },
+    )
+    lines = _shown(monkeypatch, capsys, answer)
+    assert lines[-9:] == [
+        "rate_budget:",
+        "  declared_rps: 0.5",
+        '  classes: {"users.info": 1.0}',
+        "rate:",
+        "  state: paused",
+        "  declared_rps: 0.5",
+        "  rate_rps: 0.5",
+        "  paused_until: 2026-03-02T12:01:30+00:00",
+        "  rate_limited_24h: 2",
+    ]
 
 
 def test_an_admin_s_retirements_print_as_their_block(
@@ -282,6 +311,7 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
         "paused: no",
         "access: namespace",
         "mine_decisions: no",
+        "discover_org_wide: no",
     ]
     # The empty `sync` a caller without the source's details is answered holds
     # `silent: false`: it prints no header.
@@ -298,6 +328,7 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
         "access_rule:",
         "  reader_policy: unavailable",
         "  stores_copy: no",
+        "  capped: no",
     ]
 
     newer = {

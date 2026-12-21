@@ -410,6 +410,11 @@ module ClickHouse
       CODE = "DIRECTORY_RECONCILING"
     end
 
+    # `DOCUMENTS_PLACED`: Server code
+    class DocumentsPlaced < Error
+      CODE = "DOCUMENTS_PLACED"
+    end
+
     # `DOMAIN_CLAIMED`: HTTP 409. 409 — another org verified this mail domain (docs/architecture/cells.md, "Platform sign-in"): one org holds a domain.
     class DomainClaimed < Error
       CODE = "DOMAIN_CLAIMED"
@@ -550,7 +555,7 @@ module ClickHouse
       CODE = "IDEMPOTENT_TAKEN_OVER"
     end
 
-    # `IDENTITY_INCOMPLETE`: HTTP 400. A scoped token was presented without org+namespace in the request body.
+    # `IDENTITY_INCOMPLETE`: HTTP 400. A scoped token was presented without org+namespace in the request body, or a call without a token named a namespace but no org on a server that is not single-user.
     class IdentityIncomplete < Error
       CODE = "IDENTITY_INCOMPLETE"
     end
@@ -585,6 +590,11 @@ module ClickHouse
       CODE = "INVALID_AGG"
     end
 
+    # `INVALID_COLLECTION`: Server code
+    class InvalidCollection < Error
+      CODE = "INVALID_COLLECTION"
+    end
+
     # `INVALID_EMAIL`: Server code
     class InvalidEmail < Error
       CODE = "INVALID_EMAIL"
@@ -598,6 +608,11 @@ module ClickHouse
     # `INVALID_IDENTIFIER`: Server code
     class InvalidIdentifier < Error
       CODE = "INVALID_IDENTIFIER"
+    end
+
+    # `INVALID_LINK_RULES`: Server code
+    class InvalidLinkRules < Error
+      CODE = "INVALID_LINK_RULES"
     end
 
     # `INVALID_SCOPE`: Server code
@@ -1160,6 +1175,11 @@ module ClickHouse
       CODE = "SCOPE_TOO_LARGE"
     end
 
+    # `SECRET_REFUSED`: HTTP 422. 422 — a document write's text holds a credential-shaped value and the secret policy that applies to it (its source's, else `knowledge_secret_policy_default`) is `refuse`; nothing was stored.
+    class SecretRefused < Error
+      CODE = "SECRET_REFUSED"
+    end
+
     # `SECTION_NOT_FOUND`: Server code
     class SectionNotFound < Error
       CODE = "SECTION_NOT_FOUND"
@@ -1285,7 +1305,7 @@ module ClickHouse
       CODE = "SOURCE_REPLACED"
     end
 
-    # `SOURCE_RETIRING`: HTTP 409. 409 — the retirement of a removed source assigned to a worker subject is still pending, so no source takes its name yet.
+    # `SOURCE_RETIRING`: HTTP 409. 409 — the copies of a source assigned to a worker subject are still being retired.
     class SourceRetiring < Error
       CODE = "SOURCE_RETIRING"
     end
@@ -1493,6 +1513,7 @@ module ClickHouse
       "DEFINITION_PROMOTION_REFUSED" => DefinitionPromotionRefused,
       "DEPENDS_ON_NOT_LINKED" => DependsOnNotLinked,
       "DIRECTORY_RECONCILING" => DirectoryReconciling,
+      "DOCUMENTS_PLACED" => DocumentsPlaced,
       "DOMAIN_CLAIMED" => DomainClaimed,
       "DRAFT_LIMIT" => DraftLimit,
       "DRAFT_OUTDATED" => DraftOutdated,
@@ -1528,9 +1549,11 @@ module ClickHouse
       "INTEGRATION_NOT_CONFIGURED" => IntegrationNotConfigured,
       "INTERNAL_ERROR" => InternalError,
       "INVALID_AGG" => InvalidAgg,
+      "INVALID_COLLECTION" => InvalidCollection,
       "INVALID_EMAIL" => InvalidEmail,
       "INVALID_FORMAT" => InvalidFormat,
       "INVALID_IDENTIFIER" => InvalidIdentifier,
+      "INVALID_LINK_RULES" => InvalidLinkRules,
       "INVALID_SCOPE" => InvalidScope,
       "KEY_HOLDS_FACT" => KeyHoldsFact,
       "KNOWN_AS_OF_IN_FUTURE" => KnownAsOfInFuture,
@@ -1643,6 +1666,7 @@ module ClickHouse
       "SCHEMA_PENDING" => SchemaPending,
       "SCHEMA_REQUIRES_KEY" => SchemaRequiresKey,
       "SCOPE_TOO_LARGE" => ScopeTooLarge,
+      "SECRET_REFUSED" => SecretRefused,
       "SECTION_NOT_FOUND" => SectionNotFound,
       "SECTION_NOT_STRING" => SectionNotString,
       "SELF_LINK" => SelfLink,

@@ -32,6 +32,10 @@ class Loom:
         # Set when a put arrives; a put then waits for `release`.
         self.put_arrived = asyncio.Event()
         self.release: asyncio.Event | None = None
+        # The claim answer's `server_features` and the turn's `qualify`: None leaves each
+        # out, as a build before them does.
+        self.features: list[str] | None = None
+        self.qualify: dict[str, Any] | None = None
 
     def sent(self, op: str) -> list[dict[str, Any]]:
         return [arguments for name, arguments in self.ops if name == op]
@@ -61,12 +65,17 @@ class Loom:
             "checkpoint": "",
             "remaining_documents": 100,
         }
-        return {
+        if self.qualify is not None:
+            source["qualify"] = self.qualify
+        answer: dict[str, Any] = {
             "status": "claimed",
             "claim": "w1.1.claim",
             "turn_ends_in_s": self.turn_ends_in_s,
             "source": source,
         }
+        if self.features is not None:
+            answer["server_features"] = list(self.features)
+        return answer
 
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
         self._record("stored", arguments)
@@ -81,7 +90,10 @@ class Loom:
 
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
         self._record("commit", arguments)
-        return {"status": "ok", "next_due_s": 900, "source_id": "source-1", "retired": 0}
+        answer = {"status": "ok", "next_due_s": 900, "source_id": "source-1", "retired": 0}
+        if "qualification" in arguments:
+            answer["qualification"] = "stored"
+        return answer
 
 
 def over_http(
@@ -114,6 +126,8 @@ def refusal(status: int, code: str, **detail: Any) -> httpx.Response:
 class Pages:
     """A reader class: it lists and fetches the `documents` of its profile, a map of
     id to text, and refuses a profile without one."""
+
+    budgeted = True
 
     def __init__(self, profile: Profile) -> None:
         documents = profile.config.get("documents")

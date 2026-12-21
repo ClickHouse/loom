@@ -1,11 +1,13 @@
-"""The read parity vectors: one call per read-only op of the surface census, in
-`sdk/testdata/read_parity/<op>.json`, which every SDK sends through a fake server
-(`tests/unit/test_read_parity_sdk.py` and each SDK's own round trip) and the live test sends
-over HTTP, MCP, `loom call` and the Python SDK (`tests/integration/test_read_op_parity.py`).
+"""The read parity vectors: one call per read-only op of the surface census, and per read
+of it above the viewer floor, in `sdk/testdata/read_parity/<op>.json`, which every SDK
+sends through a fake server (`tests/unit/test_read_parity_sdk.py` and each SDK's own round
+trip) and the live test sends over HTTP, MCP, `loom call` and the Python SDK
+(`tests/integration/test_read_op_parity.py`).
 
 A vector is `{op, request, answer, volatile}`, or `{op, request, refusal}` where the test
-deployment cannot hold what the op reads; `refusal` is `{status, code, why}` and `why` says
-what is missing. Every request names the identity `IDENTITY`. `volatile` holds JSON pointers
+deployment cannot hold what the op reads, or where the op needs more than the viewer token
+every leg reads with; `refusal` is `{status, code, why}` and `why` says what is missing.
+Every request names the identity `IDENTITY`. `volatile` holds JSON pointers
 to the fields a server clock or timer fills (a duration, the time an answer was computed),
 never a content field.
 

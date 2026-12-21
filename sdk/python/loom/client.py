@@ -806,6 +806,15 @@ class CollectionOps:
             "_ops.CollectionMoveOutput", await self._agent.call("collection.move", body, **options)
         )
 
+    async def settings_set(
+        self, body: _ops.CollectionSettingsSetBody | None = None, /, **options: Any
+    ) -> _ops.CollectionSettingsSetOutput:
+        """`collection.settings_set`."""
+        return cast(
+            "_ops.CollectionSettingsSetOutput",
+            await self._agent.call("collection.settings_set", body, **options),
+        )
+
 
 class ConflictsOps:
     """The `conflicts.*` operations."""
@@ -1747,6 +1756,15 @@ class KnowledgeOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def access_explain(
+        self, body: _ops.KnowledgeAccessExplainBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeAccessExplainOutput:
+        """`knowledge.access.explain`."""
+        return cast(
+            "_ops.KnowledgeAccessExplainOutput",
+            await self._agent.call("knowledge.access.explain", body, **options),
+        )
+
     async def add(
         self, body: _ops.KnowledgeAddBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeAddOutput:
@@ -2244,6 +2262,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.exclude", body, **options),
         )
 
+    async def source_held(
+        self, body: _ops.KnowledgeSourceHeldBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceHeldOutput:
+        """`knowledge.source.held`."""
+        return cast(
+            "_ops.KnowledgeSourceHeldOutput",
+            await self._agent.call("knowledge.source.held", body, **options),
+        )
+
     async def source_import_archive(
         self, body: _ops.KnowledgeSourceImportArchiveBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceImportArchiveOutput:
@@ -2395,6 +2422,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeSourceWorkerPutOutput",
             await self._agent.call("knowledge.source.worker.put", body, **options),
+        )
+
+    async def source_worker_renew(
+        self, body: _ops.KnowledgeSourceWorkerRenewBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerRenewOutput:
+        """`knowledge.source.worker.renew`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerRenewOutput",
+            await self._agent.call("knowledge.source.worker.renew", body, **options),
         )
 
     async def source_worker_stored(
@@ -2677,12 +2713,26 @@ class LiveOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def query(
+        self, body: _ops.LiveQueryBody | None = None, /, **options: Any
+    ) -> _ops.LiveQueryOutput:
+        """`live.query`."""
+        return cast("_ops.LiveQueryOutput", await self._agent.call("live.query", body, **options))
+
     async def source_add(
         self, body: _ops.LiveSourceAddBody | None = None, /, **options: Any
     ) -> _ops.LiveSourceRow:
         """`live.source.add`."""
         return cast(
             "_ops.LiveSourceRow", await self._agent.call("live.source.add", body, **options)
+        )
+
+    async def source_approve(
+        self, body: _ops.LiveSourceApproveBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceRow:
+        """`live.source.approve`."""
+        return cast(
+            "_ops.LiveSourceRow", await self._agent.call("live.source.approve", body, **options)
         )
 
     async def source_check(
@@ -2716,6 +2766,15 @@ class LiveOps:
         """`live.source.rotate`."""
         return cast(
             "_ops.LiveSourceRow", await self._agent.call("live.source.rotate", body, **options)
+        )
+
+    async def source_set_spec(
+        self, body: _ops.LiveSourceSetSpecBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceSetSpecOutput:
+        """`live.source.set_spec`."""
+        return cast(
+            "_ops.LiveSourceSetSpecOutput",
+            await self._agent.call("live.source.set_spec", body, **options),
         )
 
 
@@ -3765,6 +3824,15 @@ class NamespaceOps:
             "_ops.NamespaceListOutput", await self._agent.call("namespace.list", body, **options)
         )
 
+    async def list_accessible(
+        self, body: _ops.NamespaceListAccessibleBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceListAccessibleOutput:
+        """`namespace.list_accessible`."""
+        return cast(
+            "_ops.NamespaceListAccessibleOutput",
+            await self._agent.call("namespace.list_accessible", body, **options),
+        )
+
     async def list_categories(
         self, body: _ops.NamespaceListCategoriesBody | None = None, /, **options: Any
     ) -> _ops.NamespaceListCategoriesOutput:
@@ -4185,6 +4253,42 @@ class OrgOps:
         return cast("_ops.OrgClaimed", await self._agent.call("org.update", body, **options))
 
 
+class PersonOps:
+    """The `person.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def alias_add(
+        self, body: _ops.PersonAliasAddBody | None = None, /, **options: Any
+    ) -> _ops.PersonAliasAddOutput:
+        """`person.alias_add`."""
+        return cast(
+            "_ops.PersonAliasAddOutput", await self._agent.call("person.alias_add", body, **options)
+        )
+
+    async def alias_confirm(
+        self, body: _ops.PersonAliasConfirmBody | None = None, /, **options: Any
+    ) -> _ops.PersonAliasConfirmOutput:
+        """`person.alias_confirm`."""
+        return cast(
+            "_ops.PersonAliasConfirmOutput",
+            await self._agent.call("person.alias_confirm", body, **options),
+        )
+
+    async def alias_remove(
+        self, body: _ops.PersonAliasRemoveBody | None = None, /, **options: Any
+    ) -> _ops.PersonAliasRemoveOutput:
+        """`person.alias_remove`."""
+        return cast(
+            "_ops.PersonAliasRemoveOutput",
+            await self._agent.call("person.alias_remove", body, **options),
+        )
+
+
 class PolicyOps:
     """The `policy.*` operations."""
 
@@ -4380,7 +4484,7 @@ class ProfileSchemaOps:
         self._agent = agent
 
     async def clear(
-        self, body: _ops.ProfileSchemaBody | None = None, /, **options: Any
+        self, body: _ops.ProfileSchemaClearBody | None = None, /, **options: Any
     ) -> _ops.ProfileSchemaOutput:
         """`profile_schema.clear`."""
         return cast(
@@ -4389,7 +4493,7 @@ class ProfileSchemaOps:
         )
 
     async def get(
-        self, body: _ops.ProfileSchemaBody | None = None, /, **options: Any
+        self, body: _ops.ProfileSchemaGetBody | None = None, /, **options: Any
     ) -> _ops.ProfileSchemaOutput:
         """`profile_schema.get`."""
         return cast(
@@ -5229,6 +5333,7 @@ _GROUPS: dict[str, Any] = {
     "observe": ObserveOps,
     "ops": OpsOps,
     "org": OrgOps,
+    "person": PersonOps,
     "policy": PolicyOps,
     "procedure": ProcedureOps,
     "profile": ProfileOps,
@@ -5289,6 +5394,7 @@ class OpsClient:
     observe: ObserveOps
     ops: OpsOps
     org: OrgOps
+    person: PersonOps
     policy: PolicyOps
     procedure: ProcedureOps
     profile: ProfileOps

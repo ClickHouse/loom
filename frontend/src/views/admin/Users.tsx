@@ -12,6 +12,7 @@ import { ListPager, usePageSize } from "../../components/ui/ListPager";
 import { administersOrg, hasOrgAdminClaim } from "../../lib/role";
 import { canChangeOrgAdmins } from "../../lib/namespaceUpdate";
 import { adminListUsers, changeOrgAdmin, claimRelease, type AdminUserRow, type AdminUsersResult } from "../../api";
+import { addAlias, removeAlias, type PersonAlias } from "../../api/aliases";
 import { EmptyState } from "../../components/EmptyState";
 import { parseChTime } from "../../lib/chTime";
 import { DegradedNotes } from "../../components/ui/DegradedNotes";
@@ -286,7 +287,8 @@ export function Users() {
             filter={filter}
             adminsOf={canChangeOrgAdmins(whoami, identity.org) ? identity.org : null}
             orgAdminCount={data?.org_admin_count ?? null}
-            onAdminsChanged={() => setReads((n) => n + 1)}
+            onUsersChanged={() => setReads((n) => n + 1)}
+            aliasesOf={hasOrgAdminClaim(whoami) ? identity.org : null}
           />
           <ListPager
             label="Users pages"
@@ -515,7 +517,8 @@ function UserListTable({
   filter,
   adminsOf,
   orgAdminCount,
-  onAdminsChanged,
+  onUsersChanged,
+  aliasesOf,
 }: {
   rows: AdminUserRow[];
   filter: Filter;
@@ -523,13 +526,18 @@ function UserListTable({
   adminsOf: string | null;
   /** How many org admins the org has, or null where the server does not say. */
   orgAdminCount: number | null;
-  onAdminsChanged: () => void;
+  onUsersChanged: () => void;
+  /** The org whose people's email aliases the reader may enter and remove, or null. */
+  aliasesOf: string | null;
 }) {
   // A grant on a collection is tagged as one, by title where the viewer can read it.
   const org = useStore((s) => s.identity?.org);
   const collectionsRead = useSharedCollectionsRead(
     rows.some((u) => u.grants.some((g) => isCollectionName(g.namespace))) ? org : null,
   );
+  // A person's aliases are on the row of their login handle, the one naming their email; a
+  // row granted under that email points there.
+  const handleOf = new Map(rows.filter((u) => u.contact_email).map((u) => [u.contact_email.toLowerCase(), u.subject]));
   return (
     <Table
       id="users-list"
@@ -567,6 +575,14 @@ function UserListTable({
                   )}
                 </div>
                 {u.contact_email && <div className="text-xs text-text-muted mt-0.5">{u.contact_email}</div>}
+                {aliasesOf && u.is_service_account !== true && (
+                  <AliasesOf
+                    org={aliasesOf}
+                    user={u}
+                    handle={handleOf.get(u.subject.toLowerCase())}
+                    onChanged={onUsersChanged}
+                  />
+                )}
               </div>
             ),
             overflowMode: "wrap",
@@ -599,7 +615,7 @@ function UserListTable({
             ? [
                 {
                   label: (
-                    <OrgAdminAction org={adminsOf} user={u} orgAdminCount={orgAdminCount} onChanged={onAdminsChanged} />
+                    <OrgAdminAction org={adminsOf} user={u} orgAdminCount={orgAdminCount} onChanged={onUsersChanged} />
                   ),
                 },
               ]
@@ -607,6 +623,135 @@ function UserListTable({
         ],
       }))}
     />
+  );
+}
+
+/** The aliases control on an account's login-handle row (one naming an email, or holding
+ *  aliases already), where the server lists and writes them. A row granted under the
+ *  person's email names that row instead; any other row has no account to hold one. */
+function AliasesOf({
+  org,
+  user,
+  handle,
+  onChanged,
+}: {
+  org: string;
+  user: AdminUserRow;
+  handle: string | undefined;
+  onChanged: () => void;
+}) {
+  if (user.contact_email || (user.aliases?.length ?? 0) > 0) {
+    return <UserAliases org={org} user={user} onChanged={onChanged} />;
+  }
+  return handle ? <div className="text-xs text-text-muted mt-0.5">Aliases: on the row of {handle}</div> : null;
+}
+
+/** A person's email aliases, for an org admin to enter and remove. A pending alias admits
+ *  nothing until the person confirms it themselves, so the row says where they do. */
+function UserAliases({ org, user, onChanged }: { org: string; user: AdminUserRow; onChanged: () => void }) {
+  const aliases = user.aliases ?? [];
+  const [open, setOpen] = useState(false);
+  const [address, setAddress] = useState("");
+  const [busy, setBusy] = useState(false);
+  const panel = `aliases-${user.subject}`;
+
+  const add = async () => {
+    const entered = address.trim();
+    if (!entered || busy) return;
+    setBusy(true);
+    try {
+      await addAlias(org, user.subject, entered);
+      setAddress("");
+      onChanged();
+    } catch (e) {
+      toastError("Couldn't add the alias", e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (alias: PersonAlias) => {
+    if (busy) return;
+    const confirmed = await confirmAction({
+      title: `Remove ${alias.address}?`,
+      message:
+        "Documents whose access lists name this address stop reaching this person. Grants made to it while it was confirmed are the person's and stay.",
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!confirmed) return;
+    setBusy(true);
+    try {
+      await removeAlias(org, user.subject, alias.address);
+      onChanged();
+    } catch (e) {
+      toastError("Couldn't remove the alias", e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mt-1">
+      <Button
+        type="secondary"
+        htmlType="button"
+        aria-expanded={open}
+        aria-controls={panel}
+        onClick={() => setOpen((o) => !o)}
+      >
+        Aliases ({aliases.length})
+      </Button>
+      {open && (
+        <fieldset
+          id={panel}
+          aria-label={`Aliases of ${user.subject}`}
+          className="mx-0 mt-2 min-w-0 space-y-2 border-0 p-0"
+        >
+          {aliases.length === 0 && <p className="m-0 text-xs text-text-muted">No aliases.</p>}
+          {aliases.length > 0 && (
+            <ul className="m-0 space-y-1 p-0">
+              {aliases.map((alias) => (
+                <li key={alias.alias_id} className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-mono">{alias.address}</span>
+                  <span className="text-text-muted">
+                    {alias.state === "verified"
+                      ? "Confirmed"
+                      : "Waiting for the person to confirm it in Settings → Connected accounts"}
+                  </span>
+                  <Button
+                    type="danger"
+                    htmlType="button"
+                    disabled={busy}
+                    aria-label={`Remove alias ${alias.address}`}
+                    onClick={() => void remove(alias)}
+                  >
+                    Remove
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <form
+            className="flex flex-wrap items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void add();
+            }}
+          >
+            <TextField
+              aria-label={`New alias of ${user.subject}`}
+              value={address}
+              onChange={(value) => setAddress(value)}
+              placeholder="name@example.com"
+            />
+            <BusyButton type="secondary" htmlType="submit" busy={busy} disabled={!address.trim()}>
+              Add alias
+            </BusyButton>
+          </form>
+        </fieldset>
+      )}
+    </div>
   );
 }
 

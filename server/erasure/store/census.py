@@ -923,6 +923,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # The datasets typed from an ingested file's tables: their catalog (sheet and
     # column names) and their rows (the cell values) go with the documents.
     Substrate("loom.datasets", UID, "documents.tombstone", "documents.tombstone"),
+    # The credential-shaped values the screen held out of a document: each sealed, with a
+    # masked preview of the text around it. They go with the documents.
+    Substrate("loom.knowledge_held_items", UID, "documents.tombstone", "documents.tombstone"),
     Substrate("loom.dataset_rows", UID, "documents.tombstone", "documents.tombstone"),
     # The index table for document vectors: a copy of each indexed chunk's vector under
     # the chunk's identity. Its step drops whole partitions, so every row of a namespace
@@ -1025,6 +1028,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # What a grant, an invitation, a group and the collection tree say about a user
     # as a principal: identifiers, no memory content; rewritten, not counted.
     "grants.revoke": ("loom.namespace_grants", "loom.namespace_invites"),
+    # A person's extra email addresses, with their state and who entered them: identifiers,
+    # no memory content. The user's rows are deleted, and the user's name comes off the rows
+    # they entered for others; not counted.
+    "person_aliases.delete": ("loom.person_aliases",),
     "groups.remove_member": ("loom.principal_groups",),
     "personal.retire": ("loom.namespaces",),
     # Deactivates the namespace's sources and clears their credentials, and a crawl's
@@ -1068,6 +1075,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # content. Every step also purges the mirrors; this one writes them `deleted`.
     "knowledge_mirrors.forget": ("loom.knowledge_mirrors",),
     "collections.forget_owner": ("loom.collections", "loom.namespaces"),
+    # The admin who added each entry of a namespace's attribution opt-out list; the
+    # entries, hashes and masked hints of the people who opted out, stay. No content.
+    "namespaces.forget_optout_adder": ("loom.namespaces",),
     # A namespace's document rules: a repository id, switches and the setters' names; no
     # document text. Deleted with the namespace; a user erasure blanks the user's names.
     "living_documents.delete": ("loom.document_rules",),
@@ -1127,6 +1137,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.analysis_secrets": (
         "One row: insights.query's sealed scope key and analyst password; no org, "
+        "namespace or content."
+    ),
+    "loom.knowledge_hold_key": (
+        "One row: the deployment's sealed key that held values are keyed under; no org, "
         "namespace or content."
     ),
     "loom.sql_access": (
@@ -1210,6 +1224,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "a version that keeps no token. "
         "An operator entry's retirement is a removed page row naming the repository and "
         "the admin who retired it."
+    ),
+    "loom.control_state": (
+        "Versioned control state of a feature, one JSON value per key (`<feature>:<subject>`): "
+        "names and ids of what the feature controls, holding no memory or source content; the "
+        "owning feature deletes its subject's key."
     ),
     "loom.code_repo_groups": "group names and member namespaces; changes are in the audit log",
     # -- no tenant axis: cannot be scoped by namespace or user -----------------
@@ -1374,7 +1393,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "last-seen per (subject, namespace): the picker's new flag and the take-up a visit records."
     ),
     "loom.namespace_policies": "admin-authored access policies (effect, actions, condition).",
-    "loom.namespace_ontology": "admin-registered kinds/names for the ontology.",
+    "loom.namespace_ontology": (
+        "admin-registered kinds/names for the ontology, with the usage notes and code refs "
+        "an admin declared."
+    ),
     "loom.namespace_snapshots": (
         "counts and the source namespace of each snapshot; the payload is returned "
         "to the caller and never stored."

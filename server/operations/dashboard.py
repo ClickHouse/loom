@@ -209,7 +209,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.recall",
             "observe.crystallize",
             "observe.record",
-            "ops.capabilities",
             # polled by clients; the dashboard shows deployment health on its own pages
             "ops.incidents",
             "run.retract_credit",
@@ -303,6 +302,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the memory drawer saves an edit with memory.set and brings an earlier version "
             "back with memory.update_by_id, by the id it holds"
         ),
+        "namespace.list_accessible": (
+            f"{CLIENT_CALL}: an agent checks its token's effective namespace roles. "
+            "The dashboard reads memberships and token roles through namespace.list_mine"
+        ),
         "namespace.summary": (
             "an agent's one-call orientation on a namespace; the Assistant page's overview reads "
             "namespace.inventory"
@@ -348,6 +351,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{WORKER_PROTOCOL}: no person uploads a source's document; the Documents page "
             "shows the copies as documents of the namespace"
         ),
+        "knowledge.source.worker.renew": (
+            f"{WORKER_PROTOCOL}: no person renews a turn's upstream share; the Sources page "
+            "shows each source's upstream rate"
+        ),
         "knowledge.source.worker.stored": (
             f"{WORKER_PROTOCOL}: it answers ids and hashes for the worker to compare; the "
             "Documents page shows the copies as documents"
@@ -372,11 +379,14 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     dict.fromkeys(
         (
             "live.source.add",
+            "live.source.approve",
             "live.source.check",
             "live.source.list",
             "live.source.remove",
             "live.source.rotate",
+            "live.source.set_spec",
         ),
         f"{NOT_YET_IN_DASHBOARD}: the Live tab under Library → Sources",
     ),
+    {"live.query": AGENT_READ},
 )

@@ -646,8 +646,9 @@ async def _retire(
 
 
 async def _retire_kind_records(ch: _CHClient) -> None:
-    """Each deleted kind head's record, unless its writer still holds a live row of that
-    kind under the key (`records.tombstone_kind_records`, read durably from Postgres)."""
+    """Each deleted kind head's record the restored projection holds active, unless its
+    writer holds the key's record head in Postgres (`records.tombstone_kind_records`): the
+    retirement deleted the heads before the restore lost what it sent."""
     rows = await ch.query_all(
         f"SELECT org, namespace, memory_type, groupUniqArray(memory_key) AS keys FROM {TABLE} "
         "WHERE head = 1 AND memory_type IN {kinds:Array(String)} AND tombstoned_at IS NOT NULL "
@@ -657,17 +658,8 @@ async def _retire_kind_records(ch: _CHClient) -> None:
     for r in rows:
         org, namespace, kind = str(r["org"]), str(r["namespace"]), str(r["memory_type"])
         for keys in chunks(sorted(r["keys"])):
-            live = await pg_memory.live_kind_writers(
-                org, namespace, keys, memory_type=kind, durable=True
-            )
             await tombstone_kind_records(
-                org,
-                namespace,
-                keys,
-                schema=KINDS[kind].schema,
-                version=next_version(),
-                ch=ch,
-                live=live,
+                org, namespace, keys, schema=KINDS[kind].schema, version=next_version(), ch=ch
             )
 
 

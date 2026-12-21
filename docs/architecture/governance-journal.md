@@ -175,6 +175,13 @@ by effect:
   record it lacks is the audit event of a widening, which a restore never replays;
 - a write that changes both writes both, and an ordinary change writes none.
 
+Under the Postgres authority a caller whose Postgres write refuses text Postgres cannot
+store (a NUL character or a lone surrogate, a 422) runs that refusal before
+`governed_write`, so no restrictive record names a change that never commits. A write whose
+record goes in the write's own transaction (`pg_conn`) needs no early refusal: the refusal
+rolls the record back with the change. ClickHouse stores such text, so ClickHouse-only has
+no such refusal.
+
 One record covers one effect of one write in one filing place. Its body is always
 `{"rows": [{"key": {...}, "fields": {...}}, ...]}`: one entry per changed row, naming the
 row's key and each changed field, with the old and new value (a `presence` rule records only
@@ -198,14 +205,16 @@ that hash alone. A limit with no value is the unlimited end, and so is 0 where t
 reads it as none (a namespace's cost caps and retention, a memories or documents quota);
 a repository quota's 0 holds the org to no index, the tightest end. Two values a rule
 cannot compare (a value of the wrong type, an override with no value in force to compare
-with) record both effects, as does a value a `per_value` rule does not name (a namespace's
-`inherit` join policy, which its org's policy resolves). A limit of several parts, a rate
-limit's capacity and rate, has each part's effect. A grant's role counts only while the
-grant is live, an invitation's while it is open and a source rule only for the rule kinds
-that exclude content: a field that stops counting restricts, and one that starts widens. A
-runtime override is compared with the value in force without it, which its route passes
-(`default`), so a first override or a clear records only what it changes against that
-value.
+with) record both effects, as does a value a `per_value` rule lists as `both` (a namespace's
+`inherit` join policy, which its org's policy resolves). A value a `per_value` rule does not
+list is a classification error: that field records nothing and the guard counts the value,
+so the change that first writes a value of a governed field lists it with its effect. A
+limit of several parts, a rate limit's capacity and rate, has each part's effect. A grant's
+role counts only while the grant is live, an invitation's while it is open and a source
+rule only for the rule kinds that exclude content: a field that stops counting restricts,
+and one that starts widens. A runtime override is compared with the value in force without
+it, which its route passes (`default`), so a first override or a clear records only what it
+changes against that value.
 
 Every write of a namespace's directory row, from an op, a route, a worker or a command,
 goes through `server.auth.namespace_rows.write`, which writes the rows whole under either
@@ -219,15 +228,29 @@ nothing is recorded. A caller that holds the rows it just read passes them (`sto
 table whose Postgres head keys its rows otherwise passes the reader of its own head, and an
 in-place update passes the columns it sets (`sets`) and the keys.
 
+### Governed settings
+
+A runtime override of a setting is ordinary unless `GOVERNED_SETTINGS` gives the setting a
+rule, and the [reference](../reference/governance-journal.md#governed-fields) lists each
+with its effect. Lowering `knowledge_source_permission_lag_max_seconds` restricts, since a
+mirrored source's access lists are then trusted for less time after they were read, and
+raising it widens. A rule may name a setting the catalog does not define yet:
+`PENDING_SETTINGS` lists each such key with what adds it. The unit test fails for a governed
+key in neither the catalog nor `PENDING_SETTINGS`, and for a listed key the catalog
+defines, so the change that adds the setting takes its key out and its rule applies from
+that change on.
+
 ## The guard
 
 The ClickHouse client and the Postgres statement logger show every write to the guard,
 which counts a write to a governance table outside `governed_write`, a removal from a
 content table outside its removal path, and a field the inventory does not classify (one
-missing from both lists, or a write-once column changed in place). It never refuses in
-production, since a refused revocation would leave access open: it logs the first of each
-at ERROR with the code site that wrote it, and `ops.health` reports them to a platform
-admin as the `governance_journal_bypass` check. The count is the answering process's own,
+missing from both lists, a write-once column changed in place, or a `per_value` field given
+a value its rule does not list, which the entry names). It never refuses in
+production, since a refused revocation would leave access open. It logs the first of each
+at ERROR with the code site, request ID and a registered table name or `<unknown>`.
+The `governance_journal_bypass` check in `ops.health` gives a platform admin the full
+entries, including unclassified fields and values. The count is the answering process's own,
 since it started: a bypass in a separate workers process or on another replica shows in
 that process's answer alone. The integration suite fails when the server reports any, or
 does not answer the check (`governance_bypass_none`), and the unit suite fails a

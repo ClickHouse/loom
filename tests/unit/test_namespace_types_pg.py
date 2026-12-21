@@ -341,13 +341,14 @@ async def test_register_commits_its_types_with_the_namespaces_row(owing: _Postgr
     assert owing.rows[("acme", "team", "fact")]["created_at"] == _AT.replace(tzinfo=UTC)
     assert sorted(k[2] for k in owing.rows) == ["fact", "note"]
 
-    # A type Postgres cannot store refuses the whole call: the namespace's row rolls back.
+    # A type Postgres cannot store refuses the whole call before the namespace's row is
+    # written or journalled.
     owing.log.clear()
     with pytest.raises(ValidationError) as e:
         bad = [_type("acme", "team", "bad\x00")]
         await namespace._write_registered(_Refusing(), "acme", row, bad, rule_changed=False)
     assert e.value.status_code == 422
-    assert owing.log == ["begin", "namespaces", "rollback"]
+    assert owing.log == []
 
 
 async def test_a_restore_writes_the_payloads_types_in_postgres(db: _Postgres) -> None:

@@ -30,7 +30,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.code.app.index.pass_budget import PassBudget
-from server.code.domain.index.remote import repo_tag
+from server.code.domain.index.remote import entry_tag
 from server.code.domain.index.repos import configured_repos, repo_members
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
@@ -38,7 +38,6 @@ from server.core.datetimes import utc_now
 from server.core.pg_lease import PublicationPending
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app import document_gate, source_claims, writes
-from server.knowledge.app.document_effects import WriteContext, after_publish_many
 from server.knowledge.domain import kinds
 from server.knowledge.domain.card_tag_state import (
     Cursor,
@@ -177,7 +176,7 @@ def trunk_repo_tag(src: KnowledgeSource) -> str:
     members = repo_members(cfg.org, cfg.repo, entries)
     if members[0].namespace != src.namespace:
         return ""
-    return repo_tag(cfg.git_remote or cfg.repo)
+    return entry_tag(cfg.git_remote, cfg.repo)
 
 
 def _card_part(row: Mapping[str, Any] | None) -> Wanted:
@@ -446,17 +445,19 @@ async def _rewrite_held(owner: Owner, uris: Sequence[str], w: Wanted) -> Counter
     if not keep:
         return out
     try:
-        await writes.store_edits([d for d, _ in keep], [r for _, r in keep], admission)
+        await writes.store_edits(
+            [d for d, _ in keep],
+            [r for _, r in keep],
+            admission,
+            route=ROUTE,
+            actor=owner.actor,
+        )
     except PublicationPending:
         # Committed: the delivery worker publishes them, and the anchor reconcile it asks
         # for brings their anchors and marks, as for any write a request did not publish.
-        out["rewritten"] += len(keep)
-        return out
+        pass
     except HeadMoved:  # a writer that takes no claim moved a head: the next pass retries
         out["busy"] += len(keep)
         return out
-    await after_publish_many(
-        [WriteContext.stored(r, route=ROUTE, actor=owner.actor, prior=d) for d, r in keep]
-    )
     out["rewritten"] += len(keep)
     return out

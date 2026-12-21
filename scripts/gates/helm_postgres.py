@@ -223,6 +223,18 @@ def check_budget() -> None:
     long_grace = deployments(*budgeted(226, "shutdown.drainSeconds=2000"))["loom"]["spec"]
     assert long_grace["progressDeadlineSeconds"] > long_grace["minReadySeconds"], long_grace
     assert "minReadySeconds" not in cloud["loom"]["spec"]
+    # The workers groups' pods open connections beside the workers StatefulSet's: groups of 2
+    # and 3 pods add 5 x 14 to the workers 28.
+    two = (
+        "--set-json",
+        'workers.groups=[{"name":"heavy","replicaCount":2},{"name":"light","replicaCount":3}]',
+    )
+    render(*budgeted(226 + 70), *two)
+    refused(
+        "postgres.connectionBudget 295 is below 296: web 140 through a rollout + workers 98",
+        *budgeted(295),
+        *two,
+    )
     # A render without the cluster counts the old pods at postgres.previousConnections, each
     # beside a new one; unset, the running pods are these values.
     refused(
@@ -246,7 +258,10 @@ def check_budget() -> None:
         ("workers.pgPoolMaxSize=0", "workers.pgPoolMaxSize must be at least 2"),
         ("postgres.dedicatedMax=0", "postgres.dedicatedMax must be at least 1"),
         ("workers.pgDedicatedLongMax=0", "workers.pgDedicatedLongMax must be at least 1"),
-        ("postgres.sqlSurfaceConnections=1", "postgres.sqlSurfaceConnections must be at least 2"),
+        (
+            "postgres.sqlSurfaceConnections=2",
+            "postgres.sqlSurfaceConnections must be at least 3 per ClickHouse replica",
+        ),
     ):
         refused(want, *sets("workers.enabled=false", value))
     render(*CLOUD, *sets("postgres.poolMaxSize=2", "workers.pgDedicatedMax=1"))

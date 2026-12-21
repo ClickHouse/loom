@@ -20,8 +20,9 @@ from typing import Any
 
 from server.core.ch import own_write_reads
 from server.core.error_summary import error_summary
-from server.knowledge.app import legal_holds, suppression
+from server.knowledge.app import attribution_optout, legal_holds, suppression
 from server.knowledge.domain import access_list, kinds
+from server.knowledge.domain.attribution_optout import OptOut, relabel
 from server.knowledge.domain.discussion import DiscussionItem, TurnMap, discussion_kind
 from server.knowledge.domain.legal_holds import EMPTY as EMPTY_HOLDS
 from server.knowledge.domain.legal_holds import HeldSet
@@ -41,11 +42,13 @@ log = logging.getLogger(__name__)
 @dataclass(slots=True)
 class _TurnReads:
     """What one ungated source turn has read for its source, each once: the suppressor of
-    its namespace (a failed read kept as its SuppressionUnreadable) and the held set of
-    where its documents live. Each first read runs under `lock`, so the writes a turn runs
-    at once (a worker copy turn's visits) wait for it rather than read the list again."""
+    its namespace (a failed read kept as its SuppressionUnreadable), its attribution
+    opt-out list (likewise) and the held set of where its documents live. Each first read
+    runs under `lock`, so the writes a turn runs at once (a worker copy turn's visits)
+    wait for it rather than read the list again."""
 
     suppressor: suppression.Suppressor | suppression.SuppressionUnreadable | None = None
+    optout: OptOut | attribution_optout.OptOutUnreadable | None = None
     held: HeldSet | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -55,9 +58,10 @@ _TURN_READS: ContextVar[_TurnReads | None] = ContextVar("turn_reads", default=No
 
 @contextlib.contextmanager
 def turn_reads() -> Iterator[None]:
-    """The block's ungated writes, one source turn's, read the source's suppressor and held
-    set once. Both are dropped when the block ends, so a pass holds the keep-out list of
-    each turn in flight and no other, and a later turn reads the entries again."""
+    """The block's ungated writes, one source turn's, read the source's suppressor, opt-out
+    list and held set once. They are dropped when the block ends, so a pass holds the
+    keep-out list of each turn in flight and no other, and a later turn reads the entries
+    again."""
     token = _TURN_READS.set(_TurnReads())
     try:
         yield
@@ -99,6 +103,35 @@ async def _read_suppressor(
         return e
 
 
+async def turn_optout(src: KnowledgeSource) -> OptOut:
+    """The attribution opt-out list of `src.namespace` a meeting map of the turn applies:
+    the gate's when it read one (a gate that cannot read it blocks the turn), else read
+    once a turn. OptOutUnreadable when that read failed, raised again for each later write
+    of the turn: the write stores nothing and its item waits."""
+    from server.knowledge.app import source_gate  # source_gate reaches writes
+
+    if (gate := source_gate.current()) is not None and gate.optout is not None:
+        return gate.optout
+    turn = _TURN_READS.get()
+    if turn is None:
+        found = await _read_optout(src)
+    else:
+        async with turn.lock:
+            if turn.optout is None:
+                turn.optout = await _read_optout(src)
+            found = turn.optout
+    if isinstance(found, attribution_optout.OptOutUnreadable):
+        raise attribution_optout.OptOutUnreadable(src.namespace) from found
+    return found
+
+
+async def _read_optout(src: KnowledgeSource) -> OptOut | attribution_optout.OptOutUnreadable:
+    try:
+        return await attribution_optout.read(src.org, src.namespace)
+    except attribution_optout.OptOutUnreadable as e:
+        return e
+
+
 async def _turn_held(src: KnowledgeSource) -> HeldSet:
     """An ungated turn's held set of where `src`'s documents live (a mirrored source's
     mirror, which reads its namespace's source targets), read once a turn. HoldsUnreadable
@@ -136,9 +169,12 @@ async def write_item(
     listing's `modifiedTime` when the item has none) and carrying `item.metadata`. `f`
     stays the listing item, so its revision key is kept byte for byte; its `createdTime`
     (else the meeting's start) and `author` are stamped with the item's type, the author
-    only while their turns survive the speaker suppression. `description`, when given, is
-    stored instead of one taken from the text. False, writing nothing, as `write_document`
-    answers; its exceptions go on, and HoldsUnreadable as `_turn_held`."""
+    only while their turns survive the speaker suppression. A meeting map then reads each
+    person on the namespace's attribution opt-out list as `Participant` (`turn_optout`):
+    after the suppression, so an erased person's words go rather than being relabelled.
+    `description`, when given, is stored instead of one taken from the text. False,
+    writing nothing, as `write_document` answers; its exceptions go on, HoldsUnreadable as
+    `_turn_held` and OptOutUnreadable as `turn_optout`."""
     # source_sync imports writes, which imports this module; source_gate reaches writes
     from server.knowledge.app import source_gate, source_sync
 
@@ -156,11 +192,14 @@ async def write_item(
         if hold_ids:
             result = suppress.apply(item, held=True)
     item = result.item
+    if item.turn_map.kind == "meeting":
+        item, _ = relabel(item, await turn_optout(src))
     when, starts = item.meta.item_time, item.meta.starts_at
     stamped = {
         "name": item.title,
         "createdTime": str(f.get("createdTime") or (starts.isoformat() if starts else "")),
-        # Read after the suppression: a person it removed takes their name out too.
+        # Read after the suppression and the opt-out: a person either removed takes their
+        # name out too.
         "author": kinds.author_after(str(f.get("author") or ""), item.turn_map),
         "item_type": item.meta.item_type,
     }

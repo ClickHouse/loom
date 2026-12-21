@@ -1,5 +1,5 @@
-// The speaker erasure client: where one person's words are in meetings and chats, and what
-// an erasure of them would change. Imported by path, so it loads with the Erasures tab and
+// The speaker erasure client: where one person's words and items are across sources, and
+// what an erasure of them would change. Imported by path, so it loads with the Erasures tab and
 // not at boot. Types mirror `server/erasure/api/models_speaker.py`.
 import { post } from "../api";
 import { utcDay } from "../lib/format";
@@ -12,19 +12,38 @@ export type UncheckedReason =
   | "slack_email_scope_missing"
   | "slack_unreachable"
   | "names_only"
-  | "mirrored_source";
+  | "directory_unreadable"
+  | "no_author_ids"
+  | "edits_unattributed";
+
+/** How a matched upstream id was found: stored beside an email, by the chat workspace's
+ *  lookup of an email, or given. */
+export type MatchStep = "email" | "slack_id" | "supplied";
+
+/** What the person is to a document: a speaker of a meeting or chat, the author of a
+ *  written item's body, a commenter on it, or a participant with no turn of their own. */
+export type DocRole = "authored" | "commented" | "spoke" | "participant";
+
+export type CodeRowKind = "change" | "review_comment" | "issue" | "read_back";
 
 export interface SpeakerIdentifiers {
   emails: string[];
   slack_user_ids: string[];
   speaker_names: string[];
+  /** KIND:ID accounts (github:octo); sent only when there is one. */
+  upstream_ids?: string[];
+  /** Slack member IDs the preview found from an email that are not this person's: they
+   *  match no document, though one that stores the email beside them still matches by the
+   *  email; sent only when there is one. */
+  left_out_slack_user_ids?: string[];
 }
 
 /** namespace -> address -> what the field holds for that document. */
 export type PerDocument<T> = Record<string, Record<string, T>>;
 
 export interface SpeakerPreviewBody {
-  /** Names, or `["*"]` alone for every namespace with meetings or chats (org admins). */
+  /** Names, or `["*"]` alone for every namespace with meetings, chats or the person's change
+   *  history (org admins). */
   namespaces: string[];
   identifiers: SpeakerIdentifiers;
   /** The speaker names to erase per document; `[]` leaves the document out, and a document
@@ -55,18 +74,53 @@ export interface SpeakerPreviewDocument {
   /** Restorable until erased; an erasure purges it whole. */
   deleted: boolean;
   deleted_at: string | null;
+  /** Absent from an older server's answer: read as `spoke`. */
+  role?: DocRole;
 }
 
 export interface SpeakerUnchecked {
   source_name: string;
-  /** null for a mirrored source: its documents are counted for nobody. */
+  /** null where the source's documents are not counted (no_author_ids, directory_unreadable). */
   documents: number | null;
   reason: UncheckedReason;
   hint: string;
 }
 
+/** One of the person's upstream ids, in clear for the requester only; every stored record
+ *  holds `id_sha256` instead. */
+export interface SpeakerMatchedId {
+  kind: string;
+  id: string;
+  id_sha256: string;
+  step: MatchStep;
+  /** A chat member id's speaker labels in the turns this preview lists. */
+  display_names: string[];
+  /** A chat member id's name as the chat source shows it now. */
+  current_name: string;
+  no_display_name: boolean;
+}
+
+/** A row of a repository's change history the person's login wrote. */
+export interface SpeakerCodeRow {
+  repository: string;
+  number: number;
+  row_kind: CodeRowKind;
+  time: string | null;
+}
+
+/** The copies a namespace's per-item sources keep in a mirror, answered whether or not the
+ *  person has items there; a person erasure leaves them. */
+export interface SpeakerMirrorLine {
+  code: string;
+  sources: string[];
+  /** The person's live documents there: for a platform admin only. */
+  count: number | null;
+}
+
 export interface SpeakerResolved {
   email: string;
+  /** The workspace whose lookup found them; "" for the IDs only a stored chat holds beside
+   *  the email, which `matched_ids` also answers. */
   workspace: string;
   member_ids: string[];
 }
@@ -117,6 +171,12 @@ export interface SpeakerPreviewNamespace {
   decisions_outside_scope: number;
   mentions: number;
   changes: string[];
+  // The fields below are absent from an older server's answer during an upgrade.
+  matched_ids?: SpeakerMatchedId[];
+  /** Newest first; past 1,000 the rest are counted in `code_rows_more`. */
+  code_rows?: SpeakerCodeRow[];
+  code_rows_more?: number;
+  mirrors?: SpeakerMirrorLine[];
 }
 
 export interface SpeakerPreview {
@@ -125,19 +185,26 @@ export interface SpeakerPreview {
    *  request names. */
   preview_id: string;
   preview_sha256: string;
-  /** Nothing matched and something could not be checked. */
+  /** Nothing matched and something could not be checked: an unchecked line, a namespace
+   *  left unsearched, or a mirror line whose count the caller may not see. */
   leads_with_unchecked: boolean;
   as_of: string;
   truncated: boolean;
-  /** Left unsearched: past the deadline, or past the 500 namespaces of `["*"]`. */
+  /** Left unsearched: past the deadline, past the 500 namespaces of `["*"]`, holding more
+   *  chat member IDs stored beside the person's emails than one read answers a namespace,
+   *  holding more documents waiting for delivery to ClickHouse than one read lists, or
+   *  whose chat member IDs would take the person's past the 20 an erasure request takes. */
   unchecked_namespaces: string[];
+  /** Every form a text may name the person by, emails then ids then names; absent from an
+   *  older server's answer during an upgrade. */
+  search_forms?: string[];
 }
 
 /** The op's `client_timeout_s` of 60 s plus a margin for the network. */
 export const SPEAKER_PREVIEW_MS = 90_000;
 
-/** Preview one person's words. Writes the preview's record (hashes, no text) and an audit
- *  row with the identifiers hashed. */
+/** Preview one person's words and items. Writes the preview's record (hashes, no text) and
+ *  an audit row with the identifiers hashed. */
 export function speakerPreview(org: string, body: SpeakerPreviewBody, signal?: AbortSignal): Promise<SpeakerPreview> {
   return post("/v1/erasure.speaker_preview", { org, ...body }, signal);
 }
@@ -168,6 +235,30 @@ export interface ErasureRequestBody {
   report_id?: string;
 }
 
+/** A matched id of this kind is a chat member id the erasure keys. */
+export const CHAT_KIND = "slack";
+
+/** Why a preview by upstream ids alone erases nothing, as the Python SDK's builder says it. */
+export const NO_IDENTIFIER =
+  "this preview names the person by upstream ids alone: an erasure needs an email, a Slack member id or a name, and the change-history rows and mirror copies the preview lists are for review only";
+
+function namesAnyone(ids: SpeakerIdentifiers): boolean {
+  return (ids.emails ?? []).length + (ids.slack_user_ids ?? []).length + (ids.speaker_names ?? []).length > 0;
+}
+
+/** Whether an erasure built from `answer` names the person by anything it takes: an email,
+ *  a Slack member ID or a name given, or a chat member ID the answer matched. */
+export function erasable(answer: SpeakerPreview, ids: SpeakerIdentifiers): boolean {
+  return (
+    namesAnyone(ids) ||
+    answer.namespaces.some(
+      (b) =>
+        (b.matched_ids ?? []).some((m) => m.kind === CHAT_KIND) ||
+        (b.resolved ?? []).some((r) => r.member_ids.length > 0),
+    )
+  );
+}
+
 function added(values: string[], more: string[]): string[] {
   const out: string[] = [];
   for (const v of [...values, ...more]) if (!out.includes(v)) out.push(v);
@@ -179,8 +270,12 @@ function added(values: string[], more: string[]): string[] {
  *  names the preview's record and the namespaces the answer checked; its selection holds
  *  only the edits, each listed document whose selected names are not all its matched
  *  names ([] leaves it out), so the body never grows with the person's documents; and a
- *  choice per title it may rewrite (a Slack channel's name is never sent). Throws for a
- *  kept title the answer does not list. */
+ *  choice per title it may rewrite (a Slack channel's name is never sent). Each matched
+ *  chat member id joins `slack_user_ids`, as it keyed every block the request names; one
+ *  the preview left out is matched in no block. The other matched ids, the change-history
+ *  rows and the mirror lines enter no request. Throws for a kept title the answer does not
+ *  list, and for a preview by upstream ids alone, which names no identifier an erasure
+ *  takes. */
 export function speakerRequestFromPreview(answer: SpeakerPreview, choices: SpeakerErasureChoices): ErasureRequestBody {
   const identifiers: SpeakerIdentifiers = {
     emails: added(choices.identifiers.emails ?? [], []),
@@ -197,6 +292,8 @@ export function speakerRequestFromPreview(answer: SpeakerPreview, choices: Speak
     for (const r of block.resolved ?? []) {
       identifiers.slack_user_ids = added(identifiers.slack_user_ids, r.member_ids ?? []);
     }
+    const chat = (block.matched_ids ?? []).filter((m) => m.kind === CHAT_KIND).map((m) => m.id);
+    identifiers.slack_user_ids = added(identifiers.slack_user_ids, chat);
     for (const d of block.documents ?? []) {
       const names = [...(d.selected_names ?? [])];
       const chosen = new Set(names);
@@ -213,6 +310,7 @@ export function speakerRequestFromPreview(answer: SpeakerPreview, choices: Speak
   for (const token of choices.keepTitles) {
     if (!listed.has(token)) throw new Error(`keep_titles names no title of this preview: ${token}`);
   }
+  if (!namesAnyone(identifiers)) throw new Error(NO_IDENTIFIER);
   const scope = {
     preview_id: answer.preview_id ?? "",
     namespaces,
@@ -309,7 +407,12 @@ export function keptOutText(e: SuppressionEntry): string {
  *  It names the person by counts only, never an identifier. */
 export interface SuppressionEntry {
   entry_id: string;
-  identifiers: { emails: number; slack_user_ids: number; speaker_names: number; upstream_ids?: number };
+  identifiers: {
+    emails: number;
+    slack_user_ids: number;
+    speaker_names: number;
+    upstream_ids?: number;
+  };
   erasure_id: string;
   reference: string;
   created_at: string;
@@ -342,7 +445,11 @@ export function listSuppressions(
   id: { org: string; namespace: string },
   opts: { limit?: number; cursor?: string | null; personEmail?: string; signal?: AbortSignal } = {},
 ): Promise<SuppressionsPage> {
-  const body: Record<string, unknown> = { org: id.org, namespace: id.namespace, limit: opts.limit ?? 50 };
+  const body: Record<string, unknown> = {
+    org: id.org,
+    namespace: id.namespace,
+    limit: opts.limit ?? 50,
+  };
   if (opts.cursor) body["cursor"] = opts.cursor;
   if (opts.personEmail) body["person_email"] = opts.personEmail;
   return post("/v1/erasure.suppressions_list", body, opts.signal);

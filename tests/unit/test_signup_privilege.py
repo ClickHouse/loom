@@ -281,7 +281,7 @@ def test_under_the_postgres_authority_a_tasks_poster_is_read_from_postgres_and_i
         "FROM loom.namespace_grants WHERE org = $1 AND lower(subject) = $2",
         "FROM loom.namespaces WHERE org = $1 AND (loom.email_key(lower(owner_email"
         ' COLLATE "C")) = loom.email_key($2) AND lower(owner_email COLLATE "C") = $2)',
-        "FROM loom.service_accounts WHERE org = $1 AND lower(created_by) = $2",
+        'FROM loom.service_accounts WHERE org = $1 AND lower(created_by COLLATE "C") = $2',
         "FROM loom.tasks WHERE org = $1 AND lower(from_subject) = $2",
     ):
         assert leg in ss._HEADS_HELD

@@ -11,44 +11,22 @@ from collections.abc import Iterator
 import pytest
 
 from server.auth import directory as directory_mod
-from server.auth.directory import ClassificationUnavailable
 from server.core import ttl_cache
 from server.core.errors import ModelEndpointInsecure
 from server.core.hosts import is_loopback_host
 from server.llm import endpoint_posture as ep
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
+from tests.unit.posture_world import MIRROR, ORG, RestrictedDirectory
 
-ORG = "acme"
-MIRROR = "acl-" + "0123456789abcdef01234567"
 INSECURE = "http://emb.internal:8080/v1/embeddings"
 
 
-class _Directory:
-    """Restricts `restricted` in ORG; `broken` raises as an unreadable directory does."""
-
-    def __init__(self, restricted: frozenset[str] = frozenset(), *, broken: bool = False):
-        self.restricted, self.broken = restricted, broken
-
-    async def is_restricted(self, org: str, namespace: str) -> bool:
-        if self.broken:
-            raise ClassificationUnavailable("no snapshot")
-        return org == ORG and namespace in self.restricted
-
-    async def restricted_set(self, org: str) -> frozenset[str]:
-        if self.broken:
-            raise ClassificationUnavailable("no snapshot")
-        return self.restricted if org == ORG else frozenset()
-
-    def restricted_code_namespaces(self, org: str) -> set[str]:
-        return set()
-
-
 @pytest.fixture
-def names() -> Iterator[_Directory]:
+def names() -> Iterator[RestrictedDirectory]:
     """The process's directory, put back after the test."""
     kept = directory_mod._directory
-    d = _Directory(frozenset({"secret"}))
+    d = RestrictedDirectory(frozenset({"secret"}))
     directory_mod.use_directory(d)  # type: ignore[arg-type]
     yield d
     directory_mod.use_directory(kept)
@@ -233,6 +211,19 @@ def test_a_batch_splits_by_namespace_only_while_an_endpoint_may_hold_a_call(
     assert ep.keeps_namespaces_apart()
     clock.advance(ep._SEEN_FOR_S)
     assert not ep.keeps_namespaces_apart()
+
+
+def test_a_root_the_settings_do_not_name_splits_a_batch_as_a_setting_would(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A provider switch's rebuild target, which the settings name only once it serves."""
+    assert ep.keeps_namespaces_apart("http://emb.internal:8080/v1")
+    assert not ep.keeps_namespaces_apart("https://emb.internal/v1", "http://localhost:8080/v1", "")
+    monkeypatch.setattr(
+        settings, "model_endpoint_insecure_allowed", '{"emb.internal": "lab model server"}'
+    )
+    assert not ep.keeps_namespaces_apart("http://emb.internal:8080/v1")
+    assert ep.observed() == {}  # naming a root is not a call to it
 
 
 def test_the_token_exchange_is_not_a_content_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:

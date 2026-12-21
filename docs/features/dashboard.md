@@ -717,15 +717,40 @@ When they cannot be read, the dialog says the change may open imported documents
 offers **Retry**, and its other controls stay available.
 
 **Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
-which holds the fields below; **Answers** and **Governance**, which have nothing to set
-yet; and **Vector search**, which holds the **Document vector search** block (a
-repository's namespace has the same tabs, and nothing to set under Vector search). Anyone
-else reads one pane with no tab bar: General with every field locked and the reason,
-then the vector search method and its state. A field the server does not return, as
-from a server a release behind, is read-only with "This server does not serve this
-setting yet." A shared collection's menu offers **Settings…** before **Budget…**, to its
-admins and to platform admins (anyone else sees it unavailable with the role it needs),
-on the same four tabs, which have nothing to set yet.
+which holds the fields below; **Answers**, which has nothing to set yet; **Governance**,
+which holds the attribution opt-out; and **Vector search**, which holds the **Document
+vector search** block (a repository's namespace has the same tabs, with nothing to set
+under Governance or Vector search). Anyone else reads one pane with no tab bar: General
+with every field locked and the reason, then the vector search method and its state. A
+field the server does not return, as from a server a release behind, is read-only with
+"This server does not serve this setting yet." A shared collection's menu offers
+**Settings…** before **Budget…**, to its admins and to platform admins (anyone else sees
+it unavailable with the role it needs), on the same four tabs: General and Governance
+hold the same archive and opt-out fields as a namespace's, saved through
+`collection.settings_set`, and Answers and Vector search have nothing to set yet. A server
+without `collection.settings_set` is said: "This server does not serve collection settings
+yet."
+
+On both, General's **Archived since** and **Use instead** set the date the namespace or
+collection is [archived](knowledge.md#archived-sources) from and the namespaces that
+replace it, comma-separated; **Save changes** sends the fields changed. The search
+down-rank factor has no field: `loom call` sets it
+([settings of a namespace](namespaces-and-sharing.md#settings-of-a-namespace-or-a-collection)).
+Governance's **Attribution opt-out** lists the people on the
+[list](namespaces-and-sharing.md#attribution-opt-out), masked, with when each was added.
+To the owner who completes a namespace's registration without administering it, the row
+says "Only an admin of the namespace reads this list." with **Add…** and **Remove…**
+unavailable. **Add…** takes up to 50 people, one a line, and **Remove…** one email; each
+first shows its dry run, the stored meeting maps the change rewrites and the people it
+adds or takes off the list, and **Confirm** applies it. A removal that matches no one says
+so and cannot be confirmed. A server a release behind counts every email a removal sends,
+so a confirmed removal whose list read back still holds everyone it held says "The list
+read back still holds everyone it held before" and keeps the email. When the list changed
+since the dry run, the dialog says so and offers the dry run again. A server a release
+behind that ignores a field answers "Not applied by this server: …", and what was typed
+stays. When the settings cannot be read again after a stored change, the dialog says
+"Saved; couldn't read the settings again" with the reason, and General's fields keep what
+was typed.
 
 The **General** tab of a namespace you manage changes its description, visibility, spend
 caps, join rule and capture consent. On a memory namespace it also sets the
@@ -2022,6 +2047,14 @@ shows to a reader who may change an assigned source's **Excluded** list: the sub
 assigned it and a platform administrator. A section a
 reader does not see is not drawn, and one with nothing in it yet says so.
 
+In **Access**, **Explain access** takes an item (its address as its source names it) and a
+person (an email or a sign-in subject), and says whether that person can read the item
+now: **Can read** or **Cannot read**, then each reason code the server answers, in its
+order, with a sentence for it (`knowledge.access.explain`). It is offered to the place's
+administrator and a platform administrator, and stays off until both fields hold text. It
+never shows the item's title or text, and changing either field clears the answer. A
+server that does not explain access yet says so and shows no answer.
+
 A document's row says whether its sections are possibly stale, with the **Possibly
 stale** and **Assigned to me** filters, and a marked document opens on its text with a
 callout above each marked section. A row a live document replaces names it (**Replaced
@@ -2868,9 +2901,11 @@ be incomplete."
 
 The rows of one automatic pass are one line, at the place of the pass's newest row:
 "214 meeting transcripts deleted for good from `weekly-planning` by the source's
-retention", "3 deletions deferred by a legal hold", "Purged 214 documents". A pass that
-removed documents for two causes, such as retention and an exclusion rule, is two lines.
-The count is of the rows loaded, with "+" while **Load more** can add to it, and
+retention", "3 deletions deferred by a legal hold", "Purged 214 documents", "Older
+versions purged from 12 documents by an erasure" (the documents stay). A pass that
+removed documents for two causes, such as retention and an exclusion rule, is two lines,
+and so is an erasure that purged kept documents' older versions and deleted documents
+whole. The count is of the rows loaded, with "+" while **Load more** can add to it, and
 **Documents** under the line reads the pass back and lists each document by its item
 type, item time and cause, never by its title. **Show previews**, off by default, draws
 the rows of previews too (a retention dialog's Save, a legal hold's coverage check), whose

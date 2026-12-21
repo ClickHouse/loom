@@ -48,12 +48,14 @@ import {
   BLOCKED_LINE,
   absentHeldLine,
   absentHeldSourcesWords,
+  accessCountsLine,
   actorScope,
   copiesExpired,
   copiesWithheld,
   copyCountsLine,
   detailsHidden,
   excludedWords,
+  heldLinkText,
   isAssignedSource,
   isWorkerSource,
   canReadAgain,
@@ -75,6 +77,7 @@ import {
   sourceActions,
   SYNC_OFF,
   syncBadge,
+  waitingNote,
   syncCounts,
   syncRequestWords,
   STORE_WORDS,
@@ -119,6 +122,7 @@ import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import type { SourceDestinations } from "./SourceDestination";
 import { SourcesTabs } from "./SourcesTabs";
 import { sourceColumns } from "../lib/sourceColumns";
+import { docsUrl } from "../lib/docsLinks";
 
 const AddSourceDialog = lazy(() =>
   import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.AddSourceDialog })),
@@ -147,6 +151,7 @@ const EditSourceItemsDialog = lazy(() =>
   import("../flows/EditSourceItemsDialog").then((m) => ({ default: m.EditSourceItemsDialog })),
 );
 const SourcePushDialog = lazy(() => import("../flows/SourcePushDialog").then((m) => ({ default: m.SourcePushDialog })));
+const RateBudgetDialog = lazy(() => import("../flows/RateBudgetDialog").then((m) => ({ default: m.RateBudgetDialog })));
 const RetireSourceDialog = lazy(() =>
   import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.RetireSourceDialog })),
 );
@@ -156,6 +161,7 @@ const PauseSourceDialog = lazy(() =>
 const StopDeletionDialog = lazy(() =>
   import("../flows/SourceRetentionDialogs").then((m) => ({ default: m.StopDeletionDialog })),
 );
+const SourceHeldPanel = lazy(() => import("./SourceHeldPanel").then((m) => ({ default: m.SourceHeldPanel })));
 const SourcePrivacyDialog = lazy(() =>
   import("../flows/SourcePrivacyDialog").then((m) => ({ default: m.SourcePrivacyDialog })),
 );
@@ -216,8 +222,10 @@ type State =
 // selection; `edit-assignment` an assigned source's documents and document limit;
 // `accept-absent` accepts the loss of the copies an assigned source's held retirement keeps;
 // `stop-deletion` stops a pending change and `privacy` opens Privacy and retention…, which
-// also saves retention settings or exclusion rules Loom couldn't read again.
+// also saves retention settings or exclusion rules Loom couldn't read again; `rate` sets a
+// source's declared upstream rate.
 type Verb =
+  | "rate"
   | "check"
   | "sync"
   | "accept-absent"
@@ -231,7 +239,8 @@ type Verb =
   | "resume"
   | "hold"
   | "stop-deletion"
-  | "privacy";
+  | "privacy"
+  | "held";
 
 function SourceRow({
   s,
@@ -247,6 +256,7 @@ function SourceRow({
   onSaveRules,
   onCheckAgain,
   onCheckStore,
+  onHeld,
 }: {
   s: KnowledgeSource;
   namespace: string;
@@ -268,6 +278,8 @@ function SourceRow({
   onCheckAgain: () => void;
   /** Starts a Zoom check of a recording source again. */
   onCheckStore: () => void;
+  /** Opens the source's held values. */
+  onHeld: () => void;
 }) {
   // The server shows a connected source's sync state only to its verified owner, a
   // crawl source's only to a current operator, an assigned source's to every reader of
@@ -311,6 +323,7 @@ function SourceRow({
     ? `${channelStatusWords(stoppedChannels[0].status, channelName(stoppedChannels[0]))}${stoppedChannels.length > 1 ? ` +${stoppedChannels.length - 1} more` : ""}`
     : "";
   const follow = slack ? slackFollowLine(s.sync) : null;
+  const waiting = waitingNote(s);
   const errorShown =
     !!s.sync.error && s.sync.status !== "ok" && (s.kind !== "slack" || slackErrorShown(s.sync, stoppedChannels));
   // Its retention, each confirmed change that deletes documents once its hour has passed
@@ -328,6 +341,9 @@ function SourceRow({
   // and a recording source's Zoom check, with what to do next.
   const deferred = waitingDeletions(s.deferred_deletions, s.kind);
   const storeLine = admin && s.kind === "recording" ? storeCheckRowLine(s.store_check, s.follow_store === true) : null;
+  // Answered to a namespace admin alone, for an assigned source: copies withheld for a
+  // stale access list, documents not stored without one, and those the worker kept back.
+  const access = assigned ? accessCountsLine(s) : "";
   return (
     <li className="flex items-start gap-2 text-sm min-w-0" data-source={s.name}>
       <div className="min-w-0 flex-1">
@@ -337,6 +353,9 @@ function SourceRow({
             {s.name}
           </Link>
           {s.kind === "slack" && <span className="text-xs text-text-muted">{slackRowLine(s)}</span>}
+          {/* Channels the follow item found that wait for their notice, apart from the
+              sync badge, which keeps its status. */}
+          {waiting && <Badge text={waiting} state="warning" size="sm" />}
           {/* Every reader of the place is answered whether a worker source is paused. */}
           {s.paused === true && <Badge text="Paused" state="neutral" size="sm" />}
           {/* Answered to a namespace admin alone: a link to the hold that names it, opened
@@ -409,17 +428,43 @@ function SourceRow({
             </span>
           )}
           {excluded && <span className="text-xs text-text-muted">{excluded}</span>}
+          {/* An admin's link to the values its documents hold aside; a mirrored source,
+              whose count is not answered, opens them from its row menu. */}
+          {admin && (s.sync.held_now ?? 0) > 0 && (
+            <Link component="button" type="button" size="sm" disabled={!idle} onClick={onHeld}>
+              {heldLinkText(s.sync.held_now ?? 0)}
+            </Link>
+          )}
         </div>
-        {/* The list's columns after the name and the state above, one line that wraps. */}
+        {/* The list's columns after the name and the state above, one line that wraps; an
+            admin's add the Rate column, whose tip names the budget's limit. */}
         <dl className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs">
-          {sourceColumns(s)
+          {sourceColumns(s, admin)
             .filter((c) => c.key !== "name" && c.key !== "state")
-            .map((c) => (
-              <div key={c.key} className="flex min-w-0 gap-1">
-                <dt className="text-text-muted">{c.label}</dt>
-                <dd className="min-w-0 break-words">{c.time ? <ListTime time={c.time} quiet /> : c.text}</dd>
-              </div>
-            ))}
+            .map((c) => {
+              const value = c.time ? (
+                <>
+                  {c.lead && `${c.lead} `}
+                  <ListTime time={c.time} quiet />
+                </>
+              ) : (
+                c.text
+              );
+              return (
+                <div key={c.key} className="flex min-w-0 gap-1">
+                  <dt className="text-text-muted">{c.label}</dt>
+                  <dd className="min-w-0 break-words">
+                    {c.tip ? (
+                      <TipTarget tip={c.tip} underline>
+                        {value}
+                      </TipTarget>
+                    ) : (
+                      value
+                    )}
+                  </dd>
+                </div>
+              );
+            })}
         </dl>
         {counts && (
           <div className="text-xs text-text-muted tabular-nums">
@@ -429,6 +474,19 @@ function SourceRow({
               </TipTarget>
             ) : (
               counts
+            )}
+          </div>
+        )}
+        {access && (
+          <div className="text-xs text-text-muted tabular-nums break-words" data-testid="access-counts">
+            {access}
+            {(s.access_stale ?? 0) > 0 && (
+              <>
+                {" · "}
+                <ExternalLink href={docsUrl("operations/alerts.md", "loomaccessliststale")} size="sm">
+                  What to do
+                </ExternalLink>
+              </>
             )}
           </div>
         )}
@@ -747,9 +805,16 @@ function ScopedSourcesList({
       onSelect: act("privacy"),
       reason: takesControls(s) ? null : NO_CONTROLS_REASON,
     };
+    // A namespace admin's, on a source Loom reads with its own client, and on a connected
+    // source its owner's alone; an assigned source's rate is in Edit assignment.
+    const rate: RowMenuItem = { label: "Rate…", icon: "speed", onSelect: act("rate") };
+    // A mirrored source's list answers no held count, so its row has no Held link: an
+    // admin opens its held values here, before Privacy and retention….
+    const held: RowMenuItem = { label: "Held values…", icon: "lock", onSelect: act("held") };
     const withPrivacy = (items: RowMenuItem[]): RowMenuItem[] => {
       const at = items.findIndex((item) => item.label === retire.label);
-      return manageable && at >= 0 ? [...items.slice(0, at), privacy, ...items.slice(at)] : items;
+      const added = s.access === "mirrored" ? [held, privacy] : [privacy];
+      return manageable && at >= 0 ? [...items.slice(0, at), ...added, ...items.slice(at)] : items;
     };
     // An ended session gives every item a reason, which keeps each focusable; otherwise
     // another change on the page, or the read after an item editor closes, disables them.
@@ -798,13 +863,13 @@ function ScopedSourcesList({
       return disable(withPrivacy(items));
     }
     // The namespace's admin may check, sync or retire another person's connected source; only
-    // its owner edits its items or manages its connection.
+    // its owner edits its items, sets its rate or manages its connection.
     if (connected && !(connectedManageable && owned))
       return manageable ? disable(withPrivacy(closed ? [check, retire] : [check, sync, retire])) : [];
     // Apart from a connected source, the dashboard acts only on a shared source its
     // namespace reads. A crawl source's ops need an org admin and options the dashboard
-    // does not edit, and a mode or access a later build wrote is not served, so only Retire
-    // remains.
+    // does not edit, and it takes no declared rate, since its fetches follow its crawl
+    // options; a mode or access a later build wrote is not served. So only Retire remains.
     const served = s.credential_mode === "shared" && s.access === "namespace";
     const opensHold = s.on_hold
       ? openHoldItems(orderedHolds(s.hold_ids ?? []), (id) =>
@@ -819,7 +884,9 @@ function ScopedSourcesList({
     const rotates = state.kind === "ready" && state.selfService && served;
     // A hold names a source this build serves; its admin places it from here.
     const hold = [...(served ? placeHoldItems(manageable, placement, act("hold")) : []), ...opensHold];
-    const items = closed ? [check, ...hold, retire] : [check, sync, ...(rotates ? [rotate] : []), ...hold, retire];
+    const items = closed
+      ? [check, ...hold, retire]
+      : [check, sync, ...(rotates ? [rotate] : []), ...(manageable ? [rate] : []), ...hold, retire];
     // Editing items needs the source's details, which the server may withhold from an owner
     // whose account standing it cannot confirm; check, sync, retire and the connection stay.
     if (!closed && !detailsHidden(s) && ["gdrive", "notion", "linear", "slack"].includes(s.kind))
@@ -1036,6 +1103,7 @@ function ScopedSourcesList({
               onSaveRules={() => setActing({ verb: "privacy", source: s, rules: true })}
               onCheckAgain={() => checkAgain(s.name)}
               onCheckStore={() => checkStore(s.name)}
+              onHeld={() => setActing({ verb: "held", source: s })}
             />
           ))}
         </ul>
@@ -1088,6 +1156,7 @@ function ScopedSourcesList({
             }}
             onShowDocuments={onShowDocuments}
             focusChannels={detailsChannels}
+            siblings={state.kind === "ready" ? state.sources.map((s) => s.name) : []}
             onClose={() => setDetails(null)}
           />
         </Suspense>
@@ -1200,6 +1269,15 @@ function ScopedSourcesList({
               onDone={reload}
             />
           )}
+          {acting.verb === "held" && (
+            <SourceHeldPanel
+              org={org}
+              namespace={namespace}
+              name={acting.source.name}
+              onClose={() => setActing(null)}
+              onChanged={reload}
+            />
+          )}
           {acting.verb === "privacy" && (
             <SourcePrivacyDialog
               org={org}
@@ -1208,6 +1286,19 @@ function ScopedSourcesList({
               openAt={acting.rules ? { rule: "" } : undefined}
               onChanged={reload}
               onClose={() => setActing(null)}
+            />
+          )}
+          {acting.verb === "rate" && (
+            <RateBudgetDialog
+              open
+              org={org}
+              namespace={namespace}
+              name={acting.source.name}
+              onOpenChange={close}
+              onSaved={() => {
+                toast(`Saved the declared rate of ${acting.source.name}`, "ok");
+                reload();
+              }}
             />
           )}
           {acting.verb === "push" && (

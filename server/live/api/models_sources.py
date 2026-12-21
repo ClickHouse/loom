@@ -1,11 +1,13 @@
 """A namespace's live sources: another ClickHouse an agent reads at request time, each
-registered by a namespace admin with a sealed credential on a vetted host."""
+registered by a namespace admin with a sealed credential on a vetted host, and the named
+operations of its spec, which an admin approves by digest."""
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime
-from typing import Annotated, Final, Literal
+from typing import Annotated, Any, Final, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, field_validator
 
@@ -14,19 +16,30 @@ from server.live.domain.model import (
     COLUMN_PATTERN,
     NAME_PATTERN,
     OBJECT_PATTERN,
+    OBJECTS_MAX,
     VALUE_COLUMN_PATTERN,
     CheckState,
     CredentialMode,
+    OpKind,
     ServingState,
 )
+from server.live.domain.spec import LiveColumnIn, LiveParamIn
 from server.operations.base import CREDENTIAL
 from server.operations.read_projection import ProjectedRow
+from server.operations.reply_shape import ReplyChars
 from server.settings.catalog import ascii_host
 
 # A name another part of the live plane keeps for itself.
 RESERVED_NAMES: Final = frozenset({"composite"})
-# not a setting: the stored lists and the checks that read them are sized for it
-OBJECTS_MAX: Final = 256
+# The most JSON one spec holds.
+# not a setting: the stored rows and the diff an approval reads are sized for it
+SPEC_MAX_BYTES: Final = 256 * 1024
+# Where a person approves a spec, and the command that does it, as the MCP refusal of an
+# approval names them; the HTTP refusal names the command too.
+APPROVE_PLACE: Final = (
+    "over HTTP or an SDK, where a namespace admin approves a live source's spec by its digest"
+)
+APPROVE_COMMAND: Final = "the CLI's `loom call` with this operation"
 
 
 def _spelled_host(host: str) -> str:
@@ -219,12 +232,28 @@ class LiveCheckItem(BaseModel):
     subject: str = ""
 
 
+class LiveOperationCard(BaseModel):
+    """One approved operation of a live source, as `live.query` calls it."""
+
+    id: str
+    # `<namespace>/<source>/<operation>`: what a call names.
+    address: str
+    kind: OpKind
+    title: str
+    description: str
+    tags: list[str] = Field(default_factory=list)
+    params: list[LiveParamIn] = Field(default_factory=list)
+    columns: list[LiveColumnIn] = Field(default_factory=list)
+    # What the operation's last golden-parameter probe found.
+    probe_state: Literal["ok", "failing", "unknown"] = "unknown"
+
+
 class LiveSourceRow(ProjectedRow):
     name: str
     source_id: str
     engine: str
     credential_mode: str
-    # Raised by every re-add and rotate.
+    # Raised by every re-add, rotate and spec approval.
     generation: int
     check_state: CheckState
     # Whether the source answers live calls now: its check state, or stale once its last
@@ -241,6 +270,9 @@ class LiveSourceRow(ProjectedRow):
     # The approved spec's digest, and one waiting for approval; "" with none.
     active_spec: str = ""
     pending_spec: str = ""
+    # The approved spec's operations: in a list, those the caller may call; in the
+    # answer to an add, rotate, check or approval, every one.
+    operations: list[LiveOperationCard] = Field(default_factory=list)
     # The rest is shown to namespace admins only, and null for every other reader.
     checks: list[LiveCheckItem] | None = None
     host: str | None = None
@@ -255,7 +287,7 @@ class LiveSourceRow(ProjectedRow):
     required_filters: dict[str, str] | None = None
 
 
-class LiveSourceListInput(BaseModel):
+class LiveSourceListInput(ReplyChars):
     """List the namespace's live sources. Connection details and checks are shown to
     namespace admins only."""
 
@@ -279,3 +311,83 @@ class LiveSourceRemoveOutput(BaseModel):
     operations: int = 0
     # One sentence saying what was, or would be, removed.
     summary: str
+
+
+class LiveSourceSetSpecInput(BaseModel):
+    """Set a live source's spec, its named operations, for approval. Loom checks each
+    operation and its card text, stores the spec under its digest and answers what
+    approving that digest would change; nothing serves until a namespace admin approves
+    the digest."""
+
+    org: str
+    namespace: str
+    name: str = Field(pattern=NAME_PATTERN, description="The source's name in the namespace.")
+    spec: dict[str, Any] = Field(
+        description="The spec: `operations`, each with its statement or view, typed "
+        "parameters, declared columns and golden parameters, and the card texts "
+        "`description` and `cards`; at most 256 KiB of JSON."
+    )
+
+    @field_validator("spec")
+    @classmethod
+    def _bounded(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if len(json.dumps(value, separators=(",", ":")).encode()) > SPEC_MAX_BYTES:
+            raise ValueError("spec: at most 256 KiB of JSON")
+        return value
+
+
+class LiveOpChange(BaseModel):
+    """One operation that approving the spec adds, changes or removes."""
+
+    id: str
+    change: Literal["added", "changed", "removed"]
+    # The keys that differ: the audience first, then the statement or view, the
+    # parameters, the columns and the rest.
+    fields: list[str] = Field(default_factory=list)
+    # Those keys' approved values; the whole operation when removed, null when added.
+    before: dict[str, Any] | None = None
+    # Those keys' new values; the whole operation when added, null when removed.
+    after: dict[str, Any] | None = None
+    # A changed operation whose new audience may admit someone the approved one did not.
+    widens_audience: bool = False
+
+
+class LiveHeaderChange(BaseModel):
+    """The card texts approving the spec changes."""
+
+    # "description", "cards"
+    fields: list[str] = Field(default_factory=list)
+    before: dict[str, Any] = Field(default_factory=dict)
+    after: dict[str, Any] = Field(default_factory=dict)
+
+
+class LiveSourceSetSpecOutput(BaseModel):
+    name: str
+    # What `live.source.approve` takes.
+    digest: str
+    # unchanged: the digest is already the approved one.
+    state: Literal["pending", "unchanged"]
+    added: list[str] = Field(default_factory=list)
+    changed: list[str] = Field(default_factory=list)
+    removed: list[str] = Field(default_factory=list)
+    # What approving the digest would change, field by field.
+    changes: list[LiveOpChange] = Field(default_factory=list)
+    header: LiveHeaderChange | None = None
+    # The source's hosts that approving the digest lets the org's live calls reach and
+    # the outbound host allowlist does not list, sorted (none under `enforce`, where an
+    # approval adds no host): read for each answer, never stored.
+    hosts_added: list[str] = Field(default_factory=list)
+
+
+class LiveSourceApproveInput(BaseModel):
+    """Approve a live source's pending spec by its digest. Loom runs each operation with
+    its golden parameters on the source and checks it returns its declared columns; on a
+    pass the spec serves and the source is ready once every other check passes."""
+
+    org: str
+    namespace: str
+    name: str = Field(pattern=NAME_PATTERN, description="The source's name in the namespace.")
+    digest: str = Field(
+        pattern=r"^[0-9a-f]{64}$",
+        description="The pending spec's digest, as live.source.set_spec answered it.",
+    )

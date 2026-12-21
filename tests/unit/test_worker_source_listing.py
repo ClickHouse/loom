@@ -31,7 +31,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.mcp_identity import ResourceIdentity
 from server.knowledge.domain.mcp_worker_source import WorkerSourceConfig, encode_worker_source
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import source_access as source_access_store
 from server.operations.base import Role
 from tests.unit.principals import acting_as, principal
@@ -46,13 +46,15 @@ GENERATION = 2**60 + 1
 
 
 @pytest.fixture(autouse=True)
-def _no_card_or_retirements_reads(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The card read asks the admin grant, and the retirements read asks it or, for a
-    # mirrored source, the platform admin role, tested in test_catalog_admin.py,
-    # test_connected_source_operations.py and test_knowledge_sources.py, so the grants
-    # these tests count are the worker entry's.
+def _no_card_retirements_or_access_count_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The card read asks the admin grant, the retirements read asks it or, for a mirrored
+    # source, the platform admin role, and an assigned source's access counts ask it,
+    # tested in test_catalog_admin.py, test_connected_source_operations.py,
+    # test_knowledge_sources.py and test_source_access_counts.py, so the grants these
+    # tests count are the worker entry's.
     monkeypatch.setattr(source_ops.catalog_admin, "cards_of", AsyncMock(return_value={}))
     monkeypatch.setattr(source_ops, "_fill_retirements", AsyncMock())
+    monkeypatch.setattr(source_ops, "_fill_access_counts", AsyncMock())
 
 
 def _registration(name: str = "wiki", serial: int = 1, **changes: Any) -> KnowledgeSource:
@@ -101,6 +103,7 @@ def _assigned() -> KnowledgeSource:
         source_id="22222222-2222-4333-8444-555555555555",
         worker_subject="sa:fleet:scout",
         registrant="sa:host-control",
+        access=NAMESPACE_ACCESS,
         config=config,
         items=(AssignedItem(id="page-1"),),
     )
@@ -154,6 +157,13 @@ class _Seen:
     inspect_marked: bool
 
 
+def _no_rates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The budget reads, which ask the admin grant and are tested in
+    test_source_rate_views.py: none here, so `grants` counts the worker entry's alone."""
+    monkeypatch.setattr(source_ops, "_list_rates", AsyncMock(return_value={}))
+    monkeypatch.setattr(source_ops, "_fill_rate", AsyncMock())
+
+
 def _seen(
     monkeypatch: pytest.MonkeyPatch,
     rows: list[KnowledgeSource],
@@ -186,6 +196,7 @@ def _seen(
         caller.own.return_value = (ORG, caller.subject)
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(connected_accounts, "own_subject", caller.own)
+    _no_rates(monkeypatch)
     subject = caller.subject if isinstance(caller.subject, str) else "anon"
 
     async def read() -> list[_Seen]:
@@ -338,6 +349,7 @@ def test_a_listing_reads_the_callers_standing_once_for_every_registration(
         return role == Role.WRITER
 
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    _no_rates(monkeypatch)
 
     async def listed() -> list[Any]:
         with acting_as(principal("viewer", subject=str(caller.subject), namespaces=(NS,))):

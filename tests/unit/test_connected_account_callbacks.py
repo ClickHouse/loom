@@ -166,8 +166,12 @@ class _World:
         monkeypatch.setattr(provider_wire, "get_client", lambda: http)
 
     async def query_all(self, query: str, params: Any = None, **_kw: Any):
-        assert "FROM loom.namespaces" in query
         assert params["org"] == "team"
+        if (
+            "SELECT person, address FROM loom.person_aliases" in query
+        ):  # the person holds no email alias
+            return []
+        assert "FROM loom.namespaces" in query
         self.directory_reads += 1
         return [
             {
@@ -350,6 +354,8 @@ class _SCIMWorld(_World):
                 else []
             )
         rows = await super().query_all(query, params, **kw)
+        if not rows:  # the person holds no email alias
+            return rows
         return [
             dict(rows[0], namespace=f"personal-person-{index}", contact_email=email)
             for index, email in enumerate(self.contacts)

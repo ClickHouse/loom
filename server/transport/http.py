@@ -39,12 +39,21 @@ from server.clients._http_errors import ConfigurationRefused, provider_refusal
 from server.code.app.common import (
     schedule_code_trace_validation_failure,
 )
-from server.core import admission, idempotency, llm_free, ratelimit, request_work, tenant_slots
+from server.core import (
+    admission,
+    idempotency,
+    llm_free,
+    ratelimit,
+    read_envelope,
+    request_work,
+    tenant_slots,
+)
 from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
     LoomServerError,
     RateLimitedError,
+    ReplyBudgetTooSmallError,
     UnknownBranchError,
     handler_failure_detail,
     unverified_class,
@@ -54,6 +63,8 @@ from server.core.naming import present
 from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.me_callers import route_operation
 from server.identity.app.namespace_autoregister import NewNameRefused
+from server.identity.app.request_scope import request_narrowed
+from server.memory.app import read_receipts
 from server.memory.domain.request_repo import (
     set_request_branch,
     set_request_client,
@@ -97,10 +108,11 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport.arg_check import header_value as arg_header_value
-from server.transport.arg_check import ignored_block, named_argument_error, unencodable_identity
+from server.transport.arg_check import ignored_block, named_argument_error, unservable_name
 from server.transport.arg_check import response_body as arg_response_body
 from server.transport.mcp_op import UNKNOWN_OP
 from server.transport.post_rows import post_handler_rows
+from server.transport.reply_budget import HTTP_MEASURE, fit_answer, reply_budget
 
 SENTINEL = "-"
 
@@ -216,14 +228,15 @@ def _resolve_personal(
     return payload.model_copy(update={"namespace": namespace}), {**raw_body, "namespace": namespace}
 
 
-def server_timing_header(elapsed_ms: int, handler_ms: int | None = None) -> str:
+def server_timing_header(elapsed_ms: int, handler_ms: int | None = None, *, narrowed: bool) -> str:
     """`Server-Timing` for this request: `app` is its time from the outermost ASGI layer;
     `handler` the handler's own part of it; `provider` its waits on model providers and
     live sources, which its budget leaves out of `app`; `ch` is the ClickHouse time the
     work bag summed from every statement's summary, with the statement count and bytes
     read in its description; `pg` is the time of the statements on pooled Postgres
-    connections, with their count. Absent bag → `app` (and `handler`) alone. Never
-    raises."""
+    connections, with their count. Absent bag → `app` (and `handler`) alone. `narrowed`
+    leaves `ch` and `pg` out: the two store parts go to a request that reads the whole
+    namespace. Never raises."""
     parts = [f"app;dur={int(elapsed_ms)}"]
     if handler_ms is not None:
         parts.append(f"handler;dur={int(handler_ms)}")
@@ -233,6 +246,8 @@ def server_timing_header(elapsed_ms: int, handler_ms: int | None = None) -> str:
         bag = current()
         if bag is not None and bag.provider_wait_ms:
             parts.append(f"provider;dur={bag.provider_wait_ms:.1f}")
+        if narrowed:
+            return ", ".join(parts)
         if bag is not None and bag.ch_statements:
             mb = bag.ch_read_bytes / 1e6
             size = f"{mb:.1f} MB" if mb >= 1 else f"{bag.ch_read_bytes / 1e3:.0f} kB"
@@ -248,10 +263,15 @@ def server_timing_header(elapsed_ms: int, handler_ms: int | None = None) -> str:
     return ", ".join(parts)
 
 
-def _stamp_timing(response: Response, elapsed_ms: int, handler_ms: int | None = None) -> None:
+def _stamp_timing(
+    response: Response, elapsed_ms: int, handler_ms: int | None = None, *, narrowed: bool
+) -> None:
     """`Server-Timing` on a successful answer, which the browser's network
-    panel renders and the SDKs read (`server_timing_header`)."""
-    response.headers["Server-Timing"] = server_timing_header(elapsed_ms, handler_ms)
+    panel renders and the SDKs read (`server_timing_header`). `narrowed` is whether the
+    request reads below the whole namespace: every call passes it, and it has no default."""
+    response.headers["Server-Timing"] = server_timing_header(
+        elapsed_ms, handler_ms, narrowed=narrowed
+    )
 
 
 @dataclass(slots=True)
@@ -332,9 +352,10 @@ async def _parse_body(op: Operation, request: Request, request_id: str) -> Any:
 
 def _checked_body(op: Operation, request_id: str, parsed: Any) -> dict[str, Any]:
     """The parsed body as a JSON object: JSON that is not an object is the op's
-    validation 422, an identity field UTF-8 cannot encode is a 422 that names the field,
-    ledgered with an empty body before any gate after the early charge reads the identity,
-    and a field removed from the wire is a named 422. A call whose unread argument names
+    validation 422, an identity field UTF-8 cannot encode and an org or a namespace name
+    past its bound (`unservable_name`) is a 422 that names the field, ledgered with an
+    empty body before any gate after the early charge reads the identity, and a field
+    removed from the wire is a named 422. A call whose unread argument names
     cannot all be listed is a 422 that names no key (`named_argument_error`), ledgered
     with an empty body by an op that retains no payload."""
     if not isinstance(parsed, dict):
@@ -343,10 +364,10 @@ def _checked_body(op: Operation, request_id: str, parsed: Any) -> dict[str, Any]
         _validate_payload(op, request_id, parsed)
     raw_body: dict[str, Any] = parsed
 
-    unencodable = unencodable_identity(raw_body)
-    if unencodable is not None:
-        _emit_event(op, request_id, {}, 0, success=False, error_code=unencodable.code)
-        raise HTTPException(status_code=422, detail=unencodable.to_detail())
+    unservable = unservable_name(raw_body)
+    if unservable is not None:
+        _emit_event(op, request_id, {}, 0, success=False, error_code=unservable.code)
+        raise HTTPException(status_code=422, detail=unservable.to_detail())
     set_current_consumer(explicit_consumer(raw_body))
     # A write's misspelled argument is refused by name, not dropped.
     refused = named_argument_error(op, raw_body)
@@ -452,9 +473,10 @@ def _validate_payload(op: Operation, request_id: str, raw_body: Any) -> Any:
         )
         left_out = errors_more(e, errors)
         # The field an unknown key meant, as a served read names it: `key` for `memory_key`.
+        # The message writes the key as a quoted name; the fields hold it as sent.
         unread = ignored_block(op, body)
         guesses = unread.get("did_you_mean") or {}
-        meant = ", ".join(f"{v!r} for {k!r}" for k, v in sorted(guesses.items()))
+        meant = ", ".join(f"{v!r} for {quoted_name(k)}" for k, v in sorted(guesses.items()))
         raise HTTPException(
             status_code=422,
             detail={
@@ -544,7 +566,11 @@ def _charge(
             call,
             429,
             error_code="RATE_LIMITED",
-            detail={"message": f"{op.name} rate limit exceeded", "retry_after_s": wait},
+            detail={
+                "message": f"{op.name} rate limit exceeded",
+                "retry_after_s": wait,
+                "tier": charge.tier,
+            },
             headers={"Retry-After": str(wait), **headers},
         )
     return charge
@@ -647,6 +673,7 @@ def _rate_limit(op: Operation, response: Response, call: _HttpCall, target: gate
             detail={
                 "message": gates.rate_limited_message(op, target),
                 "retry_after_s": wait,
+                "tier": rl.tier,
             },
             headers={"Retry-After": str(wait), **headers},
         )
@@ -851,12 +878,51 @@ async def _finish_success(
     elapsed_ms: int,
     idem: tuple[idempotency.Scope | None, str | None],
 ) -> Any:
-    """After a successful handler: the ledger row (which ticks the request metrics), the
-    retrieval-quality metrics, the op.ok log line, the response body (with
-    its ignored_args) and the post-handler rows. Returns
-    the response body."""
+    """After a successful handler: the response body (with its ignored_args) and the
+    post-handler rows, which keep its full shape; the body fitted to the call's reply
+    budget and the receipts of what it carries; then the ledger row (which ticks the
+    request metrics and records the cut), the retrieval-quality metrics and the op.ok log
+    line. A body that does not fit its budget is refused with its ledger row. Returns the
+    response body."""
     request_id, raw_body, auth, identity = call.request_id, call.raw_body, call.auth, call.identity
     from server.observability import metrics as _metrics
+
+    response_body = arg_response_body(op, raw_body, result)  # + ignored_args
+
+    # The budget-violation, audit and replay rows, in one concurrent round.
+    await post_handler_rows(
+        op,
+        transport="http",
+        request_id=request_id,
+        org=identity["org"],
+        namespace=identity["namespace"],
+        # The ledger row's agent, read once the gate admitted the call.
+        agent=ledger_identity(op.name, raw_body)["agent"],
+        actor=op_audit_actor(auth),
+        input_obj=payload,
+        elapsed_ms=elapsed_ms,
+        response_body=response_body,
+        idem=idem,
+        replay_headers={"X-Schema-Version": SCHEMA_VERSION},
+    )
+    try:
+        fitted = await fit_answer(
+            op, result, response_body, input_obj=payload, auth=auth, measure=HTTP_MEASURE
+        )
+    except ReplyBudgetTooSmallError as refused:
+        _emit_event(
+            op,
+            request_id,
+            raw_body,
+            elapsed_ms,
+            success=False,
+            error_code=refused.code,
+            error=refused,
+        )
+        detail = handler_failure_detail(refused.to_detail(), refused.status_code, op.idempotent)
+        raise HTTPException(refused.status_code, detail=detail) from refused
+    response_body = fitted.payload
+    read_receipts.flush_deferred(response_body, dropped=fitted.dropped, kept=fitted.kept)
 
     _emit_event(
         op,
@@ -895,25 +961,6 @@ async def _finish_success(
             "loom.elapsed_ms": elapsed_ms,
             "loom.request_id": request_id,
         },
-    )
-
-    response_body = arg_response_body(op, raw_body, result)  # + ignored_args
-
-    # The budget-violation, audit and replay rows, in one concurrent round.
-    await post_handler_rows(
-        op,
-        transport="http",
-        request_id=request_id,
-        org=identity["org"],
-        namespace=identity["namespace"],
-        # The ledger row's agent, read once the gate admitted the call.
-        agent=ledger_identity(op.name, raw_body)["agent"],
-        actor=op_audit_actor(auth),
-        input_obj=payload,
-        elapsed_ms=elapsed_ms,
-        response_body=response_body,
-        idem=idem,
-        replay_headers={"X-Schema-Version": SCHEMA_VERSION},
     )
     return response_body
 
@@ -954,6 +1001,20 @@ def _with_error_headers(
             raise HTTPException(status, detail=detail, headers=headers) from error
 
     return respond
+
+
+async def _handled_within_budget(
+    op: Operation, response: Response, call: _HttpCall, payload: Any, replay: gates.Replay
+) -> Any:
+    """The handler and its answer under the call's reply budget, which binds the handler,
+    the fit and the receipts, which wait for the fitted reply. Returns the response body."""
+    budget = reply_budget(getattr(payload, "reply_chars", None), None, mcp=False)
+    with read_envelope.bind_budget(budget), read_receipts.deferring():
+        result, elapsed_ms, handler_ms = await _run_handler(op, payload, call)
+        _success_headers(response, elapsed_ms, handler_ms, op, call.raw_body, result)
+        return await _finish_success(
+            op, call, payload, result, elapsed_ms, (replay.scope, replay.body_hash)
+        )
 
 
 def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any]]:
@@ -1045,11 +1106,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
                 impersonated_by=(auth.impersonated_by or "") if auth is not None else "",
                 **sli_columns(op.name, "http"),
             ):
-                result, elapsed_ms, handler_ms = await _run_handler(op, payload, call)
-                _success_headers(response, elapsed_ms, handler_ms, op, raw_body, result)
-                return await _finish_success(
-                    op, call, payload, result, elapsed_ms, (replay.scope, replay.body_hash)
-                )
+                return await _handled_within_budget(op, response, call, payload, replay)
 
     async def observed(request: Request, response: Response) -> Any:
         with invocation.http_call(request.headers, op.name) as span:
@@ -1071,7 +1128,7 @@ def _success_headers(
     """Headers a successful answer carries: the timing pair, the mentor's
     hint when one fires for this call, the ignored-args header, and the replay pair of
     a handler that answered from what an earlier send of the key committed."""
-    _stamp_timing(response, elapsed_ms, handler_ms)
+    _stamp_timing(response, elapsed_ms, handler_ms, narrowed=request_narrowed())
     if request_work.replayed():
         response.headers["X-Loom-Idempotent-Replay"] = "committed"
         response.headers["X-Idempotent-Replay"] = "true"
@@ -1255,7 +1312,11 @@ async def me_route_measured(request: Request, call_next: Any) -> Response:
         raise
     elapsed_ms = request_work.ms_since(began)
     response.headers["X-Request-Id"] = request_id
-    _stamp_timing(response, elapsed_ms)
+    # The route recorded whether its caller reads below the whole namespace
+    # (`me_callers.remember_read_scope`); a request that recorded nothing is stamped as
+    # narrowed.
+    narrowed = getattr(request.state, "loom_read_narrowed", True)
+    _stamp_timing(response, elapsed_ms, narrowed=narrowed)
     _file_me_row(request, request_id, elapsed_ms, response.status_code)
     return response
 

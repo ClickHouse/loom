@@ -22,7 +22,8 @@ in the same loop turn, so their starts differ by less than 50 ms. Each leg then:
 - runs under its own deadline, the request's cut less a cancel window for a ClickHouse
   leg, inside a span named after its operation (`live <operation>`, `live search
   <source>`) whose `traceparent` the runner sends upstream, and inside the upstream budget
-  scope of its credential (`budget_scope`), which every call the runner sends draws from:
+  scope of its credential (`budget_scope`), at the limits an admin declared for its
+  source (`Leg.declared`), which every call the runner sends draws from:
   a budget that refuses reads `rate_limited` with the wait, a budget store that cannot
   answer reads `unavailable`, and neither sends anything;
 - runs once more after a transient failure, a runner's or a dropped connection under
@@ -53,8 +54,9 @@ import math
 import secrets
 import time
 from collections import deque
-from collections.abc import Callable, Coroutine, Iterator, Sequence
+from collections.abc import Callable, Coroutine, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -80,9 +82,11 @@ from server.core.logging_config import request_id_var
 from server.core.read_envelope import LegState
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
+from server.core.upstream_budget import Declared
 from server.live.app import registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import digests, outcomes
+from server.live.domain import spec as spec_domain
 from server.live.domain.model import (
     CANCEL_WAIT_S,
     SYSTEM_ACTOR,
@@ -166,6 +170,93 @@ def memory_share() -> float:
     processes, or half of it on chDB, whose engine shares the process. Infinite when the
     limit cannot be read."""
     return web_workers.process_share(chdb=settings.storage == "chdb", workers=settings.web_workers)
+
+
+# The live rows one process holds at once, as a share of its memory and within a floor
+# and a ceiling of row JSON: about 8 Python bytes stand for each.
+# not a setting: a share of the process's memory, sized on every deployment alike
+_RESULT_SHARE: Final = 32
+_RESULT_FLOOR: Final = 8 * admission.MIB
+_RESULT_CEILING: Final = 128 * admission.MIB
+
+
+@functools.cache
+def result_bytes_per_process() -> int:
+    """The bytes of live rows this process holds at once across its requests: a 32nd of
+    its memory share (32 MiB of row JSON for 1 GiB, about 256 MiB of Python rows), at
+    least 8 MiB and at most 128 MiB."""
+    # True division: a share that cannot be read is infinite, and inf // 32 is NaN.
+    return int(min(max(memory_share() / _RESULT_SHARE, _RESULT_FLOOR), _RESULT_CEILING))
+
+
+@dataclass(slots=True, eq=False)
+class _Lease:
+    """The result bytes reserved under one lease, given back when it closes."""
+
+    held: int = 0
+    closed: bool = False
+
+
+class _ResultBytes:
+    """The result bytes this process's open leases hold. One event loop: no lock."""
+
+    def __init__(self) -> None:
+        self.reserved = 0
+
+    def take(self, lease: _Lease, n: int, *, past_bound: bool) -> bool:
+        if lease.closed or (not past_bound and self.reserved + n > result_bytes_per_process()):
+            return False
+        self.reserved += n
+        lease.held += n
+        return True
+
+    def give_back(self, lease: _Lease) -> None:
+        lease.closed = True
+        self.reserved -= lease.held
+        lease.held = 0
+
+
+_RESULTS = _ResultBytes()
+_LEASE: ContextVar[_Lease | None] = ContextVar("live_result_lease", default=None)
+
+
+@contextmanager
+def result_lease(*, own: bool = False) -> Iterator[None]:
+    """Hold the result bytes the legs run inside reserve, and give every one back on
+    exit. Joins the lease already open in this context, unless `own`: a shared call,
+    which runs in a copy of its first caller's context, opens its own, so its rows are
+    given back when it ends and not when that caller does."""
+    if not own and _LEASE.get() is not None:
+        yield
+        return
+    lease = _Lease()
+    token = _LEASE.set(lease)
+    try:
+        yield
+    finally:
+        _LEASE.reset(token)
+        _RESULTS.give_back(lease)
+
+
+def _open_lease() -> _Lease:
+    lease = _LEASE.get()
+    if lease is None:
+        # A reservation outside a lease would never be given back.
+        raise RuntimeError("live result bytes reserved outside a result lease")
+    return lease
+
+
+def reserve_result_bytes(n: int) -> bool:
+    """Reserve `n` more bytes of rows under the open lease; False when the process holds
+    `result_bytes_per_process()` already, or the lease has closed. Raises RuntimeError
+    outside a lease."""
+    return _RESULTS.take(_open_lease(), n, past_bound=False)
+
+
+def hold_result_bytes(n: int) -> None:
+    """Count `n` bytes of rows already read, a shared call's, under the open lease, past
+    the bound: the rows exist, and the lease gives them back with the rest."""
+    _RESULTS.take(_open_lease(), n, past_bound=True)
 
 
 @dataclass(slots=True, eq=False)
@@ -320,10 +411,12 @@ def budget_scope(
     deadline: float,
     credential_id: str = "",
     upstream: str = "",
+    declared: Mapping[str, Declared] | None = None,
 ) -> Iterator[upstream_draw.DrawScope]:
     """The upstream budget scope that the calls of a leg on `reg`, and the renewal of its
-    hits, draw in (`budget_prefix`): the `live` class as `principal`, waiting out one
-    refusal for `upstream_draw.LIVE_WAIT_S` at most and none past `deadline`."""
+    hits, draw in (`budget_prefix`): the `live` class as `principal`, at the limits an
+    admin declared for that budget (`declared`), waiting out one refusal for
+    `upstream_draw.LIVE_WAIT_S` at most and none past `deadline`."""
     credential, kind = budget_prefix(reg, credential_id=credential_id, upstream=upstream)
     with upstream_draw.scope(
         reg.org,
@@ -331,6 +424,7 @@ def budget_scope(
         credential_id=credential,
         upstream=kind,
         principal=principal,
+        declared=declared,
         deadline=deadline,
         max_wait_s=upstream_draw.LIVE_WAIT_S,
     ) as s:
@@ -374,15 +468,73 @@ async def run(legs: Sequence[Leg], deadline: float, reach: LiveReach) -> list[Le
     """Run `legs` for the caller `reach` names, until the monotonic instant `deadline`.
     The results follow the order of `legs`, and the request's record of live legs
     (`request_legs`) gains them. Raises nothing but the caller's own cancellation, which
-    cancels every leg first."""
-    return await _run(legs, deadline, reach, event="live.leg")
+    cancels every leg first. Their rows are held under the caller's result lease, or one
+    of their own given back on return."""
+    with result_lease():
+        return await _run(legs, deadline, reach, event="live.leg")
 
 
 async def run_service_legs(legs: Sequence[Leg], deadline: float) -> list[LegResult]:
     """`run` for Loom's own legs, under no caller's reach: audited as `live.service_run`,
     and kept out of the request's record, since their results never reach a caller
     unfiltered."""
-    return await _run(legs, deadline, _SERVICE_REACH, event="live.service_run")
+    with result_lease():
+        return await _run(legs, deadline, _SERVICE_REACH, event="live.service_run")
+
+
+async def run_service(
+    org: str,
+    namespace: str,
+    source_name: str,
+    operation: str,
+    params: Mapping[str, Any],
+    deadline: float,
+) -> LegResult:
+    """One call of an approved operation for Loom's own work (a probe, a link pass), by
+    name: under no caller's reach, through `run_service_legs`, and always from the
+    upstream. Parameters its declaration refuses read `refused` with the refusal's
+    reason, and an engine this build runs no operation of reads `unavailable:
+    registration_refused`; neither sends anything. Raises LookupError for a registration
+    or an approved operation that is not there."""
+    # Imported here: the engines' runners hold their rows under this module's leases.
+    from server.live.app import engines
+
+    reg = await registrations.head(org, namespace, source_name)
+    spec = await registrations.active_spec(reg) if reg is not None else None
+    op = spec.operations.get(operation) if spec is not None else None
+    if reg is None or op is None:
+        raise LookupError("no such approved live operation")
+    adapter = engines.adapter(reg.engine)
+    if adapter is None or adapter.runner is None:
+        # No leg: there is nothing to run it with.
+        return LegResult(
+            id=f"svc:{operation}",
+            namespace=reg.namespace,
+            registration_id=reg.source_id,
+            source_name=reg.source_name,
+            engine=reg.engine,
+            operation_id=op.id,
+            credential_mode=reg.credential_mode,
+            state="unavailable",
+            reason="registration_refused",
+            rows=0,
+            bytes=0,
+            locators=(),
+            stats=LegStats(elapsed_ms=0, upstream_calls=0),
+        )
+    bound = spec_domain.bind(op, params, utc_now(), limits=reg.limits)
+    leg = Leg(
+        id=f"svc:{operation}",
+        registration=reg,
+        kind="op",
+        runner=adapter.runner,
+        operation=op,
+        params=bound.values if isinstance(bound, spec_domain.Bound) else {},
+    )
+    if isinstance(bound, spec_domain.ParamRefusal):
+        return not_run(leg, "refused", bound.reason)
+    [result] = await run_service_legs([leg], deadline)
+    return result
 
 
 def not_run(leg: Leg, state: LegState, reason: str) -> LegResult:
@@ -556,7 +708,9 @@ async def _shared(
         with request_work.provider_wait():
             if shared is None:
                 metrics.record_live_cache(outcome="miss")
-                return (await asyncio.shield(_FLIGHTS.start(key, flight, max_age_s=bound))).result
+                led = await asyncio.shield(_FLIGHTS.start(key, flight, max_age_s=bound))
+                hold_result_bytes(led.result.bytes)
+                return led.result
             try:
                 async with asyncio.timeout_at(cut):
                     call = await asyncio.shield(shared)
@@ -566,6 +720,7 @@ async def _shared(
         if again or not _runs_on(call, cut):
             break
     metrics.record_live_cache(outcome="shared")
+    hold_result_bytes(call.result.bytes)
     return _reused(call.result, leg, started, from_cache=False)
 
 
@@ -594,7 +749,10 @@ async def _flight(
     left, is light enough that `_ENTRIES_MIN` of it fit the cache's bound and no call asked
     after it stored a result first."""
     asked_at = _cache_clock()
-    call = await _upstream(index, leg, deadline, reach, started)
+    # Its rows are its own while it runs: each leg that takes its result holds them
+    # after it (`hold_result_bytes`).
+    with result_lease(own=True):
+        call = await _upstream(index, leg, deadline, reach, started)
     left = fresh - (_cache_clock() - asked_at)
     if (
         call.result.state == "searched"
@@ -714,6 +872,7 @@ async def _attempt(leg: Leg, ctx: LegContext, breaker: SourceCircuit) -> _Outcom
             deadline=ctx.deadline,
             credential_id=leg.credential_id,
             upstream=leg.upstream,
+            declared=leg.declared,
         ) as budget,
     ):
         for attempt in (0, 1):
@@ -871,6 +1030,7 @@ def _ended(
         withheld={"unplaceable": unplaceable} if unplaceable > 0 else {},
         stats=stats,
         detail=detail or {},
+        as_of=answer.as_of if answer is not None else None,
     )
 
 

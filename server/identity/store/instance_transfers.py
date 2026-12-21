@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core import governance_journal
-from server.core.ch import own_write_reads
+from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.ch_params import chunks
 from server.core.ch_writes import encodable_row
 from server.core.datetimes import naive_utc_now
@@ -276,6 +276,27 @@ async def index_orgs(
         [{"org": o, "transfer_id": transfer_id, "expires_at": expires_at} for o in sorted(orgs)],
         settings=_SYNC,
     )
+
+
+async def indexed_orgs(
+    transfer_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, set[str]]:
+    """The orgs the index names for each of the transfers; one it names no org for has no
+    entry. Sequential: a row was written, or deleted by an erasure, on any replica. A
+    decision read: a reconcile after a Postgres restore ends a transfer by what it
+    answers. The ids go in parts that each fit a form field."""
+    ch = ch or _default_client()
+    named: dict[str, set[str]] = {}
+    with sequential_reads(), decision_reads():
+        for some in chunks(sorted(transfer_ids)):
+            rows = await ch.query_all(
+                f"SELECT DISTINCT transfer_id, org FROM {ORGS} "
+                "WHERE transfer_id IN {ids:Array(String)}",
+                params={"ids": some},
+            )
+            for r in rows:
+                named.setdefault(str(r["transfer_id"]), set()).add(str(r["org"]))
+    return named
 
 
 async def drop_parts(transfer_id: str, *, ch: _CHClient | None = None) -> None:

@@ -42,6 +42,7 @@ import os
 import shlex
 import sys
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -61,6 +62,17 @@ FAILURES = (LoomError, httpx.HTTPError, ValueError, OSError, SessionProtectionUn
 # The options that select a server, an org and a stored session, with the name each has
 # on the parsed arguments.
 _SESSION_OPTIONS = (("--org", "org"), ("--server", "server"), ("--profile", "profile"))
+
+
+def utc_minute(value: object) -> str:
+    """A time of an answer as `2026-12-13 15:05 UTC`; a value that reads as no time, as
+    it is, on one line."""
+    try:
+        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return _escaped(value)
+    at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
+    return at.strftime("%Y-%m-%d %H:%M UTC")
 
 
 def option(flag: str, value: str) -> list[str]:

@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
-import hashlib
 import json
 import logging
 import time
@@ -23,6 +22,7 @@ from server.core.ch import write_limit_s
 from server.core.ch_errors import MEMORY_LIMIT_EXCEEDED_CODE, error_code
 from server.core.ch_names import split_table
 from server.core.datetimes import as_aware_utc, to_naive_utc
+from server.core.hashing import sha256_text
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.held_scope import DocFilter, Kind
 from server.erasure.store.predicates import NS_EQ, NS_IN
@@ -137,6 +137,31 @@ def recorded_at() -> datetime:
     return to_naive_utc(recorded())
 
 
+# When the completed erasure a reconcile runs again completed. An erasure covers what its
+# user wrote by its completion: a step that would rewrite what the same user wrote in a
+# later second leaves it. A saga names none.
+_COMPLETED: contextvars.ContextVar[datetime | None] = contextvars.ContextVar(
+    "loom_erasure_completed", default=None
+)
+
+
+@contextlib.contextmanager
+def completed_scope(at: datetime) -> Iterator[None]:
+    """Inside the block, `completed()` is the second of `at`: when the erasure a replay
+    runs again completed, as its ledger row holds it."""
+    token = _COMPLETED.set(as_aware_utc(at).replace(microsecond=0))
+    try:
+        yield
+    finally:
+        _COMPLETED.reset(token)
+
+
+def completed() -> datetime | None:
+    """The second the erasure a replay runs again completed in; None in a saga, whose
+    steps bound nothing by it."""
+    return _COMPLETED.get()
+
+
 # The document tables an erasure's document steps change, by how a legal hold's filter
 # names their rows (server/erasure/domain/held_scope.py). Every census table with a
 # `source_uri` column is here or in DOC_FILTER_EXEMPT (tests/unit/test_doc_filter_coverage.py).
@@ -155,6 +180,7 @@ DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.document_link_targets": "doc",
     "loom.datasets": "doc",
     "loom.dataset_rows": "doc",
+    "loom.knowledge_held_items": "doc",
     "loom.discussion_turns": "doc",
     # An agent's proposed edit of a document: a held document keeps its drafts too.
     "loom.document_drafts": "doc",
@@ -218,13 +244,18 @@ def mutation_tag(
     `mutation`/`where` or in the values bound to them (its slices); two steps may submit
     the same statement, and the step keeps their tags apart. Without a saga in context
     the tag is unique per call."""
-    saga = _SAGA_ID.get()
-    if not saga:
+    prefix = _saga_tags()
+    if not prefix:
         return f"erasure:{uuid.uuid4().hex}"
     bound = json.dumps(params or {}, sort_keys=True, default=str)
     statement = f"{_STEP.get()}\n{table}\n{mutation}\n{where}\n{bound}"
-    digest = hashlib.sha1(statement.encode()).hexdigest()[:12]
-    return f"erasure:{saga}:{digest}"
+    return f"{prefix}{sha256_text(statement)}"
+
+
+def _saga_tags() -> str:
+    """What the tag of every mutation of the running saga begins with ("" outside one)."""
+    saga = _SAGA_ID.get()
+    return f"erasure:{saga}:" if saga else ""
 
 
 def _mutation_sql(*, pending_only: bool, since: bool = False) -> str:
@@ -271,6 +302,23 @@ async def find_pending_mutation(
     ch = ch or _default_client()
     rows = await ch.query_all(_mutation_sql(pending_only=True), params=_mutation_params(table, tag))
     return cast("MutationRow", dict(rows[0])) if rows else None
+
+
+async def wait_for_saga_mutations(
+    table: str, *, ch: _CHClient | None = None, wait_s: float | None = None
+) -> None:
+    """Wait until the running saga has no command pending on `table`, under whichever
+    step name it was sent; nothing outside a saga or with none pending. For a step whose
+    runs name their commands apart, before a run sends its first: no run finds another's
+    command by its own tag, so this is how a run waits on the command of the run before
+    it, as `_submit_and_wait` does for a tag both runs share. One that keeps failing
+    fails the run with its reason (MutationFailed), and one that is slow is not sent
+    again behind itself. Every poll reads the pending commands alone: the saga's tags
+    also match the commands it finished on the table, and a finished one created in
+    the pending command's second may be the newest listed."""
+    tags = _saga_tags()
+    if tags:
+        await wait_for_mutation(table, tags, ch=ch, wait_s=wait_s, pending_only=True)
 
 
 async def _submit_and_wait(
@@ -477,8 +525,12 @@ async def wait_for_mutation(
     *,
     ch: _CHClient | None = None,
     wait_s: float | None = None,
+    pending_only: bool = False,
 ) -> MutationRow | None:
-    """Poll system.mutations until the command carrying `tag` is done."""
+    """Poll system.mutations until the command carrying `tag` is done. With
+    `pending_only` every poll reads the pending commands alone, and the wait ends at the
+    first that lists none, the first poll too: for a tag several commands carry (a
+    saga's prefix), where the newest command listed may be a finished one."""
     ch = ch or _default_client()
     budget = float(settings.erasure_mutation_wait_s if wait_s is None else wait_s)
     started = time.monotonic()
@@ -490,11 +542,13 @@ async def wait_for_mutation(
     last_reason = ""
     while True:
         rows = await ch.query_all(
-            _mutation_sql(pending_only=False), params=_mutation_params(table, tag)
+            _mutation_sql(pending_only=pending_only), params=_mutation_params(table, tag)
         )
         row = rows[0] if rows else None
         elapsed = time.monotonic() - started
         if row is None:
+            if pending_only:  # none was pending, or the last one is done
+                return None
             if seen or elapsed >= _MUTATION_FIRST_SEEN_GRACE_S:
                 if not seen:
                     log.warning(
@@ -506,6 +560,13 @@ async def wait_for_mutation(
                     )
                 return None
         else:
+            if pending_only and not seen:
+                log.info(
+                    "erasure: mutation %s on %s is still pending (parts_to_do=%s); waiting for it",
+                    row.get("mutation_id"),
+                    table,
+                    row.get("parts_to_do"),
+                )
             seen = True
             if int(row.get("is_done") or 0):
                 return cast("MutationRow", dict(row))

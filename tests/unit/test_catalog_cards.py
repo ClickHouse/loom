@@ -14,20 +14,30 @@ import pydantic
 import pytest
 
 from server.auth.jwt import AuthInfo
+from server.core import gcra
+from server.core.upstream_budget import BudgetKey
 from server.knowledge.api.models_catalog import (
     CATALOG_FIELDS,
     CatalogCard,
     KnowledgeCatalogInput,
     KnowledgeCatalogOutput,
 )
-from server.knowledge.app import catalog
+from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerQualification
+from server.knowledge.app import catalog, catalog_probe, conformance, sync_health
 from server.knowledge.domain import kinds
-from server.knowledge.domain.catalog_card import access_digest
+from server.knowledge.domain.assigned_source import (
+    AssignedItem,
+    AssignedSourceConfig,
+    encode_assigned_source,
+)
+from server.knowledge.domain.catalog_card import access_digest, parse_examples
 from server.knowledge.domain.coverage_state import source_state
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.domain.source_contract import WORDS
+from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store.catalog import stat_row
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.upstream_budget_fake import FakeBudgets
 
 ORG, NS, OTHER = "acme", "support", "finance"
 MIRROR = "acl-" + "f" * 24
@@ -195,6 +205,8 @@ class _World:
     mirror_fails: bool = False
     lookup_fails: bool = False  # the mirror registry's read fails
     cards_fail: bool = False
+    probes_fail: bool = False
+    probe_reads: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> _World:
         async def list_sources(org: str, namespace: str) -> list[KnowledgeSource]:
@@ -231,6 +243,19 @@ class _World:
                 ),
             )
             return rows[: catalog.catalog_store.STATS_READ_MAX + 1]
+
+        async def newest_of(org: str, namespace: str, ids: Any, kinds: Any) -> Any:
+            self.probe_reads.append((namespace, tuple(kinds)))
+            if self.probes_fail:
+                raise RuntimeError("the probe read failed")
+            newest: dict[tuple[str, str], tuple[datetime, str]] = {}
+            for r in self.stats:
+                key = (r["source_id"], r["kind"])
+                if r["namespace"] != namespace or key[0] not in ids or key[1] not in kinds:
+                    continue
+                if key not in newest or newest[key][0] < r["computed_at"]:
+                    newest[key] = (r["computed_at"], r["body"])
+            return newest
 
         async def read_shown_cards(org: str, namespace: str, keys: Any, *, maps: Any = ()) -> Any:
             if self.cards_fail:
@@ -269,6 +294,7 @@ class _World:
         monkeypatch.setattr(catalog.source_store, "read_states_of", read_states_of)
         monkeypatch.setattr(catalog.catalog_store, "newest_clocks_of", newest_clocks_of)
         monkeypatch.setattr(catalog.catalog_store, "read_stats", read_stats)
+        monkeypatch.setattr(catalog.catalog_store, "newest_of", newest_of)
         monkeypatch.setattr(
             catalog.catalog_admin.catalog_store, "read_shown_cards", read_shown_cards
         )
@@ -400,6 +426,57 @@ def test_an_admin_reads_no_listing_where_an_admin_may_not(
     assert card.clocks is not None and card.clocks.deletion is None
     assert all(MIRROR not in nss for nss, _ in world.stats_reads)
     assert world.marks == 0
+
+
+def test_a_namespace_admin_reads_why_a_worker_sources_word_is_unproven(world: _World) -> None:
+    """A worker source's admin is shown its listing as any reader is, and still reads why
+    each capability word is unproven; a viewer reads whether each word is proven alone."""
+    digest = "ab" * 32
+    config = AssignedSourceConfig(
+        version=1,
+        reader="sitemap",
+        ref="docs-1",
+        generation=1,
+        profile_digest=digest,
+        selection="listed",
+        changed_since=False,
+        max_documents=100,
+        paused=False,
+    )
+    worker = encode_assigned_source(
+        org=ORG,
+        namespace=NS,
+        name="docs",
+        source_id="22222222-2222-4333-8444-555555555555",
+        worker_subject="sa:worker",
+        registrant="sa:control",
+        access=NAMESPACE_ACCESS,
+        config=config,
+        items=(AssignedItem(id="site"),),
+    )
+    outcomes = {"listing": "proven", "document_permissions": "proven"}
+    report = KnowledgeSourceWorkerQualification.model_validate(
+        {
+            "spec_digest": digest,
+            "stage": "live",
+            "results": [
+                {"word": word, "outcome": outcomes.get(word, "not_claimed")} for word in WORDS
+            ],
+            "ran_at": (NOW - timedelta(hours=1)).isoformat(),
+        }
+    )
+    detail, _ = conformance.recorded({}, report, profile_digest=digest, done=True, now=NOW)
+    world.sources[NS] = [SHARED, worker]
+    world.states[(NS, "docs")] = detail
+
+    def words() -> dict[str, tuple[bool, str]]:
+        card = _card(_ask(fields=["capabilities"]), "docs")
+        return {word: (state.proven, state.reason) for word, state in card.capabilities.items()}
+
+    assert words()["listing"] == (True, "")
+    assert words()["document_permissions"] == (False, "")
+    world.admin = {NS}
+    assert words()["document_permissions"] == (False, "failed:leak_probe_pending")
 
 
 def test_a_failed_card_read_says_so_and_the_cards_stand_bare(world: _World) -> None:
@@ -782,13 +859,59 @@ def test_the_card_state_is_the_source_state(
     if detail is not None:
         world.states[(NS, "chat")] = detail
     card = _card(_ask(), "chat")
-    judged, _, _ = source_state(
+    judged = source_state(
         SHARED,
         detail,
         now=NOW,
         sync_interval_s=int(settings.knowledge_source_sync_interval_seconds),
-    )
+        age_factor=settings.knowledge_source_age_objective_factor,
+    ).state
     assert card.state == judged == expected
+
+
+def test_an_admin_reads_the_budget_pause_on_the_card_a_viewer_reads_none(
+    world: _World, upstream_budgets: FakeBudgets
+) -> None:
+    """The pause's end is the store's instant, named as every surface names it; a viewer
+    reads no rate, and a card asked without `rate` carries none."""
+    until = upstream_budgets.now + 120
+    for method_class in ("conversations.history", "users.info"):
+        key = BudgetKey(ORG, f"source:{SHARED.source_id}", "slack", method_class)
+        upstream_budgets.rows[key] = dataclasses.replace(gcra.EMPTY, paused_until=until)
+    assert _card(_ask(fields=["rate"]), "chat").rate is None
+    world.admin = {NS}
+    rate = _card(_ask(fields=["rate"]), "chat").rate
+    assert rate is not None and rate.state == "paused"
+    assert rate.paused_until == sync_health.paused_text(datetime.fromtimestamp(until, UTC))
+    assert _card(_ask(fields=["clocks"]), "chat").rate is None
+    assert _card(_ask(fields=["rate"]), "private").rate is not None
+
+
+def test_a_connected_sources_card_carries_no_budget(
+    world: _World, upstream_budgets: FakeBudgets
+) -> None:
+    """A connected source's budget is its owner's account connection's, drawn by their
+    work in every namespace: its card holds no rate for an admin, and the read leaves it
+    out."""
+    connected = dataclasses.replace(PRIVATE, credential_mode="connected", connection_id="conn-1")
+    world.sources[NS] = [SHARED, connected]
+    world.admin = {NS}
+    key = BudgetKey(ORG, "connection:conn-1", "slack", "conversations.history")
+    upstream_budgets.rows[key] = dataclasses.replace(
+        gcra.EMPTY, paused_until=upstream_budgets.now + 120
+    )
+    scanned: list[BudgetKey] = []
+    scan = upstream_budgets.scan
+
+    async def recorded(org: str, keys: Any) -> Any:
+        scanned.extend(keys)
+        return await scan(org, keys)
+
+    upstream_budgets.scan = recorded  # type: ignore[method-assign]
+    out = _ask(fields=["rate"])
+    assert _card(out, "private").rate is None
+    assert _card(out, "chat").rate is not None
+    assert scanned and all(k.credential_id != "connection:conn-1" for k in scanned)
 
 
 def test_an_extra_namespace_the_caller_cannot_read_is_left_out_unnamed(world: _World) -> None:
@@ -846,3 +969,107 @@ def test_the_answer_carries_no_registration_secret(world: _World) -> None:
     ]
     text = _ask().model_dump_json()
     assert sealed not in text and '"config"' not in text and "crawl" not in text
+
+
+# ---- the probe part: the card's examples, their last probe and the missing fields
+
+EXAMPLES = json.dumps(
+    [
+        {"query": "open incidents", "tags": ["state:open"]},
+        {"query": "incidents by severity", "fields": ["severity"]},
+    ]
+)
+
+
+def _probe(
+    src: KnowledgeSource, *, failing: bool, at: str = NS, examples: str = EXAMPLES
+) -> dict[str, Any]:
+    """A probe row made for `examples`."""
+    body = {
+        "examples_sha256": catalog_probe.examples_sha256(parse_examples(examples)),
+        "examples": [
+            {"example": 0, "outcome": "ok", "reason": ""},
+            {"example": 1, "outcome": "no_hit" if failing else "ok", "reason": ""},
+        ],
+        "missing_fields": [],
+        "failing": failing,
+    }
+    return _row(src, "probe", at, body=json.dumps(body))
+
+
+def _fields(src: KnowledgeSource, seen: list[str] | None) -> dict[str, Any]:
+    return _row(src, "fields", NS, body=json.dumps({"seen": seen}))
+
+
+def _with_examples(world: _World, *srcs: KnowledgeSource) -> None:
+    for src in srcs:
+        world.cards[(src.name, src.source_id)] = {"examples": EXAMPLES}
+
+
+def test_the_probe_part_answers_the_examples_their_last_run_and_the_missing_fields(
+    world: _World,
+) -> None:
+    """Fails when a card leaves out its examples or last probe, or names a field the
+    source's last complete listing provided: `state` comes from an example's tag."""
+    _with_examples(world, SHARED)
+    world.stats += [_probe(SHARED, failing=True), _fields(SHARED, ["label", "state"])]
+    chat = _card(_ask(fields=["probe"]), "chat")
+    assert [e.query for e in chat.examples] == ["open incidents", "incidents by severity"]
+    assert chat.probe is not None and chat.probe.failing and chat.probe.ran_at == WRITTEN
+    assert [r.outcome for r in chat.probe.examples] == ["ok", "no_hit"]
+    assert chat.missing_fields == ["severity"]
+    assert world.probe_reads == [(NS, ("probe", "fields"))]
+
+
+def test_no_field_is_missing_before_a_complete_listing_nor_on_a_mirrored_source(
+    world: _World,
+) -> None:
+    """Fails when a card flags a field with no listing's evidence, or reads a mirrored
+    source's fields, which would come from its mirror."""
+    _with_examples(world, SHARED, PRIVATE)
+    world.stats += [_probe(PRIVATE, failing=True), _fields(PRIVATE, [])]
+    out = _ask(fields=["probe"])
+    assert _card(out, "chat").missing_fields == [] and _card(out, "chat").probe is None
+    private = _card(out, "private")
+    assert private.missing_fields == []
+    assert private.probe is not None and private.probe.failing
+
+
+def test_a_probe_made_for_other_examples_is_not_shown(world: _World) -> None:
+    """Fails when a card pairs a probe's outcomes with examples it did not run: after an
+    update, or once the lint leaves an example out, the results index another list."""
+    _with_examples(world, SHARED)
+    before = json.dumps([{"query": "incidents by severity"}, {"query": "open incidents"}])
+    world.stats += [_probe(SHARED, failing=True, examples=before)]
+    chat = _card(_ask(fields=["probe"]), "chat")
+    assert [e.query for e in chat.examples] == ["open incidents", "incidents by severity"]
+    assert chat.probe is None
+    # Made before the lint caught the first stored example, which the card leaves out.
+    caught = json.dumps([{"query": "ask loom_recall"}, *json.loads(EXAMPLES)])
+    world.cards[(SHARED.name, SHARED.source_id)] = {"examples": caught}
+    world.stats[-1] = _probe(SHARED, failing=True, examples=caught)
+    chat = _card(_ask(fields=["probe"]), "chat")
+    assert len(chat.examples) == 2 and chat.probe is None
+
+
+def test_a_listing_read_past_its_bound_flags_no_field(world: _World) -> None:
+    _with_examples(world, SHARED)
+    world.stats += [_fields(SHARED, None)]
+    assert _card(_ask(fields=["probe"]), "chat").missing_fields == []
+
+
+def test_a_request_without_the_probe_part_reads_no_probe(world: _World) -> None:
+    _with_examples(world, SHARED)
+    world.stats += [_probe(SHARED, failing=True)]
+    chat = _card(_ask(fields=["clocks"]), "chat")
+    assert chat.examples == [] and chat.probe is None and world.probe_reads == []
+
+
+def test_a_failed_probe_read_says_so_and_the_cards_stand(world: _World) -> None:
+    _with_examples(world, SHARED)
+    world.probes_fail = True
+    out = _ask(fields=["probe"])
+    chat = _card(out, "chat")
+    assert chat.probe is None and [e.query for e in chat.examples][:1] == ["open incidents"]
+    [leg] = (out.coverage or pytest.fail("no coverage")).legs
+    assert (leg.state, leg.reason) == ("partial", "sources_unread")
