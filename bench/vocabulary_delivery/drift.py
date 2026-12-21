@@ -58,11 +58,11 @@ def ref_of(loom: Loom, namespace: str, name: str) -> dict[str, Any]:
     return {}
 
 
-def members_listed(ref: Mapping[str, Any], names: Sequence[str]) -> bool:
-    """Whether each of `names` is in the members the stale ref lists at its confirmed
+def members_missing(ref: Mapping[str, Any], names: Sequence[str]) -> tuple[str, ...]:
+    """The names of `names` not in the members the stale ref lists at its confirmed
     commit."""
     before = "\n".join(str(m) for m in ref.get("members_before") or [])
-    return all(n in before for n in names)
+    return tuple(n for n in names if n not in before)
 
 
 def run(
@@ -75,13 +75,18 @@ def run(
     code_namespace: str,
     index: Callable[[], None] | None = None,
 ) -> list[DriftStep]:
-    """Every case's steps, each read after the worker's pass over its commit."""
+    """Every case's steps, each read after the worker's pass over its commit. A step that
+    fails, a wait that times out included, is recorded with its error; a fixture edit
+    that does not apply (SystemExit) ends the lane."""
     index = index or (lambda: backfill(loom.org, code_namespace))
     out = []
+    registered = ""
     for step in planned_steps(cases):
         name = entry_name(step.case)
         try:
-            if step.case == name or step.case.endswith("#1"):
+            # A case's entry is registered at its first step, whatever that step's number.
+            if name != registered:
+                registered = name
                 register(loom, namespace, name, f"{repo_name}:{step.ref}")
                 settled(loom, namespace, name)
             if step.confirm_before:
@@ -114,7 +119,7 @@ def settled(loom: Loom, namespace: str, name: str, *, timeout_s: float = 60) -> 
     deadline = time.monotonic() + timeout_s
     while ref_of(loom, namespace, name).get("state", "pending") == "pending":
         if time.monotonic() > deadline:
-            raise SystemExit(f"{name}: its ref stayed pending for {timeout_s:.0f} s")
+            raise TimeoutError(f"{name}: its ref stayed pending for {timeout_s:.0f} s")
         time.sleep(1)
 
 
@@ -153,7 +158,7 @@ def _step(
         lane=step.lane,
         expect=step.expect,
         state=str(ref.get("state", "")),
-        members_ok=members_listed(ref, step.members_before) if step.members_before else True,
+        members_missing=members_missing(ref, step.members_before),
         listed=tuple(str(m) for m in ref.get("members_before") or ()),
         after_confirm=step.after_confirm,
     )

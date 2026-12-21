@@ -1,23 +1,31 @@
 """bench/vocabulary_delivery: the fixture's shapes, the arms' order and serving, the dry tier
-end to end, each gate failing on its case, the plugin driver over a fake server, and the
-erasure of a live run's namespaces."""
+end to end, each gate failing on its case, the server client's pack comparison and
+registrations over a mock transport, the drift lane over a fake server and a temporary
+repository, the paid arm over a fake provider, the plugin driver over a fake server, and
+the erasure of a live run's namespaces over a fake client."""
 
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
+import math
+import re
 import shutil
+import subprocess
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
+from bench.design_rationale.llm import Reply
 from bench.vocabulary_delivery import __main__ as cli
-from bench.vocabulary_delivery import arms, scoring
+from bench.vocabulary_delivery import agent, arms, drift, live, scoring
 from bench.vocabulary_delivery.arms import Served, load_fixture
-from bench.vocabulary_delivery.live import PluginDriver
+from bench.vocabulary_delivery.live import Loom, PluginDriver, git, pack_label
 from bench.vocabulary_delivery.scoring import DriftStep, Event, HookCost, PackPair, Session
 from server.core.naming import fits_namespace
 from server.identity.domain.vocabulary_render import shown_tokens
@@ -163,10 +171,15 @@ def test_serve_runs_every_arm_and_gives_matched_the_tokens_on_spent() -> None:
     on = {(e.repeat, e.key): shown_tokens(e.vocabulary) for e in served.events if e.arm == "on"}
     matched = [p for p in driver.prompts if p["start"].startswith("matched")]
     assert any(on[_key(p["session"])] for p in matched)
+    per_memory = arms.memory_tokens(FIXTURE.memories)
     for p in matched:
         extra = on[_key(p["session"])]
         assert p["budget"] == arms.RECALL_BUDGET + extra
         assert p["max_chars"] == arms.RECALL_MAX_CHARS + 4 * extra
+        # The memories the added tokens fit, so top_k does not stop the recall first.
+        assert p["top_k_extra"] == math.ceil(extra / per_memory)
+    assert any(p["top_k_extra"] for p in matched)
+    assert not any(p["top_k_extra"] for p in driver.prompts if not p["start"].startswith("matched"))
     dump = [e for e in served.events if e.arm == "dump"]
     assert all(e.vocabulary.endswith("- a line\n- another line") for e in dump)
     assert [s.index for s in served.sessions if s.arm == "on"] == ["Team vocabulary\ncustomer"] * 2
@@ -293,10 +306,6 @@ def _add(served: Served, event: Event) -> Served:
     return Served([*served.events, event], served.sessions)
 
 
-def _long(n: int) -> str:
-    return "Team vocabulary\nlead\n" + "\n".join(f"- {'word ' * n}" for _ in range(1))
-
-
 def _fail_pack(r: Results) -> Results:
     served, pairs, cost, steps = r
     p = pairs[0]
@@ -332,6 +341,17 @@ def _fail_file_line(r: Results) -> Results:
     served, *rest = r
     big = "Team vocabulary\nlead\n- " + "z" * 820
     return (_add(served, replace(_on_event(served, "file_read"), file_vocabulary=big)), *rest)  # type: ignore[return-value]
+
+
+def _fail_file_median(r: Results) -> Results:
+    """More reads of three 90-token lines (each under the line limit) than the run has
+    file lines, so the median line is 90 tokens."""
+    served, *rest = r
+    lines = sum(len(scoring.block_lines(e.file_vocabulary)) for e in served.events)
+    wide = "Team vocabulary\nlead\n" + "\n".join(f"- {c * 360}" for c in "xyz")
+    read = replace(_on_event(served, "file_read"), file_vocabulary=wide)
+    events = [*served.events, *[read] * (lines // 3 + 1)]
+    return (Served(events, served.sessions), *rest)  # type: ignore[return-value]
 
 
 def _fail_reached(r: Results) -> Results:
@@ -375,6 +395,19 @@ def _fail_drift_lane(r: Results) -> Results:
     return served, pairs, cost, flipped
 
 
+def _fail_drift_recall(r: Results) -> Results:
+    served, pairs, cost, steps = r
+    unflagged = [replace(s, state="current") if s.expect == "renamed" else s for s in steps]
+    return served, pairs, cost, unflagged
+
+
+def _fail_drift_members(r: Results) -> Results:
+    served, pairs, cost, steps = r
+    at = next(i for i, s in enumerate(steps) if s.flagged)
+    wrong = replace(steps[at], members_missing=("RenewsAt",))
+    return served, pairs, cost, [*steps[:at], wrong, *steps[at + 1 :]]
+
+
 def _fail_confirm(r: Results) -> Results:
     served, pairs, cost, steps = r
     flipped = [
@@ -392,11 +425,14 @@ def _fail_confirm(r: Results) -> Results:
         (_fail_prompt, "prompt budget"),
         (_fail_file_lines, "file budget"),
         (_fail_file_line, "file budget"),
+        (_fail_file_median, "file budget"),
         (_fail_reached, "reached"),
         (_fail_reached_off, "reached"),
         (_fail_oversized, "oversized requests"),
         (_fail_cost, "hook cost"),
         (_fail_drift_lane, "drift"),
+        (_fail_drift_recall, "drift"),
+        (_fail_drift_members, "drift"),
         (_fail_confirm, "drift"),
     ],
 )
@@ -427,14 +463,20 @@ def test_a_confirm_case_reflagged_fails_even_within_the_lane_precision() -> None
     assert gate.receipts == ("go-confirm#3: flagged changed after its confirm",)
 
 
-def test_a_flag_whose_members_are_wrong_is_no_hit() -> None:
+def test_a_flag_whose_members_are_wrong_scores_as_a_flag_and_fails_on_its_own_receipt() -> None:
     steps = [
-        DriftStep("a#4", "python", "changed", "changed", members_ok=False),
+        DriftStep("a#4", "python", "changed", "changed", members_missing=("RenewsAt",)),
         DriftStep("b", "python", "missing", "missing"),
     ]
     scores = scoring.drift_scores(steps)["python"]
-    assert scores["precision"] == 0.5
-    assert scores["recall"] == {"changed": 0.0, "missing": 1.0}
+    # Precision and recall read whether a step was flagged, not the members it listed.
+    assert scores["precision"] == 1.0
+    assert scores["recall"] == {"changed": 1.0, "missing": 1.0}
+    assert scores["false_positives"] == []
+    assert scores["members_missing"] == {"a#4": ["RenewsAt"]}
+    gate = scoring.gate_drift(steps)
+    assert not gate.passed
+    assert gate.receipts == ("a#4: members_before missing ['RenewsAt'], listed []",)
 
 
 def test_the_drift_plan_scores_each_step_of_a_confirm_case() -> None:
@@ -460,6 +502,382 @@ def test_the_paid_arm_plans_without_a_server(capsys: pytest.CaptureFixture[str])
     assert plan["answers"] == 2 * 3 * with_terms
     assert plan["calls"] == 2 * plan["answers"]
     assert plan["worst_usd"] > 0
+
+
+# --- the server client ------------------------------------------------------------------------
+
+NAMES = arms.namespace_names("a1b2c3")
+STARTUP = {
+    "org": "o",
+    "namespace": NAMES["off"],
+    "agent": "bench",
+    "mode": "startup",
+    "session_id": "off-0",
+    "token_budget": 1200,
+    "vocabulary_manifest": True,
+}
+RECALL = {
+    "org": "o",
+    "namespace": NAMES["off"],
+    "agent": "bench",
+    "mode": "task",
+    "session_id": "off-0-d01-as-answered",
+    "query": "q",
+    "include_vocabulary": True,
+    "vocabulary_seen": ["entity_type/customer"],
+    "vocabulary_query": "the prompt",
+}
+VOCABULARY_FIELDS = {
+    "include_vocabulary",
+    "vocabulary_seen",
+    "vocabulary_query",
+    "vocabulary_manifest",
+}
+
+
+def _loom(handler: Callable[[httpx.Request], httpx.Response]) -> Loom:
+    return Loom(httpx.Client(transport=httpx.MockTransport(handler)), "http://loom.test", "t", "o")
+
+
+def _pack_server(
+    sent: list[dict[str, Any]], *, odd: str = "", failing: str = ""
+) -> Callable[[httpx.Request], httpx.Response]:
+    """A pack that names its namespace; `odd`'s answer ends one byte longer, `failing`'s
+    is refused."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        role = next(r for r, n in NAMES.items() if n == body["namespace"])
+        if role == failing:
+            return httpx.Response(400, json={"detail": "refused"})
+        rendered = f"<memories>\n- a row of {body['namespace']}{'.' if role == odd else ''}\n"
+        return httpx.Response(200, json={"rendered": rendered, "namespace": body["namespace"]})
+
+    return handler
+
+
+def test_each_off_pack_is_sent_to_none_without_its_vocabulary_fields_and_to_bare_as_is() -> None:
+    sent: list[dict[str, Any]] = []
+    loom = _loom(_pack_server(sent))
+    call = loom.comparing(NAMES, pack_label)
+    for body in (STARTUP, RECALL):
+        assert call("context.pack", dict(body))["namespace"] == NAMES["off"]
+    assert len(sent) == 6
+    for body, (off, none, bare) in zip((STARTUP, RECALL), (sent[:3], sent[3:]), strict=True):
+        assert off == body
+        stripped = {k: v for k, v in body.items() if k not in VOCABULARY_FIELDS}
+        assert none == {**stripped, "namespace": NAMES["none"]}
+        assert bare == {**body, "namespace": NAMES["bare"]}
+    assert [(p.label, p.reference) for p in loom.pairs] == [
+        ("off startup off-0", "none"),
+        ("off startup off-0", "bare"),
+        ("off recall off-0-d01-as-answered", "none"),
+        ("off recall off-0-d01-as-answered", "bare"),
+    ]
+    # Each side's own namespace is written as the placeholder, so the texts are equal.
+    for p in loom.pairs:
+        assert p.off_rendered == p.ref_rendered == "<memories>\n- a row of {namespace}\n"
+        assert p.off_json == p.ref_json and NAMES["off"] not in p.off_json
+    assert scoring.gate_pack(loom.pairs).passed
+
+
+@pytest.mark.parametrize(
+    ("odd", "failing", "receipt"),
+    [
+        ("bare", "", r"vs bare: rendered differs at byte \d+, in memories$"),
+        ("", "none", r"vs none: not compared, none: 400 Bad Request"),
+        ("", "off", r"vs (none|bare): not compared, off: 400 Bad Request"),
+    ],
+)
+def test_a_pack_that_differs_or_was_not_compared_fails_the_gate(
+    odd: str, failing: str, receipt: str
+) -> None:
+    loom = _loom(_pack_server([], odd=odd, failing=failing))
+    call = loom.comparing(NAMES, pack_label)
+    for body in (STARTUP, RECALL):
+        call("context.pack", dict(body))
+    gate = scoring.gate_pack(loom.pairs)
+    assert not gate.passed
+    assert len(gate.receipts) == (4 if failing == "off" else 2)
+    assert all(re.search(receipt, r) for r in gate.receipts), gate.receipts
+    assert len(loom.errors) == (2 if failing else 0)
+
+
+def test_bare_registers_each_entry_with_its_notes_and_refs_before_clearing_them() -> None:
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={})
+
+    loom = _loom(handler)
+    loom.register_vocabulary(NAMES["on"], FIXTURE, "r")
+    loom.register_vocabulary(NAMES["bare"], FIXTURE, "r", bare=True)
+    assert {path for path, _ in sent} == {"/v1/namespace.register_ontology"}
+    n = len(FIXTURE.entries)
+    bodies = [b for _, b in sent]
+    on, noted, cleared = bodies[:n], bodies[n : 2 * n], bodies[2 * n :]
+    # The bare namespace's first version of each entry is the noted one `on` holds, so the
+    # presence read sees entries that once had notes and refs.
+    assert noted == [{**b, "namespace": NAMES["bare"]} for b in on]
+    assert [b["usage_notes"] for b in noted] == [e["usage_notes"] for e in FIXTURE.entries]
+    assert [b["name"] for b in cleared] == [e["name"] for e in FIXTURE.entries]
+    assert all(b["usage_notes"] == "" and b["code_refs"] == [] for b in cleared)
+    with_refs = [e for e in FIXTURE.entries if e["code_refs"]]
+    assert with_refs
+    assert loom.with_refs == {(NAMES["on"], e["kind"], e["name"]) for e in with_refs}
+    sent.clear()
+    loom.release_refs()
+    assert sorted(b["name"] for _, b in sent) == sorted(e["name"] for e in with_refs)
+    assert all(b["code_refs"] == [] for _, b in sent)
+    assert loom.with_refs == set()
+
+
+def test_a_failed_backfill_says_why(monkeypatch: pytest.MonkeyPatch) -> None:
+    stderr = "".join(f"line {i}\n" for i in range(8)) + "error: no repository in org bench\n"
+
+    def run(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 2, "", stderr)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(RuntimeError) as e:
+        live.backfill("bench", "code-vocab-bench")
+    assert str(e.value) == (
+        "loom code backfill exited 2: line 4\nline 5\nline 6\nline 7\n"
+        "error: no repository in org bench"
+    )
+
+
+def test_the_fixture_repository_ignores_the_users_git_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = tmp_path / "gitconfig"
+    config.write_text("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    head = live.prepare_repo(FIXTURE.repo, tmp_path / "repo")
+    assert git(tmp_path / "repo", "rev-parse", "HEAD") == head
+
+
+# --- the drift lane -------------------------------------------------------------------------------
+
+
+class DriftLoom:
+    """The drift lane's server: a ref reads the state `states` names for the head commit's
+    case, and the refs worker never checks a commit named in `stale`. `log` keeps each
+    registration and confirm with the head commit's subject at the time."""
+
+    org = "o"
+
+    def __init__(self, repo: Path, states: dict[str, str], stale: set[str]) -> None:
+        self.repo = repo
+        self.states = states
+        self.stale = stale
+        self.log: list[tuple[str, str, str]] = []
+
+    def subject(self) -> str:
+        return git(self.repo, "log", "-1", "--format=%s")
+
+    def register(self, body: dict[str, Any]) -> None:
+        self.log.append(("register", body["name"], self.subject()))
+
+    def post(self, op: str, body: dict[str, Any]) -> Any:
+        subject = self.subject()
+        if op == "code.index_status":
+            head = "behind" if subject in self.stale else git(self.repo, "rev-parse", "HEAD")
+            return {"state": {"ontology_refs_checked": {"value": head}}}
+        if op == "namespace.confirm_ontology":
+            self.log.append(("confirm", body["name"], subject))
+            return {}
+        assert op == "namespace.list_ontology"
+        name = body["names"][0]
+        state = self.states.get(subject.removeprefix("drift "), "current")
+        ref = {"state": state, "commit": "c0ffee", "members_before": ["renew"]}
+        return {"entries": [{"name": name, "refs": [ref]}]}
+
+
+def _edit(path: str, find: str = "return 1", replace: str = "return 2") -> dict[str, str]:
+    return {"path": path, "find": find, "replace": replace}
+
+
+DRIFT_CASES: list[dict[str, Any]] = [
+    {"id": "plain", "lane": "python", "ref": "a.py#f", "edit": _edit("a.py"), "expect": "changed"},
+    {
+        "id": "confirm",
+        "lane": "python",
+        "ref": "b.py#f",
+        "steps": [
+            {"edit": _edit("b.py"), "expect": "changed", "members_before": ["renew", "pause"]},
+            {"confirm": True},
+            {"edit": _edit("b.py", "return 2", "return 3"), "expect": "quiet"},
+        ],
+    },
+    {"id": "slow", "lane": "python", "ref": "c.py#f", "edit": _edit("c.py"), "expect": "changed"},
+    {"id": "broken", "lane": "python", "ref": "d.py#f", "edit": _edit("d.py"), "expect": "missing"},
+    {
+        "id": "confirm-first",
+        "lane": "python",
+        "ref": "e.py#f",
+        "steps": [{"confirm": True}, {"edit": _edit("e.py"), "expect": "changed"}],
+    },
+]
+
+
+def test_the_drift_lane_registers_once_confirms_in_order_and_records_failed_steps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    for name in "abcde":
+        (source / f"{name}.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    live.prepare_repo(source, repo)
+    loom = DriftLoom(
+        repo,
+        states={"plain": "changed", "confirm#1": "changed", "confirm-first#2": "changed"},
+        stale={"drift slow"},
+    )
+
+    def index() -> None:
+        if loom.subject() == "drift broken":
+            raise RuntimeError("loom code backfill exited 1: no repository")
+
+    # A worker behind the head times out at once instead of after two minutes.
+    monkeypatch.setattr(drift, "wait_checked", functools.partial(live.wait_checked, timeout_s=0))
+    steps = drift.run(
+        loom,  # type: ignore[arg-type]
+        DRIFT_CASES,
+        repo,
+        namespace="n",
+        repo_name="r",
+        code_namespace="c",
+        index=index,
+    )
+    slow = next(s for s in steps if s.case == "slow")
+    assert slow.error.startswith("the refs worker did not check ")
+    assert steps == [
+        DriftStep("plain", "python", "changed", "changed", listed=("renew",)),
+        DriftStep(
+            "confirm#1",
+            "python",
+            "changed",
+            "changed",
+            members_missing=("pause",),
+            listed=("renew",),
+        ),
+        DriftStep("confirm#3", "python", "quiet", "current", listed=("renew",), after_confirm=True),
+        DriftStep("slow", "python", "changed", "", error=slow.error),
+        DriftStep(
+            "broken", "python", "missing", "", error="loom code backfill exited 1: no repository"
+        ),
+        DriftStep(
+            "confirm-first#2", "python", "changed", "changed", listed=("renew",), after_confirm=True
+        ),
+    ]
+    # Each case's entry is registered once, at the head before its first edit, and a
+    # confirm comes after the edit before it and before the edit after it.
+    assert loom.log == [
+        ("register", "plain", live.FIXTURE_COMMIT),
+        ("register", "confirm", "drift plain"),
+        ("confirm", "confirm", "drift confirm#1"),
+        ("register", "slow", "drift confirm#3"),
+        ("register", "broken", "drift slow"),
+        ("register", "confirm-first", "drift broken"),
+        ("confirm", "confirm-first", "drift broken"),
+    ]
+
+
+# --- the paid arm ---------------------------------------------------------------------------------
+
+
+class FakeComplete:
+    """A provider: the reader answers "told" when its context holds a term's notes, and the
+    judge grades "told" CORRECT. `fail_at`: the call that raises a provider error."""
+
+    calls = 0
+
+    def __init__(self, model: str, _ledger: Any, fail_at: int = 0) -> None:
+        self.model = model
+        self.fail_at = fail_at
+
+    def __call__(self, system: str, user: str, max_tokens: int) -> Reply:
+        FakeComplete.calls += 1
+        if FakeComplete.calls == self.fail_at:
+            raise httpx.ConnectError("refused")
+        if self.model == agent.READER:
+            return Reply("told" if "Notes:" in user else "not told", 100, 10)
+        return Reply('{"label": "CORRECT"}' if "Answer: told" in user else "{}", 50, 5)
+
+
+def _paid(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, max_usd: float, fail_at: int = 0
+) -> tuple[dict[str, Any], list[str]]:
+    FakeComplete.calls = 0
+    monkeypatch.setattr(agent, "ProviderComplete", functools.partial(FakeComplete, fail_at=fail_at))
+    out = tmp_path / "paid.json"
+    args = cli.parser().parse_args(["--agent", "--max-usd", str(max_usd), "--out", str(out)])
+    served, *_ = arms.dry(FIXTURE, 1)
+    raw = {arms.entry_id(e): e for e in FIXTURE.entries}
+    return agent.run(args, served.events, FIXTURE.by_question, raw, out)
+
+
+def test_the_paid_arm_reports_correctness_and_the_readers_tokens_per_arm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    summary, lines = _paid(monkeypatch, tmp_path, max_usd=5)
+    asked = sum(len(list(arms.question_runs(q))) for q in FIXTURE.questions if q.gold)
+    assert summary["stopped"] == ""
+    assert summary["correct"] == {"off": 0.0, "on": 1.0}
+    assert summary["reader_tokens"] == {
+        arm: {"in": 100 * asked, "out": 10 * asked} for arm in agent.ARMS
+    }
+    assert summary["spent_usd"] > 0
+    assert (
+        lines[0]
+        == f"reader tokens: off {100 * asked} in, {10 * asked} out; on {100 * asked} in, {10 * asked} out"
+    )
+    assert not any("WITHHELD" in line for line in lines)
+
+
+@pytest.mark.parametrize(("max_usd", "fail_at", "why"), [(0.005, 0, "spent "), (5, 7, "refused")])
+def test_a_paid_arm_the_cap_or_the_provider_stops_keeps_its_labels_and_is_withheld(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, max_usd: float, fail_at: int, why: str
+) -> None:
+    summary, lines = _paid(monkeypatch, tmp_path, max_usd=max_usd, fail_at=fail_at)
+    assert summary["stopped"].startswith(why)
+    assert lines[0] == f"paid arm stopped: {summary['stopped']}"
+    assert any("VERDICT WITHHELD — an arm has unfinished items" in line for line in lines)
+
+
+def test_the_paid_arm_runs_after_the_free_report_is_written(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "r.json"
+
+    def paid(*_a: Any) -> tuple[dict[str, Any], list[str]]:
+        report = json.loads(out.read_text())
+        assert report["gates"] and "agent" not in report
+        return {"stopped": "spent 5 USD"}, ["paid arm stopped: spent 5 USD"]
+
+    monkeypatch.setattr(cli, "live", cli.dry)
+    monkeypatch.setattr(agent, "run", paid)
+    argv = ["--agent", "--max-usd", "5", "--repeats", "1", "--out", str(out)]
+    assert cli.main(argv) == 0
+    assert json.loads(out.read_text())["agent"] == {"stopped": "spent 5 USD"}
+    assert "paid arm stopped: spent 5 USD" in capsys.readouterr().out
+
+
+def test_a_paid_arm_its_cap_cannot_cover_is_refused_before_the_live_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def live_run(*_a: Any) -> Any:
+        raise AssertionError("the live run started")
+
+    monkeypatch.setattr(cli, "live", live_run)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--agent", "--max-usd", "0.01", "--out", str(tmp_path / "r.json")])
+    assert e.value.code == 2
+    assert "would stop it partway" in capsys.readouterr().err
 
 
 # --- a live run's namespaces -----------------------------------------------------------------
@@ -635,6 +1053,20 @@ def test_the_driver_replays_the_hooks_over_a_fake_server() -> None:
         again = driver.file(
             {"session": "s-on", "start": "on", "path": "orders/models.py", "repo_ids": ["r1"]}, call
         )
+        for session, extra in (("s-matched", 2), ("s-matched-max", 40)):
+            driver.prompt(
+                {
+                    "session": session,
+                    "start": "off",
+                    "scope": {"org": "o", "namespace": "off", "agent": "a"},
+                    **prompt,
+                    "top_k_extra": extra,
+                },
+                call,
+            )
+    top_k = {b["session_id"]: b["top_k"] for _, b in asked if b.get("mode") == "task"}
+    # The hook's top_k, raised for the matched arm up to context.pack's bound.
+    assert top_k == {"s-on": 3, "s-off": 3, "s-matched": 5, "s-matched-max": 20}
     startups = [b for op, b in asked if b.get("mode") == "startup"]
     assert all(b.get("vocabulary_manifest") is True for b in startups)
     assert ON_LINE in on["vocabulary"] and on["requests"] == 0
@@ -643,3 +1075,12 @@ def test_the_driver_replays_the_hooks_over_a_fake_server() -> None:
     assert read["vocabulary"].endswith(f"- {ON_LINE}")
     assert again["vocabulary"] == ""  # the session was told the term at its prompt
     assert all(op == "context.pack" for op, _ in asked)
+
+
+def test_the_drivers_recall_gate_copies_the_hooks_memory_words() -> None:
+    """The driver copies the prompt hook's recall gate, which the hook does not export: a
+    change to the hook's word list fails here instead of leaving the bench on the old one."""
+    words = re.search(r"const MEMORY_WORDS =\s*(/.+/i);", live.DRIVER.read_text(encoding="utf-8"))
+    assert words is not None
+    hook = (live.PLUGIN / "hooks" / "loom-prompt-recall.mjs").read_text(encoding="utf-8")
+    assert words.group(1) in hook

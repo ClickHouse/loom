@@ -10,7 +10,8 @@
 //
 // Events:
 //   {"op": "start", "key", "scope", "vocabulary"}  the session start's pack, kept under `key`
-//   {"op": "prompt", "session", "start", "scope", "prompt", "outcome", "budget", "max_chars"}
+//   {"op": "prompt", "session", "start", "scope", "prompt", "outcome", "budget", "max_chars",
+//    "top_k_extra"}  top_k_extra: records added to the hook's top_k (the matched arm)
 //   {"op": "file", "session", "start", "path", "repo_ids"}
 //   {"op": "cost", "match_bytes", "paths_bytes", "prompt_chars", "runs"}
 // A session's files are written from its `start` answer at its first event.
@@ -31,6 +32,8 @@ const state = await lib("tmp-state.mjs");
 
 const { minConf: MIN_CONF, topK: TOP_K } = recall.recallSettings({});
 const AGENT = "main";
+// context.pack's top_k bound (server/memory/api/models_context.py).
+const PACK_TOP_K_MAX = 20;
 // What hooks/loom-prompt-recall.mjs counts as a prompt that asks memory.
 const MEMORY_WORDS =
   /\b(?:remember|recall|memory|memories|decisions?|conventions?|lessons?|preferences?|constraints?)\b/i;
@@ -92,7 +95,8 @@ function forced(res, outcome) {
 }
 
 /** The first prompt's recall, as recall() in hooks/loom-prompt-recall.mjs runs it, or
- *  null where its gates keep it from running. */
+ *  null where its gates keep it from running. A copy of the hook's gates (the hook
+ *  exports none); the unit test checks MEMORY_WORDS against the hook's text. */
 async function promptRecall(ev, match, seen) {
   const prompt = ev.prompt;
   const lookup = client.planeEnabled("code", {}) ? pack.codeLookup(prompt) : null;
@@ -104,7 +108,7 @@ async function promptRecall(ev, match, seen) {
   const query = historyPass ? cueQuery : prompt;
   const body = recall.recallBody(ev.scope, { session_id: ev.session }, prompt, {
     budget: ev.budget,
-    topK: TOP_K,
+    topK: Math.min(PACK_TOP_K_MAX, TOP_K + (ev.top_k_extra || 0)),
     deadlineMs: recall.recallBoundMs(),
     sections: historyPass ? recall.RECALL_SECTIONS : recall.MEMORY_SECTIONS,
     historyCue: historyPass,
@@ -130,7 +134,8 @@ async function onPrompt(ev) {
   let block = null;
   if (match) {
     const text = recall.sentQuery(ev.prompt);
-    // askVocabulary's request and its reading of the answer, through live.py.
+    // A copy of askVocabulary's request and its reading of the answer, through live.py,
+    // without its 404 branch: a run's namespaces keep their terms until it ends.
     const ask = async () => {
       requests += 1;
       const body = { org: ev.scope.org, namespace: ev.scope.namespace, prompt: text, seen: seen.slice(-vocab.SEEN_MAX) };

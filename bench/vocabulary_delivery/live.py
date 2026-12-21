@@ -38,14 +38,19 @@ from bench.vocabulary_delivery.scoring import HookCost, PackPair
 
 DRIVER = Path(__file__).resolve().parent / "plugin_driver.mjs"
 PLUGIN = Path(__file__).resolve().parents[2] / "integrations" / "claude-code-plugin"
-# The commit identity of the fixture repository's commits, the run's own.
-GIT_IDENTITY = {
+# The fixture repository's git: the run's own commit identity, and no user or system
+# config, whose signing key or hooks path would run on every fixture commit.
+GIT_ENV = {
     "GIT_AUTHOR_NAME": "vocabulary bench",
     "GIT_AUTHOR_EMAIL": "bench@loom.local",
     "GIT_COMMITTER_NAME": "vocabulary bench",
     "GIT_COMMITTER_EMAIL": "bench@loom.local",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
 }
 FIXTURE_COMMIT = "vocabulary delivery fixture"
+# The namespaces each `off` pack is compared on (the module's docstring).
+REFERENCES = ("none", "bare")
 # The hook cost check's manifest: the plugin's two files at their caps (§5.7 of the design).
 COST_MATCH_BYTES = 384 * 1024
 COST_PATHS_BYTES = 128 * 1024
@@ -61,7 +66,7 @@ class DriverError(RuntimeError):
 
 
 def git(repo: Path, *args: str) -> str:
-    env = {**os.environ, **GIT_IDENTITY}
+    env = {**os.environ, **GIT_ENV}
     done = subprocess.run(
         ["git", "-C", str(repo), *args], env=env, capture_output=True, text=True, check=True
     )
@@ -97,10 +102,15 @@ def prepare_repo(fixture: Path, repo: Path) -> str:
     return git(repo, "rev-parse", "HEAD")
 
 
+# The lines of the CLI's stderr a failed backfill's error carries.
+BACKFILL_STDERR_LINES = 5
+
+
 def backfill(org: str, code_namespace: str) -> None:
     """Index the repository's head with this checkout's CLI, in this shell's environment
-    (the server's: its ClickHouse and LOOM_CODE_REPOS_JSON)."""
-    subprocess.run(
+    (the server's: its ClickHouse and LOOM_CODE_REPOS_JSON). A failure raises
+    RuntimeError with the end of the CLI's stderr, which says why."""
+    done = subprocess.run(
         [
             sys.executable,
             "-m",
@@ -116,10 +126,12 @@ def backfill(org: str, code_namespace: str) -> None:
             "--workers",
             "1",
         ],
-        check=True,
         capture_output=True,
         text=True,
     )
+    if done.returncode:
+        tail = "\n".join(done.stderr.strip().splitlines()[-BACKFILL_STDERR_LINES:])
+        raise RuntimeError(f"loom code backfill exited {done.returncode}: {tail}")
 
 
 # --- the server ------------------------------------------------------------------------
@@ -249,7 +261,8 @@ class Loom:
 
     def comparing(self, names: Mapping[str, str], label: Callable[[dict[str, Any]], str]) -> Call:
         """The `off` arm's call: each pack is sent again to `none`, without its
-        vocabulary fields, and to `bare`, and each answer kept beside the `off` one."""
+        vocabulary fields, and to `bare`, and each answer kept beside the `off` one. A
+        pack either side failed is kept as a pair with its error, which fails the gate."""
 
         def call(op: str, body: dict[str, Any]) -> Any:
             if op != "context.pack":
@@ -258,6 +271,7 @@ class Loom:
                 off = self.response(op, body)
             except Exception as e:  # noqa: BLE001 — a failed request is counted, not fatal
                 self.errors.append(f"{op}: {e}")
+                self.pairs += [PackPair(label(body), ref, error=f"off: {e}") for ref in REFERENCES]
                 return None
             for ref, sent in (("none", strip_vocabulary_fields(body)), ("bare", body)):
                 self._compare(off, names, ref, {**sent, "namespace": names[ref]}, label(body))
@@ -277,6 +291,7 @@ class Loom:
             other = self.response("context.pack", body)
         except Exception as e:  # noqa: BLE001 — a failed request is counted, not fatal
             self.errors.append(f"context.pack on {ref}: {e}")
+            self.pairs.append(PackPair(label, ref, error=f"{ref}: {e}"))
             return
         self.pairs.append(
             PackPair(
@@ -401,14 +416,15 @@ class PluginDriver:
 
 def wait_checked(loom: Loom, code_namespace: str, head: str, *, timeout_s: float = 120) -> None:
     """Wait until the refs worker checked the index at `head` (its `ontology_refs_checked`
-    mark), which needs LOOM_BACKGROUND_WORKERS on."""
+    mark), which needs LOOM_BACKGROUND_WORKERS on; TimeoutError past `timeout_s`."""
     deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
+    while True:
         status = loom.post(
             "code.index_status", {"org": loom.org, "namespace": code_namespace, "brief": False}
         )
         mark = (status.get("state") or {}).get("ontology_refs_checked") or {}
         if mark.get("value") == head:
             return
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"the refs worker did not check {head[:12]} in {timeout_s:.0f} s")
         time.sleep(1)
-    raise SystemExit(f"the refs worker did not check {head[:12]} in {timeout_s:.0f} s")

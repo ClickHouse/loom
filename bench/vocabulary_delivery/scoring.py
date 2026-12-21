@@ -111,16 +111,17 @@ class Session:
 @dataclass(frozen=True)
 class PackPair:
     """An `off` pack and the same request on a reference namespace, the namespace names
-    replaced by one placeholder."""
+    replaced by one placeholder. `error`: why the two were not compared (the `off`
+    request or the reference's failed)."""
 
     label: str
-    reference: (
-        str  # "none": no vocabulary and no vocabulary field; "bare": entries without notes or refs
-    )
-    off_json: str
-    ref_json: str
-    off_rendered: str
-    ref_rendered: str
+    # "none": no vocabulary and no vocabulary field; "bare": entries without notes or refs
+    reference: str
+    off_json: str = ""
+    ref_json: str = ""
+    off_rendered: str = ""
+    ref_rendered: str = ""
+    error: str = ""
 
 
 @dataclass(frozen=True)
@@ -140,7 +141,7 @@ class DriftStep:
     lane: str
     expect: str  # quiet, changed, renamed or missing
     state: str
-    members_ok: bool = True  # a step naming `members_before`: each was listed
+    members_missing: tuple[str, ...] = ()  # names of its `members_before` the ref did not list
     listed: tuple[str, ...] = ()  # the members the ref listed at its confirmed commit
     after_confirm: bool = False  # a step of a confirm case after its confirm
     error: str = ""
@@ -151,7 +152,7 @@ class DriftStep:
 
     @property
     def hit(self) -> bool:
-        return self.flagged and self.expect in FLAGGED and self.members_ok
+        return self.flagged and self.expect in FLAGGED
 
 
 @dataclass(frozen=True)
@@ -359,6 +360,9 @@ def json_section(a: str, b: str) -> str:
 def gate_pack(pairs: Sequence[PackPair]) -> Gate:
     receipts = []
     for p in pairs:
+        if p.error:
+            receipts.append(f"{p.label} vs {p.reference}: not compared, {p.error}")
+            continue
         at = first_difference(p.off_rendered, p.ref_rendered)
         if at is not None:
             where = rendered_section(p.off_rendered, at)
@@ -371,7 +375,8 @@ def gate_pack(pairs: Sequence[PackPair]) -> Gate:
             where = json_section(p.off_json, p.ref_json)
             receipts.append(f"{p.label} vs {p.reference}: JSON differs at byte {at}, in {where}")
     refs = sorted({p.reference for p in pairs})
-    detail = f"{len(pairs)} off packs compared with {', '.join(refs) or 'no reference'}"
+    compared = sum(not p.error for p in pairs)
+    detail = f"{compared} off packs compared with {', '.join(refs) or 'no reference'}"
     return Gate("zero overhead, pack", bool(pairs) and not receipts, detail, tuple(receipts))
 
 
@@ -514,8 +519,9 @@ def gate_cost(cost: HookCost | None) -> Gate:
 
 
 def drift_scores(steps: Sequence[DriftStep]) -> dict[str, dict[str, Any]]:
-    """Per lane: precision (hits over flags), recall per expected state, false positives
-    and errors."""
+    """Per lane: precision (flagged steps that expected a flag, over flagged steps), recall
+    per expected state, false positives (flagged quiet steps), flagged steps whose ref
+    did not list their `members_before`, and errors."""
     lanes: dict[str, list[DriftStep]] = defaultdict(list)
     for s in steps:
         lanes[s.lane].append(s)
@@ -533,11 +539,10 @@ def drift_scores(steps: Sequence[DriftStep]) -> dict[str, dict[str, Any]]:
             "errors": len(rows) - len(scored),
             "precision": round(sum(s.hit for s in flagged) / len(flagged), 3) if flagged else None,
             "recall": recall,
-            "false_positives": [
-                s.case if s.members_ok else f"{s.case} (members_before {list(s.listed)})"
-                for s in flagged
-                if not s.hit
-            ],
+            "false_positives": [s.case for s in flagged if not s.hit],
+            "members_missing": {
+                s.case: list(s.members_missing) for s in flagged if s.members_missing
+            },
             "missed": [
                 f"{s.case} ({s.state})" for s in scored if s.expect in FLAGGED and not s.hit
             ],
@@ -546,8 +551,8 @@ def drift_scores(steps: Sequence[DriftStep]) -> dict[str, dict[str, Any]]:
 
 
 def gate_drift(steps: Sequence[DriftStep]) -> Gate:
-    """Precision in every lane, recall over every lane's removals and renames, and no
-    re-flag of a body edit after a confirm."""
+    """Precision in every lane, recall over every lane's removals and renames, no re-flag
+    of a body edit after a confirm, and each flagged step's `members_before` listed."""
     lanes = drift_scores(steps)
     receipts = []
     for lane, s in lanes.items():
@@ -568,6 +573,11 @@ def gate_drift(steps: Sequence[DriftStep]) -> Gate:
         f"{s.case}: flagged {s.state} after its confirm"
         for s in scored
         if s.after_confirm and s.expect == "quiet" and s.flagged
+    ]
+    receipts += [
+        f"{s.case}: members_before missing {list(s.members_missing)}, listed {list(s.listed)}"
+        for s in scored
+        if s.flagged and s.members_missing
     ]
     precisions = {lane: s["precision"] for lane, s in lanes.items()}
     return Gate(

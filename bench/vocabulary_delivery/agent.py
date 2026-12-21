@@ -4,9 +4,13 @@ For each question with a term, a pinned reader answers from the text the agent r
 the `off` arm and in the `on` arm, on the same repeat, and a pinned judge grades each
 answer CORRECT or WRONG against the term's description, notes and refs. The pair goes
 through the shared gate (`gate_from_args`, clustered by the question's first term), with
-its run-health receipts. Every request is priced before it is sent and refused past
-`--max-usd`; `--dry-run` prints the calls and the worst-case spend and sends none. Run it
-only on the owner's request (`loom-bench`).
+its run-health receipts. The reader has no tools: the arm measures what the delivered
+text changes in an answer, and counting tool calls would need an agent loop over the
+code plane, which this harness does not run. Every request is priced before it is sent
+and refused past `--max-usd`; a run whose planned worst case the cap does not cover is
+refused before it starts, and one the cap or a provider error stops keeps the labels it
+has, which the gate withholds as unfinished. `--dry-run` prints the calls and the
+worst-case spend and sends none. Run it only on the owner's request (`loom-bench`).
 """
 
 from __future__ import annotations
@@ -17,9 +21,12 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from bench._gate import gate_from_args, printed_lines
 from bench.design_rationale.llm import (
     CHARS_PER_TOKEN_WORST,
+    CapReached,
     Ledger,
     Model,
     ProviderComplete,
@@ -87,6 +94,26 @@ def plan(questions: Sequence[Question], repeats: int) -> dict[str, Any]:
     }
 
 
+def ledger_path(out: Path) -> Path:
+    return out.with_suffix(".ledger.jsonl")
+
+
+def refusal(questions: Sequence[Question], repeats: int, max_usd: float, out: Path) -> str:
+    """Why the paid arm must not start, or '': a model without a price, or a planned
+    worst case past what `max_usd` leaves after the ledger's earlier spend."""
+    for model in (READER, JUDGE):
+        if not listed(model):
+            return f"{model} has no price: the spend cap cannot be enforced"
+    spent = Ledger(ledger_path(out), max_usd).spent()
+    worst = plan(questions, repeats)["worst_usd"]
+    if spent + worst > max_usd:
+        return (
+            f"the paid arm's worst case is {worst} USD and {ledger_path(out)} holds "
+            f"{spent:.4f} USD spent: --max-usd {max_usd} would stop it partway"
+        )
+    return ""
+
+
 def run(
     args: argparse.Namespace,
     events: Sequence[Event],
@@ -95,34 +122,47 @@ def run(
     out: Path,
 ) -> tuple[dict[str, Any], list[str]]:
     """Answer and judge every `off` and `on` event; the labels' summary and the gate's
-    lines."""
-    for model in (READER, JUDGE):
-        if not listed(model):
-            raise SystemExit(f"{model} has no price: the spend cap cannot be enforced")
-    ledger = Ledger(out.with_suffix(".ledger.jsonl"), args.max_usd)
+    lines. The spend cap or a provider error stops the loop with the labels so far."""
+    ledger = Ledger(ledger_path(out), args.max_usd)
     reader = Model(READER, ProviderComplete(READER, ledger), ledger)
     judge = Model(JUDGE, ProviderComplete(JUDGE, ledger), ledger)
     labels: dict[str, dict[str, list[str]]] = {arm: defaultdict(list) for arm in ARMS}
-    for e in asked(events, questions):
-        q = questions[e.question]
-        context = e.text or "(no context)"
-        answer = reader(
-            "answer", READER_SYSTEM, f"Context:\n{context}\n\nQuestion: {q.prompt}", ANSWER_TOKENS
-        )
-        verdict = judge(
-            "judge",
-            JUDGE_SYSTEM,
-            f"Question: {q.prompt}\n\nReference:\n{reference(q, entries)}\n\nAnswer: {answer.text}",
-            VERDICT_TOKENS,
-        )
-        label = str((parse_json(verdict.text) or {}).get("label", "")).upper()
-        labels[e.arm][e.key].append(label if label in ("CORRECT", "WRONG") else "WRONG")
-    clusters = {key: questions[key.split("@")[0]].gold[0] for key in labels["on"]}
-    result = gate_from_args(args, labels["off"], labels["on"], clusters=clusters)
+    tokens = {arm: {"in": 0, "out": 0} for arm in ARMS}  # the reader's, per arm
+    to_answer = asked(events, questions)
+    stopped = ""
+    try:
+        for e in to_answer:
+            q = questions[e.question]
+            context = e.text or "(no context)"
+            answer = reader(
+                "answer",
+                READER_SYSTEM,
+                f"Context:\n{context}\n\nQuestion: {q.prompt}",
+                ANSWER_TOKENS,
+            )
+            tokens[e.arm]["in"] += answer.tokens_in
+            tokens[e.arm]["out"] += answer.tokens_out
+            verdict = judge(
+                "judge",
+                JUDGE_SYSTEM,
+                f"Question: {q.prompt}\n\nReference:\n{reference(q, entries)}\n\n"
+                f"Answer: {answer.text}",
+                VERDICT_TOKENS,
+            )
+            label = str((parse_json(verdict.text) or {}).get("label", "")).upper()
+            labels[e.arm][e.key].append(label if label in ("CORRECT", "WRONG") else "WRONG")
+    except (CapReached, httpx.HTTPError) as e:
+        stopped = str(e)
+    # Every planned item, so one the loop never reached reads as unfinished.
+    keys = sorted({e.key for e in to_answer})
+    clusters = {key: questions[key.split("@")[0]].gold[0] for key in keys}
+    result = gate_from_args(args, labels["off"], labels["on"], clusters=clusters, expected=keys)
     summary = {
         "reader": READER,
         "judge": JUDGE,
         "spent_usd": round(ledger.spent(), 4),
+        "stopped": stopped,
+        "reader_tokens": tokens,
         "correct": {
             arm: round(
                 sum(ls.count("CORRECT") for ls in labels[arm].values())
@@ -132,4 +172,9 @@ def run(
             for arm in ARMS
         },
     }
-    return summary, printed_lines(result, args)
+    lines = [f"paid arm stopped: {stopped}"] if stopped else []
+    lines.append(
+        "reader tokens: "
+        + "; ".join(f"{arm} {t['in']} in, {t['out']} out" for arm, t in tokens.items())
+    )
+    return summary, lines + printed_lines(result, args)

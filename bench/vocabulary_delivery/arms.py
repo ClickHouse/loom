@@ -7,8 +7,10 @@
 - `dump`: the `on` namespace, the plugin's vocabulary off. The recall plus every
   entry's line on every prompt, unbudgeted: the token ceiling.
 - `matched`: a memories-only namespace, as `off`, with the recall's `token_budget`
-  raised by the vocabulary tokens `on` spent on the question (and its character cap by
-  four times that): more tokens of plain recall, the control for "the right tokens".
+  raised by the vocabulary tokens `on` spent on the question, its character cap by four
+  times that, and its `top_k` by the memories those tokens fit at the fixture's mean
+  memory size, so the added budget can be filled: more tokens of plain recall, the
+  control for "the right tokens".
 
 `matched` reads its own memories-only namespace, so the `off` namespace receives only the
 `off` arm's requests and its packs stay comparable with the reference namespaces'
@@ -19,6 +21,7 @@ so a term one question was told is never held by the next.
 from __future__ import annotations
 
 import json
+import math
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -277,6 +280,17 @@ def ontology_bodies(
     return out
 
 
+def memory_tokens(memories: Sequence[Mapping[str, Any]]) -> float:
+    """The fixture's mean memory in tokens as the server counts them: its key and value.
+    The recall prints more around each, so this errs on the small side, and a `top_k`
+    raised by it never stops the recall before its budget does."""
+    sizes = []
+    for m in memories:
+        value = m["value"] if isinstance(m["value"], str) else json.dumps(m["value"])
+        sizes.append(shown_tokens(f"{m['key']} {value}"))
+    return sum(sizes) / len(sizes)
+
+
 def memory_bodies(
     org: str, namespace: str, memories: Sequence[Mapping[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -363,6 +377,7 @@ def serve(
     `repo_ids`: the repository ids the file hook reads paths under; `complete`: the `on`
     manifest is within its caps."""
     out = Served()
+    per_memory = memory_tokens(fixture.memories)
     for repeat in range(repeats):
         on_tokens: dict[str, int] = {}
         for name in arm_order(repeat):
@@ -388,6 +403,7 @@ def serve(
                         q=q,
                         outcome=outcome,
                         extra=extra,
+                        top_k_extra=math.ceil(extra / per_memory),
                         dump=dump_block(dump_lines) if arm.dump else "",
                         repo_ids=repo_ids,
                         complete=complete if name == "on" else True,
@@ -413,6 +429,7 @@ def _serve_one(
     q: Question,
     outcome: str,
     extra: int,
+    top_k_extra: int,
     dump: str,
     repo_ids: Sequence[str],
     complete: bool,
@@ -427,6 +444,7 @@ def _serve_one(
             "outcome": outcome,
             "budget": RECALL_BUDGET + extra,
             "max_chars": RECALL_MAX_CHARS + 4 * extra,
+            "top_k_extra": top_k_extra,
         },
         call,
     )

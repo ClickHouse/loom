@@ -208,7 +208,8 @@ Each question runs in four arms, in an order that alternates each repeat:
 - `off`: memories only.
 - `on`: memories and terms.
 - `dump`: every term's line on every prompt.
-- `matched`: the recall given the tokens `on` spent.
+- `matched`: the recall given the tokens `on` spent, with its `top_k` raised by the
+  memories those tokens fit, so the added budget can be filled.
 
 Each `off` pack is sent again to a namespace without terms and to one whose terms have no
 notes or refs, and the answers must match byte for byte. The run exits 1 when a gate fails
@@ -223,7 +224,10 @@ its code registry. `--prepare-repo` commits the fixture to `--repo-dir` and prin
 registry entry. Run it before the server starts, since the server reads the entry at
 boot. The harness indexes the repository with `loom code backfill --no-fetch`, so it runs
 in the server's environment. Start the server with `LOOM_BACKGROUND_WORKERS=on` for
-`--drift`: the lane waits for the refs worker after each commit.
+`--drift`: the lane waits for the refs worker after each commit. The run erases its
+namespaces when it ends, but the fixture's code index stays, and so do the namespaces'
+vocabulary entries and their code refs, which a namespace's erasure leaves. Run it on a
+ClickHouse started for it, as below.
 
 ```bash
 uv sync --frozen --python 3.12 --extra local-embedder
@@ -254,9 +258,12 @@ node. The report holds the instrument, each arm's metrics per stratum, the `on -
 delta of reached share with its clustered bootstrap interval, every gate with its
 receipts, and one record per question, arm and repeat. Request errors are counted apart
 from misses. The paid arm is `--agent --max-usd <cap>`: a pinned reader answers from the
-`off` and `on` texts and a pinned judge grades the answers through the shared gate.
-`--agent --dry-run` prints its calls and worst-case spend. Run the paid arm only on the
-owner's request.
+`off` and `on` texts and a pinned judge grades the answers through the shared gate. The
+report adds each arm's answer correctness and reader tokens. The reader has no tools, so
+the arm measures what the delivered text changes in an answer, not tool calls. The paid
+arm refuses to start when its worst case exceeds what `--max-usd` leaves, and the free
+report is written before it runs. `--agent --dry-run` prints its calls and worst-case
+spend. Run the paid arm only on the owner's request.
 
 ## 1. Prepare a server with real providers
 

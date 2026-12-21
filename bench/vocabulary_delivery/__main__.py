@@ -21,12 +21,12 @@ commits the repository and prints the LOOM_CODE_REPOS_JSON to start the server w
 
 Every question is served in four arms, their order alternating per repeat (`arms.py`):
 `off` (memories only), `on` (memories and terms), `dump` (every term's line on every
-prompt, unbudgeted) and `matched` (the recall given the tokens `on` spent). The hooks'
-own functions serve each prompt and file read: a node process imports the plugin's
-library and replays the events (`plugin_driver.mjs`), and this process posts every
-request it asks for. Each `off` pack is sent again to a namespace without terms (with
-no vocabulary field) and to one whose terms have no notes or refs, and compared byte for
-byte.
+prompt, unbudgeted) and `matched` (the recall given the tokens `on` spent, its `top_k`
+raised to fill them). The hooks' own functions serve each prompt and file read: a node
+process imports the plugin's library and replays the events (`plugin_driver.mjs`), and
+this process posts every request it asks for. Each `off` pack is sent again to a
+namespace without terms (with no vocabulary field) and to one whose terms have no notes
+or refs, and compared byte for byte.
 
 Metrics per arm and stratum: reached (the term's name and notes, or a ref the question
 asks for, read verbatim), wrong_sense, false_trigger, vocabulary tokens and tokens per
@@ -160,7 +160,10 @@ def live(args: argparse.Namespace, fixture: Fixture) -> dict[str, Any]:
         instrument = run_metadata(loom.health())
         require_real_embedder(instrument)
         prepare_repo(fixture.repo, args.repo_dir)
-        backfill(args.org, args.code_namespace)
+        try:
+            backfill(args.org, args.code_namespace)
+        except RuntimeError as e:
+            raise SystemExit(str(e)) from None
         names = arms.namespace_names(secrets.token_hex(3))
 
         def erase(path: str, body: dict[str, Any]) -> Any:
@@ -282,7 +285,7 @@ def printed(out: dict[str, Any], gates: list[scoring.Gate]) -> list[str]:
     d = out["delta"]
     lines.append(
         f"reached {d['pair']}: {d['mean']} [{d['lower_bound']}, {d['upper_bound']}] "
-        f"over {d['n']} pairs in {d['clusters']} clusters; lower bound {d['lower_bound']}"
+        f"over {d['n']} pairs in {d['clusters']} clusters"
     )
     for g in gates:
         lines += g.lines()
@@ -313,19 +316,28 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--agent reads a live run's texts; --dry has none")
     if not args.dry and urlsplit(args.base_url).hostname not in LOOPBACK:
         p.error("use a loopback server started for this run")
+    if args.agent and (
+        why := agent.refusal(fixture.questions, args.repeats, args.max_usd, args.out)
+    ):
+        p.error(why)
     run = dry(args, fixture) if args.dry else live(args, fixture)
     out, gates = report(args, fixture, run)
-    lines = printed(out, gates)
+    print("\n".join(printed(out, gates)))
+    write(args.out, out)
     if args.agent:
+        # The free tier's report is written first: the paid arm never loses it.
         raw = {entry_id(e): e for e in fixture.entries}
         out["agent"], agent_lines = agent.run(
             args, run["served"].events, fixture.by_question, raw, args.out
         )
-        lines += agent_lines
-    print("\n".join(lines))
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
+        print("\n".join(agent_lines))
+        write(args.out, out)
     return 0 if all(g.passed for g in gates) else 1
+
+
+def write(path: Path, out: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
