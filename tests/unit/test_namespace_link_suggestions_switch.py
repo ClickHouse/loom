@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError
 from server.identity.api.models import NamespaceGetInput, NamespaceListInput
 from server.identity.app import namespace as h
@@ -96,6 +97,27 @@ async def test_forget_drops_the_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     # The register's cache drop reaches every switch of the namespace.
     h._forget_cached_settings("o", "n")
     assert await LINK_SUGGESTIONS.on("o", "n") is False and len(reads) == 2
+
+
+async def test_a_read_under_way_across_a_forget_is_not_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stored: list[bool | None] = [None]
+    sequential: list[bool] = []  # per read: whether it read with sequential consistency
+
+    async def read(org: str, namespace: str, column: str) -> bool | None:
+        seen = stored[0]
+        if not sequential:  # a register lands after the first read saw the row
+            stored[0] = False
+            h._forget_cached_settings("o", "n")
+        sequential.append(sequential_reads_active())
+        return seen
+
+    monkeypatch.setattr(namespaces_repo, "switch", read)
+    assert await LINK_SUGGESTIONS.on("o", "n") is True
+    # The next capture reads the switch the register wrote, not the value read before it,
+    # and from a replica its insert has reached.
+    assert await LINK_SUGGESTIONS.on("o", "n") is False and sequential == [True, True]
 
 
 async def test_get_and_list_answer_the_switch(monkeypatch: pytest.MonkeyPatch) -> None:
