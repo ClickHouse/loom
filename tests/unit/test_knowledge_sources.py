@@ -7,6 +7,8 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import logging
+import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -16,11 +18,12 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 import server.auth.authz as authz
 from server.auth.authz import Role, check_authorized
 from server.auth.jwt import AuthInfo
-from server.core import leases
+from server.core import leases, rmt_carry
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     BadConfigError,
@@ -993,6 +996,207 @@ def test_a_removed_worker_source_keeps_its_name_from_an_add(fake: _Store) -> Non
     # An active worker source's name is taken like any other.
     fake.rows[key] = dataclasses.replace(fake.rows[key], active=True)
     assert _code(app.handle_knowledge_source_add(_add())) == "SOURCE_EXISTS"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ConnectionError("store unavailable"),
+        OperationalError("HTTP driver received HTTP status 502"),
+        DatabaseError("Code: 209. DB::NetException: Timeout exceeded while reading from socket"),
+        DatabaseError("Code: 252. DB::Exception: Too many parts (3000) in table"),
+    ],
+    ids=["socket", "proxy-status", "no-answer-code", "passing-state"],
+)
+def test_remove_fails_closed_when_its_links_are_not_retracted(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    """A failure a retry may pass while the source's links are retracted, the store down,
+    no answer from a server, or ClickHouse in a state that clears by itself, answers a
+    retryable 503 and leaves the source: the registry row stays active."""
+    from server.core.errors import BackendUnavailableError
+
+    async def down(src: Any) -> int:
+        raise failure
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    monkeypatch.setattr(app.item_links_write, "retract_source", down)
+    body = KnowledgeSourceRemoveInput(
+        org=ORG, namespace=NS, name="design-decks", confirm="design-decks"
+    )
+    with pytest.raises(BackendUnavailableError) as refused:
+        asyncio.run(app.handle_knowledge_source_remove(body))
+    assert refused.value.extra.get("retry_after_s") == 5
+    assert "the source was not removed" in str(refused.value)
+    assert fake.rows[(ORG, NS, "design-decks")].active is True
+
+
+def test_remove_retracts_the_links_before_it_takes_the_lease(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A large source's retraction outlasts the lease's bound on one write, so it runs
+    before the lease. A source added again before the lease's read has its own links
+    retracted under it before its removal, and once more after it."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    first = fake.rows[key]
+    steps: list[str] = []
+
+    async def retract(src: KnowledgeSource) -> int:
+        steps.append(f"retract {src.source_id}")
+        return 0
+
+    @contextlib.asynccontextmanager
+    async def _readded(org: str, namespace: str) -> AsyncIterator[None]:
+        steps.append("lease")
+        fake.rows[key] = dataclasses.replace(first, source_id="another")
+        yield
+
+    monkeypatch.setattr(app.item_links_write, "retract_source", retract)
+    monkeypatch.setattr(app, "sources_lease", _readded)
+    body = KnowledgeSourceRemoveInput(
+        org=ORG, namespace=NS, name="design-decks", confirm="design-decks"
+    )
+    asyncio.run(app.handle_knowledge_source_remove(body))
+    assert steps == [f"retract {first.source_id}", "lease", "retract another", "retract another"]
+    assert fake.rows[key].active is False
+
+
+def test_a_removal_refused_after_its_retraction_leaves_the_items_to_derive_again(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A removal refused once its links were retracted, here by its journal entry after
+    the source was added again, marks the `current` records of every source it retracted
+    `pending`, so an item a racing wave wrote `current` over tombstoned rows is derived
+    again; the refusal answers as it was raised, and the source stays."""
+    from server.core.errors import OverloadedError
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    first = fake.rows[key]
+    steps: list[str] = []
+
+    async def retract(src: KnowledgeSource) -> int:
+        steps.append(f"retract {src.source_id}")
+        return 0
+
+    async def mark(src: KnowledgeSource) -> int:
+        steps.append(f"pending {src.source_id}")
+        return 0
+
+    @contextlib.asynccontextmanager
+    async def readded(org: str, namespace: str) -> AsyncIterator[None]:
+        fake.rows[key] = dataclasses.replace(first, source_id="another")
+        yield
+
+    @contextlib.asynccontextmanager
+    async def refused(*_: Any, **__: Any) -> AsyncIterator[list[str]]:
+        raise OverloadedError("the journal is busy; retry")
+        yield []
+
+    monkeypatch.setattr(app.item_links_write, "retract_source", retract)
+    monkeypatch.setattr(app.item_links_write, "mark_source_pending", mark)
+    monkeypatch.setattr(app, "sources_lease", readded)
+    monkeypatch.setattr(app.governance_journal, "removal", refused)
+    body = KnowledgeSourceRemoveInput(
+        org=ORG, namespace=NS, name="design-decks", confirm="design-decks"
+    )
+    with pytest.raises(OverloadedError, match="the journal is busy"):
+        asyncio.run(app.handle_knowledge_source_remove(body))
+    assert steps == [
+        f"retract {first.source_id}",
+        "retract another",
+        f"pending {first.source_id}",
+        "pending another",
+    ]
+    assert fake.rows[key].active is True
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ValueError("unknown access"),
+        DatabaseError("Code: 47. DB::Exception: Unknown expression identifier `marked`"),
+    ],
+    ids=["unknown-access", "refused-statement"],
+)
+def test_a_retraction_error_no_retry_passes_is_not_answered_as_retryable(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    """Only a failure a retry may pass turns into the retryable 503: an error no retry
+    passes, such as an access this build does not know or a statement ClickHouse
+    refuses, raises as it is and removes nothing."""
+
+    async def refused(src: Any) -> int:
+        raise failure
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    monkeypatch.setattr(app.item_links_write, "retract_source", refused)
+    body = KnowledgeSourceRemoveInput(
+        org=ORG, namespace=NS, name="design-decks", confirm="design-decks"
+    )
+    with pytest.raises(type(failure)) as raised:
+        asyncio.run(app.handle_knowledge_source_remove(body))
+    assert raised.value is failure
+    assert fake.rows[(ORG, NS, "design-decks")].active is True
+
+
+def test_a_late_retraction_cut_in_the_leases_block_leaves_every_other_step(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The late retraction reads every derivation record of the namespace, so it runs
+    last under the lease and is cut inside the lease's block: one that outlasts its share
+    is logged, the block stays open, and every other step of the removal runs."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    steps: list[str] = []
+
+    async def retract(src: KnowledgeSource) -> int:
+        if "lease" in steps:  # the late pass, over a namespace too large for the block
+            steps.append("late retraction")
+            await asyncio.sleep(3600)
+        return 0
+
+    @contextlib.asynccontextmanager
+    async def block(org: str, namespace: str) -> AsyncIterator[None]:
+        steps.append("lease")
+        end = time.monotonic() + 60
+        async with asyncio.timeout(60):  # past it, the claim would answer ClaimExpired
+            with rmt_carry.under_lease(end):
+                yield
+        steps.append("lease released")
+
+    def recorded(name: str, step: Any) -> Any:
+        async def run(*args: Any, **kwargs: Any) -> Any:
+            steps.append(name)
+            return await step(*args, **kwargs)
+
+        return run
+
+    for name in ("_drop_exclusions", "_drop_governance", "_cancel_candidates"):
+        monkeypatch.setattr(app, name, recorded(name, getattr(app, name)))
+    monkeypatch.setattr(
+        app.catalog_admin, "blank_card", recorded("blank_card", app.catalog_admin.blank_card)
+    )
+    monkeypatch.setattr(app.item_links_write, "retract_source", retract)
+    monkeypatch.setattr(app, "sources_lease", block)
+    monkeypatch.setattr(app, "LATE_RETRACT_SHARE", 0.001)  # cut 60 ms into the block
+    body = KnowledgeSourceRemoveInput(
+        org=ORG, namespace=NS, name="design-decks", confirm="design-decks"
+    )
+    with caplog.at_level(logging.WARNING, logger=app.log.name):
+        out = asyncio.run(app.handle_knowledge_source_remove(body))
+    assert out.name == "design-decks"
+    assert steps == [
+        "lease",
+        "_drop_exclusions",
+        "blank_card",
+        "_drop_governance",
+        "late retraction",
+        "lease released",
+        "_cancel_candidates",
+    ]
+    assert fake.rows[(ORG, NS, "design-decks")].active is False
+    assert "late links of a removed source in acme not retracted: TimeoutError" in caplog.text
 
 
 def test_remove_with_documents_marks_them_for_the_worker(fake: _Store) -> None:

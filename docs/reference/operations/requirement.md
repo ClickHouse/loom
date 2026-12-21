@@ -32,6 +32,7 @@ Record a standing requirement with its reasons, source and exception.
 | `source` | `str` | `''` | Where it comes from: a customer, a contract, a regulation, a person. |
 | `exception` | `str` | `''` | When it does not apply. |
 | `derived_from` | `list[str]` | *(computed)* | Keys of memories it is derived from; each becomes a watched derived_from edge. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

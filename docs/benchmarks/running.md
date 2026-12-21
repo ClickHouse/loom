@@ -197,6 +197,74 @@ for arm, tally in counts.items():
     print(arm, dict(tally))
 ```
 
+## Vocabulary delivery
+
+`bench/vocabulary_delivery/` measures whether the [team vocabulary](../features/team-vocabulary.md)
+reaches a coding agent. A node process imports the Claude Code plugin's library and replays
+each prompt and file read through the hooks' own functions, and the harness posts every
+request they ask for. A fixture service has 24 terms and 120 questions in eight strata.
+Each question runs in four arms, in an order that alternates each repeat:
+
+- `off`: memories only.
+- `on`: memories and terms.
+- `dump`: every term's line on every prompt.
+- `matched`: the recall given the tokens `on` spent, with its `top_k` raised by the
+  memories those tokens fit, so the added budget can be filled.
+
+Each `off` pack is sent again to a namespace without terms and to one whose terms have no
+notes or refs, and the answers must match byte for byte. The run exits 1 when a gate fails
+and prints the gate's receipts. The gates cover zero overhead, the index, prompt and file
+budgets, reached share on ambiguous terms, requests under the manifest caps and hook
+parse cost. `--drift` adds the ref drift lane: precision in each lane, recall of removals
+and renames, and each flagged term on the namespace's worklist.
+
+The live run makes no model call and needs no provider key. It needs a loopback server
+started for the run, with the fake LLM, the local embedder and the fixture repository in
+its code registry. `--prepare-repo` commits the fixture to `--repo-dir` and prints that
+registry entry. Run it before the server starts, since the server reads the entry at
+boot. The harness indexes the repository with `loom code backfill --no-fetch`, so it runs
+in the server's environment. Start the server with `LOOM_BACKGROUND_WORKERS=on` for
+`--drift`: the lane waits for the refs worker after each commit. The run erases its
+namespaces when it ends, but the fixture's code index stays, and so do the namespaces'
+vocabulary entries and their code refs, which a namespace's erasure leaves. Run it on a
+ClickHouse started for it, as below.
+
+```bash
+uv sync --frozen --python 3.12 --extra local-embedder
+export LOOM_CH_CONTAINER=ch-vocabulary LOOM_CH_HOST_PORT=18123 LOOM_CH_NATIVE_HOST_PORT=19000
+bash dev/ci_start_clickhouse.sh
+export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18123 LOOM_CH_USER=loom LOOM_CH_PASSWORD=loomdev
+export LOOM_AUTH_REQUIRED=false LOOM_JWT_SECRET="$(openssl rand -hex 32)"
+export LOOM_EMBEDDING_MODEL=local:bge-small LOOM_EMBEDDING_DIM=384 LOOM_LLM_PROVIDER=fake
+export LOOM_LOCAL_EMBEDDING_MODEL_DIR="$PWD/.venv/models" LOOM_BACKGROUND_WORKERS=off
+export LOOM_CODE_INGEST_ENABLED=false LOOM_CODE_SQL_STATEMENT_RECORDS=true
+export LOOM_CODE_STATUS_TTL_S=1 LOOM_ONTOLOGY_CODE_REFS_INTERVAL_SECONDS=5
+export LOOM_INSTANCE_LABEL=iso:vocabulary LOOM_BUILD_COMMIT="$(git rev-parse HEAD)"
+eval "export $(PYTHONPATH=$PWD .venv/bin/python -m bench.vocabulary_delivery --prepare-repo)"
+.venv/bin/python -m server.embedding.local_models fetch bge-small
+.venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 7790 --loop asyncio &
+server_pid=$!
+trap 'kill "$server_pid" 2>/dev/null || true; docker rm -f -v "$LOOM_CH_CONTAINER" >/dev/null' EXIT
+until curl -fsS http://127.0.0.1:7790/v1/health/ready >/dev/null; do
+  kill -0 "$server_pid" || exit 1
+  sleep 2
+done
+PYTHONPATH=$PWD .venv/bin/python -m bench.vocabulary_delivery --base-url http://127.0.0.1:7790 \
+    --out /tmp/vocabulary_delivery.json
+```
+
+`--dry` runs synthetic results through the scoring and the gates with no server and no
+node. The report holds the instrument, each arm's metrics per stratum, the `on - off`
+delta of reached share with its clustered bootstrap interval, every gate with its
+receipts, and one record per question, arm and repeat. Request errors are counted apart
+from misses. The paid arm is `--agent --max-usd <cap>`: a pinned reader answers from the
+`off` and `on` texts and a pinned judge grades the answers through the shared gate. The
+report adds each arm's answer correctness and reader tokens. The reader has no tools, so
+the arm measures what the delivered text changes in an answer, not tool calls. The paid
+arm refuses to start when its worst case exceeds what `--max-usd` leaves, and the free
+report is written before it runs. `--agent --dry-run` prints its calls and worst-case
+spend. Run the paid arm only on the owner's request.
+
 ## 1. Prepare a server with real providers
 
 A bench on fake providers measures nothing
@@ -1992,6 +2060,7 @@ skips paths with a `datasets` segment.
 | `bench/fixtures/code_plane_ablation/`                                            | 2 tasks, arm A and arm C transcripts                                            | `code_plane_ablation.py selftest`, `acceptance/plugin.py`               | Synthetic transcripts that prove the scorer                                                               |
 | `bench/acceptance/fixtures/shunt_decisions.json`                                 | 10 cases                                                                        | `acceptance/plugin.py`                                                  | Read / Grep decisions the plugin's code shunt must make                                                   |
 | `bench/code_ask_cache_threshold/pairs.json`                                      | 42 paraphrase, 43 different, 22 different-identifier pairs                      | `code_ask_cache_threshold/measure.py`                                   | Written from a live `code.ask` cache's questions ([results](./results.md#codeask-answer-cache-threshold)) |
+| `bench/vocabulary_delivery/fixture/`                                             | 24 terms, 18 memories, 120 questions, 54 drift cases, a 21-file service         | `vocabulary_delivery`                                                   | Invented service, terms and prompts; gold written by hand                                                 |
 | `bench/skill_eval/tasks/*.md`, `replays/*.jsonl`                                 | 3 briefs, 2 recorded agents                                                     | `skill_eval.py`                                                         | See [skill eval](./skill-eval.md)                                                                         |
 
 Each JSONL fixture opens with `//` lines stating its provenance, how its gold was built and
