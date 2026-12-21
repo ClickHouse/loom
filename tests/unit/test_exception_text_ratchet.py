@@ -95,7 +95,8 @@ BASELINE = {
     "server/erasure/domain/scopes.py": 1,
     "server/erasure/workers/recovery.py": 1,
     "server/identity/app/claim_release.py": 1,
-    # RefSyntax.reason: a Loom-written reason code that picks the message, none of the ref.
+    # RefSyntax.reason: a Loom-written reason code that picks the message; the exception
+    # holds none of the ref.
     "server/identity/app/code_refs.py": 1,
     "server/identity/app/collections.py": 1,
     "server/identity/app/history_policy.py": 1,
