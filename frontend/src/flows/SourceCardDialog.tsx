@@ -8,6 +8,7 @@ import { Alert, Chip, ChoiceGroup, Loading, SectionHeading } from "../components
 import { BusyButton } from "../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { CardFindings } from "../components/CardFindings";
+import { ReadFailure } from "../components/ReadFailure";
 import {
   afterSave,
   cardChanges,
@@ -27,7 +28,6 @@ import {
   tagProblem,
   taggable,
 } from "../lib/catalogCard";
-import { errorRequestId } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { fmtInt } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
@@ -43,18 +43,6 @@ const AUTHORITY_OPTIONS = Object.entries(AUTHORITY_WORDS).map(([value, w]) => ({
   label: w.word,
   hint: w.title,
 }));
-
-/** A read's failure in words, with its request id in mono when the words do not say it. */
-function ReadFailure({ lead, error }: { lead: string; error: unknown }) {
-  const words = humanizeError(error, { read: true });
-  const id = errorRequestId(error);
-  return (
-    <div role="alert" className="text-sm">
-      <p className="text-danger">{`${lead} ${words}`}</p>
-      {id && !words.includes(id) && <p className="font-mono text-xs text-text-muted">{`request id ${id}`}</p>}
-    </div>
-  );
-}
 
 /**
  * A source's card as its namespace admin edits it: the description, the tags, the

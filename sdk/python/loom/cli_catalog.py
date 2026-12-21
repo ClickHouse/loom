@@ -129,7 +129,7 @@ def _cost_line(cost: Mapping[str, Any]) -> str:
     platform admin alone, and the line says when it was left out."""
     left_out = "" if cost.get("includes_mirrors") else " (mirrored spend left out)"
     return (
-        f"  cost {cost.get('window_days', 30)}d: {_usd(cost.get('embedding_usd'))} embedding, "
+        f"  cost {cost['window_days']}d: {_usd(cost.get('embedding_usd'))} embedding, "
         f"{_usd(cost.get('extraction_usd'))} extraction{left_out}"
     )
 
@@ -183,7 +183,7 @@ def card_lines(card: Mapping[str, Any], *, lint: bool) -> list[str]:
     elif any(f.get("action") == "refuse" and f.get("field") == "description" for f in findings):
         lines.append("  (description withheld: a refusing lint finding)")
     if isinstance(cost := card.get("cost_30d"), Mapping):
-        lines.append(_cost_line(cost))
+        lines.append(_line(_cost_line(cost)))
     if isinstance(rate := card.get("rate"), Mapping):
         lines.append(_line(_rate_line(rate)))
     if probe := _probe_line(card):

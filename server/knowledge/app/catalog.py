@@ -887,7 +887,8 @@ async def _namespace_cards(
             admin=want.has("rate") and viewer.admin,
             op=OP,
         ),
-        # The spend, to an admin who asked for it: one ledger read for the namespace.
+        # The spend, to an admin who asked for it: one ledger read for the namespace,
+        # plus one of the mirrors' rows for a platform admin.
         catalog_costs.cost_views(
             viewer, org, namespace, srcs if want.has("cost_30d") else [], op=OP
         ),

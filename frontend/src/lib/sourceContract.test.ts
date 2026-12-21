@@ -2,17 +2,20 @@
 // vectors the server's and the CLI's tests read, sdk/testdata/rung_text_vectors.json.
 import { describe, expect, it } from "vitest";
 import type { RungView } from "../api/catalog";
-import vectors from "../../../sdk/testdata/rung_text_vectors.json";
+import { repositoryText } from "../test/opNames";
 import { rungText, rungWords, wordLine } from "./sourceContract";
 
-// The vectors the server's and the CLI's tests read, from the repository root.
-const VECTORS: readonly { rung: RungView; text: string; words: string }[] = vectors;
+type Vector = { rung: RungView; text: string; words: string };
+// null in a frontend-only checkout, which has no sdk tree.
+const vectorText = await repositoryText("sdk", "testdata/rung_text_vectors.json");
+const vectors = vectorText === null ? null : (JSON.parse(vectorText) as Vector[]);
 
 describe("rungText and rungWords", () => {
   // Fails when the dashboard prints a rung otherwise than the server and the CLI do.
   it("print every vector's text and words", () => {
-    expect(VECTORS.length).toBeGreaterThan(0);
-    for (const { rung, text, words } of VECTORS) {
+    if (vectors === null) return;
+    expect(vectors.length).toBeGreaterThan(0);
+    for (const { rung, text, words } of vectors) {
       expect(rungText(rung), JSON.stringify(rung)).toBe(text);
       expect(rungWords(rung), JSON.stringify(rung)).toBe(words);
     }

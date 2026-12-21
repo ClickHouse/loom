@@ -5,7 +5,7 @@ import type { KnowledgeSourceUpdateChanges } from "../api/knowledgeSources";
 import { EXAMPLES_MAX } from "./catalogCard";
 import { ApiError } from "./errors";
 import { isRecord } from "./guards";
-import { preferredEntries } from "./sourceArchive";
+import { commaEntries } from "./format";
 
 /** The refusals of a card write whose findings are listed under the server's words. */
 const CARD_REFUSALS = new Set([
@@ -88,9 +88,6 @@ export function draftOf(stored: StoredCard): CardDraft {
     item_tags: {},
   };
 }
-
-/** An item's tags as typed: comma-separated, trimmed, once each, none empty. */
-export const typedTags = preferredEntries;
 
 // The tokens of JSON text, each matched where the scan stands (sticky).
 const JSON_STRING = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
@@ -179,12 +176,12 @@ export function cardChanges(
 ): { changes: KnowledgeSourceUpdateChanges; problem: string } {
   const parsed = parseExamplesText(draft.examples);
   if ("error" in parsed) return { changes: {}, problem: parsed.error };
-  const preferred = preferredEntries(draft.preferred);
+  const preferred = commaEntries(draft.preferred);
   const items = Object.entries(draft.item_descriptions).filter(
     ([key, text]) => text !== (stored.item_descriptions[key] ?? ""),
   );
   const itemTags = Object.entries(draft.item_tags)
-    .map(([key, typed]) => [key, typedTags(typed)] as const)
+    .map(([key, typed]) => [key, commaEntries(typed)] as const)
     .filter(([key, tags]) => !sameList(tags, stored.item_tags[key] ?? []));
   return {
     problem: "",

@@ -47,17 +47,17 @@ import {
 import { readRepositorySetCard, type CardLintFinding, type SourceCardSummary } from "../api/catalog";
 import { CardFindings } from "../components/CardFindings";
 import { confirmAction } from "../components/ConfirmDialog";
+import { ReadFailure } from "../components/ReadFailure";
 import { enableEffects, turnOnDocuments } from "../components/docs/turnOnDocuments";
 import { toast } from "../components/Toast";
 import { Alert, Loading, described, fieldError } from "../components/ui";
 import { needsMaintainer } from "../lib/callReason";
-import { cardRefusal, savedWithAdvice, typedTags } from "../lib/cardEdit";
+import { cardRefusal, savedWithAdvice } from "../lib/cardEdit";
 import { CARD_FIELD_LABELS, DESCRIPTION_MAX, TAGS_MAX, tagProblem } from "../lib/catalogCard";
-import { errorRequestId } from "../lib/errors";
 import { useAbortableEffect } from "../lib/hooks";
 import { useStore } from "../lib/state";
 import { humanizeError } from "../lib/errorWords";
-import { fmtInt } from "../lib/format";
+import { commaEntries, fmtInt } from "../lib/format";
 import { isOpAbsent } from "../lib/opAbsent";
 import { docsText } from "../lib/docsText";
 import { notApplied, notAppliedLine } from "../lib/notApplied";
@@ -145,16 +145,16 @@ const cardTextOf = (card: Pick<SourceCardSummary, "description" | "tags"> | null
 /** The card fields to send: each only when it differs from the stored one. */
 function cardFieldsOf(card: SetCard | null): CodeRepoCardFields {
   if (card?.kind !== "ready") return {};
-  const tags = typedTags(card.draft.tags);
+  const tags = commaEntries(card.draft.tags);
   return {
     ...(card.draft.description !== card.stored.description && { description: card.draft.description }),
-    ...(tags.join(", ") !== typedTags(card.stored.tags).join(", ") && { tags }),
+    ...(tags.join(", ") !== commaEntries(card.stored.tags).join(", ") && { tags }),
   };
 }
 
 /** Why the typed tags are not ones the card stores; "" when they are. */
 function tagsProblem(typed: string): string {
-  const tags = typedTags(typed);
+  const tags = commaEntries(typed);
   if (tags.length > TAGS_MAX) return `At most ${TAGS_MAX} tags.`;
   return tags.map(tagProblem).find(Boolean) ?? "";
 }
@@ -304,18 +304,8 @@ function SetCardFields({
       </Button>
     );
   if (card.kind === "reading") return <Loading label="Loading the document set's card" />;
-  if (card.kind === "failed") {
-    const words = humanizeError(card.error, { read: true });
-    const requestId = errorRequestId(card.error);
-    return (
-      <div role="alert" className="text-sm">
-        <p className="text-danger">{`The document set's card could not be read. ${words}`}</p>
-        {requestId && !words.includes(requestId) && (
-          <p className="font-mono text-xs text-text-muted">{`request id ${requestId}`}</p>
-        )}
-      </div>
-    );
-  }
+  if (card.kind === "failed")
+    return <ReadFailure lead="The document set's card could not be read." error={card.error} />;
   return (
     <>
       <div>

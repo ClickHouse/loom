@@ -36,8 +36,3 @@ export function archivedLine(lifecycle: Pick<HitLifecycle, "archived_on" | "pref
 export function ownName(entry: string, namespace: string): string {
   return entry.startsWith(`${namespace}/`) ? entry.slice(namespace.length + 1) : entry;
 }
-
-/** The entries of the preferred sources field, as typed: trimmed, once each, none empty. */
-export function preferredEntries(typed: string): string[] {
-  return [...new Set(typed.split(",").map((entry) => entry.trim()))].filter(Boolean);
-}

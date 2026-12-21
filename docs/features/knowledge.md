@@ -2174,8 +2174,8 @@ it to choose where to search.
   items. Nothing of a source's configuration or credential is in it. A namespace admin's
   card also holds the source's `rate`, its [upstream budget](#a-sources-upstream-rate)
   as the Library row shows it, except a connected source's, and `cost_30d`, its spend
-  over the last 30 days (`window_days`) in dollars: `embedding_usd` and
-  `extraction_usd`, the model calls' share, summed from the
+  over the last 30 days (`window_days`) in dollars: `embedding_usd`, the embedding
+  spend, and `extraction_usd`, the model calls' share, each summed from the
   [ledger rows booked to the source](observability/cost-and-usage.md#spend-per-source).
   `includes_mirrors` is false when a mirrored source's spend on its copies is left out:
   those rows follow items a namespace admin may not be admitted to, so only a platform

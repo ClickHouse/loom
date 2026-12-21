@@ -2,14 +2,8 @@ import { useId } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Label } from "@clickhouse/click-ui/Label";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import {
-  ARCHIVED_ON_HINT,
-  ARCHIVED_ON_LABEL,
-  ownName,
-  PREFERRED_HINT,
-  PREFERRED_LABEL,
-  preferredEntries,
-} from "../lib/sourceArchive";
+import { commaEntries } from "../lib/format";
+import { ARCHIVED_ON_HINT, ARCHIVED_ON_LABEL, ownName, PREFERRED_HINT, PREFERRED_LABEL } from "../lib/sourceArchive";
 
 /**
  * A source's archive as its namespace admin edits it in the Edit card dialog: the date it
@@ -40,7 +34,7 @@ export function SourceArchiveFields({
   disabled?: boolean;
 }) {
   const id = useId();
-  const entries = preferredEntries(typed);
+  const entries = commaEntries(typed);
   // A served entry names a source of this place as `namespace/name`.
   const listed = new Set(entries.map((entry) => ownName(entry, namespace)));
   const offered = siblings.filter((sibling) => sibling !== name && !listed.has(sibling));
