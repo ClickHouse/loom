@@ -23,10 +23,28 @@ async def homed(src: KnowledgeSource) -> KnowledgeSource:
     (`domain.home` reads it): a registry row stores none, and the sync sets it for a turn.
     Unchanged for any other source, and in a namespace with no mirror, which holds no copy
     of it."""
-    if src.access != MIRRORED_ACCESS or src.mirror:
+    if not _unhomed(src):
         return src
     mirror = await live_mirror(src.org, src.namespace)
     return dataclasses.replace(src, mirror=mirror) if mirror else src
+
+
+async def homed_all(org: str, sources: Sequence[KnowledgeSource]) -> tuple[KnowledgeSource, ...]:
+    """Each of `sources`, all of `org`, as `homed` gives it, from one read of the live
+    mirrors of the namespaces whose mirrored sources name none."""
+    namespaces = sorted({src.namespace for src in sources if _unhomed(src)})
+    live = await live_mirrors(org, namespaces) if namespaces else {}
+    return tuple(
+        dataclasses.replace(src, mirror=live[src.namespace])
+        if _unhomed(src) and src.namespace in live
+        else src
+        for src in sources
+    )
+
+
+def _unhomed(src: KnowledgeSource) -> bool:
+    """A mirrored source that names no mirror, as its registry row reads."""
+    return src.access == MIRRORED_ACCESS and not src.mirror
 
 
 async def assigned_home(src: KnowledgeSource) -> str:

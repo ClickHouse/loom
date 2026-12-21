@@ -2163,12 +2163,107 @@ def test_phrase_is_checked_as_the_base_build_declares_it(
             return _PHRASE_OFFERED if build == "N" else phrase_answer
         return _FILTERS_SKIP if build == "N" else filters_answer
 
-    async def not_applied() -> bool:
-        return True
+    async def not_applied(body: dict[str, object], field: str) -> bool:
+        return field == "contains"
 
     scenario.call = call  # type: ignore[method-assign]
-    scenario.literal_filter_not_applied = not_applied  # type: ignore[method-assign]
+    scenario.not_applied = not_applied  # type: ignore[method-assign]
     scenario.literal_filters_across()
+    assert len(scenario.failures) == failures, scenario.failures
+
+
+_NEWEST = {"knowledge": {"results": [{"source_uri": f"gate://filters/{d}"} for d in (12, 11, 10)]}}
+_ON_QUERY = (422, {"errors": [{"loc": ["query"]}]})
+_UNKNOWN_SOURCE = (422, {"reason": "unknown_source"})
+_LEXICAL = {"applied": [{"field": "search_mode", "served": "lexical"}]}
+# What a build answers to each call of `search_filters_across`, by `_asked`: an answer, or
+# a (status, detail) refusal. N's, and a base build's without the fields.
+_HEAD = {
+    "sources": _UNKNOWN_SOURCE,
+    "hybrid": _LEXICAL,
+    "wordless": _NEWEST,
+    "page:ferrule": _NEWEST,
+    "page:": _NEWEST,
+}
+_BASE = {
+    "sources": {"ignored_args": ["sources"]},
+    "hybrid": (422, {"code": "ORDER_RECENT_NEEDS_LEXICAL"}),
+    "wordless": _ON_QUERY,
+    "page:ferrule": {"abstain_code": "page_expired", "knowledge": {"results": []}},
+    "page:": _ON_QUERY,
+}
+
+
+def _asked(body: dict[str, object]) -> str:
+    """Which call of `search_filters_across` `body` is: a page (by its query), a search
+    naming a source, a hybrid search by date or a listing with no word."""
+    if "page" in body:
+        return f"page:{body['query']}"
+    if "sources" in body:
+        return "sources"
+    return "hybrid" if "search_mode" in body else "wordless"
+
+
+@pytest.mark.parametrize(
+    ("declared", "base", "failures"),
+    [
+        pytest.param("", _BASE, 0, id="base-without-the-fields"),
+        pytest.param(
+            "class SearchInput:\n    sources: list[SourceName]\n",
+            _HEAD,
+            0,
+            id="base-knows-the-fields",
+        ),
+        pytest.param("", {**_BASE, "sources": {}}, 1, id="base-drops-sources-silently"),
+        pytest.param("", {**_BASE, "page:": _NEWEST}, 1, id="base-serves-a-wordless-page"),
+        pytest.param("", {**_BASE, "page:ferrule": _NEWEST}, 1, id="base-serves-a-date-page"),
+    ],
+)
+def test_the_search_filters_are_checked_as_the_base_build_declares_them(
+    tmp_path, declared: str, base: dict[str, object], failures: int
+) -> None:
+    """Fails when a base build that declares the search filters is held to a build
+    without them, or one without them is not checked for naming `sources` in
+    `ignored_args`, refusing an empty query, and answering N's page of a search by date
+    `page_expired` and of a listing with no word on `query`."""
+    models = tmp_path / "server" / "memory" / "api" / "models_loom_search.py"
+    models.parent.mkdir(parents=True)
+    models.write_text(declared)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+
+    def answered(build: str, op: str, body: dict[str, object]) -> object:
+        if op == "knowledge.add":
+            return {}
+        if build == "N" and body.get("top_k") == 1:
+            # The first page of a listing names its next page, sent with its query.
+            arguments = {"page": "page/x@0", "query": body["query"]}
+            return {
+                **_NEWEST,
+                "knowledge": {**_NEWEST["knowledge"], "cut": {"next": {"arguments": arguments}}},
+            }
+        return (_HEAD if build == "N" else base)[_asked(body)]
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        out = answered(build, op, body)
+        if isinstance(out, tuple):
+            raise AssertionError(f"{build} {op}: {out[0]}")
+        assert isinstance(out, dict)
+        return out
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        out = answered(build, op, body)
+        return out if isinstance(out, tuple) else (200, {})
+
+    async def not_applied(body: dict[str, object], field: str) -> bool:
+        return field == "sources"
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.not_applied = not_applied  # type: ignore[method-assign]
+    scenario.search_filters_across()
     assert len(scenario.failures) == failures, scenario.failures
 
 

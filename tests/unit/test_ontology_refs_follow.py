@@ -1,11 +1,13 @@
 """The follow engine's subject for vocabulary refs, on a real git history: a pending row
 is baselined at the commit it was resolved at; a docstring edit, a comment edit and a
-method body edit move the baseline quietly; a method renamed in a referenced class, a
-parameter added and a message field retyped read Changed, with the members or the
-signatures before and after and the commit of the change; a ref whose code comes back
-leaves the stale states with nothing left over; a file ref is never Changed; and rows
-printed under other rules are printed again without a flag, while a change behind them
-is still found, also when the backlog outlasts a slice."""
+method body edit move the baseline quietly, also after an exact rename; a method renamed
+in a referenced class, a parameter added and a message field retyped read Changed, with
+the members or the signatures before and after and the commit of the change; a ref whose
+code comes back leaves the stale states with nothing left over; a file ref is never
+Changed; and rows printed under other rules are printed again without a flag (a checked
+text gone with a rewrite reads as the baseline), or baselined at head when their
+baseline cannot be printed again, while a change behind them is still found, also when
+the backlog outlasts a slice."""
 
 from __future__ import annotations
 
@@ -432,8 +434,11 @@ async def test_a_prints_version_bump_rehashes_without_a_flag(table: RefsTable, r
     assert (result.rehashed, result.flagged) == (1, 0)
 
 
+_PRINT_KEYS = ("sig_hash", "doc_blind_hash", "own_hash", "members_sig_hash")
+
+
 def _baseline_prints(row: dict[str, Any]) -> tuple[str, ...]:
-    return tuple(row[k] for k in ("sig_hash", "doc_blind_hash", "own_hash", "members_sig_hash"))
+    return tuple(row[k] for k in _PRINT_KEYS)
 
 
 async def _printed_at(commit: str, path: str, name: str, def_kind: str) -> tuple[str, ...]:
@@ -478,6 +483,140 @@ async def test_a_change_keeps_the_baseline_it_printed_again_under_this_builds_ru
     assert changed["prints_version"] == PRINTS_VERSION
     expected = await _printed_at(c0, "a.py", row["qualified_name"], "container")
     assert _baseline_prints(changed) == expected
+
+
+@pytest.mark.parametrize("rules", ["current", "older"])
+async def test_an_edit_after_an_exact_rename_is_read_against_the_renamed_text(
+    table: RefsTable, repo: _Repo, rules: str
+) -> None:
+    c0 = repo.commit({"a.py": ACCOUNT})
+    baselined = await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    if rules == "older":
+        # printed under older rules, which had no members print: the rename takes this
+        # build's prints from the renamed text, and the row is no longer owed
+        table.put(ref_row(baselined, prints_version=0, members_sig_hash=""))
+    renamed = ACCOUNT.replace("class Account:", "class Ledger:")
+    c1 = repo.commit({"a.py": renamed})
+    row, _ = await _followed(table, c0, c1)
+    assert (row["shown_state"], row["baseline_commit"], row["prints_version"]) == (
+        "renamed",
+        c1,
+        PRINTS_VERSION,
+    )
+    # the baseline is the renamed text, its prints with it: what a re-hash prints there
+    expected = await _printed_at(c1, "a.py", row["qualified_name"], "container")
+    assert _baseline_prints(row) == expected
+    # a method body edit, then a docstring edit, of the renamed class: each is quiet
+    edited, checked = renamed, c1
+    for old, new in (("return True", "return 1"), ("A billing", "One")):
+        edited = edited.replace(old, new)
+        commit = repo.commit({"a.py": edited})
+        now, result = await _followed(table, checked, commit)
+        assert (now["shown_state"], now["change_kind"], now["last_change_commit"]) == (
+            "renamed",
+            "",
+            row["last_change_commit"],
+        )
+        assert (now["members_before"], result.quiet, result.flagged) == ([], 1, 0)
+        checked = commit
+
+
+@pytest.mark.parametrize("gone", ["commit", "definition"])
+async def test_a_change_whose_baseline_cannot_be_printed_again_is_baselined_at_head(
+    table: RefsTable, repo: _Repo, gone: str
+) -> None:
+    c0 = repo.commit({"a.py": ACCOUNT})
+    row = await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    # printed under older rules, which had no members print, at a commit that has left
+    # the mirror since, or of a definition that commit does not hold
+    where: dict[str, Any] = {"anchored_commit": "f" * 40}
+    if gone == "definition":
+        missing = row["qualified_name"].replace("Account", "Gone")
+        where = {"baseline_commit": c0, "baseline_path": "a.py", "baseline_name": missing}
+    table.put(
+        ref_row(row, prints_version=0, members_sig_hash="", checked_members_sig_hash="", **where)
+    )
+    c1 = repo.commit({"a.py": ACCOUNT.replace("return True", "return 1")})
+    now, result = await _followed(table, c0, c1)
+    # no old-rules print is compared with this build's: taken at head, flagging nothing
+    assert (now["shown_state"], now["change_kind"], now["last_change_commit"]) == (
+        "current",
+        "",
+        "",
+    )
+    assert (now["baseline_commit"], now["prints_version"]) == (c1, PRINTS_VERSION)
+    assert _baseline_prints(now) == await _printed_at(
+        c1, "a.py", row["qualified_name"], "container"
+    )
+    assert (result.flagged, result.baselined_at_head) == (0, 1)
+    assert result.errors and "cannot be printed again" in result.errors[0]
+
+
+async def test_a_rehash_whose_baseline_left_the_mirror_is_baselined_at_head(
+    table: RefsTable, repo: _Repo
+) -> None:
+    c0 = repo.commit({"a.py": ACCOUNT})
+    row = await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    table.put(ref_row(row, prints_version=0, anchored_commit="f" * 40))
+    result = RefsResult()
+    assert await settle_owed(OntologyRefs(ORG, CNS, c0, _files(), result), until=math.inf)
+    (now,) = table.live()
+    assert (now["shown_state"], now["anchored_commit"], now["prints_version"]) == (
+        "current",
+        c0,
+        PRINTS_VERSION,
+    )
+    assert (result.rehashed, result.baselined_at_head) == (0, 1)
+    assert result.errors and "cannot be printed again" in result.errors[0]
+
+
+async def test_a_lost_rehash_whose_checked_commit_left_the_mirror_reads_the_baseline(
+    table: RefsTable, repo: _Repo
+) -> None:
+    c0 = repo.commit({"a.py": ACCOUNT})
+    await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    c1 = repo.commit({"a.py": "TAX = 1\n"})
+    lost, _ = await _followed(table, c0, c1)
+    assert lost["state"] in anchor_follow.LOST_STATES
+    # printed under older rules; a rewrite took the commit it was last read at
+    table.put(ref_row(lost, prints_version=0, checked_commit="f" * 40))
+    result = RefsResult()
+    assert await settle_owed(OntologyRefs(ORG, CNS, c1, _files(), result), until=math.inf)
+    (now,) = table.live()
+    assert (now["state"], now["checked_commit"], now["prints_version"]) == (
+        lost["state"],
+        "f" * 40,
+        PRINTS_VERSION,
+    )
+    # the checked text is read as the baseline: every checked print is the baseline's
+    checked = tuple(now[f"checked_{k}"] for k in _PRINT_KEYS)
+    assert (now["checked_hash"], checked) == (now["body_hash"], _baseline_prints(now))
+    assert _baseline_prints(now) == await _printed_at(
+        c0, "a.py", lost["qualified_name"], "container"
+    )
+    assert (result.rehashed, result.baselined_at_head, result.errors) == (1, 0, [])
+
+
+async def test_a_change_again_of_a_row_printed_under_other_rules_keeps_its_commit(
+    table: RefsTable, repo: _Repo
+) -> None:
+    c0 = repo.commit({"a.py": ACCOUNT})
+    await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    renamed = ACCOUNT.replace("def close(", "def close_account(")
+    c1 = repo.commit({"a.py": renamed})
+    row, _ = await _followed(table, c0, c1)
+    assert (row["shown_state"], row["last_change_commit"]) == ("changed", c1)
+    # its prints made under older rules, which had no members print
+    table.put(ref_row(row, prints_version=0, members_sig_hash="", checked_members_sig_hash=""))
+    # a method body edit since the last check: the change to read is still c1's
+    c2 = repo.commit({"a.py": renamed.replace("return True", "return 1")})
+    again, result = await _followed(table, c1, c2)
+    assert (again["shown_state"], again["change_kind"], again["last_change_commit"]) == (
+        "changed",
+        "members",
+        c1,
+    )
+    assert (again["prints_version"], result.errors) == (PRINTS_VERSION, [])
 
 
 async def test_a_raced_move_writes_nothing_over_the_newer_version(

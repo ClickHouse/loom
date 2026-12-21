@@ -4323,6 +4323,10 @@ settings:
   # `links_capped`, not stored. [live]
   # knowledge_links_per_item_max: 2000
 
+  # Days a retired entity record still resolves its address, 1 to 3,650; a record
+  # retired longer ago reads as absent. [live]
+  # knowledge_entity_catalog_history_days: 180
+
   # ===== The live broker: legs read from upstreams at request time =====
 
   # Live legs one org may run at once across the deployment. Each process takes its
@@ -5900,6 +5904,15 @@ settings:
   # knob: set well above what one person holds, so it bounds a runaway sweep rather than
   # trimming normal ones. [live]
   # memory_search_fanout_max_namespaces: 32
+
+  # Most hits a search.query section or a knowledge.search returns; a request past it is
+  # refused naming this setting, and loom_search clamps it. Raise it past 100 only once
+  # every replica runs a build that knows it. [live]
+  # search_top_k_max: 100
+
+  # Most source names, and most source kinds, one search filters by (`sources`,
+  # `kinds`); a request past it is refused naming this setting. [live]
+  # search_sources_max: 32
 
   # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
   # builtin:cohere, builtin:openai or builtin:local) may take to answer, connect

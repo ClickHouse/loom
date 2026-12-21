@@ -80,6 +80,9 @@ _UNVERIFIABLE = (
     "(owner_subject = '' OR connection_id = '00000000-0000-0000-0000-000000000000' "
     "OR connection_id !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')"
 )
+# A row's kind as `sources._source` reads it (`sources._KIND_SQL`): an older row holds it
+# in the legacy column alone.
+_KIND = "(CASE WHEN source_kind = '' THEN kind ELSE source_kind END)"
 # The version a write stamps, above the row's own: the Postgres clock in nanoseconds, as
 # ClickHouse's column DEFAULT stamps the servers' clocks.
 _NOW_NS = "(extract(epoch FROM clock_timestamp()) * 1000000000)::bigint"
@@ -156,6 +159,42 @@ async def coverage_rows(org: str, namespaces: Sequence[str], *, limit: int) -> l
         limit,
     )
     return [dict(r) for r in found]
+
+
+async def selection_rows(
+    org: str, namespaces: Sequence[str], *, names: Sequence[str], kinds: Sequence[str]
+) -> list[dict[str, Any]]:
+    """The active rows of `namespaces` named in `names` and of a kind in `kinds`, an empty
+    list not filtering, by namespace and name, with the columns
+    `sources.selectable_sources_in` reads: no config, secret, item or option."""
+    spaces = _names(namespaces)
+    if not spaces or not _held(org):
+        return []
+    where, args = "org = $1 AND namespace = ANY($2::text[]) AND active", [org, spaces]
+    for column, values in (("name", names), (_KIND, kinds)):
+        if values:
+            args.append(_names(values))
+            where += f" AND {column} = ANY(${len(args)}::text[])"
+    found = await pg.fetch(
+        "SELECT org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
+        f"credential_mode, owner_subject FROM {TABLE} WHERE {where} ORDER BY namespace, name",
+        *args,
+    )
+    return [dict(r) for r in found]
+
+
+async def active_names_in(org: str, namespaces: Sequence[str]) -> list[str]:
+    """The names of the active rows of `namespaces`, sorted, each once."""
+    spaces = _names(namespaces)
+    if not spaces or not _held(org):
+        return []
+    found = await pg.fetch(
+        f"SELECT DISTINCT name FROM {TABLE} WHERE org = $1 AND namespace = ANY($2::text[]) "
+        "AND active ORDER BY name",
+        org,
+        spaces,
+    )
+    return [str(r["name"]) for r in found]
 
 
 async def org_page(
