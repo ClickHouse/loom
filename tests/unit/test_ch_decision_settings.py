@@ -549,6 +549,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         unended=consent.UNENDED,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The consents a person lists, cut to their view, and the one a revoke names by its id.
+    "delegation consent listing": lambda c: consent.listing(
+        "acme", persons=["ada"], view=None, limit=10
+    ),
+    "delegation consent by id": lambda c: consent.by_id("acme", "c" * 32),
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),

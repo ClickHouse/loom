@@ -14143,6 +14143,31 @@ in ClickHouse as before.
      checks that a quota N stores refuses the bot's call on N and that N-1 serves the same
      bot's calls.
 
+632. **People list, revoke and renew their consents** (no migration): `delegation.list` and
+     `delegation.revoke` read and write `loom.delegation_consents`, which N-1 reads, and
+     N-1 answers both ops 404. A revoke writes its revocation, which every replica's
+     revocation list reads within `jwt_revocation_cache_ttl_seconds`, before the consent's
+     tombstone, so N-1 stops serving the consent's tokens within that refresh too. N's
+     renewal holds the consent's claim from its read to its write, as both builds'
+     approvals and revokes do, so no renewal writes a live version over a tombstone. N
+     signs a renewal link for an audience of its own (`#delegation-renew`): N-1 refuses it
+     as no link and records nothing, and the person opens it again on N. N's tokens carry
+     a `consent_exp` claim, which N-1 ignores and which grants nothing; N's exchange takes
+     three more form fields (the bot's PKCE challenge, return URL and state) and answers
+     three more fields (`consent_expires_at`, `renewal_link`, a re-signed `refresh_token`),
+     all of which N-1 and clients ignore. A refresh grant N-1 issued expires
+     `auth_delegation_max_days` past the consent as it stood; N re-signs it at the first
+     exchange after a renewal, which comes before that end. N-1 answers a consent that no
+     longer holds with plain `invalid_grant`, and N with `reason: delegation_required`;
+     the SDK reads the plain answer as `AuthInvalid`. A rollback leaves only longer
+     consent rows, which N-1 reads as it reads every consent.
+     `tests/unit/test_delegation_manage.py`, `tests/unit/test_consent.py` and
+     `tests/unit/test_consent_exchange.py` check N's side; the mixed-version gate checks
+     N's listing, N-1's 404, and that N-1 refuses a token whose parents name a consent N
+     revoked within the revoke's `effective_within_s`. N-1's refusal of a renewal link has
+     no gate check: the gate signs no link, and `tests/unit/test_consent.py` checks that a
+     reader of consent links refuses a renewal link's audience.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -14268,6 +14293,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   a 30-second retry, and once the base build stops answers both `unauthorized_client`, as
   delegation is off (`delegation_waits_for_the_fleet`, rule 627; skipped where the base
   build has the gate);
+- this build answers a signed-in person's `delegation.list` with their consents, none
+  there, and a base build that does not declare the op answers it 404
+  (`delegation_list_across`, rule 632; skipped where the base build declares it);
+- a consent the person revokes through this build stops a base build taking a token
+  whose parents name it within the `effective_within_s` the revoke answers
+  (`consent_revoke_across`, rule 632);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

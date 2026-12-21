@@ -1342,15 +1342,38 @@ and an answer cut off at that expiry would end half-read. A deployment whose bot
 assistant sets `LOOM_AUTH_DELEGATION_TOKEN_TTL_S` above `LOOM_ASSISTANT_ANSWER_TTL_S` (for
 example 900 and 600), and the bot asks with a token it has just exchanged.
 
-The exchange answers `invalid_grant` for a revoked or expired consent (the person approves
-again through a new link), a code that is spent, expired, another bot's or sent with
-another verifier or return URL, and a refresh grant that is another bot's;
-`unauthorized_client` for a bot no longer registered with `--delegation consented` and
-while `LOOM_AUTH_DELEGATION_ENABLED` is off; 429 `temporarily_unavailable` once the bot's
-exchanges for all its people pass `LOOM_WORKLOAD_EXCHANGES_PER_TRUST` in 10 minutes; and
-503 `temporarily_unavailable` with `Retry-After: 30` during a rolling upgrade that has not
-reached every replica. A redemption answered 503 for a read that failed leaves the code
-unspent, so the bot sends it again.
+Both answers carry `consent_expires_at`, when the consent ends, and the access token
+carries it too (`/v1/whoami` answers it).
+
+An exchange whose consent was revoked or has expired, or whose refresh grant passed its own
+expiry, answers 400 with `reason` beside the OAuth error:
+
+```json
+{
+  "error": "invalid_grant",
+  "reason": "delegation_required",
+  "consent_link": "https://loom.example.com/oauth/delegate?state=...",
+  "error_description": "the person's consent for this bot is not live: show them consent_link, to them alone"
+}
+```
+
+`consent_link` is a fresh consent link for the same person. The server cannot make up the
+PKCE challenge or the return URL a link needs, so it signs one only when the exchange sends
+them: `consent_code_challenge` (the S256 challenge of a verifier the bot keeps for the
+person), `consent_return_url` (one of the bot's registered redirect URIs) and optionally
+`consent_client_state`. Without them the refusal carries `reason` alone, and the bot asks
+`delegation.consent_link` itself. A malformed challenge, an unregistered return URL or a
+state over 512 characters answers `invalid_request` naming the field. The SDK helper below
+always sends them.
+
+The exchange also answers `invalid_grant`, with no `reason`, for a code that is spent,
+expired, another bot's or sent with another verifier or return URL, and for a refresh grant
+that is another bot's or that this deployment did not sign; `unauthorized_client` for a bot
+no longer registered with `--delegation consented` and while `LOOM_AUTH_DELEGATION_ENABLED`
+is off; 429 `temporarily_unavailable` once the bot's exchanges for all its people pass
+`LOOM_WORKLOAD_EXCHANGES_PER_TRUST` in 10 minutes; and 503 `temporarily_unavailable` with
+`Retry-After: 30` during a rolling upgrade that has not reached every replica. A redemption
+answered 503 for a read that failed leaves the code unspent, so the bot sends it again.
 
 Each request with the token is checked again, and answers 401 `AUTH_INVALID` with one of
 three reasons once the token no longer stands:
@@ -1363,9 +1386,61 @@ three reasons once the token no longer stands:
   no longer active and the revocation list does not hold it yet.
 
 On any of the three the bot exchanges again, and asks the person to approve again when the
-exchange answers `invalid_grant`. A request answers 503 `AUTH_UNAVAILABLE` when the
+exchange answers `delegation_required`. A request answers 503 `AUTH_UNAVAILABLE` when the
 revocation list, the bot or the person's account cannot be read. How it is checked:
 [bots that read as a person](../architecture/delegation.md).
+
+### Renewing a consent
+
+From `LOOM_AUTH_DELEGATION_RENEW_NOTICE_DAYS` (7 by default, at most half of
+`LOOM_AUTH_DELEGATION_MAX_DAYS`; 0 sends none) before a consent ends, every exchange answer
+and the delegation token's `/v1/whoami` carry `renewal_link`. The bot shows it to the person
+alone; it lives as long as any consent link (`LOOM_AUTH_DELEGATION_LINK_TTL_S`), so the bot
+shows the newest one it was answered, at most once a day. The person signs in on the same
+page, which names the consent's bot, its namespaces they can still read with the role on
+each, and the new end, and Approve extends the same consent by
+`LOOM_AUTH_DELEGATION_MAX_DAYS` from that moment. The browser goes back to the return URL
+the exchange sent with `state` and `renewed=1` and no code, or the page says "Renewed until"
+when there is none. No request is refused in between: the bot's refresh grant outlives the
+consent, the next exchange mints tokens past the old end, and its answer carries a
+re-signed `refresh_token` for the later end, which the bot keeps in place of the old one.
+Deny changes nothing, and either answer spends the link. A renewal link opened by another
+person, a stale one, or one for a consent that has ended records nothing.
+
+### Bots that read as you
+
+A person lists the consents they gave and revokes any of them; an org admin lists every
+person's. In the dashboard, a person uses **Settings → Connected accounts → Bots that read
+as you**. From the CLI:
+
+```bash
+loom call delegation.list scope=own
+loom call delegation.revoke consent_id=<id>
+# an org admin: every person's, or one bot's or one person's
+loom call delegation.list scope=org bot=helpdesk
+loom call delegation.list scope=org person=ada@example.com
+```
+
+Each row names the consent's `consent_id`, the bot, the person, the namespaces,
+`granted_at`, `expires_at`, `last_used_at` (when a token was last issued under it, or null
+for none in 30 days) and `renewable` (it ends within the renewal notice; the bot asks the
+person again first). A page holds `limit` rows (50 by default, at most 200); pass the
+answer's `next_cursor` as `cursor` for the next. The namespaces are cut to the caller's own
+view of the org: one the person can no longer read, or a restricted namespace an org admin
+holds no grant on, is not named, a row cut this way answers `last_used_at` null, and a
+consent the caller's view reaches none of is not listed. When the last uses cannot be read
+within 150 ms, which an org with millions of exchanges in 30 days can take,
+`last_use_unread` is true and every row answers null.
+
+Both ops answer only a sign-in session of the person, an MCP client's included, or an org
+admin; a token a bot holds to read as the person gets 403 `AUTH_INSUFFICIENT`.
+`delegation.revoke` is admitted for the consent's person, an org admin whose view reaches
+one of its namespaces, and an admin of a namespace it names; for anyone else it answers 404
+`RESOURCE_NOT_FOUND`, the same body as for an unknown id. Its answer's `revoked` is false
+when the consent was revoked already, and `effective_within_s` is the revocation list's
+refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s by default): the bot's next request
+under the consent is refused within it on every replica, and its next exchange answers
+`delegation_required`.
 
 ## Where to use it
 
@@ -1377,6 +1452,13 @@ revocation list, the bot or the person's account cannot be read. How it is check
   person approves on the authorization page the consent link opens, or with
   `loom call delegation.grant` from their own sign-in; not served over MCP, because only
   the person approves.
+- `delegation.list` ([reference](../reference/operations/delegation.md#delegationlist)): in the
+  dashboard, Connected accounts → Bots that read as you for a person;
+  `loom call delegation.list` with `scope=own`, or `scope=org` for an org admin; over MCP
+  through `loom_op`.
+- `delegation.revoke` ([reference](../reference/operations/delegation.md#delegationrevoke)):
+  in the dashboard, Revoke on Connected accounts → Bots that read as you;
+  `loom call delegation.revoke` with `consent_id=<id>`; over MCP through `loom_op`.
 
 ## Related
 

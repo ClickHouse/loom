@@ -829,6 +829,16 @@ flowchart TD
   deletes the alias rows they own. A user erasure leaves them: they are catalogue rows,
   with `user_id` `-` on every one, and records of a person kind are refused until a
   person erasure reaches them.
+- **Consents to bots that read as a person** (`loom.delegation_consents`): a user erasure
+  takes every consent whose person is the user, or that the user revoked, under any
+  spelling the directory ties to them, and a namespace erasure every consent that names
+  the namespace. It revokes each live one first, so no token issued under it is served,
+  and then deletes every version of each, since deleting only the matched version would
+  bring an older live version back; a consent narrowed out of the namespace since keeps
+  its newest version, and only its older versions that name the namespace are deleted.
+  Erasing an admin therefore ends the consents that admin revoked; they read nothing
+  already, and the audit log and the governance journal keep their history as ids
+  ([tokens and grants](../../guides/tokens-and-grants.md#bots-that-read-as-you)).
 
 ### The federated cascade
 

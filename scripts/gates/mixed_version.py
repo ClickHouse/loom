@@ -101,6 +101,8 @@ Then it writes from each build and reads from the other, and checks:
   `/oauth/token` with a 503 `temporarily_unavailable` and a 30-second retry before it
   reads the bot's key proof, and once N-1 stops answers both `unauthorized_client`, as
   delegation is off by default (skipped where N-1 carries the delegation gate migration);
+- N answers a signed-in person's `delegation.list` with their consents, none here, and N-1
+  answers it as an op it does not serve (skipped where N-1 declares the op);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -814,6 +816,7 @@ class Scenario:
         self.person_sources_wait_for_the_fleet()
         self.bot_quota_across()
         self.delegation_waits_for_the_fleet()
+        self.delegation_list_across()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -2337,6 +2340,36 @@ class Scenario:
             )
         finally:
             base.start()
+
+    def delegation_list_across(self) -> None:
+        """N lists a signed-in person's consents, none here. N-1, which declares no
+        `delegation.list`, answers it 404 as an op it does not serve; the consents
+        themselves are a table both builds read."""
+        ops = self.builds["N-1"].tree / "server" / "identity" / "api" / "ops_delegation.py"
+        base_serves = ops.is_file() and '"delegation.list"' in ops.read_text()
+        token = mint(self.org, self.ident["namespace"], "viewer", "gate@example.com", person=True)
+
+        def listed(build: str) -> tuple[int, Any]:
+            r = httpx.post(
+                f"{self.builds[build].url}/v1/delegation.list",
+                json={"org": self.org},
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            rows: Any = None
+            with contextlib.suppress(ValueError, AttributeError):
+                rows = r.json().get("delegations")
+            return r.status_code, rows
+
+        got = listed("N")
+        self.check(got == (200, []), f"N lists a signed-in person's consents {got}")
+        if base_serves:
+            print("  skip  delegation.list on N-1: N-1 declares the op")
+            return
+        status = listed("N-1")[0]
+        self.check(
+            status == 404, f"N-1 answers delegation.list as an op it does not serve {status}"
+        )
 
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its

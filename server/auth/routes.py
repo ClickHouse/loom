@@ -6,6 +6,8 @@ token verifies as."""
 from __future__ import annotations
 
 import base64
+import contextlib
+from datetime import UTC, datetime
 from typing import Any
 
 import jwt as pyjwt
@@ -16,7 +18,8 @@ from server.auth import bot_flags
 from server.auth.bearer import auth_unavailable, bearer_token, refused_acting_for
 from server.auth.context import reads_past_claims
 from server.auth.gateway import effective_auth
-from server.auth.jwt import AuthUnavailable, TokenError, authenticate_token
+from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, authenticate_token
+from server.core.datetimes import iso_utc_ms
 from server.observability.metrics import record_auth_refusal
 from server.settings import settings
 
@@ -118,7 +121,10 @@ async def whoami(request: Request) -> dict[str, object]:
     `ceiling`: for a bot's token, or one acting strictly, that carries namespace roles,
     those roles, which bound every call (`[{"namespace", "role"}]`).
     `act` and `delegation_id`: on a delegation token, the bot that reads as the person in
-    `subject` (`sa:<bot>`) and the consent it reads under.
+    `subject` (`sa:<bot>`) and the consent it reads under; `consent_expires_at`, when that
+    consent ends (null for a token minted before the claim existed), and within
+    `auth_delegation_renew_notice_days` of it `renewal_link`, a link for the person alone
+    that extends it, signed from the token's claims with no read.
     `sender_constrained`: the token is bound to a proof key, so it is served only with
     `Authorization: DPoP` and a proof of that key (`server.auth.dpop`).
     When no token is present (auth_required=False dev mode), returns
@@ -191,6 +197,7 @@ async def whoami(request: Request) -> dict[str, object]:
     if info.act:  # a delegation token: the bot that holds it, and the person's consent
         body["act"] = info.act
         body["delegation_id"] = info.delegation_id
+        body.update(_consent_expiry(info, unverified_claims.get("consent_exp")))
     if acting.ns_roles and (info.subject.startswith("sa:") or acting.ceiling_bound):
         body["ceiling"] = [{"namespace": ns, "role": role} for ns, role in acting.ns_roles]
     if info.ns_roles:
@@ -202,6 +209,27 @@ async def whoami(request: Request) -> dict[str, object]:
     if pinned or info.read_scope in ("own_user", "own_session"):
         body["read_scope"] = "own_session" if info.read_scope == "own_session" else "own_user"
         body["read_user_pinned"] = pinned
+    return body
+
+
+def _consent_expiry(info: AuthInfo, claim: object) -> dict[str, object]:
+    """A delegation token's `consent_expires_at` from its `consent_exp` claim, and within
+    the renewal notice its `renewal_link`: signing only, no read."""
+    from server.auth import consent
+
+    if isinstance(claim, bool) or not isinstance(claim, int):
+        return {"consent_expires_at": None}
+    expires_at = datetime.fromtimestamp(claim, UTC)
+    body: dict[str, object] = {"consent_expires_at": iso_utc_ms(expires_at)}
+    now = datetime.now(UTC)
+    if consent.renewal_due(expires_at, now):
+        bot = info.act.removeprefix("sa:")
+        # A link too long for a sign-in to carry is left out, as the exchange leaves it.
+        with contextlib.suppress(consent.LinkTooLong):
+            if url := consent.renewal_link(
+                info.org, bot, info.subject, info.delegation_id, now=now
+            ):
+                body["renewal_link"] = url
     return body
 
 

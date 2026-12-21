@@ -5,6 +5,7 @@ import { act, cleanup, render, screen, waitFor } from "../test/rtl";
 import { axeViolations } from "../test/axe";
 import * as api from "../api/connections";
 import * as aliasApi from "../api/aliases";
+import * as delegationApi from "../api/delegation";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { canCallOwnConnections } from "../lib/ownConnections";
@@ -33,6 +34,11 @@ vi.mock("../api/aliases", async (original) => ({
   listMyAliases: vi.fn(),
   aliasConfirmTicket: vi.fn(),
 }));
+vi.mock("../api/delegation", async (original) => ({
+  ...(await original<typeof import("../api/delegation")>()),
+  listDelegations: vi.fn(),
+  revokeDelegation: vi.fn(),
+}));
 vi.mock("../lib/navigation", () => ({ goToConnectionConsent: vi.fn() }));
 vi.mock("../lib/aliasProof", () => ({ goToAliasProof: vi.fn() }));
 
@@ -46,6 +52,27 @@ function entries(email = "reader@example.com"): api.ConnectionEntry[] {
     scopes: ["private-scope-proof"],
     connect_url: `/settings/connected-accounts?kind=${kind}`,
   }));
+}
+
+function consent(bot: string, more: Partial<delegationApi.DelegationRow> = {}): delegationApi.DelegationRow {
+  return {
+    consent_id: `${bot}-consent`.padEnd(32, "0"),
+    bot,
+    person: "reader",
+    namespaces: ["support", "team-notes"],
+    granted_at: "2026-11-01T00:00:00.000Z",
+    expires_at: "2027-01-30T00:00:00.000Z",
+    last_used_at: "2026-12-20T09:00:00.000Z",
+    renewable: false,
+    ...more,
+  };
+}
+
+function page(
+  delegations: delegationApi.DelegationRow[],
+  more: Partial<delegationApi.DelegationPage> = {},
+): delegationApi.DelegationPage {
+  return { org: "acme", scope: "own", delegations, next_cursor: "", last_use_unread: false, ...more };
 }
 
 function pending<T>() {
@@ -80,6 +107,7 @@ beforeEach(() => {
   vi.mocked(api.disconnectConnection).mockResolvedValue({ disconnected: true });
   vi.mocked(confirmAction).mockResolvedValue(true);
   vi.mocked(aliasApi.listMyAliases).mockResolvedValue({ aliases: [] });
+  vi.mocked(delegationApi.listDelegations).mockResolvedValue(page([]));
 });
 afterEach(() => {
   cleanup();
@@ -499,5 +527,129 @@ describe("Your email aliases", () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledWith("Couldn't start the confirmation", expect.any(Error)));
     expect(goToAliasProof).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Confirm reader@acme.example.com" })).toBeEnabled();
+  });
+});
+
+describe("Bots that read as you", () => {
+  const section = () => screen.findByRole("region", { name: "Bots that read as you" });
+
+  it("says no bot reads as you when the person approved none", async () => {
+    const { container } = render(<ConnectedAccounts />);
+    await waitFor(async () => expect(await section()).toHaveTextContent("No bot reads as you."));
+    expect(await section()).toHaveTextContent("A bot asks first, on an authorization page.");
+    expect(delegationApi.listDelegations).toHaveBeenCalledWith(
+      { org: "acme", scope: "own" },
+      { signal: expect.any(AbortSignal) },
+    );
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows a failed read with its request id", async () => {
+    vi.mocked(delegationApi.listDelegations).mockRejectedValue(
+      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "upstream down", requestId: "req-31" }),
+    );
+    render(<ConnectedAccounts />);
+    await waitFor(async () => expect(await section()).toHaveTextContent("Couldn't load bots"));
+    expect(await section()).toHaveTextContent("req-31");
+  });
+
+  it("lists each bot's namespaces, end and last use", async () => {
+    vi.mocked(delegationApi.listDelegations).mockResolvedValue(
+      page([
+        consent("triage-bot"),
+        consent("notes-bot", { namespaces: ["support"], last_used_at: null, renewable: true }),
+      ]),
+    );
+    const { container } = render(<ConnectedAccounts />);
+    const rows = await screen.findAllByRole("button", { name: /^Revoke / });
+    expect(rows).toHaveLength(2);
+    const text = (await section()).textContent ?? "";
+    expect(text).toContain("Reads support, team-notes");
+    expect(text).toContain("Reads support");
+    expect(text).toContain("last used Dec 20, 2026");
+    expect(text).toContain("not in 30 days");
+    expect(text).toContain("Expires Jan 30, 2027; the bot asks you again before then");
+    expect(text).not.toContain("delegation.");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("says the last use is unknown on every row of a page that could not read it", async () => {
+    vi.mocked(delegationApi.listDelegations).mockResolvedValue(
+      page([consent("triage-bot"), consent("notes-bot", { last_used_at: null })], { last_use_unread: true }),
+    );
+    render(<ConnectedAccounts />);
+    await screen.findByRole("button", { name: "Revoke triage-bot" });
+    expect(screen.getAllByText("last use unknown")).toHaveLength(2);
+  });
+
+  it("shows more with the answer's cursor and appends that page until none follows", async () => {
+    vi.mocked(delegationApi.listDelegations)
+      .mockResolvedValueOnce(page([consent("a-bot")], { next_cursor: "cursor-2" }))
+      .mockResolvedValueOnce(page([consent("b-bot")]));
+    render(<ConnectedAccounts />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show more" }));
+    await screen.findByRole("button", { name: "Revoke b-bot" });
+    expect(screen.getByRole("button", { name: "Revoke a-bot" })).toBeInTheDocument();
+    expect(delegationApi.listDelegations).toHaveBeenLastCalledWith(
+      { org: "acme", scope: "own", cursor: "cursor-2" },
+      { signal: expect.any(AbortSignal) },
+    );
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("revokes after the confirmation, says when it takes effect and reads the list again", async () => {
+    vi.mocked(delegationApi.listDelegations)
+      .mockResolvedValueOnce(page([consent("triage-bot")]))
+      .mockResolvedValueOnce(page([]));
+    vi.mocked(delegationApi.revokeDelegation).mockResolvedValue({
+      consent_id: consent("triage-bot").consent_id,
+      revoked: true,
+      effective_within_s: 30,
+    });
+    render(<ConnectedAccounts />);
+    await userEvent.click(await screen.findByRole("button", { name: "Revoke triage-bot" }));
+    expect(confirmAction).toHaveBeenCalledWith({
+      title: "Stop triage-bot reading as you?",
+      message: "Its next request with this consent is refused.",
+      confirmLabel: "Revoke",
+      danger: true,
+    });
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "triage-bot no longer reads as you; its next request is refused within 30 seconds",
+        "ok",
+      ),
+    );
+    expect(delegationApi.revokeDelegation).toHaveBeenCalledWith(
+      { org: "acme", consentId: consent("triage-bot").consent_id },
+      { signal: expect.any(AbortSignal) },
+    );
+    await waitFor(async () => expect(await section()).toHaveTextContent("No bot reads as you."));
+    expect(screen.queryByRole("button", { name: "Revoke triage-bot" })).toBeNull();
+  });
+
+  it("says a bot was already stopped, and revokes nothing when the confirmation is cancelled", async () => {
+    vi.mocked(delegationApi.listDelegations).mockResolvedValue(page([consent("triage-bot")]));
+    vi.mocked(delegationApi.revokeDelegation).mockResolvedValue({
+      consent_id: consent("triage-bot").consent_id,
+      revoked: false,
+      effective_within_s: 30,
+    });
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    render(<ConnectedAccounts />);
+    const revoke = await screen.findByRole("button", { name: "Revoke triage-bot" });
+    await userEvent.click(revoke);
+    expect(delegationApi.revokeDelegation).not.toHaveBeenCalled();
+    await userEvent.click(revoke);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("triage-bot was already stopped", "ok"));
+  });
+
+  it("lists nothing for a service account", () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "sa:ci", org: "acme", roles: ["viewer"], is_service_account: true },
+    });
+    render(<ConnectedAccounts />);
+    expect(screen.queryByRole("region", { name: "Bots that read as you" })).toBeNull();
+    expect(delegationApi.listDelegations).not.toHaveBeenCalled();
   });
 });

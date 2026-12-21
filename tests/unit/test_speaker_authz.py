@@ -10,11 +10,11 @@ from typing import Any
 import pytest
 
 from server.auth import context as auth_context
-from server.auth import sharing
+from server.auth import org_view, sharing
 from server.auth.jwt import AuthInfo
+from server.auth.org_view import OrgWideView, admits_org_wide
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.app import speaker_authz
-from server.erasure.app.speaker_authz import OrgWideView, admits_org_wide
 from server.operations.base import Role
 
 COLLECTION = f"{COLLECTION_PREFIX}team"
@@ -56,7 +56,7 @@ async def test_no_view_when_the_restricted_namespaces_cannot_be_told(
 
     monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _unknown)
     monkeypatch.setattr(sharing, "readable", _never)
-    assert await speaker_authz.org_wide_view(_auth(Role.ORG_ADMIN), "acme") is None
+    assert await org_view.org_wide_view(_auth(Role.ORG_ADMIN), "acme") is None
 
 
 async def test_the_view_holds_the_hidden_and_readable_namespaces(
@@ -70,9 +70,9 @@ async def test_the_view_holds_the_hidden_and_readable_namespaces(
 
     monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _hidden)
     monkeypatch.setattr(sharing, "readable", _readable)
-    view = await speaker_authz.org_wide_view(_auth(Role.ORG_ADMIN), "acme")
+    view = await org_view.org_wide_view(_auth(Role.ORG_ADMIN), "acme")
     assert view == OrgWideView(hidden=frozenset({"r"}), readable=frozenset({COLLECTION}))
-    platform = await speaker_authz.org_wide_view(_auth(Role.PLATFORM_ADMIN), "acme")
+    platform = await org_view.org_wide_view(_auth(Role.PLATFORM_ADMIN), "acme")
     assert platform == OrgWideView(hidden=frozenset({"r"}), readable=None)
 
 
@@ -94,13 +94,13 @@ async def test_a_read_view_leaves_out_the_repositories_and_an_erasures_view_keep
     monkeypatch.setattr(auth_context, "repositories_hidden", repositories)
     monkeypatch.setattr(sharing, "readable", _readable)
     admin = _auth(Role.ORG_ADMIN)
-    read = await speaker_authz.org_wide_view(admin, "acme")
+    read = await org_view.org_wide_view(admin, "acme")
     assert read is not None and read.hidden == {"r", "code-closed"}
-    erasing = await speaker_authz.org_wide_view(admin, "acme", erasing=True)
+    erasing = await org_view.org_wide_view(admin, "acme", erasing=True)
     assert erasing is not None and erasing.hidden == {"r"}
     repositories.return_value = ["*"]
-    assert await speaker_authz.org_wide_view(admin, "acme") is None
-    assert await speaker_authz.org_wide_view(admin, "acme", erasing=True) == erasing
+    assert await org_view.org_wide_view(admin, "acme") is None
+    assert await org_view.org_wide_view(admin, "acme", erasing=True) == erasing
     assert [c.args for c in repositories.await_args_list] == [(admin, "acme")] * 2
 
 

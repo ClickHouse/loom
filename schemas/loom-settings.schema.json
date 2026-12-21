@@ -301,6 +301,13 @@
           "type": "integer",
           "description": "Days a consent lasts from its approval."
         },
+        "auth_delegation_renew_notice_days": {
+          "default": 7,
+          "maximum": 30,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Days before a consent expires that the token exchange and whoami carry a renewal link, which the bot shows the person, at most half of auth_delegation_max_days; 0 sends none."
+        },
         "auth_delegation_token_ttl_s": {
           "default": 300,
           "maximum": 900,

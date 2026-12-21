@@ -126,6 +126,19 @@ class MachineLogin(httpx.Auth):
                     self._renew_at = min(self._expires_at, time.time() + 30)
             return self._token
 
+    def client_assertion(self) -> str:
+        """A fresh proof of the bot's key for the token endpoint, which a delegation
+        exchange and a code redemption send; AuthInvalid for a bot with no key."""
+        if not self._key_source:
+            raise AuthInvalid(f"bot {self.profile!r}: reading as a person needs the bot's key")
+        source, value = self._key_source
+        return self._assertion(self._audience_of_assertion(), _key_pem(source, value), source)
+
+    @property
+    def has_key(self) -> bool:
+        """Whether the bot proves a key (LOOM_CLIENT_KEY_*), not a workload token."""
+        return self._key_source is not None
+
     def _fetch(self) -> tuple[str, float, bool]:
         endpoint = f"{self.server}/oauth/token"
         if self._key_source:
