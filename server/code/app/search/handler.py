@@ -422,7 +422,7 @@ async def _finish_search(
     # The history items hold the bound tracker's records: a watching caller learns the
     # tracker they were read from.
     if code_history.holds_tracker_records(res.history):
-        endpoint_posture.quotes(org, res.history_tracker, records="tracker")
+        endpoint_posture.note_quoted(org, res.history_tracker, records="tracker")
     # a failed history read, a failed leg, a failed pick, a literal read its bound cut, a
     # deadline-cut answer and one served from a fallback (`degraded`) are transient: never
     # replay. Nor is a history read under this caller's tracker grant, records or none:

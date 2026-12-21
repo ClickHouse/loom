@@ -34,7 +34,7 @@ async def _append_tracker_facts(
         found = [(n, line) for n in numbers if (line := tracker_fact_line(n, facts.get(n) or {}))]
         if found:
             # the answer quotes the tracker's records, noted before the first line is added
-            endpoint_posture.quotes(code_org, tracker_ns, records="tracker")
+            endpoint_posture.note_quoted(code_org, tracker_ns, records="tracker")
         for num, line in found:
             lines.append(line)
             keys.append(ask_record_keys.record_key(ask_record_keys.TRACKER_ITEM, tracker_ns, num))
@@ -123,8 +123,8 @@ async def _gh_items_fallback_answer(
         keys.append(ask_record_keys.record_key(ask_record_keys.CODE_ITEM, code_ns, num))
     if not lines:
         return None
-    # The answer quotes the code namespace's items and PRs (`endpoint_posture.quotes`).
-    endpoint_posture.quotes(code_org, code_ns, records="code")
+    # The answer quotes the code namespace's items and PRs (`endpoint_posture.note_quoted`).
+    endpoint_posture.note_quoted(code_org, code_ns, records="code")
     await _append_tracker_facts(lines, keys, code_org, code_ns, numbers)
     return MemoryAskResult(
         answer="\n".join(lines),

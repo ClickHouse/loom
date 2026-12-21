@@ -84,8 +84,8 @@ _carried: ContextVar[frozenset[tuple[str, str]]] = ContextVar(
 
 
 # The kinds of another namespace's records a request's answer may hold that its watcher
-# checks the answer for (`quotes`): a tracker's records, a code namespace's items and pull
-# requests.
+# checks the answer for (`note_quoted`): a tracker's records, a code namespace's items and
+# pull requests.
 RecordKind = Literal["tracker", "code"]
 
 
@@ -94,7 +94,7 @@ class Quotes:
     """What the answers of the requests made inside `watch_quotes` may hold beyond the
     namespace each is addressed to: the (org, namespace) pairs of the text (`scopes`), and
     the kinds of record whose namespace a request named as it put them in its answer
-    (`records`, from `quotes`)."""
+    (`records`, from `note_quoted`)."""
 
     scopes: set[tuple[str, str]] = field(default_factory=set)
     records: set[RecordKind] = field(default_factory=set)
@@ -156,7 +156,7 @@ def carrying(scopes: Iterable[str | tuple[str, str]]) -> Iterator[None]:
 def watch_quotes() -> Iterator[Quotes]:
     """What the answers of the requests made inside may hold of other namespaces' stored
     text: what their model calls carried (`carrying`) and the records they put in their
-    answers (`quotes`). For a caller that hands those answers to a model later, as an
+    answers (`note_quoted`). For a caller that hands those answers to a model later, as an
     assistant answer's turns do its tool results. A watch inside another keeps what is
     made inside it from the outer one: for a call whose answer the request reads for
     other parts only."""
@@ -168,7 +168,7 @@ def watch_quotes() -> Iterator[Quotes]:
         _quoted.reset(token)
 
 
-def quotes(org: str, namespace: str, *, records: RecordKind | None) -> None:
+def note_quoted(org: str, namespace: str, *, records: RecordKind | None) -> None:
     """Note that this request's answer holds `records`, text `namespace` of `org` stores
     (a tracker's records beside a code search's history items), for the caller watching
     it (`watch_quotes`); nothing outside a watch. `None` for text of no kind the watcher

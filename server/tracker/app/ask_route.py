@@ -103,8 +103,8 @@ async def qa_route_answer(
         if shape in ("flaky", "release"):
             read = _flaky if shape == "flaky" else _release
             lines, key = await read(source, code_org, tracker_ns, subject)
-            if lines:  # the answer quotes the tracker's records (`endpoint_posture.quotes`)
-                endpoint_posture.quotes(code_org, tracker_ns, records="tracker")
+            if lines:  # the answer quotes the tracker's records (`endpoint_posture.note_quoted`)
+                endpoint_posture.note_quoted(code_org, tracker_ns, records="tracker")
         else:
             lines, key = await _searched_everywhere(
                 shape, question, code_org, code_ns, tracker_ns, subject
@@ -160,7 +160,7 @@ async def _searched_everywhere(
             continue
         if not got:
             continue
-        endpoint_posture.quotes(org, t, records="tracker")
+        endpoint_posture.note_quoted(org, t, records="tracker")
         lines.extend(got if t == primary else [f"{t}:"] + got)
         key = key or k
     if lines and unread:

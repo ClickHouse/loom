@@ -26,7 +26,9 @@ def record_key(prefix: str, namespace: str, *subject: object) -> str:
 
 def record_kind(key: str) -> Literal["code", "tracker"] | None:
     """The kind of record `key` cites: `code` for the code namespace's items and pull
-    requests, `tracker` for a tracker's records; None for a key of neither form."""
+    requests, `tracker` for a tracker's records; None for a key of neither form. The kinds
+    are `endpoint_posture.RecordKind`'s, written out since a domain module does not import
+    `server.llm`; the type of `agent._records_held` has mypy check each is one of them."""
     prefix = key.partition(":")[0]
     if prefix in _CODE:
         return "code"

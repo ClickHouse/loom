@@ -8,7 +8,7 @@ import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from server.assistant.app import service
 from server.assistant.app.search_results import documents
@@ -258,7 +258,7 @@ async def _call(
     return receipt
 
 
-def _records_held(receipt: Receipt) -> set[str]:
+def _records_held(receipt: Receipt) -> set[endpoint_posture.RecordKind | Literal["unknown"]]:
     """The kinds of record another namespace stores that a result holds beside the
     answer's own rows (`endpoint_posture.RecordKind`): `tracker` for a code search's
     history items with the tracker's; for a memory.ask answered from a record, the kind

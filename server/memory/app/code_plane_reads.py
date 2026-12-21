@@ -48,7 +48,7 @@ async def lesson_namespaces(org: str, code_namespace: str, extra: Sequence[str])
     seen = await readable_namespaces(org, set(names))
     shown = [ns for ns in names if ns in seen]
     for ns in shown:  # the read's answer may quote their memories
-        endpoint_posture.quotes(org, ns, records=None)
+        endpoint_posture.note_quoted(org, ns, records=None)
     return shown
 
 

@@ -905,14 +905,14 @@ async def test_carried_text_is_noted_for_the_caller_watching_the_request() -> No
     with customer.for_org(ORG, namespace="open"):
         with endpoint_posture.carrying(["secret"]):
             pass
-        endpoint_posture.quotes(ORG, "qa-x", records="tracker")
+        endpoint_posture.note_quoted(ORG, "qa-x", records="tracker")
         with endpoint_posture.watch_quotes() as quoted:
             with endpoint_posture.carrying(["secret", ("other", "code-y"), ""]):
                 pass
-            endpoint_posture.quotes(ORG, "qa-x", records="tracker")
-            endpoint_posture.quotes(ORG, "", records="code")
+            endpoint_posture.note_quoted(ORG, "qa-x", records="tracker")
+            endpoint_posture.note_quoted(ORG, "", records="code")
             with endpoint_posture.watch_quotes() as inner:
-                endpoint_posture.quotes(ORG, "qa-inner", records=None)
+                endpoint_posture.note_quoted(ORG, "qa-inner", records=None)
     assert quoted.scopes == {
         (ORG, "secret"),
         ("other", "code-y"),
@@ -1282,7 +1282,7 @@ async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypa
     ) -> set[tuple[str, str]]:
         async def request(self: object, name: str, args: object) -> dict[str, Any]:
             for namespace, records in noted:
-                endpoint_posture.quotes(ORG, namespace, records=records)
+                endpoint_posture.note_quoted(ORG, namespace, records=records)
             return result
 
         monkeypatch.setattr(tools.Tools, "_request", request)
@@ -1340,7 +1340,7 @@ async def test_two_tool_calls_at_once_keep_their_notes_apart(monkeypatch) -> Non
 
     async def request(self: object, name: str, args: dict[str, Any]) -> dict[str, Any]:
         namespace = args["memory_key"]
-        endpoint_posture.quotes(ORG, namespace, records="tracker")
+        endpoint_posture.note_quoted(ORG, namespace, records="tracker")
         await asyncio.sleep(0)  # the other call notes meanwhile
         with endpoint_posture.carrying([f"{namespace}-carried"]):
             await asyncio.sleep(0)
@@ -1381,7 +1381,7 @@ async def test_what_a_tool_request_notes_reaches_its_receipt_through_the_mcp_tra
 
     async def handler(inp: Any) -> _Out:
         if noting[0]:
-            endpoint_posture.quotes(inp.org, "qa-x", records="tracker")
+            endpoint_posture.note_quoted(inp.org, "qa-x", records="tracker")
             with endpoint_posture.carrying(["code-x"]):
                 pass
         return _Out()
