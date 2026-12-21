@@ -119,8 +119,11 @@ async def _plans(
             continue
         reads.cache_chunk_index(path, model, rows)
         live = {str(r["chunk_id"]) for r in rows}
+        from server.code.store.index import content_store
+
+        seed = content_store.chunk_seed(org, ns)
         plans.append(
-            _Plan(path, pf, chunks, prefixes, [c for c in chunks if c.chunk_id(ns) not in live])
+            _Plan(path, pf, chunks, prefixes, [c for c in chunks if c.chunk_id(seed) not in live])
         )
     return plans
 
