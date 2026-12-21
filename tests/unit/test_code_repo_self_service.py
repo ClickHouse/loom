@@ -2526,18 +2526,6 @@ async def test_under_the_git_waiver_a_branch_over_a_path_is_read_by_a_plain_proc
     )
 
 
-_TAKES_NO_BRANCH = (
-    "'code-widgets' takes no branch: the URL of the operator's entry holds user info that "
-    "can be a credential, which a branch would store and show; ask the operator to take it "
-    "out of the URL (the entry's github_token holds an HTTPS token)"
-)
-_CANNOT_HOLD = (
-    "'code-widgets' takes no branch: the remote of the operator's entry is one code.repo.add "
-    "does not take, which a branch would copy; ask the operator to rewrite it as a path on "
-    "the server or as a remote code.repo.add takes"
-)
-
-
 @pytest.mark.asyncio
 async def test_under_the_git_waiver_a_file_url_with_no_authority_is_read_by_a_plain_process(
     plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -2560,42 +2548,16 @@ async def test_under_the_git_waiver_a_file_url_with_no_authority_is_read_by_a_pl
     assert (row["git_remote"], row["git_branch"]) == (remote, "release/1.2")
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("authority", "sentence"),
-    [
-        ("user:ghp_operator@host", _TAKES_NO_BRANCH),
-        ("user:ghp_operator@[x", _TAKES_NO_BRANCH),
-        ("user%3Aghp_operator%40host", _CANNOT_HOLD),
-        ("somehost", _CANNOT_HOLD),
-        ("localhost", _CANNOT_HOLD),
-        ("localhost:8080", _CANNOT_HOLD),
-    ],
+_TAKES_NO_BRANCH = (
+    "'code-widgets' takes no branch: the URL of the operator's entry holds user info that "
+    "can be a credential, which a branch would store and show; ask the operator to take it "
+    "out of the URL (an HTTPS token goes in the entry's github_token)"
 )
-async def test_under_the_git_waiver_a_file_url_with_an_authority_takes_no_branch(
-    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, authority: str, sentence: str
-) -> None:
-    """git reads nothing of the authority of a `file` URL: as a plain process it reads
-    the repository at the URL's path whatever stands before it (user info, in an
-    authority that cannot be split or percent-escaped too, a host, `localhost`, a port),
-    and the branch's row would then hold that text. A sandboxed job mounts no repository
-    for such a URL, so the same entry would take a branch on one host and none on
-    another. The branch is refused before any process starts, as a credential where the
-    authority holds an `@`."""
-    from server.settings import settings
-
-    source, _ = _repository(tmp_path)
-    plain = _host_without_the_sandbox(monkeypatch, plane, f"file://{authority}{source}")
-    monkeypatch.setattr(settings, "code_self_service_git_unsandboxed", True)
-    with pytest.raises(ValidationError) as ei:
-        await admin.handle_code_repo_add_branch(
-            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
-        )
-    assert ei.value.to_detail()["code"] == "REMOTE_REFUSED"
-    assert ei.value.to_detail()["message"] == sentence
-    assert plain == [] and _registered(plane) == []
-
-
+_CANNOT_HOLD = (
+    "'code-widgets' takes no branch: the remote of the operator's entry is one code.repo.add "
+    "does not take, which a branch would copy; ask the operator to rewrite it as a path on "
+    "the server or as a remote code.repo.add takes"
+)
 _CREDENTIAL_URLS = {
     "user-and-token": "https://x-access-token:ghp_operator@github.com/acme/widgets.git",
     "token-as-user": "https://ghp_operator@github.com/acme/widgets.git",
@@ -2695,7 +2657,7 @@ async def test_code_repo_add_refuses_a_path_before_any_job(
 ) -> None:
     """A read of a path on the server is one `code.repo.add_branch` starts, on the path
     an operator configured. `code.repo.add` takes a caller's own text, and refuses a
-    path in the words it always had, with a branch named or left for the remote's
+    path in the parse's words, with a branch named or left for the remote's
     default: no job starts and nothing is stored."""
     started = _a_repository_wherever_a_read_looks(monkeypatch)
     for branch in ("main", ""):

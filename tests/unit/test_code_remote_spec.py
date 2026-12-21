@@ -128,17 +128,14 @@ _REFUSED_OTHERWISE = [
     "mirrors/user:secret@widget",
     "",
 ]
-# `file` URLs, which it refuses whole. git reads the path of one on this host and nothing
-# of its authority, and a repository job mounts what follows `file://`, so the registry
-# holds one whose authority is empty, read as text: user info in the authority, in one
-# that cannot be split too; any other authority, `localhost` and a percent-escape that
-# git decodes included; and what is held.
+# `file` URLs with an `@` in the authority, which can stand after a credential.
 _FILE_URLS_WITH_USER_INFO = [
     "file://user@host/srv/mirrors/widget.git",
     "file://user:secret@host/srv/mirrors/widget.git",
     "file://user:secret@[x/srv/mirrors/widget.git",
     "file://@/srv/mirrors/widget.git",
 ]
+# `file` URLs with any other authority, of which git reads nothing.
 _FILE_URLS_WITH_A_HOST = [
     "file://host/srv/mirrors/widget.git",
     "file://localhost/srv/mirrors/widget.git",
@@ -149,6 +146,7 @@ _FILE_URLS_WITH_A_HOST = [
     "file://[::1]/srv/mirrors/widget.git",
     "file://.",
 ]
+# `file` URLs with no authority, which the registry holds.
 _FILE_URLS_HELD = [
     "file:///srv/mirrors/widget.git",
     "file:///srv/user@host/widget.git",  # an `@` in the path

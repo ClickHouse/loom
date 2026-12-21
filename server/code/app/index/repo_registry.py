@@ -670,10 +670,7 @@ async def _ls_remote(
     `proxy_identity` names the repository to an operator's git proxy: no row holds it yet.
     A remote that is a path on this host (an operator entry's, or the copy of it a
     branch's row holds) is named as the clone and the fetch name it (`job_remote`,
-    `upload_pack_args`), so the three read one repository. Inside the sandbox the path
-    is mounted read-only and the job has no network. On a host without it, where
-    LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED admits the op, the read is a plain process,
-    as the entry's clone and fetches are there."""
+    `upload_pack_args`), so the three read one repository."""
     from server.code.app.index.git_proxy import GitProxyRefused, refused_by_proxy
     from server.code.app.index.gitrepo import (
         auth_env,

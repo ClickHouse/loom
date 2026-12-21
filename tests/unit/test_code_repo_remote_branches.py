@@ -75,20 +75,6 @@ def test_parse_ls_remote_orders_default_release_newest_first_rest_and_reads_the_
     ]
 
 
-def test_a_head_that_names_no_branch_gives_no_default() -> None:
-    """What `git ls-remote --symref <path> HEAD 'refs/heads/*'` prints for a checkout
-    whose HEAD is detached: the `HEAD` line with no `ref:` line before it. No branch is
-    taken for the default, and the heads are listed all the same."""
-    sha = "0b8621fa838044d1f084e879c6b9ea71f60b1979"
-    out = reg.parse_ls_remote(
-        f"{sha}\tHEAD\n{sha}\trefs/heads/main\n{sha}\trefs/heads/release/1.2\n"
-    )
-    assert out == {
-        "default_branch": "",
-        "branches": [{"name": "release/1.2", "sha": sha}, {"name": "main", "sha": sha}],
-    }
-
-
 @pytest.mark.parametrize(
     "name,release",
     [

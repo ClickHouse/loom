@@ -796,7 +796,8 @@ and the job has no network. A host without the sandbox refuses the op, unless
 admins: the read is then a plain process, as the entry's own clone and fetches are
 there, on the repository the operator configured. The row is a registry entry with a
 local remote, so on a host without the sandbox the workers clone, fetch and index it as
-plain processes too, unless `LOOM_CODE_SANDBOX_REQUIRED` is set
+plain processes too, and a history read on a serving host whose mirror is missing or
+behind clones or fetches it the same way, unless `LOOM_CODE_SANDBOX_REQUIRED` is set
 ([which tiers it keeps](../features/code-index/repositories.md#self-service-repositories)).
 
 The path is shown wherever the URL of a network remote is. The admin who added the
@@ -809,9 +810,8 @@ path for the entry in those places, so a branch shows it to the viewers of one m
 namespace.
 
 A branch's row and its answer copy the entry's remote as written, so an operator entry
-whose remote the registry cannot hold takes no branch: the call answers `REMOTE_REFUSED`
-before any job, in a sentence that names the entry and shows nothing of the remote
-([which remotes](../features/code-index/repositories.md#self-service-repositories)).
+whose remote the registry cannot hold takes no branch
+([which remotes, and what the call answers](../features/code-index/repositories.md#self-service-repositories)).
 
 The tracker source writes name no namespace either (`tracker.source.add`,
 `tracker.source.set_mapping`, `tracker.source.rotate`, `tracker.source.remove`) and ask

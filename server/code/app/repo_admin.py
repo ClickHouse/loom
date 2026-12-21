@@ -181,8 +181,8 @@ def _require_remote_a_row_holds(namespace: str, git_remote: str) -> None:
         raise ValidationError(
             f"{quoted_name(namespace)} takes no branch: the URL of the operator's entry "
             "holds user info that can be a credential, which a branch would store and show; "
-            "ask the operator to take it out of the URL (the entry's github_token holds an "
-            "HTTPS token)",
+            "ask the operator to take it out of the URL (an HTTPS token goes in the entry's "
+            "github_token)",
             code="REMOTE_REFUSED",
         ) from None
     except ValueError:
@@ -1158,7 +1158,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         src.git_proxy_identity,
         f"{input.namespace} carries a git proxy identity: a platform admin adds its branches",
     )
-    _require_reachable(src.git_remote or reg.remote_for(src.repo))
+    _require_reachable(remote := src.git_remote or reg.remote_for(src.repo))
     branch = input.branch.strip()
     if not reg.valid_branch(branch):
         raise ValidationError(f"{branch!r} is not a branch name git accepts", code="BAD_BRANCH")
@@ -1202,7 +1202,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             code="REPO_EXISTS",
         )
     await _require_repo_room(input.org)
-    _require_remote_a_row_holds(input.namespace, src.git_remote or reg.remote_for(src.repo))
+    _require_remote_a_row_holds(input.namespace, remote)
     try:
         head = await reg.remote_has_branch(
             src.repo,

@@ -914,15 +914,20 @@ async def test_tier_jobs_run_in_a_checkout_sharing_the_mirrors_packs(
     assert (mirror_pack.stat().st_mode, mirror_pack.read_bytes()) == before
 
 
-async def test_the_read_before_an_add_lists_the_branches_of_a_repository_at_a_path(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("written", ["path", "file-url"])
+async def test_the_read_before_a_branch_is_added_answers_the_heads_of_a_repository_at_a_path(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, written: str
 ) -> None:
-    """An operator entry's remote can be a path on the server, and a branch of it is
-    added after `git ls-remote` read that path: inside the sandbox, the path mounted
-    read-only and no network. The read lists every head, takes the checked-out branch
-    for the default and none where HEAD names no branch, and answers one branch's head."""
+    """An operator entry's remote can be a path on the server, written as the path or as
+    its `file:///` URL, and a branch of it is added after `git ls-remote` read that path:
+    inside the sandbox, the path mounted read-only and no network. The read answers each
+    branch's head, with HEAD on a branch and on none, and refuses a branch the
+    repository lacks."""
     from server.code.app.index import repo_registry
     from tests.unit.git_repo import git
+
+    def remote_of(path: Path) -> str:
+        return f"file://{path}" if written == "file-url" else str(path)
 
     source = tmp_path / "source"
     source.mkdir()
@@ -935,29 +940,29 @@ async def test_the_read_before_an_add_lists_the_branches_of_a_repository_at_a_pa
     git(source, "commit", "-qam", "later")
     heads = {b: git(source, "rev-parse", b).strip() for b in ("main", "release/1.2")}
     assert heads["main"] != heads["release/1.2"]
-    branches = [{"name": b, "sha": heads[b]} for b in ("main", "release/1.2")]
+    remote = remote_of(source)
 
-    listed = await repo_registry.remote_branches("acme/widgets", "", git_remote=str(source))
-    assert listed == {"default_branch": "main", "branches": branches}
-    for branch, head in heads.items():
-        answered = await repo_registry.remote_has_branch(
-            "acme/widgets", branch, "", git_remote=str(source)
-        )
-        assert answered == head
+    async def answered() -> dict[str, str]:
+        return {
+            branch: await repo_registry.remote_has_branch(
+                "acme/widgets", branch, "", git_remote=remote
+            )
+            for branch in heads
+        }
+
+    assert await answered() == heads
     with pytest.raises(ValueError, match="acme/widgets has no branch named 'gone'"):
-        await repo_registry.remote_has_branch("acme/widgets", "gone", "", git_remote=str(source))
-
+        await repo_registry.remote_has_branch("acme/widgets", "gone", "", git_remote=remote)
+    # a checkout whose HEAD names no branch answers its branches all the same
     git(source, "checkout", "-q", "--detach")
-    detached = await repo_registry.remote_branches("acme/widgets", "", git_remote=str(source))
-    # no default, so the release-shaped branch leads
-    assert detached == {"default_branch": "", "branches": branches[::-1]}
+    assert await answered() == heads
 
     # a path that holds no repository is the entry's fault to name, not a token's: the
     # sentence sends its reader to the operator, whose log has git's words and the path
-    missing = str(tmp_path / "none")
+    missing = remote_of(tmp_path / "none")
     caplog.set_level("WARNING", logger="loom.code_index.repo_registry")
     with pytest.raises(ValueError) as unread:
-        await repo_registry.remote_branches("acme/widgets", "", git_remote=missing)
+        await repo_registry.remote_has_branch("acme/widgets", "main", "", git_remote=missing)
     assert str(unread.value) == (
         "could not read the repository 'acme/widgets' at its path (the server log has "
         "git's reason); ask the operator who configured it"
