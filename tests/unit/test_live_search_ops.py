@@ -5,7 +5,9 @@ the hit budget; the rows' bytes are given back when the search returns."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import asyncio
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -19,6 +21,7 @@ from server.live.domain.model import (
     EngineAnswer,
     Leg,
     LegContext,
+    LegFailure,
     LegResult,
     LegStats,
     Operation,
@@ -83,10 +86,14 @@ class _Upstream:
         self.rows: dict[str, list[dict[str, Any]]] = {}
         self.legs: list[Leg] = []
         self.held: list[int] = []
+        # Raised instead of an answer when set.
+        self.failure: Callable[[], LegFailure] | None = None
 
     async def __call__(self, leg: Leg, ctx: LegContext, /) -> EngineAnswer:
         assert leg.operation is not None
         self.legs.append(leg)
+        if self.failure is not None:
+            raise self.failure()
         builder = jsonrows.TableBuilder(
             leg.operation.columns,
             fields=leg.fields,
@@ -299,6 +306,60 @@ async def test_the_legs_run_together_capped_and_fill_the_budget_by_rank(
     # The rows' bytes were held while the legs ran, and every one is given back.
     assert min(upstream.held) > 0
     assert broker._RESULTS.reserved == 0
+
+
+async def test_one_window_bounds_choosing_the_legs_and_running_them(
+    sources: _Sources, caller: ScriptedReach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sources.add("logs", _op())
+    listed, run = registrations.rows, broker.run
+    entered: list[float] = []
+    deadlines: list[float] = []
+
+    async def slow_rows(org: str, namespaces: Sequence[str]) -> list[Any]:
+        entered.append(time.monotonic())
+        await asyncio.sleep(0.05)
+        return await listed(org, namespaces)
+
+    async def spy_run(legs: Sequence[Leg], deadline: float, reach: Any) -> list[LegResult]:
+        deadlines.append(deadline)
+        return await run(legs, deadline, reach)
+
+    monkeypatch.setattr(registrations, "rows", slow_rows)
+    monkeypatch.setattr(broker, "run", spy_run)
+    _, [leg] = await search_ops.search("acme", ["team"], "timeout", top_k=5, deadline_s=1.0)
+    assert leg.state == "searched"
+    # The window started before the live sources were read, not once they were.
+    assert deadlines[0] <= entered[0] + 1.0
+    # Reading them past the window ends the search before any leg runs.
+    with pytest.raises(TimeoutError):
+        await search_ops.search("acme", ["team"], "timeout", top_k=5, deadline_s=0.01)
+    assert len(deadlines) == 1
+
+
+async def test_an_error_the_words_cause_never_opens_the_breaker(
+    sources: _Sources, upstream: _Upstream, caller: ScriptedReach
+) -> None:
+    sources.add("logs", _op())
+
+    def failure(code: int | None) -> Callable[[], LegFailure]:
+        detail = {"class": "other", "identifier": ""}
+        return lambda: LegFailure("unavailable", "upstream_error", detail=detail, code=code)
+
+    async def outcome() -> tuple[str, str | None]:
+        _, [leg] = await search_ops.search("acme", ["team"], "disk full", top_k=5)
+        return leg.state, leg.reason
+
+    # A needle the statement refuses (ClickHouse's BAD_ARGUMENTS), past the failures that
+    # open the breaker: every search still reaches the source.
+    upstream.failure = failure(36)
+    for _ in range(settings.live_breaker_failures + 1):
+        assert await outcome() == ("unavailable", "upstream_error")
+    # A failure with no code says the source is unhealthy, and opens it.
+    upstream.failure = failure(None)
+    for _ in range(settings.live_breaker_failures):
+        assert await outcome() == ("unavailable", "upstream_error")
+    assert await outcome() == ("unavailable", "breaker_open")
 
 
 async def test_rows_without_an_http_link_are_dropped_and_counted(

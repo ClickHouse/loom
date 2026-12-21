@@ -9,7 +9,11 @@ operation, has no leg and is named nowhere; so is every one when the caller's re
 be read. The legs run at once through the broker, best ranked first, at most
 `knowledge_live_search_max_sources` of them; the rest are not run and read `skipped:
 source_limit`. Each leg reads at most its share of the search's row budget, the smaller of
-`top_k` and `knowledge_live_search_max_hits`, and the rows fill the budget leg by leg.
+`top_k` and `knowledge_live_search_max_hits`, and the rows fill the budget leg by leg;
+the connected sources' search has its own cap and budget. One window, taken before the
+live sources are read, bounds the whole search. The words are every searcher's, so an
+error the target answers with a code is that search's own and never opens the breaker
+that the source's operations share.
 
 A row is served only with an id and an http or https URL, within the hit bounds of
 `cards`; any other is dropped and counted in the leg's `withheld.unplaceable`, so no
@@ -21,6 +25,8 @@ imported where rows are built.
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import json
 import math
 import time
@@ -38,7 +44,17 @@ from server.core.read_envelope import SERVED_STATES
 from server.live.app import broker, engines, registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import cards
-from server.live.domain.model import JsonValue, Leg, LegResult, Operation, Registration, Runner
+from server.live.domain.model import (
+    EngineAnswer,
+    JsonValue,
+    Leg,
+    LegContext,
+    LegFailure,
+    LegResult,
+    Operation,
+    Registration,
+    Runner,
+)
 from server.live.domain.spec import Bound, bind
 from server.live.domain.sqltext import words
 from server.settings import settings
@@ -55,15 +71,30 @@ def _runner(engine: str) -> Runner | None:
     return adapter.runner if adapter is not None else None
 
 
-def _leg(reg: Registration, op: Operation, params: Mapping[str, Any], runner: Runner) -> Leg:
-    """The leg of `op`'s search, reading the hit columns and the excerpt when it answers
-    one."""
-    excerpt = any(name == cards.EXCERPT_COLUMN for name, _ in op.columns)
+async def _searched(runner: Runner, leg: Leg, ctx: LegContext, /) -> EngineAnswer:
+    """`runner`'s answer to a search leg. The search's words, which any searcher sends,
+    can make the target answer with an error code (a needle or a pattern the statement
+    refuses), so such an error is the search's own and frees the breaker's probe, as an
+    ad hoc statement's does; a dropped connection or a stalled read still counts."""
+    try:
+        return await runner(leg, ctx)
+    except LegFailure as e:
+        if e.code is not None:
+            e.breaker = False
+        raise
+
+
+def _leg(
+    reg: Registration, op: Operation, params: Mapping[str, Any], runner: Runner, *, bodies: bool
+) -> Leg:
+    """The leg of `op`'s search, run by `runner` through `_searched`, reading the hit
+    columns, and the excerpt when `bodies` asks for it and `op` answers one."""
+    excerpt = bodies and any(name == cards.EXCERPT_COLUMN for name, _ in op.columns)
     return Leg(
         id=f"live:{reg.namespace}/{reg.source_name}",
         registration=reg,
         kind="op",
-        runner=runner,
+        runner=functools.partial(_searched, runner),
         operation=op,
         params=params,
         fields=(*cards.SEARCH_COLUMNS, cards.EXCERPT_COLUMN) if excerpt else cards.SEARCH_COLUMNS,
@@ -71,12 +102,13 @@ def _leg(reg: Registration, op: Operation, params: Mapping[str, Any], runner: Ru
 
 
 async def search_legs(
-    org: str, namespaces: Sequence[str], query: str, reach: LiveReach
+    org: str, namespaces: Sequence[str], query: str, reach: LiveReach, *, bodies: bool = True
 ) -> list[Leg]:
     """One leg per live source of `namespaces` whose namespace the caller reads, best
     ranked first: its search operation that ranks first for `query`, among those whose
     audience admits the caller and whose `query` parameter takes `query`. A source with
-    none, or whose engine runs no operation in this build, has no leg."""
+    none, or whose engine runs no operation in this build, has no leg. Without `bodies`
+    no leg reads an excerpt."""
     found = [
         (row, runner)
         for row in await registrations.rows(org, namespaces)
@@ -104,7 +136,7 @@ async def search_legs(
                 continue
             bound = bind(op, {cards.SEARCH_PARAM: query}, now, limits=reg.limits)
             if isinstance(bound, Bound):
-                picked.append((rank, _leg(reg, op, bound.values, runner)))
+                picked.append((rank, _leg(reg, op, bound.values, runner, bodies=bodies)))
                 break
     # Sources whose operations rank alike go by address, whatever their operations' ids.
     picked.sort(
@@ -124,24 +156,24 @@ async def search(
 ) -> tuple[list[LiveRowHit], list[LegResult]]:
     """The rows the live sources of `namespaces` answer `query` with, at most `top_k` and
     `knowledge_live_search_max_hits`, and each leg as served, best ranked first; ([], [])
-    when the caller reaches no search operation. The legs run until `deadline_s` (default
-    `knowledge_live_search_timeout_s`). Without `bodies` no excerpt is read."""
+    when the caller reaches no search operation. Choosing the legs and running them share
+    one window, `deadline_s` (default `knowledge_live_search_timeout_s`): `TimeoutError`
+    when it ends before the legs are chosen. Without `bodies` no excerpt is read."""
     reach = broker.request_reach(current_auth())
     if reach.unreadable or reach.org != org:
         return [], []
     set_query_tag("search.query.live")
-    legs = await search_legs(org, namespaces, query, reach)
+    window = settings.knowledge_live_search_timeout_s if deadline_s is None else deadline_s
+    deadline = time.monotonic() + window
+    async with asyncio.timeout_at(deadline):
+        legs = await search_legs(org, namespaces, query, reach, bodies=bodies)
     if not legs:
         return [], []
     limit = settings.knowledge_live_search_max_sources
     budget = min(top_k, settings.knowledge_live_search_max_hits)
     share = math.ceil(budget / min(len(legs), limit))
-    legs = [
-        replace(leg, max_rows=share, fields=leg.fields if bodies else cards.SEARCH_COLUMNS)
-        for leg in legs
-    ]
-    window = settings.knowledge_live_search_timeout_s if deadline_s is None else deadline_s
-    results = await broker.run(legs[:limit], time.monotonic() + window, reach)
+    legs = [replace(leg, max_rows=share) for leg in legs]
+    results = await broker.run(legs[:limit], deadline, reach)
     results.extend(broker.not_run(leg, "skipped", "source_limit") for leg in legs[limit:])
     return _fill(results, budget)
 

@@ -246,7 +246,7 @@ _LIVE_OPTIONS: dict[str, Any] = {
     "live": {
         "type": "boolean",
         "default": False,
-        "description": "Search the asker's connected and live sources; nothing kept.",
+        "description": "Search connected and namespace live sources; nothing kept.",
     },
     "live_deadline_ms": {
         "type": "integer",
@@ -261,7 +261,7 @@ _UNIT_BUDGET_TOKENS = MemorySearchInput.model_fields["body_budget_tokens"].defau
 
 def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
     search_schema = _shape_schema(model_schema(SearchOutput))
-    # MCP omits the optional live section until connected sources answer.
+    # MCP omits the optional live section until a connected or live source answers.
     search_schema["properties"]["live"] = {"type": "object"}
     return [
         dict(LOOM_OP_DESCRIPTOR),

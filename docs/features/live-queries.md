@@ -139,11 +139,16 @@ the search's words alone can call it:
 - its audience admits the caller.
 
 A live source in a namespace the caller does not read, or with no such operation, has no
-leg, and a search under `sources` or `kinds` runs no search operation. The legs run at once through the [live broker](../architecture/live-broker.md), the
-best ranked first, at most `knowledge_live_search_max_sources` of them; the others are not
-run and read `skipped: source_limit`. The rows come back in the `live` section's `rows`,
-at most `top_k` and `knowledge_live_search_max_hits` across the live sources, each source
-reading at most its share:
+leg, and a search under `sources` or `kinds` runs no search operation. The legs run at
+once through the [live broker](../architecture/live-broker.md), the best ranked first, at
+most `knowledge_live_search_max_sources` of them, counted apart from the connected sources'
+legs; the others are not run and read `skipped: source_limit`. One window, the search's
+`live_deadline_ms` or `knowledge_live_search_timeout_s`, covers reading the live sources
+and running their legs. When a source answers a search's words with an error code, such as
+for a needle or a pattern its statement cannot take, the error is that search's own and
+never opens the source's breaker. The rows come back in the `live` section's `rows`, at
+most `top_k` and `knowledge_live_search_max_hits` across the live sources, a budget apart
+from the connected sources' hits, each source reading at most its share:
 
 ```json
 {
