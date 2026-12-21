@@ -77,6 +77,8 @@ Then it writes from each build and reads from the other, and checks:
   author kind and no class, N-1 reads both and writes over them, and N reads N-1's
   text with neither; once N-1 stops, N stores its writer's kind and the class, and N-1,
   started again, reads that text (skipped where N-1 carries the provenance migration);
+- while N-1 serves, N refuses `audit_reads_required=bots` with a 409 `fleet_not_ready`
+  and stores nothing (skipped where N-1 carries the receipt commit's gate migration);
 - N reports `bot_flags: pending`; N-1 registers a bot on N's schema (a refusal fails the
   gate), N lists it with every flag at its default and an empty label, the token each
   build issues it is served by the other, and N replaces it, as N refuses a replace only
@@ -812,6 +814,7 @@ class Scenario:
         self.egress_implicit_off_waits_for_the_fleet()
         self.document_bound_waits_for_the_fleet()
         self.provenance_waits_for_the_fleet()
+        self.required_receipts_wait_for_the_fleet()
         self.access_lists_wait_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
@@ -1932,6 +1935,26 @@ class Scenario:
         while not pending() and time.monotonic() < deadline:
             time.sleep(2)
         self.check(pending(), "N says egress_pending on Health and egress: pending beside N-1")
+
+    def required_receipts_wait_for_the_fleet(self) -> None:
+        """N refuses `audit_reads_required=bots` at save (409 `fleet_not_ready`) while N-1,
+        which ignores the setting and serves a bot's read with no receipt committed before
+        its reply, serves. Nothing is stored. A base build that carries the gate migration
+        is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_receipt_commit_gate.sql")):
+            print("  skip  audit_reads_required: N-1 commits required receipts")
+            return
+        operator = mint(self.org, "*", role="platform_admin")
+        name = "audit_reads_required"
+        status, reason = self.setting_saved(operator, name, "bots")
+        self.check(
+            (status, reason) == (409, "fleet_not_ready"),
+            f"N refuses {name}=bots while N-1 serves ({status} {reason})",
+        )
+        listed = self.call("N", "admin/settings.list", {"prefix": name}, operator)
+        [row] = [s for s in listed["settings"] if s["name"] == name]
+        self.check(row["value"] == "off", f"N stores no {name} after the refused save")
 
     def document_bound_waits_for_the_fleet(self) -> None:
         """N refuses `knowledge_source_max_documents` above 200,000 at save (409

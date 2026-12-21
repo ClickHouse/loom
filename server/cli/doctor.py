@@ -722,6 +722,22 @@ def _doctor_session_search_checks() -> list[tuple[str, str, str]]:
 _SOURCES_CAPPED_READ_S = 5.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
+def _in_force(snapshot: Any, name: str) -> Any:
+    """Setting `name`'s value as the server applies it, its stored override in `snapshot`
+    (`runtime_overrides.load()`) first, read without adopting the overrides, so every
+    other line grades as it would without the one that reads it."""
+    import contextlib
+
+    from server.core import runtime_overrides, settings_overrides
+    from server.core.errors import ValidationError
+
+    stored = snapshot.get(runtime_overrides.SETTING, {}).get((name,))
+    if stored is not None:
+        with contextlib.suppress(ValidationError):  # the server ignores it too
+            return settings_overrides.check_field(name, stored)
+    return settings_overrides.started_with(name)
+
+
 def _doctor_sources_capped_check() -> tuple[str, str, str]:
     """The `sources_capped` doctor line: how many mirrored sources assigned to a worker
     store a `permission_lag_bound_s` above the deployment's cap, so every read applies the
@@ -730,21 +746,12 @@ def _doctor_sources_capped_check() -> tuple[str, str, str]:
     adopting the overrides, so every other line grades as it would without this one. A
     WARN while either holds, never a FAIL: the cap is the narrower bound."""
     import asyncio
-    import contextlib
 
-    from server.core import runtime_overrides, settings_overrides
+    from server.core import runtime_overrides
     from server.core.ch import get_client
-    from server.core.errors import ValidationError
     from server.knowledge.domain.assigned_source import bound_floor_s
     from server.knowledge.store import sources as source_store
     from server.settings import PERMISSION_LAG_CAP_SETTING as CAP
-
-    def cap_in(snapshot: runtime_overrides.Snapshot) -> int:
-        stored = snapshot.get(runtime_overrides.SETTING, {}).get((CAP,))
-        if stored is not None:
-            with contextlib.suppress(ValidationError):  # the server ignores it too
-                return int(settings_overrides.check_field(CAP, stored))
-        return int(settings_overrides.started_with(CAP))
 
     async def read() -> tuple[int, int]:
         client = get_client()
@@ -752,7 +759,7 @@ def _doctor_sources_capped_check() -> tuple[str, str, str]:
             await connect_declared(
                 client, org_free=reads("loom doctor counts capped sources"), check_authority=True
             )
-            cap = cap_in(await runtime_overrides.load(ch=client))
+            cap = int(_in_force(await runtime_overrides.load(ch=client), CAP))
             return await source_store.count_bound_above(cap, ch=client), cap
         finally:
             first = sys.exception()
@@ -793,6 +800,46 @@ def _doctor_sources_capped_check() -> tuple[str, str, str]:
     )
 
 
+_SETTINGS_NOTICES_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
+def _doctor_settings_notices_check() -> tuple[str, str, str]:
+    """The `settings_notices` doctor line: the notices Deployment settings shows beside a
+    value in force (`setting_notices.standing`), each value as the server applies it, its
+    stored override first (`_in_force`). A WARN carrying each notice's sentence while any
+    holds, such as `audit_reads_required` on a two-replica self-hosted ClickHouse, which
+    refuses every read it covers while one replica is down; never a FAIL."""
+    import asyncio
+
+    from server.core import runtime_overrides
+    from server.core.ch import get_client
+    from server.insights.app import setting_notices
+
+    async def read() -> list[dict[str, Any]]:
+        client = get_client()
+        try:
+            await connect_declared(client, org_free=reads("loom doctor reads setting notices"))
+            snapshot = await runtime_overrides.load(ch=client)
+            in_force = functools.partial(_in_force, snapshot)
+            return await setting_notices.standing(client, in_force=in_force)
+        finally:
+            first = sys.exception()
+            try:
+                await disconnect(client)
+            except BaseException:  # keep the diagnostic failure when close also fails
+                if first is None:
+                    raise
+
+    try:
+        notices = asyncio.run(asyncio.wait_for(read(), timeout=_SETTINGS_NOTICES_READ_S))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        reason = str(e) or f"no answer within {_SETTINGS_NOTICES_READ_S:g} s"
+        return ("settings_notices", WARN, f"not checked: {type(e).__name__}: {reason}")
+    if not notices:
+        return ("settings_notices", PASS, "no notice holds for a value in force")
+    return ("settings_notices", WARN, " ".join(n["text"] for n in notices))
+
+
 def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
     """The doctor lines that read ClickHouse; skipped (`settings` None) when it
     did not answer."""
@@ -809,6 +856,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                 "restore_backlog",
                 "session_search",
                 "sources_capped",
+                "settings_notices",
             )
         ]
     return [
@@ -821,6 +869,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_restore_backlog_check(settings),
         *_doctor_session_search_checks(),
         _doctor_sources_capped_check(),
+        _doctor_settings_notices_check(),
     ]
 
 

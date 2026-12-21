@@ -33,6 +33,8 @@
  "audit_checkpoint_max_seal_per_pass": 48,
  "audit_checkpoint_verify_windows": 24,
  "audit_checkpoint_window_seconds": 3600,
+ "audit_reads_required": "off",
+ "audit_receipt_commit_ms": 50,
  "audit_verifier_behind_interval_seconds": 60,
  "audit_verifier_enabled": true,
  "audit_verifier_interval_seconds": 3600,

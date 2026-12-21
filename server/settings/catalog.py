@@ -5424,9 +5424,22 @@ class MemorySearchSettings(BaseModel):
     memory_exposure_ledger_enabled: Annotated[bool, LIVE] = True
     # Read receipts in loom.read_receipts: one row per memory row, document chunk or
     # namespace's skill a read's answer carried, with the revision the read held (version
-    # and hash, never content or query text). Off stops new rows; stored ones expire by
-    # the table's TTL.
+    # and hash, never content or query text). Off stops new rows, except those of a read
+    # `audit_reads_required` covers; stored ones expire by the table's TTL.
     read_receipts_enabled: Annotated[bool, LIVE] = True
+    # Which reads commit their receipts before the reply: "off" (receipts are queued after
+    # the answer), "bots" (a bot's read, or a read a bot makes for a person) or "all"
+    # (every read with a caller's token). A covered read whose receipts cannot be committed
+    # answers 503 read_receipts_unavailable and serves nothing, whatever
+    # read_receipts_enabled says. On a two-replica self-hosted ClickHouse every covered read
+    # is refused while one replica is down. A value other than "off" is refused until every
+    # live process runs the release that commits receipts.
+    audit_reads_required: Annotated[Literal["off", "bots", "all"], CaseFolded, LIVE] = "off"
+    # Milliseconds a covered read's receipts wait in ClickHouse's async-insert buffer, which
+    # every process's covered reads into a receipt table share: the buffer is written at
+    # most this long after a read joined it. A lower value adds less latency to each read
+    # and writes more parts, at most 1000 / this value a second per server and table.
+    audit_receipt_commit_ms: Annotated[int, LIVE] = Field(default=50, ge=10, le=500)
     # Cosine floor: hits below it are dropped as noise (ANN always returns
     # top_k). The backstop when rerank is bypassed or fails.
     memory_search_min_similarity: float = 0.22

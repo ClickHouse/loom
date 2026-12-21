@@ -234,7 +234,7 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     structured, text = fitted.payload, sent.text_of(fitted.payload)
     if rule_due and mcp_tools.prints_reading_rule(shown["memory"]):
         mcp_tools.reading_rule_sent(session)
-    read_receipts.flush_deferred(structured, dropped=fitted.dropped, kept=fitted.kept)
+    await read_receipts.flush_deferred(structured, dropped=fitted.dropped, kept=fitted.kept)
     answer: dict[str, Any] = {
         "content": [*flag, {"type": "text", "text": text}],
         "isError": False,
@@ -417,7 +417,7 @@ async def _success_response(
         render=lambda next_call: render_next(next_call, call.listing()),
     )
     lean_dict = fitted.payload
-    read_receipts.flush_deferred(lean_dict, dropped=fitted.dropped, kept=fitted.kept)
+    await read_receipts.flush_deferred(lean_dict, dropped=fitted.dropped, kept=fitted.kept)
     return request_work.flag_response(
         _ok(
             req_id,

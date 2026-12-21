@@ -1,0 +1,490 @@
+"""Required read receipts (`audit_reads_required`): which reads commit their receipts
+before the reply, the one insert each sends, and the refusal of a read whose receipts are
+not committed, directly and under a reply budget."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+import logging
+from collections.abc import Callable, Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo
+from server.core import instances
+from server.core.diagnostics import private_work
+from server.core.read_envelope import ReplyBudget, bind_budget
+from server.memory.app import after_write, read_batch, receipt_commit
+from server.memory.app import read_receipts as rr
+from server.memory.app.receipt_commit import ReceiptsUnavailable, receipt_required
+from server.memory.domain.read_receipts import MEMORY, Item
+from server.memory.store import read_receipts as store
+from server.observability import metrics
+from server.settings import settings
+from tests.unit.bot_auth_shapes import auth_shapes, person
+
+SHA = "a" * 64
+_INPUT = SimpleNamespace(org="o", namespace="n", agent="codex")
+BOT_SHAPES = ["own", "agent", "acting_for", "delegation"]
+
+
+@pytest.fixture
+def stored(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
+    """Required receipts under `bots`, the batched receipts off, and every live replica
+    able to erase a receipt: each committed insert as (table, rows), each batched insert's
+    rows, and each refusal counted, by table."""
+    seen = SimpleNamespace(committed=[], queued=[], refused=[], waits=[])
+
+    async def insert_committed(table: str, rows: list[dict[str, Any]], **_kw: Any) -> None:
+        seen.committed.append((table, rows))
+
+    async def insert(rows: list[dict[str, Any]], **_kw: Any) -> None:
+        seen.queued.append(rows)
+
+    def record(table: str, wait_ms: float | None, *, refused: bool) -> None:
+        if refused:
+            seen.refused.append(table)
+        if wait_ms is not None:
+            seen.waits.append(table)
+
+    monkeypatch.setattr(store, "insert_committed", insert_committed)
+    monkeypatch.setattr(rr.RECEIPTS, "insert", insert)
+    monkeypatch.setattr(rr.PRIVATE, "insert", insert)
+    monkeypatch.setattr(metrics, "record_receipt_commit", record)
+    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2}])
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    monkeypatch.setattr(settings, "audit_reads_required", "bots")
+    monkeypatch.setattr(read_batch, "_SEND_INTERVAL_S", 0)
+    rr._reset_for_tests()
+    read_batch._reset_for_tests()
+    receipt_commit._reset_for_tests()
+    yield seen
+    rr._reset_for_tests()
+    read_batch._reset_for_tests()
+    receipt_commit._reset_for_tests()
+
+
+def _note_k() -> None:
+    rr.note_memory("n", "k", version=3, sha256=SHA)
+
+
+def _op(note: Callable[[], None] = _note_k, out: Any = None, items_of: Any = None) -> Any:
+    """A receipted op whose handler makes `note`'s notes and answers `out`."""
+
+    async def handler(_input: Any) -> Any:
+        note()
+        return out
+
+    return rr.records_receipts(items_of)(handler)
+
+
+def _read(auth: AuthInfo | None, op: Any = None) -> Any:
+    """One read through `op` (a read of memory `k`) by `auth`, then the writes it queued."""
+
+    async def go() -> Any:
+        set_current_auth(auth)
+        out = await (op or _op())(_INPUT)
+        await after_write.drain()
+        return out
+
+    return asyncio.run(go())
+
+
+def _keys(rows: list[dict[str, Any]]) -> list[str]:
+    return [r["item_key"] for r in rows]
+
+
+def test_the_gate_constant_names_its_migration() -> None:
+    from pathlib import Path
+
+    from server.memory.domain.read_receipts import RECEIPT_COMMIT_MIGRATION
+
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    [path] = migrations.glob("*_receipt_commit_gate.sql")
+    assert int(path.name.split("_")[0]) == RECEIPT_COMMIT_MIGRATION
+
+
+@pytest.mark.parametrize("table", [store.TABLE, store.PRIVATE_TABLE])
+def test_the_commit_is_a_waited_async_insert_under_a_majority_quorum(
+    monkeypatch: pytest.MonkeyPatch, table: str
+) -> None:
+    """Fails when the commit is not acknowledged by a majority of the replicas, waits on a
+    buffer longer than `audit_receipt_commit_ms`, or does not wait for the write."""
+    from server.core.ch_writes import QUORUM_INSERT_TIMEOUT_MS
+
+    calls: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
+
+    class _Ch:
+        async def insert(self, table: str, rows: list[dict[str, Any]], *, settings: Any) -> None:
+            calls.append((table, rows, settings))
+
+    monkeypatch.setattr("server.core.repo_base._default_client", _Ch)
+    monkeypatch.setattr(settings, "audit_receipt_commit_ms", 20)
+    rows = [{"org": "o"}]
+    asyncio.run(store.insert_committed(table, rows))
+    [(sent_table, sent, sent_settings)] = calls
+    assert (sent_table, sent) == (table, rows)
+    assert {k: sent_settings[k] for k in sent_settings if "quorum" in k} == {
+        "insert_quorum": "auto",
+        "insert_quorum_parallel": 1,
+        "insert_quorum_timeout": QUORUM_INSERT_TIMEOUT_MS,
+    }
+    assert (sent_settings["async_insert"], sent_settings["wait_for_async_insert"]) == (1, 1)
+    assert sent_settings["async_insert_busy_timeout_max_ms"] == 20
+    assert sent_settings["async_insert_busy_timeout_min_ms"] <= 20
+
+
+@pytest.mark.parametrize("shape", BOT_SHAPES)
+def test_under_bots_every_shape_of_a_bots_read_commits_its_receipts_before_the_reply(
+    stored: SimpleNamespace, shape: str
+) -> None:
+    """Fails when a bot's read, its agent's, a trusted caller's for a person on its behalf
+    or a delegation's is not committed, is committed twice, or is queued as well."""
+    _read(auth_shapes("b1")[shape])
+    [(table, rows)] = stored.committed
+    assert (table, _keys(rows)) == (store.TABLE, ["k"])
+    assert stored.queued == [] and stored.refused == []
+    assert stored.waits == [store.TABLE]
+
+
+def test_under_bots_a_persons_read_and_a_read_with_no_token_queue_as_before(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read no bot is behind waits on a commit, or is receipted while the
+    batched receipts are off."""
+    _read(person())
+    _read(None)
+    assert stored.committed == [] and stored.queued == []
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    _read(person())
+    assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [["k"]]
+
+
+def test_all_covers_every_read_with_a_callers_token_and_off_none(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "audit_reads_required", "all")
+    _read(person())
+    _read(None)  # a worker, a command line, a deployment with authentication off
+    assert [_keys(rows) for _, rows in stored.committed] == [["k"]]
+    monkeypatch.setattr(settings, "audit_reads_required", "off")
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    _read(auth_shapes("b1")["own"])
+    assert len(stored.committed) == 1 and [_keys(rows) for rows in stored.queued] == [["k"]]
+
+
+def test_the_required_reads_are_the_settings_values() -> None:
+    bot, someone = auth_shapes("b1")["delegation"], person()
+    for value, covered in [
+        ("off", (False, False, False)),
+        ("bots", (True, False, False)),
+        ("all", (True, True, False)),
+    ]:
+        settings.audit_reads_required = value  # type: ignore[assignment]
+        try:
+            assert (receipt_required(bot), receipt_required(someone), receipt_required(None)) == (
+                covered
+            )
+        finally:
+            settings.audit_reads_required = "off"  # type: ignore[assignment]
+
+
+def test_an_answer_with_no_item_commits_nothing_and_answers(stored: SimpleNamespace) -> None:
+    out = object()
+    assert _read(auth_shapes("b1")["own"], _op(lambda: None, out)) is out
+    assert stored.committed == [] and stored.refused == []
+
+
+def test_a_private_answer_commits_to_the_private_table(stored: SimpleNamespace) -> None:
+    def note() -> None:
+        with private_work():
+            _note_k()
+
+    _read(auth_shapes("b1")["own"], _op(note))
+    assert [table for table, _ in stored.committed] == [store.PRIVATE_TABLE]
+
+
+def test_a_read_whose_receipts_are_not_stored_is_refused_and_queues_nothing(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a read is answered without its receipts, the refusal is not the retryable
+    503, the rows go to the read batch instead, or each failure logs a line."""
+
+    async def down(_table: str, _rows: list[dict[str, Any]], **_kw: Any) -> None:
+        raise RuntimeError("quorum not reached")
+
+    monkeypatch.setattr(store, "insert_committed", down)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    for _ in range(2):
+        with (
+            caplog.at_level(logging.WARNING, logger=receipt_commit.__name__),
+            pytest.raises(ReceiptsUnavailable) as refused,
+        ):
+            _read(auth_shapes("b1")["own"])
+    error = refused.value
+    assert (error.status_code, error.code) == (503, "BACKEND_UNAVAILABLE")
+    assert error.to_detail()["reason"] == "read_receipts_unavailable"
+    assert error.headers() == {"Retry-After": "5"}
+    assert receipt_commit.NO_QUORUM in error.message
+    assert stored.queued == [] and rr.RECEIPTS.queued == []
+    assert stored.refused == [store.TABLE, store.TABLE]
+    lines = [r.getMessage() for r in caplog.records if r.name == receipt_commit.__name__]
+    assert lines == [f"read receipts not committed to {store.TABLE}: RuntimeError"]
+    assert receipt_commit._in_flight == {store.TABLE: 0}
+
+
+def test_a_covered_read_is_refused_while_a_replica_cannot_erase_its_receipts(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2 - 1}]
+    )
+    with pytest.raises(ReceiptsUnavailable) as refused:
+        _read(auth_shapes("b1")["own"])
+    assert receipt_commit.BEHIND in refused.value.message
+    assert stored.committed == [] and stored.queued == [] and stored.refused == [store.TABLE]
+    # the gate is asked for an answer with rows only
+    assert _read(auth_shapes("b1")["own"], _op(lambda: None, "none")) == "none"
+
+
+def test_a_covered_read_whose_receipts_cannot_be_built_is_refused(
+    stored: SimpleNamespace,
+) -> None:
+    """A receipt never fails a read it is optional for; it refuses one it is required for."""
+
+    def broken(_input: Any, _out: Any) -> list[Item]:
+        raise RuntimeError("no items")
+
+    out = object()
+    assert _read(person(), _op(out=out, items_of=broken)) is out
+    with pytest.raises(ReceiptsUnavailable) as refused:
+        _read(auth_shapes("b1")["own"], _op(items_of=broken))
+    assert receipt_commit.UNBUILT in refused.value.message
+    assert stored.committed == [] and stored.refused == [store.TABLE]
+
+
+def test_past_the_rows_waiting_in_this_process_a_read_is_refused_at_once(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(read_batch, "_MAX_QUEUED_ROWS", 0)
+    with pytest.raises(ReceiptsUnavailable) as refused:
+        _read(auth_shapes("b1")["own"])
+    assert receipt_commit.TOO_MANY in refused.value.message
+    assert stored.committed == [] and stored.waits == []
+
+
+def test_an_op_run_inside_another_commits_nothing_itself(stored: SimpleNamespace) -> None:
+    inner = _op()
+
+    async def outer_handler(input: Any) -> Any:
+        await inner(input)
+        rr.note_memory("n", "j", version=1, sha256=SHA)
+
+    _read(auth_shapes("b1")["own"], rr.records_receipts()(outer_handler))
+    [(_, rows)] = stored.committed
+    assert sorted(_keys(rows)) == ["j", "k"]
+
+
+def _memory_op(*keys: str) -> Any:
+    """A receipted op answering `results` of memory `keys`, each noted at its version."""
+
+    async def handler(_input: Any) -> Any:
+        for i, key in enumerate(keys, 1):
+            rr.note_memory("n", key, version=i, sha256=SHA)
+        return {"results": [{"memory_key": k} for k in keys]}
+
+    def items(_input: Any, out: Any) -> list[Item]:
+        return [Item(MEMORY, "n", r["memory_key"]) for r in out["results"]]
+
+    return rr.records_receipts(items)(handler)
+
+
+def _budgeted(auth: AuthInfo, go: Callable[[], Any]) -> None:
+    async def run() -> None:
+        set_current_auth(auth)
+        with bind_budget(ReplyBudget(1_000, "call")), rr.deferring():
+            await go()
+        await after_write.drain()
+
+    asyncio.run(run())
+
+
+def test_under_a_budget_the_kept_items_commit_once_at_the_flush(stored: SimpleNamespace) -> None:
+    """Fails when a held answer commits before the fit, commits an item the cut left out,
+    or commits again."""
+    op = _memory_op("a", "b")
+
+    async def go() -> None:
+        await op(_INPUT)
+        assert stored.committed == [], "the receipts wait for the fitted reply"
+        await rr.flush_deferred({"results": [{"memory_key": "a"}]}, dropped=[{"memory_key": "b"}])
+        await rr.flush_deferred({"results": [{"memory_key": "a"}]})
+
+    _budgeted(auth_shapes("b1")["own"], go)
+    assert [_keys(rows) for _, rows in stored.committed] == [["a"]]
+
+
+def test_under_a_budget_a_flush_whose_receipts_are_not_stored_raises(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def down(_table: str, _rows: list[dict[str, Any]], **_kw: Any) -> None:
+        raise RuntimeError("quorum not reached")
+
+    monkeypatch.setattr(store, "insert_committed", down)
+    op = _memory_op("a")
+
+    async def go() -> None:
+        await op(_INPUT)
+        with pytest.raises(ReceiptsUnavailable):
+            await rr.flush_deferred({"results": [{"memory_key": "a"}]})
+
+    _budgeted(auth_shapes("b1")["own"], go)
+    assert stored.queued == [] and stored.refused == [store.TABLE]
+
+
+def test_over_http_a_refused_read_answers_503_with_a_retry_hint_and_no_reply(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read whose receipts were not committed is answered over HTTP, directly
+    or after its reply was fitted to a budget, or its refusal carries no retry hint."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.auth import authz
+    from server.auth.jwt import mint_token
+    from server.memory.store import blacklist
+    from server.operations.base import Role
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import http
+
+    async def no_grant(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def rows(org: str, namespace: str, **_kw: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "pattern_id": f"pattern-{i}",
+                "org": org,
+                "namespace": namespace,
+                "pattern": f"rule {i} " + "harbor lantern " * 30,
+                "pattern_type": "substring",
+                "scope": "namespace",
+                "reason": "example rule",
+                "created_by": "example",
+                "hit_count": 0,
+                "created_at": "2026-01-01T00:00:00Z",
+            }
+            for i in range(3)
+        ]
+
+    def patterns(_input: Any, out: Any) -> list[Item]:
+        return [Item(MEMORY, row.namespace, row.pattern_id) for row in out.rows]
+
+    async def down(_table: str, _rows: list[dict[str, Any]], **_kw: Any) -> None:
+        raise RuntimeError("quorum not reached")
+
+    op = OPERATIONS_BY_NAME["blacklist.list"]
+
+    async def noted(input: Any) -> Any:
+        out = await op.handler(input)
+        for row in out.rows:
+            rr.note_memory(row.namespace, row.pattern_id, version=1, sha256=SHA)
+        return out
+
+    receipted = dataclasses.replace(op, handler=rr.records_receipts(patterns)(noted))
+    monkeypatch.setattr(http, "ALL_OPERATIONS", [receipted])
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(authz, "_lookup_grant", no_grant)
+    monkeypatch.setattr(blacklist, "list_for_scope", rows)
+    monkeypatch.setattr(store, "insert_committed", down)
+    app = FastAPI()
+    http.attach(app)
+    token = mint_token(
+        subject="sa:reader-bot",
+        org="acme",
+        namespaces=["shared"],
+        roles=[Role.VIEWER.name.lower()],
+        ttl_seconds=300,
+        is_service_account=True,
+    )
+    body = {"org": "acme", "namespace": "shared"}
+    with TestClient(app) as client:
+        for sent in (body, {**body, "reply_chars": 1_500}):
+            answer = client.post(
+                "/v1/blacklist.list", json=sent, headers={"Authorization": "Bearer " + token}
+            )
+            assert answer.status_code == 503, answer.text
+            assert answer.headers["Retry-After"] == "5"
+            detail = answer.json()["detail"]
+            assert (detail["code"], detail["reason"]) == (
+                "BACKEND_UNAVAILABLE",
+                "read_receipts_unavailable",
+            )
+            assert "rows" not in answer.json()
+    assert stored.queued == [] and stored.refused == [store.TABLE, store.TABLE]
+
+
+def test_over_mcp_a_refused_read_answers_an_error_and_no_hits(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search whose receipts were not committed answers its hits over MCP,
+    directly or after its reply was fitted to a budget, or answers other than the
+    retryable 503 a handler's failure answers."""
+    from server.core.read_envelope import Coverage, LegCoverage
+    from server.memory.app.loom_search import handler as handler_mod
+    from server.transport import mcp_call, mcp_tools
+    from tests.unit.test_loom_search_mcp_render import _make_harness, _principal
+
+    async def down(_table: str, _rows: list[dict[str, Any]], **_kw: Any) -> None:
+        raise RuntimeError("quorum not reached")
+
+    _make_harness(monkeypatch)
+    documents = [
+        {
+            "source_uri": f"doc://acme/guide-{i}",
+            "chunk_idx": 0,
+            "revision": 1,
+            "namespace": "alice",
+            "content": "harbor guide text " * 40,
+            "score": 0.5,
+        }
+        for i in range(6)
+    ]
+
+    async def sections(plan: Any, deadline: Any) -> tuple[dict[str, Any], Coverage]:
+        for d in documents:
+            rr.note_document(d["namespace"], d["source_uri"], revision=d["revision"])
+        payload = {
+            "memory": {"results": [], "abstain": True},
+            "knowledge": {"results": [dict(d) for d in documents]},
+            "profile": {"results": []},
+            "conversations": {"results": []},
+        }
+        cov = Coverage(complete=True, summary="")
+        cov.legs.append(LegCoverage(leg="knowledge", state="searched", hits=len(documents)))
+        return payload, cov
+
+    monkeypatch.setattr(handler_mod, "search_sections", sections)
+    monkeypatch.setattr(settings, "audit_reads_required", "all")
+    monkeypatch.setattr(store, "insert_committed", down)
+    try:
+        for arguments in ({"query": "q"}, {"query": "q", "reply_chars": 3_000}):
+            params = {"name": "loom_search", "arguments": arguments}
+            out = asyncio.run(
+                mcp_call._call_tool(
+                    1, params, auth=_principal(), client_name="claude-code", mcp_session_id="s1"
+                )
+            )
+            assert "result" not in out and "guide-0" not in json.dumps(out)
+            data = out["error"]["data"]
+            assert (data["status"], data["reason"]) == (503, "read_receipts_unavailable")
+            assert (data["retry_after_s"], data["retryable"]) == (5, True)
+    finally:
+        mcp_tools._INSTRUCTED.clear()
+    assert stored.queued == [] and len(stored.refused) == 2

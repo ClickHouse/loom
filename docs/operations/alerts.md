@@ -105,6 +105,25 @@ First step: the server log's `read_receipts` lines (`rows dropped past the queue
 column a migration has not added, a full disk); a slow one points at the ClickHouse server
 that ran it. Rows already lost do not come back.
 
+## LoomReadReceiptsRefused
+
+Reads were refused in the last 10 minutes because their read receipts could not be
+committed before the reply (`loom.read_receipts.commit_refused` rose).
+`audit_reads_required` covers these reads (`bots`: a bot's reads, and the reads a bot makes
+for a person; `all`: every read with a caller's token), and a covered read never drops its
+receipts: it answers 503 `BACKEND_UNAVAILABLE` with reason `read_receipts_unavailable` and
+serves nothing. A commit waits for a majority of the receipt table's replicas, so on a
+two-replica self-hosted ClickHouse one replica down refuses every covered read
+([required receipts](../architecture/read-receipts.md#required-receipts)).
+
+First step: `/v1/health` and `system.replicas` (`active_replicas` below `total_replicas` for
+`read_receipts` or `read_receipts_private`), then the server log's `read receipts not
+committed` lines, which name the ClickHouse error, and `loom.read_receipts.commit_wait`
+for commits that run near their 5-second quorum wait. Bring the stopped replica back. To
+keep serving through one replica's loss, add a third replica in a third zone or move to
+shared storage; until then, `audit_reads_required` set to `off` serves the reads with
+their receipts queued after the answer (`loom settings set audit_reads_required off`).
+
 ## LoomRateLimiterAdmittedOnError
 
 Calls were admitted in the last 15 minutes while the rate limiter raised
