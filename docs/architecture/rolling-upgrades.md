@@ -6659,7 +6659,7 @@ in ClickHouse as before.
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
-     487), `heads_copied:legal_holds`, the legal holds' copy into their record (rule 579),
+     487), `heads_copied:legal_holds`, the legal holds' copy into their record (rule 580),
      `heads_copied:records` and `heads_copied:record_fields`, the record heads' and
      their field rows' copies (rule 553), `table_copied:instances`, which copies every
      process's heartbeat row, stopped and old ones too, before the first beat and keeps the
@@ -12367,7 +12367,27 @@ in ClickHouse as before.
      (`not_restorable`). `tests/unit/test_assigned_switch_plan.py` checks the gate and N's
      side of the switch.
 
-577. **A user erasure rewrites the user's name on other writers' documents in a step of
+577. **A held value's decision** (`312_held_decisions_gate.sql`, no statement;
+     `source_controls.HELD_DECISIONS_MIGRATION`). N stores a person's `released` or
+     `purged` row in `knowledge_held_items` through `knowledge.source.held`, and N's
+     purge of a document's older versions stores each such row below an address's floor
+     again at the floor before it deletes the held rows below it. N-1's purge deletes
+     every held row below the floor, whatever its state. So N stores a decision only once
+     `machines.fleet_at` says every live replica runs the migration: until then a release
+     or a purge answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, retry after
+     30 s) and writes nothing, while a list waits only for the screen's gate (rule 573).
+     N-1 serves no `knowledge.source.held` and answers 404. A rollback keeps the decision
+     rows, which N-1's write path reads, so a released value stays text and a purged one
+     stays masked until an N-1 purge of the document's older versions deletes the row: a
+     retention pass, an erasure's rewrite, an attribution opt-out, or the removal purge of
+     an address written again. The document's next write then holds the value again: a
+     released one leaves search, and a purged one is held with a new sealed copy of the
+     value as the upstream still sends it. Versions a purge deleted stay deleted. An admin
+     decides on such a value again once every replica runs N.
+     `tests/unit/test_held_items_op.py` checks the gate; the mixed-version gate does not
+     check this rule.
+
+578. **A user erasure rewrites the user's name on other writers' documents in a step of
      its own** (`document_people.scrub` in `steps_completed` and among the steps
      `erasure.request` answers; no migration, no stored form): N's user erasure runs the
      step after the external backends and every delete but the removal from a
@@ -12397,7 +12417,7 @@ in ClickHouse as before.
      and `tests/unit/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 
-578. **A replay after a Postgres restore rewrites an erased user's name on the restored
+579. **A replay after a Postgres restore rewrites an erased user's name on the restored
      heads and owed rows of other writers' documents**
      (`loom reconcile --restored postgres` and
      `loom erasure-re-verify --completed-since`; no migration, no stored form, no step
@@ -12425,7 +12445,7 @@ in ClickHouse as before.
      `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
      does not check this rule.
 
-579. **The record of the legal holds** (Postgres `loom.legal_holds`, migration
+580. **The record of the legal holds** (Postgres `loom.legal_holds`, migration
      `135_legal_holds.sql`; the one-time step `heads_copied:legal_holds`; no ClickHouse
      migration, no wire field): under the Postgres authority every hold write of N
      inserts its ClickHouse row and then records it in Postgres, the higher version kept,
@@ -12447,7 +12467,7 @@ in ClickHouse as before.
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 
-580. **A namespace erasure beside a legal hold deletes the Postgres rows of the originals
+581. **A namespace erasure beside a legal hold deletes the Postgres rows of the originals
      it erased** (`pg_document_catalog.delete` under the Postgres authority; no migration,
      no stored form, no step name): in a held namespace of a namespace erasure's scope
      N's step deletes the catalog row of each original whose bytes are gone and that no
@@ -12464,7 +12484,7 @@ in ClickHouse as before.
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 
-581. **The time of a knowledge head's first commit** (`first_committed_at` on
+582. **The time of a knowledge head's first commit** (`first_committed_at` on
      `loom.knowledge_heads`, Postgres migration `136_knowledge_head_first_commit.sql`):
      no build writes the column. Each insert of a head names its columns, so a head
      either build inserts takes the column's default, the time of that insert, and no

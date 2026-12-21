@@ -269,6 +269,46 @@ async def test_the_namespaces_own_document_needs_only_the_grant(world):
     )
 
 
+@pytest.mark.parametrize(
+    "mirrors",
+    [
+        pytest.param({"crs-" + "1" * 24: NS}, id="a code store is no mirror"),
+        pytest.param({MIRROR: NS, "acl-" + "2" * 24: NS}, id="two live mirrors"),
+    ],
+)
+async def test_no_copy_is_explained_while_the_namespace_has_no_single_live_mirror(
+    world, monkeypatch, mirrors
+):
+    """No read binds a copy while the namespace has no single live mirror, so a document
+    stored where a source's copy would be adds nothing to the answer."""
+    monkeypatch.setattr(ae.mirrors_repo, "mirrors_of", AsyncMock(return_value=mirrors))
+    world.doc(NS, ITEM)
+    for name in mirrors:
+        world.doc(name, mirror_uri(ITEM, SHARED), AccessList(emails=("bob@example.com",)))
+
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant"]
+    )
+    assert await explain("bob@example.com") == KnowledgeAccessExplainOutput(
+        reads=False, codes=["no_namespace_grant"]
+    )
+
+
+async def test_a_mirror_written_deleted_leaves_the_live_one_its_copy(world, monkeypatch):
+    """Only the live mirrors of the namespace are counted: one written deleted beside the
+    live one leaves the copy in the live one explained."""
+
+    async def mirrors_of(org, namespaces, *, live_only=False):
+        return {MIRROR: NS} if live_only else {MIRROR: NS, "acl-" + "2" * 24: NS}
+
+    monkeypatch.setattr(ae.mirrors_repo, "mirrors_of", mirrors_of)
+    world.copy(SHARED, AccessList(emails=("ana@example.com",)))
+
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant", "listed_email"]
+    )
+
+
 async def test_a_listed_but_ungranted_person_does_not_read(world):
     world.copy(SHARED, AccessList(domains=("example.com",)))
 

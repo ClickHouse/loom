@@ -3699,8 +3699,9 @@ settings:
   # --- knowledge reports ---
 
   # Under the Postgres authority, the most reports a list, fold or reported-targets
-  # count reads; past it the answer says so (truncated, too_large). ClickHouse-only
-  # reads all. [live]
+  # count reads; past it the answer says so (truncated, too_large). A list or fold at an
+  # address named without its kind reads up to this many of each kind, then keeps this
+  # many. ClickHouse-only reads all. [live]
   # knowledge_reports_scan_cap: 20000
 
   # --- knowledge corrections ---
@@ -4279,6 +4280,12 @@ settings:
   # Seconds loom_search's tracker leg (similar issues and PRs) may take before the
   # answer goes without it. [live]
   # mcp_loom_search_tracker_timeout_s: 3.0
+
+  # Most characters one MCP tool reply holds (8,000 to 1,000,000); `reply_chars` only
+  # lowers it. Common MCP clients move a text over 50,000 characters to a file, and the
+  # Codex config `loom install` writes allows a tool reply about 25,000 tokens, so it
+  # cuts a reply past about 100,000 characters. [live]
+  # mcp_reply_max_chars: 48000
 
   # Sub-floor rows in loom_search: "drop" serves only what clears the floor; "readmit"
   # (the memory.search default) pads top_k with below-threshold rows the reader is told

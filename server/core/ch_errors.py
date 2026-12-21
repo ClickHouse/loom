@@ -40,6 +40,9 @@ TOO_MANY_BYTES_CODE = 307
 TIMEOUT_EXCEEDED_CODE = 159  # not a setting: ClickHouse's error code
 # The server, the user or the query ran out of memory (MEMORY_LIMIT_EXCEEDED).
 MEMORY_LIMIT_EXCEEDED_CODE = 241  # not a setting: ClickHouse's error code
+# UNFINISHED, which a mutation awaited with `mutations_sync` (or `lightweight_deletes_sync`)
+# raises when it failed on a part or some replicas have not applied it.
+UNFINISHED_CODE = 341  # not a setting: ClickHouse's error code
 
 
 def is_transient_network_error(e: BaseException) -> bool:
@@ -80,16 +83,25 @@ _ROWS_SPAN_PARTITIONS = "Too many partitions for single INSERT block"
 # queries share, not the query's own limit: "(total)", or the user's as "(for user)" in
 # older servers' text and "User memory limit exceeded" in current ones (26.5 and later).
 _SHARED_MEMORY = ("(total)", "(for user)", "user memory limit exceeded")
+# The code of the error an awaited mutation failed on a part with, as its UNFINISHED
+# quotes it: `reason: 'Code: 241. DB::Exception: …'`.
+_PART_FAILURE_CODE = re.compile(r"reason: 'Code: (\d+)\.")
 
 
 def is_shared_memory_limit(e: BaseException) -> bool:
     """ClickHouse ran short of the server's or the user's memory, which other queries
-    share: a state that passes, not a refusal of this statement."""
-    return (
-        isinstance(e, DatabaseError)
-        and error_code(e) == MEMORY_LIMIT_EXCEEDED_CODE
-        and any(scope in str(e).lower() for scope in _SHARED_MEMORY)
-    )
+    share: a state that passes, not a refusal of this statement. An awaited mutation's
+    UNFINISHED reads as the error it failed on a part with."""
+    if not isinstance(e, DatabaseError):
+        return False
+    text = str(e)
+    code = error_code(text)
+    if code == UNFINISHED_CODE and (part := _PART_FAILURE_CODE.search(text)):
+        code = int(part.group(1))
+    if code != MEMORY_LIMIT_EXCEEDED_CODE:
+        return False
+    lowered = text.lower()
+    return any(scope in lowered for scope in _SHARED_MEMORY)
 
 
 def is_too_many_queries(e: BaseException) -> bool:

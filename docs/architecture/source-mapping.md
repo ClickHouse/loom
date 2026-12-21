@@ -712,8 +712,8 @@ harness reads every `{name, arguments, result}` file of an epoch and answers a c
 its tool name and canonical arguments; `tools.json` and `expected.json` are not
 exchanges. An HTTP reader's fixtures hold one `{"request": {"method", "path", "query",
 "body"}, "response": {"status", "headers", "body"}}` file an exchange instead, answered
-by method, path, sorted query and body. `loom-source-sync qualify --fixtures-digest
-<dir>` prints the digest the block pins.
+by method, path, sorted query and body.
+`loom-source-sync qualify --fixtures-digest <dir>` prints the digest the block pins.
 
 `source_worker/tests/test_mapping_proof.py` replays two recordings through `Replay`,
 which refuses a call the recording does not hold:

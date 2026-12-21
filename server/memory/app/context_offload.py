@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -17,6 +19,7 @@ from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now as _now
 from server.core.datetimes import to_naive_utc
 from server.core.errors import ValidationError
+from server.core.read_envelope import NextCall
 from server.memory.api.models_context_offload import (
     ContextFetchInput,
     ContextFetchOutput,
@@ -29,6 +32,8 @@ from server.memory.store.rows import next_version
 from server.settings import settings
 
 _SUMMARY_CHARS = 200
+# A match line of `grep_content`'s answer, `lineno: text`; a context line is `lineno- text`.
+_MATCH_LINE = re.compile(r"^\d+:", re.MULTILINE)
 
 
 def content_key(content: str) -> tuple[str, str]:
@@ -86,6 +91,21 @@ def grep_content(
         consumed += 1
     nxt = consumed if consumed < len(matches) else -1
     return "\n".join(out), len(matches), nxt
+
+
+def fetch_resume(args: Mapping[str, Any], out: ContextFetchOutput, kept: int) -> NextCall | None:
+    """The `context.fetch` call that reads on after the first `kept` characters of
+    `out.content` (at least one), for a reply cut to its budget. By characters it starts
+    where the kept text ends; with `pattern` it skips the matches whose line was kept
+    whole, or the one match cut short when no line was, so each page reads on."""
+    if not out.found:
+        return None
+    if not args.get("pattern"):
+        return NextCall(op="context.fetch", arguments={**args, "offset": out.offset + kept})
+    text = out.content[:kept]
+    whole = text.rpartition("\n")[0] if kept < len(out.content) else text
+    matches = max(len(_MATCH_LINE.findall(whole)), 1)
+    return NextCall(op="context.fetch", arguments={**args, "offset": out.offset + matches})
 
 
 def _identity_row(input: Any) -> dict[str, Any]:

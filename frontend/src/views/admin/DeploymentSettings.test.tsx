@@ -136,6 +136,22 @@ describe("DeploymentSettings", () => {
     expect(screen.queryByRole("button", { name: "Change ch_host" })).toBeNull();
   });
 
+  it("offers the MCP reply ceiling as a live setting, with what it bounds", async () => {
+    const ceiling = row({
+      name: "mcp_reply_max_chars",
+      env: "LOOM_MCP_REPLY_MAX_CHARS",
+      value: 20000,
+      default: 48000,
+      description: "Most characters one MCP tool reply holds, from 8,000 to 1,000,000",
+    });
+    api.adminSettingsList.mockResolvedValue(listAnswer([ceiling]));
+    render(<DeploymentSettings />);
+    expect(await screen.findByText("mcp_reply_max_chars")).toBeTruthy();
+    expect(screen.getByText(/one MCP tool reply holds/)).toBeTruthy();
+    expect(screen.getByText("Live")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Change mcp_reply_max_chars" })).toBeTruthy();
+  });
+
   it("changes a live setting, naming the value it replaces", async () => {
     render(<DeploymentSettings />);
     fireEvent.click(await screen.findByRole("button", { name: "Change memory_ask_recency_weight" }));

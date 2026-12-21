@@ -27,7 +27,6 @@ from server.transport.lean_results import (
     lean_result,
     lean_search_result,
 )
-from server.transport.mcp_runs import caller_session
 from tests.unit._search_plan import SEARCHED
 
 # A representative loom_search payload, cut down: two fact hits, one episodic chunk, the reader paragraph, the
@@ -304,7 +303,7 @@ def _served(
     )
     if op_name == "search.query":
         dumped = SimpleNamespace(model_dump=lambda: copy.deepcopy(result))
-        return mcp_outcome._search_answer(call, dumped)  # type: ignore[arg-type]
+        return asyncio.run(mcp_outcome._search_answer(call, dumped))  # type: ignore[arg-type]
     reply = asyncio.run(mcp_outcome._success_response(call, result, 0, (None, None), None))
     return reply["result"]
 
@@ -904,16 +903,14 @@ def test_search_text_starts_with_coverage_sentence() -> None:
     sentence, which names the namespace and that only it was searched; with no time
     field it starts with the sentence of the legs searched, then the count line."""
     full = _past_search()
-    answer = mcp_tools.search_answer(
-        copy.deepcopy(full), {"query": "plan"}, "team", caller_session(None, "")
-    )
+    answer = mcp_tools.search_answer(copy.deepcopy(full), {"query": "plan"}, "team")
     text = answer["content"][0]["text"]
     summary = full["coverage"]["summary"]
     assert text.startswith(summary) and "namespace team" in summary
     assert "Only this namespace was searched." in summary
     assert answer["structuredContent"]["coverage"] == full["coverage"]
     today = SearchOutput(coverage=_searched_memory()).model_dump(mode="json")
-    answer = mcp_tools.search_answer(today, {"query": "plan"}, "team", caller_session(None, ""))
+    answer = mcp_tools.search_answer(today, {"query": "plan"}, "team")
     first, second = answer["content"][0]["text"].splitlines()[:2]
     assert first == "Searched memory. An empty result is not evidence of absence."
     assert second.startswith("loom_search 'plan':")

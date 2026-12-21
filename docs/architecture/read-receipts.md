@@ -48,6 +48,13 @@ Two things meet when a receipted op returns (`records_receipts` in
   search that abstains are items: `memory.search` returns them and a context pack prints
   them, so each has its receipt, although the pack does not count them as served.
 
+Under a reply budget ([reply budget](../reference/read-envelope.md#reply-budget)) the
+receipts of an answer are held until the transport has fitted the reply, and written
+then for the items the fitted reply keeps (`deferring` and `flush_deferred`). A receipt
+held from an answer made under private work is written under private work again, so its
+reader names no one from the transport's identity, as a receipt written with the answer
+does. A refused reply, or one that ends in an error, writes none.
+
 | Op                                                  | Items of the answer                                                                               | Where the revision is noted                                                              |
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | `memory.search`                                     | the hits returned                                                                                 | the fact leg, the term leg, a whole-body read                                            |
@@ -335,6 +342,8 @@ erasure deletes are lightweight, as the ordinary table's are. No op reads it yet
   (`loom-ui`), the assistant toolset's (`loom-assistant`) or the command line's
   inspection commands' (`loom-cli-inspect`). A look at a skill is not a use of it
   ([skill packages](skills.md#reading-team-skills)).
+- **An item a reply budget's cut left out**, and every item of a reply the budget
+  refused (`reply_budget_too_small`).
 - **A check of a quote** (`knowledge.citations.check`). It compares the quote with the
   cited document's text and answers a verdict: the answer carries no part of the
   document.
@@ -1325,7 +1334,8 @@ groups by the set of the two revisions each label was served.
   recent reads; `version` and `redacted_at` in the file read; `version` in the
   governed-definition read. No read is added. While `read_receipts_enabled` is off,
   nothing is noted either.
-- **After the answer**, the op queues its rows in the process's read batch
+- **After the answer**, or under a reply budget after the reply is fitted, the op
+  queues its rows in the process's read batch
   (`server/memory/app/read_batch.py`), which the exposure ledger's rows join. One sender
   per process waits half a second and sends what each table has queued in one insert (a
   waited async insert, [batched inserts](clickhouse.md#batched-inserts)), one table after

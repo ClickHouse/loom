@@ -63,6 +63,7 @@ CAUSE_WORDS: Final[Mapping[str, str]] = MappingProxyType(
         "optout": "opted out",
         "erasure": "erased",
         "attribution_opt_out": "attribution opt-out",
+        "held_purge": "held value purged",
         "credential_revoked": "credential revoked",
         "source_removed": "source removed",
         "source_retired": "source retired",
@@ -81,8 +82,8 @@ STORE_NAMES: Final[Mapping[str, str]] = MappingProxyType(
 )
 # The causes whose released documents stay restorable for 89 days.
 RESTORE_WINDOW_CAUSES: Final = ("source_retired", "store_retired")
-# What follows "deleted for good", for the privacy causes and the attribution opt-out,
-# whose purge of a meeting's older versions an audit row names.
+# What follows "deleted for good": for the privacy causes, and for each cause a purge of a
+# document's older versions names in its audit row.
 CAUSE_BY: Final[Mapping[str, str]] = MappingProxyType(
     {
         "retention": "by the source's retention",
@@ -92,6 +93,7 @@ CAUSE_BY: Final[Mapping[str, str]] = MappingProxyType(
         "optout": "by the opt-out reaction",
         "erasure": "by an erasure",
         "attribution_opt_out": "for the attribution opt-out",
+        "held_purge": "by the purge of a held value",
         "credential_revoked": "after its credential was revoked",
         "source_removed": "with its source",
     }

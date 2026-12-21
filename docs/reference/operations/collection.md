@@ -100,6 +100,7 @@ List the collections the caller can read, by name.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `limit` | `int` | `500` | Collections per page. |
 | `include_document_counts` | `bool` | `False` | Include the live document count directly in each collection; default false. |

@@ -34,6 +34,7 @@ Subject-relation-object triples from the entity graph, filtered by subject / obj
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `subject` | `str \| None` | `None` | Only triples with this subject, in any spelling a stored node can have for it (`repo` for `repos`); subject/object/relation AND together, and unfiltered returns top triples by co_occur. |
@@ -63,6 +64,7 @@ Find how two entities are connected: a bounded bidirectional breadth-first searc
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `entity_a` | `str` | required | One end of the path; canonicalised like the write path, and searched from every spelling a stored node can have for it (`repo` and `repos`). |
@@ -94,6 +96,7 @@ The entities that share a relation with `entity` in the namespace's fact graph, 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `entity` | `str` | required | The entity whose neighbours to list, matched as subject or object in any spelling a stored node can have for it: canonicalised like a write, as given lowered, or in the other number (`repo` for `repos`). |
@@ -116,6 +119,7 @@ Walk the entity co-occurrence graph N hops out from a seed, one bounded query pe
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `seed_entity` | `str` | required | Entity to walk from; canonicalised like the write path (articles, possessives, plurals), and walked from every spelling a stored node can have for it (`repo` and `repos`). |

@@ -572,6 +572,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "kb://acme/notes.md",
         ch=c,  # type: ignore[arg-type]
     ),
+    # A namespace admin releases or purges the held row this answers, and a purge keeps
+    # the document's decisions these read.
+    "held item an admin decides": lambda c: held_items.item(
+        "acme",
+        "docs",
+        "wiki",
+        "0123456789abcdef01234567",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "held decisions a purge keeps": lambda c: held_items.carry_decisions(
+        "acme",
+        "docs",
+        {"kb://acme/notes.md": 3},
+        ch=c,  # type: ignore[arg-type]
+    ),
     # A person erasure judges each decision by these two.
     "decision version read": lambda c: decision_versions_read.versions(
         "acme", "team", ["decision:" + "a" * 32], with_proposals=True

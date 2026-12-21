@@ -615,8 +615,11 @@ that fits one form field:
 2. The chunks, then their postings.
 3. The chunk supersessions: removed before the chunks, they would make those chunks live.
 4. A request that the document index drop its copies at its next rebuild (below).
-5. Parses (section paths hold transcript words), discussion turns, anchors, dataset rows
-   and datasets.
+5. Parses (section paths hold transcript words), discussion turns, held values, anchors,
+   dataset rows and datasets. Below a floor that keeps the document, a held value's row
+   that a person released or purged is first stored again at the floor, without its sealed
+   value, preview or placeholder positions: the decision outlives the versions it was made
+   on, and none of their text stays.
 6. On a whole purge only, the tables without a revision column: ingestions, marks, links,
    drafts and the decision proposals that quote the document, whichever namespace holds
    their decision. None of an address written since the read: one the Postgres transaction

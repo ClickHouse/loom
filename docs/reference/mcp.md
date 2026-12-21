@@ -25,10 +25,15 @@ and others) with `loom install` or by hand is in
 
 The card holds the registry name, title, description, links and icon, this build's `version` and one `streamable-http` remote. The remote's `url` is this host's `/mcp`: `LOOM_PUBLIC_BASE_URL`, an org host's own address, or the request's Host when no public URL is set. It names the optional `Authorization` header and the protocol versions the server serves. The answer is `application/mcp-server-card+json` with `Access-Control-Allow-Origin: *`.
 
-Query parameters on the URL select what `tools/list` shows for that connection:
+Query parameters on the URL select what `tools/list` shows for that connection, and one
+bounds its replies:
 
 - `?toolset=` picks the roster that is listed ([Toolsets](#toolsets)). Default:
   `LOOM_MCP_TOOLSET` (`core`).
+- `?reply_chars=` caps every reply of the connection at that many characters, a whole
+  number from 1 to 1,000,000; a call's own `reply_chars` can lower it, never raise it
+  ([reply budget](read-envelope.md#reply-budget)). A `tools/call` on a URL whose value is
+  not such a number is refused `INVALID_PARAMS`.
 - `?schema_profile=` picks the listing's shape: `standard` (the curated
   description and the input schema; the default, `LOOM_MCP_SCHEMA_PROFILE`),
   `full` (adds `outputSchema`) or `compact` (the first paragraph and the
@@ -672,7 +677,10 @@ the JSON. Score components, explanations, retrieval plans and
 costs, hashes and empty fields are dropped. **Why:** some clients hand
 `structuredContent` to the model as well as the text block, and the full
 diagnostic shape costs several thousand tokens for a short answer.
-`explain: true` on the call returns the full shape. A result served from a fallback or
+`explain: true` on the call returns the full shape. Every read result fits its reply
+budget: at most `mcp_reply_max_chars` characters (48,000 by default), less when the call
+or the connection's URL sends `reply_chars`
+([reply budget](read-envelope.md#reply-budget)). A result served from a fallback or
 a partial read keeps `degraded` at the top
 ([degraded answers](./http-api.md#degraded-answers)). HTTP, the SDKs and the `assistant`
 toolset always get the full result (on `assistant`, a `memory.search` without its per-hit

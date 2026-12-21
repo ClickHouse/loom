@@ -16,6 +16,7 @@ Report whether a skill folder passes the package rules (not whether its text is 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the folder is checked for. |
 | `files` | `list[SkillFile]` | required | Every file of the folder: `SKILL.md` at the root and the text files beside it; empty with `from_memories`. |
@@ -130,6 +131,7 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The skill's name, as `skill.list` answers it. |
@@ -189,6 +191,7 @@ List skills: the ones the caller's namespaces hold, then the ones built into the
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | Which namespaces: `this` reads the addressed namespace alone, `all_mine` (the default) also the caller's other namespaces, up to the search fan-out's cap. |
@@ -251,6 +254,7 @@ Report which revisions of a namespace's skills were fetched, and which skills ar
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | `''` | The skill to report; empty (the default) reports every skill of the namespace the caller can list. |

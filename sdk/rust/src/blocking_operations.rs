@@ -2463,6 +2463,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeLegalHoldGetOutput>, crate::CallFailure> {
         self.call("knowledge.legal_hold.get", &request, options)
     }
+    /// Call `knowledge.source.held`.
+    pub fn knowledge_source_held(
+        &self,
+        request: crate::KnowledgeSourceHeldInput,
+    ) -> Result<crate::KnowledgeSourceHeldOutput, crate::Error> {
+        self.knowledge_source_held_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.held` with per-request options and metadata.
+    pub fn knowledge_source_held_with_options(
+        &self,
+        request: crate::KnowledgeSourceHeldInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceHeldOutput>, crate::CallFailure> {
+        self.call("knowledge.source.held", &request, options)
+    }
     /// Call `knowledge.source.live`.
     pub fn knowledge_source_live(
         &self,
@@ -6260,7 +6277,7 @@ impl crate::blocking::Client {
     /// Call `profile_schema.get`.
     pub fn profile_schema_get(
         &self,
-        request: crate::ProfileSchemaInput,
+        request: crate::ProfileSchemaGetInput,
     ) -> Result<crate::ProfileSchemaOutput, crate::Error> {
         self.profile_schema_get_with_options(request, crate::CallOptions::default())
             .map(|result| result.data)
@@ -6269,7 +6286,7 @@ impl crate::blocking::Client {
     /// Call `profile_schema.get` with per-request options and metadata.
     pub fn profile_schema_get_with_options(
         &self,
-        request: crate::ProfileSchemaInput,
+        request: crate::ProfileSchemaGetInput,
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::ProfileSchemaOutput>, crate::CallFailure> {
         self.call("profile_schema.get", &request, options)

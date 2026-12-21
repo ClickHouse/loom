@@ -4303,7 +4303,7 @@
           "default": 20000,
           "minimum": 1,
           "type": "integer",
-          "description": "Under the Postgres authority, the most reports a list, fold or reported-targets count reads; past it the answer says so (truncated, too_large). ClickHouse-only reads all."
+          "description": "Under the Postgres authority, the most reports a list, fold or reported-targets count reads; past it the answer says so (truncated, too_large). A list or fold at an address named without its kind reads up to this many of each kind, then keeps this many. ClickHouse-only reads all."
         },
         "knowledge_retired_purge_behind_interval_seconds": {
           "default": 300,
@@ -5070,6 +5070,13 @@
           "default": 2.0,
           "type": "number",
           "description": "A rate-limited tool call waits out its Retry-After once and re-checks before returning RATE_LIMITED (MCP clients don't retry). This is the longest Retry-After, seconds, that one retry waits out; a longer hint is refused at once, and 0 refuses every limited call at once."
+        },
+        "mcp_reply_max_chars": {
+          "default": 48000,
+          "maximum": 1000000,
+          "minimum": 8000,
+          "type": "integer",
+          "description": "Most characters one MCP tool reply holds (8,000 to 1,000,000); `reply_chars` only lowers it. Common MCP clients move a text over 50,000 characters to a file, and the Codex config `loom install` writes allows a tool reply about 25,000 tokens, so it cuts a reply past about 100,000 characters."
         },
         "mcp_schema_profile": {
           "default": "standard",

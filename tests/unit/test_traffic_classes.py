@@ -253,6 +253,24 @@ async def test_registry_cache_expires_and_note_registered_fills_it(
 
 
 @pytest.mark.asyncio
+async def test_a_registry_read_under_way_across_a_register_keeps_nothing() -> None:
+    class _Across(_RegistryCH):
+        async def query_one(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> dict[str, Any] | None:
+            seen = await super().query_one(sql, params)
+            # a register lands after the read saw the row
+            reg.note_registered("o", "n", {"kind": "bench", "tags": ["bench"]})
+            return seen
+
+    assert await reg.registry_class("o", "n", ch=_Across({"kind": "memory", "tags": []})) == (
+        "production"
+    )
+    # The next request runs as the class the register wrote, not the one read before it.
+    assert reg.cached_class("o", "n") == "bench"
+
+
+@pytest.mark.asyncio
 async def test_registry_read_failure_is_unclassified_not_an_error() -> None:
     class Boom:
         async def query_one(self, sql: str, params: Any = None) -> Any:

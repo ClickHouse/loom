@@ -7,9 +7,10 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from server.code.api.models_common import _CodeIdentity
+from server.operations.reply_shape import ReplyChars
 
 
-class CodeBranchDiffInput(_CodeIdentity):
+class CodeBranchDiffInput(_CodeIdentity, ReplyChars):
     """The files, then the definitions, that `namespace` has and `against` lacks or holds
     differently: both branches' indexed heads compared tip to tip, files by blob. Both
     namespaces must be readable; an unreadable one refuses the call."""
