@@ -108,6 +108,15 @@ def current_trace_id() -> str:
     return ""
 
 
+def acting_party(auth: Any) -> str:
+    """What a ledger row's `impersonated_by` records for `auth`: the caller acting for its
+    subject (a trusted caller, an end user's issuer), or the bot a delegation token reads
+    as the person for; '' for a principal acting as itself, and with no token."""
+    if auth is None:
+        return ""
+    return str(getattr(auth, "impersonated_by", "") or getattr(auth, "act", "") or "")
+
+
 def _current_subject() -> str:
     """The verified subject of the request being served, '' outside one."""
     from server.auth.context import current_auth as _current_auth

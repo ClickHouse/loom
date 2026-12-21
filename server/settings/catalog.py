@@ -927,6 +927,8 @@ class AuthSettings(BaseModel):
     auth_delegation_max_days: Annotated[int, LIVE] = Field(default=90, ge=1, le=365)
     # Seconds a consent link can be opened; a stale link records nothing.
     auth_delegation_link_ttl_s: Annotated[int, LIVE] = Field(default=600, ge=60, le=3600)
+    # Seconds a delegation access token lives; the bot exchanges again for the next one.
+    auth_delegation_token_ttl_s: Annotated[int, LIVE] = Field(default=300, ge=60, le=900)
 
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.

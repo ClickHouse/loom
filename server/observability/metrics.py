@@ -999,14 +999,17 @@ def _init_auth_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
-    # The consent flow of bots that read as people: a burst of hint_mismatch is a link
-    # forwarded to, or opened by, someone else.
+    # Bots that read as people: a burst of hint_mismatch is a link forwarded to, or opened
+    # by, someone else; refused, inactive and unavailable feed LoomDelegationRefusals.
     _delegation = meter.create_counter(
         name="loom.auth.delegation",
         description=(
-            "Steps of the delegation consent flow, by outcome: link_issued (a bot got a"
-            " consent link), approved, denied, or hint_mismatch (the link was opened by"
-            " another account than the one it was made for)"
+            "Steps of delegation, by outcome: link_issued (a bot got a consent link),"
+            " approved, denied, hint_mismatch (the link was opened by another account than"
+            " the one it was made for), issued (a code redemption or an exchange minted a"
+            " token), refused (the consent, code or grant does not hold), inactive"
+            " (delegation off, or the bot or the person not active) or unavailable (what"
+            " decides it could not be read)"
         ),
         unit="1",
     )
@@ -1216,6 +1219,7 @@ AUTH_REFUSAL_REASONS = (
     "bot_flags_pending",
     "grants_only",
     "grants_only_read",
+    "delegation_inactive",
 )
 AUTH_REFUSAL_TRANSPORTS = ("http", "mcp", "scim")
 # The transports of a request metric; anything else is counted as the last.
@@ -1316,8 +1320,8 @@ def record_agent_provisioned(*, outcome: str) -> None:
 
 @public_only
 def record_delegation(*, outcome: str) -> None:
-    """One tick of `loom.auth.delegation`; `outcome` is link_issued, approved, denied or
-    hint_mismatch. Never raises."""
+    """One tick of `loom.auth.delegation`; `outcome` is link_issued, approved, denied,
+    hint_mismatch, issued, refused, inactive or unavailable. Never raises."""
     if _delegation is None:
         return
     try:

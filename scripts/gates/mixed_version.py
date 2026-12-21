@@ -70,6 +70,10 @@ Then it writes from each build and reads from the other, and checks:
   bot's token with a 503 `bot_flags_pending` and a 30-second retry, and refuses a
   grants-only bot's code read and grant with a 403 (that part skipped where N-1 reads no
   bot flags; all of it where N-1 carries the gate migration);
+- while N-1 serves, N answers a bot's delegation code redemption and token exchange at
+  `/oauth/token` with a 503 `temporarily_unavailable` and a 30-second retry before it
+  reads the bot's key proof, and once N-1 stops answers both `unauthorized_client`, as
+  delegation is off by default (skipped where N-1 carries the delegation gate migration);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -689,6 +693,7 @@ class Scenario:
         self.access_lists_wait_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
+        self.delegation_waits_for_the_fleet()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -1796,6 +1801,65 @@ class Scenario:
         self.check(
             grant.status_code == 403, f"N-1 refuses a grants-only bot's grant ({grant.status_code})"
         )
+
+    def delegation_waits_for_the_fleet(self) -> None:
+        """While N-1 serves, N answers a bot's delegation code redemption and token
+        exchange 503 `temporarily_unavailable` with a 30-second retry, before it reads the
+        bot's key proof: N-1 would serve a delegation token as the person's own token,
+        without its bot and the checks of every request. Once N-1 stops, both reach
+        delegation, which is off here, and answer `unauthorized_client`. A base build that
+        carries the gate migration is no such replica."""
+        from server.auth import consent, machines
+
+        base = self.builds["N-1"]
+        if any((base.tree / "schemas" / "migrations").glob("*_delegation_gate.sql")):
+            print("  skip  delegation: N-1 carries the delegation gate")
+            return
+        grants = {
+            "code redemption": {
+                "grant_type": "authorization_code",
+                "client_id": "gate-bot",
+                "client_assertion_type": machines.ASSERTION_TYPE,
+                "client_assertion": "gate",
+                "code": "gate",
+            },
+            "token exchange": {
+                "grant_type": machines.TOKEN_EXCHANGE,
+                "client_id": "gate-bot",
+                "actor_token": "gate",
+                "actor_token_type": consent.JWT_TOKEN_TYPE,
+                "subject_token": "gate",
+                "subject_token_type": consent.REFRESH_TOKEN_TYPE,
+            },
+        }
+
+        def answer(form: dict[str, str]) -> tuple[int, str, str | None]:
+            r = httpx.post(f"{self.new.url}/oauth/token", data=form, timeout=CALL_TIMEOUT_S)
+            error = ""
+            with contextlib.suppress(ValueError, AttributeError):
+                error = str(r.json().get("error", ""))
+            return r.status_code, error, r.headers.get("Retry-After")
+
+        for kind, form in grants.items():
+            got = answer(form)
+            self.check(
+                got == (503, "temporarily_unavailable", "30"),
+                f"N refuses a delegation {kind} while N-1 serves {got}",
+            )
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            got = answer(grants["code redemption"])
+            while got[0] == 503 and time.monotonic() < deadline:
+                time.sleep(2)  # until N-1's stop row lands and N reads the fleet again
+                got = answer(grants["code redemption"])
+            answers = [got, answer(grants["token exchange"])]
+            self.check(
+                all(a[:2] == (400, "unauthorized_client") for a in answers),
+                f"N reaches delegation, off here, once N-1 stops {answers}",
+            )
+        finally:
+            base.start()
 
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its

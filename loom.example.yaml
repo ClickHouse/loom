@@ -1287,6 +1287,10 @@ settings:
   # Seconds a consent link can be opened; a stale link records nothing. [live]
   # auth_delegation_link_ttl_s: 600
 
+  # Seconds a delegation access token lives; the bot exchanges again for the next one.
+  # [live]
+  # auth_delegation_token_ttl_s: 300
+
   # --- timeouts, budgets and caches ---
 
   # Seconds a machine issuer's discovery document (its JWKS URL) is cached. [live]

@@ -79,6 +79,7 @@ from server.observability.consumer import (
     set_current_consumer,
 )
 from server.observability.ledger import (
+    acting_party,
     current_trace_id,
     emit_agent_event,
     required_call_exit,
@@ -1106,7 +1107,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
                     ledger_arguments(op.name, raw_body, failed=True),
                     op.input_model.model_fields,
                 ),
-                impersonated_by=(auth.impersonated_by or "") if auth is not None else "",
+                impersonated_by=acting_party(auth),
                 **sli_columns(op.name, "http"),
             ):
                 return await _handled_within_budget(op, response, call, payload, replay)
@@ -1207,8 +1208,6 @@ def _emit_event(
     memory_key = filed.get("memory_key", "")
     from server.auth.context import current_auth as _current_auth
 
-    auth = _current_auth()
-    impersonated_by = auth.impersonated_by or "" if auth is not None else ""
     emit_agent_event(
         op_name=op.name,
         identity=identity,
@@ -1217,7 +1216,7 @@ def _emit_event(
         success=success,
         error_code=error_code,
         memory_key=memory_key,
-        impersonated_by=impersonated_by,
+        impersonated_by=acting_party(_current_auth()),
         raw_args=filed,
         result=result,
         error=error,

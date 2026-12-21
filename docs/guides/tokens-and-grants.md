@@ -1244,6 +1244,52 @@ is at most 2048 characters, which a sign-in at an identity provider can carry:
 `delegation.consent_link` answers 422 with `reason: link_too_long` for a return URL and
 `client_state` that make it longer.
 
+### Tokens that read as the person
+
+The approval sends the person's browser to the bot's return URL with a `code` that lasts
+60 seconds. The bot redeems it once at `/oauth/token`, proving its key as it does for its
+own tokens, with the verifier of the challenge it sent and the same return URL:
+
+```bash
+curl -s https://loom.example.com/oauth/token \
+  -d grant_type=authorization_code -d code=<code> -d client_id=helpdesk \
+  -d redirect_uri=https://helpdesk.example.com/loom/callback -d code_verifier=<verifier> \
+  -d client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer \
+  -d client_assertion=<a fresh assertion signed with the bot's key>
+```
+
+The answer holds an `access_token` and a `refresh_token`, the bot's refresh grant for this
+person, which it keeps. For each later token it exchanges the grant with a fresh assertion
+(RFC 8693 token exchange):
+
+```bash
+curl -s https://loom.example.com/oauth/token \
+  -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange -d client_id=helpdesk \
+  -d subject_token=<refresh grant> \
+  -d subject_token_type=urn:ietf:params:oauth:token-type:refresh_token \
+  -d actor_token=<a fresh assertion signed with the bot's key> \
+  -d actor_token_type=urn:ietf:params:oauth:token-type:jwt
+```
+
+An access token lasts `LOOM_AUTH_DELEGATION_TOKEN_TTL_S` (300 s by default, at most 900),
+never past the consent. Its subject is the person, with the bot in `act` and the consent in
+`delegation_id` (`/v1/whoami` shows both). It reaches the namespaces the person approved,
+at the bot's role there (viewer for a read-only bot) and only where the person still holds
+a grant, and reads mirrored documents as the person. The request ledger records the person
+as `subject` and the bot as `impersonated_by`, and the bot's rate limit counts its calls
+for every person together.
+
+The exchange answers `invalid_grant` for a revoked or expired consent (the person approves
+again through a new link), a code that is spent, expired, another bot's or sent with
+another verifier or return URL, and a refresh grant that is another bot's;
+`unauthorized_client` for a bot no longer registered with `--delegation consented` and
+while `LOOM_AUTH_DELEGATION_ENABLED` is off; and 503 `temporarily_unavailable` with
+`Retry-After: 30` during a rolling upgrade that has not reached every replica. Each request
+with the token answers 401 `delegation_inactive` once the bot is disabled, the person's
+account is deactivated or delegation is turned off, 401 `revoked` once the consent is
+revoked, and 503 `AUTH_UNAVAILABLE` when one of those cannot be read. How it is checked:
+[bots that read as a person](../architecture/delegation.md).
+
 ## Where to use it
 
 - `delegation.consent_link`

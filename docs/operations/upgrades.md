@@ -2109,6 +2109,14 @@ then roll back. A rollback to the release that added the flags, or a later one, 
 check: it refuses these bots' tokens with a 503 or refuses a grants-only bot's calls itself
 ([rolling upgrades](../architecture/rolling-upgrades.md), rules 590 and 591).
 
+Before rolling back to a build older than the release that issues delegation tokens, set
+`auth_delegation_enabled` to false and wait `auth_delegation_token_ttl_s` (at most 15
+minutes). With the setting off, the newer build refuses every delegation token on each
+request and mints none, so once the last one has expired no older build sees one: it would
+serve such a token as the person's own, without the bot's checks
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 593). The consents and the
+bots' refresh grants keep: turn the setting on again once the newer build serves alone.
+
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).
 

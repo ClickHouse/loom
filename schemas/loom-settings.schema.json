@@ -273,6 +273,13 @@
           "type": "integer",
           "description": "Days a consent lasts from its approval."
         },
+        "auth_delegation_token_ttl_s": {
+          "default": 300,
+          "maximum": 900,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds a delegation access token lives; the bot exchanges again for the next one."
+        },
         "auth_machine_discovery_ttl_s": {
           "default": 3600,
           "exclusiveMinimum": 0,

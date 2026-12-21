@@ -543,6 +543,26 @@ First step: set `LOOM_OIDC_JIT_ORG_MODE=fixed` and restart the first cell, which
 personal orgs and leaves every existing org serving, then list the new orgs with
 `org.list(origin="jit")`.
 
+## LoomDelegationRefusals
+
+More than a fifth of the delegation tokens' redemptions, exchanges and per-request checks
+were refused or could not be judged for 15 minutes, at more than 3 a minute
+(`loom.auth.delegation`, outcomes `refused`, `inactive` and `unavailable` against those
+and `issued`). Bots that read as people get no token, or their calls answer 401 or 503.
+
+First step: the outcome that rose.
+
+- `unavailable`: a consent, bot or account read failed, or a replica's revocation list is
+  stale, so nothing could be judged and each answer was a 503. Check ClickHouse (and
+  Postgres under the Postgres memory authority) as for
+  [LoomInstanceBackendUnavailable](#loominstancebackendunavailable).
+- `inactive`: `auth_delegation_enabled` was turned off, a bot was disabled, or a person
+  was deactivated (SCIM, or no live grant left). Each request answers 401
+  `delegation_inactive`. Turn the setting back on if that was not meant, or tell the bot's
+  owner which people left.
+- `refused`: consents were revoked or expired, or a bot presents codes or refresh grants
+  that do not hold. The people need to approve the bot again through a new consent link.
+
 ## LoomRetentionRestampBehind
 
 A table's oldest retention change is not on the rows written before it after two days.

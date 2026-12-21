@@ -51,7 +51,10 @@ this server does not enforce is answered 503 `AUTH_UNAVAILABLE` with
 `acting_for_mode`, when the request acts for a subject, says how: `strict` (the call reads
 only what that subject may read, within the caller's roles) or `attribution`. `ceiling`, for
 a bot's token or one acting strictly, lists the roles that bound every call
-(`[{"namespace", "role"}]`).
+(`[{"namespace", "role"}]`). `act` names the party that holds the identity: the bot a
+delegation token reads as the person for, or the trusted caller acting for the header's
+subject. `delegation_id`, on a delegation token, is the consent it reads under
+([bots that read as a person](../architecture/delegation.md)).
 
 ### Health and keys
 

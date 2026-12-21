@@ -783,13 +783,20 @@ once: a second approval answers 409 and records nothing.
 
 Nothing is issued until `LOOM_AUTH_DELEGATION_ENABLED` is on: the link answers 403
 `AUTH_INSUFFICIENT` with `reason: delegation_disabled`, and the page says bots cannot read
-as people here. The link and the page also wait until every replica runs migration 319
+as people here. The link and the page also wait until every replica runs migration 320
 (503 `rollout_incomplete` until then). A replace of a consented bot sends
 `--delegation consented` and its `--redirect-uri` values again, or it is refused, so a key
 rotation never turns delegation off by omission. `loom bot list` labels such a bot "reads
 as consenting people". A user erasure revokes and deletes the consents the person gave, and
 a namespace erasure every consent a version of which named the namespace, each whole, so no
 earlier version is served as the consent again.
+
+The bot redeems the code at `/oauth/token` with a proof of its key for a token that reads
+as the person and a refresh grant, then exchanges the grant for a token every few minutes
+([tokens that read as the person](../guides/tokens-and-grants.md#tokens-that-read-as-the-person)).
+The redemption and the exchange wait until every replica runs migration 321 (503
+`temporarily_unavailable`, `Retry-After: 30`). Disabling the bot, deactivating the person or
+revoking the consent ends its tokens on every replica within the revocation poll.
 
 ## Sessions and logout
 

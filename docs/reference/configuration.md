@@ -204,6 +204,7 @@ Authentication, tokens and identity providers.
 | `LOOM_AUTH_DELEGATION_ENABLED` | `bool` | `False` | live | Lets bots registered with delegation consented ask people for consent to read as them. Off: no consent link is issued and no approval is recorded. Turn it on once every replica runs a build that serves the authorization page. |
 | `LOOM_AUTH_DELEGATION_MAX_DAYS` | `int` | `90` | live | Days a consent lasts from its approval. |
 | `LOOM_AUTH_DELEGATION_LINK_TTL_S` | `int` | `600` | live | Seconds a consent link can be opened; a stale link records nothing. |
+| `LOOM_AUTH_DELEGATION_TOKEN_TTL_S` | `int` | `300` | live | Seconds a delegation access token lives; the bot exchanges again for the next one. |
 
 ### Timeouts, budgets and caches
 

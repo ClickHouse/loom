@@ -14,8 +14,17 @@ and the authorization code an approval answers.
    consented, the person the link was made for, the nonce spent once, then the consent row
    (`grant`) and a redirect to the bot with an authorization code and its state.
 
-The link and the code are artifacts signed by the keyring for audiences of their own
-(`jwt.sign_artifact`), which `verify_token` refuses as bearers. A consent is rows of
+4. The bot redeems the code at the token endpoint with a proof of its key, the PKCE
+   verifier and the redirect URI (`redeem_code`), for an access token and a refresh grant.
+5. With the refresh grant and a fresh proof of its key each time, the bot exchanges for
+   short-lived access tokens (`exchange`) that read as the person within the bot's roles:
+   `sub` and `creator` the person, `act` the bot, `delegation_id` the consent, which is
+   also the token's parent, so a revoke ends them. The consent row is read at every
+   exchange; every request checks the revocation list, the bot's row and the person's
+   account (`verify`), never the consent row.
+
+The link, the code and the refresh grant are artifacts signed by the keyring for audiences
+of their own (`jwt.sign_artifact`), which `verify_token` refuses as bearers. A consent is rows of
 `loom.delegation_consents`, one per version, written through `governed_write`: a new
 consent, or a renewal of a live one under the same `consent_id`, widens; a revoke writes the
 revocation of every token whose parents name the consent first, then a tombstone version,
@@ -26,6 +35,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -35,19 +45,31 @@ from urllib.parse import urlencode
 
 from server.auth import (
     aliases,
+    authz,
     bot_flags,
+    fail_closed,
     machines,
     org_host,
     org_view,
     reader_identity,
     revocation,
 )
-from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, open_artifact, sign_artifact
+from server.auth.delegation import creator_account_active
+from server.auth.jwt import (
+    AuthInfo,
+    AuthorizationClaims,
+    AuthUnavailable,
+    TokenError,
+    mint_token,
+    new_jti,
+    open_artifact,
+    sign_artifact,
+)
 from server.core import ch, governance_journal
 from server.core.datetimes import as_aware_utc, iso_utc_ms, naive_utc_now_ms, to_naive_utc
 from server.core.errors import BackendUnavailableError, LoomServerError
 from server.core.versions import next_version
-from server.observability import audit
+from server.observability import audit, metrics
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -57,6 +79,14 @@ TABLE: Final = "loom.delegation_consents"
 # wait until every live process runs it (`machines.fleet_at`), so no process without the
 # page sees a delegation sign-in.
 DELEGATION_CONSENTS_MIGRATION: Final = 320
+# schemas/migrations/321_delegation_gate.sql: code redemption and the token exchange wait
+# until every live process runs it: an older one would serve a delegation token as the
+# person's own child token, without its bot and without the checks of every request.
+DELEGATION_MIGRATION: Final = 321
+# RFC 8693 token types of the exchange: the bot's key proof, its refresh grant, the answer.
+JWT_TOKEN_TYPE: Final = "urn:ietf:params:oauth:token-type:jwt"
+REFRESH_TOKEN_TYPE: Final = "urn:ietf:params:oauth:token-type:refresh_token"
+ACCESS_TOKEN_TYPE: Final = "urn:ietf:params:oauth:token-type:access_token"
 PERSON: Final = "person"
 # The authorization page a consent link opens (server/auth/delegation_page.py).
 PAGE_PATH: Final = "/oauth/delegate"
@@ -128,6 +158,28 @@ class Consent:
     revoked: bool
     # Who approved it: the person, or an admin on their behalf.
     granted_by: str = ""
+
+
+@dataclass(frozen=True)
+class Delegation:
+    """The consent a request's delegation token reads under (`verify`)."""
+
+    consent_id: str
+    bot: str
+    person: str
+    audience: str
+    client_kind: str
+
+
+@dataclass(frozen=True)
+class RefreshGrant:
+    """What a refresh grant signs (`read_grant`): the consent of `person` for `bot` in
+    `org`."""
+
+    org: str
+    bot: str
+    person: str
+    consent_id: str
 
 
 @dataclass(frozen=True)
@@ -542,3 +594,245 @@ async def approve(
         by=person,
     )
     return consent, redirect(state, {"code": _code(consent, state, now)})
+
+
+# ---- the code, the refresh grant and the token ---------------------------------------------
+
+
+def _refused(
+    description: str, *, error: str = "invalid_grant", outcome: str = "refused"
+) -> machines.Refused:
+    """The token endpoint's refusal of a redemption or an exchange (`error` its OAuth
+    code), counted under `outcome`."""
+    metrics.record_delegation(outcome=outcome)
+    return machines.Refused(error, description)
+
+
+@contextmanager
+def _counted_unavailable() -> Iterator[None]:
+    """A redemption or an exchange that could not read what decides it, counted."""
+    try:
+        yield
+    except BackendUnavailableError:
+        metrics.record_delegation(outcome="unavailable")
+        raise
+
+
+def _artifact(token: str, kind: str) -> dict[str, Any]:
+    """The claims of a code or refresh grant; `invalid_grant` for one this deployment did
+    not sign as one, or past its `exp`; ConsentUnavailable while the keyring is not read."""
+    try:
+        return open_artifact(token, audience=_audience(kind))
+    except AuthUnavailable as e:
+        raise ConsentUnavailable("the signing keyring is not read; retry", retryable=True) from e
+    except TokenError:
+        raise _refused(f"not a delegation {kind} of this deployment, or it expired") from None
+
+
+def _consented(m: machines.Machine) -> None:
+    """Refuse a bot no longer registered with `delegation: consented`."""
+    if bot_flags.from_row(m).delegation != "consented":
+        raise _refused(f"bot {m['name']!r} does not read as people", error="unauthorized_client")
+
+
+def refresh_grant(consent: Consent, *, client_id: str, now: datetime) -> str:
+    """The refresh grant a redeemed code answers, with no row of its own: the bot
+    exchanges it, with a fresh proof of its key each time, for access tokens. It outlives
+    the consent by `auth_delegation_max_days`, so a renewal never strands it: the consent
+    row, read at every exchange, decides whether a token is minted."""
+    issued = int(now.timestamp())
+    ttl = int(consent.expires_at.timestamp()) - issued + settings.auth_delegation_max_days * 86400
+    claims = {
+        "sub": consent.person,
+        "act": machines.subject(consent.bot),
+        "org": consent.org,
+        "cid": consent.consent_id,
+        "client_id": client_id,
+    }
+    return sign_artifact(claims, audience=_audience("refresh"), ttl_s=ttl, issued_at=issued)
+
+
+def read_grant(token: str, *, bot: str) -> RefreshGrant:
+    """The refresh grant `token` signs for `bot`; `invalid_grant` for one this deployment
+    did not sign, past its `exp`, or another bot's; ConsentUnavailable while the keyring is
+    not read."""
+    claims = _artifact(token, "refresh")
+    fields = [claims.get(k) for k in ("org", "sub", "act", "cid")]
+    if not all(isinstance(v, str) and v for v in fields):
+        raise _refused("not a delegation refresh grant")
+    org, person, act, cid = (str(v) for v in fields)
+    if act != machines.subject(bot):
+        raise _refused("this refresh grant is another bot's")
+    return RefreshGrant(org=org, bot=bot, person=person, consent_id=cid)
+
+
+async def redeem_code(
+    m: machines.Machine, *, code: str, redirect_uri: str, code_verifier: str, since: int
+) -> dict[str, Any]:
+    """Redeem the authorization code an approval sent bot `m` (its key already proved) for
+    an access token and a refresh grant: the code the bot's, for this redirect URI and
+    PKCE verifier, unspent, and its consent live. `since` was taken before anything was
+    read."""
+    from server.auth import claims as keeper
+    from server.auth.oauth import store, verify_pkce_s256
+
+    with _counted_unavailable():
+        code_claims = _artifact(code, "code")
+        held = [code_claims.get(k) for k in ("org", "sub", "act", "cid", "ret", "cc", "jti")]
+        if not all(isinstance(v, str) for v in held):
+            raise _refused("not a delegation code")
+        org, person, act, cid, ret, challenge, jti = (str(v) for v in held)
+        if (org, act) != (m["org"], machines.subject(m["name"])):
+            raise _refused("this code was issued to another bot")
+        if redirect_uri != ret or not (
+            code_verifier.isascii() and verify_pkce_s256(code_verifier, challenge)
+        ):
+            raise _refused("the redirect_uri or the code_verifier is not the code's")
+        try:
+            fresh = await store.use_once(f"delegation-code:{jti}", int(code_claims["exp"]) + 60)
+        except keeper.Busy as e:
+            raise ConsentUnavailable("Loom could not spend the code now", retryable=True) from e
+        if not fresh:
+            raise _refused("this code was used already")
+        consent = await _live_consent(m, RefreshGrant(org, m["name"], person, cid))
+        answer = await _issue(m, consent, since)
+    return {**answer, "refresh_token": refresh_grant(consent, client_id=m["name"], now=_now())}
+
+
+async def exchange(m: machines.Machine, grant: RefreshGrant, *, since: int) -> dict[str, Any]:
+    """An access token for bot `m` (its key already proved) under `grant`, its refresh
+    grant: the bot consented and the consent live, read strongly. `since` was taken before
+    anything was read."""
+    with _counted_unavailable():
+        consent = await _live_consent(m, grant)
+        answer = await _issue(m, consent, since)
+    return {**answer, "issued_token_type": ACCESS_TOKEN_TYPE}
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+async def _live_consent(m: machines.Machine, grant: RefreshGrant) -> Consent:
+    """The consent `grant` names, of bot `m` in its org and still live; `invalid_grant`
+    otherwise, `unauthorized_client` for a bot that no longer reads as people. A consent
+    of another bot or person reads as a missing one."""
+    _consented(m)
+    if grant.org != m["org"]:
+        raise _refused("this refresh grant is of another org than the bot's")
+    consent = await by_id(grant.org, grant.consent_id)
+    if consent is not None and (consent.bot, consent.person) != (grant.bot, grant.person):
+        consent = None
+    if consent is None or consent.revoked:
+        raise _refused("the consent was revoked")
+    if consent.expires_at <= _now():
+        raise _refused("the consent expired; ask the person again")
+    return consent
+
+
+async def _issue(m: machines.Machine, consent: Consent, since: int) -> dict[str, Any]:
+    """The access token that reads as `consent`'s person for bot `m`: the person's
+    subject and creator, the bot as `act`, the consent as its parent, and as namespace
+    roles the consent's namespaces within the bot's live roles (viewer for a read-only
+    bot). It lives `auth_delegation_token_ttl_s`, never past the consent. The bot and the
+    person not revoked since `since`, and the person's account active and provisioned."""
+    from server.auth import login, scim
+
+    bot = machines.subject(m["name"])
+    with _unavailable("read the revocations"):
+        revoked = await revocation.subjects_revoked(
+            [bot, consent.person], issued_at=since, org=consent.org
+        )
+    if revoked:
+        raise _refused("the bot or the person is revoked", outcome="inactive")
+    fail_closed.reset()
+    if not await creator_account_active(consent.org, consent.person):
+        if fail_closed.unreadable():
+            raise ConsentUnavailable("Loom could not read the person's account; retry")
+        raise _refused("the person's account is not active", outcome="inactive")
+    try:
+        unprovisioned = await scim.refuses_subject(
+            consent.person, org=consent.org, home=consent.org, issued_at=since
+        )
+    except login.SignInUnavailable as e:
+        raise ConsentUnavailable("Loom could not read the person's provisioning; retry") from e
+    if unprovisioned:
+        raise _refused("the person is not actively provisioned", outcome="inactive")
+    flags = bot_flags.from_row(m)
+    with _unavailable("read the bot's namespaces"):
+        ceiling = dict(await machines.live_roles(m))
+    ns_roles = {
+        ns: "viewer" if flags.read_only else ceiling[ns]
+        for ns in consent.namespaces
+        if ns in ceiling
+    }
+    if not ns_roles:
+        raise _refused("none of the namespaces the person approved is in the bot's roles now")
+    ttl = min(settings.auth_delegation_token_ttl_s, int(consent.expires_at.timestamp()) - since)
+    jti = new_jti()
+    token = mint_token(
+        consent.person,
+        consent.org,
+        list(ns_roles),
+        [],
+        ns_roles=ns_roles,
+        ttl_seconds=ttl,
+        is_service_account=False,
+        jti=jti,
+        issued_at=since,
+        parents=[consent.consent_id],
+        parent_subjects=[bot],
+        parent_iats=[since],
+        creator=consent.person,
+        reads_as_creator=True,
+        ceiling_bound=True,
+        act=bot,
+        delegation_id=consent.consent_id,
+        bot_flags=bot_flags.to_claim(flags),
+    )
+    await audit.emit(
+        "auth.delegation_token",
+        org=consent.org,
+        namespace="-",
+        actor=bot,
+        subject={"jti": jti, "consent_id": consent.consent_id, "ttl_s": ttl},
+    )
+    metrics.record_delegation(outcome="issued")
+    expires_in = since + ttl - int(time.time())
+    return {"access_token": token, "token_type": "Bearer", "expires_in": expires_in}
+
+
+# ---- every request -------------------------------------------------------------------------
+
+
+async def verify(auth: AuthorizationClaims) -> Delegation | None:
+    """The delegation `auth` reads under, checked for this request; None for a token that
+    carries none. TokenError `delegation_inactive` (401) while delegation is turned off,
+    the bot is not active or the person's account is not; AuthUnavailable (503) when the
+    bot's row or the person's account cannot be read. The revocation list already
+    refused a revoked consent, bot or person (its parents, parent subjects and subject),
+    so the consent row is never read here."""
+    if not auth.act:
+        return None
+    try:
+        if not settings.auth_delegation_enabled:
+            raise TokenError("delegation is turned off", reason="delegation_inactive")
+        bot = auth.act.removeprefix("sa:")
+        try:
+            ended = await authz.bot_ended(bot)
+        except LoomServerError as e:
+            raise AuthUnavailable("whether the bot is active cannot be read; retry") from e
+        if ended:
+            raise TokenError("the bot is not active", reason="delegation_inactive")
+        fail_closed.reset()
+        if not await creator_account_active(auth.org, auth.subject):
+            if fail_closed.unreadable():
+                raise AuthUnavailable("the person's account cannot be read; retry")
+            raise TokenError("the person's account is not active", reason="delegation_inactive")
+    except AuthUnavailable:
+        metrics.record_delegation(outcome="unavailable")
+        raise
+    except TokenError:
+        metrics.record_delegation(outcome="inactive")
+        raise
+    return Delegation(auth.delegation_id, bot, auth.subject, "", "confidential")
