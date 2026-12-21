@@ -365,8 +365,9 @@ for an entry this deployment indexes answers 422 `INDEXED_HERE`.
   next. A part 0 answers the same 503 when it would take the stored parts of the org's
   waiting batches past `LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES` (4 GiB, read at each call).
   The setting gates starts and bounds no batch: a started batch is refused no part for room,
-  so it can always be finished, and holds up to 64 GiB (16,384 parts of 4 MiB). Starts in
-  several namespaces at the same moment each pass on what is stored.
+  so it can be finished while its uploader keeps sending it, and holds up to 64 GiB (16,384
+  parts of 4 MiB). Starts in several namespaces at the same moment each pass on what is
+  stored.
 - **A new batch ends its namespace's left batches.** When part 0 starts a batch, each batch
   of the namespace that was left is marked `failed`, with an `error` that names the new
   batch, and its parts are deleted. An uploader that lost its parts frees their room by

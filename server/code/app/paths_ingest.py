@@ -16,8 +16,8 @@ parts of the org's waiting batches hold `code_paths_org_waiting_max_bytes`
 (`_require_org_room`). A batch waits while every part of it is stored or its sender still
 uploads it (`_waiting_window`). One its sender left stops waiting once `UPLOAD_IDLE` has
 passed, and the next batch started in its namespace ends it and deletes its parts
-(`_drop_left_batches`). A started batch is never refused a part for room, so it can always
-be finished.
+(`_drop_left_batches`). A started batch is never refused a part for room, so it can be
+finished while its sender keeps uploading it.
 
 The org and the namespace of every row written here are the ones the transport
 authorized the caller as a writer on. Nothing reads either from the header or a payload.
@@ -277,10 +277,12 @@ async def _drop_left_batches(repo: CodeRepo, org: str, ns: str, batch_id: str) -
     start lease, so a part another replica stored a moment ago keeps its batch waiting."""
     with sequential_reads():
         left = await repo.left_paths_batches(org, ns, **_waiting_window())
+    # In `caller_text`'s shape, which code.paths_status shows: its text, not its code, says
+    # that a newer batch ended it.
     error = errors.caller_text(
         ValidationError(
-            f"the batch lacked a part and took none for an hour, and batch {batch_id} started "
-            "after it; its parts are deleted"
+            f"the batch was left short of a part, and batch {batch_id} started after it; its "
+            "parts are deleted"
         )
     )
     await repo.drop_paths_batches(org, ns, left, error)

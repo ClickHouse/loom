@@ -83,8 +83,8 @@ class CodePathsStatusOutput(BaseModel):
     paths: int = 0
     # Path records applied so far.
     paths_applied: int = 0
-    # Why the apply failed, as Loom's own sentence or the failure's kind; '' unless `status`
-    # is failed.
+    # Why the batch failed: the apply's error, as Loom's own sentence or the failure's kind,
+    # or the newer batch that ended it; '' unless `status` is failed.
     error: str = ""
     # The commit the batch's rows are at.
     commit_sha: str = ""

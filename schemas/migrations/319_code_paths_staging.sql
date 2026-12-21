@@ -7,8 +7,9 @@
 -- carries the first one's created_at, so a batch stays in one partition.
 --
 -- loom.code_paths_parts: the uploaded parts as sent, each the base64 text of one gzip
--- member of a slice of the shipment's JSON Lines body, with its size, which bounds what one
--- org's waiting batches hold. A part holds chunked source text until it expires.
+-- member of a slice of the shipment's JSON Lines body, with its size, which the org's start
+-- gate sums. A part holds chunked source text until it expires, or until a later batch of
+-- its namespace ends its left batch.
 --
 -- Both tables are new: no earlier build reads or writes them.
 CREATE TABLE IF NOT EXISTS loom.code_paths_batches

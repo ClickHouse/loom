@@ -1492,7 +1492,7 @@ Report a shipped index: a batch's parts and how far it is applied, and, asked wi
 | `missing_parts` | `list[int]` | The first 1000 part numbers not stored yet, ascending: what an uploader sends next. |
 | `paths` | `int` | Path records the batch holds, from its header. |
 | `paths_applied` | `int` | Path records applied so far. |
-| `error` | `str` | Why the apply failed, as Loom's own sentence or the failure's kind; '' unless `status` is failed. |
+| `error` | `str` | Why the batch failed: the apply's error, as Loom's own sentence or the failure's kind, or the newer batch that ended it; '' unless `status` is failed. |
 | `commit_sha` | `str` | The commit the batch's rows are at. |
 | `applied_at` | `str` | When the batch was applied; '' until then. |
 | `git_head` | `str` | The namespace's indexed commit now; '' before its first applied shipment. |

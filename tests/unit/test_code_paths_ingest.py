@@ -709,8 +709,8 @@ def test_a_start_ends_its_namespace_s_left_batches(
     out = _status(batch_id=left)
     assert (out.status, out.parts_received, out.missing_parts) == ("failed", 0, [0, 1])
     assert out.error == (
-        "VALIDATION_FAILED: the batch lacked a part and took none for an hour, and batch "
-        f"{new} started after it; its parts are deleted"
+        f"VALIDATION_FAILED: the batch was left short of a part, and batch {new} started "
+        "after it; its parts are deleted"
     )
     refused = _refused("BATCH_CONFLICT", seq=1, payload=last, batch_id=left)
     assert refused.message == f"batch {left} is already failed"
