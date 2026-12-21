@@ -141,6 +141,8 @@ async def handle_namespace_register_ontology(
     if input.vocabulary_fields():
         # Uncached, as the registry's gate: a build before the columns would drop them.
         await machines.require_fleet(get_client(), VOCABULARY_MIGRATION)
+    if input.code_refs is not None:
+        await code_refs.require_code_refs_writable()
     stored, rows = await _read_for_register(input)
     if len(input.description) > DESCRIPTION_WIRE_MAX and input.description != (stored or {}).get(
         "description"
@@ -510,11 +512,7 @@ def _served(row: Mapping[str, Any], view: RefView) -> _OntologyEntry:
     entry of a seed name with every one at its default taking the seed's, an entity type
     with its aliases, and the code refs in repositories `view` reads, in display and in
     id form; the others are only counted."""
-    fields: dict[str, Any] = {}
-    if row["kind"] == "relation_verb" and (rel := relations.from_row(row)) is not None:
-        fields = _relation_wire(relations.inherited(rel))
-    elif row["kind"] == "entity_type":
-        fields = {"aliases": list(row.get("aliases") or [])}
+    fields = _kind_fields(row)
     shown: list[str] = []
     declared: list[str] = []
     for ref in row.get("code_refs") or ():
@@ -539,6 +537,22 @@ def _served(row: Mapping[str, Any], view: RefView) -> _OntologyEntry:
         rejected=status == "tombstoned" and not row.get("ever_accepted", 1),
         **fields,
     )
+
+
+def _kind_fields(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The fields an entry serves by its kind: a relation verb's relation fields, the
+    seed's where the entry follows it, and an entity type's aliases."""
+    if row["kind"] == "relation_verb" and (rel := relations.from_row(row)) is not None:
+        return _relation_wire(relations.inherited(rel))
+    if row["kind"] == "entity_type":
+        return {"aliases": list(row.get("aliases") or [])}
+    return {}
+
+
+def _folds_to(wanted: set[str], name: str, aliases: Iterable[str]) -> bool:
+    """Whether the name or one of the aliases folds to a key of `wanted` (`key_text`). A
+    filter: two entries that fold alike are both kept, and the client chooses."""
+    return any(key_text(n) in wanted for n in (name, *aliases))
 
 
 def _seed_served(rel: RelationDef) -> _OntologyEntry:
@@ -567,19 +581,27 @@ async def handle_namespace_list_ontology(
     else:
         kind = "relation_verb" if input.origin == "seed" else input.kind
         rows = await store.read_entries(input.org, input.namespace, kind=kind, status=input.status)
+    wanted = {key_text(n) for n in input.names}
     entries: list[_OntologyEntry] = []
     if input.origin != "seed":
-        view = await _view(input.org, [ref for r in rows for ref in r.get("code_refs") or ()])
-        entries = [_served(r, view) for r in rows]
+        # Filtered by name before the view, so a lookup of one term checks only the
+        # repositories of its own refs.
+        shown = [
+            r
+            for r in rows
+            if not wanted or _folds_to(wanted, r["name"], _kind_fields(r).get("aliases", ()))
+        ]
+        view = await _view(input.org, [ref for r in shown for ref in r.get("code_refs") or ()])
+        entries = [_served(r, view) for r in shown]
     if seeds:
         registered = {r["name"] for r in rows if r["kind"] == "relation_verb"}
-        entries += [_seed_served(d) for d in relations.seed() if d.name not in registered]
+        entries += [
+            _seed_served(d)
+            for d in relations.seed()
+            if d.name not in registered and (not wanted or _folds_to(wanted, d.name, d.aliases))
+        ]
     if input.status is not None:
         entries = [e for e in entries if e.status == input.status]
-    if input.names:
-        # A filter: two entries that fold alike are both kept, and the client chooses.
-        wanted = {key_text(n) for n in input.names}
-        entries = [e for e in entries if wanted & {key_text(n) for n in (e.name, *e.aliases)}]
     entries.sort(key=lambda e: (e.kind, e.name))
     return NamespaceListOntologyOutput(
         entries=entries,

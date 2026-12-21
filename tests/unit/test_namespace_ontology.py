@@ -92,14 +92,19 @@ def table(monkeypatch: pytest.MonkeyPatch) -> Ontology:
 
 @pytest.fixture
 def fleet(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """The migrations the gate was asked about; every live replica runs this build."""
+    """The migrations the gates were asked about, cached or not; every live replica runs
+    this build."""
     asked: list[int] = []
 
     async def fleet_at(_ch: Any, migration: int) -> bool:
         asked.append(migration)
         return True
 
+    async def fleet_at_cached(migration: int) -> bool:
+        return await fleet_at(None, migration)
+
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
     return asked
 
 
@@ -589,6 +594,7 @@ class Refs:
         self.names = {READ: "acme/billing", HIDDEN: "acme/secret"}
         self.readable = {READ}
         self.resolved: list[tuple[list[str], dict[str, str]]] = []
+        self.checked: list[str] = []  # each repository id whose readability was asked
         monkeypatch.setattr(onto, "repositories_by_id", self._by_id)
         monkeypatch.setattr(code_refs, "readable_repo_ids", self._readable)
         monkeypatch.setattr(code_refs, "resolve_refs", self._resolve)
@@ -597,6 +603,8 @@ class Refs:
         return {rid: SimpleNamespace(name=name) for rid, name in self.names.items()}
 
     async def _readable(self, _org: str, ids: Any) -> frozenset[str]:
+        ids = list(ids)
+        self.checked += ids
         return frozenset(i for i in ids if i in self.readable)
 
     async def _resolve(
@@ -647,6 +655,30 @@ async def test_a_vocabulary_field_waits_for_the_fleet_only_when_sent(
     # A write without one is served, and asks nothing.
     await _entity(name="customer", description="A paying account.")
     assert len(table.final()) == 1 and len(asked) == 4
+
+
+async def test_a_code_refs_write_waits_for_the_code_refs_gate(
+    table: Ontology,
+    fleet: list[int],
+    clock: list[datetime],
+    refs: Refs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cached: list[int] = []
+
+    async def behind(migration: int) -> bool:
+        cached.append(migration)
+        return False
+
+    monkeypatch.setattr(machines, "fleet_at_cached", behind)
+    with pytest.raises(OverloadedError) as waiting:
+        await _entity(name="customer", code_refs=[])
+    assert waiting.value.extra["reason"] == "rollout_incomplete"
+    assert cached == [VOCABULARY_MIGRATION] and table.ch.inserted("namespace_ontology") == []
+    assert refs.resolved == []
+    # Other vocabulary fields pass the uncached gate alone.
+    await _entity(name="customer", usage_notes="Excludes test accounts.")
+    assert cached == [VOCABULARY_MIGRATION] and len(table.final()) == 1
 
 
 @pytest.mark.parametrize("kind", ["entity_type", "relation_verb", "attribute"])
@@ -745,6 +777,21 @@ async def test_the_names_filter_keeps_every_entry_that_folds_alike(
         ("entity_type", "customers", "tombstoned"),
     ]
     assert [e.name for e in await _list(names=["blocks"], status=None)] == ["blocks"]
+
+
+async def test_the_names_filter_checks_only_the_repositories_of_the_terms_it_keeps(
+    table: Ontology, fleet: list[int], clock: list[datetime], refs: Refs
+) -> None:
+    await _entity(name="customer", code_refs=["acme/billing:models/customer.py"])
+    await _entity(name="invoice", code_refs=["acme/secret:models/invoice.py"])
+    refs.checked.clear()
+    [entry] = await _list(names=["Customers"])
+    assert entry.code_refs == ["acme/billing:models/customer.py"]
+    assert refs.checked == [READ]
+    # Without the filter every term's repositories are checked.
+    refs.checked.clear()
+    assert [e.name for e in await _list(kind="entity_type")] == ["customer", "invoice"]
+    assert sorted(refs.checked) == [READ, HIDDEN]
 
 
 async def test_ever_accepted_decides_what_a_retired_entry_restores_as(

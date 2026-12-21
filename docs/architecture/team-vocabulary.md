@@ -36,7 +36,7 @@ The module also holds `COMMON_WORDS`, generic English and programming words each
 
 `server/identity/app/code_refs.py` resolves the refs of one register in parallel; the first refusal by position is raised. For each ref:
 
-1. **The repository.** Omitted, it is the namespace's one repository the caller can read, out of the namespace's own (`namespace_repo_tag`), its anchor rules' document repository and the repositories its entries' stored refs point at. A bare `owner/name` that several configured repositories share takes the one the caller can read and refuses several, listing them by id. Any other form goes through `readable_repository`, which answers an unknown and an unreadable repository alike.
+1. **The repository.** Omitted, it is the namespace's one repository, counting the namespace's own (`namespace_repo_tag`), its anchor rules' document repository and the repositories its entries' stored refs point at, and the caller must be able to read it. A namespace with several, or with one the caller cannot read, refuses the ref as one with none does, listing only the repositories the caller can read, so the refusal confirms nothing about the others. A bare `owner/name` that several configured repositories share takes the one the caller can read and refuses several, listing them by id. Any other form goes through `readable_repository`, which answers an unknown and an unreadable repository alike.
 2. **Kept.** A ref equal to one the entry stores is kept as stored once its repository is readable, with no index read.
 3. **The index.** The repository's indexed head (`ref_not_indexed` without one), the path in the index at it (`present_paths`), and the file's definitions of the symbol's bare name (`indexed_file_definitions`, one read of that file's rows). The exact qualified name wins; else every definition the symbol is a dotted suffix of. Several answer `ref_symbol_ambiguous`. None reads the file's names (`names_in_file`, at most 50 rows) and lists the 5 closest by edit distance.
 
@@ -47,7 +47,7 @@ A resolved ref carries its definition's kind and signature: the signatures of th
 `handle_namespace_register_ontology` runs, in order:
 
 1. a field the kind does not take: `transitive` off a relation verb, `aliases` on an attribute, another relation field off a relation verb;
-2. the fleet gates: the relation registry's for a relation field, and `VOCABULARY_MIGRATION`'s, uncached, for `usage_notes`, `code_refs`, `transitive` or an entity type's `aliases` ([rolling upgrade](#rolling-upgrade));
+2. the fleet gates: the relation registry's for a relation field, `VOCABULARY_MIGRATION`'s, uncached, for `usage_notes`, `code_refs`, `transitive` or an entity type's `aliases` ([rolling upgrade](#rolling-upgrade)), and for `code_refs` also `code_refs.require_code_refs_writable`, the one gate every writer of refs asks, read at most once per 30 s per process;
 3. the stored entry, and the namespace's snapshot rows where a check reads them, under sequential consistency;
 4. `description_too_long` for a new or changed description over 4000 characters;
 5. a relation's definition and count checks;

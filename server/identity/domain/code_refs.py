@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import posixpath
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Final
 
 # not a setting: the wire bound of one ref's text
@@ -40,8 +41,10 @@ def parse_ref(text: str) -> ParsedRef:
     """`text` as repository, path and symbol; RefSyntax when it does not parse. A symbol
     may hold `:` (C++ `ns::X`) but not `#`. A repository part holds a `:` only in a form
     that names a host first (`login@host:path`, `host:port/path`), after a scheme, or as
-    `repo:<id>`; a host holds no `/`, so a `:` after a `/` of it was meant for the path,
-    which cannot hold one."""
+    `repo:<id>`; a host holds no `/`, so a `:` after the first `/` past the scheme was
+    meant for the path, which cannot hold one. With no repository written, a path's `:`
+    reads as the separator: `src/a:b.py` names repository `src/a`, which is also an
+    `owner/name`."""
     text = text.strip()
     if not text:
         raise RefSyntax("empty")
@@ -49,7 +52,7 @@ def parse_ref(text: str) -> ParsedRef:
     if "#" in symbol:
         raise RefSyntax("hash_in_symbol")
     repo, _, path = head.rpartition(":")
-    if ":" in repo and "://" not in repo and "/" in repo.partition(":")[0]:
+    if ":" in repo.split("://", 1)[-1].partition("/")[2]:
         raise RefSyntax("colon_in_path")
     if not path:
         raise RefSyntax("no_path")
@@ -83,3 +86,9 @@ def split_stored(stored: str) -> tuple[str, str, str]:
 def shown_ref(repo_name: str, path: str, symbol: str) -> str:
     """The display form a reader sees: `<owner/name>:<path>[#<symbol>]`."""
     return _ref(repo_name, path, symbol)
+
+
+def ref_key(stored: str) -> str:
+    """A stored ref as 16 hex characters (its sha256): the same text gives the same key
+    in every build, so a row keyed on it is found again."""
+    return sha256(stored.encode()).hexdigest()[:16]

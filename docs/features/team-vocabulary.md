@@ -30,7 +30,7 @@ A term retired while it was never accepted (a pending term retired) is served `r
 
 A ref is `<repo>:<path>#<Symbol>`:
 
-- `<repo>` names a configured repository in any form `--repo` takes: `owner/name`, a git remote, `repo:<id>` or a code namespace. Leave it out when the namespace has exactly one repository you can read: the namespace's own repository, the document repository of its anchor rules, or one its terms' refs already point at.
+- `<repo>` names a configured repository in any form `--repo` takes: `owner/name`, a git remote, `repo:<id>` or a code namespace. Leave it out when the namespace has exactly one repository, counting its own repository, the document repository of its anchor rules and those its terms' refs already point at, and you can read it. Otherwise the refusal lists the namespace's repositories you can read.
 - `<path>` is the file from the repository root. It holds no `:` and never leaves the repository (`..`, a leading `/`).
 - `#<Symbol>` is a qualified or bare name the file defines (`Customer`, `Customer.save`, `ns::Thing`). Leave it out to refer to the whole file.
 
@@ -73,7 +73,7 @@ Every refusal of `namespace.register_ontology` is 422 `VALIDATION_FAILED` with `
 | Reason                     | When                                                                                                                        |
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `ref_syntax`               | the ref does not parse; `detail.detail` is `empty`, `no_path`, `colon_in_path`, `hash_in_symbol` or `path_escape`           |
-| `ref_repository_required`  | the ref names no repository and the namespace has not exactly one you can read; `readable` lists those you can              |
+| `ref_repository_required`  | the ref names no repository, and the namespace has none, several, or one you cannot read; `readable` lists those you can    |
 | `ref_repository_unknown`   | no repository of that name you can read                                                                                     |
 | `ref_repository_ambiguous` | an `owner/name` names several repositories you can read; `candidates` lists each as `repo:<id>` with its remote             |
 | `ref_not_indexed`          | the repository is configured but has no index yet                                                                           |

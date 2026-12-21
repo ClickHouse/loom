@@ -13,6 +13,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
+from server.auth import machines
 from server.code.app import memory_links
 from server.code.app.repo_scope import (
     Repository,
@@ -30,7 +31,7 @@ from server.code.domain.index.remote import (
     written_ref,
 )
 from server.code.domain.index.repos import RegistryUnread, configured_repos
-from server.core.errors import ValidationError
+from server.core.errors import OverloadedError, ValidationError
 from server.identity.domain.code_refs import (
     ParsedRef,
     RefSyntax,
@@ -39,6 +40,7 @@ from server.identity.domain.code_refs import (
     split_stored,
     stored_ref,
 )
+from server.identity.domain.vocabulary import VOCABULARY_MIGRATION
 from server.identity.store import ontology as store
 
 # not settings: how many names a refusal lists, out of how many a file's read holds
@@ -110,6 +112,21 @@ class ResolvedRef:
     head: str  # the indexed head at resolution; '' for a kept ref
     signature: str  # at most 500 characters; '' for a file ref or a kept ref
     kept: bool  # equal to a stored ref that is not Missing: not resolved again
+
+
+async def code_refs_writable() -> bool:
+    """Whether a code ref may be stored: every live replica runs `VOCABULARY_MIGRATION`,
+    read at most once per `machines.FLEET_CACHE_S` per process. Every writer of refs asks
+    this gate, so the migrations refs need are listed in one place."""
+    return await machines.fleet_at_cached(VOCABULARY_MIGRATION)
+
+
+async def require_code_refs_writable() -> None:
+    """503 `rollout_incomplete` until `code_refs_writable`."""
+    if not await code_refs_writable():
+        raise OverloadedError(
+            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
+        )
 
 
 async def readable_repo_ids(org: str, repo_ids: Iterable[str]) -> frozenset[str]:

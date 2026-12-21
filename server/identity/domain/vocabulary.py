@@ -4,6 +4,7 @@ transitive flag of a relation verb, their bounds, and the pure rules of a regist
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Final
 
 # The number of schemas/migrations/315_ontology_vocabulary.sql: a vocabulary field is
@@ -21,6 +22,12 @@ DESCRIPTION_CHARS: Final = 160
 NAMES_FILTER_MAX: Final = 50
 # The register fields an older build ignores, beside an entity type's aliases.
 VOCABULARY_FIELDS: Final = ("usage_notes", "code_refs", "transitive")
+
+
+def deliverable(status: str, usage_notes: str, code_refs: Sequence[str]) -> bool:
+    """Whether agents may be told the entry: accepted, with usage notes or code refs. An
+    entry registered for extraction alone holds neither, so it never adds agent context."""
+    return status == "accepted" and bool(usage_notes or code_refs)
 
 
 def kept[T](sent: T | None, stored: T | None, default: T) -> T:
