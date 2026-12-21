@@ -506,7 +506,8 @@ class PushedSet(BaseModel):
     tag: str
     # Its documents every reader of the namespace may read.
     documents: int
-    # The newest date of those documents; null when none is dated.
+    # The newest date of those documents, a document's ingest time standing for the date
+    # it does not record.
     newest_at: datetime | None = None
 
 
@@ -514,7 +515,8 @@ class KnowledgeCatalogOutput(Envelope):
     # One card a source, then a registration, in namespace and name order.
     sources: list[CatalogCard] = Field(default_factory=list)
     # One card a repository's document set, in namespace and name order; [] when
-    # `sources` names any or `fields` leaves `items` out.
+    # `sources` names any, `kinds` names kinds but not `repository`, or `fields` leaves
+    # `items` out.
     repository_sets: list[CatalogCard] = Field(default_factory=list)
     # Each namespace's largest pushed sets, the most documents first; [] when `sources` or
     # `kinds` names any or `fields` leaves `items` out.

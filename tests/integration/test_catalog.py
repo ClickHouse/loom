@@ -16,8 +16,9 @@ from typing import Any
 
 import pytest
 
+from tests.fixtures.catalog import standing_body
 from tests.integration import _mirrored_copy
-from tests.integration._catalog import counted, post, standing_body
+from tests.integration._catalog import counted, post
 from tests.integration._catalog import served as served  # the fixture
 from tests.integration._mirrored_copy import document
 from tests.integration._resources import unique_org

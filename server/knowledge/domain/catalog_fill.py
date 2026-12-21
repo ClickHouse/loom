@@ -118,7 +118,7 @@ def summary_sort_key(ns_rank: int, source: str) -> Key:
 
 
 def pushed_sort_key(ns_rank: int, documents: int, newest_ms: int | None, tag: str) -> Key:
-    """The most documents first, then the newest, a set with no dated document last."""
+    """The most documents first, then the newest."""
     return (ns_rank, -documents, int(newest_ms is None), -(newest_ms or 0), tag)
 
 

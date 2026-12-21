@@ -2184,16 +2184,16 @@ it to choose where to search.
 - A channel a follow item matched that waits for its notice is in the card's
   `pending_notice`, never among its items, with `pending_since`, when it began to wait,
   and `age_s`. A waiting channel of a source shown to every reader of its namespace shows
-  to each of them; one of a mirrored source (`private`) shows to a namespace or platform
-  admin alone. It leaves the list at the first catalogue refresh after its notice is
-  confirmed.
+  to each of them; one of a mirrored source (`private`) shows to a platform admin, and to
+  a namespace admin only where it is shown the source's mirrored items by name (below).
+  It leaves the list at the first catalogue refresh after its notice is confirmed.
 - A follow-mode chat source lists its own channel items and the followed channels a
   description names, and counts every channel it follows that the reader may see, listed
   or not, in one `summary` line, such as `support/chat: follows 500 channels`; a waiting
   channel is not counted. A request whose `sources` names that source alone lists each
-  channel it reads as an item instead, with no line, which is how to learn a channel's
-  `key` to describe it. With `include_items: false`, each source's items are
-  counted in one line, such as `support/handbook: 12 items, 340 documents`.
+  channel it follows, waiting ones aside, as an item instead, with no line, which is how
+  to learn a channel's `key` to describe it. With `include_items: false`, each source's
+  items are counted in one line, such as `support/handbook: 12 items, 340 documents`.
 - With no `sources`, the answer also lists each namespace's document sets, counted over
   the documents every reader of the namespace may read (no access list, no user). They
   are counts, read with the items' counts, so a `fields` without `items` lists none:
@@ -2203,8 +2203,8 @@ it to choose where to search.
     tags. `kinds` keeps them when it names `repository`.
   - `pushed_sets`: the 20 tags with the most documents among those no source and no
     repository wrote, a tag Loom writes itself (such as `source:`) aside, each with its
-    `documents` and the date of its newest document (`newest_at`). `kinds` leaves them
-    out.
+    `documents` and the date of its newest document (`newest_at`), a document's ingest
+    time standing for the date it does not record. `kinds` leaves them out.
 
   A namespace's sets are counted in the background, at most once every 15 minutes, two
   namespaces at a time on each replica, and a read never waits for a count. Until the

@@ -170,8 +170,8 @@ class _Want:
 
     @property
     def sets(self) -> bool:
-        """The document sets are counts of copies, listed when the copies are counted and
-        no source is named: `fields` without `items` reads none."""
+        """The document sets are document counts, read with the items' counts: listed when
+        no source is named, and none when `fields` leaves `items` out."""
         return self.counts and not self.sources
 
     @property
