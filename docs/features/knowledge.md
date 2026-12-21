@@ -4852,6 +4852,10 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   removal the governance journal records first. A later copy of the same value in the
   same document is masked.
 
+A decision outlives every purge of the document's older versions, a purge's own, an
+erasure's or an attribution opt-out's included: its row moves up to the oldest revision
+the purge keeps, without the sealed value or the preview.
+
 A release or a purge without `confirm` equal to `item_id` changes nothing and answers 422
 `CONFIRM_REQUIRED` with the source, the document, the kind, when the value was held and
 the action; `loom sources held --release <id>` prints that, asks on a terminal, and

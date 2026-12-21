@@ -37,6 +37,8 @@ export function HeldItemDialog({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A value that cannot be opened: no resend passes until an operator fixes the deployment.
+  const [blocked, setBlocked] = useState(false);
   const purge = action === "purge";
   const submit = async () => {
     setBusy(true);
@@ -50,9 +52,9 @@ export function HeldItemDialog({
       toast(heldDoneWords(out), "ok");
       onDone(out);
     } catch (e) {
-      setError(
-        e instanceof ApiError && e.detail.reason === "sealing_unavailable" ? SEALING_UNAVAILABLE : humanizeError(e),
-      );
+      const sealed = e instanceof ApiError && e.detail.reason === "sealing_unavailable";
+      setBlocked(sealed);
+      setError(sealed ? SEALING_UNAVAILABLE : humanizeError(e));
     } finally {
       setBusy(false);
     }
@@ -73,9 +75,11 @@ export function HeldItemDialog({
       footer={
         <>
           <CancelButton disabled={busy} />
-          <Button type={purge ? "danger" : "primary"} htmlType="button" loading={busy} onClick={() => void submit()}>
-            {purge ? "Purge" : "Release"}
-          </Button>
+          {!blocked && (
+            <Button type={purge ? "danger" : "primary"} htmlType="button" loading={busy} onClick={() => void submit()}>
+              {purge ? "Purge" : "Release"}
+            </Button>
+          )}
         </>
       }
     >

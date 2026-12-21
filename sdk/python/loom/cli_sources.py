@@ -40,6 +40,7 @@ from loom import cli_output, cli_source_held, cli_source_rules
 from loom.cli_curator import _line, _session_options
 from loom.cli_docs import CLI_TEXT, docs_session, on_terminal
 from loom.cli_holds import cause_words
+from loom.cli_output import utc_minute
 from loom.errors import LoomError, NotAppliedError, NotFound
 
 SET_RETENTION: Final = "knowledge.source.set_retention"
@@ -284,16 +285,6 @@ def _common(p: argparse.ArgumentParser) -> None:
 def _plural(n: object, one: str, many: str = "") -> str:
     count = n if isinstance(n, int) else 0
     return f"{count} {one}" if count == 1 else f"{count} {many or one + 's'}"
-
-
-def _when(value: object) -> str:
-    """A time of an answer as `2026-12-13 15:05 UTC`."""
-    try:
-        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return _line(value)
-    at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
-    return at.strftime("%Y-%m-%d %H:%M UTC")
 
 
 def typed_counts(by_type: object) -> str:
@@ -574,7 +565,7 @@ def follow_preview_lines(
         lines += would_delete_lines(would)
         digest = str(would.get("preview_sha256") or "")
         flags += ["--confirm", name, "--preview-sha256", digest]
-        expires = f" This preview expires at {_when(would.get('expires_at'))}."
+        expires = f" This preview expires at {utc_minute(would.get('expires_at'))}."
     else:
         expires = ""
     lines.append(f"Nothing was changed (--dry-run).{expires} Apply it with:")
@@ -621,7 +612,7 @@ def preview_lines(
     if _found(would) or _cuts(would):
         digest = str(would.get("preview_sha256") or "")
         flags += ["--confirm", name, "--preview-sha256", digest]
-        expires = f" This preview expires at {_when(would.get('expires_at'))}."
+        expires = f" This preview expires at {utc_minute(would.get('expires_at'))}."
     else:
         expires = ""
     lines.append(f"Nothing was changed (--dry-run).{expires} Apply it with:")
@@ -662,7 +653,7 @@ def answer_lines(
             if change.get("cause") == "store_check"
             else f"Retention change {change_id}"
         )
-        when = _when(change.get("deletes_at"))
+        when = utc_minute(change.get("deletes_at"))
         lines.append(f"{lead}: {_change_counts(change, kind)} will be deleted at {when}.")
         lines += shortened_lines(shortened)
         lines += _stop_line(namespace, name, args, change)
@@ -801,7 +792,7 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
         lines.append(
             f"Pending {_line(change.get('id'))} ({_line(cause)}): "
             f"{_change_counts(change, kind)} will be deleted at "
-            f"{_when(change.get('deletes_at'))}."
+            f"{utc_minute(change.get('deletes_at'))}."
         )
         if change.get("confirmed_by") is not None:  # an admin's view
             lines += [f"  {line}" for line in _stop_line(namespace, name, args, change)]

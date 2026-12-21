@@ -122,6 +122,16 @@ describe("SourceHeldPanel", () => {
     const dialog = await screen.findByRole("dialog", { name: "Release this held value?" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Release" }));
     expect(await within(dialog).findByText(SEALING_UNAVAILABLE)).toBeInTheDocument();
+    // No resend can pass: the dialog offers no button that sends the call again.
+    expect(within(dialog).queryByRole("button", { name: "Release" })).toBeNull();
     expect(row).toBeInTheDocument();
+    expect(api.knowledgeSourceHeld).toHaveBeenCalledTimes(2);
+  });
+
+  it("links each item to its document", async () => {
+    api.knowledgeSourceHeld.mockResolvedValueOnce(answer({ items: [item(1)] }));
+    open();
+    const link = await screen.findByRole("link", { name: "Runbook 1" });
+    expect(link.getAttribute("href")).toContain(`doc=${encodeURIComponent("kb://acme/runbook-1.md")}`);
   });
 });

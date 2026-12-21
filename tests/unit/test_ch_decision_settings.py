@@ -530,11 +530,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "0123456789abcdef01234567",
         ch=c,  # type: ignore[arg-type]
     ),
-    "held decisions a purge keeps": lambda c: held_items.decided_below(
+    "held decisions a purge keeps": lambda c: held_items.carry_decisions(
         "acme",
         "docs",
-        "kb://acme/notes.md",
-        3,
+        {"kb://acme/notes.md": 3},
         ch=c,  # type: ignore[arg-type]
     ),
     # A person erasure judges each decision by these two.

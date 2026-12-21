@@ -42,6 +42,7 @@ from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.sources import credential_of
 from server.knowledge.domain import access_list, convert, kinds, speaker_text
 from server.knowledge.domain.discussion import TurnMap, discussion_kind
+from server.knowledge.domain.hidden_text import HiddenMarks
 from server.knowledge.domain.legal_holds import HeldSet, source_name_of, source_names_of
 from server.knowledge.domain.removals import Removal, privacy_removal
 from server.knowledge.domain.sources import (
@@ -564,7 +565,7 @@ async def head_titles(org: str, ns: str, uris: Sequence[str]) -> dict[str, str]:
     return out
 
 
-def as_writer(actor: str) -> AbstractContextManager[None]:
+def _as_writer(actor: str) -> AbstractContextManager[None]:
     """Writes in the block are the rewrite's own: `actor`, and no end user."""
 
     @contextmanager
@@ -631,6 +632,81 @@ async def rewrite_document(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class StoredRevision:
+    written: bool  # stored, or committed with its publication pending
+    # The new revision once written; else the head's, or the one the funnel answered.
+    revision: int
+    pending: bool = False  # committed over the version read, its delivery still owed
+
+
+async def store_revision(
+    row: DocumentRow,
+    content: str,
+    *,
+    review_route: str,
+    writer: str,
+    title: str | None = None,
+    description: str | None = None,
+    tags: Sequence[str] | None = None,
+    metadata: Mapping[str, Any] | None = None,
+    turn_map: TurnMap | None = None,
+    hidden: HiddenMarks | None = None,
+    carry_original: bool = False,
+) -> StoredRevision:
+    """`content` stored as the next revision of the head `row` through the document
+    funnel, as the writer the head had when a source owns it, else as `writer`, and
+    checked against the version read (`read_version`), so a write since is never
+    overwritten: that, or an answer that stored nothing, is not written. `title`,
+    `description`, `tags` and `metadata` replace the head's (default: the head's own)."""
+    org, ns = row.org, row.namespace
+    body = KnowledgeUpsertInput(
+        org=org,
+        namespace=ns,
+        source_uri=row.source_uri,
+        content=content,
+        title=row.title if title is None else title,
+        description=row.description if description is None else description,
+        tags=list(row.tags if tags is None else tags),
+        metadata=dict(metadata) if metadata is not None else json_object(row.metadata),
+        agent=row.agent,
+        session_id=row.session_id,
+        source_class=row.source_class or None,
+    )
+    stamp = {
+        "agent": row.agent or "-",
+        "user_id": row.user_id or "-",
+        "session_id": row.session_id or "-",
+        "actor": row.actor if row.actor in SOURCE_METADATA_OWNERS else writer,
+        "source_class": row.source_class or "asserted",
+    }
+    try:
+        with _as_writer(stamp["actor"]), customer.for_org(org, namespace=ns):
+            out = await writes.handle_knowledge_upsert(
+                body,
+                stamp=stamp,
+                carry_original=carry_original,
+                turn_map=turn_map,
+                hidden=hidden,
+                read_version=row.version,
+                permissions=access_list.from_json(row.access_json),
+                duplicate_hints=False,
+                review_route=review_route,
+                # Its source's screen, where a refuse policy masks: a rewrite that stored
+                # nothing would leave the words it removes.
+                rewrite=True,
+            )
+    except HeadMoved:
+        return StoredRevision(False, row.revision)
+    except PublicationPending:
+        return StoredRevision(True, row.revision + 1, pending=True)  # the worker publishes it
+    if not out.written:
+        # Stored nothing (a writer won the source, or the write was held): the caller
+        # reads the head again, as after a move.
+        return StoredRevision(False, int(out.revision or row.revision))
+    return StoredRevision(True, int(out.revision or row.revision + 1))
+
+
 async def store_rewrite(
     org: str,
     ns: str,
@@ -646,68 +722,33 @@ async def store_rewrite(
     tags: Sequence[str] | None = None,
     writer: str = SPEAKER_ERASURE_ACTOR,
 ) -> Rewritten:
-    """`r` stored as a new revision of `d` through the document funnel as the writer it
-    had when a source owns it, else as `writer`: unguarded, so a participant-only plan
-    stores its reduced map, and checked against the version loaded (`read_version`), so a
-    write since is never overwritten: that, or an answer that stored nothing, is a
-    `conflict`, audited as nothing. A stored one is audited (`audit_rewritten`).
-    `metadata`, `description` and `tags` replace the head's (default: its metadata, a
-    description of the new text, and its tags)."""
-    row = d.row
-    body = KnowledgeUpsertInput(
-        org=org,
-        namespace=ns,
-        source_uri=d.source_uri,
-        content=r.text,
+    """`r` stored as a new revision of `d` (`store_revision`, as `writer` unless a source
+    owns it): unguarded, so a participant-only plan stores its reduced map. A write since,
+    or an answer that stored nothing, is a `conflict`, audited as nothing; a stored one is
+    audited (`audit_rewritten`). `metadata`, `description` and `tags` replace the head's
+    (default: its metadata, a description of the new text, and its tags)."""
+    stored = await store_revision(
+        d.row,
+        r.text,
         title=r.title,
         description=convert.description_of(r.text) if description is None else description,
-        tags=list(row.tags if tags is None else tags),
-        metadata=dict(metadata) if metadata is not None else json_object(row.metadata),
-        agent=row.agent,
-        session_id=row.session_id,
-        source_class=row.source_class or None,
+        tags=tags,
+        metadata=metadata,
+        turn_map=r.turn_map,
+        review_route=review_route,
+        writer=writer,
     )
-    stamp = {
-        "agent": row.agent or "-",
-        "user_id": row.user_id or "-",
-        "session_id": row.session_id or "-",
-        "actor": row.actor if row.actor in SOURCE_METADATA_OWNERS else writer,
-        "source_class": row.source_class or "asserted",
-    }
-    try:
-        with as_writer(stamp["actor"]), customer.for_org(org, namespace=ns):
-            out = await writes.handle_knowledge_upsert(
-                body,
-                stamp=stamp,
-                carry_original=False,
-                turn_map=r.turn_map,
-                read_version=row.version,
-                permissions=access_list.from_json(row.access_json),
-                duplicate_hints=False,
-                review_route=review_route,
-                # Its source's screen, where a refuse policy masks: a rewrite that stored
-                # nothing would leave the words it removes.
-                rewrite=True,
-            )
-    except HeadMoved:
-        return Rewritten(False, True, row.revision, 0, 0, False)
-    except PublicationPending:
-        revision, pending = row.revision + 1, True  # committed; the worker publishes it
-    else:
-        if not out.written:
-            # Stored nothing (a writer won the source, or the write was held): the caller
-            # reads the head again, as after a move.
-            return Rewritten(False, True, int(out.revision or row.revision), 0, 0, False)
-        revision, pending = int(out.revision or row.revision + 1), False
+    if not stored.written:
+        return Rewritten(False, True, stored.revision, 0, 0, False)
     await audit_rewritten(org, ns, d, r, cause=cause, run_id=run_id, actor=actor)
     return Rewritten(
         True,
         False,
-        revision,
+        stored.revision,
         r.turns_removed,
         r.participants_removed,
         r.retitled,
-        pending=pending,
+        pending=stored.pending,
     )
 
 

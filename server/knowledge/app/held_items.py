@@ -25,7 +25,6 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.core.pg_lease import PublicationPending
 from server.core.secrets_at_rest import unseal
 from server.knowledge.api.models_held import (
     HELD_LIST_MAX,
@@ -33,7 +32,6 @@ from server.knowledge.api.models_held import (
     KnowledgeSourceHeldInput,
     KnowledgeSourceHeldOutput,
 )
-from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.app import (
     copy_freshness,
     discussion_reads,
@@ -42,19 +40,16 @@ from server.knowledge.app import (
     source_access,
     source_documents,
     speaker_documents,
-    writes,
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.source_access import ReadPlan
-from server.knowledge.domain import access_list, hidden_text, screen
+from server.knowledge.domain import hidden_text, screen
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.sources import SOURCE_METADATA_OWNERS, KnowledgeSource
+from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import document_purge, held_items
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
-from server.knowledge.store.pg_documents import HeadMoved
-from server.llm import customer
 from server.memory.app.provenance import writer_actor
 from server.observability import audit, metrics
 
@@ -293,11 +288,10 @@ async def _purge(
     src: KnowledgeSource, row: dict[str, Any], actor: str
 ) -> KnowledgeSourceHeldOutput:
     """Store `purged` with no sealed value or preview, rewrite the head with the value's
-    mask, then delete the document's versions below that rewrite and the older versions
-    of the value's row, a removal the governance journal records first. The document's
-    released and purged rows are carried to the rewrite's revision before, so the
-    versions' purge keeps every decision. A repeat finishes what an interrupted purge
-    left."""
+    mask, then delete the document's versions below that rewrite, which keeps every
+    decision (`document_purge.purge_documents`), and the versions of the value's row
+    older than its decision, a removal the governance journal records first. A repeat
+    finishes what an interrupted purge left."""
     if row["state"] == "released":
         raise ValidationError(
             "This item was released: its value is in the document's text. Edit or delete "
@@ -305,12 +299,13 @@ async def _purge(
             reason="held_item_released",
         )
     org, ns, uri = src.org, str(row["namespace"]), str(row["source_uri"])
-    newest = int(row["version"])
+    # The decision's version: every older one of the row holds the value sealed.
+    decision = int(row["version"])
     if row["state"] != "purged":
         decided = held_items.decided(
             _stored(row), "purged", actor=actor, at=naive_utc_now(), sealed_span="", preview=""
         )
-        newest = await held_items.insert_held([decided])
+        decision = await held_items.insert_held([decided])
     head = await _head(org, ns, uri)
     edits = _edits(head, row, screen.mask(str(row["kind"])))
     rewritten, revision = False, 0
@@ -326,13 +321,6 @@ async def _purge(
         actor=actor,
     ):
         if revision:
-            carried = await held_items.decided_below(org, ns, uri, revision)
-            newest = (
-                await held_items.insert_held(
-                    [{**r, "revision": revision, "char_starts": []} for r in carried]
-                )
-                or newest
-            )
             done = await document_purge.purge_documents(
                 org, ns, [uri], below_revision={uri: revision}, vectors="now"
             )
@@ -342,7 +330,7 @@ async def _purge(
                 pass_id=str(row["item_id"]),
                 actor=actor,
             )
-        await held_items.drop_superseded(org, ns, uri, str(row["match_hmac"]), newest)
+        await held_items.drop_superseded(org, ns, uri, str(row["match_hmac"]), decision)
     metrics.record_secrets("purged")
     return _answer(row, "purged", rewritten=rewritten, revision=revision)
 
@@ -414,59 +402,26 @@ def _edits(head: DocumentRow | None, row: dict[str, Any], replacement: str) -> s
 async def _rewrite(
     head: DocumentRow, edits: screen.Edits, *, route: str, carry_original: bool
 ) -> tuple[bool, int]:
-    """`head` with `edits`, stored as its next revision through the document funnel as
-    the writer it had when a source owns it, else as REWRITE_ACTOR, checked against the
-    version read, so a write since is never overwritten. Its turn map and hidden passages
-    move with the edits. (True, the new revision) once stored or committed; (False, 0)
-    when another write won."""
+    """`head` with `edits`, stored as its next revision (`speaker_documents.store_revision`,
+    as REWRITE_ACTOR unless a source owns it), its turn map and hidden passages moved
+    with the edits. (True, the new revision) once stored or committed; (False, 0) when
+    another write won."""
     org, ns, uri = head.org, head.namespace, head.source_uri
     content = edits.apply(head.content)
     maps = await discussion_reads.turn_maps(org, ns, [(uri, head.revision)])
     turn_map = maps.get((uri, head.revision))
     marks = hidden_text.stored(head.content, head.hidden_json, head.hidden_checked)
-    body = KnowledgeUpsertInput(
-        org=org,
-        namespace=ns,
-        source_uri=uri,
-        content=content,
-        title=head.title,
-        description=head.description,
-        tags=list(head.tags),
-        metadata=domain.json_object(head.metadata),
-        agent=head.agent,
-        session_id=head.session_id,
-        source_class=head.source_class or None,
+    out = await speaker_documents.store_revision(
+        head,
+        content,
+        review_route=route,
+        writer=REWRITE_ACTOR,
+        turn_map=edits.turn_map(turn_map) if turn_map is not None else None,
+        hidden=(
+            hidden_text.HiddenMarks(edits.spans(marks.spans, content), marks.checked)
+            if marks is not None
+            else None
+        ),
+        carry_original=carry_original,
     )
-    stamp = {
-        "agent": head.agent or "-",
-        "user_id": head.user_id or "-",
-        "session_id": head.session_id or "-",
-        "actor": head.actor if head.actor in SOURCE_METADATA_OWNERS else REWRITE_ACTOR,
-        "source_class": head.source_class or "asserted",
-    }
-    try:
-        with speaker_documents.as_writer(stamp["actor"]), customer.for_org(org, namespace=ns):
-            out = await writes.handle_knowledge_upsert(
-                body,
-                stamp=stamp,
-                carry_original=carry_original,
-                turn_map=edits.turn_map(turn_map) if turn_map is not None else None,
-                hidden=(
-                    hidden_text.HiddenMarks(edits.spans(marks.spans, content), marks.checked)
-                    if marks is not None
-                    else None
-                ),
-                read_version=head.version,
-                permissions=access_list.from_json(head.access_json),
-                duplicate_hints=False,
-                review_route=route,
-                # Under its source's screen, which reads the stored decision.
-                rewrite=True,
-            )
-    except HeadMoved:
-        return False, 0
-    except PublicationPending:
-        return True, head.revision + 1  # committed; the worker publishes it
-    if not out.written:
-        return False, 0
-    return True, int(out.revision or head.revision + 1)
+    return (True, out.revision) if out.written else (False, 0)

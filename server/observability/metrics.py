@@ -1984,7 +1984,8 @@ def record_anchor_marks(raised: int, *, cleared: Mapping[str, int]) -> None:
 
 
 def record_secrets(action: str, n: int = 1) -> None:
-    """Count `n` values the document screen took `action` on; nothing for 0."""
+    """Count `n` values the document screen took `action` on, or a namespace admin
+    released or purged (`released`, `purged`); nothing for 0."""
     if _secrets is None or n <= 0:
         return
     try:

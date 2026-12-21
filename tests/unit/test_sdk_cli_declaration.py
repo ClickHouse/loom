@@ -347,6 +347,7 @@ _NO_NOTES = {
     "cli_questions._show": "prints the task `TasksClient.get` returns, which holds no notes",
     "cli_review._would_send": "prints the body a review would send, before any request",
     "cli_runs_active._failed_frame": "prints a poll that failed, which has no answer",
+    "cli_source_held._refused": "prints a refusal, which has no answer",
     "cli_stewardship._usage_error": "a refusal made before any request",
     "cli_worklist._call": "reads `--json` to skip the join-requests read and prints nothing",
 }

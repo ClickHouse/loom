@@ -1,7 +1,7 @@
 """`knowledge.source.held`: the list shows the held values of the documents' live revisions,
 a release stores its decision and puts the value back at each placeholder, a purge stores
-its decision with no sealed value, masks, keeps every decision through the purge of the
-versions below its rewrite and deletes the older versions of the value's row. An
+its decision with no sealed value, masks, purges the versions below its rewrite and
+deletes the versions of the value's row older than its decision. An
 unconfirmed call describes the item and writes nothing; only a confirmed release or purge
 writes an audit row."""
 
@@ -224,32 +224,28 @@ async def test_an_unopenable_value_answers_a_configuration_fault_and_writes_noth
     assert world.events("insert") == world.events("audit") == []
 
 
-async def test_a_purge_masks_keeps_every_decision_and_deletes_the_older_versions(
+async def test_a_purge_masks_and_deletes_the_versions_older_than_its_decision(
     world: World,
 ) -> None:
     held = row(1)
-    other = row(2, state="released")
     world.rows = {held["item_id"]: held}
     world.heads = {URI: head(f"use {PLACEHOLDER} here")}
-    world.decided = [{k: v for k, v in r.items() if k != "version"} for r in (held, other)]
+    world.decided = [row(2, state="released")]
     out = await call(action="purge", item_id=held["item_id"], confirm=held["item_id"])
-    (decision,) = world.events("insert")[0]
+    ((decision,),) = world.events("insert")
     assert (decision["state"], decision["sealed_span"], decision["preview"]) == ("purged", "", "")
     body, kwargs = world.events("upsert")[0]
     assert body.content == f"use {screen.mask('github_token')} here"
     assert (kwargs["review_route"], kwargs["carry_original"]) == ("internal:held-purge", False)
-    carried = world.events("insert")[1]
-    assert {(r["item_id"], r["revision"], tuple(r["char_starts"])) for r in carried} == {
-        (held["item_id"], 3, ()),
-        (other["item_id"], 3, ()),
-    }
     path, recorded = world.events("removal")[0]
     assert path == "knowledge.source.held"
     assert recorded["body"]["item_id"] == held["item_id"] and recorded["body"]["below"] == 3
     order = [k for k, _ in world.log if k in ("removal", "insert", "purge", "drop", "removal_end")]
-    assert order == ["insert", "removal", "insert", "purge", "drop", "removal_end"]
+    assert order == ["insert", "removal", "purge", "drop", "removal_end"]
     assert world.events("purge")[0] == ([URI], {"below_revision": {URI: 3}, "vectors": "now"})
-    assert world.events("drop") == [(URI, held["match_hmac"], world.version)]
+    # The rows the purge stored again are newer than the decision, and stay.
+    ((carried, _),) = world.events("carried")
+    assert world.events("drop") == [(URI, held["match_hmac"], 101)] and carried > 101
     (removed,), kw = world.events("audit_removed")[0]
     assert (removed.cause, removed.older_versions, kw["pass_id"]) == (
         "held_purge",
@@ -261,6 +257,24 @@ async def test_a_purge_masks_keeps_every_decision_and_deletes_the_older_versions
     assert world.events("metric") == ["purged"]
 
 
+async def test_a_purge_whose_rewrite_loses_a_race_keeps_its_decision(world: World) -> None:
+    """Another write moves the head during the rewrite: the purge goes below the head it
+    read, which the item's own row is at, so the purge stores only an earlier released
+    row again. The drop still stops at the decision's own version, never past it."""
+    held = row(1)
+    world.rows = {held["item_id"]: held}
+    world.heads = {URI: head(f"use {PLACEHOLDER} here")}
+    world.decided = [row(2, state="released", revision=1)]
+    world.upsert_error = HeadMoved("moved")
+    out = await call(action="purge", item_id=held["item_id"], confirm=held["item_id"])
+    ((decision,),) = world.events("insert")
+    assert decision["state"] == "purged"
+    assert world.events("purge")[0][1]["below_revision"] == {URI: 2}
+    ((carried, _),) = world.events("carried")
+    assert world.events("drop") == [(URI, held["match_hmac"], 101)] and carried > 101
+    assert (out.state, out.rewritten, out.revision) == ("purged", False, 2)
+
+
 async def test_a_repeated_purge_finishes_what_an_interrupted_one_left(world: World) -> None:
     held = row(1, state="purged", sealed_span="", preview="")
     world.rows = {held["item_id"]: held}
@@ -268,7 +282,7 @@ async def test_a_repeated_purge_finishes_what_an_interrupted_one_left(world: Wor
     out = await call(action="purge", item_id=held["item_id"], confirm=held["item_id"])
     assert world.events("upsert") == []
     assert world.events("purge")[0][1]["below_revision"] == {URI: 3}
-    # Nothing carried: the drop keeps the stored decision's version.
+    # No new decision: the drop stops at the stored one's version.
     assert world.events("drop") == [(URI, held["match_hmac"], 10)]
     assert (out.state, out.rewritten, out.revision) == ("purged", False, 3)
 

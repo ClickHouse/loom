@@ -1,7 +1,8 @@
 """`loom sources held` over a scripted server: every page of the list followed by its
 cursor, as lines or one JSON array; an unconfirmed release or purge describes the item,
 asks at a terminal and sends `confirm` on a yes, and elsewhere prints the command that
-confirms and exits 1; the parser refuses `--release` with `--purge`."""
+confirms and exits 1; with `--json` a refusal prints its detail for a script; the parser
+refuses `--release` with `--purge`."""
 
 from __future__ import annotations
 
@@ -169,6 +170,28 @@ def test_a_refusal_exits_1_with_the_servers_words(
     wired(ScriptedServer(knowledge_source_held=[refused]))
     code, _, err = _run(capsys, "--release", ID, "--confirm", ID)
     assert code == 1 and "VALIDATION_FAILED: This item was purged." in err
+
+
+def test_with_json_an_unconfirmed_change_prints_its_refusal_for_a_script(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Off a terminal: the refusal and its detail on standard output, the words and the
+    command that confirms on standard error."""
+    wired(ScriptedServer(knowledge_source_held=[_confirm_required("purge")]))
+    code, out, err = _run(capsys, "--purge", ID, "--json")
+    assert code == 1
+    assert json.loads(out) == _confirm_required("purge")[1]["detail"]
+    assert "Nothing was changed. Confirm it with:" in err and f"--confirm {ID}" in err
+
+
+def test_with_json_a_refusal_prints_its_code_and_detail(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    detail = {"code": "VALIDATION_FAILED", "message": "Purged.", "reason": "held_item_purged"}
+    wired(ScriptedServer(knowledge_source_held=[(422, {"detail": detail})]))
+    code, out, err = _run(capsys, "--release", ID, "--confirm", ID, "--json")
+    assert code == 1 and json.loads(out) == detail
+    assert "VALIDATION_FAILED: Purged." in err
 
 
 @pytest.mark.parametrize(

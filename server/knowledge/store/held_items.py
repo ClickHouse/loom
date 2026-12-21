@@ -35,6 +35,10 @@ _CARRIED_COLUMNS = (
     "match_hmac, placeholder_ref, kind, source_name, sealed_span, held_at, agent, user_id, "
     "session_id, actor, source_class"
 )
+# Each address's floor (`carry_decisions`); an address outside the bound array has none.
+_FLOOR = "transform(source_uri, {uris:Array(String)}, {revs:Array(UInt64)}, toUInt64(0))"
+# A version past the row it stores again, on ClickHouse's clock as `next_version` reads it.
+_NEWER = "greatest(version + 1, toUInt64(toUnixTimestamp64Nano(now64(9))))"
 # Every column but `version`: what a write that did not land puts back (`restore`).
 _ROW_COLUMNS = (
     "org, namespace, source_uri, item_id, revision, chunk_idx, char_starts, preview, state, "
@@ -428,19 +432,28 @@ async def item(
     return dict(rows[0]) if rows else None
 
 
-async def decided_below(
-    org: str, namespace: str, source_uri: str, revision: int, *, ch: _CHClient | None = None
-) -> list[dict[str, Any]]:
-    """The document's released and purged rows of revisions below `revision`, every column
-    but `version`: the decisions a purge of the versions below it carries to it first. A
-    decision statement: a row it misses loses a person's decision."""
-    return await _paged(
-        ch or _default_client(),
-        _ROW_COLUMNS,
-        "source_uri = {uri:String} AND state != 'held' AND revision < {rev:UInt64}",
-        {"org": org, "ns": namespace, "uri": source_uri, "rev": revision},
-        "knowledge.held.decided",
-    )
+async def carry_decisions(
+    org: str, namespace: str, floors: Mapping[str, int], *, ch: _CHClient | None = None
+) -> None:
+    """Each released or purged row of the documents at a revision below its address's
+    floor (`floors`: source_uri -> revision), stored again at the floor with no
+    placeholders, sealed value or preview: a purge of the versions below keeps every
+    person's decision, and none of the purged revisions' text. One statement, run in
+    ClickHouse; the addresses and floors fit one parameter each (`document_purge`'s
+    slices). A decision statement: a row it misses loses a person's decision."""
+    uris = sorted(floors)
+    client = ch or _default_client()
+    with query_tag("knowledge.held.carry"):
+        await client.execute(
+            f"INSERT INTO {TABLE} SELECT * REPLACE ({_FLOOR} AS revision, "
+            "CAST([], 'Array(UInt32)') AS char_starts, '' AS preview, '' AS sealed_span, "
+            f"{_NEWER} AS version) FROM (SELECT * FROM {TABLE} FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND source_uri IN {uris:Array(String)} AND state != 'held' AND removed = 0 "
+            f"AND revision < {_FLOOR})",
+            params={"org": org, "ns": namespace, "uris": uris, "revs": [floors[u] for u in uris]},
+            settings=decision_settings(),
+        )
 
 
 async def drop_superseded(

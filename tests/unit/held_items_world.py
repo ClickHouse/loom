@@ -1,6 +1,7 @@
 """A fake store for `knowledge.source.held`: the held rows, the document head, the rewrite
-funnel, the document purge, the journal and the audit log, each recording what the
-handler sent, in the order it sent it."""
+funnel, the document purge (which stores the document's decided rows again at its floor,
+past every version the handler wrote), the journal and the audit log, each recording what
+the handler sent, in the order it sent it."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.knowledge.app import held_items as app
+from server.knowledge.app import writes
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import held_items as store
 from server.knowledge.store.document_purge import PurgeResult
@@ -92,6 +94,7 @@ class World:
         self.pages: list[list[dict[str, Any]]] = []
         self.labels: dict[str, dict[str, Any]] = {}
         self.heads: dict[str, DocumentRow] = {}
+        # Released and purged rows below the purge's floor, which it stores again.
         self.decided: list[dict[str, Any]] = []
         self.version = 100
         self.log: list[tuple[str, Any]] = []
@@ -124,10 +127,6 @@ class World:
             self.log.append(("listed", (ns, after, limit)))
             return self.pages.pop(0) if self.pages else []
 
-        async def decided_below(org: str, ns: str, uri: str, revision: int, **_: Any) -> Any:
-            self.log.append(("decided_below", (uri, revision)))
-            return [dict(r) for r in self.decided]
-
         async def drop_superseded(org: str, ns: str, uri: str, key: str, v: int, **_: Any) -> None:
             self.log.append(("drop", (uri, key, v)))
 
@@ -149,6 +148,9 @@ class World:
 
         async def purge(org: str, ns: str, uris: Any, **kwargs: Any) -> PurgeResult:
             self.log.append(("purge", (list(uris), kwargs)))
+            if self.decided:
+                self.version += 1
+                self.log.append(("carried", (self.version, [r["item_id"] for r in self.decided])))
             return PurgeResult(done=list(uris), left=[], statements=1)
 
         async def audit_removed(rows: Any, **kwargs: Any) -> None:
@@ -173,12 +175,11 @@ class World:
         m(store, "item", item)
         m(store, "insert_held", insert_held)
         m(store, "listed", listed)
-        m(store, "decided_below", decided_below)
         m(store, "drop_superseded", drop_superseded)
         m(app.documents_repo, "head_labels", head_labels)
         m(app.documents_repo, "get_many_by_uris", get_many)
         m(app.discussion_reads, "turn_maps", turn_maps)
-        m(app.writes, "handle_knowledge_upsert", upsert)
+        m(writes, "handle_knowledge_upsert", upsert)
         m(app.document_purge, "purge_documents", purge)
         m(app.removal_audit, "audit_removed", audit_removed)
         m(app.governance_journal, "removal", removal)

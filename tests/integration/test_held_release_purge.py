@@ -1,9 +1,10 @@
 """`knowledge.source.held` end to end, in this process on a server that requires a token:
 a source under the `hold` policy syncs two documents that each hold a credential-shaped
 value. The admin lists both, releases one, which is then embedded and searchable and stays
-released when the source syncs it again, and purges the other, which leaves its mask, an
-empty sealed value, no row below the rewrite and the audit rows. Another org's admin naming
-the item id is answered as for an unknown id.
+released when the source syncs it again, also after a purge of its document's older
+versions, and purges the other, which leaves its mask, an empty sealed value, no row below
+the rewrite and the audit rows. Each decision's row reads back whole. Another org's admin
+naming the item id is answered as for an unknown id.
 
 The credential-shaped values are joined from parts while a test runs.
 """
@@ -28,6 +29,7 @@ KEY_A = "AKIA" + "Q7" * 8
 KEY_B = "AKIA" + "R8" * 8
 HELD = "/v1/knowledge.source.held"
 SOURCE = "notes"
+OPT_OUT = "process:attribution-opt-out"
 
 
 @pytest_asyncio.fixture
@@ -96,6 +98,12 @@ class Place:
             org=self.org, namespaces=[self.ns], roles=["admin"], subject=f"admin-{tag}@example.com"
         )
         self.headers = {"Authorization": f"Bearer {token}"}
+        from server.auth.jwt import verify_token
+        from server.memory.domain.trust import actor_for
+
+        auth = verify_token(token)
+        # The writer the server records for this admin's calls.
+        self.actor = actor_for(auth.subject, is_service_account=auth.is_service_account)
 
     async def post(self, path: str, body: dict[str, Any]) -> httpx.Response:
         sent = {"org": self.org, "namespace": self.ns, **body}
@@ -144,13 +152,21 @@ def _uri(file_id: str) -> str:
     return f"https://docs.example.com/document/d/{file_id}/edit"
 
 
-def _held_row(ch_client: Any, p: Place, uri: str) -> tuple[Any, ...]:
+def _held_row(ch_client: Any, p: Place, uri: str) -> dict[str, Any]:
+    """The document's one held row as reads see it, every column but its version."""
     (found,) = ch_client.query(
-        "SELECT state, sealed_span, preview FROM loom.knowledge_held_items FINAL "
+        "SELECT * EXCEPT (version) FROM loom.knowledge_held_items FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
         parameters={"org": p.org, "ns": p.ns, "uri": uri},
-    ).result_rows
-    return tuple(found)
+    ).named_results()
+    return dict(found)
+
+
+def _decided(before: dict[str, Any], after: dict[str, Any], actor: str, **changed: Any) -> None:
+    """`after` is `before` as the admin's decision leaves it: `changed`, who decided, and
+    a decision time no earlier than the hold."""
+    assert after["decided_at"] is not None and after["decided_at"] >= before["held_at"]
+    assert after == {**before, **changed, "decided_by": actor, "decided_at": after["decided_at"]}
 
 
 @pytest.mark.asyncio
@@ -160,6 +176,9 @@ async def test_a_release_is_searchable_and_a_purge_leaves_nothing_below_its_rewr
     ch_client: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from server.core import governance_journal
+    from server.knowledge.app import speaker_documents
+    from server.knowledge.app.removal_audit import address_sha256
     from server.knowledge.store import document_purge
 
     p = Place(served, mint_test_token, "a")
@@ -178,15 +197,21 @@ async def test_a_release_is_searchable_and_a_purge_leaves_nothing_below_its_rewr
     assert set(items) == {_uri(a), _uri(b)}
     assert KEY_A not in listed.text and KEY_B not in listed.text
     item_a, item_b = items[_uri(a)]["item_id"], items[_uri(b)]["item_id"]
+    held_a, held_b = _held_row(ch_client, p, _uri(a)), _held_row(ch_client, p, _uri(b))
+    assert (held_a["state"], held_a["revision"], held_a["decided_by"]) == ("held", 1, "")
+    assert held_a["sealed_span"] and held_b["sealed_span"]
 
     # Unconfirmed: described, nothing written.
     asked = await p.held(action="release", item_id=item_a)
     assert asked.status_code == 422 and asked.json()["detail"]["code"] == "CONFIRM_REQUIRED"
-    assert _held_row(ch_client, p, _uri(a))[0] == "held"
+    assert _held_row(ch_client, p, _uri(a)) == held_a
 
     released = await p.held(action="release", item_id=item_a, confirm=item_a)
     assert released.status_code == 200, released.text
     assert (released.json()["state"], released.json()["rewritten"]) == ("released", True)
+    # The decision keeps the row's revision, places and sealed value.
+    released_a = _held_row(ch_client, p, _uri(a))
+    _decided(held_a, released_a, p.actor, state="released")
     got = await p.post("/v1/knowledge.get", {"source_uri": _uri(a)})
     assert KEY_A in got.json()["content"]
     chunks = ch_client.query(
@@ -205,8 +230,18 @@ async def test_a_release_is_searchable_and_a_purge_leaves_nothing_below_its_rewr
     assert (purged.json()["state"], purged.json()["rewritten"], revision) == ("purged", True, 2)
     got = await p.post("/v1/knowledge.get", {"source_uri": _uri(b)})
     assert "[secret removed: cloud_key]" in got.json()["content"]
-    state, sealed, preview = _held_row(ch_client, p, _uri(b))
-    assert (state, sealed, preview) == ("purged", "", "")
+    # The decision is stored at the rewrite's revision, its value and places gone.
+    purged_b = _held_row(ch_client, p, _uri(b))
+    _decided(
+        held_b,
+        purged_b,
+        p.actor,
+        state="purged",
+        sealed_span="",
+        preview="",
+        revision=revision,
+        char_starts=[],
+    )
     left = await document_purge.residue(p.org, p.ns, [_uri(b)], below_revision={_uri(b): revision})
     assert left == {}
     events = ch_client.query(
@@ -226,11 +261,36 @@ async def test_a_release_is_searchable_and_a_purge_leaves_nothing_below_its_rewr
     await p.sync(monkeypatch, files, "2026-02-01T00:00:00.000Z")
     got = await p.post("/v1/knowledge.get", {"source_uri": _uri(a)})
     assert KEY_A in got.json()["content"] and "A later line." in got.json()["content"]
-    assert _held_row(ch_client, p, _uri(a))[0] == "released"
+    assert _held_row(ch_client, p, _uri(a)) == released_a
     got = await p.post("/v1/knowledge.get", {"source_uri": _uri(b)})
     assert "A later line." in got.json()["content"] and KEY_B not in got.json()["content"]
     assert "[secret removed: cloud_key]" in got.json()["content"]
-    assert _held_row(ch_client, p, _uri(b)) == ("purged", "", "")
+    assert _held_row(ch_client, p, _uri(b)) == purged_b
+    assert (await p.held()).json()["items"] == []
+
+    # A purge of the released document's older versions (an attribution opt-out's) keeps
+    # the decision at the head's revision, without the purged revisions' text, and the
+    # next sync keeps the value released.
+    head = (await p.post("/v1/knowledge.get", {"source_uri": _uri(a)})).json()["revision"]
+    below = {_uri(a): head}
+    async with governance_journal.removal(
+        "namespace.attribution_opt_out",
+        org=p.org,
+        namespace=p.ns,
+        body={"addresses": [address_sha256(_uri(a))], "run_id": "run-1"},
+        actor=OPT_OUT,
+    ):
+        await speaker_documents.purge_older_versions(
+            p.org, p.ns, below, erasure_id="run-1", actor=OPT_OUT, cause="attribution_opt_out"
+        )
+    assert await document_purge.residue(p.org, p.ns, [_uri(a)], below_revision=below) == {}
+    kept_a = {**released_a, "revision": head, "char_starts": [], "sealed_span": "", "preview": ""}
+    assert _held_row(ch_client, p, _uri(a)) == kept_a
+    files[a] += "Another line.\n"
+    await p.sync(monkeypatch, files, "2026-03-01T00:00:00.000Z")
+    got = await p.post("/v1/knowledge.get", {"source_uri": _uri(a)})
+    assert KEY_A in got.json()["content"] and "Another line." in got.json()["content"]
+    assert _held_row(ch_client, p, _uri(a)) == kept_a
     assert (await p.held()).json()["items"] == []
 
 
@@ -261,7 +321,7 @@ async def test_knowledge_source_held_out_of_reach_answers_as_missing(
         theirs.json()["detail"]["message"].replace(item["item_id"], "f" * 24)
         == (nobody.json()["detail"]["message"])
     )
-    assert _held_row(ch_client, p, _uri(file_id))[0] == "held"
+    assert _held_row(ch_client, p, _uri(file_id))["state"] == "held"
     # Naming this org's namespace with its own token is refused at the gate.
     foreign = await served.post(
         HELD,

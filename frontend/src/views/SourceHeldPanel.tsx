@@ -1,12 +1,14 @@
 /**
  * A source's held values, for a namespace admin: read when the panel opens, 200 at a time
- * with Load more, each released or purged through `HeldItemDialog`. An item leaves the list
- * once its release or purge is answered; the list is not read again.
+ * with Load more, each linked to its document and released or purged through
+ * `HeldItemDialog`. An item leaves the list once its release or purge is answered; the
+ * list is not read again.
  * Loaded on first use, behind `lazy()`.
  */
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { knowledgeSourceHeld } from "../api/knowledgeSources";
+import { PageLink } from "../components/PageLink";
 import { ListTime } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
 import { HeldItemDialog } from "../flows/HeldItemDialog";
@@ -79,7 +81,11 @@ export function SourceHeldPanel({
           {items.map((item) => (
             <li key={item.item_id} className="space-y-1 text-sm" data-held={item.item_id}>
               <div className="flex flex-wrap items-center gap-x-2">
-                <span className="min-w-0 break-words font-medium">{item.title || item.source_uri}</span>
+                <span className="min-w-0 break-words font-medium">
+                  <PageLink view="knowledge" query={{ doc: item.source_uri }} namespace={namespace} mono={false}>
+                    {item.title || item.source_uri}
+                  </PageLink>
+                </span>
                 <span className="font-mono text-xs">{item.kind}</span>
                 <span className="text-xs text-text-muted">
                   held <ListTime time={item.held_at} quiet />

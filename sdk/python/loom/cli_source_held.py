@@ -13,12 +13,12 @@ import contextlib
 import json
 import sys
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
 from typing import Any, Final, TextIO
 
 from loom import cli_docs, cli_output
 from loom.cli_curator import _line
 from loom.cli_docs import CLI_TEXT, docs_session
+from loom.cli_output import utc_minute
 from loom.errors import LoomError, NotFound
 
 HELD: Final = "knowledge.source.held"
@@ -72,22 +72,12 @@ def add_parser(cmds: Any, common: Any) -> None:
 # ---------------------------------------------------------------- words
 
 
-def _when(value: object) -> str:
-    """A time of an answer as `2026-12-13 15:05 UTC`."""
-    try:
-        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return _line(value)
-    at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
-    return at.strftime("%Y-%m-%d %H:%M UTC")
-
-
 def item_line(item: Mapping[str, Any]) -> str:
     """One held item on one line: id, kind, document, when it was held, its preview."""
     document = item.get("title") or item.get("source_uri") or ""
     return (
         f"{_line(item.get('item_id', ''))}  {_line(item.get('kind', ''))}  {_line(document)}"
-        f"  held {_when(item.get('held_at'))}  {_line(item.get('preview', ''))}"
+        f"  held {utc_minute(item.get('held_at'))}  {_line(item.get('preview', ''))}"
     )
 
 
@@ -97,7 +87,7 @@ def describe_lines(detail: Mapping[str, Any]) -> list[str]:
     document = detail.get("document") or detail.get("source_uri") or ""
     lines = [
         f"{'Purge' if action == 'purge' else 'Release'} the {_line(detail.get('kind', ''))} "
-        f"value held {_when(detail.get('held_at'))} in {_line(document)} "
+        f"value held {utc_minute(detail.get('held_at'))} in {_line(document)} "
         f"(source {_line(detail.get('source', ''))})."
     ]
     if action == "purge":
@@ -123,8 +113,16 @@ def held_command(
 
 
 def refusal_lines(e: LoomError) -> list[str]:
-    detail = e.detail if isinstance(e.detail, Mapping) else {}
-    return [f"loom sources held: {e.code}: {_line(detail.get('message') or e)}"]
+    return [f"loom sources held: {e.code}: {_line(e.detail.get('message') or e)}"]
+
+
+def _refused(args: argparse.Namespace, e: LoomError, lines: Sequence[str], out: TextIO) -> int:
+    """A refusal, exit 1: `lines` in words to `out`, and with `--json` its code and the
+    server's detail on standard output."""
+    if args.json:
+        print(json.dumps({"code": e.code, **e.detail}, indent=2, default=str))
+    _say(out, lines)
+    return EXIT_REFUSED
 
 
 def _say(out: TextIO, lines: Sequence[str]) -> None:
@@ -177,14 +175,12 @@ async def _decide(args: argparse.Namespace, agent: Any, namespace: str, out: Tex
     except LoomError as e:
         if e.code != "CONFIRM_REQUIRED":
             raise
-        _say(out, describe_lines(e.detail if isinstance(e.detail, Mapping) else {}))
+        _say(out, describe_lines(e.detail))
         if not _asked(f"{action.capitalize()} this value? [y/N] "):
             if cli_docs.on_terminal():
-                _say(out, ["Nothing was changed."])
-            else:
-                apply = held_command(namespace, args.name, args, action, item_id)
-                _say(out, ["Nothing was changed. Confirm it with:", f"  {apply}"])
-            return EXIT_REFUSED
+                return _refused(args, e, ["Nothing was changed."], out)
+            apply = held_command(namespace, args.name, args, action, item_id)
+            return _refused(args, e, ["Nothing was changed. Confirm it with:", f"  {apply}"], out)
         answer = await agent.call(HELD, {**body, "confirm": item_id})
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
@@ -208,11 +204,9 @@ async def _held(args: argparse.Namespace, base_url: str | None) -> int:
                     file=sys.stderr,
                 )
                 return EXIT_REFUSED
-            print("\n".join(refusal_lines(e)), file=sys.stderr)
-            return EXIT_REFUSED
+            return _refused(args, e, refusal_lines(e), sys.stderr)
         except LoomError as e:
-            print("\n".join(refusal_lines(e)), file=sys.stderr)
-            return EXIT_REFUSED
+            return _refused(args, e, refusal_lines(e), sys.stderr)
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
