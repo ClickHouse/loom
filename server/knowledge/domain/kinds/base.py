@@ -96,6 +96,10 @@ class KindSpec:
     # the hook reading a listed record's item meta; empty for a kind that takes none.
     admission: Mapping[str, Stage] = field(default_factory=dict)
     admission_meta: Callable[[Mapping[str, Any]], ItemMeta] | None = None
+    # Its items name their authors by an upstream account its turn maps do not key: a
+    # person preview cannot find the person's items of the kind by email or upstream id,
+    # and answers each such source as `no_author_ids`.
+    authors_unkeyed: bool = False
 
 
 @dataclass(frozen=True, slots=True)

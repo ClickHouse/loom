@@ -59,8 +59,8 @@ references to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,
 with `--kind` one kind's rows, then how many join requests wait for you
 (`loom worklist --help`).
 
-`loom erasure speaker preview` lists where one person's words are in a namespace's
-meetings and chats and what an erasure would change, and changes nothing in the sources;
+`loom erasure speaker preview` lists where one person's words and items are across a
+namespace's sources and what an erasure would change, and changes nothing in the sources;
 `loom erasure speaker erase` erases what a saved preview answered, and `loom erasure
 status` and `list` follow the erasures (`loom erasure --help`).
 

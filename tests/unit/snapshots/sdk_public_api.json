@@ -3580,6 +3580,8 @@
           "emails",
           "slack_user_ids",
           "speaker_names",
+          "upstream_ids",
+          "left_out_slack_user_ids",
           "selection",
           "earlier",
           "earlier_revisions"

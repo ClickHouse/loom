@@ -14192,6 +14192,145 @@ async def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
     assert [t["source_uri"] for t in vault_block["titles_naming"]] == [interview]
 
 
+async def test_a_speaker_previews_accounts_rows_and_mirrors_show_nothing_past_the_reach(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """The person's email stands beside a chat member id on a thread, and a per-item source
+    keeps copies in its namespace's mirror, in open namespace A, in restricted namespace R
+    and in namespace B of another org; the code org's repository namespace holds
+    change-history rows by the person's login. An org admin of A's org with no grant on R
+    previews every namespace by the email and the login: A's member id and mirror line are
+    answered (the positive control), and none of R's or B's member ids, threads or mirrors,
+    nor a row of the repository, is in any field. R's admin reads R's, B's admin B's and the
+    repository's admin its rows (the positive controls); a token of A's org naming the
+    repository's namespace reads none of its rows."""
+    from server.code.store.index import CodeRepo
+    from server.code.store.index.rows import pr_history_row
+    from server.knowledge.domain.access_list import AccessList
+    from server.knowledge.domain.discussion import Participant
+    from tests.integration import _mirrored_copy, _speakers
+
+    org, other = unique_org("leak-speaker-ids"), unique_org("leak-speaker-ids-b")
+    tag = uuid.uuid4().hex[:6]
+    a, r, b = f"a-{tag}", f"vault-{tag}", f"b-{tag}"
+    vault_admin = f"vera-{tag}@example.com"
+    email, login = f"ana-{tag}@example.com", f"octo-{tag}"
+    members = {a: f"UA{tag.upper()}", r: f"UR{tag.upper()}", b: f"UB{tag.upper()}"}
+    # Before the org's first call: the server reads its directory once and keeps it.
+    await _restricted_async(org, r, vault_admin)
+
+    def token(org_: str, subject: str, namespaces: list[str], roles: list[str]) -> str:
+        return mint_test_token(
+            org=org_, namespaces=namespaces, roles=roles, subject=subject, is_service_account=False
+        )
+
+    def preview(tok: str, org_: str, namespaces: list[str]) -> httpx.Response:
+        ids = {"emails": [email], "upstream_ids": [f"github:{login}"]}
+        return httpx.post(
+            f"{control_plane_url}/v1/erasure.speaker_preview",
+            json={"org": org_, "namespaces": namespaces, "identifiers": ids},
+            headers={"Authorization": f"Bearer {tok}"},
+            timeout=90.0,
+        )
+
+    threads: dict[str, str] = {}
+    mirrors: dict[str, str] = {}
+    async with _in_process.stores():
+        for org_, ns in ((org, a), (org, r), (other, b)):
+            chat = _speakers.source(org_, ns, f"chat-{ns}", "slack")
+            threads[ns] = await _speakers.thread(
+                chat,
+                f"#launch {tag}",
+                [("Ana Ruiz", f"The export ships on Friday {tag}.")],
+                [Participant("Ana Ruiz", email, members[ns])],
+            )
+            copy = await _mirrored_copy.install(
+                org_, ns, f"The plan {tag}.", AccessList(owner="ana"), name=f"drive-{ns}"
+            )
+            mirrors[ns] = copy.mirror
+
+    code_org, code_ns = (
+        os.environ.get("LOOM_CODE_ORG", ""),
+        os.environ.get("LOOM_CODE_NAMESPACE", ""),
+    )
+    code_admin = token(code_org, f"leak-code-admin-{tag}", [code_ns], ["admin"]) if code_ns else ""
+    listed = (
+        _post(control_plane_url, code_admin, "code.repos", {"org": code_org}) if code_ns else None
+    )
+    repository = listed is not None and listed.status_code == 200 and code_ns in listed.text
+    numbers = [900_000 + int(tag, 16) % 50_000 + i for i in range(2)]
+
+    history = [
+        pr_history_row(
+            org=code_org,
+            namespace=code_ns,
+            pr_number=n,
+            title=f"Change {tag}",
+            body_excerpt="",
+            author=login,
+            files=["src/app.py"],
+            merged_at=datetime(2026, 11, 3, 10, tzinfo=UTC),
+        )
+        for n in numbers
+    ]
+    if repository:
+        async with _in_process.stores():
+            await CodeRepo().insert_rows("code_pr_history", history)
+    try:
+        boss = token(org, f"boss-{tag}@example.com", ["*"], ["org_admin", "admin", "writer"])
+        got = preview(boss, org, ["*"])
+        assert got.status_code == 200, got.text[:500]
+        answer = got.json()
+        [block] = answer["namespaces"]
+        assert block["namespace"] == a, got.text[:500]
+        assert [m["id"] for m in block["matched_ids"]] == [members[a]]
+        assert [m["code"] for m in block["mirrors"]] == [mirrors[a]]
+        assert (block["code_rows"], block["code_rows_more"]) == ([], 0)
+        secrets = [r, b, members[r], members[b], threads[r], threads[b], mirrors[r], mirrors[b]]
+        if repository:
+            secrets += [code_ns, *map(str, numbers)]
+        for secret in secrets:
+            assert secret not in got.text, (secret, got.text[:500])
+        for named in ([r], [a, r]):
+            refused = preview(boss, org, named)
+            assert refused.status_code == 403, (named, refused.text[:500])
+            # The refusal may name the namespace the caller named; nothing of its rows.
+            for secret in secrets[2:]:
+                assert secret not in refused.text, (named, secret, refused.text[:500])
+
+        for org_, ns, tok in (
+            (org, r, token(org, vault_admin, [r], ["admin"])),
+            (other, b, token(other, f"bea-{tag}@example.com", [b], ["admin"])),
+        ):
+            got = preview(tok, org_, [ns])
+            assert got.status_code == 200, (ns, got.text[:500])
+            [block] = got.json()["namespaces"]
+            assert [m["id"] for m in block["matched_ids"]] == [members[ns]], got.text[:500]
+            assert [m["code"] for m in block["mirrors"]] == [mirrors[ns]], got.text[:500]
+            for secret in (members[a], mirrors[a], threads[a]):
+                assert secret not in got.text, (ns, secret, got.text[:500])
+
+        if repository:
+            got = preview(code_admin, code_org, [code_ns])
+            assert got.status_code == 200, got.text[:500]
+            [block] = got.json()["namespaces"]
+            assert sorted(row["number"] for row in block["code_rows"]) == numbers
+            assert [(m["kind"], m["id"], m["step"]) for m in block["matched_ids"]] == [
+                ("github", login, "supplied")
+            ]
+            # The repository's namespace name, named in another org, reads that org's: none.
+            got = preview(boss, org, [code_ns])
+            assert got.status_code in (200, 403), got.text[:500]
+            assert all(str(n) not in got.text for n in numbers), got.text[:500]
+    finally:
+        if repository:
+            # The rows sit in the shared code namespace: a newer version tombstones them,
+            # so no other test reads them.
+            gone = [CodeRepo.tombstone_of("code_pr_history", row) for row in history]
+            async with _in_process.stores():
+                await CodeRepo().insert_rows("code_pr_history", gone)
+
+
 async def test_a_speaker_saga_over_a_restricted_namespace_shows_only_to_its_readers(
     control_plane_url: str, mint_test_token: Any
 ) -> None:

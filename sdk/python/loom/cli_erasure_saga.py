@@ -349,13 +349,19 @@ def warning_lines(saved: Mapping[str, Any], path: str, *, session: Sequence[str]
             "--unchecked-from"
         )
     for b in answer.get("namespaces") or []:
-        for u in b.get("unchecked") or []:
-            if u.get("reason") == "mirrored_source":
-                out.append(
-                    f"{_escaped(u.get('source_name'))} ({_line(b.get('namespace'))}) keeps its "
-                    "files for the people each is shared with: this erasure does not change "
-                    "them. Erasing the namespace removes them."
-                )
+        for m in b.get("mirrors") or []:
+            names = ", ".join(_escaped(n) for n in m.get("sources") or [])
+            out.append(
+                f"{names} ({_line(b.get('namespace'))}) keeps per-item copies in a mirror: "
+                "this erasure does not change them. Removing the source or erasing the "
+                "namespace removes them."
+            )
+        if rows := len(b.get("code_rows") or []) + int(b.get("code_rows_more") or 0):
+            out.append(
+                f"{_plural(rows, 'change-history row', 'change-history rows')} by the "
+                f"person's login ({_line(b.get('namespace'))}) are listed for review: this "
+                "erasure does not change them."
+            )
     by_name = [
         f"  {_doc_line(ns, d)}"
         for ns, d in ordered_documents(answer)
