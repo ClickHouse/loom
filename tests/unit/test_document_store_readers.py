@@ -420,6 +420,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     ),
     # a leak probe checks the canary copy its turn put, read only in the source's mirror
     "knowledge.app.leak_probe._probe": "mirror",
+    # Source sync reads the claimed heads to derive live links and retract deleted ones.
+    "knowledge.app.item_links_write._caught_up": "writer",
     # the heads a write or the links leg observes a page's sources against, and the live
     # documents an erasure's focus names
     "knowledge.app.link_targets.document_heads": "writer",
