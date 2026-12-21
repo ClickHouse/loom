@@ -37,6 +37,7 @@ from server.auth import (
     attempts,
     bot_flags,
     claims,
+    dpop,
     machines,
     org_connections,
     org_host,
@@ -187,10 +188,11 @@ async def form_body(request: Request) -> dict[str, str]:
     return {k: v[-1] for k, v in parse_qs(raw, keep_blank_values=True).items()}
 
 
-def authorization_server_metadata(issuer: str) -> dict[str, Any]:
+def authorization_server_metadata(issuer: str, *, binds_proofs: bool = False) -> dict[str, Any]:
     """Authorization-server metadata — what the client needs to drive the flow.
     The authorize and registration endpoints exist only with MCP connect on; the
-    `authorization_code` grant also with delegation on, whose bots redeem a code."""
+    `authorization_code` grant also with delegation on, whose bots redeem a code; and the
+    DPoP proof algorithms only while the token endpoint binds tokens (`binds_proofs`)."""
     from server.auth.device import DEVICE_GRANT
 
     grants = [DEVICE_GRANT, "refresh_token", "client_credentials", machines.TOKEN_EXCHANGE]
@@ -216,6 +218,8 @@ def authorization_server_metadata(issuer: str) -> dict[str, Any]:
             "code_challenge_methods_supported": ["S256"],
             "authorization_response_iss_parameter_supported": True,
         }
+    if binds_proofs:
+        meta["dpop_signing_alg_values_supported"] = list(dpop.ALGORITHMS)
     return meta
 
 
@@ -299,7 +303,8 @@ def protected_resource_metadata(issuer: str, resource: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------
 @router.get("/.well-known/oauth-authorization-server")
 async def as_metadata(request: Request) -> JSONResponse:
-    return JSONResponse(authorization_server_metadata(issuer(request)))
+    meta = authorization_server_metadata(issuer(request), binds_proofs=await dpop.binding_open())
+    return JSONResponse(meta)
 
 
 @connect_router.get("/.well-known/oauth-protected-resource")
@@ -2468,8 +2473,11 @@ async def _verified_assertion(
     return m
 
 
-async def _client_credentials_grant(f: dict[str, str], audiences: list[str]) -> dict[str, Any]:
-    """Exchange a bot's key proof for a token within its lifetime limit."""
+async def _client_credentials_grant(
+    f: dict[str, str], audiences: list[str], *, jkt: str = ""
+) -> dict[str, Any]:
+    """Exchange a bot's key proof for a token within its lifetime limit, bound to the DPoP
+    key `jkt` when one is given."""
     assertion = _client_assertion(f)
     since = int(time.time())  # before the bot is read: see _machine_tokens
     try:
@@ -2478,7 +2486,7 @@ async def _client_credentials_grant(f: dict[str, str], audiences: list[str]) -> 
         raise _refused(e) from None
     m = await _verified_assertion(assertion, f.get("client_id", ""), audiences)
     ttl = machines.token_lifetime(m, asked)
-    return await _machine_tokens(m, since, since + ttl, {"by": "key"})
+    return await _machine_tokens(m, since, since + ttl, {"by": "key"}, jkt=jkt)
 
 
 async def _delegation_admitted() -> None:
@@ -2501,9 +2509,12 @@ async def _delegation_admitted() -> None:
         )
 
 
-async def _delegation_code_grant(f: dict[str, str], audiences: list[str]) -> dict[str, Any]:
+async def _delegation_code_grant(
+    f: dict[str, str], audiences: list[str], *, jkt: str = ""
+) -> dict[str, Any]:
     """A consented bot redeems the code a person's approval sent it, proving its key, for
-    an access token that reads as the person and a refresh grant (`consent.redeem_code`)."""
+    an access token that reads as the person (bound to `jkt` when given) and a refresh
+    grant (`consent.redeem_code`)."""
     from server.auth import consent
 
     assertion = _client_assertion(f)
@@ -2517,6 +2528,7 @@ async def _delegation_code_grant(f: dict[str, str], audiences: list[str]) -> dic
             redirect_uri=f.get("redirect_uri", ""),
             code_verifier=f.get("code_verifier", ""),
             since=since,
+            jkt=jkt,
         )
     except machines.Refused as e:
         raise _refused(e) from None
@@ -2524,10 +2536,12 @@ async def _delegation_code_grant(f: dict[str, str], audiences: list[str]) -> dic
         raise _unavailable() from None
 
 
-async def _delegation_exchange_grant(f: dict[str, str], audiences: list[str]) -> dict[str, Any]:
+async def _delegation_exchange_grant(
+    f: dict[str, str], audiences: list[str], *, jkt: str = ""
+) -> dict[str, Any]:
     """A consented bot exchanges its refresh grant (`subject_token`), with a proof of its
-    key as `actor_token`, for an access token that reads as the person
-    (`consent.exchange`)."""
+    key as `actor_token`, for an access token that reads as the person, bound to `jkt`
+    when given (`consent.exchange`)."""
     from server.auth import consent
 
     if (
@@ -2546,15 +2560,16 @@ async def _delegation_exchange_grant(f: dict[str, str], audiences: list[str]) ->
     # Counted against the bot's exchange limit once its key is proved, as a workload's is.
     await _admit_exchange(m["name"], "")
     try:
-        return await consent.exchange(m, f["subject_token"], since=since)
+        return await consent.exchange(m, f["subject_token"], since=since, jkt=jkt)
     except machines.Refused as e:
         raise _refused(e) from None
     except LoomServerError:  # any failed read, a 504 too: an OAuth client reads `error` only
         raise _unavailable() from None
 
 
-async def _token_exchange_grant(f: dict[str, str]) -> dict[str, Any]:
-    """Exchange a workload token without outliving its proof or the bot's limit."""
+async def _token_exchange_grant(f: dict[str, str], *, jkt: str = "") -> dict[str, Any]:
+    """Exchange a workload token without outliving its proof or the bot's limit, bound to
+    the DPoP key `jkt` when one is given."""
     token = f.get("subject_token", "")
     if f.get("subject_token_type") not in machines.SUBJECT_TOKEN_TYPES or not token:
         raise OAuthError("invalid_request", description="send the workload's OIDC token as a jwt")
@@ -2581,9 +2596,8 @@ async def _token_exchange_grant(f: dict[str, str]) -> dict[str, Any]:
     # The token never outlives the proof, nor its lifetime from `since`: its
     # issue time, which revocation is judged by.
     ends = min(int(proof["exp"]), since + machines.token_lifetime(m, asked))
-    issued = await _machine_tokens(
-        m, since, ends, {"by": "workload", "workload_sub": str(proof["sub"])}, agent, own
-    )
+    how = {"by": "workload", "workload_sub": str(proof["sub"])}
+    issued = await _machine_tokens(m, since, ends, how, agent, own, jkt=jkt)
     return {**issued, "issued_token_type": machines.ACCESS_TOKEN_TYPE}
 
 
@@ -2637,9 +2651,12 @@ async def _machine_tokens(
     how: dict[str, str],
     agent: str = "",
     own: str = "",
+    *,
+    jkt: str = "",
 ) -> dict[str, Any]:
     """The token for bot `m`, or for its `agent` on the agent's `own`
-    namespace, good until `ends` (epoch seconds). `since` was taken before `m`
+    namespace, good until `ends` (epoch seconds), bound to the DPoP key `jkt` when one
+    is given (`token_type: DPoP`). `since` was taken before `m`
     was read, so a disable the read missed has a later cutoff, and revokes
     this token. An agent's token names the trust as its parent: disabling the
     trust ends every agent's. It also names what the agent was granted
@@ -2689,6 +2706,7 @@ async def _machine_tokens(
         parent_iats=[since] if agent else None,
         # The bot's narrowing flags, on an agent's token too; none on an unflagged bot's.
         bot_flags=bot_flags.to_claim(bot_flags.from_row(m)),
+        cnf_jkt=jkt,
     )
     await audit.emit(
         "auth.machine_token",
@@ -2700,9 +2718,11 @@ async def _machine_tokens(
             **how,
             "ttl_s": ends - since,
             **({"platform_admin": True} if admin else {}),
+            **({"bound": True} if jkt else {}),
         },
     )
-    return {"access_token": token, "token_type": "Bearer", "expires_in": ends - now}
+    token_type = "DPoP" if jkt else "Bearer"
+    return {"access_token": token, "token_type": token_type, "expires_in": ends - now}
 
 
 @router.post("/oauth/token")
@@ -2717,21 +2737,33 @@ async def token(request: Request) -> JSONResponse:
     iss = issuer(request)
     # What a bot's key assertion is made for, so one made for another endpoint is refused.
     audiences = [f"{iss}/oauth/token", iss]
+    # A bot proving its key redeems a person's delegation code.
+    bot_code = bool(f.get("client_assertion") or f.get("client_assertion_type"))
+    # Only the grants a bot proves its key or workload for are bound; a person's sign-in
+    # stays a bearer session. The proof is checked before any grant spends its assertion.
+    binds = grant_type in ("client_credentials", machines.TOKEN_EXCHANGE) or (
+        grant_type == "authorization_code" and bot_code
+    )
+    try:
+        jkt = await dpop.token_endpoint_key(request) if binds else ""
+    except dpop.ProofError as e:
+        raise OAuthError(
+            "invalid_dpop_proof", description=f"the DPoP proof was refused: {e}"
+        ) from None
     grants: dict[str, Callable[[dict[str, str]], Coroutine[Any, Any, dict[str, Any]]]] = {
-        # A bot proving its key redeems a person's delegation code.
         "authorization_code": lambda f: (
-            _delegation_code_grant(f, audiences)
-            if f.get("client_assertion") or f.get("client_assertion_type")
+            _delegation_code_grant(f, audiences, jkt=jkt)
+            if bot_code
             else _authorization_code_grant(f)
         ),
         "refresh_token": _refresh_token_grant,
         device.DEVICE_GRANT: device.device_code_grant,
-        "client_credentials": lambda f: _client_credentials_grant(f, audiences),
+        "client_credentials": lambda f: _client_credentials_grant(f, audiences, jkt=jkt),
         # With an actor token, a consented bot exchanges its refresh grant.
         machines.TOKEN_EXCHANGE: lambda f: (
-            _delegation_exchange_grant(f, audiences)
+            _delegation_exchange_grant(f, audiences, jkt=jkt)
             if f.get("actor_token")
-            else _token_exchange_grant(f)
+            else _token_exchange_grant(f, jkt=jkt)
         ),
     }
     if grant_type not in grants:

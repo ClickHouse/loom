@@ -318,6 +318,20 @@
           "type": "boolean",
           "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, and the dashboard acts as the single user. Under the single-user identity provider, which auth off infers, an op call without one takes the install's org and acts as the single user where only this machine reaches the server (`server.auth.single_user`); under another, it names its org. Under either, a code call that names no org takes code_org, or over MCP, when it names no namespace either, its connection's code scope (X-Loom-Code-Scope); never the install's org. identity_provider=single-user forces auth off regardless."
         },
+        "auth_security_event_transmitters_json": {
+          "default": "",
+          "type": "string",
+          "description": "Security event transmitters whose session-revoked events (OpenID CAEP) revoke a person's tokens issued before the event: JSON (or base64 JSON) {issuer: {\"jwks_url\": \"https://…\", \"audience\": \"<this receiver's aud>\", \"orgs\": [\"acme\", …]}}. An event's email reaches the people each listed org's directory pairs with it; `orgs` names orgs, with no `*`. Empty: POST /v1/auth/security-events answers 404."
+        },
+        "auth_sender_constrained_tokens": {
+          "default": "off",
+          "enum": [
+            "off",
+            "on"
+          ],
+          "type": "string",
+          "description": "Binds a bot's token to its proof key (RFC 9449, DPoP) when the bot sends a DPoP proof to /oauth/token for client credentials, a workload exchange or a delegation grant. A bound token is served only with `Authorization: DPoP` and a fresh proof for each request, whatever this setting says later. `off`: no new token is bound, and a DPoP header at the token endpoint is ignored. Binding starts once every replica checks it."
+        },
         "background_workers": {
           "default": "auto",
           "enum": [

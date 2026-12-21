@@ -236,8 +236,10 @@ def claims(token: str) -> dict[str, str]:
 
 
 def bearer(authorization: str) -> str:
+    """The token an `Authorization` header carries: a bearer one, or one bound to a proof key
+    (`DPoP <token>`), routed alike by its issuer."""
     scheme, _, token = authorization.partition(" ")
-    return token.strip() if scheme.lower() == "bearer" else ""
+    return token.strip() if scheme.lower() in ("bearer", "dpop") else ""
 
 
 def reads_revoked(table: Table, host: str, path: str) -> bool:
