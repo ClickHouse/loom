@@ -382,6 +382,9 @@ class InEffect(NamedTuple):
     base_url: Path | None
     # `compilerOptions.moduleSuffixes`, None where no config of the chain sets them
     suffixes: list[str] | None
+    # whether the walk read a config of a package by its path, where TypeScript may read
+    # another one (`_by_manifest`)
+    guessed: bool
 
 
 def effective_options(
@@ -392,7 +395,7 @@ def effective_options(
     the configs being walked: one met again is skipped, as TypeScript's
     resolution stack does (TS18000). Raises `ExtendsNotFollowed`."""
     paths: dict[str, Any] | None = None
-    paths_dir, base_url, suffixes = cfg_dir, None, None
+    paths_dir, base_url, suffixes, guessed = cfg_dir, None, None, False
     ext = cfg.get("extends")
     specs = [ext] if isinstance(ext, str) else ext if isinstance(ext, list) else []
     for spec in specs:
@@ -410,6 +413,7 @@ def effective_options(
             paths, paths_dir = inherited.paths, inherited.paths_dir
         base_url = inherited.base_url or base_url
         suffixes = inherited.suffixes if inherited.suffixes is not None else suffixes
+        guessed = guessed or inherited.guessed or _by_manifest(spec, cfg_dir)
     co = cfg.get("compilerOptions")
     if isinstance(co, dict):
         if isinstance(co.get("paths"), dict):
@@ -418,7 +422,28 @@ def effective_options(
             base_url = _from_config(co["baseUrl"], cfg_dir, leaf_dir)
         if isinstance(co.get("moduleSuffixes"), list):
             suffixes = [s for s in co["moduleSuffixes"] if isinstance(s, str)]
-    return InEffect(paths, paths_dir, base_url, suffixes)
+    return InEffect(paths, paths_dir, base_url, suffixes, guessed)
+
+
+def _by_manifest(spec: str, from_dir: Path) -> bool:
+    """Whether the package an `extends` entry that is no path names (`_extends_target`)
+    holds a `package.json` with an `exports` map or a `tsconfig` field, through which
+    TypeScript can read another file than the one the entry's path finds; one that cannot
+    be read counts."""
+    if spec.startswith((".", "/")):
+        return False
+    parts = spec.split("/")
+    name = "/".join(parts[:2] if spec.startswith("@") else parts[:1])
+    for directory in (from_dir, *from_dir.parents):
+        manifest = directory / "node_modules" / name / "package.json"
+        if not os.path.isfile(manifest):
+            continue
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return True
+        return isinstance(data, dict) and ("exports" in data or "tsconfig" in data)
+    return False
 
 
 def _read(tsconfig: Path) -> tuple[dict[str, Any], InEffect]:
@@ -432,29 +457,20 @@ def _read(tsconfig: Path) -> tuple[dict[str, Any], InEffect]:
     )
 
 
-def follows(tsconfig: Path) -> bool:
-    """Whether the rewrite reads the options in effect for `tsconfig`, so `_patch` writes
-    its entries there (`_read`). A config not written yet, such as the one the harness
-    generates for a member with none, reads as one it follows."""
-    if not os.path.isfile(tsconfig):
-        return True
-    try:
-        _read(tsconfig)
-    except (OSError, ValueError, ExtendsNotFollowed):
-        return False
-    return True
-
-
 def module_suffixes(config: Path) -> tuple[str, ...] | None:
     """The `moduleSuffixes` in effect for the tsconfig `config` (`effective_options`), or
     `("",)` where no config of its chain sets them or they are empty, as the compiler then
-    tries each name as it is. A config that does not exist sets none. None where the
-    rewrite does not follow `config` (`follows`): the suffixes are unknown."""
+    tries each name as it is. A config that does not exist, such as the one the harness
+    generates for a member with none, sets none. None where the suffixes are unknown:
+    `config`, or a config of its chain, cannot be read, which `_patch` then leaves as it
+    is, or the chain reads a package's config by its path (`InEffect.guessed`)."""
     if not os.path.isfile(config):
         return ("",)
     try:
         _cfg, options = _read(config)
     except (OSError, ValueError, ExtendsNotFollowed):
+        return None
+    if options.guessed:
         return None
     return tuple(options.suffixes) if options.suffixes else ("",)
 
@@ -521,7 +537,7 @@ def _patch(
     """Write the workspace entries into one tsconfig; whether it changed."""
     cfg_dir = tsconfig.parent
     try:
-        cfg, (existing, existing_dir, base_url, _suffixes) = _read(tsconfig)
+        cfg, (existing, existing_dir, base_url, _suffixes, _guessed) = _read(tsconfig)
     except ExtendsNotFollowed as err:
         print(f"skip {tsconfig}: extends not followed ({err})", file=sys.stderr)
         return False

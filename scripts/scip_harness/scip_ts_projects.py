@@ -2167,12 +2167,12 @@ def sources_moved(
     none of its files. Each package of the checkout (`workspace_packages`) that a config
     the rewrite patches takes aliases of (`scip_ts_paths.received`) resolves over the
     checkout and over the base (`_FilesAtBase`), and the window moves an alias where the
-    two differ. A config the rewrite cannot read (`scip_ts_paths.follows`) it leaves as it
-    is, as it does a project a config references that is not one it patches, so the
-    compiler resolves a package such a config reaches through a link as it does without
-    the rewrite. With the rewrite or without it, the compiler tries each
-    `moduleSuffixes` entry of the config that takes a package, or of a config its
-    `references` reach (`_suffixes_reached`), on each name, `src/index.native.ts` before
+    two differ. A config the rewrite cannot read (`scip_ts_paths.module_suffixes`) it
+    leaves as it is, as it does a project a config references (`_references`) that is not
+    one it patches, so the compiler resolves a package such a config reaches through a
+    link from its own directory as it does without the rewrite. With the rewrite or
+    without it, the compiler tries each `moduleSuffixes` entry of each such config, and of
+    each config the rewrite patches, on each name, `src/index.native.ts` before
     the `src/index.ts` an alias names under `.native`, so a file it adds or deletes of such
     a name moves the import too (`_suffixed`). The rewrite patches the config of each of
     `projects`, or without them each package's `tsconfig.json`, so a package no other
@@ -2216,22 +2216,29 @@ def sources_moved(
     suffixes: dict[Path, set[str]] = {}
     unknown: set[Path] = set()
     patched = {config_file for _config, config_file in configs}
-    for config, config_file in configs:
-        config_suffixes, reached = _suffixes_reached(rewrite, config_file)
-        # the rewrite patches only `configs`: a project the config references, which the
-        # indexer builds under its own options, resolves a linked package itself
-        left = not paths or not rewrite.follows(config_file) or bool(reached - patched)
+    # each of `configs`, and each config a reference of one reaches, which the indexer
+    # builds under its own options and the rewrite patches only where it is one of them
+    todo, visited = list(configs), set[Path]()
+    while todo:
+        config, config_file = todo.pop(0)
+        if config_file in visited:
+            continue
+        visited.add(config_file)
+        own = rewrite.module_suffixes(config_file)
+        todo += [(ref.parent, ref) for ref in _references(config_file)]
+        # a config the rewrite cannot read it leaves as it is (`module_suffixes`)
+        left = not paths or config_file not in patched or own is None
         for pkg in rewrite.received(config, seen):
             if pkg[1] not in real:  # a stub exports nothing
                 continue
             through = _linked(root, config, pkg[0], pkg[1])
-            if not (paths or through):
+            if left and not through:
                 continue
             aliased[pkg[1]] = pkg
-            if left and through:
+            if left:
                 linked[pkg[1]] = pkg
-            suffixes.setdefault(pkg[1], {""}).update(config_suffixes or ())
-            if config_suffixes is None:
+            suffixes.setdefault(pkg[1], {""}).update(own or ())
+            if own is None:
                 unknown.add(pkg[1])
     if relinked and aliased:
         read = _ReadPaths()
@@ -2257,27 +2264,15 @@ def sources_moved(
     return False
 
 
-def _suffixes_reached(rewrite: Any, config: Path) -> tuple[set[str] | None, set[Path]]:
-    """The `moduleSuffixes` of the config `config` and of each config its `references`
-    reach (`_referenced_configs`), as the indexer compiles each referenced project under
-    its own options (`_walk_references`), by `scip_ts_paths.module_suffixes` of the module
-    `rewrite`, None where those of one are unknown, as of one it cannot read; and the
-    configs other than `config` the references reach, as far as the walk read them."""
-    found: set[str] = set()
-    todo, seen = [config], set[Path]()
-    while todo:
-        if (path := todo.pop()) in seen:
-            continue
-        seen.add(path)
-        if (read := rewrite.module_suffixes(path)) is None:
-            return None, seen - {config}
-        found.update(read)
-        if path.is_file():
-            try:
-                todo += _referenced_configs(path, load_tsconfig(path))
-            except (OSError, ValueError):
-                return None, seen - {config}
-    return found, seen - {config}
+def _references(config: Path) -> list[Path]:
+    """The configs the `references` of the config file `config` name
+    (`_referenced_configs`); none where it does not exist or cannot be read."""
+    if not config.is_file():
+        return []
+    try:
+        return _referenced_configs(config, load_tsconfig(config))
+    except (OSError, ValueError):
+        return []
 
 
 # the extensions the compiler reads off a file's name to put a module suffix before

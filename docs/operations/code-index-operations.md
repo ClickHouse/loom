@@ -1014,14 +1014,16 @@ memory the workers process has. The full index of such a tree takes about an hou
   below the source root a pattern target's entries lie in. A subpath import of a package
   with no `exports` names no entry. The rewrite leaves a config whose `extends` chain it
   cannot follow as it is, and patches no project a config references unless it patches
-  that project's config too, so a package such a config or project reaches through such a
-  link counts as it does without the rewrite. With the rewrite or without it, the compiler tries each
-  `moduleSuffixes` entry of the config that takes the package, or of a config its
-  `references` reach, on each of those names and on the file an alias names,
-  `src/index.native.ts` before `src/index.ts` under `.native`, so a file of such a name
-  counts too; where one of those configs or its `extends` chain cannot be read, the
-  suffixes are unknown, and where the compiler resolves the package itself, any module the
-  window adds or deletes in it counts. A window that adds or deletes only files no export reaches, or under the
+  that project's config too, while the indexer builds such a project under its own
+  options, so a package such a config or project reaches through a link from its own
+  directory counts as it does without the rewrite. With the rewrite or without it, the
+  compiler tries each `moduleSuffixes` entry of the config that takes the package on each
+  of those names and on the file an alias names, `src/index.native.ts` before
+  `src/index.ts` under `.native`, so a file of such a name counts too; where a config or
+  its `extends` chain cannot be read, or the chain reaches a package whose `package.json`
+  can name another config (`exports`, `tsconfig`), the suffixes are unknown, and where the
+  compiler resolves the package itself, any module the window adds or deletes in it
+  counts. A window that adds or deletes only files no export reaches, or under the
   rewrite reaches after the file it takes, converts the files it changed. Such a rebuild lists as deleted each tracked file it no longer
   compiles (one a tsconfig's `files` or `include` stopped naming), so its compiler rows
   are retired before the watermark moves: with no member list any such file, and under an umbrella

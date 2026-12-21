@@ -3897,10 +3897,12 @@ def test_a_module_suffix_goes_between_a_name_and_the_extension_the_compiler_read
     ]
 
 
-def _suffixed_workspace(root: Path, lib: dict[str, Any], app: dict[str, dict[str, Any]]) -> None:
+def _suffixed_workspace(
+    root: Path, lib: dict[str, Any], app: dict[str, dict[str, Any]], linked_in: str = "."
+) -> None:
     """`@x/lib`, whose manifest holds `lib`, with `src/import.ts`, `src/index.ts` and a link
     `src/a.ts`, and `@x/app`, whose configs `app` names, linked to it through the
-    workspace's `node_modules/@x/lib`."""
+    `node_modules/@x/lib` of the directory `linked_in`, the workspace's by default."""
     _write(root, "packages/lib/package.json", json.dumps({"name": "@x/lib", **lib}))
     for name in ("import.ts", "index.ts", "a.ts"):
         _write(root, f"packages/lib/src/{name}", "export const b = 1;\n")
@@ -3908,8 +3910,9 @@ def _suffixed_workspace(root: Path, lib: dict[str, Any], app: dict[str, dict[str
     for name, config in app.items():
         _write(root, f"packages/app/{name}", json.dumps(config))
     _write(root, ".gitignore", "node_modules/\n")
-    (root / "node_modules/@x").mkdir(parents=True)
-    (root / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    (root / linked_in / "node_modules/@x").mkdir(parents=True, exist_ok=True)
+    lib_dir = os.path.relpath(root / "packages/lib", root / linked_in / "node_modules/@x")
+    (root / linked_in / "node_modules/@x/lib").symlink_to(lib_dir)
 
 
 _NATIVE = {"moduleResolution": "Node16", "module": "Node16", "moduleSuffixes": [".native", ""]}
@@ -3946,3 +3949,56 @@ def test_sources_moved_under_the_rewrite_tries_the_suffixes_of_the_projects_it_l
         _write(tmp_path, changed[0], "export const b = 2;\n")
     _commit(tmp_path, "head")
     assert _MOD.sources_moved(tmp_path, base, changed, [], [], paths=True) is True
+
+
+def _config_package(root: Path) -> None:
+    """`@x/config`, installed, whose `exports` sends `./base` to a file TypeScript reads and
+    the walk does not find by its path."""
+    _write(
+        root,
+        "node_modules/@x/config/package.json",
+        json.dumps({"name": "@x/config", "exports": {"./base": "./configs/base.json"}}),
+    )
+    _write(root, "node_modules/@x/config/configs/base.json", json.dumps({"compilerOptions": {}}))
+
+
+@pytest.mark.parametrize(
+    ("case", "rewrite"),
+    [("unknown-reference", True), ("elsewhere", False), ("elsewhere", True)],
+    ids=["unknown-reference", "elsewhere-linked", "elsewhere-rewrite"],
+)
+def test_sources_moved_reads_each_project_a_reference_reaches_under_its_own_options(
+    tmp_path: Path, case: str, rewrite: bool
+) -> None:
+    """`app`, patched by the rewrite, sets `.native` and references `other`, whose suffixes
+    the check cannot read: `app`'s own still apply to the alias `src/index.ts` it takes
+    for the export `./src/index.js`. `apps/web`
+    references `tools/ui`, which no member names, sets `.native` and links `@x/lib` from
+    its own `node_modules`: the indexer builds it under its own options, so it resolves
+    `@x/lib` itself, by the `require` export, with no alias. Adding
+    `src/index.native.ts` moves the import either way."""
+    conditions = {"exports": {".": {"import": "./src/import.js", "require": "./src/index.js"}}}
+    _config_package(tmp_path)
+    if case == "unknown-reference":
+        app = {"compilerOptions": _NATIVE, "references": [{"path": "../other"}]}
+        configs = {"tsconfig.json": {**app, "include": ["src"]}}
+        index = {"exports": {".": "./src/index.js"}}
+        _suffixed_workspace(tmp_path, index, configs, linked_in="packages/app")
+        _write(tmp_path, "packages/other/package.json", json.dumps({"name": "@x/other"}))
+        other = {"extends": "@x/config/base", "include": ["src"]}
+        _write(tmp_path, "packages/other/tsconfig.json", json.dumps(other))
+        projects = ["packages/app", "packages/lib", "packages/other"]
+    else:
+        _suffixed_workspace(tmp_path, conditions, {}, linked_in="tools/ui")
+        web = {"files": [], "references": [{"path": "../../tools/ui"}]}
+        _write(tmp_path, "apps/web/tsconfig.json", json.dumps(web))
+        _write(tmp_path, "apps/web/package.json", json.dumps({"name": "@x/web"}))
+        ui = {"compilerOptions": _NATIVE, "include": ["src"]}
+        _write(tmp_path, "tools/ui/tsconfig.json", json.dumps(ui))
+        _write(tmp_path, "tools/ui/package.json", json.dumps({"name": "@x/ui"}))
+        projects = ["apps/web", "packages/lib"]
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/src/index.native.ts", "export const b = 2;\n")
+    _commit(tmp_path, "head")
+    added = ["packages/lib/src/index.native.ts"]
+    assert _MOD.sources_moved(tmp_path, base, added, [], projects, paths=rewrite) is True
