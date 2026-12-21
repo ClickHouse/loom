@@ -84,6 +84,9 @@ class _Store:
     async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
         return [(path, "", "") for path in self.live]
 
+    async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
+        return 10, 10  # every chunk embedded
+
 
 @pytest.mark.parametrize("held", ["", "model calls are held"])
 @pytest.mark.asyncio
@@ -113,6 +116,9 @@ async def test_a_targeted_batch_attests_only_to_completed_tombstones(monkeypatch
     assert await run.batch(["a.py", "unread.py"]) == held
     expected = set() if held else {RetiredRow("a.py", "code_files", "", "", "", 7)}
     assert repo.repair_evidence == expected
+
+
+_BACKFILL_PATHS = code_backfill._backfill_paths  # before `_harness` stubs it
 
 
 def _harness(
@@ -421,6 +427,48 @@ def test_a_first_index_the_run_leaves_unfinished_is_pinned_at_its_commit(
     plan["fail_batch"] = None
     assert _backfill() == 0
     assert store.state["backfill_head:index"] == ""
+
+
+@pytest.mark.parametrize(("stage", "settled"), [("indexing", "ready"), ("error", "error")])
+def test_a_run_that_finishes_the_worker_s_first_index_moves_its_stage_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, stage: str, settled: str
+) -> None:
+    """The worker's first index stopped in its edge pass at the commit the run resumes:
+    the run's watermark ends it, so its `indexing` stage settles from the coverage, and
+    a stage the worker's index does not write is left to its writer."""
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    store.state |= {
+        "backfill_cursor:index": "450",
+        "backfill_head:index": "f" * 40,
+        "backfill_edges_owed:index": "first-index:120:5:0:0:",
+        "bootstrap_stage": stage,
+    }
+    assert _backfill() == 0
+    assert plan["batches"] == [] and plan["edges"] == 1
+    assert store.state["git_head"] == "f" * 40
+    assert store.state["bootstrap_stage"] == settled
+
+
+def test_a_sample_cut_in_its_edge_pass_leaves_a_cursor_a_full_run_resumes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """A full run takes headers first: a sample is cut from that order, so the file its
+    cursor counts is the one the full run would have indexed first."""
+    store, plan = _harness(monkeypatch, tmp_path, [])
+    monkeypatch.setattr(code_backfill, "_backfill_paths", _BACKFILL_PATHS)
+
+    async def _tree(*_a: object) -> tuple[list[str], list[str]]:
+        return ["a.cpp", "z.h"], ["a.cpp", "z.h"]
+
+    monkeypatch.setattr(code_backfill, "_tree_paths_with_coverage", _tree)
+    plan["fail_edges"] = True
+    with pytest.raises(_Interrupted):
+        _backfill(limit=1)
+    assert store.state["backfill_cursor:index"] == "1"
+    plan["fail_edges"] = False
+    assert _backfill() == 0
+    assert plan["batches"] == ["z.h", "a.cpp"]
+    assert store.state["git_head"] == "f" * 40
 
 
 def test_a_file_that_fails_in_the_edge_pass_does_not_keep_the_pass_owed(

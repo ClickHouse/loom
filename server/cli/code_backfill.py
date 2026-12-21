@@ -590,7 +590,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # leaves `embedding`, which the worker finishes for a registry entry and a rerun
         # of the full backfill settles for a configured one.
         embedding = not sample and await enter_embedding(
-            repo, org, ns, configured=cfg.source == "config"
+            repo, org, ns, configured=cfg.source == "config", first=first_watermark
         )
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
         await repo.set_state(org, ns, HEAD_KEY, "")
@@ -816,9 +816,12 @@ async def _backfill_paths(
         print(f"repair mode: {len(paths)} files that can state a contract fact at the tip")
     else:
         paths, tree = await _tree_paths_with_coverage(cfg.git_dir, head, prefixes)
+    # A sample is cut from the ordered list, so its cursor counts the files a full run
+    # and the worker take first.
+    paths = headers_first(paths)
     if args.limit:
         paths, tree = paths[: args.limit], None
-    return headers_first(paths), tree
+    return paths, tree
 
 
 def _edge_pass(
