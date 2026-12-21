@@ -53,7 +53,7 @@ Each code ref of an accepted term is followed through its repository's trunk as 
 | `renamed`    | renamed      | the definition is found under another name; `now` names it                                                                                  |
 | `changed`    | changed      | the definition changed materially; `change` is `signature`, `members` or `columns`                                                          |
 | `missing`    | missing      | the file or the definition was removed                                                                                                      |
-| `unresolved` | not resolved | the code could not be found at the ref's first check; only an admin is told, everyone else reads `current`                                  |
+| `unresolved` | not resolved | a check, the first or a later one, could not tell where the code is; only an admin is told, everyone else reads `current`                   |
 
 A term with a ref that reads renamed, changed or missing is possibly stale (`possibly_stale: true`) and waits in the namespace's [worklist](namespaces-and-sharing.md#the-worklist) under the kind `stale_term`, which its admins list. A stale ref carries what changed: `commit`, the commit of its newest change; `signature_before` and `signature_now`, the declaration's head at the baseline and now; and for a members or columns change, `members_before` and `members_now`, the line naming each member or column (at most 30 each). `stale_hidden: true` says a stale ref is in a repository you cannot read, and nothing else of it.
 

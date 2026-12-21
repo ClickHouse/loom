@@ -145,6 +145,12 @@ def clean(text: str, language: str) -> str:
     return _folded(_uncommented(text, language))
 
 
+def clean_lines(text: str, language: str) -> list[str]:
+    """`text`'s lines, each as `clean` gives it: comments are removed from the whole text
+    first, so a line inside a block comment that opened on an earlier line is blank."""
+    return [_folded(line) for line in _uncommented(text, language).split("\n")]
+
+
 # a line that starts with one is an attribute or an annotation: `[HttpGet]`, `@Override`,
 # `#[Route('/x')]`
 _ANNOTATIONS = ("[", "@", "#[")

@@ -407,7 +407,11 @@ async def reconcile(result: RefsReconcileResult, *, until: float) -> None:
     refused = await org_registry.work_refused()
     if refused is None:
         return
-    await _retired(result, refused)
+    try:
+        await _retired(result, refused)
+    except Exception as e:  # noqa: BLE001 — a failed retirement sweep never stops the namespace reconcile
+        log.warning("ontology refs reconcile: the retirement sweep failed: %s", type(e).__name__)
+        result.errors.append(f"retired repositories: {type(e).__name__}")
     namespaces = set(await ontology_store.vocabulary_namespaces()) | set(
         await store.live_namespaces()
     )
@@ -439,15 +443,17 @@ async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
         return
     await refresh_db_repos(force=True)
     for org, cns in unconfigured:
-        if not retired_code_namespace(org, cns) or await erasing.being_erased(org, cns):
+        if not retired_code_namespace(org, cns):
             continue
         try:
             async with leases.cluster_lease(
                 lease_name(org, cns), ttl_s=WRITER_LEASE_TTL_S, wait_s=0
             ):
+                if await erasing.being_erased(org, cns):
+                    continue
                 await store.delete_code_namespace(org, cns)
                 await forget_owed(org, [cns])
-        except leases.LeaseBusy:
+        except (leases.LeaseBusy, leases.LeaseUnavailable):
             result.busy += 1
             continue
         result.retired_repositories += 1

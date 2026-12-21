@@ -332,9 +332,9 @@ class _OntologyRef(BaseModel):
     ref: str
     # The same ref in id form, '<repo_id>:<path>[#<Symbol>]', as code_refs_declared holds it.
     declared: str
-    # current | renamed | changed | missing | unresolved (the code could not be found when
-    # the ref was first checked; served to admins only, others read current) | pending
-    # (not checked yet).
+    # current | renamed | changed | missing | unresolved (a check, the first or a later
+    # one, could not tell where the code is; served to admins only, others read current) |
+    # pending (not checked yet).
     state: Literal["pending", "current", "renamed", "changed", "missing", "unresolved"]
     # Where the code is now when it moved or was renamed, in the same form; "" otherwise.
     now: str = ""

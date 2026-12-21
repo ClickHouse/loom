@@ -312,6 +312,54 @@ async def test_only_a_retired_repositorys_rows_are_deleted(
     assert result.retired_repositories == 1
 
 
+async def test_an_unanswered_lease_or_an_erasure_under_it_deletes_nothing(
+    plane: dict[str, Any],
+    table: RefsTable,
+    leases: Leases,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    table.put(row(A, code_namespace="code-erasing"), row(B, code_namespace="code-unanswered"))
+    plane["listed"] = [(ORG, "code-erasing"), (ORG, "code-unanswered")]
+    plane["retired"] = {"code-erasing", "code-unanswered"}
+    leases.unavailable.add(refs.lease_name(ORG, "code-unanswered"))
+    asked: list[str] = []
+
+    async def being_erased(_org: str, cns: str) -> bool:
+        asked.append(cns)
+        return cns == "code-erasing"
+
+    monkeypatch.setattr(refs.erasing, "being_erased", being_erased)
+    result = refs.RefsReconcileResult()
+    await refs._retired(result, [])
+    assert len(table.final()) == 2
+    assert (result.busy, result.retired_repositories, plane["forgot"]) == (1, 0, [])
+    # the erasure is checked once its lease is held, as every other writer checks it
+    assert (leases.taken, asked) == ([refs.lease_name(ORG, "code-erasing")], ["code-erasing"])
+
+
+async def test_a_failed_retirement_sweep_still_reconciles_every_namespace(
+    plane: dict[str, Any],
+    table: RefsTable,
+    entries: Entries,
+    leases: Leases,
+    resolved: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import repo_registry
+
+    async def unread(**_: Any) -> list[Any]:
+        raise RuntimeError("the registry did not answer")
+
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", unread)
+    plane["listed"] = [(ORG, "code-gone")]
+    entries.put([A])
+    result = refs.RefsReconcileResult()
+    await refs.reconcile(result, until=time.monotonic() + 60)
+    assert result.errors == ["retired repositories: RuntimeError"]
+    assert (result.namespaces, result.inserted) == (1, 1)
+    assert [r["declared"] for r in table.live()] == [A]
+
+
 async def test_nothing_is_deleted_while_the_registry_is_unread(
     plane: dict[str, Any], table: RefsTable, monkeypatch: pytest.MonkeyPatch
 ) -> None:

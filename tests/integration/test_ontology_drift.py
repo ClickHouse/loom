@@ -2,13 +2,15 @@
 register writes the rows and the follow baselines them; a signature change flags the
 entry Changed, which the worklist lists and an admin confirms at the commit they read; a
 body edit stays quiet; a rename reads Renamed, a removed file Missing; a retire and a
-restore keep the flag; and the erasure of the repository's code namespace deletes the
-rows, the copied code text with them."""
+restore keep the flag; and the repository's removal, whose erasure saga deletes the rows
+of its code namespace, the copied code text with them."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
+import json
 import shutil
 import sys
 import uuid
@@ -331,9 +333,10 @@ async def test_the_two_step_reads_answer_what_a_final_read_answers(
 
 
 async def test_a_retired_repository_leaves_no_code_text(indexed: _Repo, ch_client: Any) -> None:
+    from server.code.api.models_repos import CodeRepoRemoveInput
+    from server.code.app import repo_admin
     from server.code.domain.index.repos import set_registry_repos
-    from server.erasure.app import saga_steps
-    from server.erasure.store import census
+    from server.erasure.store import ledger
 
     await _register(indexed, ["models/customer.py#Customer.save"])
     await indexed.follow()
@@ -347,10 +350,21 @@ async def test_a_retired_repository_leaves_no_code_text(indexed: _Repo, ch_clien
         return int(result.result_rows[0][0])
 
     assert count() > 0
-    assert await saga_steps._step_purge_ontology_code_refs_by_ns(ORG, indexed.trunk) > 0
+    # the maintainer's removal, which starts the erasure saga of the code namespace
+    remove = CodeRepoRemoveInput(org=ORG, namespace=indexed.trunk, confirm=indexed.trunk)
+    with _admin(indexed.ns, indexed.trunk):
+        out = await repo_admin.handle_code_repo_remove(remove)
+    status: dict[str, Any] | None = None
+    for _ in range(600):
+        status = await ledger.fetch_request_status(out.erasure_id)
+        if status is not None and status["status"] in ("completed", "failed"):
+            break
+        await asyncio.sleep(0.1)
+    assert status is not None and status["status"] == "completed", status
     assert count() == 0
-    residue = await census.table_residue(ORG, "namespace", indexed.trunk)
-    assert residue["loom.ontology_code_refs"] == 0
+    census = json.loads(status["census"])
+    assert census["loom.ontology_code_refs"] == 0
+    assert "loom.ontology_code_refs" not in json.loads(status["residue"] or "{}")
     # the repository is gone from the configuration: the entry keeps its ref, hidden
     set_registry_repos([], frozenset())
     entry = await _entry(indexed)

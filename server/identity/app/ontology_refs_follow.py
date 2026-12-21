@@ -276,8 +276,13 @@ class OntologyRefs:
             return material_change(r["symbol_kind"], r["def_kind"], a, b)
 
         base = _stored(r)
-        if symbol and r["prints_version"] != PRINTS_VERSION:  # printed under other rules
-            base = await self._prints_at(bc, bp, bn, r["def_kind"]) or base
+        # whether the baseline prints are under this build's rules; a row printed under
+        # other rules has its baseline printed again where `baseline_source` places it
+        current_rules = r["prints_version"] == PRINTS_VERSION
+        if symbol and not current_rules:
+            reprinted = await self._prints_at(bc, bp, bn, r["def_kind"])
+            if reprinted is not None:
+                base, current_rules = reprinted, True
         changed = link.state == "changed"
         quiet = changed and now is not None and not material(base, now)
         # a change whose code cannot be read at head is shown as a change of its head
@@ -300,6 +305,12 @@ class OntologyRefs:
             "checked_at": at,
             "checked_signature": signature,
             "change_kind": "" if quiet else kind,
+            # the baseline the decision was made against: the stored one, or the one
+            # printed again under this build's rules
+            "sig_hash": base.sig,
+            "doc_blind_hash": base.doc_blind,
+            "own_hash": base.own,
+            "members_sig_hash": base.members_sig,
             **anchor_follow.former_of(r, relinked and bool(r["path"] and r["qualified_name"])),
             **anchor_follow.baseline_moved(r, link, head),
         }
@@ -309,8 +320,11 @@ class OntologyRefs:
                 "checked_doc_blind_hash": now.doc_blind,
                 "checked_own_hash": now.own,
                 "checked_members_sig_hash": now.members_sig,
-                "prints_version": PRINTS_VERSION,
             }
+            # stamped only when every print the row keeps is under this build's rules;
+            # else the row stays owed and `settle_owed` prints it again
+            if current_rules or quiet:
+                fields["prints_version"] = PRINTS_VERSION
         if quiet:
             assert now is not None
             anchored = (link.path, link.qualified_name) == (r["anchored_path"], r["anchored_name"])

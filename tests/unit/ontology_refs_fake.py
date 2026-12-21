@@ -271,11 +271,13 @@ class _Held:
 
 
 class Leases:
-    """The refs leases: `busy` names raise LeaseBusy; every lease taken is recorded in
-    order, with whether its block released it or left it to expire."""
+    """The refs leases: `busy` names raise LeaseBusy, `unavailable` ones LeaseUnavailable
+    (the lease store did not answer); every lease taken is recorded in order, with
+    whether its block released it or left it to expire."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.busy: set[str] = set()
+        self.unavailable: set[str] = set()
         self.taken: list[str] = []
         self.released: list[str] = []
         self.expired: list[str] = []
@@ -289,6 +291,8 @@ class Leases:
         self.waits.append(float(options.get("wait_s", 0)))
         if name in self.busy:
             raise leases.LeaseBusy(name)
+        if name in self.unavailable:
+            raise leases.LeaseUnavailable("the lease store did not answer", operation=name)
         self.taken.append(name)
         held = _Held(self, name)
         try:

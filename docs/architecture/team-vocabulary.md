@@ -79,7 +79,7 @@ A read by entry or by ontology namespace (`for_entry`, `for_namespace`, `stale_r
 
 `server/identity/app/ontology_refs_follow.py` is the third subject of the follow engine, `OntologyRefs`, beside memories' links and documents' anchors ([following code](living-documents.md#following-code)). It is made per repository slice and reads the rows the engine follows, leaving out rows never baselined (a register's pending rows) and rows checked at a commit past the slice's head. Its cursors live under the `code_index_state` namespace `ontology_code_refs`, and its checked head under `ontology_refs_checked`.
 
-A pending row is baselined by the next slice (`settle_owed`): its definition is read at the commit it was resolved at (or at the head once that commit has left the mirror), its prints and member lines taken, and its state settled: `current`, `unresolved` for a symbol the index no longer resolves, `missing` for a file that is gone. A row printed under other rules (`prints_version` or `fingerprint_version` behind) is parked as unparsed, hashed again at its own checked commit, and then rechecked from there, so a rule change flags nothing by itself.
+A pending row is baselined by the next slice (`settle_owed`): its definition is read at the commit it was resolved at (or at the head once that commit has left the mirror), its prints and member lines taken, and its state settled: `current`, `unresolved` for a symbol the index no longer resolves, `missing` for a file that is gone. A row hashed under other rules (`prints_version` or `fingerprint_version` behind) is hashed again at its baseline commit, keeping its checked commit; one the follow meets first has its baseline printed again there before the change is judged, and keeps that baseline. A row of another `fingerprint_version` is parked as unparsed until it is hashed again, and the retry then rechecks it from its checked commit, so a rule change flags nothing by itself.
 
 ### The quiet-change rule
 
@@ -99,7 +99,7 @@ The prints come from the engine's tree-sitter parse where the path's language ha
 
 ## The worker
 
-Two registry rows run `server/identity/workers/ontology_refs.py`, sharded as the code index is, both off with `LOOM_ONTOLOGY_CODE_REFS_ENABLED`:
+Two registry rows run `server/identity/workers/ontology_refs.py`, both off with `LOOM_ONTOLOGY_CODE_REFS_ENABLED`. The follow row is sharded as the code index is; the reconcile row is not, and runs with the leader:
 
 - **`ontology_code_refs`**, the follow leg (`ontology_refs_pass.follow_all`), every `LOOM_ONTOLOGY_CODE_REFS_INTERVAL_SECONDS` (60) for at most `LOOM_ONTOLOGY_CODE_REFS_MAX_PASS_SECONDS` (120). It lists the code namespaces that hold a live row or an owed item (two `DISTINCT` reads; an empty table costs those two statements and nothing else), keeps the configured ones this process owns and whose org it may serve, and starts one repository further on at each pass, so a budget that serves one repository a pass serves each in turn. A code namespace is also followed at once after the ingest of a commit (`follow_repository`).
 - **`ontology_code_refs_reconcile`**, the reconcile leg (`ontology_refs.reconcile`), every `LOOM_ONTOLOGY_CODE_REFS_RECONCILE_INTERVAL_SECONDS` (3600), until 0.9 of 300 seconds.
@@ -139,6 +139,8 @@ Every statement of the registry reads and writes one `(org, namespace)`; the ref
 ## Identity and provenance
 
 An entry is namespace configuration, written by an admin: the row carries `org`, `namespace` and the writer (`created_by`), as the relation registry's rows do, and no agent, user or session. The census classifies the table as holding no memory content: a usage note and a code ref are an admin's declaration, not something a memory write or an agent said.
+
+A row of `loom.ontology_code_refs` carries the identity tuple of the declaration it follows: `org`, the vocabulary's `namespace`, `agent`, `user_id` and `session_id` as `-` (an admin's declaration has none), and `actor`, the subject whose register declared the ref (the reconcile pass writes its own actor for a row it adds). `source_class` does not apply: it classifies memory content, and this table, like `loom.namespace_ontology` and `loom.document_anchors`, holds none. It copies code text from the index (declaration heads and member lines), which is why the erasure of the repository's code namespace deletes it.
 
 ## Audit
 

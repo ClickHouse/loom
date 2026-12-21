@@ -409,6 +409,84 @@ async def test_a_prints_version_bump_rehashes_without_a_flag(table: RefsTable, r
     assert (result.rehashed, result.flagged) == (1, 0)
 
 
+def _baseline_prints(row: dict[str, Any]) -> tuple[str, ...]:
+    return tuple(row[k] for k in ("sig_hash", "doc_blind_hash", "own_hash", "members_sig_hash"))
+
+
+async def _printed_at(commit: str, path: str, name: str, def_kind: str) -> tuple[str, ...]:
+    """The prints of `name` at `commit` under this build's rules, as the follow takes them."""
+    subject = OntologyRefs(ORG, CNS, commit, _files(), RefsResult())
+    prints = await subject._prints_at(commit, path, name, def_kind)
+    assert prints is not None
+    return (prints.sig, prints.doc_blind, prints.own, prints.members_sig)
+
+
+async def test_a_move_keeps_the_baseline_it_printed_again_under_this_builds_rules(
+    table: RefsTable, repo: _Repo
+) -> None:
+    c0 = repo.commit({"a.py": ACCOUNT})
+    row = await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    # printed under older rules, which had no members print
+    table.put(ref_row(row, prints_version=0, members_sig_hash="", checked_members_sig_hash=""))
+    # the class moves down its file unchanged: the follow meets it as a move, before any
+    # settle of owed rows prints it again
+    c1 = repo.commit({"a.py": "X = 1\n\n\n" + ACCOUNT})
+    moved, _ = await _followed(table, c0, c1)
+    assert moved["start_line"] != row["start_line"]
+    assert moved["prints_version"] == PRINTS_VERSION
+    expected = await _printed_at(c0, "a.py", row["qualified_name"], "container")
+    assert _baseline_prints(moved) == expected
+    assert moved["members_sig_hash"] != ""
+    # a method body edit after it is read against that baseline: quiet
+    c2 = repo.commit({"a.py": "X = 1\n\n\n" + ACCOUNT.replace("return True", "return 1")})
+    edited, result = await _followed(table, c1, c2)
+    assert (edited["shown_state"], result.quiet, result.flagged) == ("current", 1, 0)
+
+
+async def test_a_change_keeps_the_baseline_it_printed_again_under_this_builds_rules(
+    table: RefsTable, repo: _Repo
+) -> None:
+    c0 = repo.commit({"a.py": ACCOUNT})
+    row = await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    table.put(ref_row(row, prints_version=0, members_sig_hash="", checked_members_sig_hash=""))
+    c1 = repo.commit({"a.py": ACCOUNT.replace("class Account:", "class Account(Base):")})
+    changed, _ = await _followed(table, c0, c1)
+    assert (changed["shown_state"], changed["change_kind"]) == ("changed", "signature")
+    assert changed["prints_version"] == PRINTS_VERSION
+    expected = await _printed_at(c0, "a.py", row["qualified_name"], "container")
+    assert _baseline_prints(changed) == expected
+
+
+async def test_a_raced_move_writes_nothing_over_the_newer_version(
+    table: RefsTable, repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c0 = repo.commit({"a.py": ACCOUNT})
+    await _baselined(table, c0, "a.py", "close", kind="function", def_kind="leaf")
+    c1 = repo.commit({"a.py": ACCOUNT.replace("def close(self)", "def close(self, now)")})
+    result = RefsResult()
+    files = _files()
+    subject = OntologyRefs(ORG, CNS, c1, files, result)
+    current = subject.current
+    kept: list[Any] = []
+
+    async def raced(org: str, moves: Any) -> Any:
+        # a confirm lands between the follow's read and its write
+        (read,) = table.live()
+        table.put(ref_row(read, confirmed_by="admin@x", confirmed_note="still holds"))
+        kept.extend(await current(org, moves))
+        return kept
+
+    monkeypatch.setattr(subject, "current", raced)
+    assert await anchor_follow.follow_to(subject, ORG, CNS, c0, c1, files, result)
+    (row,) = table.live()
+    assert kept == []
+    assert (row["confirmed_by"], row["shown_state"], row["checked_commit"]) == (
+        "admin@x",
+        "current",
+        c0,
+    )
+
+
 async def test_a_rehash_that_lands_changed_takes_its_checked_commit(
     table: RefsTable, repo: _Repo
 ) -> None:

@@ -120,6 +120,13 @@ def test_direct_members_without_a_grammar_are_children_heads_or_own_lines() -> N
         "string id = 1;",
         "int64 balance = 2;",
     ]
+    # a block comment over several lines, a commented-out field among them, names nothing
+    commented = [*text[:3], "  /* retired:", "  int32 legacy = 3;", "  */", *text[3:]]
+    whole = Definition("a.proto", "Customer", "Customer", start_line=1, end_line=8)
+    assert d.direct_members(whole, [whole], commented, "proto") == [
+        "string id = 1;",
+        "int64 balance = 2;",
+    ]
     long = "x" * 200
     child = Definition("a.proto", "Customer.id", "id", start_line=3, end_line=3)
     assert d.direct_members(message, [message, child], [*text[:2], long, *text[3:]], "proto") == [

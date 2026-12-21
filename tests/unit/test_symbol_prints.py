@@ -18,7 +18,13 @@ from server.code.app.memory_links import file_at
 from server.code.domain.anchor import language
 from server.code.domain.anchor_state import fingerprint
 from server.code.domain.extract.lang_detect import LANG_BY_EXTENSION
-from server.code.domain.symbol_prints import PRINTS_VERSION, Prints, clean, symbol_prints
+from server.code.domain.symbol_prints import (
+    PRINTS_VERSION,
+    Prints,
+    clean,
+    clean_lines,
+    symbol_prints,
+)
 
 _SQL = "CREATE TABLE orders (\n  id INT, -- the key\n  total DECIMAL(10,2)\n);\n"
 _PROTO = (
@@ -289,6 +295,11 @@ def test_a_table_and_its_statement_are_not_each_others_children() -> None:
 )
 def test_clean_drops_comments_and_keeps_strings(text: str, lang: str, cleaned: str) -> None:
     assert clean(text, lang) == cleaned
+
+
+def test_clean_lines_blanks_each_line_a_block_comment_spans() -> None:
+    text = "a = 1; /* b\n c = 2;\n */ d = 3; // e\n'/* f'"
+    assert clean_lines(text, "csharp") == ["a = 1;", "", "d = 3;", "'/* f'"]
 
 
 def test_has_grammar_is_true_for_exactly_the_tree_sitter_languages() -> None:

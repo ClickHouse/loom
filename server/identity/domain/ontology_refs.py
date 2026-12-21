@@ -15,7 +15,7 @@ from typing import Any, Final
 
 from server.code.domain.anchor import Definition, bare_name
 from server.code.domain.declaration import has_grammar
-from server.code.domain.symbol_prints import Prints, clean, direct_children
+from server.code.domain.symbol_prints import Prints, clean, clean_lines, direct_children
 
 # The constant print of a file ref: a file ref follows its file's place, never its text.
 FILE_REF_PRINT: Final = "file"
@@ -130,8 +130,9 @@ def direct_members(
     elif children := direct_children(d, defs):
         found = [clean(lines[c.start_line - 1], language) for c in children]
     else:
-        # the lines after its head; a closing brace names nothing and is dropped below
-        found = [clean(line, language) for line in lines[d.start_line : d.end_line]]
+        # the lines after its head, comments removed from its whole text (a block comment
+        # spans lines); a closing brace names nothing and is dropped below
+        found = clean_lines("\n".join(lines[d.start_line - 1 : d.end_line]), language)[1:]
     shown = [line.strip()[:MEMBER_CHARS] for line in found]
     return [line for line in shown if any(ch.isalnum() for ch in line)][:MEMBERS_MAX]
 
