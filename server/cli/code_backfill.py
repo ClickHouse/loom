@@ -165,7 +165,7 @@ class _Run:
     edges: dict[str, int] = field(default_factory=edge_counters)
     # Whether this process read the head's ignore file and `.gitattributes` into `denylist`
     rules_read: bool = True
-    # `abandoned_slice` as the run opened: while set, `batch` reads sequentially
+    # `abandoned_slice` as the run opened: the commits a full run settles (`_clear_abandoned`)
     abandoned: str = ""
 
     @classmethod
@@ -658,8 +658,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         await publish_tree(repo, cfg, head)
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
         if not sample:
-            why = unread or _rules_unread(second or {})
-            await _clear_abandoned(repo, org, ns, head, why)
+            await _clear_abandoned(run, unread or _rules_unread(second or {}))
         await record_backfill_stamps(repo, org, ns)
         if embedding:
             await settle_embedding_stage(repo, org, ns)
@@ -779,17 +778,25 @@ def _rules_unread(counters: dict[str, int]) -> str:
     return ""
 
 
-async def _clear_abandoned(repo: Any, org: str, ns: str, head: str, unread: str) -> None:
-    """Clear `abandoned_slice` after a full run that read every file at `head` and retired
-    every gone one (`unread` empty): no row a commit that left the branch wrote is live.
-    Otherwise the row stays, said on stderr, until the ingest pass at `head` reads those
-    commits' paths again (`ingest_pass._settle_abandoned`) or such a run."""
+async def _clear_abandoned(run: _Run, unread: str) -> None:
+    """Take the commits `abandoned_slice` held as a full run opened out of the row, once the
+    run read every file at its head and retired every gone one (`unread` empty): no row they
+    wrote is live. A commit that left the branch since stays, as it may have written a file
+    after the run read it. What stays is said on stderr and waits for the ingest pass at the
+    head to read those commits' paths again (`ingest_pass._settle_abandoned`) or for a run
+    that can clear it."""
     from server.code.app.index.pass_stream import ABANDONED_KEY
+    from server.core.ch import own_write_reads
 
-    if not unread:
-        await repo.set_state(org, ns, ABANDONED_KEY, "")
-    elif await repo.get_state(org, ns, ABANDONED_KEY):
-        print(f"abandoned_slice kept at {head[:12]}: {unread}", file=sys.stderr)
+    with own_write_reads():
+        row = str(await run.repo.get_state(run.org, run.ns, ABANDONED_KEY) or "")
+    settled: set[str] = set() if unread else set(run.abandoned.split(";"))
+    left = ";".join(c for c in row.split(";") if c not in settled)
+    if left != row:
+        await run.repo.set_state(run.org, run.ns, ABANDONED_KEY, left)
+    if left:
+        why = unread or "a commit left the branch while the run indexed"
+        print(f"abandoned_slice kept at {run.head[:12]}: {why}", file=sys.stderr)
 
 
 def lane_languages(text: str) -> tuple[str, ...]:

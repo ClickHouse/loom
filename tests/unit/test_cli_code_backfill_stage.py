@@ -696,3 +696,24 @@ def test_a_backfill_s_batches_read_sequentially_while_a_commit_waits_to_be_settl
     assert _backfill() == 0
     assert fresh == [bool(abandoned)]
     assert store.state["abandoned_slice"] == ""
+
+
+def test_a_full_backfill_keeps_a_commit_that_leaves_the_branch_while_it_indexes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The ingest worker runs beside a backfill. A commit that left the branch after the run
+    read a file may have written that file since: the run clears the commits it started
+    with and leaves this one to the ingest pass."""
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py"])
+    later = f"{'f' * 40}..{'c' * 40}:1"
+
+    async def batch(*_a: Any, **_k: Any) -> str:
+        store.state["abandoned_slice"] = f"{later};{_ABANDONED}"
+        return ""
+
+    monkeypatch.setattr(code_backfill, "_held_batch", batch)
+    store.state.update({"git_head": "e" * 40, "abandoned_slice": _ABANDONED})
+    _coverage(store, embeddable=0, embedded=0)
+    assert _backfill() == 0
+    assert store.state["abandoned_slice"] == later
+    assert "a commit left the branch while the run indexed" in capsys.readouterr().err
