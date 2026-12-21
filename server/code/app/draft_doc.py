@@ -127,7 +127,8 @@ class _Call:
     cost_usd: float = 0.0  # model spend, a refused write's too
     across: AsOfAcross | None = None  # the answer's block, made across its reads of the trunk
     # whether the call read the trunk's state after its last read of the trunk's rows: a
-    # build at one head does (`at_stable_head`), and the block is then made from that read
+    # build at one head does (`at_stable_head`), and the block is then made from that read.
+    # Every read of the trunk's rows after a build clears it.
     settled: bool = False
 
     def degrade(self, code: str) -> None:

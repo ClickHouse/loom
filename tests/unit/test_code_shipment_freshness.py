@@ -448,6 +448,7 @@ async def test_a_bundle_reads_the_state_twice_built_or_kept(
     assert built.bundle is not None and reads == 2  # before, and the build's read after
     _call()
     kept = await env.acall(prefix="src/")
+    assert env.traces[-1]["args"]["cached"] is True  # a hit, not a second build
     assert kept.bundle == built.bundle and reads == 4  # before and after
 
 
