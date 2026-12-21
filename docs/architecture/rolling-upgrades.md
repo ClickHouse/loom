@@ -13251,8 +13251,8 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   each once the base build stops, reporting `bot_flags: enforced`; the base build,
   started again, refuses the read-only and strict bots' tokens 503 `bot_flags_pending`
   with a 30-second retry and the grants-only bot's code read and grant 403, and this build
-  refuses a write by the read-only bot's token the base build issues, a part that is
-  printed and not judged beside a base build that reads no bot flags
+  serves a read by the read-only bot's token the base build issues and refuses its write,
+  a part that is printed and not judged beside a base build that reads no bot flags
   (`flagged_bots_wait_for_the_fleet`, rule 600; skipped where the base build has the
   gate);
 - a report filed through this build that cites a schema check's result is served by

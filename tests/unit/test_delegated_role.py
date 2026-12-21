@@ -10,8 +10,10 @@ from typing import Any
 import pytest
 
 import server.auth.authz as authz
+from server.auth import delegation
 from server.auth.jwt import AuthInfo
 from server.core.grant_cache import GrantMap
+from server.core.listed_names import quoted_name
 from server.operations.base import Role, grant_rank
 
 ORG, NS = "acme", "tracker-acme"
@@ -187,3 +189,47 @@ def test_a_ceiling_bound_listing_shows_no_role_outside_the_ceiling(
             authz.delegated_role(auth, ORG, NS, creator=Role.WRITER, own=None, restricted=False)
             == listed
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["viewer", "writer"])
+async def test_a_ceiling_bound_tokens_member_write_is_refused_as_a_missing_namespace(
+    monkeypatch: pytest.MonkeyPatch, role: str
+) -> None:
+    """Fails when a strict bot acting for a person with no grant on a repository is told
+    to join it on a member's write where its roles name the repository at viewer: at
+    writer the same write answers as a missing namespace."""
+    _code_entry(monkeypatch, org_readable=False)
+    auth = _token(subject="ann", namespaces=(NS,), ns_roles=((NS, role),), ceiling_bound=True)
+    with pytest.raises(PermissionError) as refused:
+        await authz._check_delegated(auth, Role.WRITER, ORG, NS, None, member_write=True)
+    assert str(refused.value) == authz._denied_message(auth, ORG, NS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ceiling_bound", "named"),
+    [(False, "the account that created this token"), (True, "the account this token acts for")],
+)
+async def test_a_refusal_names_the_account_a_ceiling_bound_token_acts_for(
+    monkeypatch: pytest.MonkeyPatch, ceiling_bound: bool, named: str
+) -> None:
+    """Fails when a strict bot's call for a person, whose token that person did not create,
+    is refused in words about the account that created its token."""
+
+    async def _provisioned(*_a: Any) -> None:
+        return None
+
+    async def _inactive(*_a: Any) -> bool:
+        return False
+
+    _code_entry(monkeypatch, org_readable=False)
+    monkeypatch.setattr(authz, "_check_provisioning", _provisioned)
+    monkeypatch.setattr(delegation, "creator_account_active", _inactive)
+    auth = _token(namespaces=(NS,), ns_roles=((NS, "writer"),), ceiling_bound=ceiling_bound)
+    with pytest.raises(PermissionError) as below:
+        await authz._check_delegated(auth, Role.WRITER, ORG, NS, Role.VIEWER)
+    assert str(below.value).startswith(f"{named} holds VIEWER on ")
+    with pytest.raises(PermissionError) as inactive:
+        await authz._check_creator(auth, Role.WRITER, ORG, NS)
+    assert str(inactive.value) == f"{named} is not active in {quoted_name(ORG)}"

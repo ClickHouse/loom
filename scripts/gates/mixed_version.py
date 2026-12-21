@@ -76,9 +76,9 @@ Then it writes from each build and reads from the other, and checks:
   422 naming the bot flag gate migration, and registers each once N-1 stops, reporting
   `bot_flags: enforced`; N-1, started again on N's schema, refuses a read-only or strict
   bot's token with a 503 `bot_flags_pending` and a 30-second retry, and refuses a
-  grants-only bot's code read and grant with a 403, and N refuses a write by the token
-  N-1 issues the read-only bot (that part skipped where N-1 reads no bot flags; all of it
-  where N-1 carries the gate migration);
+  grants-only bot's code read and grant with a 403, and N serves a read by the token N-1
+  issues the read-only bot and refuses its write (that part skipped where N-1 reads no bot
+  flags; all of it where N-1 carries the gate migration);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -643,25 +643,6 @@ def mint(
     # Signed as kid `default` (the root secret), which every build verifies.
     claims = jwt.decode(raw, JWT_SECRET, algorithms=["HS256"], options={"verify_aud": False})
     return jwt.encode(claims, JWT_SECRET, algorithm="HS256", headers={"kid": "default"})
-
-
-def bot_token(server: Server, name: str, key_pem: str) -> str:
-    """The access token `server` issues bot `name` for a proof signed with its key
-    (`client_credentials`); '' when it issues none."""
-    import jwt
-
-    meta = httpx.get(f"{server.url}/.well-known/oauth-authorization-server", timeout=30)
-    now = int(time.time())
-    proof = {"iss": name, "sub": name, "aud": meta.json()["token_endpoint"], "iat": now}
-    proof |= {"exp": now + 120, "jti": uuid.uuid4().hex}
-    form = {
-        "grant_type": "client_credentials",
-        "client_id": name,
-        "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-        "client_assertion": jwt.encode(proof, key_pem, algorithm="ES256"),
-    }
-    r = httpx.post(f"{server.url}/oauth/token", data=form, timeout=CALL_TIMEOUT_S)
-    return str(r.json().get("access_token") or "") if r.status_code == 200 else ""
 
 
 def _no_such_op(refusal: AssertionError, op: str) -> bool:
@@ -1888,10 +1869,10 @@ class Scenario:
         allows. Once N-1 stops, N registers each and reports `enforced`. N-1, started again
         on N's schema, refuses the read-only and strict bots' tokens 503
         `bot_flags_pending` with a 30-second retry, and the grants-only bot's code read and
-        grant 403, and N refuses a write by the read-only bot's token N-1 issues; a base
-        build that reads no bot flags is noted for that part, not judged, since a rollback
-        to it needs those bots disabled first. A base build that carries the gate migration
-        is no such replica."""
+        grant 403, and N serves a read by the read-only bot's token N-1 issues and refuses
+        its write; a base build that reads no bot flags is noted for that part, not judged,
+        since a rollback to it needs those bots disabled first. A base build that carries
+        the gate migration is no such replica."""
         from server.auth.bot_flags import BOT_FLAGS_MIGRATION
 
         base = self.builds["N-1"]
@@ -1950,7 +1931,7 @@ class Scenario:
                 return
             self.flagged_tokens_on_the_base(base, kinds)
             if key:
-                self.read_only_token_of_the_base(base, names["read-only"], key)
+                self.read_only_token_of_the_base(names["read-only"], key)
         finally:
             for name in names.values():
                 with contextlib.suppress(AssertionError):
@@ -1992,24 +1973,29 @@ class Scenario:
             grant.status_code == 403, f"N-1 refuses a grants-only bot's grant ({grant.status_code})"
         )
 
-    def read_only_token_of_the_base(self, base: Server, name: str, key: str) -> None:
+    def read_only_token_of_the_base(self, name: str, key: str) -> None:
         """N-1 issues read-only bot `name` a token carrying the flag beside the bot's
-        registered roles; N reads every role of it at viewer, so the bot's write is
-        refused there."""
-        token = bot_token(base, name, key)
-        self.check(bool(token), "N-1 issues the read-only bot a token")
-        if not token:
-            return
-        body = {**self.ident, "memory_key": f"gate/read-only/{uuid.uuid4().hex[:6]}"}
-        r = httpx.post(
-            f"{self.new.url}/v1/memory.set",
-            json={**body, "value": "a read-only bot's write"},
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=CALL_TIMEOUT_S,
+        registered roles; N reads every role of it at viewer, so it serves the bot's read
+        and refuses its write. N-1's refusal to issue the token fails the gate."""
+        token = self.bot_token("N-1", name, key)
+
+        def post(op: str, body: dict[str, Any]) -> int:
+            return httpx.post(
+                f"{self.new.url}/v1/{op}",
+                json={**self.ident, **body},
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=CALL_TIMEOUT_S,
+            ).status_code
+
+        key_name = f"gate/read-only/{uuid.uuid4().hex[:6]}"
+        answers = (
+            post("memory.search", {"query": "gate"}),
+            post("memory.set", {"memory_key": key_name, "value": "a read-only bot's write"}),
         )
         self.check(
-            r.status_code == 403,
-            f"N refuses a write by the read-only bot's token N-1 issues ({r.status_code})",
+            answers == (200, 403),
+            f"N serves a read by the read-only bot's token N-1 issues and refuses its write "
+            f"{answers}",
         )
 
     def access_lists_wait_for_the_fleet(self) -> None:

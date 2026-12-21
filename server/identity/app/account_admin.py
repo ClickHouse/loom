@@ -589,7 +589,13 @@ def bot_from(
         )
     if not (trust or public_key_pem):
         raise ValueError("give the bot a public key or a CI trust")
-    _check_flags(platform_admin, read_only, grants_only, grants_only_max_role, acting_for)
+    _check_flags(
+        platform_admin=platform_admin,
+        read_only=read_only,
+        grants_only=grants_only,
+        max_role=grants_only_max_role,
+        acting_for=acting_for,
+    )
     jwks_uri = jwks_uri.strip()
     if jwks_uri and not (trust and jwks_uri.startswith("https://")):
         raise ValueError("a jwks_uri is the https address of a CI trust's issuer keys")
@@ -646,7 +652,7 @@ def _refuse_dropping_flags(existing: machines.Machine, bot: machines.Machine) ->
 
 
 def _check_flags(
-    platform_admin: bool, read_only: bool, grants_only: bool, max_role: str, acting_for: str
+    *, platform_admin: bool, read_only: bool, grants_only: bool, max_role: str, acting_for: str
 ) -> None:
     """A bot narrowed one way: read-only or grants-only, and no narrowing flag beside
     platform_admin, whose reach no flag of its tokens would bound."""

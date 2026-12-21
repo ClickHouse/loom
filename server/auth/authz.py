@@ -728,6 +728,15 @@ def _denied_message(auth: AuthorizationClaims, org: str, namespace: str) -> str:
     return f"principal {quoted_name(auth.subject)} cannot access {quoted_scope(org, namespace)}"
 
 
+def _creator_named(auth: AuthorizationClaims) -> str:
+    """The account a delegated token reads the live grants of, as its refusals name it. A
+    `ceiling_bound` token (a strict bot's call for a person, and the tokens that call mints)
+    was not created by that account, so it is named as the account the token acts for."""
+    if auth.ceiling_bound:
+        return "the account this token acts for"
+    return "the account that created this token"
+
+
 def _uncovered_message(auth: AuthorizationClaims, org: str, namespace: str) -> str:
     """The refusal's words where neither the claim nor a grant reaches (org, namespace)."""
     return f"{_denied_message(auth, org, namespace)} (JWT namespaces + no grant)"
@@ -925,15 +934,13 @@ async def _check_creator(
     account_org = org or auth.org
     await _check_provisioning(auth, account_org)
     if not await creator_account_active(account_org, auth.creator):
-        raise PermissionError(
-            f"the account that created this token is not active in {quoted_name(account_org)}"
-        )
+        raise PermissionError(f"{_creator_named(auth)} is not active in {quoted_name(account_org)}")
     if namespace is None and required_role.value >= Role.WRITER.value:
         best = await creator_best_grant(account_org, auth.creator)
         if best is None or best.value < required_role.value:
             raise PermissionError(
-                f"role {required_role.name} required; the account that created this token "
-                f"holds {best.name if best else 'no grant'} in {quoted_name(account_org)}"
+                f"role {required_role.name} required; {_creator_named(auth)} holds "
+                f"{best.name if best else 'no grant'} in {quoted_name(account_org)}"
             )
 
 
@@ -983,9 +990,11 @@ async def _check_delegated(
         if ceiling is None or ceiling.value < required_role.value:
             # The member rule admits a member's own write at any ceiling that reaches the
             # repository (`member_writes`), so the creator's join is the remedy where it would
-            # admit the write. The repository and grant checks only spare reads.
+            # admit the write, but for a ceiling-bound token, whose refusals carry no join
+            # hint. The repository and grant checks only spare reads.
             if (
                 member_write
+                and not auth.ceiling_bound
                 and ceiling is not None
                 and _is_code_namespace(org, namespace)
                 and await _for_wording(_grant()) is None
@@ -1024,7 +1033,7 @@ async def _check_delegated(
         )
     # The creator is a member already: raising their grant is the remedy.
     raise PermissionError(
-        f"the account that created this token holds {grant.name} on "
+        f"{_creator_named(auth)} holds {grant.name} on "
         f"{quoted_scope(org, namespace)}, which does not allow {required_role.name}. "
         f"{_RAISE_GRANT}"
     )
@@ -1729,7 +1738,7 @@ def _access_hint(auth: AuthorizationClaims, org: str, namespace: str, *, reader:
         return ""
     how = _JOIN_READER if reader else _ASK_MAINTAINERS
     if auth.creator:
-        how = f"the account that created this token can {how}"
+        how = f"{_creator_named(auth)} can {how}"
     elif reader:
         how += ", or call code.repos to see what you can join"
     return f" This is a repository namespace: {how}."

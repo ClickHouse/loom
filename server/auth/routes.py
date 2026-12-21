@@ -95,11 +95,13 @@ async def whoami(request: Request) -> dict[str, object]:
     claims (sub, org, namespaces, roles, kid, exp) and `wielded_roles`, the
     flat roles the checks count (`AuthorizationClaims.wielded_roles`): `roles`
     with a `platform_admin` the token does not wield counted as `writer`. A
-    token with `ns_roles` acts by those instead, and the answer lists them as
-    minted (namespace -> role; the gate caps each at a grant the subject holds
-    there). `saves_to`: where a call that names no namespace saves, when the
-    token records one. `delegated`: the token carries a `creator`, so it acts
-    within that account's live grants.
+    token with `ns_roles` acts by those instead, and the answer lists them
+    (namespace -> role; the gate caps each at a grant the subject holds there).
+    `roles` and `ns_roles` are listed as minted, but at viewer for a token whose
+    `bot_flags` claim sets `read_only` (`AuthorizationClaims.bot_flags`). `saves_to`:
+    where a call that names no namespace saves, when the token records one.
+    `delegated`: the token carries a `creator`, so it acts within that account's live
+    grants.
     `reads_org`: the gate admits it in its own org past the namespaces its claim names
     and its grants.
     `effective_subject` and `impersonated_by`: the subject a call sent with this
