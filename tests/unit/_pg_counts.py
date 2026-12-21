@@ -58,7 +58,7 @@ def counting(monkeypatch: pytest.MonkeyPatch) -> CountConn:
     return conn
 
 
-def on_the_gin_index(count: str, *args: Any) -> Asked:
+def on_an_index_alone(count: str, *args: Any) -> Asked:
     """What a count of a user's rows by a name they hold sends: `count` alone in a
-    transaction, under the settings that keep a user's page on the GIN index."""
-    return [("BEGIN", ()), (steps_pg._GIN_ONLY, ()), (count, args), ("COMMIT", ())]
+    transaction, under the settings that read it through an index alone."""
+    return [("BEGIN", ()), (steps_pg._INDEX_ALONE, ()), (count, args), ("COMMIT", ())]

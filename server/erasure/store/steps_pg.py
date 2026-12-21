@@ -1955,9 +1955,10 @@ _UserErase = Callable[[Any, str, Sequence[Mapping[str, Any]], set[str]], Awaitab
 # user's rows. The index read grows with the user's rows, those earlier pages cleared
 # included until a vacuum drops them. The scans are back on for the page's writes, which
 # find their rows by primary key; each setting ends with the page's transaction. The residue
-# census and the count of a user's later writes (`pg_written_after`) read a user's rows under
-# the same settings (`_count_named`).
-_GIN_ONLY = (
+# census and the count of a user's later writes (`pg_written_after`) count a user's rows by
+# a name they hold under the same settings (`_count_named`), through `person_keys` or
+# through the index on who wrote them (`_BY_ACTOR`).
+_INDEX_ALONE = (
     "SELECT set_config('plan_cache_mode', 'force_custom_plan', true), "
     "set_config('enable_seqscan', 'off', true), set_config('enable_indexscan', 'off', true)"
 )
@@ -1968,9 +1969,9 @@ _SCANS_BACK = (
 
 async def _count_named(conn: Any, sql: str, *args: Any) -> int:
     """`sql`, a count of a user's rows found by a name they hold, read through an index
-    alone as a user's page reads them, in a transaction of its own that ends the settings."""
+    alone (`_INDEX_ALONE`), in a transaction of its own that ends the settings."""
     async with conn.transaction():
-        await conn.execute(_GIN_ONLY)
+        await conn.execute(_INDEX_ALONE)
         return int(await conn.fetchval(sql, *args) or 0)
 
 
@@ -1990,7 +1991,7 @@ async def _delete_user_pages(
         while True:
             async with conn.transaction():
                 await _lock_alone(conn, lock_key, org)
-                await conn.execute(_GIN_ONLY)
+                await conn.execute(_INDEX_ALONE)
                 read = await conn.fetch(page, org, keys, limit)
                 await conn.execute(_SCANS_BACK)
                 kept = _cut(read)
@@ -4073,10 +4074,20 @@ async def _session_states(org: str, scope_value: str) -> int:
 async def _residue_no_user_id_finds(conn: Any, org: str, names: list[str]) -> dict[str, int]:
     """A user scope's rows that no user id finds, as the user's steps take them: the org's
     curator drafts whose report is gone, whatever the user id (a candidate has no user
-    column), and the rows that name the user under any spelling (`_BY_PERSON`)."""
+    column), and the rows written by the user (`_BY_ACTOR`) or that name the user
+    (`_BY_PERSON`) under any spelling."""
     out = {
         "pg:loom.learning_candidates": sum([len(page) async for page in _orphan_drafts(conn, org)])
     }
+    actors = _label_actors(names)
+    if actors:
+        for table, column in _BY_ACTOR.items():
+            out["pg:" + table] = await _count_named(
+                conn,
+                f"SELECT count(*) FROM {table} WHERE org = $1 AND {column} = ANY($2::text[])",
+                org,
+                actors,
+            )
     keys = person_keys(org, names)
     if keys:
         for table in _BY_PERSON:
@@ -4105,10 +4116,10 @@ async def pg_residue(
     brief names one of them and the questions addressed to one of them or posted by their
     token (the user id alone when there are none), as `pg_tasks.delete` matches them. Its
     knowledge reports and corrections are those whose `person_keys` hold one of its
-    spellings (`_BY_PERSON`), whatever the user id. The rows of `held_documents`, which a
-    legal hold keeps, are not residue, nor are the originals' rows of `held_namespaces`. A
-    session scope counts its thread head, its message heads and its extraction jobs
-    (`PG_SESSION`)."""
+    spellings (`_BY_PERSON`), and its schema checks those written under one (`_BY_ACTOR`),
+    whatever the user id. The rows of `held_documents`, which a legal hold keeps, are not
+    residue, nor are the originals' rows of `held_namespaces`. A session scope counts its
+    thread head, its message heads and its extraction jobs (`PG_SESSION`)."""
     if not pg.enabled():
         return {}
     if scope_type == "session":
@@ -4146,7 +4157,7 @@ async def pg_residue(
         skip = (
             _COUNTED_APART
             if scope_type == "namespace"
-            else _COUNTED_APART | {"loom.learning_candidates", *_BY_PERSON}
+            else _COUNTED_APART | {"loom.learning_candidates", *_BY_ACTOR, *_BY_PERSON}
         )
         for table in (*PG_IN_USE_TABLES, "loom.memory_redactions"):
             if "pg:" + table not in census or table in skip:
@@ -4160,12 +4171,6 @@ async def pg_residue(
                     org,
                     arg,
                     list(held_namespaces),
-                )
-            elif scope_type != "namespace" and table in _BY_ACTOR:
-                in_scope = await conn.fetchval(
-                    f"SELECT count(*) FROM {table} WHERE org = $1 AND {_BY_ACTOR[table]} = ANY($2)",
-                    org,
-                    _label_actors(names),
                 )
             elif scope_type != "namespace" and table in _PG_DOCUMENT_TABLES:
                 in_scope = await conn.fetchval(

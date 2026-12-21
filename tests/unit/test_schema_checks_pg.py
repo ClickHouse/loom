@@ -684,7 +684,9 @@ def test_a_user_scope_counts_the_definitions_by_who_wrote_them(
 ) -> None:
     """The residue and a failover reconcile's later writes count the rows whose actor is
     one of the user's label spellings, which the user step rewrites: a schema check's
-    `user_id` is always '-'."""
+    `user_id` is always '-'. Both read through an index alone, as the counts by
+    `person_keys` do, and a user id Postgres cannot store is still counted through the
+    user's other spellings."""
     after = datetime(2026, 1, 1, tzinfo=UTC)
     written = asyncio.run(
         steps_pg.pg_written_after(
@@ -698,8 +700,7 @@ def test_a_user_scope_counts_the_definitions_by_who_wrote_them(
         "AND actor = ANY($3::text[]) AND at > $2"
     )
     assert args == (ORG, after, label_actors(["bo"]))
-    # Read through an index alone, as the counts by `person_keys` are.
-    assert session.sql.pop() == (steps_pg._GIN_ONLY, ())
+    assert session.sql.pop() == (steps_pg._INDEX_ALONE, ())
     asyncio.run(
         steps_pg.pg_written_after(ORG, "namespace", ["a"], after, {"pg_schema_checks.erase"})
     )
@@ -707,7 +708,16 @@ def test_a_user_scope_counts_the_definitions_by_who_wrote_them(
     assert "namespace = ANY($2::text[]) AND at > $3" in sql and args == (ORG, ["a"], after)
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    residue = asyncio.run(steps_pg.pg_residue(ORG, "user_id", "bo", spellings=["bo"]))
-    assert residue["pg:loom.knowledge_schema_checks"] == 2
-    (counted,) = [(s, a) for s, a in session.sql if "FROM loom.knowledge_schema_checks" in s]
-    assert "actor = ANY($2)" in counted[0] and counted[1] == (ORG, label_actors(["bo"]))
+    count = (
+        "SELECT count(*) FROM loom.knowledge_schema_checks WHERE org = $1 "
+        "AND actor = ANY($2::text[])",
+        (ORG, label_actors(["bo"])),
+    )
+    for user_id in ("bo", "bo\x00"):
+        session.sql.clear()
+        residue = asyncio.run(
+            steps_pg.pg_residue(ORG, "user_id", user_id, spellings=[user_id, "bo"])
+        )
+        assert residue["pg:loom.knowledge_schema_checks"] == 2
+        assert [s for s in session.sql if "loom.knowledge_schema_checks" in s[0]] == [count]
+        assert session.sql[session.sql.index(count) - 1] == (steps_pg._INDEX_ALONE, ())

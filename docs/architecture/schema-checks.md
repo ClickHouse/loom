@@ -605,7 +605,9 @@ and the newest results are read there with sequential consistency.
   erased user as `actor`, holding the org's lock exclusive, so a set commits wholly
   before it or reads the erasure after it. It runs after `schema_checks.delete` and
   `schema_checks.scrub`, which still reach the results, and a Postgres restore runs it
-  again from the erasure ledger.
+  again from the erasure ledger. The residue census and `loom reconcile` count a user's
+  definitions as the step finds them, by the user's spellings as `actor` whatever the
+  user id, through the index on `(org, actor)` alone.
 - The first boot copies each attached target's newest ClickHouse definition into
   Postgres before the process serves, a page of 1,000 rows at a time read with
   sequential reads (step `heads_copied:knowledge_schema_checks`,

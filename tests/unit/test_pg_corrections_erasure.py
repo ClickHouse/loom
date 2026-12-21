@@ -21,7 +21,7 @@ from server.core import authority_copy, pg
 from server.erasure.app import saga_steps
 from server.erasure.store import org_scope, steps_pg
 from server.settings import settings
-from tests.unit._pg_counts import counting, on_the_gin_index
+from tests.unit._pg_counts import counting, on_an_index_alone
 
 STEP = "pg_corrections.delete"
 LOCK = f"SELECT pg_advisory_xact_lock({pg.CORRECTIONS_LOCK_KEY})"
@@ -113,8 +113,8 @@ def _locked(tx: list[tuple[str, tuple[Any, ...]]]) -> list[tuple[str, tuple[Any,
 def _planned(tx: list[tuple[str, tuple[Any, ...]]]) -> list[tuple[str, tuple[Any, ...]]]:
     """A user page's read and writes after its lock: the read alone runs under the settings
     that keep it on the GIN index with a plan for the user's keys."""
-    gin_only, read, scans_back, *writes = _locked(tx)
-    assert (gin_only, scans_back) == ((steps_pg._GIN_ONLY, ()), (steps_pg._SCANS_BACK, ()))
+    index_alone, read, scans_back, *writes = _locked(tx)
+    assert (index_alone, scans_back) == ((steps_pg._INDEX_ALONE, ()), (steps_pg._SCANS_BACK, ()))
     return [read, *writes]
 
 
@@ -271,7 +271,7 @@ def test_a_users_residue_counts_the_corrections_that_name_any_spelling(
     assert out["pg:loom.corrections"] == 1
     count = "SELECT count(*) FROM loom.corrections WHERE org = $1 AND person_keys && $2::text[]"
     i = conn.asked.index((count, ("o", ["o/ann"])))
-    assert conn.asked[i - 2 : i + 2] == on_the_gin_index(count, "o", ["o/ann"])
+    assert conn.asked[i - 2 : i + 2] == on_an_index_alone(count, "o", ["o/ann"])
     conn.asked.clear()
     asyncio.run(steps_pg.pg_residue("o", "namespace", ["a"]))
     assert (
@@ -294,7 +294,7 @@ def test_a_users_later_writes_count_the_corrections_that_name_any_spelling(
         "SELECT count(*) FROM loom.corrections WHERE org = $1"
         " AND person_keys && $3::text[] AND updated_at > $2"
     )
-    assert conn.asked == on_the_gin_index(sql, "o", after, ["o/u1", "o/ünn"])
+    assert conn.asked == on_an_index_alone(sql, "o", after, ["o/u1", "o/ünn"])
     conn.asked.clear()
     assert asyncio.run(count("o", "user_id", "u1", after, {STEP})) == 0
     assert conn.asked == []

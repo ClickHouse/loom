@@ -377,7 +377,7 @@ async def test_a_users_page_reads_only_the_corrections_that_name_the_user(
     statement = (steps_pg._CORRECTIONS_USER_PAGE, (org, keys, limit))
     # a session of its own, as the plan sets session state
     async with pg.dedicated() as conn, conn.transaction():
-        await conn.execute(steps_pg._GIN_ONLY)
+        await conn.execute(steps_pg._INDEX_ALONE)
         nodes = await plan_nodes(conn, statement, "force_custom_plan")
     assert [n["Node Type"] for n in nodes] == ["Limit", "Bitmap Heap Scan", "Bitmap Index Scan"]
     _, heap, scan = nodes
