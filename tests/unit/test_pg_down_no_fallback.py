@@ -206,7 +206,8 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "knowledge.ingest_cancel": ("knowledge.ingest_cancel", _JOB),
     # The registry its cards are read from is Postgres's under its authority.
     "knowledge.catalog": ("knowledge.catalog", {"org": "o", "namespace": "n"}),
-    # The item's live row is its document head, Postgres's under its authority.
+    # The namespace's mirrored sources are read from the registry, Postgres's under its
+    # authority, before the item's document head.
     "knowledge.access.explain": (
         "knowledge.access.explain",
         {"org": "o", "namespace": "n", "item": "doc.md", "principal": "carol@example.com"},
