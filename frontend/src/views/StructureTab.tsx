@@ -1131,7 +1131,6 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
           scope={identity}
           entry={editing}
           entries={entries}
-          delivery={delivery}
           onClose={() => setEditing(undefined)}
           onSaved={saved}
           onOpenOther={openOther}

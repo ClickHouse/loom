@@ -1,15 +1,7 @@
 import { type ReactNode, useEffect, useId, useState } from "react";
-import {
-  previewOntologyEntry,
-  type OntologyEntry,
-  type OntologyKind,
-  type TryPreview,
-  type TryTerm,
-  type VocabularyDelivery,
-} from "../../api/structure";
+import { previewOntologyEntry, type OntologyKind, type TryPreview, type TryTerm } from "../../api/structure";
 import { docsCount, docsText, type DocsTextKey } from "../../lib/docsText";
-import { ApiError } from "../../lib/errors";
-import { humanizeError } from "../../lib/errorWords";
+import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { SectionHeading } from "../../components/ui";
@@ -35,14 +27,6 @@ const WHY: Readonly<Record<string, DocsTextKey>> = {
   over_budget: "ui.structure.why.over_budget",
 };
 export const whyWords = (why: string) => (WHY[why] ? t(WHY[why]) : why);
-
-/** Why a term served not delivered is not, by the rule the server applies: its status, then
- *  its notes and refs, then the namespace's delivery. */
-export function notDeliveredWhy(e: OntologyEntry, delivery: VocabularyDelivery | null): string {
-  if (e.status !== "accepted") return e.status === "pending" ? "pending" : "retired";
-  if (!e.usage_notes && !e.code_refs.length && !e.code_refs_hidden) return "no_notes_or_refs";
-  return delivery?.enabled === false ? "delivery_off" : "over_cap";
-}
 
 /** The common-word sentence of a term only code names: without the file clause when it has
  *  no code refs, and for an attribute, which takes no aliases, with the remedy of a name of
@@ -72,13 +56,7 @@ interface Rendered {
   budget: number;
 }
 
-/** The last answer to an ask, by the ask's key. */
-type Outcome =
-  | ({ key: string; kind: "answer" } & Rendered)
-  | { key: string; kind: "refused"; refKey: number; words: string }
-  | { key: string; kind: "failed"; text: string };
-
-export interface PreviewState {
+export interface PreviewState<R> {
   /** No name yet: there is nothing to render. */
   idle: boolean;
   /** A server without the try op (a release behind, during an upgrade): no section. */
@@ -87,8 +65,10 @@ export interface PreviewState {
   good: Rendered | null;
   /** The form changed since its last answer. */
   updating: boolean;
-  /** The current ask's refusal of a code ref: the ref's form key and its field's words. */
-  refused: { refKey: number; words: string } | null;
+  /** The last refusal of a field, as the caller placed it. Kept, as `good` is, until another
+   *  answer renders a line or refuses again, since that answer checks the field again: an
+   *  edit in the meantime neither hides it nor has it said again. */
+  refused: R | null;
   /** The current ask's other failure, in words. */
   failed: string | null;
 }
@@ -96,22 +76,25 @@ export interface PreviewState {
 /**
  * The line an agent reads for the term `ask` describes, rendered by the server from the form
  * as it stands, `PREVIEW_WAIT_MS` after its last change; an answer to an older ask is dropped.
- * A refusal of a code ref is worded by `refWords` from its detail (null for a reason it does
- * not word, shown as a failure); a 404 ends the previews for the dialog's life.
+ * `place` puts a refusal on the field it names, as a save's refusal is put (null for one that
+ * names no field, shown as a failure); a 404 ends the previews for the dialog's life.
  */
-export function useLinePreview(
+export function useLinePreview<R>(
   scope: { org: string; namespace: string },
   ask: PreviewAsk | null,
-  refWords: (detail: Record<string, unknown>) => string | null,
-): PreviewState {
+  place: (e: unknown, ask: PreviewAsk) => R | null,
+): PreviewState<R> {
   const key = ask ? JSON.stringify(ask) : "";
   const [good, setGood] = useState<Rendered | null>(null);
-  const [last, setLast] = useState<Outcome | null>(null);
+  const [refused, setRefused] = useState<R | null>(null);
+  // The last ask answered, by its key, with its failure's words when it failed.
+  const [answered, setAnswered] = useState<{ key: string; failed: string | null } | null>(null);
   const [gone, setGone] = useState(false);
   useEffect(() => {
     if (!ask) {
       setGood(null);
-      setLast(null);
+      setRefused(null);
+      setAnswered(null);
       return;
     }
     if (gone) return;
@@ -120,21 +103,17 @@ export function useLinePreview(
       previewOntologyEntry(scope, ask.entry, { signal: ctl.signal })
         .then(({ preview, budget_tokens }) => {
           if (ctl.signal.aborted) return;
-          const rendered = { preview, budget: budget_tokens };
-          setGood(rendered);
-          setLast({ key, kind: "answer", ...rendered });
+          setGood({ preview, budget: budget_tokens });
+          setRefused(null);
+          setAnswered({ key, failed: null });
         })
         .catch((e: unknown) => {
           if (ctl.signal.aborted) return;
           if (isOpAbsent(e)) return setGone(true);
-          const index = e instanceof ApiError && typeof e.detail.index === "number" ? e.detail.index : 0;
-          const refKey = ask.refKeys[index - 1];
-          const words = refKey === undefined ? null : refWords((e as ApiError).detail);
-          setLast(
-            refKey !== undefined && words
-              ? { key, kind: "refused", refKey, words }
-              : { key, kind: "failed", text: humanizeError(e, { read: true }) },
-          );
+          const placed = place(e, ask);
+          if (placed !== null) setRefused(placed);
+          // The preview's own lead-in comes before these words.
+          setAnswered({ key, failed: placed === null ? errorLine(e, { read: true }) : null });
         });
     }, PREVIEW_WAIT_MS);
     return () => {
@@ -142,14 +121,14 @@ export function useLinePreview(
       ctl.abort();
     };
   }, [key, gone]);
-  const latest = last?.key === key ? last : null;
+  const latest = answered?.key === key ? answered : null;
   return {
     idle: !ask,
     gone,
     good,
     updating: ask !== null && latest === null,
-    refused: latest?.kind === "refused" ? latest : null,
-    failed: latest?.kind === "failed" ? latest.text : null,
+    refused,
+    failed: latest?.failed ?? null,
   };
 }
 
@@ -157,36 +136,38 @@ export function useLinePreview(
  * The term dialog's "The line an agent reads": the line a prompt that names the term delivers,
  * with its tokens against the prompt's budget, the line an agent opening one of its files
  * gets, the common-word sentence when only code names it, and why agents would not be told
- * it. It changes as the person types, so no live region announces it. `fixRef` is the field
- * number of a refused code ref.
+ * it. It changes as the person types, so no live region announces it. `fix` names the field
+ * a refusal is on, as a sentence names it ("code ref 2"); before any line, it takes the place
+ * of "Rendering…".
  */
 export function LinePreview({
   state,
   name,
   kind,
-  fixRef,
+  fix,
 }: {
-  state: PreviewState;
+  state: PreviewState<unknown>;
   name: string;
   kind: OntologyKind;
-  fixRef: number | null;
+  fix: string | null;
 }) {
   const id = useId();
   if (state.gone) return null;
   const note = "m-0 text-xs text-text-muted";
   const shown = state.good;
+  const fixNote = fix !== null && <p className={note}>{t("ui.structure.preview.fix", { field: fix })}</p>;
   let body: ReactNode;
   if (state.idle) body = <p className={note}>{t("ui.structure.preview.no_name")}</p>;
   else if (state.failed)
     body = <p className="m-0 text-xs text-danger">{t("ui.structure.preview.failed", { error: state.failed })}</p>;
-  else if (!shown) body = <p className={note}>{t("ui.structure.preview.rendering")}</p>;
+  else if (!shown) body = fixNote || <p className={note}>{t("ui.structure.preview.rendering")}</p>;
   else {
     const { preview: p, budget } = shown;
     const tokens = fmtInt(p.tokens);
     body = (
       <>
         {state.updating && <p className={note}>{t("ui.structure.preview.updating")}</p>}
-        {fixRef !== null && <p className={note}>{t("ui.structure.preview.fix_ref", { n: String(fixRef) })}</p>}
+        {fixNote}
         <pre className="m-0 whitespace-pre-wrap break-words rounded bg-surface-2 p-2 font-mono text-xs">{p.line}</pre>
         <p className={note}>
           {budget

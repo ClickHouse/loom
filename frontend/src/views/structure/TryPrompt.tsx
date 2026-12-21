@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -36,7 +36,7 @@ interface TriedRepo {
 
 /** The repositories the listed terms' readable refs point into, by name; one whose owner/name
  *  another shares carries its id, as its chips do. */
-export function refRepositories(entries: readonly OntologyEntry[]): TriedRepo[] {
+function refRepositories(entries: readonly OntologyEntry[]): TriedRepo[] {
   const names = new Map<string, string>();
   for (const e of entries)
     e.code_refs.forEach((shown, i) => {
@@ -53,7 +53,7 @@ const listed = (terms: readonly { name: string }[]) => terms.map((x) => x.name).
 
 /** The one line said for an answer: what the prompt delivers, with the terms it leaves out,
  *  then what opening the file adds (or, with no prompt, which terms point at the file). */
-export function summaryLine(a: TryAnswer, prompted: boolean, path: string): string {
+function summaryLine(a: TryAnswer, prompted: boolean, path: string): string {
   if (!a.enabled) return t("ui.structure.try.off");
   if (!a.entries) return t("ui.structure.try.no_terms");
   const said: string[] = [];
@@ -212,9 +212,9 @@ interface Tried {
  * adds, with the exact text. The Repository select shows only when the listed terms' refs
  * point into two or more repositories; with one it is sent without a control, and with none
  * File path is off. A polite live region says each answer's summary line, and only that, so
- * every Try is heard; a refusal of the file's repository shows on its field, and any other
- * failure on the panel's line. A server without the try op (a 404, during an upgrade) hides
- * the panel, and `onGone` takes the focus.
+ * every Try is heard; a refusal of the file's repository shows on its field, which takes the
+ * focus so its words are read, and any other failure on the panel's line. A server without
+ * the try op (a 404, during an upgrade) hides the panel, and `onGone` takes the focus.
  */
 export function TryPrompt({
   scope,
@@ -239,6 +239,10 @@ export function TryPrompt({
   const [refused, setRefused] = useState<{ field: "path" | "repo"; words: string } | null>(null);
   const [gone, setGone] = useState(false);
   const repos = useMemo(() => refRepositories(entries), [entries]);
+  // A refusal moves the focus to its field once the field carries the words, so they are read.
+  useEffect(() => {
+    if (refused) document.getElementById(`${id}${refused.field}`)?.focus();
+  }, [refused, id]);
   if (gone) return null;
 
   const prompted = prompt.trim() !== "";

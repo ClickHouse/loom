@@ -248,7 +248,7 @@ describe("TryPrompt", () => {
     if (!files.length) expect(screen.getByText("Agents get no vocabulary text for this file.")).toBeInTheDocument();
   });
 
-  it("asks which repository a file is in when the refs point into two, and says when none was chosen", async () => {
+  it("asks which repository a file is in when the refs point into two, and says when none was chosen, on the focused select", async () => {
     vi.mocked(tryOntology)
       .mockRejectedValueOnce(
         new ApiError({
@@ -264,6 +264,8 @@ describe("TryPrompt", () => {
     await tryPrompt("", "src/a.py");
     const repo = screen.getByLabelText("Repository");
     await waitFor(() => expect(repo).toHaveAccessibleDescription("Choose the repository of this file."));
+    // The focus leaves Try for the select, so its words are read.
+    expect(repo).toHaveFocus();
     await userEvent.click(repo);
     await userEvent.click(await screen.findByText("acme/billing"));
     expect(repo).not.toHaveAccessibleDescription("Choose the repository of this file.");
@@ -274,6 +276,27 @@ describe("TryPrompt", () => {
       filePath: "src/a.py",
       repo: "repo:9f8e7d6c5b",
     });
+  });
+
+  it("moves the focus to File path when the server refuses the one repository it was sent", async () => {
+    vi.mocked(tryOntology).mockRejectedValueOnce(
+      new ApiError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message: "No repository repo:0a1b2c3d4e that you can read; choose another.",
+        detail: { reason: "ref_repository_unknown", field: "repo" },
+      }),
+    );
+    await openPanel();
+    await tryPrompt("", "src/a.py");
+    const path = screen.getByLabelText("File path");
+    await waitFor(() =>
+      expect(path).toHaveAccessibleDescription(
+        expect.stringContaining("No repository repo:0a1b2c3d4e that you can read; choose another."),
+      ),
+    );
+    expect(path).toHaveFocus();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("offers no file path while no term has code refs", async () => {

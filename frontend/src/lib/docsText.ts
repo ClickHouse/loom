@@ -780,7 +780,8 @@ export const DOCS_TEXT = {
   "ui.structure.preview.no_name": "Write a name to see the line.",
   "ui.structure.preview.rendering": "Rendering…",
   "ui.structure.preview.updating": "Updating…",
-  "ui.structure.preview.fix_ref": "Fix code ref {n} to update this.",
+  // A refusal of the form as typed: its field, as a sentence names it ("code ref 2").
+  "ui.structure.preview.fix": "Fix {field} to update this.",
   "ui.structure.preview.failed": "Couldn't render the preview: {error}",
   "ui.structure.preview.tokens": "{tokens} of the {budget} tokens a prompt's block holds",
   "ui.structure.preview.tokens_off": "{tokens} tokens",
@@ -788,7 +789,8 @@ export const DOCS_TEXT = {
   "ui.structure.preview.count_one": "Its code ref does not fit; agents read 'Code: 1 ref' and look it up.",
   "ui.structure.preview.file_line": "When an agent opens one of its files",
   "ui.structure.preview.not_delivered": "Not delivered to agents: {why}.",
-  "ui.structure.ref_checked": "Code ref {n}: {words}",
+  // Said once as the line's refusal of a field lands on it: the field's label and its words.
+  "ui.structure.preview.checked": "{field}: {words}",
   "ui.structure.code_only":
     "{name} is a common word: agents get this line when a prompt writes it as code ({forms}) or the agent opens one of its files. To match it in plain prose, add an alias of two or more words.",
   "ui.structure.code_only_no_refs":
