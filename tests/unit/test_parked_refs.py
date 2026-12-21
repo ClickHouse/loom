@@ -1628,7 +1628,9 @@ async def test_a_page_counts_the_copies_folded_into_the_hits_it_serves(
             similarity=0.7,
             namespace=NS,
             alternates=[
-                Alternate(ref=f"{uri}-{n}", namespace=NS, source_uri=f"{uri}-{n}", why=why)
+                Alternate(
+                    ref=f"{uri}-{n}", namespace=NS, source_uri=f"{uri}-{n}", chunk_idx=0, why=why
+                )
                 for n, why in enumerate(whys)
             ],
         )

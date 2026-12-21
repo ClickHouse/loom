@@ -531,7 +531,7 @@ def _raise_fatal(results: Iterable[SectionResult], *, reviewed_only: bool) -> No
 # word-bounded `phrase`.
 _CONVERSATION_FILTERS: frozenset[PlanFilter] = frozenset({"contains"})
 # Why the conversation section is empty when every turn its search found is excluded.
-SEEN_TURNS_NOTE = "No past-session turn matched but those exclude names."
+SEEN_TURNS_NOTE = "Every past-session turn that matched is in `exclude`."
 
 
 def _searched(

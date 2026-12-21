@@ -197,6 +197,8 @@ type Alternate struct {
 	Ref        string               `json:"ref"`
 	Namespace  string               `json:"namespace"`
 	SourceURI  string               `json:"source_uri"`
+	ChunkIdx   int64                `json:"chunk_idx"`
+	Revision   *int64               `json:"revision,omitempty"`
 	Title      *string              `json:"title,omitempty"`
 	SyncedFrom Optional[SyncedFrom] `json:"synced_from,omitempty"`
 	Why        string               `json:"why"`

@@ -22,6 +22,9 @@ from server.core.evidence import Authority, FoldReason
 Document = tuple[str, str]
 # A copy's similarity (None for none) and match kinds, as the search ranked it.
 CopyRank = tuple[float | None, tuple[str, ...]]
+# What a passage shares with each of its copies: its text's digest (`same_text`), or its
+# canonical link with its chunk (`same_link`).
+CopyKey = str | tuple[str, int]
 
 # How far a source's grade lets readers rely on it, the highest first kept.
 AUTHORITY_RANK: Mapping[Authority, int] = MappingProxyType(
@@ -170,6 +173,7 @@ def collapse_per_document(documents: Sequence[Document]) -> list[tuple[int, tupl
 
 __all__ = [
     "AUTHORITY_RANK",
+    "CopyKey",
     "CopyRank",
     "Document",
     "FoldItem",

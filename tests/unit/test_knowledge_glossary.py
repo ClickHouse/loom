@@ -482,7 +482,8 @@ async def test_the_pass_adds_no_copy_of_a_served_hit(monkeypatch: pytest.MonkeyP
         found = _hit(f"{uri} annual")
         found.ref = uri
         found.alternates = [
-            Alternate(ref=c, namespace="n", source_uri=c, why="same_text") for c in copies
+            Alternate(ref=c, namespace="n", source_uri=c, chunk_idx=0, why="same_text")
+            for c in copies
         ]
         return found
 
@@ -525,6 +526,28 @@ async def test_the_pass_adds_no_passage_the_answer_serves_already(
     served = _page(hit("served", "served", "The annual figure.", link=link))
     found, _ = await glossary_search._added(_input(**fields), served, ["annual"], 4)
     assert [h.ref for h in found] == added
+
+
+async def test_the_pass_adds_no_copy_of_a_hit_the_search_left_out_as_seen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, with `dedupe`, the pass adds a passage holding the text of an excluded
+    hit the ordinary search found and left out: a caller who read one copy would be
+    served another."""
+    from server.knowledge.app import hit_copies
+
+    def hit(ref: str, text: str) -> Any:
+        found = _hit(ref)
+        found.ref, found.content = ref, text
+        return found
+
+    seen = hit("seen", "The annual figure.")
+    _pass_finds(monkeypatch, hit("copy", "The annual  figure."), hit("new", "Another annual note."))
+    served = _page(hit("served", "Unrelated."))
+    asked = _input(dedupe=True, exclude=["seen"])
+    served._seen_copies = hit_copies.seen_copies(asked, [seen])
+    found, _ = await glossary_search._added(asked, served, ["annual"], 2)
+    assert [h.ref for h in found] == ["new"]
 
 
 async def test_a_search_given_a_vector_does_not_embed(monkeypatch: pytest.MonkeyPatch) -> None:

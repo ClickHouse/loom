@@ -9,7 +9,8 @@ candidate, so it is neither listed nor counted. The copies are told from what th
 already read (`hit_documents.fill`, the archives' grades) and from one read of the
 replaces links among its documents (`replaced_among_hits`). Two searches whose hits one
 answer serves together, a code scope's repository documents beside the search, fold the
-copies across them too (`serve_joined`). What an answer serves of them is counted from
+copies across them too (`serve_joined`), and neither serves a copy of a hit the caller
+saw that the other found (`seen_copies`). What an answer serves of them is counted from
 its served hits (`folds`, `record_folds`).
 """
 
@@ -29,6 +30,7 @@ from server.knowledge.app.hit_documents import stored_at
 from server.knowledge.app.hit_evidence import authority_of
 from server.knowledge.domain.hit_folding import (
     AUTHORITY_RANK,
+    CopyKey,
     CopyRank,
     Document,
     FoldItem,
@@ -53,12 +55,14 @@ def serve(
     input: KnowledgeSearchInput,
     hits: list[_SearchHit],
     *,
+    seen: frozenset[CopyKey],
     replaced: Mapping[Document, Document],
     lifecycles: LifecycleMap | None,
     takes_part: Callable[[_SearchHit], bool] | None = None,
 ) -> list[_SearchHit]:
     """`hits`, ranked and in served order, as `input`'s `dedupe`, `exclude` and
-    `collapse_documents` serve them. `replaced` names the replacer among `hits` of each
+    `collapse_documents` serve them. `seen` is what the seen hits among `hits` share
+    with their copies (`seen_copies`), `replaced` names the replacer among `hits` of each
     replaced document (`replaced_among_hits`), and `lifecycles` the sources' grades; a
     hit `takes_part` refuses is no copy of another."""
     if input.dedupe:
@@ -66,43 +70,48 @@ def serve(
             hits, replaced=replaced, lifecycles=lifecycles, ranked=True, takes_part=takes_part
         )
     if input.exclude:
-        hits = drop_seen(hits, input.exclude)
+        hits = drop_seen(hits, input.exclude, seen)
     if input.collapse_documents:
         hits = one_per_document(hits)
     return hits
 
 
 def serve_page(input: KnowledgeSearchInput, page: list[_SearchHit]) -> list[_SearchHit]:
-    """A page of a search ordered by date as `input`'s `dedupe` and `collapse_documents`
-    serve it, its seen refs dropped before the cut (`drop_seen`): the newest copy is kept
-    in its place, and only the same text and the same link fold."""
+    """A page of a search ordered by date, cut after its seen hits were dropped
+    (`drop_seen`), as `input`'s `dedupe` and `collapse_documents` serve it: the newest
+    copy is kept in its place, and only the same text and the same link fold."""
     if input.dedupe:
         page = fold_copies(page, replaced={}, lifecycles=None, ranked=False)
     return one_per_document(page) if input.collapse_documents else page
 
 
 def serve_joined(
-    input: KnowledgeSearchInput, hits: list[_SearchHit]
+    input: KnowledgeSearchInput, hits: list[_SearchHit], *, seen: frozenset[CopyKey]
 ) -> tuple[list[_SearchHit], list[_SearchHit]]:
     """The page of `input` that `hits` serve, the served hits of two of its searches in
     one served order (a code scope's repository documents beside the search,
     `repo_docs`), with the copies across the two searches served as `input` asks; and
-    the hits of `hits` the page serves: as a hit or an alternate, by the alternates they
-    list, or as a passage of a document served once.
+    the hits of `hits` the page serves: as a hit or an alternate, or as a passage of a
+    document served once.
 
     Each search folded, excluded and collapsed its own hits. Here a hit that is a copy of
-    the other search's, by text or by link, folds into the hit kept with the alternates
-    it lists, by the grades the hits carry, and a document both serve is served once,
-    before the cut, so the page still fills. A replaced document folds within its own
-    search alone, which read the replaces links, and no seen ref is left to drop. The
-    hits it changes are copies: each search's answer keeps its hits as it served them."""
+    a hit the caller saw that the other search found, by what the two share (`seen`,
+    both searches' `seen_copies`), is left out; a hit that is a copy of the other
+    search's, by text or by link, folds into the hit kept with the alternates it lists,
+    by the grades the hits carry, kept in the best place of a ranked order and the first
+    of an order by date; and a document both serve is served once, before the cut, so
+    the page still fills. A replaced document folds within its own search alone, which
+    read the replaces links. The hits it changes are copies: each search's answer keeps
+    its hits as it served them."""
     size = max(1, int(input.top_k))
     if not (input.dedupe or input.collapse_documents):
         return hits[:size], hits[:size]
-    copies = [hit.model_copy() for hit in hits]
-    origin = {id(copy): hit for copy, hit in zip(copies, hits, strict=True)}
+    unseen = drop_seen(hits, (), seen) if seen else hits
+    copies = [hit.model_copy() for hit in unseen]
+    origin = {id(copy): hit for copy, hit in zip(copies, unseen, strict=True)}
     if input.dedupe:
-        copies = fold_copies(copies, replaced={}, lifecycles=None, ranked=True)
+        ranked = input.order != "recent"
+        copies = fold_copies(copies, replaced={}, lifecycles=None, ranked=ranked)
     if input.collapse_documents:
         copies = one_per_document(copies)
     page = copies[:size]
@@ -113,14 +122,9 @@ def serve_joined(
         documents = {(hit.namespace, hit.source_uri) for hit in page}
 
     def served(hit: _SearchHit) -> bool:
-        return (
-            id(hit) in kept
-            or hit.ref in listed
-            or not listed.isdisjoint(alt.ref for alt in hit.alternates)
-            or (hit.namespace, hit.source_uri) in documents
-        )
+        return id(hit) in kept or hit.ref in listed or (hit.namespace, hit.source_uri) in documents
 
-    return page, [hit for hit in hits if served(hit)]
+    return page, [hit for hit in unseen if served(hit)]
 
 
 def fold_copies(
@@ -201,37 +205,58 @@ def _ranked_as(keeper: _SearchHit, best: _SearchHit) -> None:
     keeper.rerank_score, keeper.ranked_by = best.rerank_score, best.ranked_by
 
 
-def drop_seen(hits: list[_SearchHit], refs: Iterable[str]) -> list[_SearchHit]:
+def seen_copies(input: KnowledgeSearchInput, hits: Iterable[_SearchHit]) -> frozenset[CopyKey]:
+    """What each of `hits` whose `ref` `input` excludes shares with its copies
+    (`copy_keys`), under `dedupe`: a hit that shares one is a copy of a passage the
+    caller saw, though no fold lists the two together (an order by date folds within a
+    page; a code scope's two searches each drop their own seen hits). None without
+    `dedupe` or `exclude`."""
+    if not (input.dedupe and input.exclude):
+        return frozenset()
+    refs = frozenset(input.exclude)
+    return frozenset(key for hit in hits if hit.ref in refs for key in copy_keys(hit))
+
+
+def drop_seen(
+    hits: list[_SearchHit], refs: Iterable[str], keys: frozenset[CopyKey]
+) -> list[_SearchHit]:
     """`hits` without those whose `ref`, or one of whose `alternates`' refs, is in
-    `refs`: a copy of a passage the caller saw does not come back."""
+    `refs`, nor those that share one of `keys` (`seen_copies`): a copy of a passage the
+    caller saw does not come back."""
     seen = frozenset(refs)
     return [
-        h for h in hits if h.ref not in seen and not any(alt.ref in seen for alt in h.alternates)
+        h
+        for h in hits
+        if h.ref not in seen
+        and not any(alt.ref in seen for alt in h.alternates)
+        and (not keys or keys.isdisjoint(copy_keys(h)))
     ]
 
 
 def one_per_document(hits: list[_SearchHit]) -> list[_SearchHit]:
-    """The first of `hits` of each document, counting the others it folded in its
-    `siblings_folded` (and in `_documents_folded`, which the answer's count reads) and
-    listing their `alternates` after its own: a copy of any passage of the document
-    served is named, and counted, whichever passage the fold kept it with."""
+    """The first of `hits` of each document, listing after its own `alternates` those of
+    the others it folded: a copy of any passage of the document served is named, and
+    counted, whichever passage the fold kept it with. Each other counts in the first's
+    `siblings_folded` with the chunks it stood for (its own `siblings_folded`), and in
+    `_documents_folded`, which the answer's count reads, with the passages an earlier
+    collapse folded into it."""
     kept = collapse_per_document([(h.namespace, h.source_uri) for h in hits])
     for position, folded in kept:
         first = hits[position]
-        first.siblings_folded += len(folded)
-        first._documents_folded += len(folded)
+        first.siblings_folded += sum(1 + hits[p].siblings_folded for p in folded)
+        first._documents_folded += sum(1 + hits[p]._documents_folded for p in folded)
         if copies := [alt for p in folded for alt in hits[p].alternates]:
             first.alternates = [*first.alternates, *copies]
     return [hits[position] for position, _ in kept]
 
 
-def copy_keys(hit: _SearchHit) -> set[str | tuple[str, int]]:
+def copy_keys(hit: _SearchHit) -> set[CopyKey]:
     """What `hit` shares with each of its copies (`fold_copies`): its text's digest and
     its link with its chunk; none for a hit with neither, nor for a rule promoted for
     some agents alone, which is no copy of another."""
     if not serves_every_agent(hit.tags):
         return set()
-    keys: set[str | tuple[str, int]] = set()
+    keys: set[CopyKey] = set()
     if digest := _text_digest(hit):
         keys.add(digest)
     if link := canonical_link(hit.source_link):
@@ -251,6 +276,8 @@ def alternate(hit: _SearchHit, why: FoldReason) -> Alternate:
         ref=hit.ref,
         namespace=hit.namespace,
         source_uri=hit.source_uri,
+        chunk_idx=hit.chunk_idx,
+        revision=hit.revision,
         title=hit.title,
         synced_from=hit.synced_from,
         why=why,
@@ -271,6 +298,8 @@ def dumped_folds(hits: Iterable[Mapping[str, Any]]) -> dict[str, int]:
 def record_folds(hits: Sequence[_SearchHit]) -> None:
     """Count in `loom.search.collapsed_total` what the served `hits` of one answer folded:
     each alternate by why, and the passages `collapse_documents` folded into a hit."""
+    # A copy keyed by `str`, which the `document` count joins: a dict is invariant in its
+    # key type, so `folds`'s, keyed by `FoldReason`, cannot take it.
     folded: dict[str, int] = dict(folds(hits).items())
     folded["document"] = sum(hit._documents_folded for hit in hits)
     metrics.record_search_collapsed(folded)
@@ -295,6 +324,7 @@ __all__ = [
     "one_per_document",
     "record_folds",
     "replaced_among_hits",
+    "seen_copies",
     "serve",
     "serve_joined",
     "serve_page",

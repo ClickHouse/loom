@@ -4391,7 +4391,9 @@ The hit kept is one whose passage no other hit replaces, then one not replaced i
 then the one whose source has the higher [authority](#source-cards), then the one its
 source changed last, then the better ranked. It is served at the best place among its
 copies and lists the others in `alternates`, in rank order, each with its `ref`,
-`namespace`, `source_uri`, `title`, `synced_from` and `why`. When its text is the text of
+`namespace`, `source_uri`, `chunk_idx`, `revision`, `title`, `synced_from` and `why`. An
+answer's [read receipts](../architecture/read-receipts.md) name each alternate's passage
+beside the hit's. When its text is the text of
 the copy in that place, it takes that copy's ranking (`similarity`, `distance`, `score`,
 `lexical_score`, `matched_by`, `rerank_score`, `ranked_by`); a hit of other text, such as
 a replacement, keeps its own, so `matched_by` describes the text served. `search.query`'s
@@ -4404,6 +4406,8 @@ when none has one.
 - **Order by date.** Under `order: "recent"` copies fold within a page: the newest copy
   stays in its place, a replaced document folds into nothing, and a copy on a later
   page is served there, so the order and its cursor hold.
+- **Another time.** A search about another time (`known_as_of`) reads no document row
+  and no replaces link before its cut, so only the same text folds there.
 - **Rules for one agent.** A rule promoted for some agents alone is no copy of another
   hit: `search.query`'s agent filter would leave its copies out with it.
 - **Creation dates.** Under `date: "created"`, a hit whose document records no creation
@@ -4413,13 +4417,18 @@ when none has one.
   `false`); `search.query` folds them by default.
 
 `exclude` names refs not to serve again, such as the `ref`s of an earlier answer. A hit
-is left out when its `ref`, or the `ref` of one of its `alternates`, is in the list, so a
-caller who read one copy is not served another. A list holds at most
+is left out when its `ref`, or the `ref` of one of its `alternates`, is in the list. With
+`dedupe` a hit is also left out when it holds the text, or the link at the same chunk, of
+an excluded hit the search found, so a caller who read one copy is not served another:
+in an order by date, where copies fold within a page, and under a
+[code scope](#how-do-agents-search-documents-beside-their-code), where the repository's
+search and the namespace's each find their own excluded hits. A list holds at most
 `search_exclude_max` refs (200 by default); a longer one is refused with 422
 `VALIDATION_FAILED`, `reason` `limit_exceeded`, naming the setting.
 
 `collapse_documents: true` keeps each document's best-ranked hit, adds its other
-passages to `siblings_folded` and lists the copies folded into them in its `alternates`.
+passages to `siblings_folded` with the chunks of their sections each of those stood for,
+and lists the copies folded into them in its `alternates`.
 
 The legs ask for three times `top_k` rows when any of these applies, and one more row
 for each ref `exclude` names, so the page still fills when copies fold. A

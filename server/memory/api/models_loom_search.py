@@ -223,8 +223,8 @@ class SearchInput(ReplyChars, PerItemInput):
     # chunk, or a document another hit's document replaces) into one knowledge hit that
     # lists the others in `alternates`; default true.
     dedupe: bool = Field(default=True, json_schema_extra=MCP_HIDDEN)
-    # Keep at most one knowledge hit per document, its best-ranked passage, which counts
-    # the others in `siblings_folded`; default false.
+    # Keep at most one knowledge hit per document, its best-ranked passage, whose
+    # `siblings_folded` counts the chunks of the others too; default false.
     collapse_documents: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
     @field_validator("contains")

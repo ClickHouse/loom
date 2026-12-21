@@ -22641,6 +22641,8 @@ class Alternate(TypedDict, total=False):
     ref: Required[str]
     namespace: Required[str]
     source_uri: Required[str]
+    chunk_idx: Required[int]
+    revision: NotRequired[int]
     title: NotRequired[str]
     synced_from: NotRequired[Optional["SyncedFrom"]]
     why: Required[Literal["same_text", "same_link", "replaced"]]

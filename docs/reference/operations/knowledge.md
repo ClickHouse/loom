@@ -1430,7 +1430,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `narrow_spans` | `bool` | `False` | Needle reads: also return, per hit, the two-sentence window of the chunk nearest the query as `span`, so a caller after one fact reads a sentence instead of the whole chunk. |
 | `include_turns` | `bool` | `False` | List every cited turn of a meeting or chat hit, up to 20, instead of the first and last; default false. |
 | `collapse_sections` | `bool` | `True` | Keep one hit per (document, section): the best-ranked chunk represents its section and reports how many siblings it folded. |
-| `collapse_documents` | `bool` | `False` | Keep at most one hit per document, its best-ranked passage, which counts the others in `siblings_folded`; default false. |
+| `collapse_documents` | `bool` | `False` | Keep at most one hit per document, its best-ranked passage, whose `siblings_folded` counts the chunks of the others too; default false. |
 | `dedupe` | `bool` | `False` | Fold copies of one passage (the same text, the same link at its source at the same chunk, or a document another hit's document replaces) into one hit that lists the others in `alternates`; default false. |
 | `exclude` | `list[str]` | *(computed)* | Refs not to serve again, such as the hits' `ref` of an earlier answer; a hit one of whose `alternates` is excluded is left out too. |
 | `uri_prefix` | `list[str]` | *(computed)* | Directory scope: only chunks whose source_uri starts with one of these prefixes. |

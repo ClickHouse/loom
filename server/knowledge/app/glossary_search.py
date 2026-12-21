@@ -259,10 +259,11 @@ async def _added(
 ) -> tuple[list[_SearchHit], CoverageNotes | None]:
     """The passages of one lexical pass over `names` that hold a whole name and that no
     hit of `output` serves: not its passage, nor a copy it lists, nor with `dedupe` one
-    of its text or its link, nor under `collapse_documents` another passage of its
-    document. At most `room`, each marked with its name, with the pass's coverage notes,
-    None when it adds none. The pass ranks by the names' words and takes the ordinary
-    search's query vector for its distances, so it calls no embedder."""
+    of its text or its link or of a seen hit's the search left out
+    (`KnowledgeSearchOutput._seen_copies`), nor under `collapse_documents` another
+    passage of its document. At most `room`, each marked with its name, with the pass's
+    coverage notes, None when it adds none. The pass ranks by the names' words and takes
+    the ordinary search's query vector for its distances, so it calls no embedder."""
     served = output.results
     extra = input.model_copy(
         update={
@@ -287,7 +288,11 @@ async def _added(
     # The pass folds its own head: its hit kept can be a copy a served hit lists, or one
     # of a served hit's text or link that the two searches' heads ranked apart.
     copies = {ref for h in served for ref in _refs(h)}
-    shared = {key for h in served for key in hit_copies.copy_keys(h)} if input.dedupe else set()
+    shared = (
+        {key for h in served for key in hit_copies.copy_keys(h)} | output._seen_copies
+        if input.dedupe
+        else set()
+    )
     added: list[_SearchHit] = []
     for hit in checked.output.results:
         if len(added) == room:

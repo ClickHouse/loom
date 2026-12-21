@@ -102,7 +102,7 @@ from server.knowledge.domain.frontmatter import (
     PROPERTY_VALUE_CHARS_MAX,
 )
 from server.knowledge.domain.hidden_text import Served
-from server.knowledge.domain.hit_folding import CopyRank
+from server.knowledge.domain.hit_folding import CopyKey, CopyRank
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.knowledge.domain.media import MAX_TERM_CHARS, MAX_VOCABULARY, TranscribedBy
 from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
@@ -448,9 +448,10 @@ class _SearchHit(Evidence):
     span_start: int = 0
     span_end: int = 0
     span_similarity: float = 0.0
-    # Other chunks of the same section that ranked in the candidate set and
-    # were folded into this one (the section is the unit; one hit per section leaves
-    # room for a second section).
+    # Other chunks that ranked in the candidate set and were folded into this one: of its
+    # section (`collapse_sections`; the section is the unit, so one hit per section
+    # leaves room for a second section), and under `collapse_documents` the document's
+    # other passages with the chunks each of those stood for.
     siblings_folded: int = 0
     # The copies of this passage the search folded into the hit (`dedupe`), in rank
     # order, each one you read: the same text, the same link at its source at the same
@@ -685,8 +686,8 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput):
     # its section and reports how many siblings it folded. Chunks without a
     # section (headless documents) are never folded. False returns raw chunks.
     collapse_sections: bool = True
-    # Keep at most one hit per document, its best-ranked passage, which counts the others
-    # in `siblings_folded`; default false.
+    # Keep at most one hit per document, its best-ranked passage, whose `siblings_folded`
+    # counts the chunks of the others too; default false.
     collapse_documents: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Fold copies of one passage (the same text, the same link at its source at the same
     # chunk, or a document another hit's document replaces) into one hit that lists the
@@ -945,6 +946,10 @@ class KnowledgeSearchOutput(BaseModel):
     # served hit's ref and of the first ref the page did not read (None at the list's
     # end): where a further cut continues (`parked.park`).
     _parked_page: tuple[str, list[int], int | None] | None = PrivateAttr(default=None)
+    # Not on the wire: with `dedupe` and `exclude`, what the excluded hits the search found
+    # share with their copies (`hit_copies.seen_copies`): a search whose hits join these
+    # leaves out the copies among its own.
+    _seen_copies: frozenset[CopyKey] = PrivateAttr(default=frozenset())
 
     @property
     def query_vec(self) -> list[float]:

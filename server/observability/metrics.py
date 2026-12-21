@@ -1780,6 +1780,7 @@ def record_reply_cut(op_class: str, reason: str) -> None:
         pass
 
 
+@public_only
 def record_search_collapsed(folded: Mapping[str, int]) -> None:
     """The document hits one answer serves folded into another, by reason: `same_text`,
     `same_link` or `replaced` for a copy in a hit's `alternates` (`dedupe`), `document`

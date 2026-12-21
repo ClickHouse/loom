@@ -10331,6 +10331,8 @@ export interface Alternate {
   ref: string;
   namespace: string;
   source_uri: string;
+  chunk_idx: number;
+  revision?: number;
   title?: string;
   synced_from?: SyncedFrom | null;
   why: "same_text" | "same_link" | "replaced";

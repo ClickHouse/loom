@@ -7125,6 +7125,9 @@ pub struct Alternate {
     pub r#ref: String,
     pub namespace: String,
     pub source_uri: String,
+    pub chunk_idx: Integer,
+    #[serde(default = "default_alternate_revision")]
+    pub revision: Integer,
     #[serde(default = "default_alternate_title")]
     pub title: String,
     #[serde(default = "default_alternate_synced_from")]
@@ -121247,6 +121250,9 @@ fn default_knowledge_search_hit_span_similarity() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
 }
 fn default_knowledge_search_hit_siblings_folded() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_alternate_revision() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_alternate_title() -> String {

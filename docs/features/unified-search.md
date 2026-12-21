@@ -247,7 +247,8 @@ of the other's folds into it, and a document both find is served once.
 section that serves it:
 
 - a document hit's `ref` (`doc:` and 24 hex digits) to the knowledge section, the scoped repository's documents
-  included, which also leaves out a hit one of whose `alternates` is excluded;
+  included, which also leaves out a hit one of whose `alternates` is excluded, and with `dedupe` a hit that holds the
+  text or the link of an excluded hit either search found;
 - a conversation turn's `ref` (`session:<id>#<n>`) to the conversation section, which asks for one more turn per
   excluded one, up to its bound of 200, and serves at most `top_k`; when every turn it finds is excluded, its
   `empty_note` says so;

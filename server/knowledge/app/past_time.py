@@ -574,8 +574,13 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             if input.collapse_sections:
                 results = live._collapse_by_section(results)
             # No document row is read before the cut: only the same text folds.
+            results = live.noise_last(results)
             results = hit_copies.serve(
-                input, live.noise_last(results), replaced={}, lifecycles=None
+                input,
+                results,
+                seen=hit_copies.seen_copies(input, results),
+                replaced={},
+                lifecycles=None,
             )
             top = results[: input.top_k]
             if input.narrow_spans and top:

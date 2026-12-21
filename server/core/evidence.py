@@ -71,6 +71,10 @@ class Alternate(BaseModel):
     ref: str
     namespace: str
     source_uri: str
+    # The copy's chunk and the document revision the chunk was written as, as its hit
+    # would name them: the passage a read receipt of the answer names.
+    chunk_idx: int
+    revision: int = 0
     # The copy's document title; '' when it has none or its row was not read.
     title: str = ""
     # Where the copy came from, for a copy a source wrote; null for any other.

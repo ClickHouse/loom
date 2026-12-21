@@ -463,12 +463,14 @@ def _serving(
     results_by_ns: dict[str, list[_SearchHit]], answers: list[KnowledgeSearchOutput]
 ) -> Any:
     """A search that serves its namespace's hits as a render does (`hit_copies.serve`),
-    each answer listed in `answers`."""
+    with what its seen hits share with their copies, each answer listed in `answers`."""
 
     async def handle_knowledge_search(inp: KnowledgeSearchInput) -> KnowledgeSearchOutput:
         hits = [hit.model_copy() for hit in results_by_ns.get(inp.namespace, [])]
-        served = hit_copies.serve(inp, hits, replaced={}, lifecycles=None)[: inp.top_k]
-        answers.append(KnowledgeSearchOutput(results=served, embedding_model="fake"))
+        seen = hit_copies.seen_copies(inp, hits)
+        served = hit_copies.serve(inp, hits, seen=seen, replaced={}, lifecycles=None)
+        answers.append(KnowledgeSearchOutput(results=served[: inp.top_k], embedding_model="fake"))
+        answers[-1]._seen_copies = seen
         return answers[-1]
 
     return handle_knowledge_search
@@ -491,6 +493,32 @@ async def test_the_repositorys_documents_leave_out_what_the_caller_has_seen(
     asked = BASE.model_copy(update={"exclude": [seen.ref]})
     out = await rd.knowledge_with_repo_docs(asked, repo_namespace="code-kj")
     assert [h.source_uri for h in out.results] == ["doc://new", "notes://a"]
+
+
+@pytest.mark.asyncio
+async def test_a_copy_of_a_seen_document_the_other_search_found_is_not_served(
+    monkeypatch,
+) -> None:
+    """Fails when, with `dedupe`, a hit of one search holding the text of a hit the other
+    search left out as seen is served: a caller who read one copy is served another."""
+    seen = _passage("doc://seen", "Deploys run on Tuesdays.", 0.9, "code-kj")
+    hits = {
+        "me": [
+            _passage("notes://copy", "Deploys run on Tuesdays.", 0.5, "me"),
+            _passage("notes://a", "A.", 0.4, "me"),
+        ],
+        "code-kj": [seen, _passage("doc://new", "New.", 0.8, "code-kj")],
+    }
+    monkeypatch.setattr(
+        "server.knowledge.app.knowledge_search.handle_knowledge_search", _serving(hits, [])
+    )
+    asked = BASE.model_copy(update={"exclude": [seen.ref], "dedupe": True})
+    out = await rd.knowledge_with_repo_docs(asked, repo_namespace="code-kj")
+    assert [h.source_uri for h in out.results] == ["doc://new", "notes://a"]
+    # Without `dedupe` only the seen ref is left out.
+    asked = BASE.model_copy(update={"exclude": [seen.ref]})
+    out = await rd.knowledge_with_repo_docs(asked, repo_namespace="code-kj")
+    assert [h.source_uri for h in out.results] == ["doc://new", "notes://copy", "notes://a"]
 
 
 @pytest.mark.asyncio

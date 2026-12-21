@@ -78,7 +78,7 @@ from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.docset import DocSetFilter
 from server.knowledge.domain.document_review import ReviewRules
 from server.knowledge.domain.documents import check_search_limits
-from server.knowledge.domain.hit_folding import Document
+from server.knowledge.domain.hit_folding import CopyKey, Document
 from server.knowledge.domain.search_cursor import PageEdge, Position
 from server.knowledge.domain.search_match import check_every_token
 from server.knowledge.domain.search_order import (
@@ -185,7 +185,8 @@ class _SearchRenderer:
             all_hits = _collapse_by_section(all_hits)
         ordered = literal_first(noise_last(all_hits))
         found, head_lmap, replaced = await self._head(ordered, lmap)
-        top, position, no_created_at = self._served_page(ordered, edge, replaced, head_lmap)
+        seen = hit_copies.seen_copies(self.input, ordered)
+        top, position, no_created_at = self._served_page(ordered, edge, replaced, head_lmap, seen)
         if self.input.narrow_spans and top:
             await _narrow_spans(self.embedder, self.query_vec, top, proofs=proofs)
         top = await dressed_hits(
@@ -243,6 +244,7 @@ class _SearchRenderer:
                 else search_cursor.encode(position, _cursor_digest(self.input))
             )
         output._query_vec, output._missed = self.query_vec, missed
+        output._seen_copies = seen
         return output
 
     def _served_page(
@@ -251,27 +253,30 @@ class _SearchRenderer:
         edge: PageEdge,
         replaced: Mapping[Document, Document],
         lifecycles: lifecycle_domain.LifecycleMap | None,
+        seen: frozenset[CopyKey],
     ) -> tuple[list[_SearchHit], Position | None, int]:
         """The page of `ordered` served, the position a search ordered by date continues
         from (`_page`) and the documents with no creation time it left out for good
-        (`_uncreated_skipped`). In relevance order the copies fold, the seen refs drop and
+        (`_uncreated_skipped`). In relevance order the copies fold, the seen hits drop and
         the documents collapse over the whole head before the cut, so the page still
-        fills (`hit_copies.serve`). In an order by date the seen refs drop before the cut
-        and the copies fold within the page: a copy past its cursor is served on the next
-        page, never folded into this one and served again there."""
+        fills (`hit_copies.serve`). In an order by date the seen hits, and with `dedupe`
+        the copies of those among `ordered` (`seen`), drop before the cut and the copies
+        fold within the page: a copy past its cursor is served on the next page, never
+        folded into this one and served again there."""
         input = self.input
         creation_filter, recent = by_creation(input), input.order == "recent"
         if not recent:
             ordered = hit_copies.serve(
                 input,
                 ordered,
+                seen=seen,
                 replaced=replaced,
                 lifecycles=lifecycles,
                 # A document with no creation time is left out below: it is no one's copy.
                 takes_part=(lambda hit: hit.created_at is not None) if creation_filter else None,
             )
         elif input.exclude:
-            ordered = hit_copies.drop_seen(ordered, input.exclude)
+            ordered = hit_copies.drop_seen(ordered, input.exclude, seen)
         uncreated: list[tuple[int, _SearchHit]] = []
         if creation_filter:
             ordered, uncreated = _created_only(ordered)

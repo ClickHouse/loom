@@ -66,8 +66,13 @@ def _serve(
     **fields: Any,
 ) -> tuple[list[_SearchHit], dict[str, int]]:
     """The hits served and the folds they show (`dedupe_collapsed`)."""
+    asked = _input(**fields)
     served = hit_copies.serve(
-        _input(**fields), hits, replaced=replaced or {}, lifecycles=lifecycles
+        asked,
+        hits,
+        seen=hit_copies.seen_copies(asked, hits),
+        replaced=replaced or {},
+        lifecycles=lifecycles,
     )
     return served, dict(hit_copies.folds(served))
 
@@ -91,6 +96,8 @@ def test_one_passage_in_two_sources_is_one_hit_naming_the_other() -> None:
         "ref": copy.ref,
         "namespace": "shared",
         "source_uri": "mirror",
+        "chunk_idx": 0,
+        "revision": 0,
         "title": "Mirror",
         "synced_from": copy.synced_from.model_dump() if copy.synced_from else None,
         "why": "same_text",
@@ -175,6 +182,7 @@ def test_a_hit_that_takes_no_part_is_no_copy() -> None:
     served = hit_copies.serve(
         _input(dedupe=True),
         hits,
+        seen=frozenset(),
         replaced={},
         lifecycles=None,
         takes_part=lambda h: h.created_at is not None,
@@ -274,6 +282,25 @@ def test_exclude_without_dedupe_drops_only_the_seen_hit() -> None:
     hits = [_hit("a", "Same."), _hit("b", "Same.")]
     served, _ = _serve(hits, exclude=[hit_ref("team", "b", 0, 1), "not-a-ref"])
     assert _uris(served) == ["a"]
+    assert hit_copies.seen_copies(_input(exclude=[hits[1].ref]), hits) == frozenset()
+
+
+def test_what_a_seen_hit_shares_with_its_copies_is_its_text_and_its_link() -> None:
+    # Fails when a hit of a seen hit's text, or of its link at the same chunk, is not
+    # left out though no fold lists the two together, or a hit sharing neither is.
+    seen = _hit("seen", "Same.", link=LINK)
+    hits = [
+        seen,
+        _hit("text", "Same."),
+        _hit("link", "Other wording.", link=LINK + "/"),
+        _hit("link-elsewhere", "More.", chunk=2, link=LINK),
+        _hit("other", "Other."),
+    ]
+    asked = _input(dedupe=True, exclude=[seen.ref])
+    keys = hit_copies.seen_copies(asked, hits)
+    assert keys == hit_copies.copy_keys(seen) and len(keys) == 2
+    kept = hit_copies.drop_seen(hits, asked.exclude, keys)
+    assert _uris(kept) == ["link-elsewhere", "other"]
 
 
 def test_one_hit_per_document_counts_the_rest_on_it() -> None:
@@ -283,10 +310,12 @@ def test_one_hit_per_document_counts_the_rest_on_it() -> None:
         _hit("a", "three", chunk=2),
         _hit("a", "four", chunk=1, namespace="other"),
     ]
-    hits[0].siblings_folded = 1  # from collapse_sections
+    # From collapse_sections: the chunks of each passage's section folded into it, which
+    # the hit that one passage per document keeps stands for too.
+    hits[0].siblings_folded, hits[2].siblings_folded = 1, 2
     served, folded = _serve(hits, collapse_documents=True)
     assert [(h.namespace, h.source_uri, h.siblings_folded) for h in served] == [
-        ("team", "a", 2),
+        ("team", "a", 4),
         ("team", "b", 0),
         ("other", "a", 0),
     ]
@@ -318,13 +347,52 @@ def test_a_joined_page_names_the_hits_it_serves_and_leaves_them_as_they_were() -
         _hit("b", "B."),
         _hit("c", "C.", namespace="repo"),
     ]
-    page, sources = hit_copies.serve_joined(_input(dedupe=True, top_k=2), hits)
+    page, sources = hit_copies.serve_joined(_input(dedupe=True, top_k=2), hits, seen=frozenset())
     assert _uris(page) == ["a", "b"]
     assert [alt.source_uri for alt in page[0].alternates] == ["copy"]
     assert _uris(sources) == ["a", "copy", "b"]
     assert not hits[0].alternates
-    page, sources = hit_copies.serve_joined(_input(top_k=2), hits)
+    page, sources = hit_copies.serve_joined(_input(top_k=2), hits, seen=frozenset())
     assert _uris(page) == _uris(sources) == ["a", "copy"]
+
+
+def test_a_hit_past_a_joined_page_listing_a_served_copy_is_not_served() -> None:
+    # Fails when a hit past the page counts as served because both searches found the
+    # same copy: the answer would hold its search's proofs though it serves none of it.
+    copy = _hit("copy", "Synced.", namespace="shared")
+    base = _hit("a", "One wording.")
+    repo = _hit("r", "Another wording.", namespace="repo")
+    base.alternates = [hit_copies.alternate(copy, "same_link")]
+    repo.alternates = [hit_copies.alternate(copy, "same_text")]
+    hits = [base, _hit("b", "B."), repo]
+    page, sources = hit_copies.serve_joined(_input(dedupe=True, top_k=2), hits, seen=frozenset())
+    assert _uris(page) == _uris(sources) == ["a", "b"]
+
+
+def test_a_joined_page_leaves_out_a_copy_of_a_hit_the_other_search_saw() -> None:
+    # Fails when a hit holding the text of a seen hit that only the other search found is
+    # served: a caller who read one copy would be served another.
+    seen = _hit("seen", "Read before.", namespace="repo")
+    hits = [_hit("a", "Read before."), _hit("b", "B."), _hit("c", "C.", namespace="repo")]
+    asked = _input(dedupe=True, top_k=2, exclude=[seen.ref])
+    keys = hit_copies.seen_copies(asked, [seen])
+    page, sources = hit_copies.serve_joined(asked, hits, seen=keys)
+    assert _uris(page) == _uris(sources) == ["b", "c"]
+
+
+def test_a_joined_page_by_date_keeps_the_first_copy_in_its_place() -> None:
+    # Fails when the merge of two searches ordered by date picks the copy kept by grade
+    # or freshness and moves it, as a ranked page does.
+    hits = [
+        _hit("newest", "Same.", modified="2026-01-01T00:00:00Z"),
+        _hit("other", "Other.", namespace="repo"),
+        _hit("fresher", "Same.", namespace="repo", modified="2026-03-01T00:00:00Z"),
+    ]
+    page, _ = hit_copies.serve_joined(_input(dedupe=True, order="recent"), hits, seen=frozenset())
+    assert _uris(page) == ["newest", "other"]
+    assert [alt.source_uri for alt in page[0].alternates] == ["fresher"]
+    page, _ = hit_copies.serve_joined(_input(dedupe=True), hits, seen=frozenset())
+    assert _uris(page) == ["fresher", "other"]
 
 
 def test_the_folds_counted_are_those_of_the_hits_served(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -360,6 +428,14 @@ def _renderer(**fields: Any) -> Any:
     )
 
 
+def _page_of(
+    renderer: knowledge_search._SearchRenderer, hits: list[_SearchHit]
+) -> tuple[list[_SearchHit], str | None, int]:
+    """The page `renderer` serves of the head `hits`, which read no replaces link."""
+    seen = hit_copies.seen_copies(renderer.input, hits)
+    return renderer._served_page(hits, PageEdge(), {}, None, seen)
+
+
 def test_a_ranked_page_folds_over_the_head_and_counts_its_own_folds() -> None:
     # Fails when a fold past the page is counted in the page's `dedupe_collapsed`, or a
     # copy past the page is served on it.
@@ -371,7 +447,7 @@ def test_a_ranked_page_folds_over_the_head_and_counts_its_own_folds() -> None:
         _hit("d", "D."),
         _hit("c-copy", "C."),
     ]
-    top, cursor, _ = _renderer(dedupe=True, top_k=2)._served_page(hits, PageEdge(), {}, None)
+    top, cursor, _ = _page_of(_renderer(dedupe=True, top_k=2), hits)
     assert (_uris(top), cursor) == (["a", "b"], None)
     assert [alt.source_uri for alt in top[0].alternates] == ["a-copy"]
     assert hit_copies.folds(top) == {"same_text": 1}
@@ -387,8 +463,8 @@ def test_a_page_by_date_folds_within_itself_and_leaves_a_later_copy_to_its_page(
 
     def page(top_k: int, **fields: Any) -> tuple[list[_SearchHit], str | None]:
         hits = [dated("a", "Same.", 9), dated("b", "Other.", 8), dated("c", "Same.", 7)]
-        renderer = _renderer(dedupe=True, order="recent", top_k=top_k, **fields)
-        top, cursor, _ = renderer._served_page(hits, PageEdge(), {}, None)
+        fields = {"dedupe": True, **fields}
+        top, cursor, _ = _page_of(_renderer(order="recent", top_k=top_k, **fields), hits)
         return top, cursor
 
     top, cursor = page(2)
@@ -396,8 +472,12 @@ def test_a_page_by_date_folds_within_itself_and_leaves_a_later_copy_to_its_page(
     top, cursor = page(3)
     assert (_uris(top), cursor) == (["a", "b"], None)
     assert [alt.source_uri for alt in top[0].alternates] == ["c"]
-    # A seen hit leaves its place to the next before the cut.
-    top, _ = page(2, exclude=[hit_ref("team", "a", 0, 1)])
+    # A seen hit leaves its place to the next before the cut, and so does a copy of it
+    # on a later page, which no fold within the page lists.
+    seen = [hit_ref("team", "a", 0, 1)]
+    top, _ = page(2, exclude=seen)
+    assert _uris(top) == ["b"]
+    top, _ = page(2, exclude=seen, dedupe=False)
     assert _uris(top) == ["b", "c"]
 
 
@@ -416,6 +496,7 @@ async def test_a_replaced_pair_under_the_floor_is_served_once_by_the_unified_sea
     served = hit_copies.serve(
         _input(dedupe=True, collapse_documents=True),
         [old, *other, new],
+        seen=frozenset(),
         replaced={("team", "old"): ("team", "new")},
         lifecycles=None,
     )

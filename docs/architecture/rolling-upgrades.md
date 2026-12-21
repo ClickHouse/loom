@@ -13386,9 +13386,10 @@ in ClickHouse as before.
      answer `dedupe: false` gives. N's `memory.search` takes up to 2,000 `exclude_keys`
      where N-1 refuses more than 200 with its pydantic body, so a caller sends more than
      200 only once every replica runs N. A page N parks lists, beside each document hit,
-     the address of each copy folded into it and why, in the version 3 list in
-     `loom.context_blobs`. N-1 serves such a page's hits without their alternates, and N
-     serves the hits of a list N-1 parked without any. `tests/unit/test_parked_refs.py`
+     the address of each copy folded into it and why, in the version 3 list and in the
+     version 4 listing in `loom.context_blobs`, and N reads both alike. N-1 serves a
+     version 3 page's hits without their alternates (a version 4 page it answers
+     `page_expired`, rule 594), and N serves the hits of a list N-1 parked without any. `tests/unit/test_parked_refs.py`
      checks that N serves the alternates the caller still reads, and the mixed-version
      gate does not check this rule.
 
