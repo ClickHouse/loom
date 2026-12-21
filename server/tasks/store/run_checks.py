@@ -132,8 +132,8 @@ async def summaries(
         SELECT namespace, run_id, name, last_ran_at, failures, last_fail, reqs, req_pass,
                req_seen,
                if(empty(recent), 'skipped', recent[1].2) AS latest_result,
-               if(empty(recent), '', recent[1].3) AS latest_source,
-               if(empty(recent), '', recent[1].4) AS latest_commit_sha,
+               if(empty(recent), '', latest_by.1) AS latest_source,
+               if(empty(recent), '', latest_by.2) AS latest_commit_sha,
                arrayFirstIndex(x -> x.2 != latest_result, recent) AS first_other,
                if(first_other = 0, toInt64(length(recent)), first_other - 1) AS streak_n,
                arrayFirstIndex(x -> x.2 NOT IN ('fail', 'error'), recent) AS first_ok,
@@ -157,10 +157,14 @@ async def summaries(
                    ) AS req_seen,
                    arrayFilter(
                        x -> x.2 != 'skipped',
-                       groupArraySorted({SUMMARY_DEPTH})(
-                           (-toUnixTimestamp64Milli(ran_at), result, toString(source), commit_sha)
-                       )
-                   ) AS recent
+                       groupArraySorted({SUMMARY_DEPTH})((-toUnixTimestamp64Milli(ran_at), result))
+                   ) AS recent,
+                   -- Who reported `recent[1]` and its commit: the same order picks it.
+                   argMinIf(
+                       (toString(source), commit_sha),
+                       (-toUnixTimestamp64Milli(ran_at), result),
+                       result != 'skipped'
+                   ) AS latest_by
             FROM loom.run_checks FINAL
             PREWHERE org = {{org:String}}
                  AND (namespace, run_id) IN {{pairs:Array(Tuple(String, String))}}

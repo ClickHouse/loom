@@ -346,12 +346,17 @@ async def test_the_latest_results_source_and_commit_skip_a_skipped_result(
             _row("r1", "a", "fail", START, source="ci", commit_sha=A),
             _row("r1", "b", "skipped", START + timedelta(1), source="hook", commit_sha=B),
             _row("r2", "c", "skipped", START, source="hook", commit_sha=B),
+            # Two results in one millisecond: the source and commit are `latest`'s own.
+            _row("r3", "d", "pass", START, source="hook", commit_sha=B),
+            _row("r3", "e", "fail", START, source="ci", commit_sha=C),
         ],
     )
-    got = check_summaries(await store.summaries(ch, ORG, [(NS, "r1"), (NS, "r2")]))
-    (r1,), (r2,) = got[(NS, "r1")], got[(NS, "r2")]
+    pairs = [(NS, "r1"), (NS, "r2"), (NS, "r3")]
+    got = check_summaries(await store.summaries(ch, ORG, pairs))
+    (r1,), (r2,), (r3,) = got[(NS, "r1")], got[(NS, "r2")], got[(NS, "r3")]
     assert (r1.latest, r1.latest_source, r1.latest_commit_sha) == ("fail", "ci", A)
     assert (r2.latest, r2.latest_source, r2.latest_commit_sha) == ("skipped", "", "")
+    assert (r3.latest, r3.latest_source, r3.latest_commit_sha) == ("fail", "ci", C)
 
 
 @pytest.mark.asyncio

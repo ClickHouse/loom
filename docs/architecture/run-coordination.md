@@ -417,9 +417,10 @@ and source (`maxMapIf` over a `(ran_at, commit_sha, source)` tuple, which compar
 first), and the newest pass of each a hook or CI reported (`req_seen`, the sources in
 `OBSERVED_SOURCES`). It folds the streaks in SQL from the name's 50 newest results
 (`groupArraySorted`) with `skipped` ones removed, so no result array leaves ClickHouse:
-`latest_result` with its source and commit, `streak_n` (results equal to the latest, from
-the newest), `failing_n` (results that failed or errored, from the newest) and when that
-failing streak started. `check_summaries` in `server/tasks/domain/run_states.py` maps each row
+`latest_result`, with its source and commit picked by the same order (`argMinIf`, so the
+50 results carry no commit), `streak_n` (results equal to the latest, from the newest),
+`failing_n` (results that failed or errored, from the newest) and when that failing
+streak started. `check_summaries` in `server/tasks/domain/run_states.py` maps each row
 to a `CheckSummary` and reads the epoch `maxIf` answers over no row as none.
 `tests/unit/test_run_checks_store.py` checks the statement against a pure reference over
 200 generated result sequences.
