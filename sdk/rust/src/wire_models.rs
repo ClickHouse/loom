@@ -2921,6 +2921,11 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("namespace.list_mine", &[("include_review_counts", "")]),
     (
+        "namespace.register_ontology",
+        &[("code_refs", ""), ("transitive", ""), ("usage_notes", "")],
+    ),
+    ("namespace.list_ontology", &[("names", "")]),
+    (
         "knowledge.source.add",
         &[
             ("repo", ""),
@@ -87319,6 +87324,18 @@ pub struct OntologyEntry {
     pub aliases: Vec<String>,
     #[serde(default = "default_ontology_entry_origin")]
     pub origin: OntologyEntryOrigin,
+    #[serde(default = "default_ontology_entry_usage_notes")]
+    pub usage_notes: String,
+    #[serde(default = "default_ontology_entry_code_refs")]
+    pub code_refs: Vec<String>,
+    #[serde(default = "default_ontology_entry_code_refs_declared")]
+    pub code_refs_declared: Vec<String>,
+    #[serde(default = "default_ontology_entry_code_refs_hidden")]
+    pub code_refs_hidden: Integer,
+    #[serde(default = "default_ontology_entry_transitive")]
+    pub transitive: bool,
+    #[serde(default = "default_ontology_entry_rejected")]
+    pub rejected: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87399,6 +87416,12 @@ pub struct NamespaceListOntologyInput {
         deserialize_with = "present_nullable"
     )]
     pub origin: Option<Option<NamespaceListOntologyInputOrigin>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub names: Option<Vec<String>>,
 }
 impl Default for NamespaceListOntologyInput {
     fn default() -> Self {
@@ -87414,6 +87437,7 @@ impl NamespaceListOntologyInput {
             kind: None,
             status: None,
             origin: None,
+            names: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -87454,6 +87478,10 @@ impl NamespaceListOntologyInput {
     }
     pub fn origin_null(mut self) -> Self {
         self.origin = Some(None);
+        self
+    }
+    pub fn names(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.names = Some(names.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -88994,6 +89022,24 @@ pub struct NamespaceRegisterOntologyInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub usage_notes: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub code_refs: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub transitive: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub status: Option<NamespaceRegisterOntologyInputStatus>,
@@ -89054,6 +89100,9 @@ impl NamespaceRegisterOntologyInput {
             kind,
             name: name.into(),
             description: None,
+            usage_notes: None,
+            code_refs: None,
+            transitive: None,
             status: None,
             cardinality: None,
             inverse: None,
@@ -89075,6 +89124,30 @@ impl NamespaceRegisterOntologyInput {
     }
     pub fn description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+    pub fn usage_notes(mut self, usage_notes: impl Into<String>) -> Self {
+        self.usage_notes = Some(Some(usage_notes.into()));
+        self
+    }
+    pub fn usage_notes_null(mut self) -> Self {
+        self.usage_notes = Some(None);
+        self
+    }
+    pub fn code_refs(mut self, code_refs: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.code_refs = Some(Some(code_refs.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn code_refs_null(mut self) -> Self {
+        self.code_refs = Some(None);
+        self
+    }
+    pub fn transitive(mut self, transitive: bool) -> Self {
+        self.transitive = Some(Some(transitive));
+        self
+    }
+    pub fn transitive_null(mut self) -> Self {
+        self.transitive = Some(None);
         self
     }
     pub fn status(mut self, status: NamespaceRegisterOntologyInputStatus) -> Self {
@@ -126752,6 +126825,24 @@ fn default_ontology_entry_aliases() -> Vec<String> {
 }
 fn default_ontology_entry_origin() -> OntologyEntryOrigin {
     serde_json::from_str("\"namespace\"").expect("schema default")
+}
+fn default_ontology_entry_usage_notes() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_ontology_entry_code_refs() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_ontology_entry_code_refs_declared() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_ontology_entry_code_refs_hidden() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_ontology_entry_transitive() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_ontology_entry_rejected() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_namespace_register_output_visibility() -> NamespaceRegisterOutputVisibility {
     serde_json::from_str("\"private\"").expect("schema default")

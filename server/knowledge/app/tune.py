@@ -59,6 +59,7 @@ from server.identity.api.models_namespace_tune import (
 )
 from server.knowledge.app import copy_freshness, discussion_reads, extractors, window_settings
 from server.knowledge.app.ingest_run import JOB_LEASE_S, render_text
+from server.knowledge.domain import hidden_text
 from server.knowledge.domain.chunking import TextShape, WindowSpec, chunk_document, turn_spans
 from server.knowledge.domain.content_class import ContentClass, content_class
 from server.knowledge.domain.extract import Artifact, parse_artifact
@@ -275,11 +276,13 @@ async def _load(org: str, namespace: str, rows: list[dict[str, Any]]) -> tuple[l
             if data is None:
                 unread += 1
                 continue
+            # The stored artifact carries the screen's marks beside the extractor's.
             artifact = await asyncio.to_thread(
                 parse_artifact,
                 data,
                 fmt=str(r["doc_format"]),
                 max_bytes=settings.document_extractor_max_artifact_bytes,
+                reasons=hidden_text.DETECTED,
             )
         except Exception as e:  # noqa: BLE001 — one unreadable artifact must not sink the sample
             degradations.partial("knowledge", "tune_artifacts_unread", e)

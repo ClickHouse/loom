@@ -2453,6 +2453,11 @@ def _first_block_past_the_source(artifact: dict[str, Any]) -> None:
     artifact["blocks"][0]["locator"] = {"line_start": 1, "line_end": 10_000}
 
 
+def _a_block_marked_with_a_screen_reason(artifact: dict[str, Any]) -> None:
+    block = next(b for b in artifact["blocks"] if b["type"] != "heading")
+    block.setdefault("attrs", {})["hidden_text"] = {"reason": "secret_held", "place": "line 1"}
+
+
 def _gzipped(response: Any) -> Any:
     import gzip
 
@@ -2496,6 +2501,8 @@ def _fault(name: str, w: World, monkeypatch: pytest.MonkeyPatch, settings_overri
         _extract_answers(monkeypatch, _artifact_edited(_second_block_parent))
     elif name == "locator past the source":
         _extract_answers(monkeypatch, _artifact_edited(_first_block_past_the_source))
+    elif name == "block marked with a screen reason":
+        _extract_answers(monkeypatch, _artifact_edited(_a_block_marked_with_a_screen_reason))
     elif name == "compressed answer":
         _extract_answers(monkeypatch, _gzipped)
     elif name == "no extractor configured":
@@ -2528,6 +2535,7 @@ FAULTS = [
     ("artifact out of contract", "invalid_artifact"),
     ("block under a missing parent", "invalid_artifact"),
     ("locator past the source", "invalid_artifact"),
+    ("block marked with a screen reason", "invalid_artifact"),
     ("compressed answer", "retries_exhausted"),
     ("no extractor configured", "format_unavailable"),
     ("bucket fails the original's read", "retries_exhausted"),

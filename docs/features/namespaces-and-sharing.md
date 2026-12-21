@@ -2068,7 +2068,10 @@ The entity types and relation verbs extraction is offered are the namespace's ac
 ontology entries ([entity types](entity-graph.md#entity-types)). `namespace.tune` drafts
 them as `namespace.ontology` proposals, at most `max_ontology_proposals` of each kind
 (default 5; at most 8 entity types). A drafted name is one no entry of the namespace
-holds at any status, so a name an admin rejected is not drafted again. Each draft names
+holds at any status, so a name an admin rejected is not drafted again, and one that does
+not fold as an accepted entry's name or alias, of any kind (`customers` beside an accepted
+`customer`), which `namespace.register_ontology` would refuse to accept
+([team vocabulary](team-vocabulary.md#finding-a-term-by-name)). Each draft names
 as affected the agents whose rows extraction wrote, the only writes an accepted entry
 reaches. The graph reads behind the drafts count a row as the facts reads do: while it
 holds the value that gave its triples and types, its status is live, it has not expired,

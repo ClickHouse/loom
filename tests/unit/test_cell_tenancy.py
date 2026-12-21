@@ -1918,6 +1918,10 @@ def test_a_request_event_for_an_org_the_cell_does_not_hold_names_no_tenant(
     assert events.for_this_cell(_event("beta")).org == "beta"
 
 
+_DISCOVERY = (
+    "a flag, not an org: whether search and listing show the source's copies to every "
+    "reader their access lists admit; turning it on needs a namespace admin"
+)
 # Every op input field other than `org` that names an org, and how it is checked.
 ORG_FIELDS = {
     "memory.copy_to.from_org": "the source row's scope through check_authorized (row_in_scope)",
@@ -1928,6 +1932,10 @@ ORG_FIELDS = {
     "org.update.remove_org_admin": "a subject, not an org: the field's name says what it removes",
     "usage.month.orgs": "a platform admin's (require_platform_admin); reads this cell's meter "
     "rows alone, so an org with none here answers an empty month",
+    "knowledge.source.add.discover_org_wide": _DISCOVERY,
+    "knowledge.source.update.discover_org_wide": _DISCOVERY,
+    "knowledge.source.worker_assign.discover_org_wide": _DISCOVERY,
+    "knowledge.source.worker_assign_preview.discover_org_wide": _DISCOVERY,
 }
 
 
