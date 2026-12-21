@@ -394,7 +394,7 @@ List namespaces the caller is a member of (own + granted).
 
 ## `namespace.list_ontology`
 
-List the ontology terms (entity and relation kinds) registered for a namespace, with the seed relations the namespace does not register itself.
+List the ontology terms (entity and relation kinds) registered for a namespace, with the seed relations the namespace does not register itself; with `names`, those with one of the names or aliases…
 
 `POST /v1/namespace.list_ontology` · MCP `loom_namespace_list_ontology` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -406,6 +406,7 @@ List the ontology terms (entity and relation kinds) registered for a namespace, 
 | `kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | None = both |
 | `status` | `Literal['accepted', 'pending', 'tombstoned'] \| None` | `'accepted'` | Only entries with this status; None lists every status. |
 | `origin` | `Literal['seed', 'namespace'] \| None` | `None` | Only `seed` or only `namespace` entries; None lists both. |
+| `names` | `list[str]` | *(computed)* | Only the entries with one of these names or aliases, compared with case, '-', '_', spaces, CamelCase and plurals folded. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -531,7 +532,10 @@ Register an entity type or relation verb for a namespace.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `kind` | `Literal['entity_type', 'relation_verb', 'attribute']` | required | `entity_type`, `relation_verb` or `attribute` (a memory-key attribute). |
 | `name` | `str` | required | The name the extractor should prefer; registering it again replaces the entry. |
-| `description` | `str` | `''` | Free text on what the name means; the extraction prompt shows an accepted entity type's first 160 characters. |
+| `description` | `str` | `''` | Free text on what the name means, at most 4000 characters (a stored description is accepted back unchanged whatever its length); the extraction prompt shows an accepted entity type's first 160 characters. |
+| `usage_notes` | `str \| None` | `None` | Operational facts about the term: units, canonical filters, the other sense of the word. |
+| `code_refs` | `list[str] \| None` | `None` | Up to 8 refs to the code that implements the term, each '<repo>:<path>#<Symbol>' (repo optional when the namespace has one repository; symbol optional). |
+| `transitive` | `bool \| None` | `None` | relation_verb only: A r B and B r C imply A r C. |
 | `status` | `Literal['accepted', 'pending', 'tombstoned']` | `'accepted'` | `accepted` names are read by the extractor; `pending` ones are on file only; `tombstoned` retires a name. |
 | `cardinality` | `Literal['', 'one', 'many']` | `''` | relation_verb and attribute. "one": a subject holds ONE current object — a newer value closes the older interval on write (employer, location, status). "many": never auto-closed, even if the seed list would ("addresses" the verb vs the… |
 | `inverse` | `str \| None` | `None` | The relation's name as read from the other end: '' for none, its own name if symmetric. |
@@ -540,7 +544,7 @@ Register an entity type or relation verb for a namespace.
 | `from_types` | `list[str] \| None` | `None` | Endpoint types allowed at the from end: item, item:<kind>, entity or entity:<kind>; [] allows any. |
 | `to_types` | `list[str] \| None` | `None` | Endpoint types allowed at the to end, as from_types. |
 | `attributes` | `list[RelationAttributeIn] \| None` | `None` | Typed attributes a link of this relation carries, at most knowledge_relation_attributes_max. |
-| `aliases` | `list[str] \| None` | `None` | Upstream spellings stored under this name. |
+| `aliases` | `list[str] \| None` | `None` | Other spellings of the name. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

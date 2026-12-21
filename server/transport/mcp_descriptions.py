@@ -2604,7 +2604,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "window, grouped by model or another dimension."
     ),
     "namespace.register_ontology": (
-        "Register an entity type or relation verb for a namespace's graph (admin)."
+        "Register an entity type or relation verb for a namespace's graph, with usage notes, "
+        "code refs (<repo>:<path>#<Symbol>), aliases and transitive (admin)."
     ),
     "ops.capabilities": (
         "The server's surface: build, schema version, the operations this "

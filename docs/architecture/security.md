@@ -975,6 +975,21 @@ binding `http_call` and `mcp_call` make around each call, so every MCP call reco
 outside any request records `worker`, and only an HTTP call's stated `dashboard`, `cli`,
 `cli_unattended` or `http` is recorded as sent.
 
+### Team vocabulary code refs
+
+An ontology entry's code refs point into repositories, and the readers of a namespace
+need not read every repository its admins do. `namespace.list_ontology` names only the
+refs in repositories the caller can read (`readable_repository` per repository, the
+code namespace's viewer grant) and counts the others in `code_refs_hidden`. A grant that
+could not be read, or a repository registry that could not be read, counts the ref as
+hidden. A register resolves each sent ref against a repository the caller can read, and
+appends the stored refs the caller cannot read to what it stores, so a write neither
+names nor drops them. A refusal names no repository the caller cannot read: an
+unreadable repository answers `ref_repository_unknown` with the words of an unknown one,
+and a ref that names no repository lists only the namespace's repositories the caller
+can read. The audit records a digest of the refs, never a path
+([team vocabulary](team-vocabulary.md#isolation)).
+
 ### Session reach
 
 Every raw turn records its writer: a `loom.conversations` row, its `loom.conversation_embeddings`

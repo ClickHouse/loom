@@ -101,15 +101,34 @@ FROM me, unnest(ARRAY[
   CASE WHEN me.rolbypassrls THEN 'BYPASSRLS' END]) a
 WHERE a IS NOT NULL
 """
-# Loom's own Postgres role: its name as SQL spells it, its attributes, and the relations of
-# schema loom its revokes cannot run on. Postgres refuses a revoke on a relation to a role
-# that neither acts as its owner nor holds a privilege on the relation, by its own grants
-# or PUBLIC's; a privilege on a column is not enough.
-_LOOM_ROLE = """
+# The relations of schema loom, as `c`, that the setup's revokes from the role $1 run on:
+# the surface's views ($2), and each relation whose ACL, or a live column's, names the role
+# as grantee or grantor. Postgres 16 keeps a dropped column's ACL, which no revoke clears.
+_TARGETED = """
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'loom' AND c.relkind IN ('r', 'v', 'm', 'f', 'p', 'S') AND (
+  c.relname = ANY($2::text[])
+  OR EXISTS (SELECT FROM aclexplode(c.relacl) a
+             WHERE (SELECT oid FROM pg_roles WHERE rolname = $1) IN (a.grantee, a.grantor))
+  OR EXISTS (SELECT FROM pg_attribute t, aclexplode(t.attacl) a
+             WHERE t.attrelid = c.oid AND t.attacl IS NOT NULL AND NOT t.attisdropped
+               AND (SELECT oid FROM pg_roles WHERE rolname = $1) IN (a.grantee, a.grantor)))
+"""
+# Each of them as a revoke names it.
+_TARGETS = f"""
+SELECT CASE c.relkind WHEN 'S' THEN 'SEQUENCE ' ELSE 'TABLE ' END
+         || 'loom.' || quote_ident(c.relname) AS target
+{_TARGETED}
+ORDER BY c.relname
+"""
+# Loom's own Postgres role: its name as SQL spells it, its attributes, and the relations
+# the setup's revokes from the role $1 cannot run on. Postgres refuses a revoke on a
+# relation to a role that neither acts as its owner nor holds a privilege on the relation,
+# by its own grants or PUBLIC's; a privilege on a column is not enough.
+_LOOM_ROLE = f"""
 SELECT quote_ident(current_user) AS name, rolsuper, rolcreaterole, ARRAY(
   SELECT 'loom.' || quote_ident(c.relname)
-  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE n.nspname = 'loom' AND c.relkind IN ('r', 'v', 'm', 'f', 'p', 'S')
+  {_TARGETED}
     AND NOT pg_has_role(current_user, c.relowner, 'USAGE')
     AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) a
                     WHERE a.grantee = 0 OR pg_has_role(current_user, a.grantee, 'USAGE'))
@@ -267,11 +286,11 @@ async def locked(*, wait: bool) -> AsyncIterator[Any | None]:
         yield conn
 
 
-async def loom_role(conn: Any) -> tuple[str, bool, bool, list[str]]:
+async def loom_role(conn: Any, role: str) -> tuple[str, bool, bool, list[str]]:
     """Loom's own Postgres role: its name as SQL spells it, whether it is a superuser,
-    whether it holds CREATEROLE, and the relations of schema loom its revokes cannot run
-    on."""
-    row = await conn.fetchrow(_LOOM_ROLE)
+    whether it holds CREATEROLE, and the relations the setup's revokes from `role` cannot
+    run on."""
+    row = await conn.fetchrow(_LOOM_ROLE, role, list(surface_pg.PG_VIEWS))
     unreachable = [str(name) for name in row["unreachable"]]
     return str(row["name"]), bool(row["rolsuper"]), bool(row["rolcreaterole"]), unreachable
 
@@ -295,24 +314,32 @@ async def role_state(conn: Any, role: str) -> surface_pg.RoleState:
     )
 
 
+async def revoke_targets(conn: Any, role: str) -> list[str]:
+    """The relations of schema loom the setup's revokes from `role` run on, as a revoke
+    names each (`surface_pg.role_access_sql`)."""
+    rows = await conn.fetch(_TARGETS, role, list(surface_pg.PG_VIEWS))
+    return [str(r["target"]) for r in rows]
+
+
 async def role_after(
     conn: Any,
     role: str,
-    statements: list[str],
+    statements: Callable[[list[str]], list[str]],
     keep: Callable[[surface_pg.RoleState], bool],
 ) -> surface_pg.RoleState:
-    """The role as `statements`, sent in one transaction, leave it. The transaction commits
-    when `keep` holds of that state and rolls back otherwise, so no other session sees
-    them. A password goes as its SCRAM verifier. Until then it holds the catalog rows they
-    change, which DDL in schema loom takes too, so each statement waits for a lock at most
-    as long as `surface_pg.lock_wait_ms` derives from deadlock_timeout and fails past it:
-    DDL it would otherwise deadlock with goes on."""
+    """The role as `statements(targets)` leave it, sent in one transaction that first
+    reads `targets` (`revoke_targets`). The transaction commits when `keep` holds of that
+    state and rolls back otherwise, so no other session sees them. A password goes as its
+    SCRAM verifier. Until then it holds the catalog rows they change, which DDL on those
+    objects takes too, so each statement waits for a lock at most as long as
+    `surface_pg.lock_wait_ms` derives from deadlock_timeout and fails past it: DDL it would
+    otherwise deadlock with goes on."""
     wait_ms = surface_pg.lock_wait_ms(int(await conn.fetchval(_DEADLOCK_TIMEOUT_MS)))
     tx = conn.transaction()
     await tx.start()
     try:
         await conn.execute(f"SET LOCAL lock_timeout = '{wait_ms}ms'")
-        for sql in statements:
+        for sql in statements(await revoke_targets(conn, role)):
             await conn.execute(sql)
         state = await role_state(conn, role)
         commit = keep(state)
@@ -326,7 +353,9 @@ async def role_after(
     return state
 
 
-async def role_tried(conn: Any, role: str, statements: list[str]) -> surface_pg.RoleState:
-    """The role as `statements` would leave it (`loom doctor`), in a transaction that always
-    rolls back."""
+async def role_tried(
+    conn: Any, role: str, statements: Callable[[list[str]], list[str]]
+) -> surface_pg.RoleState:
+    """The role as `statements` would leave it (`loom doctor`), as `role_after` sends them,
+    in a transaction that always rolls back."""
     return await role_after(conn, role, statements, lambda _: False)

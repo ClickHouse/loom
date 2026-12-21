@@ -39,8 +39,8 @@ def _prose_names(p: Any) -> list[str]:
     return [r for r in p.refs if r in text]
 
 
-def _entry(kind: str, name: str, status: str = "accepted") -> Any:
-    return SimpleNamespace(kind=kind, name=name, status=status)
+def _entry(kind: str, name: str, status: str = "accepted", aliases: tuple[str, ...] = ()) -> Any:
+    return SimpleNamespace(kind=kind, name=name, status=status, aliases=list(aliases))
 
 
 class World:
@@ -256,6 +256,24 @@ async def test_a_seed_relation_blocks_only_its_own_name(world: World) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_name_the_register_would_refuse_to_accept_is_not_drafted(world: World) -> None:
+    # Each folds as an accepted entry's name or alias, of any kind (`key_text`), which
+    # `_words` alone does not see: a plural, and an alias.
+    world.entries = [
+        _entry("entity_type", "customer", aliases=("client",)),
+        _entry("relation_verb", "depend_on"),
+        _entry("entity_type", "ledger", "pending"),
+    ]
+    world.verbs = [_verb("customers"), _verb("depends_on"), _verb("run_on")]
+    people = ["alice", "bob", "carol", "dave", "erin"]
+    names = ("customers", "clients", "client", "ledgers", "team")
+    world.reply = {"types": [{"name": n, "members": people} for n in names]}
+    drafts, _, _ = await _drafts(draft_entity_types=True)
+    # A pending entry's name blocks only itself: accepting `ledgers` beside it is not refused.
+    assert [d.proposed for d in drafts] == ["run_on", "ledgers", "team"]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_citation_read_names_the_draft_not_the_verb_read(world: World) -> None:
     world.verbs = [_verb("depend_on"), _verb("run_on")]
     world.revisions_fail = True
@@ -364,7 +382,8 @@ async def test_the_server_keeps_only_safe_types_from_the_reply(world: World) -> 
         _entry("entity_type", "owner", "tombstoned"),
         # Folded as names are: the fullwidth spelling is `billing service`.
         _entry("entity_type", "Ｂｉｌｌｉｎｇ Service", "tombstoned"),
-        _entry("relation_verb", "person"),
+        # Another kind's retired name: an accepted one would be refused (`name_taken`).
+        _entry("relation_verb", "person", "tombstoned"),
     ]
     world.reply = {
         "types": [
