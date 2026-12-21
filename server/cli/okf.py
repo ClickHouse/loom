@@ -31,7 +31,9 @@ to conflict detection. A concept whose live row already holds everything the
 set would write is skipped, as is an edge that is already live: re-sending
 them would count as reinforcement and write version and audit rows, so a
 scheduled sync stays a no-op until the source changes. `--prune` deletes the
-rows an earlier import wrote whose key has left the bundle. With
+rows an earlier import wrote whose key has left the bundle, and retracts the caller's own
+row of each link an earlier import wrote that has left it, when the export marked its
+typed links complete. With
 `--verify`, concepts whose frontmatter carries a `human:` verification are
 re-attested through `memory.verify` AS THE IMPORTING CALLER — the server
 decides the actor from the token (without one, the single user of a server only this
@@ -534,28 +536,37 @@ async def _fetch_evidence(
     return chunks, digests, held, not resp.get("has_more")
 
 
+class _OwnNotListed(RuntimeError):
+    """An answer to a read of the caller's own links that does not say it lists them."""
+
+
 async def _fetch_edges(
-    client: _Client, org: str, namespace: str, *, page: int = 2000
-) -> list[dict[str, Any]]:
+    client: _Client, org: str, namespace: str, *, own: bool = False, page: int = 2000
+) -> tuple[list[dict[str, Any]], str]:
     """Every live typed edge of the namespace, paged by edge
-    `(from_key, to_key, relation)` through memory.export_evidence kind=edges."""
+    `(from_key, to_key, relation)` through memory.export_evidence kind=edges, and why the
+    edges are not known to be every one ('' when they are): a page the server answered in
+    part, or a listing that ended before its last page. With `own`, the edges the caller
+    holds a live row of, each with that row's explanation. A server that does not know
+    `own` lists every author's edges and names the field in `ignored_args`; only an answer
+    that says `own` is taken as the caller's, and any other raises `_OwnNotListed`."""
     edges: list[dict[str, Any]] = []
-    cursor = ""
+    cursor, why = "", ""
+    body = {"org": org, "namespace": namespace, "kind": "edges", "limit": page}
+    if own:
+        body["own"] = True
     while True:
-        resp = await client.post(
-            "memory.export_evidence",
-            {
-                "org": org,
-                "namespace": namespace,
-                "kind": "edges",
-                "limit": page,
-                "cursor": cursor,
-            },
-        )
+        resp = await client.post("memory.export_evidence", {**body, "cursor": cursor})
+        if own and resp.get("own") is not True:
+            raise _OwnNotListed("memory.export_evidence → the answer does not say `own`")
+        if resp.get("degraded"):
+            why = why or "the server answered a page of typed links in part"
         edges.extend(dict(e) for e in (resp.get("edges") or []))
         cursor = str(resp.get("next_cursor") or "")
-        if not resp.get("has_more") or not cursor:
-            return edges
+        if not resp.get("has_more"):
+            return edges, why
+        if not cursor:
+            return edges, why or "the listing of typed links ended before its last page"
 
 
 def _server_build(server_url: str) -> str:
@@ -582,6 +593,7 @@ def _plan_export(
     include_high: bool,
     server_url: str = "",
     complete: bool,
+    links_complete: bool,
 ) -> tuple[dict[str, str], list[str], int]:
     """The bundle's files, its orphan concepts, and how many `high` rows stayed
     home. Digests link to the concepts they compressed."""
@@ -594,6 +606,7 @@ def _plan_export(
         edges=edges,
         build_commit=_server_build(server_url),
         complete=complete,
+        links_complete=links_complete,
     )
     orphans = okf.bundle_orphans(files)  # concepts only: evidence files are not concepts
     if chunks or digests:
@@ -721,6 +734,7 @@ async def _export_namespace(
     chunks: list[okf_ev.ChunkRecord] = []
     digests: list[okf_ev.DigestRecord] = []
     edges: list[dict[str, Any]] = []
+    links_why = ""
     held_evidence = 0
     all_digests = True
     async with _Client(args, token) as client:
@@ -737,7 +751,7 @@ async def _export_namespace(
                 client, org, namespace, include_high=bool(args.include_high)
             )
         if not args.no_links:
-            edges = await _fetch_edges(client, org, namespace)
+            edges, links_why = await _fetch_edges(client, org, namespace)
     if not args.include_high:
         # The rows this export held home, which the server's rule may not cover (a level
         # it does not know, or a server that holds nothing back).
@@ -757,6 +771,8 @@ async def _export_namespace(
         include_high=bool(args.include_high),
         server_url=args.server_url,
         complete=complete,
+        # Only a bundle marked complete carries it: plan_bundle writes it in no other.
+        links_complete=not args.no_links and not links_why,
     )
     stale = _removable(
         out_dir,
@@ -814,12 +830,9 @@ async def _export_namespace(
             + ", ".join(unreadable[:5])
             + (" …" if len(unreadable) > 5 else "")
         )
-    if args.include_tombstoned:
-        print("  not marked complete: --include-tombstoned keeps deleted rows, so it never prunes")
-    elif capped:
-        print(f"  not marked complete: it stopped at --limit {args.limit}")
-    elif why:
-        print(f"  not marked complete: {why}; an import with --prune writes it and skips the prune")
+    unmarked = _unmarked_note(args, capped=capped, why=why, links_why=links_why)
+    if unmarked:
+        print(unmarked)
     if orphans:
         print(
             f"  {len(orphans)} concept(s) carry no edge and share no entity with any "
@@ -830,6 +843,25 @@ async def _export_namespace(
     if args.namespace and not args.dry_run:  # an export of every namespace prints one
         print("  check with:", printed_command(["loom", "lint", str(out_dir)]))
     return 0
+
+
+def _unmarked_note(args: argparse.Namespace, *, capped: bool, why: str, links_why: str) -> str:
+    """The line an export prints about a marker it left off the root index, '' for none:
+    `loom.complete`, or, on a bundle marked complete, `loom.links_complete` when its typed
+    links were not read whole. `--no-links` leaves that one off without a line: the caller
+    chose it."""
+    if args.include_tombstoned:
+        return "  not marked complete: --include-tombstoned keeps deleted rows, so it never prunes"
+    if capped:
+        return f"  not marked complete: it stopped at --limit {args.limit}"
+    if why:
+        return f"  not marked complete: {why}; an import with --prune writes it and skips the prune"
+    if links_why:
+        return (
+            f"  typed links not marked complete: {links_why}; an import with --prune "
+            "retracts no link"
+        )
+    return ""
 
 
 async def _memory_namespaces(args: argparse.Namespace, token: str, org: str) -> list[str]:
@@ -1477,7 +1509,7 @@ async def _import_links(
                     "from_key": e["from_key"],
                     "to_key": e["to_key"],
                     "relation": e["relation"],
-                    "explanation": f"okf bundle: {e['path']}",
+                    "explanation": f"{okf.IMPORT_LINK_MARK}{e['path']}",
                 },
             )
             n["links"] += 1
@@ -1529,6 +1561,15 @@ _PRUNE_SKIPPED = (
 _PRUNE_FIELDS = ["agent", "actor", "version", "lock_mode"]
 
 
+def _own_actor(token: str) -> str:
+    """The writer the server stamped on this caller's rows; the agent name is the
+    client's. A server without sign-in stamps none on a call sent without a token."""
+    if not token:
+        return ""
+    claims = jwt_claims(token)
+    return actor_for(str(claims.get("sub") or ""), is_service_account=claims.get("sa") is True)
+
+
 async def _prune(
     client: _Client,
     org: str,
@@ -1536,19 +1577,24 @@ async def _prune(
     live: dict[Row, dict[str, Any]],
     keep: set[Row],
     actor: str,
-) -> Counter[str]:
+) -> tuple[Counter[str], set[str]]:
     """Delete each row an earlier import wrote whose key has left the bundle. Only rows
     under the import's identity that this token (or a run without one) wrote and nobody
     locked, still at the version the listing saw with the import's source_trace,
     qualify. memory.delete_version removes exactly that version: a row rewritten since is
-    kept, and an older server, which does not know the op, deletes nothing."""
+    kept, and an older server, which does not know the op, deletes nothing. It also
+    returns the keys it deleted a row of (would delete, in a dry run) and left no row of
+    outside the bundle: a key with a copy that stays in another session, whoever wrote
+    it, is not among them."""
     gone = sorted(
         k
         for k, r in live.items()
         if k not in keep and str(r.get("source_trace") or "").startswith(_TRACE_PREFIX)
     )
     n: Counter[str] = Counter()
-    for agent, user_id, session_id, key in gone:
+    deleted: set[Row] = set()
+    for row in gone:
+        agent, user_id, session_id, key = row
         who = {
             "org": org,
             "namespace": args.namespace,
@@ -1566,7 +1612,7 @@ async def _prune(
             # Gone, or answered by a chunk's parent fact rather than a row under the key.
             if not got or got.get("resolved_from") or got.get("agent") != agent:
                 continue
-            listed = live[(agent, user_id, session_id, key)].get("version")
+            listed = live[row].get("version")
             # Another writer's row, a copy someone locked to keep it, or one rewritten since
             # the listing that saw its import trace.
             if (
@@ -1581,6 +1627,7 @@ async def _prune(
                 where = f" (session {session_id})" if session_id != "-" else ""
                 print(f"  would delete {key}{where}")
                 n["pruned"] += 1
+                deleted.add(row)
                 continue
             res = await client.post(
                 "memory.delete_version", {**who, "memory_key": key, "version": str(listed)}
@@ -1591,10 +1638,94 @@ async def _prune(
             continue
         if res.get("tombstoned"):
             n["pruned"] += 1
+            deleted.add(row)
         else:
             # Rewritten, or gone, since prune's read: nothing of ours was deleted.
             n["prune_kept"] += 1
+    left = {row[3] for row in live if row not in keep and row not in deleted}
+    return n, {row[3] for row in deleted} - left
+
+
+def _links_marked_complete(files: dict[str, str]) -> bool:
+    """Whether the export read every typed link: only then does the bundle say which
+    links have left the source."""
+    return okf_lint.generation_pointer(files).get("links_complete") is True
+
+
+# Why a pruning import retracted no link, by the count `_prune_links` answers it with.
+_NO_LINK_RETRACTED = {
+    "links_unmarked": (
+        "the export does not mark its typed links complete (it ran with --no-links, could "
+        "not read every link, or an older release wrote it)"
+    ),
+    "links_own_unlisted": "the server does not list a caller's own links",
+    "links_unread": "this caller's links could not be read",
+}
+
+
+async def _prune_links(
+    client: _Client,
+    org: str,
+    args: argparse.Namespace,
+    ends: set[str],
+    links: list[dict[str, str]],
+    *,
+    marked: bool,
+) -> Counter[str]:
+    """Retract each link an earlier import wrote that has left the bundle, with
+    memory.link and `tombstone`: the caller's own row of the edge alone, so another
+    author's row of it stays and the edge with it. `okf.links_left_behind` selects them
+    from the caller's own live rows: a link someone made by hand, or one with an end
+    outside `ends` (the keys the bundle holds and those this run pruned), is never among
+    them. Nothing is retracted from a bundle whose export did not mark its typed links
+    complete (`marked`), or when the server does not say the rows it listed are the
+    caller's own."""
+    if not marked:
+        return Counter(links_unmarked=1)
+    try:
+        # A list read in part lists fewer links, each of them the caller's own: a link it
+        # leaves out stays on this run.
+        own, _ = await _fetch_edges(client, org, args.namespace, own=True)
+    except _OwnNotListed:
+        return Counter(links_own_unlisted=1)
+    except RuntimeError as e:
+        print(f"  ✗ cannot list this caller's links: {e}", file=sys.stderr)
+        return Counter(links_unread=1)
+    gone, kept = okf.links_left_behind(own, {_edge_key(e) for e in links}, ends)
+    n: Counter[str] = Counter(links_kept=kept)
+    for from_key, to_key, relation in gone:
+        if args.dry_run:
+            print(f"  would retract {from_key} {relation} {to_key}")
+            n["links_retracted"] += 1
+            continue
+        edge = {"from_key": from_key, "to_key": to_key, "relation": relation}
+        try:
+            await client.post(
+                "memory.link", {"org": org, "namespace": args.namespace, **edge, "tombstone": True}
+            )
+            n["links_retracted"] += 1
+        except RuntimeError as err:
+            n["links_retract_failed"] += 1
+            print(f"  ✗ retract {from_key} {relation} {to_key}: {err}", file=sys.stderr)
     return n
+
+
+def _retracted_part(n: Counter[str], would: str) -> str:
+    """The last line's count of the links a pruning import retracted, with those it kept
+    or failed to retract, or why it retracted none."""
+    for count, why in _NO_LINK_RETRACTED.items():
+        if n[count]:
+            return f"no typed edge{would} retracted: {why}"
+    notes = []
+    if n["links_kept"]:
+        notes.append(
+            f"{n['links_kept']} kept: an end is not in the bundle and was not pruned by this run"
+        )
+    if n["links_retract_failed"]:
+        notes.append(f"{n['links_retract_failed']} failed")
+    return f"{n['links_retracted']} typed edges{would} retracted" + (
+        f" ({', '.join(notes)})" if notes else ""
+    )
 
 
 def _import_destination(args: argparse.Namespace) -> str:
@@ -1668,6 +1799,8 @@ def _print_import_summary(
         if n["prune_failed"]:
             notes.append(f"{n['prune_failed']} failed")
         parts.append(f"{n['pruned']}{would} pruned" + (f" ({', '.join(notes)})" if notes else ""))
+        if not args.no_links:
+            parts.append(_retracted_part(n, would))
     # The words of the line are built, from the stored sessions, only when it is printed.
     for line in waiting_lines(waiting, args.namespace, sdk_words(args)) if waiting else ():
         print(line)
@@ -1781,7 +1914,7 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
             try:
                 live = await _live_rows(client, org, args, keep)
                 if links and not args.no_links:
-                    edges = await _fetch_edges(client, org, args.namespace)
+                    edges, _ = await _fetch_edges(client, org, args.namespace)
                     live_edges = {_edge_key(e) for e in edges}
             except RuntimeError as e:
                 print(f"cannot read {_import_destination(args)}: {e}", file=sys.stderr)
@@ -1789,17 +1922,15 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
             if prunes:
                 # Before the writes: a key renamed in the source would otherwise merge into
                 # its stale row, which prune then deletes.
-                claims = jwt_claims(token)
-                # The writer the server stamped on our rows; the agent name is the client's.
-                # A server without sign-in stamps none on a call sent without a token.
-                actor = (
-                    actor_for(
-                        str(claims.get("sub") or ""), is_service_account=claims.get("sa") is True
-                    )
-                    if token
-                    else ""
-                )
-                n.update(await _prune(client, org, args, live, keep, actor))
+                actor = _own_actor(token)
+                pruned, pruned_keys = await _prune(client, org, args, live, keep, actor)
+                n.update(pruned)
+                if not args.no_links:
+                    # The keys the bundle holds and those this run pruned: a copy the
+                    # prune left in place keeps its links.
+                    ends = {row[3] for row in keep} | pruned_keys
+                    marked = _links_marked_complete(files)
+                    n.update(await _prune_links(client, org, args, ends, links, marked=marked))
             n.update(await _import_concepts(client, org, args, planned, live, waiting))
             if not args.no_links:
                 n.update(await _import_links(client, org, args, links, unresolved, live_edges))
@@ -1827,6 +1958,8 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
             "failed",
             "moved_on",
             "links_failed",
+            "links_retract_failed",
+            "links_unread",
             "prune_failed",
             "evidence_failed",
             "verify_failed",
@@ -1926,7 +2059,8 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
         "--no-links",
         action="store_true",
         help="Skip the namespace's typed edges (operator_edges → relates_to); "
-        "shared-entity links are still written.",
+        "shared-entity links are still written. An import of such a bundle with --prune "
+        "retracts no link.",
     )
     p_exp.add_argument(
         "--include-high",
@@ -1980,7 +2114,7 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
         "--dry-run",
         action="store_true",
         help="Lint the bundle and read the namespace, then list the rows it would write or "
-        "prune; write nothing",
+        "prune and the links it would retract; write nothing",
     )
     p_imp.add_argument(
         "--no-evidence", action="store_true", help="Skip evidence/ and digests/ (concepts only)."
@@ -1998,7 +2132,8 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
     p_imp.add_argument(
         "--no-links",
         action="store_true",
-        help="Do not re-create the bundle's relates_to edges with memory.link.",
+        help="Do not re-create the bundle's relates_to edges with memory.link, and "
+        "retract none with --prune.",
     )
     p_imp.add_argument(
         "--prune",
@@ -2008,8 +2143,11 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
         "in the bundle. Refuses an empty bundle (but not a namespace's folder imported "
         "through the folder that holds it) or one that does not match its "
         "loom.corpus_digest; a bundle its export did not mark "
-        "complete is written but not pruned. With --dry-run, lists the rows it would "
-        "delete.",
+        "complete is written but not pruned. Also retracts this caller's own row of each "
+        "link an earlier import wrote that is no longer in the bundle, when both its keys "
+        "are in the bundle or pruned by this run and the export marked its typed links "
+        "complete. With --dry-run, lists the rows it would delete and the links it would "
+        "retract.",
     )
     p_imp.set_defaults(func=_cmd_import_okf)
 
