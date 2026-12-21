@@ -20,9 +20,9 @@ passed, and the next batch started in its namespace ends it and deletes its part
 finished while its sender keeps uploading it.
 
 Under the Postgres authority a batch is a `code_paths` job (`pg_paths_jobs`): a start
-holds the namespace's advisory lock in the transaction that creates the job, and a part
-is stored under the job's upload lease and recorded under its row lock (`_ingest_job`).
-No start or part lease is taken there.
+holds the namespace's advisory lock in the transaction that asks both bounds and creates
+the job, and a part is stored under the job's upload lease and recorded under its row lock
+(`_ingest_job`). No start or part lease is taken there.
 
 The org and the namespace of every row written here are the ones the transport
 authorized the caller as a writer on. Nothing reads either from the header or a payload.
@@ -262,14 +262,21 @@ async def _require_room_to_start(repo: CodeRepo, org: str, ns: str) -> None:
 
 async def _require_org_room(repo: CodeRepo, org: str, size: int) -> None:
     """Refuse a new batch whose part 0 would take the parts of the org's waiting batches
-    past `code_paths_org_waiting_max_bytes`. A gate on starts, not a bound on what is
-    stored: asked once, when part 0 starts the batch, its later parts are never refused for
-    room, so it can be finished, and its bytes leave the count once it is applied or left.
-    Starts in other namespaces at the same moment, under other leases, each pass on what is
-    stored."""
-    cap = settings.code_paths_org_waiting_max_bytes
+    past `code_paths_org_waiting_max_bytes` (`_check_org_room`). A gate on starts, not a
+    bound on what is stored: asked once, when part 0 starts the batch, its later parts are
+    never refused for room, so it can be finished, and its bytes leave the count once it is
+    applied or left. Starts in other namespaces at the same moment, under other leases, each
+    pass on what is stored."""
     with sequential_reads():
         waiting = await repo.waiting_paths_bytes(org, **_waiting_window())
+    _check_org_room(waiting, size)
+
+
+def _check_org_room(waiting: int, size: int) -> None:
+    """Refuse a part 0 of `size` bytes that would take the `waiting` bytes of the parts of
+    the org's waiting batches past `code_paths_org_waiting_max_bytes`. Under either
+    authority."""
+    cap = settings.code_paths_org_waiting_max_bytes
     if waiting + size > cap:
         raise OverloadedError(
             f"this org's shipments that wait to be applied hold {waiting} bytes, and this "
@@ -425,15 +432,6 @@ async def _require_taking_parts(repo: CodeRepo, org: str, ns: str, batch_id: str
         )
 
 
-def _org_full(held: int, cap: int) -> OverloadedError:
-    return OverloadedError(
-        f"this org's shipments that wait to be applied hold {held} bytes, and this part "
-        f"would take them past {cap} (LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES); retry once "
-        "a shipment is applied",
-        retry_after_s=_WAITING_RETRY_S,
-    )
-
-
 async def _store_part(
     repo: CodeRepo, org: str, ns: str, input: CodePathsIngestInput, status: str, began: int
 ) -> None:
@@ -545,8 +543,9 @@ async def _begin_job_part(
     check: pg_paths_jobs.Check,
     size: int,
 ) -> pg_paths_jobs.Begun:
-    """Step one of `_ingest_job`: the job leased for the part, started by part 0 when
-    missing, held to `check` and to the bounds on what waits to be applied."""
+    """Step one of `_ingest_job`: the job leased for the part and held to `check`,
+    started by part 0 of `size` bytes when missing, where the bounds on what waits to be
+    applied are asked."""
     parts_at = None
     if header is not None and settings.document_object_store == "s3":
         # refused here when the key of its last possible part does not fit
@@ -555,7 +554,6 @@ async def _begin_job_part(
         waiting=WAITING_BATCHES_MAX,
         window_s=PARTS_WINDOW_DAYS * 86400.0,
         idle_s=UPLOAD_IDLE.total_seconds(),
-        org_bytes=settings.code_paths_org_waiting_max_bytes,
     )
     try:
         begun = await pg_paths_jobs.begin_part(
@@ -565,14 +563,12 @@ async def _begin_job_part(
             input.seq,
             header,
             check,
-            size=size,
+            room=lambda waiting, _left: _check_org_room(waiting, size),
             limits=limits,
             parts_at=parts_at,
         )
     except pg_paths_jobs.Full as e:
         raise _no_room(org, ns, e.waiting) from None
-    except pg_paths_jobs.OrgFull as e:
-        raise _org_full(e.held, limits.org_bytes) from None
     if begun is None:
         raise ValidationError(
             f"upload part 0 of batch {input.batch_id}, which carries its header, before part "

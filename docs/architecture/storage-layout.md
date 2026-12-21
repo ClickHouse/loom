@@ -625,15 +625,17 @@ table. Requirements, as the module meets them:
   `job_part_hashes` row; both cascade with the job. A start holds the namespace's
   transaction-scoped advisory lock in the transaction that creates the job at
   `clock_timestamp()`, so a namespace's jobs are ordered as they were started, with no
-  lease, and the same lock bounds the namespace's waiting jobs to two: ready or running with
-  no apply cursor in the payload, started in the last six days, and either complete or
-  started or given a part in the last hour. A part is taken as a compiler-tier part is, and
-  placed the same way: the upload lease (`fenced_until`) under the job's row lock, where the
-  org's waiting jobs are held to `code_paths_org_waiting_max_bytes` from their payloads'
-  bytes; the erasure ledger asked again under it; the part stored in the bucket under the
-  job's own prefix or in ClickHouse `code_paths_parts`; then recorded under the row lock,
-  where a part of a batch the apply has taken, or started more than six days ago, is
-  refused. A job is due once it has recorded every part, at its `created_at`.
+  lease. Under the same lock a start finds the namespace's waiting jobs under two (ready or
+  running with no apply cursor in the payload, started in the last six days, and either
+  complete or started or given a part in the last hour) and the org under
+  `code_paths_org_waiting_max_bytes`, from the payloads' bytes: its waiting jobs with this
+  part 0, and the unapplied jobs their senders left, which count until seven days after
+  their last part. A started job is refused no part for room. A part is taken as a
+  compiler-tier part is, and placed the same way: the upload lease (`fenced_until`) under
+  the job's row lock; the erasure ledger asked again under it; the part stored in the bucket
+  under the job's own prefix or in ClickHouse `code_paths_parts`; then recorded under the
+  row lock, where a part of a batch the apply has taken, or started more than six days ago,
+  is refused. A job is due once it has recorded every part, at its `created_at`.
   `code_pg_retention_sweep` deletes the jobs 30 days after their enqueue, a job counting its
   header row and hash rows toward the statement's bound, and then the prefix each deleted
   bucket job recorded. Under the ClickHouse authority the batches stay in

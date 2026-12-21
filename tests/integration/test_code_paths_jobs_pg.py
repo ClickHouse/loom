@@ -490,41 +490,74 @@ async def test_two_uploads_of_one_part_in_flight_record_it_once(
     assert hashes == 2
 
 
-async def test_an_orgs_waiting_parts_are_bounded_across_its_namespaces(
+async def test_a_job_starts_under_the_orgs_bound_and_can_then_be_finished(
     env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A part 0 that would take the parts of the org's waiting jobs, in every namespace of
+    it, past `code_paths_org_waiting_max_bytes`, read at each call, starts nothing. A job
+    started under it is refused no part for room, and its bytes leave the count once the
+    apply takes it."""
     head, payloads = _shipment(30)
-    room = len(payloads[0]) + len(payloads[1])
-    monkeypatch.setattr(settings, "code_paths_org_waiting_max_bytes", room)
-    await _upload(_id(30), 0, head, payloads)
     other_head, other_payloads = _shipment(30, OTHER_NS)
-    await _upload(_id(31), 0, other_head, other_payloads, OTHER_NS, payload=payloads[1])
-    writes = env.ch.writes
+    assert other_payloads == payloads and len(payloads) >= 3
+    cap = 2 * len(payloads[0])
+    monkeypatch.setattr(settings, "code_paths_org_waiting_max_bytes", cap)
+    await _upload(_id(30), 0, head, payloads)
+    await _upload(_id(31), 0, other_head, other_payloads, OTHER_NS)
+    for seq in (1, 2):  # each later part takes the org past the bound, and lands
+        assert (await _upload(_id(30), seq, head, payloads)).parts_received == seq + 1
+        await _upload(_id(31), seq, other_head, other_payloads, OTHER_NS)
+    held = 2 * sum(len(p) for p in payloads[:3])
     with pytest.raises(OverloadedError) as full:
-        await _upload(_id(30), 1, head, payloads)
+        await _upload(_id(32), 0, head, payloads)
     assert full.value.status_code == 503 and full.value.extra == {"retry_after_s": 60}
-    assert f"hold {room} bytes" in full.value.message
-    assert env.ch.writes == writes  # refused before the part is stored
-    assert (await _job(_id(30)))["payload"]["received"] == 1
-    again = await _upload(_id(30), 0, head, payloads)  # recorded already: no bound asked
-    assert again.parts_received == 1
-    await _take(_id(31), OTHER_NS)  # taken by the apply: its bytes leave the count
-    assert (await _upload(_id(30), 1, head, payloads)).parts_received == 2
-    with pytest.raises(OverloadedError):
-        await _upload(_id(32), 0, other_head, other_payloads, OTHER_NS)
-    assert await _job(_id(32), ns=OTHER_NS) is None
-    await _leave(_id(30))  # its sender left it: its bytes leave the count
-    started = await _upload(_id(32), 0, other_head, other_payloads, OTHER_NS)
-    assert started.parts_received == 1
-    assert len(payloads[2]) <= len(payloads[1]) and other_payloads == payloads
-    await _upload(_id(30), 2, head, payloads)  # its sender is back: it counts again
-    with pytest.raises(OverloadedError):
-        await _upload(_id(32), 1, other_head, other_payloads, OTHER_NS)
-    await pg.execute(  # past the parts window: its bytes leave the count too
-        "UPDATE loom.jobs SET created_at = now() - interval '7 days' WHERE id = $1",
-        _job_id(_id(30)),
+    assert full.value.message == (
+        f"this org's shipments that wait to be applied hold {held} bytes, and this one's "
+        f"part 0 would take them past {cap} (LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES); start "
+        "it once a shipment is applied, or an hour after the last part of one its sender left"
     )
-    assert (await _upload(_id(32), 1, other_head, other_payloads, OTHER_NS)).parts_received == 2
+    assert await _job(_id(32)) is None
+    again = await _upload(_id(30), 0, head, payloads)  # recorded already: no bound asked
+    assert again.parts_received == 3
+    await _take(_id(30))
+    await _take(_id(31), OTHER_NS)  # taken by the apply: their bytes leave the count
+    monkeypatch.setattr(settings, "code_paths_org_waiting_max_bytes", len(payloads[0]) - 1)
+    with pytest.raises(OverloadedError, match="would take them past"):
+        await _upload(_id(32), 0, head, payloads)
+    monkeypatch.setattr(settings, "code_paths_org_waiting_max_bytes", cap)
+    assert (await _upload(_id(32), 0, head, payloads)).parts_received == 1
+
+
+async def test_the_parts_an_orgs_left_jobs_hold_are_bounded_until_they_expire(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the parts of the org's jobs left before they were applied hold
+    `code_paths_org_waiting_max_bytes`, no job starts in any namespace of it; a left job
+    counts until its parts have expired, seven days after its last part."""
+    head, payloads = _shipment(30)
+    other_head, other_payloads = _shipment(30, OTHER_NS)
+    await _upload(_id(33), 0, head, payloads)
+    await _leave(_id(33))  # no part for two hours: its sender left it
+    cap = len(payloads[0])
+    monkeypatch.setattr(settings, "code_paths_org_waiting_max_bytes", cap)
+    for upload in (
+        _upload(_id(34), 0, head, payloads),
+        _upload(_id(34), 0, other_head, other_payloads, OTHER_NS),
+    ):
+        with pytest.raises(OverloadedError) as full:
+            await upload
+        assert full.value.message == (
+            f"this org's shipments that were left before they were applied hold {cap} bytes "
+            f"of parts, at least {cap} (LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES); start this "
+            "one once those parts expire, seven days after their upload"
+        )
+    assert await pg.fetchval("SELECT count(*) FROM loom.jobs") == 1
+    await pg.execute(
+        "UPDATE loom.jobs SET created_at = now() - interval '8 days', payload = payload"
+        " || jsonb_build_object('touched', now() - interval '8 days') WHERE id = $1",
+        _job_id(_id(33)),
+    )
+    assert (await _upload(_id(34), 0, head, payloads)).parts_received == 1
 
 
 async def test_the_status_without_a_batch_id_shows_the_newest_job_and_the_entry(
