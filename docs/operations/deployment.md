@@ -1046,7 +1046,13 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     inference should end, so a search that would fit were the running inference faster
     can still keep its order; waiting on that chance, it would keep other searches from
     the wait. A search the rate refuses starts no inference, which would end past its
-    deadline and hold the slot from the next search.
+    deadline and hold the slot from the next search. A search that finds the slot free
+    starts its inference whatever the rate, so an alias slower than the rerank timeout
+    fails as such and its rate stays current, unless the checks before the inference are
+    what leave it too little: its text at the rate fits the whole timeout but not what
+    they left. It then starts none and names
+    `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`, which
+    counts no provider failure.
   - **The cut.** A waiting search keeps its order when its rerank timeout passes or its
     `search.query` section deadline comes within 500 ms. In `code.search` the rerank
     timeout is what `deadline_ms` leaves the stage when that ends first, and that
