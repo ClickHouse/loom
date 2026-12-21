@@ -2984,10 +2984,10 @@ Reports: it is under Browse.", or "Reports has something to decide: it is under 
 decide." when its count is above 0 and "Reports may have something to decide: it is
 under To decide." when its count is not known or was cut short before it found any. A
 namespace switch opens the first queue of the new namespace where something waits. The
-counts come from one `namespace.worklist` read with `count_only`, the read the rail's
-badge sums, made again after each decision taken in the Review queue, a draft review or
-a skill's page with `fresh`, so the count holds that decision. That read leaves the
-suggestions out: the page counts them in a `namespace.worklist` read of the
+counts come from `namespace.worklist` calls with `count_only`, each naming at most 20
+kinds (what one call takes), the counts the rail's badge sums, read again after each
+decision taken in the Review queue, a draft review or a skill's page with `fresh`, so the
+count holds that decision. Those calls leave the suggestions out: the page counts them in a `namespace.worklist` read of the
 `link_suggestion` kind alone, with `count_only`, again each time a worklist answer
 arrives, the rail's included, so it moves with the other counts, with `fresh` after a
 decision; the rail's badge leaves them out. Conflicts

@@ -245,4 +245,22 @@ describe("structure client", () => {
     await expect(confirmOntology(id, term, ["3f2a9c1e0b7d"], "")).rejects.toMatchObject({ status: 409 });
     expect(post).toHaveBeenCalledTimes(1);
   });
+
+  // Fails if a person who backs out during the wait has the term confirmed anyway.
+  it("sends nothing more once its signal ends the wait", async () => {
+    vi.useFakeTimers();
+    const onRetry = vi.fn();
+    const stop = new AbortController();
+    post.mockRejectedValueOnce(busy());
+    const term = { kind: "entity_type", name: "Customer" } as const;
+    const stopped = expect(
+      confirmOntology(id, term, ["3f2a9c1e0b7d"], "", { onRetry, signal: stop.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(4_000);
+    stop.abort();
+    await stopped;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onRetry).not.toHaveBeenCalled();
+    expect(post).toHaveBeenCalledTimes(1);
+  });
 });

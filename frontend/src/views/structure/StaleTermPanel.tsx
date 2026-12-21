@@ -56,9 +56,10 @@ function unseenOf(e: ApiError): { ref: string; commit: string }[] {
  * Confirm sends every commit the panel shows as read; it is unavailable, with why, when the
  * server would refuse it: a removed ref, a changed ref the caller cannot read, or a role
  * below admin. A confirmation that waits for a check says so after 2 s, and one a check
- * holds is sent once more. A refusal for a change the person did not read lists the
- * changes, takes the focus and reads the list again, so the panel shows the new change. A
- * server that does not serve the op yet is said so.
+ * holds is sent once more, unless Cancel, Escape or closing the panel ends the wait first. A
+ * refusal for a change the person did not read lists the changes, takes the focus and reads
+ * the list again, so the panel shows the new change. A server that does not serve the op yet
+ * is said so.
  */
 export function StaleTermPanel({
   id,
@@ -74,11 +75,11 @@ export function StaleTermPanel({
   entry: OntologyEntry;
   /** The role a confirmation needs, when the caller lacks it; null for an admin. */
   roleReason: string | null;
-  /** The confirmation stood: the row shows what it says in place of this panel. */
+  /** The server answered the confirmation, `confirmed: false` when nothing was flagged any
+   *  more: the row says so in place of this panel. */
   onConfirmed: (entry: OntologyEntry, answer: ConfirmAnswer) => void;
-  /** The term's flags moved under the panel: the list is read again, and `status`, when
-   *  given, is said in its status line. */
-  onChanged: (status?: string) => void;
+  /** A ref changed at a commit the panel did not show: the list is read again. */
+  onChanged: () => void;
 }) {
   const uid = useId();
   const mounted = useMounted();
@@ -104,6 +105,10 @@ export function StaleTermPanel({
   // Idle, a request in flight, or the wait before the one retry a busy answer gets.
   const [phase, setPhase] = useState<"idle" | "sending" | "retrying">("idle");
   const busy = phase !== "idle";
+  // Ends the wait before the retry, so backing out sends nothing more. A request in flight
+  // is never called back: the server may have applied it.
+  const stopRetry = useRef<AbortController | null>(null);
+  useEffect(() => () => stopRetry.current?.abort(), []);
   const [status, setStatus] = useState("");
   const [failed, setFailed] = useState<{ text: string; unseen: { ref: string; commit: string }[] } | null>(null);
   const ids = { still: `${uid}still`, note: `${uid}note`, count: `${uid}count`, failed: `${uid}failed` };
@@ -128,11 +133,12 @@ export function StaleTermPanel({
     setOpen(true);
   };
   const closeForm = () => {
+    stopRetry.current?.abort();
     focusNext.current = ids.still;
     setOpen(false);
   };
   const onKey = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || busy) return;
+    if (e.key !== "Escape" || phase === "sending") return;
     e.preventDefault();
     closeForm();
   };
@@ -143,8 +149,11 @@ export function StaleTermPanel({
     setPhase("sending");
     setFailed(null);
     setStatus("");
+    const stop = new AbortController();
+    stopRetry.current = stop;
     try {
       const answer = await confirmOntology(scope, entry, seen, note, {
+        signal: stop.signal,
         onBusy: (e) => {
           if (!mounted.current) return;
           setPhase("retrying");
@@ -156,11 +165,9 @@ export function StaleTermPanel({
           setStatus("");
         },
       });
-      if (!mounted.current) return;
-      if (answer.confirmed) onConfirmed(entry, answer);
-      else onChanged(t("ui.structure.nothing_to_confirm", { name }));
+      if (mounted.current) onConfirmed(entry, answer);
     } catch (e) {
-      if (!mounted.current) return;
+      if (!mounted.current || stop.signal.aborted) return;
       focusNext.current = ids.failed;
       if (e instanceof ApiError && e.detail.reason === "ontology_changed_since_seen") {
         setFailed({ text: e.serverMessage, unseen: unseenOf(e) });
@@ -235,7 +242,7 @@ export function StaleTermPanel({
             </div>
           )}
           <div className="flex justify-end gap-2">
-            <Button type="secondary" htmlType="button" disabled={busy} onClick={closeForm}>
+            <Button type="secondary" htmlType="button" disabled={phase === "sending"} onClick={closeForm}>
               Cancel
             </Button>
             <BusyButton type="primary" htmlType="button" busy={busy} onClick={() => void confirm()}>

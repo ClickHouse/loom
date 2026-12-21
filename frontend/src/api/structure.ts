@@ -5,6 +5,7 @@ import type { Coverage, Identity, RequestOpts } from "../api";
 import { docsText } from "../lib/docsText";
 import { ApiError } from "../lib/errors";
 import { requireApplied } from "../lib/notApplied";
+import { wait } from "../lib/wait";
 
 type Scope = Pick<Identity, "org" | "namespace">;
 const scope = (id: Scope) => ({ org: id.org, namespace: id.namespace });
@@ -398,22 +399,25 @@ export const isRepositoryBusy = (e: unknown): e is ApiError =>
 export const busyWaitS = (e: ApiError) => Number(e.detail.retry_after_s) || e.retryAfter || 10;
 
 /** What the one retry of a busy confirmation tells its caller: `onBusy` when the wait
- *  starts, `onRetry` when it is over and the confirmation is sent again. */
+ *  starts, `onRetry` when it is over and the confirmation is sent again. `signal` ends the
+ *  wait: the confirmation is not sent again, and the call rejects with the signal's reason. */
 export interface ConfirmWaits {
   onBusy?: (e: ApiError) => void;
   onRetry?: () => void;
+  signal?: AbortSignal;
 }
 
 /** POST /v1/namespace.confirm_ontology: records that a possibly stale term still matches its
  *  code, at `seenCommits`, the change commits the person read. A check holds a repository for
  *  one short slice at a time, so a busy answer is sent once more after the wait it names; a
- *  second busy answer throws. */
+ *  second busy answer throws. `signal` stops only that wait: a request already sent may have
+ *  been applied, so it is never aborted. */
 export async function confirmOntology(
   id: Scope,
   term: Pick<OntologyEntry, "kind" | "name">,
   seenCommits: string[],
   note: string,
-  { onBusy, onRetry }: ConfirmWaits = {},
+  { onBusy, onRetry, signal }: ConfirmWaits = {},
 ): Promise<ConfirmAnswer> {
   const send = () =>
     post<ConfirmAnswer>("/v1/namespace.confirm_ontology", {
@@ -428,7 +432,7 @@ export async function confirmOntology(
   } catch (e) {
     if (!isRepositoryBusy(e)) throw e;
     onBusy?.(e);
-    await new Promise((resolve) => setTimeout(resolve, busyWaitS(e) * 1000));
+    await wait(busyWaitS(e) * 1000, signal);
     onRetry?.();
     return send();
   }

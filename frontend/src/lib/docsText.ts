@@ -723,6 +723,7 @@ export const DOCS_TEXT = {
   // A possibly stale term: its filter, row, "What changed" panel, confirmation and dialog notes.
   "ui.structure.empty_stale": "No possibly stale term.",
   "ui.structure.no_longer_stale": "{name} is no longer possibly stale.",
+  "ui.structure.not_listed": "{name} is not under {filter}.",
   "ui.structure.last_confirmed": "Last confirmed by {who}, {when}",
   "ui.structure.last_confirmed_note": "Last confirmed by {who}, {when}: {note}",
   "ui.structure.ref_now": "now at",

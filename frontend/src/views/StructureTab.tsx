@@ -1,5 +1,6 @@
 import {
   memo,
+  type MutableRefObject,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -671,6 +672,73 @@ const findable = (text: string) => text.toLowerCase().replace(/[-_\s]+/g, "");
 const found = (e: OntologyEntry, query: string) =>
   [e.name, ...(e.aliases ?? [])].some((n) => findable(n).includes(query));
 
+/** The rows `filter` lists, the pending terms before the accepted ones by default, narrowed
+ *  by Find's folded `query`. `kept`, the term confirmed last, stays under Possibly stale until
+ *  the list is read again. */
+function termsUnder(entries: OntologyEntry[], filter: Filter, query: string, kept?: string): OntologyEntry[] {
+  const all =
+    filter === "retired"
+      ? entries.filter((e) => e.status === "tombstoned")
+      : filter === "stale"
+        ? entries.filter((e) => isStale(e) || termKey(e) === kept)
+        : [...entries.filter((e) => e.status === "pending"), ...entries.filter((e) => e.status === "accepted")];
+  return query ? all.filter((e) => found(e, query)) : all;
+}
+
+/** Why a worklist link's term has no row under `filter`. */
+function notListed(term: string, filter: Filter): string {
+  const name = term.slice(term.indexOf("/") + 1);
+  return filter === "stale"
+    ? docsText("ui.structure.no_longer_stale", { name })
+    : docsText("ui.structure.not_listed", { name, filter: docsText(`ui.structure.filter.${filter}`) });
+}
+
+/**
+ * A worklist link (`?term=<kind>/<name>`, with its `filter`): `arrive` is called with the
+ * link's filter, its term and whether that filter lists the term, on a list read after the
+ * link. A tab already open read its list before the link, maybe before the term was flagged,
+ * so the link has it read again. Once the row `arrive` revealed is drawn, its open button
+ * takes the focus, which makes it the list's current row; then, as for a term not listed,
+ * the address drops the term, so a reload keeps the filter and moves the focus nowhere.
+ * Answers the term until it is dropped.
+ */
+function useTermLink(
+  data: OntologyEntry[] | null,
+  refresh: () => void,
+  list: MutableRefObject<HTMLUListElement | null>,
+  arrive: (filter: Filter, term: string, listed: boolean) => void,
+): string | null {
+  const term = useUrlParam("term");
+  // The list the link arrived over, which it does not decide on.
+  const over = useRef<OntologyEntry[] | null>(null);
+  // The listed term whose row takes the focus once drawn.
+  const landing = useRef<string | null>(null);
+  useEffect(() => {
+    if (!term) return;
+    over.current = data;
+    if (data !== null) refresh();
+  }, [term]);
+  useEffect(() => {
+    if (!term || data === null || data === over.current) return;
+    const filter = filterOf(urlParam("filter"));
+    const listed = termsUnder(data, filter, "").some((e) => termKey(e) === term);
+    arrive(filter, term, listed);
+    if (listed) landing.current = term;
+    else setViewParam("term", null);
+  }, [term, data]);
+  // After each render until the row is drawn: a reveal past Show more draws it a render late.
+  useLayoutEffect(() => {
+    const key = landing.current;
+    const open = key ? list.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`) : null;
+    if (!open) return;
+    landing.current = null;
+    open.closest(".list-row")?.scrollIntoView?.({ block: "nearest" });
+    open.focus({ preventScroll: true });
+    setViewParam("term", null);
+  });
+  return term;
+}
+
 // One empty list for every render before the first answer: the memos key on it.
 const NO_TERMS: OntologyEntry[] = [];
 
@@ -726,9 +794,9 @@ function DraftFromCode() {
  * a disclosure, open under its filter, where Still accurate confirms it; the confirmation is
  * said in the list's status line and in the row, and the list is read again only at the
  * person's next action. A worklist link (`?term=<kind>/<name>`) opens at its row in a list
- * read after the link, with the focus on it, and the address then drops the term. When a
- * row leaves the list under the focus, the focus goes to the row after it, else the one
- * before, else the heading (the filter, under Possibly stale).
+ * read after the link, with the focus on it, and the address then drops the term
+ * (`useTermLink`). When a row leaves the list under the focus, the focus goes to the row
+ * after it, else the one before, else the heading (the filter, under Possibly stale).
  */
 function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason; confirmReason: Reason }) {
   const identity = useIdentity();
@@ -745,27 +813,16 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   const busy = useRef(new Set<string>());
   // "What changed" opened or closed by hand, by term: open under Possibly stale otherwise.
   const [disclosed, setDisclosed] = useState<Readonly<Record<string, boolean>>>({});
-  // The status line's sentence (a confirmation, a link to a term no longer flagged), kept
-  // until the next status replaces it: a re-read of the list does not.
+  // The status line's sentence (a confirmation, a link to a term its filter does not list),
+  // kept until the next status replaces it: a re-read of the list does not.
   const [notice, setNotice] = useState("");
   const [settled, setSettled] = useState<Settled | null>(null);
-  // The term a worklist link opens at, until its row has the focus.
-  const linked = useUrlParam("term");
-  const landing = useRef<string | null>(null);
   const headingId = useId();
   const filterBox = useRef<HTMLDivElement>(null);
   const entries = data ?? NO_TERMS;
   const namesakes = useMemo(() => namesakeRepos(entries), [entries]);
   const staleCount = useMemo(() => entries.filter(isStale).length, [entries]);
-  const rows = useMemo(() => {
-    const listed =
-      filter === "retired"
-        ? entries.filter((e) => e.status === "tombstoned")
-        : filter === "stale"
-          ? entries.filter((e) => isStale(e) || termKey(e) === settled?.key)
-          : [...entries.filter((e) => e.status === "pending"), ...entries.filter((e) => e.status === "accepted")];
-    return query ? listed.filter((e) => found(e, query)) : listed;
-  }, [entries, filter, query, settled]);
+  const rows = useMemo(() => termsUnder(entries, filter, query, settled?.key), [entries, filter, query, settled]);
   const heading = () => document.getElementById(headingId);
   const revealed = rows.find((e) => termKey(e) === reveal) ?? null;
   const { shown, list, moreLabel, showMore } = useShowMore<OntologyEntry>(
@@ -792,15 +849,17 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
     setSettled(null);
     refresh();
   };
+  // The status line keeps its sentence through Find and a filter change, unless they empty
+  // the list: the list's own sentence then takes its place.
   const changeFilter = (next: Filter) => {
     settle();
-    setNotice("");
+    if (termsUnder(entries, next, query).length === 0) setNotice("");
     setFilter(next);
     setViewParam("filter", next === "live" ? null : next);
   };
   const changeFind = (text: string) => {
     settle();
-    setNotice("");
+    if (termsUnder(entries, filter, findable(text.trim())).length === 0) setNotice("");
     setFind(text);
   };
 
@@ -830,54 +889,30 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
     (open[was.index]?.[1] ?? open[was.index - 1]?.[1] ?? filterChoice ?? heading())?.focus();
   }, [shown]);
 
-  // The list a worklist link arrived over. On a tab already open it was read before the link,
-  // maybe before the term was flagged, so the link waits for a read of its own.
-  const linkedOver = useRef<OntologyEntry[] | null>(null);
-  useEffect(() => {
-    if (!linked) return;
-    linkedOver.current = data;
-    if (data !== null) refresh();
-  }, [linked]);
-  // A worklist link: its filter, its row drawn past Show more with "What changed" open, and
-  // the focus on its open button (below); a term no longer under the filter is said so.
-  useEffect(() => {
-    if (!linked || data === null || data === linkedOver.current) return;
-    const next = filterOf(urlParam("filter"));
+  // A worklist link: its filter, and its row drawn past Show more with "What changed" open;
+  // a term its filter does not list is said so.
+  const linked = useTermLink(data, refresh, list, (next, term, listed) => {
     setFilter(next);
     setFind("");
-    const target = data.find((e) => termKey(e) === linked && (next !== "stale" || isStale(e)));
-    if (!target) {
-      setNotice(docsText("ui.structure.no_longer_stale", { name: linked.slice(linked.indexOf("/") + 1) }));
-      setViewParam("term", null);
-      return;
-    }
-    landing.current = linked;
-    setReveal(linked);
-    setDisclosed((d) => ({ ...d, [linked]: true }));
-  }, [linked, data]);
-  // Once drawn, the linked row takes the focus, which makes it the list's current row, and
-  // the address drops the term, so a reload keeps the filter and moves the focus nowhere.
-  useLayoutEffect(() => {
-    const key = landing.current;
-    const open = key ? list.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`) : null;
-    if (!open) return;
-    landing.current = null;
-    open.closest(".list-row")?.scrollIntoView?.({ block: "nearest" });
-    open.focus({ preventScroll: true });
-    setViewParam("term", null);
+    if (listed) {
+      setReveal(term);
+      setDisclosed((d) => ({ ...d, [term]: true }));
+    } else setNotice(notListed(term, next));
   });
 
-  // The confirmed row's sentence takes the focus from the panel it replaces.
+  // The settled row's sentence takes the focus from the panel it replaces.
   useLayoutEffect(() => {
     if (settled) list.current?.querySelector<HTMLElement>("[data-settled]")?.focus();
   }, [settled]);
+  // A confirmation, or an answer that nothing was flagged any more, settles the row.
   const confirmed = (e: OntologyEntry, answer: ConfirmAnswer) => {
     const key = termKey(e);
-    const sentence = docsText(answer.cleared === 1 ? "ui.structure.confirmed_one" : "ui.structure.confirmed", {
-      name: e.name,
-      n: fmtInt(answer.cleared),
-    });
-    // The count and the row's badge follow the answer at once; the row stays until the re-read.
+    const words = { name: e.name, n: fmtInt(answer.cleared) };
+    const sentence = answer.confirmed
+      ? docsText(answer.cleared === 1 ? "ui.structure.confirmed_one" : "ui.structure.confirmed", words)
+      : docsText("ui.structure.nothing_to_confirm", words);
+    // The count and the row's badge follow the answer's refs at once; the row stays until the
+    // re-read.
     setData(
       (all) =>
         all?.map((x) =>
@@ -888,10 +923,6 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
     );
     setNotice(sentence);
     setSettled({ key, sentence, commits: answer.commits.map(shortCommit) });
-  };
-  const changed = (status?: string) => {
-    if (status) setNotice(status);
-    refresh();
   };
   const toggle = (key: string) => {
     settle();
@@ -1057,7 +1088,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
               onAct={act}
               onToggle={toggle}
               onConfirmed={confirmed}
-              onChanged={changed}
+              onChanged={refresh}
             />
           ))}
         </ul>
@@ -1125,11 +1156,22 @@ const TermRow = memo(function TermRow({
   onAct: (e: OntologyEntry, action: RowAction) => void;
   onToggle: (key: string) => void;
   onConfirmed: (e: OntologyEntry, answer: ConfirmAnswer) => void;
-  onChanged: (status?: string) => void;
+  onChanged: () => void;
 }) {
   const name = e.name;
   const key = termKey(e);
   const panelId = useId();
+  const openButton = useRef<HTMLButtonElement>(null);
+  // "What changed", or the sentence in its place, is in the row.
+  const drawsChange = settled !== null || isStale(e);
+  const drewChange = useRef(drawsChange);
+  // A re-read that no longer flags the term (another admin confirmed it) removes "What
+  // changed" from under the focus: the row's open button takes it.
+  useLayoutEffect(() => {
+    const dropped = !document.activeElement || document.activeElement === document.body;
+    if (drewChange.current && !drawsChange && dropped) openButton.current?.focus();
+    drewChange.current = drawsChange;
+  }, [drawsChange]);
   const followedRefs = new Map((e.refs ?? []).map((r) => [r.declared, r]));
   const confirmation = lastConfirmation(e.refs);
   // A relation from a server that serves the relation fields.
@@ -1179,6 +1221,7 @@ const TermRow = memo(function TermRow({
           <span className="w-24 text-xs text-text-muted">{kindLabel(e.kind)}</span>
           <Unavailable reason={registerReason}>
             <button
+              ref={openButton}
               type="button"
               data-row-open=""
               data-key={key}

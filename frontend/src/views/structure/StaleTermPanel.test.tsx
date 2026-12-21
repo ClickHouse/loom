@@ -54,6 +54,15 @@ const members = ref("billing/customer.py#Customer", {
   members_before: ["id: int", "email: str"],
   members_now: ["id: int", "email_address: str"],
 });
+const columns = ref("db/customers.sql#customers", {
+  state: "changed",
+  change: "columns",
+  commit: SHA_B,
+  signature_before: "CREATE TABLE customers",
+  signature_now: "CREATE TABLE customers",
+  members_before: ["id UInt64", "email String"],
+  members_now: ["id UInt64", "email String", "plan LowCardinality(String)"],
+});
 const renamed = ref("billing/invoice.py#Invoice", {
   state: "renamed",
   now: "acme/app:billing/invoice.py#Bill",
@@ -103,13 +112,13 @@ afterEach(() => {
 });
 
 describe("StaleTermPanel", () => {
-  it("shows each stale ref's change: its words, its place now, its signature or members before and now", () => {
+  it("shows each stale ref's change: its words, its place now, its signature, members or columns before and now", () => {
     const current = ref("billing/plan.py#Plan");
-    open(stale([signature, current, members, renamed]));
+    open(stale([signature, current, members, renamed, columns]));
     const list = screen.getByRole("list", { name: "Code refs to check" });
     const items = within(list).getAllByRole("listitem");
     // A current ref is not a change.
-    expect(items).toHaveLength(3);
+    expect(items).toHaveLength(4);
     expect(items[0]).toHaveTextContent("Changed · signature change acme/app:billing/customer.py#Customer.charge");
     expect(within(items[0]).getByText("− Before")).toBeInTheDocument();
     expect(within(items[0]).getByText("+ Now")).toBeInTheDocument();
@@ -121,6 +130,9 @@ describe("StaleTermPanel", () => {
     expect(list).not.toHaveTextContent("body change");
     expect(items[2]).toHaveTextContent(/^Renamed acme\/app:billing\/invoice\.py#Invoice → now at/);
     expect(within(items[2]).getByText("acme/app:billing/invoice.py#Bill")).toBeInTheDocument();
+    expect(items[3]).toHaveTextContent("Changed · column change acme/app:db/customers.sql#customers");
+    expect(within(items[3]).getByText("plan LowCardinality(String)")).toBeInTheDocument();
+    expect(items[3]).not.toHaveTextContent("CREATE TABLE customers");
   });
 
   // Fails if a members change is drawn as its heads alone when a rename made them differ:
@@ -215,15 +227,17 @@ describe("StaleTermPanel", () => {
     expect(onConfirmed.mock.calls[0][1]).toEqual(answered);
   });
 
-  it("says a term with nothing left to confirm, and has the list read again", async () => {
-    post.mockResolvedValueOnce({ confirmed: false, commits: [], cleared: 0, refs: [] });
+  // Fails if a term with nothing left to confirm reads the list again at once: the row would
+  // take the panel, and the focus on Confirm, away before the outcome is said.
+  it("hands the row a term with nothing left to confirm, as it hands a confirmation", async () => {
+    const nothing = { confirmed: false, commits: [], cleared: 0, refs: [] };
+    post.mockResolvedValueOnce(nothing);
     const { onConfirmed, onChanged } = open(stale([signature]));
     await userEvent.click(still());
     await userEvent.click(screen.getByRole("button", { name: "Confirm Customer" }));
-    await waitFor(() =>
-      expect(onChanged).toHaveBeenCalledExactlyOnceWith("Customer is not flagged any more; nothing to confirm."),
-    );
-    expect(onConfirmed).not.toHaveBeenCalled();
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalledOnce());
+    expect(onConfirmed.mock.calls[0][1]).toEqual(nothing);
+    expect(onChanged).not.toHaveBeenCalled();
   });
 
   // Fails if a change made after the commits read is confirmed unseen, or its refusal leaves
@@ -333,6 +347,40 @@ describe("StaleTermPanel", () => {
     });
     expect(await screen.findByText("A check of acme/app is running; try again in a few seconds.")).toBeInTheDocument();
     expect(status).toHaveTextContent("");
+  });
+
+  // Fails if a person who backs out during the wait, or closes the panel, has the term
+  // confirmed anyway, with no line that says so.
+  it.each([
+    ["Cancel", () => userEvent.click(screen.getByRole("button", { name: "Cancel" }))],
+    ["Escape", () => userEvent.keyboard("{Escape}")],
+    ["closing the panel", () => cleanup()],
+  ])("sends nothing more after %s during a busy answer's wait", async (_, backOut) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    post.mockRejectedValueOnce(
+      new ApiError({
+        status: 503,
+        code: "OVERLOADED",
+        message: "Not confirmed: a check of acme/app is running; try again in 10 seconds.",
+        detail: { reason: "repository_busy", retry_after_s: 10, repo: "acme/app" },
+      }),
+    );
+    const { onConfirmed } = open(stale([signature]));
+    await userEvent.click(still());
+    await userEvent.click(screen.getByRole("button", { name: "Confirm Customer" }));
+    await screen.findByText("A check of acme/app is running; trying again in 10 s.");
+    // A request in flight cannot be called back; the wait can.
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+    await backOut();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(post).toHaveBeenCalledOnce();
+    expect(onConfirmed).not.toHaveBeenCalled();
+    if (document.getElementById("panel")) {
+      expect(screen.queryByLabelText("Why it still holds (optional)")).toBeNull();
+      expect(still()).toHaveFocus();
+    }
   });
 
   it("has no axe violations, with the form open", async () => {
