@@ -269,7 +269,7 @@
         "auth_required": {
           "default": true,
           "type": "boolean",
-          "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, a call without one acts as the single user, and so does the dashboard. identity_provider=single-user forces auth off regardless."
+          "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected. Under the single-user identity provider, which auth off infers, a call without one acts as the single user, and so does the dashboard; under another, such a call names its org. identity_provider=single-user forces auth off regardless."
         },
         "background_workers": {
           "default": "auto",
