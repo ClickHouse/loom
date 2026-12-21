@@ -133,7 +133,7 @@ describe("fileVerdict", () => {
   });
 
   // Fails when a recording over the upload cap is refused without saying what to do instead,
-  // or a document over it is told to export its audio.
+  // or an audio file or a document over it is told to export its audio.
   it("tells a recording over the upload cap how to send it", () => {
     const cap = 64 * 1024 * 1024;
     const withMedia: KnowledgeFormats = {
@@ -153,7 +153,9 @@ describe("fileVerdict", () => {
         "size), or read long recordings from a recording source.",
     );
     expect(video).toMatchObject({ format: "", available: false, listed: false });
-    expect(fileVerdict(file("call", "audio/mp4", size), withMedia).refusal).toMatch(/Export the audio only/);
+    expect(fileVerdict(file("call", "audio/mp4", size), withMedia).refusal).toBe(
+      `call is 200.0 MB; ${capSaid} Read long recordings from a recording source.`,
+    );
     expect(fileVerdict(file("spec.pdf", "", size), withMedia).refusal).toBe(`spec.pdf is 200.0 MB; ${capSaid}`);
   });
 });

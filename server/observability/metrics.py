@@ -89,6 +89,7 @@ _hidden_recheck: Any = None
 _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
 _document_purge: Any = None
+_ontology_refs_owed: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
@@ -227,6 +228,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_hidden_text_instruments(meter)
         _init_screen_instruments(meter)
         _init_document_purge_instruments(meter)
+        _init_ontology_refs_instruments(meter)
         _init_lineage_instruments(meter)
         _init_discussion_instruments(meter)
         _init_stt_instruments(meter)
@@ -591,6 +593,19 @@ def _init_document_purge_instruments(meter: Any) -> None:
         description="Documents removed for privacy that a knowledge_document_purge pass "
         "handled, by outcome: purged (every version and copy gone), left (rows still "
         "readable, purged again at a later pass)",
+        unit="1",
+    )
+
+
+def _init_ontology_refs_instruments(meter: Any) -> None:
+    """The instrument of the code-ref rows a register could not write under the refs
+    lease and left to the follow."""
+    global _ontology_refs_owed
+    _ontology_refs_owed = meter.create_counter(
+        name="loom.ontology_refs.owed",
+        description="Vocabulary entries whose code-ref rows a register left owed, by result: "
+        "written (its owed item stored), failed (not stored: the hourly reconcile writes "
+        "the rows), settled (a follow pass wrote the rows)",
         unit="1",
     )
 
@@ -2203,6 +2218,16 @@ def record_document_purge(*, purged: int, left: int) -> None:
         for outcome, n in (("purged", purged), ("left", left)):
             if n:
                 _document_purge.add(n, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_ontology_refs_owed(result: str, n: int = 1) -> None:
+    """Count `n` owed vocabulary entries by `result`: written, failed or settled."""
+    if _ontology_refs_owed is None or n <= 0:
+        return
+    try:
+        _ontology_refs_owed.add(n, attributes={"result": result})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -1798,6 +1798,24 @@ async def delete_code_links_by_namespace(
     return n
 
 
+async def delete_ontology_code_refs_by_namespace(
+    org: str, code_namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Hard-delete the vocabulary refs anchored in the code namespaces, every version: they
+    copy the code's declaration heads and member lines. The caller holds their refs
+    leases (`ontology_refs.purge_leases`)."""
+    where = "org = {org:String} AND code_namespace = {ns:String}"
+    return await count_then_mutate(
+        "loom.ontology_code_refs",
+        count_where=where,
+        mutation="DELETE",
+        mutation_where=where,
+        params={"org": org, "ns": list(code_namespaces)},
+        final=False,
+        ch=ch,
+    )
+
+
 async def delete_code_links_by_user(
     org: str,
     user_id: str,

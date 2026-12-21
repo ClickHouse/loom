@@ -75,6 +75,30 @@ Withdraw the caller's own pending elevation request.
 | `cleared_role` | `Literal['viewer', 'writer', 'admin'] \| None` | The role the withdrawn request asked for; None when nothing was cancelled. |
 | `cancelled_at` | `datetime \| None` | When the request was withdrawn (UTC); None when nothing was cancelled. |
 
+## `namespace.confirm_ontology`
+
+Record that a possibly stale vocabulary entry still matches its code: its changed refs are re-baselined at the commits you read, and the entry stops being flagged.
+
+`POST /v1/namespace.confirm_ontology` · not served over MCP · role `admin` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `kind` | `Literal['entity_type', 'relation_verb', 'attribute']` | required | The entry's kind and name. |
+| `name` | `str` | required |  |
+| `seen_commits` | `list[str]` | required | Every commit you read a change at (7 to 40 hex each), as `namespace.list_ontology` shows them in the stale refs' `commit`: one per stale ref at most, in any order. |
+| `note` | `str` | `''` | Why it still holds; optional, at most 300 characters, shown with the entry. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `confirmed` | `bool` | False when nothing was flagged: no write was made. |
+| `kind` | `str` |  |
+| `name` | `str` |  |
+| `commits` | `list[str]` | The change commits the confirmation covers (full shas); empty when nothing was flagged. |
+| `cleared` | `int` | Refs re-baselined. |
+| `refs` | `list[_OntologyRef]` | The entry's refs as list_ontology now serves them. |
+
 ## `namespace.delete`
 
 Tombstone a namespace and stop accepting writes against it; the document sources it retires are named in `sources_retired`, also when `deleted` is false.

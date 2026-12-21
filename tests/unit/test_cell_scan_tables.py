@@ -205,6 +205,7 @@ _DATA_TABLES = frozenset(
         "loom.namespace_write_marks",
         "loom.namespaces",
         "loom.oauth_state",
+        "loom.ontology_code_refs",
         "loom.operator_edges",
         "loom.org_admins",
         "loom.org_deletions",

@@ -1019,6 +1019,16 @@ message removes, so a remote's credential typed into a ref stays out of the ledg
 audit records a digest of the refs, never a path
 ([team vocabulary](team-vocabulary.md#isolation)).
 
+The follow state of each ref is served on the same terms. A ref's state, what changed
+and its last confirmation are served only for a repository the caller can read; a stale
+ref in another sets `stale_hidden` and nothing else, and a confirm of an entry with
+such a ref is refused, so no admin settles a change they cannot read. `unresolved` is
+served to an admin of the namespace alone; a viewer reads such a ref as `current`. The
+worklist's `stale_term` entry names the term, never a repository, path or symbol. The
+follow and reconcile passes resolve a stored ref with no caller (`resolve_stored`, which
+checks only that the repository is configured): they write the row of a ref an admin
+stored after the register's grant check, and answer no one with it.
+
 ### Session reach
 
 Every raw turn records its writer: a `loom.conversations` row, its `loom.conversation_embeddings`

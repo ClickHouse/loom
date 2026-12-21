@@ -206,6 +206,7 @@ ROW_TYPES: list[tuple[str, str, str]] = [
     ("server.knowledge.store.document_links", "LinkRow", "loom.document_links"),
     ("server.knowledge.store.discussion_turns", "TurnRow", "loom.discussion_turns"),
     ("server.code.store.index.pr_decision_reads", "ReadRow", "loom.code_pr_decision_reads"),
+    ("server.identity.store.ontology_refs", "RefRow", "loom.ontology_code_refs"),
 ]
 
 

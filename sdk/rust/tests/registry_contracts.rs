@@ -11433,6 +11433,32 @@ fn namespace_findings_history() {
     assert!(encoded.is_object());
 }
 #[test]
+fn namespace_confirm_ontology() {
+    let value: clickhouse_loom::NamespaceConfirmOntologyInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"kind\":\"entity_type\",\"name\":\"sample\",\"seen_commits\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::NamespaceConfirmOntologyOutput =
+        serde_json::from_str("{\"confirmed\":false,\"kind\":\"sample\",\"name\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["commits"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.confirm_ontology:commits"
+    );
+    assert_eq!(
+        encoded["cleared"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "namespace.confirm_ontology:cleared"
+    );
+    assert_eq!(
+        encoded["refs"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.confirm_ontology:refs"
+    );
+}
+#[test]
 fn mentor_brief() {
     let value: clickhouse_loom::MentorBriefInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();

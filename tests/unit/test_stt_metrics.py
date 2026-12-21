@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import timedelta
 from typing import Any
 
 import pytest
 
+from server.core import org_registry
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
 from server.core.leases import LeaseLost
@@ -359,19 +360,27 @@ def test_a_reading_stands_past_two_of_the_longest_gaps_between_readings(
 
 
 def _stub_reading(
-    monkeypatch: pytest.MonkeyPatch, oldest: dict[str, Any], declared: dict[str, Any]
-) -> list[Lane]:
-    """The stores and the routes a reading asks, as given; the lanes it read."""
-    reads: list[Lane] = []
+    monkeypatch: pytest.MonkeyPatch,
+    oldest: dict[str, Any],
+    declared: dict[str, Any],
+    refused_orgs: Sequence[str] | None = (),
+) -> list[tuple[Lane, list[str]]]:
+    """The stores and the routes a reading asks, as given, with `refused_orgs` the orgs the
+    passes refuse (None: unknown); the lanes it read, each with the orgs it left out."""
+    reads: list[tuple[Lane, list[str]]] = []
 
-    async def oldest_open(lane: Lane) -> dict[str, Any]:
-        reads.append(lane)
+    async def work_refused() -> list[str] | None:
+        return None if refused_orgs is None else list(refused_orgs)
+
+    async def oldest_open(lane: Lane, *, refused: list[str]) -> dict[str, Any]:
+        reads.append((lane, refused))
         return oldest
 
     async def available_formats(formats: Any, **_: Any) -> dict[str, str]:
         assert tuple(formats) == ("audio", "video")
         return {f: url for f, url in declared.items() if f in formats and url}
 
+    monkeypatch.setattr(org_registry, "work_refused", work_refused)
     monkeypatch.setattr(ingest_jobs, "oldest_open", oldest_open)
     monkeypatch.setattr(extractors, "available_formats", available_formats)
     return reads
@@ -381,15 +390,17 @@ def test_a_pass_reads_each_formats_age_with_whether_its_own_route_answers(
     age_gauge: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when one format's live route makes another's old jobs read up, the reading
-    runs at every pass, or a format with no open job reads an age."""
+    runs at every pass, a format with no open job reads an age, or the age counts the jobs
+    of an org the passes refuse."""
     hour_ago = naive_utc_now() - timedelta(hours=1)
     declared = {"audio": "http://stt", "video": ""}
-    reads = _stub_reading(monkeypatch, {"audio": hour_ago, "video": hour_ago}, declared)
+    oldest = {"audio": hour_ago, "video": hour_ago}
+    reads = _stub_reading(monkeypatch, oldest, declared, refused_orgs=["suspended"])
     asyncio.run(transcribe._read_queue_age())
     by = {a["format"]: (age, a["route"]) for age, a in _read(age_gauge)}
     assert by["audio"][1] == "up" and by["video"][1] == "down"
     assert all(3_600 <= age < 3_700 for age, _ in by.values())
-    assert reads == [Lane.TRANSCRIBE]
+    assert reads == [(Lane.TRANSCRIBE, ["suspended"])]
     # Within AGE_EVERY_S, a pass reads nothing.
     declared["video"] = "http://stt"
     asyncio.run(transcribe._read_queue_age())
@@ -410,12 +421,23 @@ def test_a_reading_that_fails_sets_nothing_and_raises_nothing(
     """The reading runs inside the pass that holds the running calls: no failure of it may
     end the pass, which would cut them. The gauge goes stale instead."""
 
-    async def unanswered(lane: Lane) -> Any:
+    async def unanswered(lane: Lane, **_: Any) -> Any:
         raise error
 
+    _stub_reading(monkeypatch, {}, {})
     monkeypatch.setattr(ingest_jobs, "oldest_open", unanswered)
     asyncio.run(transcribe._read_queue_age())
     assert _read(age_gauge) == []
+
+
+def test_a_reading_while_the_refused_orgs_are_unknown_sets_nothing(
+    age_gauge: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the age is read while the orgs the passes refuse are unknown: a suspended
+    org's old job, which no pass takes, would count and page."""
+    reads = _stub_reading(monkeypatch, {"audio": naive_utc_now()}, {}, refused_orgs=None)
+    asyncio.run(transcribe._read_queue_age())
+    assert reads == [] and _read(age_gauge) == []
 
 
 def test_a_route_set_by_media_type_alone_reads_up(
@@ -431,8 +453,11 @@ def test_a_route_set_by_media_type_alone_reads_up(
         document_extractors_json='{"audio/mpeg": "http://stt", "video": "http://gone"}'
     )
     hour_ago = naive_utc_now() - timedelta(hours=1)
+    monkeypatch.setattr(org_registry, "work_refused", lambda: _answer([]))
     monkeypatch.setattr(
-        ingest_jobs, "oldest_open", lambda lane: _answer({"audio": hour_ago, "video": hour_ago})
+        ingest_jobs,
+        "oldest_open",
+        lambda lane, **_: _answer({"audio": hour_ago, "video": hour_ago}),
     )
     asyncio.run(transcribe._read_queue_age())
     assert {a["format"]: a["route"] for _, a in _read(age_gauge)} == {

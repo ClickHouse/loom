@@ -450,6 +450,7 @@ OpName = Literal[
     "namespace.audit",
     "namespace.browse",
     "namespace.cancel_request",
+    "namespace.confirm_ontology",
     "namespace.delete",
     "namespace.findings_history",
     "namespace.get",
@@ -1022,6 +1023,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.audit",
     "namespace.browse",
     "namespace.cancel_request",
+    "namespace.confirm_ontology",
     "namespace.delete",
     "namespace.findings_history",
     "namespace.get",
@@ -6018,6 +6020,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         80,
+        True,
+        False,
+    ),
+    "namespace.confirm_ontology": OpSpec(
+        "namespace.confirm_ontology",
+        "NamespaceConfirmOntologyInput",
+        "NamespaceConfirmOntologyBody",
+        "NamespaceConfirmOntologyOutput",
+        True,
+        "admin",
+        "experimental",
+        150,
         True,
         False,
     ),
@@ -32075,6 +32089,54 @@ class NamespaceCancelRequestOutput(TypedDict, total=False):
     cancelled_at: NotRequired[Optional[str]]
 
 
+class NamespaceConfirmOntologyInput(TypedDict, total=False):
+    "Record that a possibly stale vocabulary entry still matches its code: its changed"
+
+    org: Required[str]
+    namespace: Required[str]
+    kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
+    name: Required[str]
+    seen_commits: Required[list[str]]
+    note: NotRequired[str]
+
+
+class NamespaceConfirmOntologyBody(TypedDict, total=False):
+    "Record that a possibly stale vocabulary entry still matches its code: its changed"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
+    name: Required[str]
+    seen_commits: Required[list[str]]
+    note: NotRequired[str]
+
+
+class NamespaceConfirmOntologyOutput(TypedDict, total=False):
+    confirmed: Required[bool]
+    kind: Required[str]
+    name: Required[str]
+    commits: NotRequired[list[str]]
+    cleared: NotRequired[int]
+    refs: NotRequired[list["OntologyRef"]]
+
+
+class OntologyRef(TypedDict, total=False):
+    ref: Required[str]
+    declared: Required[str]
+    state: Required[Literal["pending", "current", "renamed", "changed", "missing", "unresolved"]]
+    now: NotRequired[str]
+    change: NotRequired[Literal["", "signature", "members", "columns"]]
+    commit: NotRequired[str]
+    signature_before: NotRequired[str]
+    signature_now: NotRequired[str]
+    members_before: NotRequired[list[str]]
+    members_now: NotRequired[list[str]]
+    since: NotRequired[Optional[str]]
+    confirmed_by: NotRequired[str]
+    confirmed_at: NotRequired[Optional[str]]
+    confirmed_note: NotRequired[str]
+
+
 class NamespaceDeleteInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -32620,6 +32682,9 @@ class OntologyEntry(TypedDict, total=False):
     code_refs_declared: NotRequired[list[str]]
     code_refs_hidden: NotRequired[int]
     transitive: NotRequired[bool]
+    refs: NotRequired[list["OntologyRef"]]
+    possibly_stale: NotRequired[bool]
+    stale_hidden: NotRequired[bool]
     rejected: NotRequired[bool]
 
 

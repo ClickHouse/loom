@@ -81,7 +81,7 @@ class Fleet:
         self.read: dict[str, asyncio.Event] = {"gate": asyncio.Event(), "due": asyncio.Event()}
         self.aged: list[tuple[str, float]] = []  # each format's reading, as the gauge was set
 
-        async def oldest_open(lane: Lane) -> Any:
+        async def oldest_open(lane: Lane, **_: Any) -> Any:
             assert lane is Lane.TRANSCRIBE
             return {}
 

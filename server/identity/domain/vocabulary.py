@@ -11,6 +11,10 @@ from typing import Final
 # stored only once every live replica runs it. tests/unit/test_schema_baseline.py ties
 # the constant to the file, so a renumber that misses it fails.
 VOCABULARY_MIGRATION: Final = 315
+# The number of schemas/migrations/316_ontology_code_refs.sql: a code ref is stored only
+# once every live replica runs it, since only a build with the refs table writes the rows
+# that follow the ref. Tied to the file by the same test.
+CODE_REFS_MIGRATION: Final = 316
 USAGE_NOTES_MAX: Final = 300  # not a setting: the wire's bound on an entry's usage notes
 CODE_REFS_MAX: Final = 8  # not a setting: the wire's bound on an entry's code refs
 # A new or changed description, checked against the stored row: one stored before the

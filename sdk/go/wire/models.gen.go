@@ -17102,6 +17102,30 @@ type NamespaceCancelRequestOutput struct {
 	CancelledAt Optional[string]   `json:"cancelled_at,omitempty"`
 }
 
+// NamespaceConfirmOntologyInput is the request to namespace.confirm_ontology.
+type NamespaceConfirmOntologyInput struct {
+	Org         string   `json:"org"`
+	Namespace   string   `json:"namespace"`
+	Kind        string   `json:"kind"`
+	Name        string   `json:"name"`
+	SeenCommits []string `json:"seen_commits"`
+	Note        *string  `json:"note,omitempty"`
+}
+
+// NamespaceConfirmOntologyOutput is the response from namespace.confirm_ontology.
+type NamespaceConfirmOntologyOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Confirmed   bool               `json:"confirmed"`
+	Kind        string             `json:"kind"`
+	Name        string             `json:"name"`
+	Commits     *[]string          `json:"commits,omitempty"`
+	Cleared     *int64             `json:"cleared,omitempty"`
+	Refs        *[]OntologyRef     `json:"refs,omitempty"`
+}
+
 // NamespaceDeleteInput is the request to namespace.delete.
 type NamespaceDeleteInput struct {
 	Org       string `json:"org"`
@@ -18070,7 +18094,28 @@ type OntologyEntry struct {
 	CodeRefsDeclared *[]string            `json:"code_refs_declared,omitempty"`
 	CodeRefsHidden   *int64               `json:"code_refs_hidden,omitempty"`
 	Transitive       *bool                `json:"transitive,omitempty"`
+	Refs             *[]OntologyRef       `json:"refs,omitempty"`
+	PossiblyStale    *bool                `json:"possibly_stale,omitempty"`
+	StaleHidden      *bool                `json:"stale_hidden,omitempty"`
 	Rejected         *bool                `json:"rejected,omitempty"`
+}
+
+// OntologyRef is a model used by Loom operations.
+type OntologyRef struct {
+	Ref             string           `json:"ref"`
+	Declared        string           `json:"declared"`
+	State           string           `json:"state"`
+	Now             *string          `json:"now,omitempty"`
+	Change          *string          `json:"change,omitempty"`
+	Commit          *string          `json:"commit,omitempty"`
+	SignatureBefore *string          `json:"signature_before,omitempty"`
+	SignatureNow    *string          `json:"signature_now,omitempty"`
+	MembersBefore   *[]string        `json:"members_before,omitempty"`
+	MembersNow      *[]string        `json:"members_now,omitempty"`
+	Since           Optional[string] `json:"since,omitempty"`
+	ConfirmedBy     *string          `json:"confirmed_by,omitempty"`
+	ConfirmedAt     Optional[string] `json:"confirmed_at,omitempty"`
+	ConfirmedNote   *string          `json:"confirmed_note,omitempty"`
 }
 
 // OpCapability is a model used by Loom operations.

@@ -796,6 +796,17 @@ _CENSUS: tuple[Substrate, ...] = (
     # The repository index, counted for a namespace scope and owned by `code_index.purge`; no
     # user axis (the rows are the repository's, not a subject's).
     *(Substrate(table, None, "code_index.purge", None) for table in CODE_INDEX_TABLES),
+    # The vocabulary refs anchored in a code namespace hold copies of its declaration heads
+    # and member lines, no memory content: they leave with the code namespace, as its
+    # index does. Its `namespace` column is the vocabulary's namespace, whose erasure
+    # leaves them, as it leaves the vocabulary itself.
+    Substrate(
+        "loom.ontology_code_refs",
+        None,
+        "ontology_code_refs.purge",
+        None,
+        ns_pred="code_namespace = {ns:String}",
+    ),
     # The knowledge plane: chunk text, and the whole documents with their uploaded
     # originals, every version. A user's are the ones they wrote (`user_id`), and the
     # documents that name them as the person who published a revision from a draft,

@@ -6743,16 +6743,16 @@ a cut) books nothing, and a job makes at most `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPT
 
 The dashboard's **Add document** follows an audio or video file through its transcribe
 stage: **Queued for transcription…**, then **Transcribing…**, read every 5 seconds while
-the call runs. A job that waits shows `Waiting (<error_code>): <message>` and the local
-time of its next attempt, and the dialog goes on following it; a failed one shows `Failed
-(<error_code>): <message>`, with the codes above. Both `ready` and `partial` finish as
-success, "Added <source>: revision N, transcribed.", naming what the transcript does not
-carry when it lacks something ("…, transcribed; not in the transcript: the video's picture
-(audio only)."); among several files, the file's row is done. A file over the upload cap
-is refused before it is sent; for audio or video the refusal adds that an audio-only
-export is a fraction of the video's size, and that long recordings are read from a
-[recording source](#a-recording-source). An erasure of the namespace or of the uploader
-cuts a running call ([transcription
+the job is in its transcribe stage. A job that waits shows `Waiting (<error_code>): <message>`
+and the local time of its next attempt, and the dialog goes on following it; a failed one
+shows `Failed (<error_code>): <message>`, with the codes above. Both `ready` and `partial`
+finish as success, "Added <source>: revision N, transcribed.", naming what the transcript
+does not carry when it lacks something ("…, transcribed; not in the transcript: the video's
+picture (audio only)."); among several files, the file's row is done. A file over the
+upload cap is refused before it is sent; for audio or video the refusal adds that long
+recordings are read from a [recording source](#a-recording-source), and for video that an
+audio-only export is a fraction of the video's size. An erasure of the namespace or of the
+uploader cuts a running call ([transcription
 jobs](../architecture/document-extraction.md#transcription-jobs)).
 
 For an audio or video file added on its own, not among several, **Add document** shows the
