@@ -7,7 +7,6 @@ whole. The registry, the lease table and the documents are in memory."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import contextvars
 import json
 from typing import Any
@@ -29,6 +28,8 @@ from tests.unit.test_source_worker_ops import world as world  # the fixture
 DATED = "2026-02-27T10:00:00+02:00"
 STORED_DATE = "2026-02-27T08:00:00+00:00"
 MOVED = "https://pages.example.com/harbour/tide-tables"
+# The index of the upload a task sends, when the uploads are sent at once.
+_UPLOAD: contextvars.ContextVar[int] = contextvars.ContextVar("upload")
 
 
 def _first(
@@ -268,24 +269,26 @@ def test_two_uploads_of_one_document_at_two_revisions_leave_one_live_version(
     src = world.assign()
     claim = ops._claim().claim
     uri, first = _first(library, src, claim)
+    uploads = [
+        ops._upload(revision=("r2", "r3")[n % 2], source_link=f"{ops.LINK}-{n}") for n in range(8)
+    ]
     # Each row written: its version, and the revision and the link of its upload.
     written: list[tuple[int, str, str]] = []
     reading = most = 0
     read = documents_repo.get_one
-    # Each upload's read of the copy waits until all eight are reading it: the uploads are
-    # screened in threads, so they reach their reads in any order. They go on in the order
-    # sent, so the versions they take from the clock rise in that order.
-    sent: contextvars.ContextVar[int] = contextvars.ContextVar("sent")
+    # Each upload's read of the copy waits until all of them are reading it: the uploads
+    # are screened in threads, so they reach their reads in any order. They go on in the
+    # order sent, so the versions they take from the clock rise in that order.
     all_reading = asyncio.Event()
-    let_go = [asyncio.Event() for _ in range(8)]
+    let_go = [asyncio.Event() for _ in uploads]
 
     async def get_one(*args: Any, **kwargs: Any) -> Any:
         nonlocal reading, most
         reading += 1
         most = max(most, reading)
-        if reading == 8:
+        if reading == len(let_go):
             all_reading.set()
-        await let_go[sent.get()].wait()
+        await let_go[_UPLOAD.get()].wait()
         reading -= 1
         return await read(*args, **kwargs)
 
@@ -302,13 +305,10 @@ def test_two_uploads_of_one_document_at_two_revisions_leave_one_live_version(
 
     monkeypatch.setattr(documents_repo, "get_one", get_one)
     monkeypatch.setattr(documents_repo, "insert_one", insert_one)
-    uploads = [
-        ops._upload(revision=("r2", "r3")[n % 2], source_link=f"{ops.LINK}-{n}") for n in range(8)
-    ]
     scope = {"org": ops.ORG, "namespace": ops.HOME, "name": "notes", "claim": claim}
 
     async def put(n: int, upload: dict[str, Any]) -> Any:
-        sent.set(n)
+        _UPLOAD.set(n)
         return await turns.handle_knowledge_source_worker_put(
             KnowledgeSourceWorkerPutInput(**scope, **upload)
         )
@@ -316,9 +316,11 @@ def test_two_uploads_of_one_document_at_two_revisions_leave_one_live_version(
     async def send() -> list[Any]:
         with acting_as(ops._worker()):
             answers = asyncio.gather(*(put(n, upload) for n, upload in enumerate(uploads)))
-            # Bounded: an upload that never reads the copy fails the sentinel below.
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(all_reading.wait(), timeout=10)
+            # Bounded, and cut short by an upload that fails before its read: an upload
+            # that never reads the copy fails the sentinel below.
+            reads: asyncio.Future[Any] = asyncio.create_task(all_reading.wait())
+            await asyncio.wait({answers, reads}, timeout=10, return_when=asyncio.FIRST_COMPLETED)
+            reads.cancel()
             for each in let_go:
                 each.set()
             return await answers
