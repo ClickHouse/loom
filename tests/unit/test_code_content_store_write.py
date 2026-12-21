@@ -14,9 +14,17 @@ from server.code.store.index.rows import build_row
 STORE = "crs-0123456789abcdef01234567"
 
 
+class _Ch:
+    """A store that holds no embedded row of a chunk."""
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        return []
+
+
 class _Repo:
     def __init__(self) -> None:
         self.calls: list[tuple[str, list[dict[str, Any]]]] = []
+        self._ch = _Ch()
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         self.calls.append((table, rows))
@@ -47,3 +55,25 @@ async def test_a_shared_branch_writes_members_first_and_the_store_rows_of_new_ch
     assert members[2]["tombstoned_at"] is not None
     assert [(r["namespace"], r["chunk_id"]) for r in store] == [(STORE, "1")]
     assert new["namespace"] == "n", "the caller's row is not changed"
+
+
+async def test_a_chunk_without_a_vector_is_the_stores_own_row_again_where_the_store_holds_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(repos, "_content_stores", {("o", "n"): STORE})
+    repo = _Repo()
+    held = _chunk(STORE, "1", embedding=[1.0, 0.0], embedding_dim=2, content="held", version=1)
+
+    async def query_all(sql: str, params: Any = None) -> list[dict[str, Any]]:
+        return [held]
+
+    repo._ch.query_all = query_all  # type: ignore[method-assign]
+    stub = _chunk("n", "1", version=9, content="held")
+    unembedded = _chunk("n", "2", version=9, embed_last_error="unembedded by design: reference")
+    await content_store.write_chunk_rows(repo, "o", "n", new=[stub, unembedded])
+
+    (_members, _), (_t2, store) = repo.calls
+    assert [(r["chunk_id"], r["embedding_dim"], r["version"]) for r in store] == [
+        ("1", 2, 9),
+        ("2", 0, 9),
+    ], "the vector stays, under the new version; a chunk unembedded on purpose is as it was"
