@@ -11,6 +11,7 @@ counts only what was left.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import time
 from datetime import UTC, datetime
@@ -72,6 +73,42 @@ def emit_worker_event(
         embed_tokens=event.embedding_tokens,
         llm_input_tokens=event.input_tokens,
         llm_output_tokens=event.output_tokens,
+    )
+
+
+async def write_worker_event(
+    *,
+    cost_usd: float,
+    model: str,
+    org: str,
+    namespace: str,
+    operation: str,
+    started: float,
+    args: dict[str, str],
+    private: bool = False,
+    token: str = "",
+) -> None:
+    """One `kind='worker'` AgentEvent of a call whose price the caller worked out
+    (`cost_usd`, `model`; no tokens), committed before it returns: to loom.agent_events
+    with its spend on the cost counters, or with `private` to the mirror's
+    loom.agent_events_private (`events.write_private_event`, inside the private scope).
+    With `token`, a write naming the token of one that landed is dropped. Raises what the
+    insert raises."""
+    from server.observability import events, metrics
+
+    event = dataclasses.replace(
+        _worker_event(
+            None, org=org, namespace=namespace, operation=operation, started=started, args=args
+        ),
+        upstream_cost_usd=cost_usd,
+        model=model,
+    )
+    if private:
+        await events.write_private_event(event, token=token)
+        return
+    await events.write_event(event, token=token)
+    metrics.record_cost(
+        operation, cost_usd=cost_usd, embed_tokens=0, llm_input_tokens=0, llm_output_tokens=0
     )
 
 

@@ -621,6 +621,7 @@ class KnowledgeClient:
         source_link: str | None = None,
         source_modified_at: str | None = None,
         source_class: str | None = None,
+        transcription: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Extract an uploaded file and publish it as the next revision of
         `source_uri`, as a job: returns `{"ingestion_id", "state", "source_uri",
@@ -629,7 +630,11 @@ class KnowledgeClient:
         `source_link` is an https link to where the file came from and
         `source_modified_at` when its source last changed, ISO 8601 with an offset;
         `source_class` declares content that is not the writer's own (`derived`,
-        `external` or `imported`)."""
+        `external` or `imported`). `transcription` holds the speech-to-text options of
+        an audio or video upload (`language`, `diarize`, `vocabulary`, `participants`,
+        `recording_link`, `started_at`). Sent with any other file, or to a server that
+        does not transcribe, it is not applied: the job is queued without it and then
+        `NotAppliedError` is raised (`stored` True), so a retry queues a second job."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -647,6 +652,8 @@ class KnowledgeClient:
         payload.update(_source_fields(source_link, source_modified_at))
         if source_class is not None:
             payload["source_class"] = source_class
+        if transcription is not None:
+            payload["transcription"] = transcription
         return await self._agent.transport.post("/v1/knowledge.ingest", payload)
 
     async def ingest_status(self, ingestion_id: str) -> dict[str, Any]:

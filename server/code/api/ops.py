@@ -215,6 +215,7 @@ from server.code.app.symbol import (
 from server.code.app.symbol_history import handle_code_symbol_history
 from server.code.app.why import handle_code_why
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import ReplyShape
 
 OPERATIONS: list[Operation] = [
     Operation(
@@ -441,6 +442,8 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_read, result_lessons.read_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        # the bundle is fitted to the reply budget as it is read (`bundle.budget_for`)
+        reply_shape=ReplyShape(kind="self"),
     ),
     Operation(
         name="code.tests_for",

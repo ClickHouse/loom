@@ -34,6 +34,7 @@ from server.core.errors import (
     PastTimeUnsupportedError,
     ValidationError,
 )
+from server.core.read_envelope import NextCall
 from server.core.tag_sql import list_tag_filter
 from server.embedding import get_embedder
 from server.knowledge.api.models_anchors import DraftOut, MarkOut
@@ -627,13 +628,26 @@ def _list_output(
             page[-1], input.org, list(request.namespaces), input.order, request.repo_id
         )
     keys = [list_living.stored_at(r) for r in page]
-    return KnowledgeListOutput(
+    output = KnowledgeListOutput(
         rows=list_entries(page, input, facts, living),
         next_cursor=next_cursor,
         checked=living.checked(keys) if living is not None else [],
         mine_note=living.selection.mine_note if living is not None else "",
         drafts=list(facts.drafts),
     )
+    if input.order != list_living.STALE_SINCE:
+        output._row_cursor = lambda i: _list_cursor(
+            page[i], input.org, list(request.namespaces), input.order, request.repo_id
+        )
+    return output
+
+
+def list_resume(args: Mapping[str, Any], out: KnowledgeListOutput, kept: int) -> NextCall | None:
+    """The `knowledge.list` call that reads the rows after the first `kept` of `out`, for a
+    reply cut to its budget; None when the rows have no cursor or none was kept."""
+    if out._row_cursor is None or kept < 1:
+        return None
+    return NextCall(op="knowledge.list", arguments={**args, "cursor": out._row_cursor(kept - 1)})
 
 
 def list_entries(

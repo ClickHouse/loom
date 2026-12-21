@@ -11160,6 +11160,71 @@ async def test_the_literal_leg_serves_and_counts_no_copy_its_access_list_leaves_
         assert (coverage["trimmed"], coverage["withheld"]) == ({}, {}), (op, coverage)
 
 
+async def test_a_refused_reply_names_one_least_budget_with_and_without_access_to_a_copy(
+    control_plane_url, mint_test_token
+) -> None:
+    """A mirrored copy whose access list names its owner alone ranks below a document
+    every viewer reads. Fails when a `knowledge.search` refused under a small
+    `reply_chars` names another `min_reply_chars` to the owner than to a viewer the list
+    leaves out, or names the copy: the skeleton and the least item a refusal measures
+    count no item the caller may not read. The control: the owner is served the copy
+    after the document and the outsider is served the document alone, on a server that
+    requires auth."""
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, ns = unique_org("leak-budget"), f"team-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    query = "where is the ledger rollout written down"
+    readable = "doc/ledger-rollout"
+    async with process_stores(control_plane_url):
+        await _mirrored_copy.document(
+            org, ns, readable, f"{query}: in the ledger rollout notes", title="Ledger rollout"
+        )
+        await _mirrored_copy.install(
+            org, ns, f"{nonce} ledger rollout appendix", AccessList(owner="source-owner")
+        )
+    body = {
+        "org": org,
+        "namespace": ns,
+        "namespace_scope": "this",
+        "coverage": "full",
+        "query": query,
+    }
+
+    def person(subject: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[ns],
+                roles=["viewer"],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    def served(token: str) -> list[dict[str, Any]]:
+        r = _post(control_plane_url, token, "knowledge.search", body)
+        assert r.status_code == 200, r.text[:300]
+        return list(r.json()["results"])
+
+    def least(token: str) -> int:
+        r = _post(control_plane_url, token, "knowledge.search", {**body, "reply_chars": 50})
+        assert r.status_code == 422, r.text[:300]
+        assert nonce not in r.text, r.text[:300]
+        detail = r.json()["detail"]
+        assert detail["reason"] == "reply_budget_too_small", detail
+        return int(detail["min_reply_chars"])
+
+    owner, outsider = person("source-owner"), person("outsider")
+    hits = served(owner)
+    assert hits[0]["source_uri"] == readable and any(nonce in h["content"] for h in hits[1:])
+    assert [h["source_uri"] for h in served(outsider)] == [readable]
+    assert least(owner) == least(outsider)
+
+
 async def test_a_chat_hit_names_no_author_outside_the_passage_it_cites(
     control_plane_url, mint_test_token
 ) -> None:

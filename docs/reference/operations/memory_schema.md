@@ -36,6 +36,7 @@ List a namespace's record schemas, active ones only unless `include_proposed`.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `include_proposed` | `bool` | `False` | False lists `active` schemas only; True lists every non-tombstoned status. |

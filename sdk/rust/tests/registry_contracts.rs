@@ -4515,6 +4515,11 @@ fn knowledge_search() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.search:applied"
     );
+    assert_eq!(
+        encoded["abstain_code"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.search:abstain_code"
+    );
 }
 #[test]
 fn knowledge_delete() {
@@ -5361,6 +5366,11 @@ fn knowledge_ingest() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.ingest:namespace"
     );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.ingest:ignored_args"
+    );
 }
 #[test]
 fn knowledge_ingest_status() {
@@ -5458,6 +5468,16 @@ fn knowledge_ingest_status() {
         encoded["updated_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.ingest_status:updated_at"
+    );
+    assert_eq!(
+        encoded["media"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.ingest_status:media"
+    );
+    assert_eq!(
+        encoded["next_attempt_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.ingest_status:next_attempt_at"
     );
 }
 #[test]
@@ -12714,7 +12734,7 @@ fn profile_schema_set() {
 }
 #[test]
 fn profile_schema_get() {
-    let value: clickhouse_loom::ProfileSchemaInput =
+    let value: clickhouse_loom::ProfileSchemaGetInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());

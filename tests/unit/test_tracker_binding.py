@@ -179,7 +179,7 @@ async def test_each_caller_names_a_tracker_whose_grant_could_not_be_read(
     if caller == "code.history":
         from server.code.app import history
 
-        assert await history._tracker_facts(ORG, ns, [1]) == {}
+        assert await history._tracker_facts(ORG, ns, [1]) == ("", {})
     elif caller == "code.blame_range":
         from server.code.app import blame
 

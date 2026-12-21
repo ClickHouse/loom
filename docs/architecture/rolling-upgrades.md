@@ -10134,8 +10134,8 @@ in ClickHouse as before.
      accepts them, and N-1's refuses each as a key that names no format, so an N-1 process
      configured with one does not start. Set them only once no N-1 process serves, and
      remove them before a rollback: a rollback with a key still set starts no process until
-     it is removed. No server path sends media to a transcriber, so leaving the keys unset
-     while both builds serve loses nothing.
+     it is removed. No audio or video job is queued until every replica transcribes (rule
+     578), so leaving the keys unset while both builds serve loses nothing.
      `tests/unit/test_knowledge_extractors.py` checks N's side; the mixed-version gate does
      not check this rule.
 
@@ -10263,7 +10263,11 @@ in ClickHouse as before.
      `''`, its deploy delta as the operation `egress.refused` (failed under `enforce`),
      and a day of the analytics export that N-1 writes holds them as `usage` rows of org
      `''` and kind `egress`; delete that day's objects and export it again on N to drop
-     them. Rolled back to N-1 with `enforce` stored, the rolled-back processes ignore the
+     them. N-1's analyst probe reads every such row kept and takes it for a row policy
+     leak, so N-1 answers `insights.query` with `ANALYSIS_UNAVAILABLE` while one is kept,
+     and each N-1 replica that manages access writes the analyst entities again at every
+     probe, which leaves the finding in place; N's probe counts in a scope no row sits
+     in. Rolled back to N-1 with `enforce` stored, the rolled-back processes ignore the
      override and check nothing, and an N process still live raises `egress_pending`.
      `tests/unit/test_setting_gates.py` and `tests/unit/test_observability_egress.py`
      check N's side; the mixed-version gate checks that N refuses `enforce` while N-1
@@ -12386,7 +12390,36 @@ in ClickHouse as before.
      `tests/unit/test_held_items_op.py` checks the gate; the mixed-version gate does not
      check this rule.
 
-578. **A registry entry's mirror and checkout are named for its org** (no migration, no
+578. **Audio and video uploads are transcribed once every replica transcribes**
+     (`313_knowledge_ingestion_media.sql`, Postgres migration
+     `135_knowledge_jobs_transcribe_open.sql`; `media.MEDIA_MIGRATION`): the migration adds
+     `transcript_sha256` and `media` to `loom.knowledge_ingestions`, and the Postgres one a
+     partial index over the transcribe lane's open jobs. N-1's ingest worker reads no lane
+     and would take an audio or video job, and N-1 writes a job row without the two
+     columns, so N queues none while N-1 serves: `knowledge.ingest` of an audio or video
+     upload answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30)
+     and writes no job until `machines.fleet_at` says every live replica runs migration
+     313, the `knowledge_transcribe` worker reads the same gate before every fill, and
+     `knowledge.formats` answers audio and video unavailable until then. N-1 ignores
+     `transcription` and queues an audio upload for an extractor; N's ingest worker fails
+     that job `unsupported_format` before it reads the original, and its message asks for
+     the file to be uploaded again, as the job's end released the upload. N names an audio
+     or video job's format in its row alone, never in its options: N-1's extraction client
+     sends a declared audio or video format to the transcriber as it is, with none of N's
+     bounds. After a rollback, N-1 therefore reads each open audio or video job by its file
+     name as a text file, and the document extractor refuses the bytes (`unsupported_format`
+     or `encoding`), or the job fails `format_unavailable` where no document extractor is
+     configured; no transcriber is called. N-1 keeps an ended job's upload until the upload
+     expires, and no longer holds a waiting job's stored transcript, which the sweep may
+     take; published transcripts stay served, without `transcribed_by`. A job N-1 saved meanwhile has no
+     `transcript_sha256`: a ClickHouse row reads the column's default, a Postgres row lacks
+     the key, and both lanes read either as a job with no transcript, so once N serves again
+     an audio or video job N-1 left open is transcribed, never left in neither queue.
+     `tests/unit/test_media_ingest.py`,
+     `tests/unit/test_media_lane.py` and `tests/unit/test_knowledge_transcribe_worker.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+579. **A registry entry's mirror and checkout are named for its org** (no migration, no
      stored form): N keeps the mirror of an entry of the code registry (one added with
      `code.repo.add` or `code.repo.add_branch`) at `<name>_<digest>.git` under
      `LOOM_CODE_REPOS_ROOT`, the digest of the entry's org and the registry key of its

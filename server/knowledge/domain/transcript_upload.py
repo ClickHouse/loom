@@ -16,7 +16,7 @@ import re
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core.document_formats import TRANSCRIPT_JSON_SUFFIX, media_type_of
@@ -240,6 +240,36 @@ def parse_transcript_json(data: bytes) -> TranscriptUpload:
     if not isinstance(doc, dict):
         raise _invalid("file", "a JSON object is required")
     return transcript_of(doc)
+
+
+def dumps(upload: TranscriptUpload) -> bytes:
+    """`upload` in the `.transcript.json` form, which `parse_transcript_json` reads back as
+    the same turns, people, start and link: how the server stores a transcriber's
+    transcript."""
+    started = upload.started_at
+    if started is not None and started.tzinfo is None:
+        started = started.replace(tzinfo=UTC)
+    doc = {
+        "title": upload.title,
+        "started_at": None if started is None else started.isoformat(),
+        "recording_link": upload.recording_link,
+        "participants": [{"name": p.name, "email": p.email} for p in upload.participants],
+        "turns": [
+            {
+                "speaker": t.speaker,
+                "speaker_email": t.speaker_email,
+                "start": t.start,
+                "end": t.end,
+                "text": t.text,
+                "confidence": t.confidence,
+                "words": [
+                    {"text": w.text, "start": w.start, "confidence": w.confidence} for w in t.words
+                ],
+            }
+            for t in upload.turns
+        ],
+    }
+    return json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode()
 
 
 def transcript_of(doc: Mapping[str, Any]) -> TranscriptUpload:

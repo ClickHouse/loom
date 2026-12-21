@@ -46,6 +46,7 @@ Audit-shaped roll-up of the org's erasures the caller may see: the org-wide view
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `limit` | `int` | `50` | Sagas per page, newest first; 1 to 500. |
 | `status` | `Literal['in_progress', 'completed', 'failed'] \| None` | `None` | filter to one status if needed |
@@ -106,6 +107,7 @@ Preview one person's words in the meetings and chats of one or more namespaces: 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespaces` | `list[str]` | required | Namespaces to search; ["*"] searches the first 500 namespaces, by name, that hold meetings or chats (org admin) and lists the rest in unchecked_namespaces. |
 | `identifiers` | `SpeakerIdentifiersInput` | required | The person to look for: at least one email, Slack member id or name, at most 20 of each. |
@@ -131,6 +133,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `erasure_id` | `str` | required | Id returned by `erasure.request`. |
 
 | Output field | Type | Meaning |

@@ -268,8 +268,12 @@ on the plain hit lines of a later page the text is on one line, cut at 200 chara
 session is served no dispute object and so no item, and a definition whose dispute was not read (`dispute: unknown`)
 has none. The structured result keeps the object on the hit.
 
-The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client
-that sends no session id).
+The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client that
+sends no session id). A reply whose [reply budget](../reference/read-envelope.md#reply-budget) left out or clipped a
+memory hit carries no reader block or instructions on any transport, so it holds no excerpt of a hit it left out; over
+MCP its text prints no rule or pointer, and the session is still due the rule. The text of a cut reply says so: each
+section's count names the hits the cut left out of it, and one line gives the hits left out and clipped, then the call
+that reads the rest or the fields that narrow the call.
 
 - `memory.candidates_total` counts the matches, decisions merged in included. Decisions do not count against `top_k`
   (at most `top_k` of them join), so no home row is pushed out. When `memory.next_page` is set and the answer needs

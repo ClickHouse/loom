@@ -6,6 +6,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from server.memory.domain.okf_evidence import IMPORT_MAX_ITEMS
+from server.operations.reply_shape import ReplyChars
 
 
 class EvidenceChunk(BaseModel):
@@ -49,7 +50,7 @@ class EvidenceEdge(BaseModel):
     created_at: str = ""
 
 
-class MemoryExportEvidenceInput(BaseModel):
+class MemoryExportEvidenceInput(ReplyChars):
     org: str
     namespace: str
     # `edges` pages the namespace's live operator_edges.

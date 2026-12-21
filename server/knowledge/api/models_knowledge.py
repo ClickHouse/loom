@@ -7,15 +7,18 @@ window.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
     AwareDatetime,
     BaseModel,
+    ConfigDict,
     Field,
     PrivateAttr,
     SerializerFunctionWrapHandler,
+    StringConstraints,
     field_validator,
     model_serializer,
     model_validator,
@@ -23,6 +26,7 @@ from pydantic import (
 
 from server.code.domain.index.remote import RepoReference
 from server.core.evidence import Evidence, SyncedFrom
+from server.core.input_bounds import ClosedModel
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import (
     Applied,
@@ -55,7 +59,11 @@ from server.knowledge.api.models_anchors import (
     ReplacesOut,
     RestsOnOut,
 )
-from server.knowledge.api.models_discussion import DiscussionDocument, DiscussionHit
+from server.knowledge.api.models_discussion import (
+    DiscussionDocument,
+    DiscussionHit,
+    TranscribedByOut,
+)
 from server.knowledge.api.models_docset import (
     URI_PREFIXES_MAX,
     LiteralOutcome,
@@ -85,8 +93,14 @@ from server.knowledge.domain.frontmatter import (
     PROPERTY_VALUE_CHARS_MAX,
 )
 from server.knowledge.domain.lifecycle import LifecycleOption
+from server.knowledge.domain.media import MAX_TERM_CHARS, MAX_VOCABULARY, TranscribedBy
 from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
 from server.knowledge.domain.text_owner import TextOwner
+from server.knowledge.domain.transcript_upload import (
+    MAX_EMAIL_CHARS,
+    MAX_NAME_CHARS,
+    MAX_PARTICIPANTS,
+)
 from server.knowledge.domain.write_outcome import (
     REVISION_MAX,
     BulkOutcome,
@@ -101,6 +115,7 @@ from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
+from server.operations.reply_shape import ReplyChars
 from server.settings.catalog import DERIVED_FROM_CEILING, REPLACES_CEILING
 
 # ============================================================
@@ -519,6 +534,9 @@ class _SearchHit(Evidence):
     _char_start: int = PrivateAttr(default=-1)
     _line_start: int | None = PrivateAttr(default=None)
     _discussion_kind: Kind | Literal[""] | None = PrivateAttr(default=None)
+    # The transcriber that wrote a machine transcript (`media.transcribed_by_of`); None for
+    # any other document. Not served: the discussion block carries it.
+    _transcribed_by: TranscribedBy | None = PrivateAttr(default=None)
     # The recording source whose switch gates the hit's recording link
     # (`discussion.link_source_of`); None for any other document. Not served.
     _link_source: tuple[str, str] | None = PrivateAttr(default=None)
@@ -536,7 +554,7 @@ class _SearchHit(Evidence):
     _lowered_by: str | None = PrivateAttr(default=None)
 
 
-class KnowledgeSearchInput(BaseModel):
+class KnowledgeSearchInput(ReplyChars):
     org: str
     namespace: str
     # Natural-language query; it is embedded for the vector leg and tokenized for BM25.
@@ -585,6 +603,10 @@ class KnowledgeSearchInput(BaseModel):
     # `order: "recent"`; send it with the same query and filters (`top_k` may change).
     # Unset reads the first page.
     cursor: str | None = None
+    # The handle a cut reply's continuation names for the rest of its hits. One that is
+    # unknown or expired answers no hits with `abstain_code: "page_expired"`: run the
+    # search again. Empty (the default) runs the search.
+    page: str = Field(default="", max_length=120)
     # all: keep only chunks whose text or context holds every word of the query (a run
     # of letters or digits of three bytes or more), in every mode; a query of more than
     # 32 words is refused (TOO_MANY_TOKENS). Default any: one word is enough for the
@@ -819,6 +841,9 @@ class KnowledgeSearchOutput(BaseModel):
     # Each request option served otherwise than sent, such as the factor a `lifecycle:
     # down_rank` used; absent when there is none.
     applied: list[Applied] = Field(default_factory=list)
+    # `page_expired` when the request's `page` is unknown or expired, with no hits;
+    # absent otherwise.
+    abstain_code: str | None = None
     # Not on the wire: the query's vector, which the glossary's pass reuses, and whether
     # these hits miss the query (a knowledge gap), which the glossary judges again.
     _query_vec: list[float] = PrivateAttr(default_factory=list)
@@ -869,6 +894,8 @@ class KnowledgeSearchOutput(BaseModel):
             data.pop("glossary", None)
         if not self.applied:
             data.pop("applied", None)
+        if self.abstain_code is None:
+            data.pop("abstain_code", None)
         return data
 
 
@@ -1048,7 +1075,7 @@ class LineRange(BaseModel):
     end: int = Field(ge=1)
 
 
-class KnowledgeGetInput(BaseModel):
+class KnowledgeGetInput(ReplyChars):
     """Fetch a single document by source_uri.
 
     Returns the latest non-superseded version by default; set
@@ -1136,7 +1163,7 @@ class DocumentPassage(BaseModel):
     hidden: str = ""
 
 
-class KnowledgeOutlineInput(BaseModel):
+class KnowledgeOutlineInput(ReplyChars):
     """A document's table of contents, as recorded on its chunks at ingest,
     and optionally one section's assembled text.
 
@@ -1514,7 +1541,7 @@ class KnowledgeGetOutput(BaseModel):
     hold_ids: list[str] | None = None
 
 
-class KnowledgeListInput(BaseModel):
+class KnowledgeListInput(ReplyChars):
     """Paginated listing of the documents of one namespace or several, for curation tools."""
 
     org: str
@@ -1792,6 +1819,9 @@ class KnowledgeListOutput(BaseModel):
     checked: list[CheckStateOut] = Field(default_factory=list)
     # With `mine`, when nothing listed is yours to act on: why; '' otherwise.
     mine_note: str = ""
+    # The cursor that resumes after row i, which a reply cut to its budget names in its
+    # continuation; None when the rows have none (the `stale_since` order, `delimiter`).
+    _row_cursor: Callable[[int], str] | None = PrivateAttr(default=None)
 
 
 class KnowledgeDeleteInput(BaseModel):
@@ -2093,7 +2123,7 @@ class KnowledgeBulkDeleteOutput(BaseModel):
     total_chunks_tombstoned: int
 
 
-class KnowledgeReadsInput(BaseModel):
+class KnowledgeReadsInput(ReplyChars):
     """How often agents opened each document over the last `days` (`knowledge.get`
     ledger rows; dashboard, assistant and bench traffic left out). Opened, not
     found — what a search returned is not recorded for knowledge."""
@@ -2178,9 +2208,41 @@ class KnowledgeDedupResolveOutput(BaseModel):
     superseded_uri: str = ""
 
 
+class KnowledgeMediaParticipant(ClosedModel):
+    # Names and emails are never echoed in a refusal.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    # A participant's display name.
+    name: str = Field(min_length=1, max_length=MAX_NAME_CHARS)
+    # The participant's email address; '' for none.
+    email: str = Field(default="", max_length=MAX_EMAIL_CHARS)
+
+
+class KnowledgeIngestTranscription(ClosedModel):
+    # The language tag the speech is in (`en`, `pt-BR`), or `auto` to detect it.
+    language: str = Field(
+        default="auto", max_length=30, pattern=r"^(auto|[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3})$"
+    )
+    # Label speakers; unset follows whether the transcriber declares `speakers`.
+    diarize: bool | None = None
+    # Words the transcriber should prefer: names, product terms.
+    vocabulary: list[Annotated[str, StringConstraints(min_length=1, max_length=MAX_TERM_CHARS)]] = (
+        Field(default_factory=list, max_length=MAX_VOCABULARY)
+    )
+    # Who took part; fills the transcript's participants, never a speaker label. Validation
+    # stops at the first invalid person, so a long list builds one error, not one a field.
+    participants: list[KnowledgeMediaParticipant] = Field(
+        default_factory=list, max_length=MAX_PARTICIPANTS, fail_fast=True
+    )
+    # An https link to the recording; a passcode in it is stripped.
+    recording_link: str = Field(default="", max_length=MAX_LINK_CHARS)
+    # When the recording started, ISO 8601 with an offset; dates the meeting.
+    started_at: datetime | None = None
+
+
 class KnowledgeIngestOptions(BaseModel):
     # The file's format when its name does not say (`markdown`, `html`, `text`, `sql`,
-    # `toml`, `transcript`, ...); it never overrides what the bytes are.
+    # `toml`, `transcript`, `audio`, `video`, ...); it never overrides what the bytes are.
     format: str = ""
     # The text encoding when it is not UTF-8 and the file has no byte-order mark.
     encoding: str = ""
@@ -2222,10 +2284,14 @@ class KnowledgeIngestInput(BaseModel):
     # unset publishes over whatever is live.
     expected_revision: int | None = Field(default=None, ge=0)
     # Publish an extraction that lost part of the source (coverage incomplete),
-    # marked `partial`; off fails it instead.
+    # marked `partial`; off fails it instead. An audio or video transcript is published
+    # either way, `partial` when it lacks something (its coverage's `lost`).
     allow_partial: bool = False
     # Overrides for what the file cannot say about itself.
     options: KnowledgeIngestOptions = Field(default_factory=KnowledgeIngestOptions)
+    # Speech-to-text options for an audio or video upload. On any other format they have
+    # no effect and are named in ignored_args, which there means only that.
+    transcription: KnowledgeIngestTranscription | None = None
     # The agent writing the document; an end-user token's signed agent takes its place.
     agent: str = Field(default="", max_length=128)
     # The session the document was written in. Empty = '-'.
@@ -2241,13 +2307,18 @@ class KnowledgeIngestInput(BaseModel):
 class KnowledgeIngestOutput(BaseModel):
     # The job's id; `knowledge.ingest_status` and `knowledge.ingest_cancel` take it.
     ingestion_id: str
-    # `pending` until a worker takes it.
+    # `pending` until a worker takes it; `failed` for an audio or video upload this
+    # deployment does not transcribe: no transcriber takes it, or it is past the byte
+    # bound (`knowledge.ingest_status` says why).
     state: str
     source_uri: str
     namespace: str = ""
+    # Arguments sent that have no effect on this upload (`transcription` on a file that
+    # is not audio or video).
+    ignored_args: list[str] = Field(default_factory=list)
 
 
-class KnowledgeIngestStatusInput(BaseModel):
+class KnowledgeIngestStatusInput(ReplyChars):
     """A knowledge.ingest job's state, stage, coverage, failure and published
     revision."""
 
@@ -2255,6 +2326,13 @@ class KnowledgeIngestStatusInput(BaseModel):
     namespace: str
     # The `ingestion_id` knowledge.ingest returned.
     ingestion_id: str
+
+
+class KnowledgeIngestMediaStatus(BaseModel):
+    # The media's length as the transcriber measured it, in seconds; null before the call.
+    seconds: float | None = None
+    # The transcriber that wrote the transcript; null before the call.
+    transcribed_by: TranscribedByOut | None = None
 
 
 class KnowledgeIngestStatusOutput(BaseModel):
@@ -2265,14 +2343,16 @@ class KnowledgeIngestStatusOutput(BaseModel):
     source_uri: str = ""
     # pending, processing, ready, partial, failed or cancelled.
     state: str = ""
-    # Where a processing job is, or where it last ran: parse, embed or publish;
-    # empty once it published.
+    # Where a processing job is, or where it last ran: transcribe (audio and video),
+    # parse, embed or publish; empty once it published.
     stage: str = ""
     # Runs of the job so far, a retry after a transient failure included.
     attempts: int = 0
-    # Why it failed (`no_text`, `transcript_invalid`, `retries_exhausted`, ...), `retrying`
-    # while it waits for its next attempt, or `turn_map_retrying` while a published
-    # transcript waits to write its turns; empty otherwise.
+    # Why it failed (`no_text`, `transcript_invalid`, `retries_exhausted`, `no_extractor`,
+    # `too_long`, ...), `retrying` while it waits for its next attempt, why an audio or
+    # video job waits (`over_quota`, `over_budget`, `extractor_busy`, ...), or
+    # `turn_map_retrying` while a published transcript waits to write its turns; empty
+    # otherwise.
     error_code: str = ""
     # The failure in words, for a person; empty when it did not fail.
     error_message: str = ""
@@ -2297,6 +2377,10 @@ class KnowledgeIngestStatusOutput(BaseModel):
     cancel_requested: bool = False
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    # An audio or video job's media: its length and transcriber, once transcribed.
+    media: KnowledgeIngestMediaStatus | None = None
+    # A pending job's next try, while it waits or after a transient failure.
+    next_attempt_at: datetime | None = None
 
 
 class KnowledgeIngestCancelInput(BaseModel):
@@ -2317,7 +2401,7 @@ class KnowledgeIngestCancelOutput(BaseModel):
     cancelled: bool = False
 
 
-class KnowledgeFormatsInput(BaseModel):
+class KnowledgeFormatsInput(ReplyChars):
     """The document formats this deployment reads, as `knowledge.ingest` sends
     them to its extractors, and the upload's limits."""
 
@@ -2333,8 +2417,13 @@ class KnowledgeFormat(BaseModel):
     # The media types that name it, when the file name does not.
     media_types: list[str] = Field(default_factory=list)
     # True when an extractor a file of this format can go to declares it, false when none
-    # does (an ingest fails `format_unavailable`), null while that service cannot be read.
+    # does (an ingest fails `format_unavailable`, or `no_extractor` for audio and video),
+    # null while that service cannot be read.
     available: bool | None = None
+    # Audio and video: the longest media this deployment transcribes, in seconds, the lower
+    # of knowledge_stt_max_media_seconds and the transcriber's own bound; longer ends
+    # too_long.
+    max_media_seconds: int | None = None
 
 
 class KnowledgeFormatsOutput(BaseModel):
@@ -2430,7 +2519,7 @@ class DatasetOut(BaseModel):
     rows: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class KnowledgeDatasetGetInput(BaseModel):
+class KnowledgeDatasetGetInput(ReplyChars):
     """The typed datasets an ingested file's tables became: their schemas,
     what needs a person's answer, the rows rejected and, on request, the first
     rows."""

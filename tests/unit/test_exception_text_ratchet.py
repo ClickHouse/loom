@@ -107,7 +107,11 @@ BASELINE = {
     "server/knowledge/app/document_checks.py": 2,
     "server/knowledge/app/download_routes.py": 2,
     "server/knowledge/app/extractors.py": 3,
-    "server/knowledge/app/ingest_run.py": 3,
+    # A transcription option's path and rule (`MediaOptionsInvalid`), which quote no value.
+    "server/knowledge/app/ingest.py": 1,
+    # A transcriber's refusal of a code Loom names no text for, bounded by the client as
+    # the document path's; a transcript check's path and rule, which quote no value.
+    "server/knowledge/app/ingest_run.py": 6,
     "server/knowledge/app/originals.py": 7,
     "server/knowledge/app/query.py": 1,
     "server/knowledge/app/readable.py": 2,

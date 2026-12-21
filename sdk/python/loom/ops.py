@@ -6944,8 +6944,8 @@ OPS: dict[str, OpSpec] = {
     ),
     "profile_schema.clear": OpSpec(
         "profile_schema.clear",
-        "ProfileSchemaInput",
-        "ProfileSchemaBody",
+        "ProfileSchemaClearInput",
+        "ProfileSchemaClearBody",
         "ProfileSchemaOutput",
         True,
         "admin",
@@ -6956,8 +6956,8 @@ OPS: dict[str, OpSpec] = {
     ),
     "profile_schema.get": OpSpec(
         "profile_schema.get",
-        "ProfileSchemaInput",
-        "ProfileSchemaBody",
+        "ProfileSchemaGetInput",
+        "ProfileSchemaGetBody",
         "ProfileSchemaOutput",
         True,
         "viewer",
@@ -8221,7 +8221,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "rests_on": "",
         "stale": "",
     },
-    "knowledge.ingest": {"recheck_hidden": ""},
+    "knowledge.ingest": {"recheck_hidden": "", "transcription": ""},
     "knowledge.outline": {"include_hidden": ""},
     "knowledge.search": {
         "contains_whole": "",
@@ -8229,6 +8229,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_hidden": "",
         "include_turns": "",
         "lifecycle": "",
+        "reply_chars": "",
     },
     "knowledge.source.worker_assign": {
         "access": "",
@@ -8273,6 +8274,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lifecycle": "",
         "live_deadline_ms": "",
         "match": "",
+        "reply_chars": "",
         "since": "",
         "tags_every": "",
         "until": "",
@@ -8346,6 +8348,7 @@ class UserNamespaceGrant(TypedDict, total=False):
 
 
 class AgentsConnectedInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: NotRequired[Optional[str]]
     window_hours: NotRequired[int]
@@ -8353,6 +8356,7 @@ class AgentsConnectedInput(TypedDict, total=False):
 
 
 class AgentsConnectedBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[Optional[str]]
     window_hours: NotRequired[int]
@@ -8433,6 +8437,7 @@ class AssistantCitation(TypedDict, total=False):
 
 
 class AuditListInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: NotRequired[Optional[str]]
     event_type: NotRequired[Optional[str]]
@@ -8447,6 +8452,7 @@ class AuditListInput(TypedDict, total=False):
 
 
 class AuditListBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[Optional[str]]
     event_type: NotRequired[Optional[str]]
@@ -8512,6 +8518,7 @@ class BlacklistAddOutput(TypedDict, total=False):
 
 
 class BlacklistListInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     scope: NotRequired[Optional[Literal["namespace", "org", "global"]]]
@@ -8519,6 +8526,7 @@ class BlacklistListInput(TypedDict, total=False):
 
 
 class BlacklistListBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     scope: NotRequired[Optional[Literal["namespace", "org", "global"]]]
@@ -8583,11 +8591,13 @@ class BlacklistSweepOutput(TypedDict, total=False):
 
 
 class CalibrationGetInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
 
 
 class CalibrationGetBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
 
@@ -8618,6 +8628,7 @@ class CalibrationGetOutput(TypedDict, total=False):
 class CodeAgentSessionsInput(TypedDict, total=False):
     "The coding-agent sessions of a scope the caller may see, latest activity first."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     branch: NotRequired[str]
@@ -8631,6 +8642,7 @@ class CodeAgentSessionsInput(TypedDict, total=False):
 class CodeAgentSessionsBody(TypedDict, total=False):
     "The coding-agent sessions of a scope the caller may see, latest activity first."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     branch: NotRequired[str]
@@ -8666,6 +8678,7 @@ class SessionRow(TypedDict, total=False):
 class CodeAgentUseInput(TypedDict, total=False):
     "How coding agents used the code index, per repository, client and week."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     branch: NotRequired[str]
@@ -8677,6 +8690,7 @@ class CodeAgentUseInput(TypedDict, total=False):
 class CodeAgentUseBody(TypedDict, total=False):
     "How coding agents used the code index, per repository, client and week."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     branch: NotRequired[str]
@@ -8771,6 +8785,7 @@ class AgentUseNote(TypedDict, total=False):
 
 
 class CodeAskInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -8784,6 +8799,7 @@ class CodeAskInput(TypedDict, total=False):
 
 
 class CodeAskBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -8820,6 +8836,7 @@ class CodeAskOutput(TypedDict, total=False):
 class CodeBackportGapInput(TypedDict, total=False):
     "Which release branches still carry the bug this fix removed, and the exact PR to"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -8836,6 +8853,7 @@ class CodeBackportGapInput(TypedDict, total=False):
 class CodeBackportGapBody(TypedDict, total=False):
     "Which release branches still carry the bug this fix removed, and the exact PR to"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -8871,6 +8889,7 @@ class CodeBackportGapOutput(TypedDict, total=False):
 class CodeBackportGapsInput(TypedDict, total=False):
     "The set-wide backport report: which merged fixes labelled for"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -8885,6 +8904,7 @@ class CodeBackportGapsInput(TypedDict, total=False):
 class CodeBackportGapsBody(TypedDict, total=False):
     "The set-wide backport report: which merged fixes labelled for"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -8915,6 +8935,7 @@ class CodeBackportGapsOutput(TypedDict, total=False):
 class CodeBisectCandidatesInput(TypedDict, total=False):
     "Rank PRs that may have introduced a bug; Loom does not test or reproduce it."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -8943,6 +8964,7 @@ class CodeBisectCandidatesInput(TypedDict, total=False):
 class CodeBisectCandidatesBody(TypedDict, total=False):
     "Rank PRs that may have introduced a bug; Loom does not test or reproduce it."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -9009,6 +9031,7 @@ class CodeBisectCandidatesOutput(TypedDict, total=False):
 class CodeBlameRangeInput(TypedDict, total=False):
     "Which merged PRs last touched these lines, between release A and B?"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -9030,6 +9053,7 @@ class CodeBlameRangeInput(TypedDict, total=False):
 class CodeBlameRangeBody(TypedDict, total=False):
     "Which merged PRs last touched these lines, between release A and B?"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -9074,6 +9098,7 @@ class CodeBlameRangeOutput(TypedDict, total=False):
 class CodeBranchDiffInput(TypedDict, total=False):
     "The files, then the definitions, that `namespace` has and `against` lacks or holds"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -9088,6 +9113,7 @@ class CodeBranchDiffInput(TypedDict, total=False):
 class CodeBranchDiffBody(TypedDict, total=False):
     "The files, then the definitions, that `namespace` has and `against` lacks or holds"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -9190,6 +9216,7 @@ class CodeCalibrateOutput(TypedDict, total=False):
 
 
 class CodeCallersInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     pr_files: NotRequired[dict[str, str]]
@@ -9214,6 +9241,7 @@ class CodeCallersInput(TypedDict, total=False):
 
 
 class CodeCallersBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     pr_files: NotRequired[dict[str, str]]
@@ -9461,6 +9489,7 @@ class CrossRepoRow(TypedDict, total=False):
 class CodeCatchUpInput(TypedDict, total=False):
     "What merged in an area since you last caught up there: the merged pull requests,"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -9479,6 +9508,7 @@ class CodeCatchUpInput(TypedDict, total=False):
 class CodeCatchUpBody(TypedDict, total=False):
     "What merged in an area since you last caught up there: the merged pull requests,"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -9712,6 +9742,7 @@ class CatchUpChecks(TypedDict, total=False):
 class CodeChangedPathsInput(TypedDict, total=False):
     "Paths that differ between a commit the checkout holds and the indexed commit."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -9724,6 +9755,7 @@ class CodeChangedPathsInput(TypedDict, total=False):
 class CodeChangedPathsBody(TypedDict, total=False):
     "Paths that differ between a commit the checkout holds and the indexed commit."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -9744,6 +9776,7 @@ class CodeChangedPathsOutput(TypedDict, total=False):
 
 
 class CodeContextPackInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -9760,6 +9793,7 @@ class CodeContextPackInput(TypedDict, total=False):
 
 
 class CodeContextPackBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -9787,6 +9821,7 @@ class CodeContextPackOutput(TypedDict, total=False):
 
 
 class CodeContextPacksInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -9798,6 +9833,7 @@ class CodeContextPacksInput(TypedDict, total=False):
 
 
 class CodeContextPacksBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -9826,6 +9862,7 @@ class CodeContextPackRow(TypedDict, total=False):
 class CodeConventionsInput(TypedDict, total=False):
     "The repository's recurring maintainer checks as facts over one PR's"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -9841,6 +9878,7 @@ class CodeConventionsInput(TypedDict, total=False):
 class CodeConventionsBody(TypedDict, total=False):
     "The repository's recurring maintainer checks as facts over one PR's"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -9875,6 +9913,7 @@ class CodeConventionsOutput(TypedDict, total=False):
 
 
 class CodeCoverageInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -9883,6 +9922,7 @@ class CodeCoverageInput(TypedDict, total=False):
 
 
 class CodeCoverageBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -10044,6 +10084,7 @@ class CodeCommitTierCoverage(TypedDict, total=False):
 class CodeCoverageClaimInput(TypedDict, total=False):
     "Is this already tested? One subject \u2014 a symbol name (a C++ symbol or a SQL-level"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -10058,6 +10099,7 @@ class CodeCoverageClaimInput(TypedDict, total=False):
 class CodeCoverageClaimBody(TypedDict, total=False):
     "Is this already tested? One subject \u2014 a symbol name (a C++ symbol or a SQL-level"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -10088,6 +10130,7 @@ class CodeCoverageClaimOutput(TypedDict, total=False):
 class CodeDiagramInput(TypedDict, total=False):
     "One Mermaid flowchart drawn from index rows."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -10109,6 +10152,7 @@ class CodeDiagramInput(TypedDict, total=False):
 class CodeDiagramBody(TypedDict, total=False):
     "One Mermaid flowchart drawn from index rows."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -10221,6 +10265,7 @@ class DraftDocRejection(TypedDict, total=False):
 class CodeDraftTargetsInput(TypedDict, total=False):
     "The scopes Explore offers to draft for the file a person views."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     repo: Required[str]
     path: Required[str]
@@ -10229,6 +10274,7 @@ class CodeDraftTargetsInput(TypedDict, total=False):
 class CodeDraftTargetsBody(TypedDict, total=False):
     "The scopes Explore offers to draft for the file a person views."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     repo: Required[str]
     path: Required[str]
@@ -10254,6 +10300,7 @@ class DraftTarget(TypedDict, total=False):
 
 
 class CodeEditContextInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -10271,6 +10318,7 @@ class CodeEditContextInput(TypedDict, total=False):
 
 
 class CodeEditContextBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -10385,6 +10433,7 @@ class CodeEditReadSite(TypedDict, total=False):
 class CodeEnclosingInput(TypedDict, total=False):
     "Batched `path:line` -> enclosing function. Built for the grep shim:"
 
+    reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -10402,6 +10451,7 @@ class CodeEnclosingInput(TypedDict, total=False):
 class CodeEnclosingBody(TypedDict, total=False):
     "Batched `path:line` -> enclosing function. Built for the grep shim:"
 
+    reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -10435,6 +10485,7 @@ class CodeEnclosingOutput(TypedDict, total=False):
 
 
 class CodeExamplesInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -10446,6 +10497,7 @@ class CodeExamplesInput(TypedDict, total=False):
 
 
 class CodeExamplesBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -10464,6 +10516,7 @@ class CodeExamplesOutput(TypedDict, total=False):
 class CodeFilesInput(TypedDict, total=False):
     "Which indexed files have this NAME \u2014 an rg-style glob"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -10478,6 +10531,7 @@ class CodeFilesInput(TypedDict, total=False):
 class CodeFilesBody(TypedDict, total=False):
     "Which indexed files have this NAME \u2014 an rg-style glob"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -10502,6 +10556,7 @@ class CodeFilesOutput(TypedDict, total=False):
 class CodeFirstBuildInput(TypedDict, total=False):
     "Which CI build first carried this commit? One subject \u2014 a commit sha (7\u201340 hex)"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -10514,6 +10569,7 @@ class CodeFirstBuildInput(TypedDict, total=False):
 class CodeFirstBuildBody(TypedDict, total=False):
     "Which CI build first carried this commit? One subject \u2014 a commit sha (7\u201340 hex)"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -10552,6 +10608,7 @@ class CodeFirstBuildOutput(TypedDict, total=False):
 class CodeGrepInput(TypedDict, total=False):
     "Literal or regex search of indexed source with enclosing symbols and coverage."
 
+    reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -10589,6 +10646,7 @@ class CodeGrepInput(TypedDict, total=False):
 class CodeGrepBody(TypedDict, total=False):
     "Literal or regex search of indexed source with enclosing symbols and coverage."
 
+    reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -10683,6 +10741,7 @@ class GrepDependency(TypedDict, total=False):
 
 
 class CodeHistoryInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -10698,6 +10757,7 @@ class CodeHistoryInput(TypedDict, total=False):
 
 
 class CodeHistoryBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -10756,6 +10816,7 @@ class CodeHookEventsOutput(TypedDict, total=False):
 class CodeImpactInput(TypedDict, total=False):
     "Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast"
 
+    reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     pr_files: NotRequired[dict[str, str]]
@@ -10785,6 +10846,7 @@ class CodeImpactInput(TypedDict, total=False):
 class CodeImpactBody(TypedDict, total=False):
     "Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast"
 
+    reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     pr_files: NotRequired[dict[str, str]]
@@ -10842,6 +10904,7 @@ class CodeImpactOutput(TypedDict, total=False):
 
 
 class CodeIndexErrorsInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -10851,6 +10914,7 @@ class CodeIndexErrorsInput(TypedDict, total=False):
 
 
 class CodeIndexErrorsBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -10873,6 +10937,7 @@ class CodeIndexErrorRow(TypedDict, total=False):
 
 
 class CodeIndexStatusInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -10884,6 +10949,7 @@ class CodeIndexStatusInput(TypedDict, total=False):
 
 
 class CodeIndexStatusBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -11010,6 +11076,7 @@ class EventCoverage(TypedDict, total=False):
 
 
 class CodeMapInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -11020,6 +11087,7 @@ class CodeMapInput(TypedDict, total=False):
 
 
 class CodeMapBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -11081,6 +11149,7 @@ class CodeOutcomeOutput(TypedDict, total=False):
 class CodeOutlineInput(TypedDict, total=False):
     '"What is in this file?" \u2014 the question a whole-file read answers at'
 
+    reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -11096,6 +11165,7 @@ class CodeOutlineInput(TypedDict, total=False):
 class CodeOutlineBody(TypedDict, total=False):
     '"What is in this file?" \u2014 the question a whole-file read answers at'
 
+    reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -11130,6 +11200,7 @@ class CodeOutlineOutput(TypedDict, total=False):
 class CodePathGuardsInput(TypedDict, total=False):
     "The conditions that stand on the call path from `from_symbol` to"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -11144,6 +11215,7 @@ class CodePathGuardsInput(TypedDict, total=False):
 class CodePathGuardsBody(TypedDict, total=False):
     "The conditions that stand on the call path from `from_symbol` to"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -11171,6 +11243,7 @@ class CodePathGuardsOutput(TypedDict, total=False):
 class CodePrCheckInput(TypedDict, total=False):
     "A PR draft asks whether a PR like it already exists. Every field is"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -11188,6 +11261,7 @@ class CodePrCheckInput(TypedDict, total=False):
 class CodePrCheckBody(TypedDict, total=False):
     "A PR draft asks whether a PR like it already exists. Every field is"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -11214,6 +11288,7 @@ class CodePrCheckOutput(TypedDict, total=False):
 
 
 class CodeReadInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -11237,6 +11312,7 @@ class CodeReadRangeInput(TypedDict, total=False):
 
 
 class CodeReadBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -11320,6 +11396,7 @@ class CountChild(TypedDict, total=False):
 
 
 class CodeRecentCommitsInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -11329,6 +11406,7 @@ class CodeRecentCommitsInput(TypedDict, total=False):
 
 
 class CodeRecentCommitsBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -11407,6 +11485,7 @@ class CodeReindexOutput(TypedDict, total=False):
 
 
 class CodeRenamePlanInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -11422,6 +11501,7 @@ class CodeRenamePlanInput(TypedDict, total=False):
 
 
 class CodeRenamePlanBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -11569,6 +11649,7 @@ class CodeRepoAddBranchBody(TypedDict, total=False):
 class CodeRepoRemoteBranchesInput(TypedDict, total=False):
     "What a Git remote shows before anything is written \u2014 every branch with"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     repo: Required[str]
     access_token: NotRequired[str]
@@ -11580,6 +11661,7 @@ class CodeRepoRemoteBranchesInput(TypedDict, total=False):
 class CodeRepoRemoteBranchesBody(TypedDict, total=False):
     "What a Git remote shows before anything is written \u2014 every branch with"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     repo: Required[str]
     access_token: NotRequired[str]
@@ -11889,6 +11971,7 @@ class CodeRepoGroupDeleteOutput(TypedDict, total=False):
 class CodeRepoGroupListInput(TypedDict, total=False):
     "The repository groups the caller can see: those with a member the caller reads."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     member: NotRequired[str]
 
@@ -11896,6 +11979,7 @@ class CodeRepoGroupListInput(TypedDict, total=False):
 class CodeRepoGroupListBody(TypedDict, total=False):
     "The repository groups the caller can see: those with a member the caller reads."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     member: NotRequired[str]
 
@@ -11947,6 +12031,7 @@ class CodeRepoGroupSetOutput(TypedDict, total=False):
 class CodeReposInput(TypedDict, total=False):
     "List readable repositories and permitted request-only or adoption metadata."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -11960,6 +12045,7 @@ class CodeReposInput(TypedDict, total=False):
 class CodeReposBody(TypedDict, total=False):
     "List readable repositories and permitted request-only or adoption metadata."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12064,6 +12150,7 @@ class CodeRepoPrDecisions(TypedDict, total=False):
 class CodeReviewBriefInput(TypedDict, total=False):
     "A merged PR's review brief: the point read of what the ingest built at merge \u2014"
 
+    reply_chars: NotRequired[Optional[int]]
     pr_files: NotRequired[dict[str, str]]
     pr_diff: NotRequired[str]
     pr_head_sha: NotRequired[str]
@@ -12102,6 +12189,7 @@ class CodeReviewBriefInput(TypedDict, total=False):
 class CodeReviewBriefBody(TypedDict, total=False):
     "A merged PR's review brief: the point read of what the ingest built at merge \u2014"
 
+    reply_chars: NotRequired[Optional[int]]
     pr_files: NotRequired[dict[str, str]]
     pr_diff: NotRequired[str]
     pr_head_sha: NotRequired[str]
@@ -12206,6 +12294,7 @@ class CodeScipIngestOutput(TypedDict, total=False):
 
 
 class CodeScipStatusInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12215,6 +12304,7 @@ class CodeScipStatusInput(TypedDict, total=False):
 
 
 class CodeScipStatusBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12234,6 +12324,7 @@ class CodeScipStatusOutput(TypedDict, total=False):
 
 
 class CodeSearchInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -12277,6 +12368,7 @@ class CodeSearchInput(TypedDict, total=False):
 
 
 class CodeSearchBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -12367,6 +12459,7 @@ class CodeSearchOutput(TypedDict, total=False):
 class CodeSessionTimelineInput(TypedDict, total=False):
     "One coding-agent session's code calls and code hook decisions in order, across every"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     session_id: NotRequired[str]
     run_id: NotRequired[str]
@@ -12380,6 +12473,7 @@ class CodeSessionTimelineInput(TypedDict, total=False):
 class CodeSessionTimelineBody(TypedDict, total=False):
     "One coding-agent session's code calls and code hook decisions in order, across every"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     session_id: NotRequired[str]
     run_id: NotRequired[str]
@@ -12451,6 +12545,7 @@ class TouchedSet(TypedDict, total=False):
 class CodeSettingFactsInput(TypedDict, total=False):
     "One ClickHouse setting, the four places that define it: its"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12463,6 +12558,7 @@ class CodeSettingFactsInput(TypedDict, total=False):
 class CodeSettingFactsBody(TypedDict, total=False):
     "One ClickHouse setting, the four places that define it: its"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12486,6 +12582,7 @@ class CodeSettingFactsOutput(TypedDict, total=False):
 
 
 class CodeSymbolInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12518,6 +12615,7 @@ class CodeSymbolInput(TypedDict, total=False):
 
 
 class CodeSymbolBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12552,6 +12650,7 @@ class CodeSymbolBody(TypedDict, total=False):
 class CodeSymbolHistoryInput(TypedDict, total=False):
     "The regression history of one function: the merged PRs that touched it (with"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12566,6 +12665,7 @@ class CodeSymbolHistoryInput(TypedDict, total=False):
 class CodeSymbolHistoryBody(TypedDict, total=False):
     "The regression history of one function: the merged PRs that touched it (with"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12598,6 +12698,7 @@ class CodeSymbolHistoryOutput(TypedDict, total=False):
 class CodeTestGateInput(TypedDict, total=False):
     "The pre-PR question in one call: for THIS change, which tests must run, and"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12613,6 +12714,7 @@ class CodeTestGateInput(TypedDict, total=False):
 class CodeTestGateBody(TypedDict, total=False):
     "The pre-PR question in one call: for THIS change, which tests must run, and"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12651,6 +12753,7 @@ class CodeTestGateOutput(TypedDict, total=False):
 class CodeTestHomeInput(TypedDict, total=False):
     "Where does a new test case belong? A dedup fingerprint \u2014"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12666,6 +12769,7 @@ class CodeTestHomeInput(TypedDict, total=False):
 class CodeTestHomeBody(TypedDict, total=False):
     "Where does a new test case belong? A dedup fingerprint \u2014"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12692,6 +12796,7 @@ class CodeTestHomeOutput(TypedDict, total=False):
 class CodeTestsForInput(TypedDict, total=False):
     "Which stateless tests carry EVERY named facet: the tests that `SET` a setting,"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12706,6 +12811,7 @@ class CodeTestsForInput(TypedDict, total=False):
 class CodeTestsForBody(TypedDict, total=False):
     "Which stateless tests carry EVERY named facet: the tests that `SET` a setting,"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12735,6 +12841,7 @@ class CodeTestsForOutput(TypedDict, total=False):
 class CodeTraceInput(TypedDict, total=False):
     "Paste a stack trace / backtrace; get each frame resolved to its"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12748,6 +12855,7 @@ class CodeTraceInput(TypedDict, total=False):
 class CodeTraceBody(TypedDict, total=False):
     "Paste a stack trace / backtrace; get each frame resolved to its"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12768,6 +12876,7 @@ class CodeTraceOutput(TypedDict, total=False):
 class CodeVerifyInput(TypedDict, total=False):
     "Verify one closed-form claim against the index and return a"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12782,6 +12891,7 @@ class CodeVerifyInput(TypedDict, total=False):
 class CodeVerifyBody(TypedDict, total=False):
     "Verify one closed-form claim against the index and return a"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12806,6 +12916,7 @@ class CodeVerifyOutput(TypedDict, total=False):
 class CodeVerifyCitationsInput(TypedDict, total=False):
     "Every citation a draft carries, resolved against the index before"
 
+    reply_chars: NotRequired[Optional[int]]
     pr_files: NotRequired[dict[str, str]]
     pr_diff: NotRequired[str]
     pr_head_sha: NotRequired[str]
@@ -12825,6 +12936,7 @@ class CodeVerifyCitationsInput(TypedDict, total=False):
 class CodeVerifyCitationsBody(TypedDict, total=False):
     "Every citation a draft carries, resolved against the index before"
 
+    reply_chars: NotRequired[Optional[int]]
     pr_files: NotRequired[dict[str, str]]
     pr_diff: NotRequired[str]
     pr_head_sha: NotRequired[str]
@@ -12860,6 +12972,7 @@ class CodeVerifyCitationsOutput(TypedDict, total=False):
 class CodeWhyInput(TypedDict, total=False):
     "Why these lines exist: the merged pull requests that last changed them, the runs that"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -12876,6 +12989,7 @@ class CodeWhyInput(TypedDict, total=False):
 class CodeWhyBody(TypedDict, total=False):
     "Why these lines exist: the merged pull requests that last changed them, the runs that"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -13053,6 +13167,7 @@ class ProtectedPrefixOut(TypedDict, total=False):
 class CollectionListInput(TypedDict, total=False):
     "List the collections the caller can read, by name."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     limit: NotRequired[int]
     include_document_counts: NotRequired[bool]
@@ -13062,6 +13177,7 @@ class CollectionListInput(TypedDict, total=False):
 class CollectionListBody(TypedDict, total=False):
     "List the collections the caller can read, by name."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     limit: NotRequired[int]
     include_document_counts: NotRequired[bool]
@@ -13167,12 +13283,14 @@ class AttributionPreview(TypedDict, total=False):
 
 
 class ConflictsAllowlistListInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     limit: NotRequired[int]
 
 
 class ConflictsAllowlistListBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     limit: NotRequired[int]
@@ -13252,6 +13370,7 @@ class ConflictBulkResult(TypedDict, total=False):
 
 
 class ConflictsListInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     limit: NotRequired[int]
@@ -13263,6 +13382,7 @@ class ConflictsListInput(TypedDict, total=False):
 
 
 class ConflictsListBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     limit: NotRequired[int]
@@ -13319,6 +13439,7 @@ class ConflictSourceCounts(TypedDict, total=False):
 
 
 class ConflictsProposeRevisionInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     memory_id: Required[str]
@@ -13326,6 +13447,7 @@ class ConflictsProposeRevisionInput(TypedDict, total=False):
 
 
 class ConflictsProposeRevisionBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     memory_id: Required[str]
@@ -13411,12 +13533,14 @@ class ConnectionDisconnectOutput(TypedDict, total=False):
 class ConnectionListInput(TypedDict, total=False):
     "List the signed-in caller's own connected provider accounts."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
 
 
 class ConnectionListBody(TypedDict, total=False):
     "List the signed-in caller's own connected provider accounts."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
 
 
@@ -13437,6 +13561,7 @@ class ConnectionEntry(TypedDict, total=False):
 class ConsolidationsListInput(TypedDict, total=False):
     "Namespace-scoped consolidation-run history. agent + user_id are"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -13449,6 +13574,7 @@ class ConsolidationsListInput(TypedDict, total=False):
 class ConsolidationsListBody(TypedDict, total=False):
     "Namespace-scoped consolidation-run history. agent + user_id are"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -13482,6 +13608,7 @@ class ConsolidationRunRow(TypedDict, total=False):
 
 
 class ContextFetchInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -13496,6 +13623,7 @@ class ContextFetchInput(TypedDict, total=False):
 
 
 class ContextFetchBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -13562,6 +13690,7 @@ class ContextOffloadOutput(TypedDict, total=False):
 
 
 class ContextPackInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -13614,6 +13743,7 @@ class ContextPackInput(TypedDict, total=False):
 
 
 class ContextPackBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -13748,6 +13878,7 @@ class DiscussionHit(TypedDict, total=False):
     time_precision: Required[Literal["turn", "marker", "section"]]
     confidence_available: NotRequired[bool]
     low_confidence_spans: NotRequired[list["LowConfidenceSpan"]]
+    transcribed_by: NotRequired[Optional["TranscribedByOut"]]
     offset_text: NotRequired[str]
     turns: NotRequired[list["Turn"]]
     turn_count: NotRequired[int]
@@ -13762,6 +13893,14 @@ class LowConfidenceSpan(TypedDict, total=False):
     char_end: Required[int]
     asr_confidence: Required[float]
     offset_ms: NotRequired[int]
+
+
+class TranscribedByOut(TypedDict, total=False):
+    "The transcriber that wrote a machine transcript, and what the transcript lacks."
+
+    backend: Required[str]
+    model: Required[str]
+    lost: NotRequired[list[str]]
 
 
 class Turn(TypedDict, total=False):
@@ -14140,6 +14279,7 @@ class ConversationDeleteOutput(TypedDict, total=False):
 class ConversationGetInput(TypedDict, total=False):
     "Fetch one thread by id, or the turns around a search hit's `ref`."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -14156,6 +14296,7 @@ class ConversationGetInput(TypedDict, total=False):
 class ConversationGetBody(TypedDict, total=False):
     "Fetch one thread by id, or the turns around a search hit's `ref`."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -14250,6 +14391,7 @@ class ConversationImportBody(TypedDict, total=False):
 
 
 class ConversationListInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -14260,6 +14402,7 @@ class ConversationListInput(TypedDict, total=False):
 
 
 class ConversationListBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -14277,6 +14420,7 @@ class ConversationListOutput(TypedDict, total=False):
 class ConversationListSavedMessagesInput(TypedDict, total=False):
     "Page through the messages a user saved, newest first, with no query: the"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -14290,6 +14434,7 @@ class ConversationListSavedMessagesInput(TypedDict, total=False):
 class ConversationListSavedMessagesBody(TypedDict, total=False):
     "Page through the messages a user saved, newest first, with no query: the"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -14360,6 +14505,7 @@ class ConversationSaveMessageOutput(TypedDict, total=False):
 class ConversationSavedStatusInput(TypedDict, total=False):
     "Which of a conversation's messages a user has saved, in one call: a chat"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -14371,6 +14517,7 @@ class ConversationSavedStatusInput(TypedDict, total=False):
 class ConversationSavedStatusBody(TypedDict, total=False):
     "Which of a conversation's messages a user has saved, in one call: a chat"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -14386,6 +14533,7 @@ class ConversationSavedStatusOutput(TypedDict, total=False):
 class ConversationSearchInput(TypedDict, total=False):
     "Find past-session user and assistant turns by words, phrase or meaning."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -14409,6 +14557,7 @@ class ConversationSearchInput(TypedDict, total=False):
 class ConversationSearchBody(TypedDict, total=False):
     "Find past-session user and assistant turns by words, phrase or meaning."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -14454,6 +14603,7 @@ class ConversationHit(TypedDict, total=False):
 class ConversationSearchSavedMessagesInput(TypedDict, total=False):
     "Hybrid search over only the messages one user saved with"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -14469,6 +14619,7 @@ class ConversationSearchSavedMessagesInput(TypedDict, total=False):
 class ConversationSearchSavedMessagesBody(TypedDict, total=False):
     "Hybrid search over only the messages one user saved with"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -14508,6 +14659,7 @@ class ConversationSetLoggingOutput(TypedDict, total=False):
 
 
 class ConversationThreadsInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -14518,6 +14670,7 @@ class ConversationThreadsInput(TypedDict, total=False):
 
 
 class ConversationThreadsBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -14630,6 +14783,7 @@ class ConversationUpdateOutput(TypedDict, total=False):
 class CostAgentSummaryInput(TypedDict, total=False):
     "The coding agent's own spend (loom.agent_turn_usage)"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: NotRequired[Optional[str]]
     from_date: Required[str]  # date as ISO-8601 text
@@ -14644,6 +14798,7 @@ class CostAgentSummaryInput(TypedDict, total=False):
 class CostAgentSummaryBody(TypedDict, total=False):
     "The coding agent's own spend (loom.agent_turn_usage)"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[Optional[str]]
     from_date: Required[str]  # date as ISO-8601 text
@@ -14683,12 +14838,14 @@ class CostAgentSummaryRow(TypedDict, total=False):
 
 
 class CostBudgetStatusInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: NotRequired[Optional[str]]
     user_id: NotRequired[Optional[str]]
 
 
 class CostBudgetStatusBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[Optional[str]]
     user_id: NotRequired[Optional[str]]
@@ -14761,6 +14918,7 @@ class CostRecordTurnsOutput(TypedDict, total=False):
 class CostSummaryInput(TypedDict, total=False):
     "Cost rollup over a date window."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: NotRequired[Optional[str]]
     from_date: Required[str]  # date as ISO-8601 text
@@ -14799,6 +14957,7 @@ class CostSummaryInput(TypedDict, total=False):
 class CostSummaryBody(TypedDict, total=False):
     "Cost rollup over a date window."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[Optional[str]]
     from_date: Required[str]  # date as ISO-8601 text
@@ -15341,6 +15500,7 @@ class RestingDocumentOut(TypedDict, total=False):
 class DecisionPrBlockInput(TypedDict, total=False):
     "Render the Loom decisions block of a pull request's description: the current"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     repo: NotRequired[str]
@@ -15356,6 +15516,7 @@ class DecisionPrBlockInput(TypedDict, total=False):
 class DecisionPrBlockBody(TypedDict, total=False):
     "Render the Loom decisions block of a pull request's description: the current"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     repo: NotRequired[str]
@@ -15430,6 +15591,7 @@ class PrBlockNotCurrent(TypedDict, total=False):
 
 
 class DecisionPrecedentsInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -15441,6 +15603,7 @@ class DecisionPrecedentsInput(TypedDict, total=False):
 
 
 class DecisionPrecedentsBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -15614,6 +15777,7 @@ class DecisionReviewOutput(TypedDict, total=False):
 
 
 class DecisionReviewQueueInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     origin: NotRequired[Optional[Literal["meeting", "chat"]]]
@@ -15631,6 +15795,7 @@ class DecisionReviewQueueInput(TypedDict, total=False):
 
 
 class DecisionReviewQueueBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     origin: NotRequired[Optional[Literal["meeting", "chat"]]]
@@ -15828,6 +15993,7 @@ class NoLongerCurrent(TypedDict, total=False):
 class EntityHistoryInput(TypedDict, total=False):
     "A name's cluster, the decisions people made and the automatic joins: by name"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     entity: NotRequired[Optional[str]]
@@ -15849,6 +16015,7 @@ class EntityHistoryInput(TypedDict, total=False):
 class EntityHistoryBody(TypedDict, total=False):
     "A name's cluster, the decisions people made and the automatic joins: by name"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     entity: NotRequired[Optional[str]]
@@ -15975,6 +16142,7 @@ class ErasureExportSection(TypedDict, total=False):
 
 
 class ErasureListInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     limit: NotRequired[int]
     status: NotRequired[Optional[Literal["in_progress", "completed", "failed"]]]
@@ -15983,6 +16151,7 @@ class ErasureListInput(TypedDict, total=False):
 
 
 class ErasureListBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     limit: NotRequired[int]
     status: NotRequired[Optional[Literal["in_progress", "completed", "failed"]]]
@@ -16086,6 +16255,7 @@ class MemoriesWrittenLeft(TypedDict, total=False):
 class ErasureSpeakerPreviewInput(TypedDict, total=False):
     "Preview one person's words in the meetings and chats of one or more namespaces:"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespaces: Required[list[str]]
     identifiers: Required["SpeakerIdentifiersInput"]
@@ -16105,6 +16275,7 @@ class SpeakerIdentifiersInput(TypedDict, total=False):
 class ErasureSpeakerPreviewBody(TypedDict, total=False):
     "Preview one person's words in the meetings and chats of one or more namespaces:"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespaces: Required[list[str]]
     identifiers: Required["SpeakerIdentifiersInput"]
@@ -16221,10 +16392,12 @@ class SpeakerNamingDecision(TypedDict, total=False):
 
 
 class ErasureStatusInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     erasure_id: Required[str]
 
 
 class ErasureStatusBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     erasure_id: Required[str]
 
 
@@ -16445,12 +16618,14 @@ class NamespacePolicy(TypedDict, total=False):
 
 
 class ExtractionPolicyGetInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     scope: Required[Literal["org", "namespace"]]
     namespace: NotRequired[str]
 
 
 class ExtractionPolicyGetBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     scope: Required[Literal["org", "namespace"]]
     namespace: NotRequired[str]
@@ -16494,6 +16669,7 @@ class FactsExpireByAdapterOutput(TypedDict, total=False):
 
 
 class FactsListInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     subject: NotRequired[Optional[str]]
@@ -16510,6 +16686,7 @@ class FactsListInput(TypedDict, total=False):
 
 
 class FactsListBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     subject: NotRequired[Optional[str]]
@@ -16575,6 +16752,7 @@ class IdentityDecisionRef(TypedDict, total=False):
 class FactsPathInput(TypedDict, total=False):
     "Find how two entities are connected: a bounded bidirectional"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     entity_a: Required[str]
@@ -16590,6 +16768,7 @@ class FactsPathInput(TypedDict, total=False):
 class FactsPathBody(TypedDict, total=False):
     "Find how two entities are connected: a bounded bidirectional"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     entity_a: Required[str]
@@ -16625,6 +16804,7 @@ class PathEdge(TypedDict, total=False):
 
 
 class FactsRelatedInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     entity: Required[str]
@@ -16633,6 +16813,7 @@ class FactsRelatedInput(TypedDict, total=False):
 
 
 class FactsRelatedBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     entity: Required[str]
@@ -16657,6 +16838,7 @@ class RelatedEntity(TypedDict, total=False):
 class FactsTraverseInput(TypedDict, total=False):
     "Walk the entity co-occurrence graph N hops out from a seed, one"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     seed_entity: Required[str]
@@ -16675,6 +16857,7 @@ class FactsTraverseInput(TypedDict, total=False):
 class FactsTraverseBody(TypedDict, total=False):
     "Walk the entity co-occurrence graph N hops out from a seed, one"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     seed_entity: Required[str]
@@ -16843,6 +17026,7 @@ class GrantsInviteOutput(TypedDict, total=False):
 
 
 class GrantsListInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     limit: NotRequired[int]
@@ -16851,6 +17035,7 @@ class GrantsListInput(TypedDict, total=False):
 
 
 class GrantsListBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     limit: NotRequired[int]
@@ -16910,11 +17095,13 @@ class InviteEntry(TypedDict, total=False):
 
 
 class GrantsPendingForMeInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     limit: NotRequired[int]
 
 
 class GrantsPendingForMeBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     limit: NotRequired[int]
 
@@ -16993,6 +17180,7 @@ class GrantsUnshareAgentOutput(TypedDict, total=False):
 class HelpGetInput(TypedDict, total=False):
     "Read one page of this build's documentation, or one section of it."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     path: Required[str]
     section: NotRequired[str]
@@ -17003,6 +17191,7 @@ class HelpGetInput(TypedDict, total=False):
 class HelpGetBody(TypedDict, total=False):
     "Read one page of this build's documentation, or one section of it."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     path: Required[str]
     section: NotRequired[str]
@@ -17033,6 +17222,7 @@ class HelpOutlineEntry(TypedDict, total=False):
 class HelpSearchInput(TypedDict, total=False):
     "Search this build's documentation."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     query: Required[str]
     limit: NotRequired[int]
@@ -17041,6 +17231,7 @@ class HelpSearchInput(TypedDict, total=False):
 class HelpSearchBody(TypedDict, total=False):
     "Search this build's documentation."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     query: Required[str]
     limit: NotRequired[int]
@@ -17117,6 +17308,7 @@ class HypothesisRecordOutput(TypedDict, total=False):
 class InboxListInput(TypedDict, total=False):
     "Inboxes the caller may see: those owned by ``namespace`` (the"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -17127,6 +17319,7 @@ class InboxListInput(TypedDict, total=False):
 class InboxListBody(TypedDict, total=False):
     "Inboxes the caller may see: those owned by ``namespace`` (the"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -17159,6 +17352,7 @@ class InboxPayload(TypedDict, total=False):
 
 
 class InboxPolicyListInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -17166,6 +17360,7 @@ class InboxPolicyListInput(TypedDict, total=False):
 
 
 class InboxPolicyListBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -17301,11 +17496,13 @@ class InboxRegisterOutput(TypedDict, total=False):
 
 
 class InsightsCatalogInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
 
 
 class InsightsCatalogBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
 
@@ -17331,6 +17528,7 @@ class CatalogColumn(TypedDict, total=False):
 
 
 class InsightsQueryInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     sql: Required[str]
@@ -17338,6 +17536,7 @@ class InsightsQueryInput(TypedDict, total=False):
 
 
 class InsightsQueryBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     sql: Required[str]
@@ -17358,11 +17557,13 @@ class AnalysisColumn(TypedDict, total=False):
 
 
 class InsightsSqlAccessInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
 
 
 class InsightsSqlAccessBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
 
@@ -17866,6 +18067,7 @@ class KnowledgeBulkDeleteResult(TypedDict, total=False):
 class KnowledgeCatalogInput(TypedDict, total=False):
     "Each source's card in the namespaces you read: what it holds, its items, how it is"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     namespaces: NotRequired[list[str]]
@@ -17898,6 +18100,7 @@ class KnowledgeCatalogInput(TypedDict, total=False):
 class KnowledgeCatalogBody(TypedDict, total=False):
     "Each source's card in the namespaces you read: what it holds, its items, how it is"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     namespaces: NotRequired[list[str]]
@@ -18083,6 +18286,7 @@ class KnowledgeSourceRate(TypedDict, total=False):
 class KnowledgeCitationsCheckInput(TypedDict, total=False):
     "Check, without a model, whether each quote is in the document revision it cites."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     citations: Required[list["Citation"]]
@@ -18110,6 +18314,7 @@ class CitationRef(TypedDict, total=False):
 class KnowledgeCitationsCheckBody(TypedDict, total=False):
     "Check, without a model, whether each quote is in the document revision it cites."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     citations: Required[list["Citation"]]
@@ -18588,6 +18793,7 @@ class KnowledgeCorrectionsOpenOutput(TypedDict, total=False):
 class KnowledgeCoveringInput(TypedDict, total=False):
     "The sections that describe one file or one symbol of a repository."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     path: NotRequired[str]
@@ -18600,6 +18806,7 @@ class KnowledgeCoveringInput(TypedDict, total=False):
 class KnowledgeCoveringBody(TypedDict, total=False):
     "The sections that describe one file or one symbol of a repository."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     path: NotRequired[str]
@@ -18905,6 +19112,7 @@ class DatasetRejectedOut(TypedDict, total=False):
 class KnowledgeDatasetGetInput(TypedDict, total=False):
     "The typed datasets an ingested file's tables became: their schemas,"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     source_uri: Required[str]
@@ -18915,6 +19123,7 @@ class KnowledgeDatasetGetInput(TypedDict, total=False):
 class KnowledgeDatasetGetBody(TypedDict, total=False):
     "The typed datasets an ingested file's tables became: their schemas,"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     source_uri: Required[str]
@@ -19134,6 +19343,7 @@ class OpenDraftOut(TypedDict, total=False):
 class KnowledgeFormatsInput(TypedDict, total=False):
     "The document formats this deployment reads, as `knowledge.ingest` sends"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
 
@@ -19141,6 +19351,7 @@ class KnowledgeFormatsInput(TypedDict, total=False):
 class KnowledgeFormatsBody(TypedDict, total=False):
     "The document formats this deployment reads, as `knowledge.ingest` sends"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
 
@@ -19157,6 +19368,7 @@ class KnowledgeFormat(TypedDict, total=False):
     extensions: NotRequired[list[str]]
     media_types: NotRequired[list[str]]
     available: NotRequired[Optional[bool]]
+    max_media_seconds: NotRequired[Optional[int]]
 
 
 class KnowledgeGapsDraftInput(TypedDict, total=False):
@@ -19214,6 +19426,7 @@ class KnowledgeGap(TypedDict, total=False):
 class KnowledgeGetInput(TypedDict, total=False):
     "Fetch a single document by source_uri."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     source_uri: Required[str]
@@ -19238,6 +19451,7 @@ class LineRange(TypedDict, total=False):
 class KnowledgeGetBody(TypedDict, total=False):
     "Fetch a single document by source_uri."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     source_uri: Required[str]
@@ -19370,6 +19584,7 @@ class DiscussionDocument(TypedDict, total=False):
     time_precision: Required[Literal["turn", "marker", "section"]]
     confidence_available: NotRequired[bool]
     low_confidence_spans: NotRequired[list["LowConfidenceSpan"]]
+    transcribed_by: NotRequired[Optional["TranscribedByOut"]]
     participants: NotRequired[list["DiscussionParticipant"]]
     turns: NotRequired[list["Turn"]]
     next_turns_cursor: NotRequired[Optional[str]]
@@ -19385,6 +19600,7 @@ class DiscussionParticipant(TypedDict, total=False):
 class KnowledgeGrepInput(TypedDict, total=False):
     "Every line of the namespace's documents that matches a pattern, in path and line order."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     pattern: Required[str]
@@ -19401,6 +19617,7 @@ class KnowledgeGrepInput(TypedDict, total=False):
 class KnowledgeGrepBody(TypedDict, total=False):
     "Every line of the namespace's documents that matches a pattern, in path and line order."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     pattern: Required[str]
@@ -19447,6 +19664,7 @@ class KnowledgeIngestInput(TypedDict, total=False):
     expected_revision: NotRequired[Optional[int]]
     allow_partial: NotRequired[bool]
     options: NotRequired["KnowledgeIngestOptions"]
+    transcription: NotRequired[Optional["KnowledgeIngestTranscription"]]
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
@@ -19457,6 +19675,20 @@ class KnowledgeIngestOptions(TypedDict, total=False):
     format: NotRequired[str]
     encoding: NotRequired[str]
     sql_dialect: NotRequired[str]
+
+
+class KnowledgeIngestTranscription(TypedDict, total=False):
+    language: NotRequired[str]
+    diarize: NotRequired[Optional[bool]]
+    vocabulary: NotRequired[list[str]]
+    participants: NotRequired[list["KnowledgeMediaParticipant"]]
+    recording_link: NotRequired[str]
+    started_at: NotRequired[Optional[str]]
+
+
+class KnowledgeMediaParticipant(TypedDict, total=False):
+    name: Required[str]
+    email: NotRequired[str]
 
 
 class KnowledgeIngestBody(TypedDict, total=False):
@@ -19475,6 +19707,7 @@ class KnowledgeIngestBody(TypedDict, total=False):
     expected_revision: NotRequired[Optional[int]]
     allow_partial: NotRequired[bool]
     options: NotRequired["KnowledgeIngestOptions"]
+    transcription: NotRequired[Optional["KnowledgeIngestTranscription"]]
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
@@ -19486,6 +19719,7 @@ class KnowledgeIngestOutput(TypedDict, total=False):
     state: Required[str]
     source_uri: Required[str]
     namespace: NotRequired[str]
+    ignored_args: NotRequired[list[str]]
 
 
 class KnowledgeIngestCancelInput(TypedDict, total=False):
@@ -19509,6 +19743,7 @@ class KnowledgeIngestCancelOutput(TypedDict, total=False):
 class KnowledgeIngestStatusInput(TypedDict, total=False):
     "A knowledge.ingest job's state, stage, coverage, failure and published"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     ingestion_id: Required[str]
@@ -19517,6 +19752,7 @@ class KnowledgeIngestStatusInput(TypedDict, total=False):
 class KnowledgeIngestStatusBody(TypedDict, total=False):
     "A knowledge.ingest job's state, stage, coverage, failure and published"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     ingestion_id: Required[str]
@@ -19542,11 +19778,19 @@ class KnowledgeIngestStatusOutput(TypedDict, total=False):
     cancel_requested: NotRequired[bool]
     created_at: NotRequired[Optional[str]]
     updated_at: NotRequired[Optional[str]]
+    media: NotRequired[Optional["KnowledgeIngestMediaStatus"]]
+    next_attempt_at: NotRequired[Optional[str]]
+
+
+class KnowledgeIngestMediaStatus(TypedDict, total=False):
+    seconds: NotRequired[Optional[float]]
+    transcribed_by: NotRequired[Optional["TranscribedByOut"]]
 
 
 class KnowledgeInspectInput(TypedDict, total=False):
     "Report a namespace's documents, read-only."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     sample_limit: NotRequired[int]
@@ -19570,6 +19814,7 @@ class CheckTextIn(TypedDict, total=False):
 class KnowledgeInspectBody(TypedDict, total=False):
     "Report a namespace's documents, read-only."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     sample_limit: NotRequired[int]
@@ -20337,6 +20582,7 @@ class KnowledgeLegalHoldUpdateOutput(TypedDict, total=False):
 class KnowledgeListInput(TypedDict, total=False):
     "Paginated listing of the documents of one namespace or several, for curation tools."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     namespaces: NotRequired[list[str]]
@@ -20370,6 +20616,7 @@ class KnowledgeListInput(TypedDict, total=False):
 class KnowledgeListBody(TypedDict, total=False):
     "Paginated listing of the documents of one namespace or several, for curation tools."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     namespaces: NotRequired[list[str]]
@@ -20507,6 +20754,7 @@ class KnowledgeMoveResult(TypedDict, total=False):
 class KnowledgeOutlineInput(TypedDict, total=False):
     "A document's table of contents, as recorded on its chunks at ingest,"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     source_uri: Required[str]
@@ -20518,6 +20766,7 @@ class KnowledgeOutlineInput(TypedDict, total=False):
 class KnowledgeOutlineBody(TypedDict, total=False):
     "A document's table of contents, as recorded on its chunks at ingest,"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     source_uri: Required[str]
@@ -20575,6 +20824,7 @@ class AutomaticOut(TypedDict, total=False):
 class KnowledgeQueryInput(TypedDict, total=False):
     "Calculate over the live snapshots of ingested datasets with a typed"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     datasets: Required[list["QueryDataset"]]
@@ -20645,6 +20895,7 @@ class QueryOrder(TypedDict, total=False):
 class KnowledgeQueryBody(TypedDict, total=False):
     "Calculate over the live snapshots of ingested datasets with a typed"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     datasets: Required[list["QueryDataset"]]
@@ -20783,6 +21034,7 @@ class KnowledgeQueryHistoryRemoveOutput(TypedDict, total=False):
 class KnowledgeReadsInput(TypedDict, total=False):
     "How often agents opened each document over the last `days` (`knowledge.get`"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     days: NotRequired[int]
@@ -20792,6 +21044,7 @@ class KnowledgeReadsInput(TypedDict, total=False):
 class KnowledgeReadsBody(TypedDict, total=False):
     "How often agents opened each document over the last `days` (`knowledge.get`"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     days: NotRequired[int]
@@ -20830,6 +21083,7 @@ class KnowledgeReportsEvidenceOutput(TypedDict, total=False):
 class KnowledgeReportsGetInput(TypedDict, total=False):
     "One report, with the problem, the suggested correction and the evidence, when you"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     report_id: Required[str]
@@ -20838,6 +21092,7 @@ class KnowledgeReportsGetInput(TypedDict, total=False):
 class KnowledgeReportsGetBody(TypedDict, total=False):
     "One report, with the problem, the suggested correction and the evidence, when you"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     report_id: Required[str]
@@ -20918,6 +21173,7 @@ class KnowledgeReportSearchHitServed(TypedDict, total=False):
 class KnowledgeReportsListInput(TypedDict, total=False):
     "The namespace's report queue, newest change first: every report for an admin, the"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     states: NotRequired[list[Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]]]
@@ -20936,6 +21192,7 @@ class KnowledgeReportsListInput(TypedDict, total=False):
 class KnowledgeReportsListBody(TypedDict, total=False):
     "The namespace's report queue, newest change first: every report for an admin, the"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     states: NotRequired[list[Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]]]
@@ -21201,6 +21458,7 @@ class DecisionsNotRestored(TypedDict, total=False):
 class KnowledgeSchemaChecksGetInput(TypedDict, total=False):
     "The schema check attached to a shared memory or a document, with its state."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     target_kind: Required[Literal["memory", "document"]]
@@ -21213,6 +21471,7 @@ class KnowledgeSchemaChecksGetInput(TypedDict, total=False):
 class KnowledgeSchemaChecksGetBody(TypedDict, total=False):
     "The schema check attached to a shared memory or a document, with its state."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     target_kind: Required[Literal["memory", "document"]]
@@ -21316,6 +21575,7 @@ class SchemaCheckFinding(TypedDict, total=False):
 class KnowledgeSchemaChecksListInput(TypedDict, total=False):
     "Every schema check attached in the namespace, ordered by target, each with its"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     state: NotRequired[
@@ -21326,6 +21586,7 @@ class KnowledgeSchemaChecksListInput(TypedDict, total=False):
 class KnowledgeSchemaChecksListBody(TypedDict, total=False):
     "Every schema check attached in the namespace, ordered by target, each with its"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     state: NotRequired[
@@ -21416,6 +21677,7 @@ class KnowledgeSchemaChecksSetOutput(TypedDict, total=False):
 
 
 class KnowledgeSearchInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     query: Required[str]
@@ -21431,6 +21693,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
     order: NotRequired[Literal["relevance", "recent"]]
     cursor: NotRequired[Optional[str]]
+    page: NotRequired[str]
     match: NotRequired[Literal["any", "all"]]
     contains: NotRequired[Optional[str]]
     contains_whole: NotRequired[bool]
@@ -21463,6 +21726,7 @@ class LiveSourceRef(TypedDict, total=False):
 
 
 class KnowledgeSearchBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     query: Required[str]
@@ -21478,6 +21742,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
     order: NotRequired[Literal["relevance", "recent"]]
     cursor: NotRequired[Optional[str]]
+    page: NotRequired[str]
     match: NotRequired[Literal["any", "all"]]
     contains: NotRequired[Optional[str]]
     contains_whole: NotRequired[bool]
@@ -21518,6 +21783,7 @@ class KnowledgeSearchOutput(TypedDict, total=False):
     code_note: NotRequired[str]
     glossary: NotRequired[Optional["GlossaryResult"]]
     applied: NotRequired[list["Applied"]]
+    abstain_code: NotRequired[Optional[str]]
 
 
 class SearchHit(TypedDict, total=False):
@@ -22075,6 +22341,7 @@ class ArchiveChannelCountOut(TypedDict, total=False):
 class KnowledgeSourceInspectInput(TypedDict, total=False):
     "One document source: its items, sync state, documents and who reads its copies."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     name: Required[str]
@@ -22083,6 +22350,7 @@ class KnowledgeSourceInspectInput(TypedDict, total=False):
 class KnowledgeSourceInspectBody(TypedDict, total=False):
     "One document source: its items, sync state, documents and who reads its copies."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: Required[str]
@@ -22368,6 +22636,7 @@ class SourceDecisions(TypedDict, total=False):
 class KnowledgeSourceListInput(TypedDict, total=False):
     "A namespace's document sources, each with its sync state and who reads its copies."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
 
@@ -22375,6 +22644,7 @@ class KnowledgeSourceListInput(TypedDict, total=False):
 class KnowledgeSourceListBody(TypedDict, total=False):
     "A namespace's document sources, each with its sync state and who reads its copies."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
 
@@ -22462,6 +22732,7 @@ class KnowledgeSourceCopyCounts(TypedDict, total=False):
 class KnowledgeSourceLiveInput(TypedDict, total=False):
     "Read one selected resource through the caller's current worker connection."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     name: Required[str]
@@ -22471,6 +22742,7 @@ class KnowledgeSourceLiveInput(TypedDict, total=False):
 class KnowledgeSourceLiveBody(TypedDict, total=False):
     "Read one selected resource through the caller's current worker connection."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: Required[str]
@@ -22500,6 +22772,7 @@ class KnowledgeSourceLiveDocument(TypedDict, total=False):
 class KnowledgeSourceParseLinksInput(TypedDict, total=False):
     "Read pasted links as a source's items, with no request to any store and"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     links: Required[list[str]]
@@ -22508,6 +22781,7 @@ class KnowledgeSourceParseLinksInput(TypedDict, total=False):
 class KnowledgeSourceParseLinksBody(TypedDict, total=False):
     "Read pasted links as a source's items, with no request to any store and"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     links: Required[list[str]]
@@ -23265,6 +23539,7 @@ class KnowledgeSourceWorkerStoredItem(TypedDict, total=False):
 class KnowledgeSourceWorkerAccountsInput(TypedDict, total=False):
     "List the worker profiles the collection approves, with the caller's own account."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     limit: NotRequired[int]
@@ -23281,6 +23556,7 @@ class WorkerProfileCursor(TypedDict, total=False):
 class KnowledgeSourceWorkerAccountsBody(TypedDict, total=False):
     "List the worker profiles the collection approves, with the caller's own account."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     limit: NotRequired[int]
@@ -23457,6 +23733,7 @@ class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
 class KnowledgeSourceWorkerCapabilitiesInput(TypedDict, total=False):
     "Read what the server behind the caller's own worker account supports; nothing is stored."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     worker_id: Required[str]
@@ -23467,6 +23744,7 @@ class KnowledgeSourceWorkerCapabilitiesInput(TypedDict, total=False):
 class KnowledgeSourceWorkerCapabilitiesBody(TypedDict, total=False):
     "Read what the server behind the caller's own worker account supports; nothing is stored."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     worker_id: Required[str]
@@ -24382,6 +24660,7 @@ class VectorClassDefault(TypedDict, total=False):
 class KnowledgeVectorSearchStatusInput(TypedDict, total=False):
     "Read a namespace's document vector search method and the status of its index."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
 
@@ -24389,6 +24668,7 @@ class KnowledgeVectorSearchStatusInput(TypedDict, total=False):
 class KnowledgeVectorSearchStatusBody(TypedDict, total=False):
     "Read a namespace's document vector search method and the status of its index."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
 
@@ -24435,6 +24715,7 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
 
 
 class LearningsListInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     status: NotRequired[Optional[Literal["pending", "promoted", "rejected"]]]
@@ -24443,6 +24724,7 @@ class LearningsListInput(TypedDict, total=False):
 
 
 class LearningsListBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     status: NotRequired[Optional[Literal["pending", "promoted", "rejected"]]]
@@ -24480,12 +24762,14 @@ class LearningEntry(TypedDict, total=False):
 
 
 class LearningsQualityInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: NotRequired[Optional[str]]
     source_kind: NotRequired[Optional[str]]
 
 
 class LearningsQualityBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[Optional[str]]
     source_kind: NotRequired[Optional[str]]
@@ -24726,6 +25010,7 @@ class LiveSourceCheckBody(TypedDict, total=False):
 class LiveSourceListInput(TypedDict, total=False):
     "List the namespace's live sources. Connection details and checks are shown to"
 
+    reply_chars: NotRequired[Optional[int]]
     fields: NotRequired[Optional[list[str]]]
     org: Required[str]
     namespace: Required[str]
@@ -24735,6 +25020,7 @@ class LiveSourceListInput(TypedDict, total=False):
 class LiveSourceListBody(TypedDict, total=False):
     "List the namespace's live sources. Connection details and checks are shown to"
 
+    reply_chars: NotRequired[Optional[int]]
     fields: NotRequired[Optional[list[str]]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -24843,6 +25129,7 @@ class LiveHeaderChange(TypedDict, total=False):
 class MemoryAgentsListInput(TypedDict, total=False):
     "Distinct agent names that have ever written into (org, namespace)."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -24854,6 +25141,7 @@ class MemoryAgentsListInput(TypedDict, total=False):
 class MemoryAgentsListBody(TypedDict, total=False):
     "Distinct agent names that have ever written into (org, namespace)."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -24869,6 +25157,7 @@ class MemoryAgentsListOutput(TypedDict, total=False):
 class MemoryAggregateInput(TypedDict, total=False):
     "Templated SQL aggregation over typed records in loom.memory."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -24885,6 +25174,7 @@ class MemoryAggregateInput(TypedDict, total=False):
 class MemoryAggregateBody(TypedDict, total=False):
     "Templated SQL aggregation over typed records in loom.memory."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -25223,6 +25513,7 @@ class MemoryApplyEverywhereOutput(TypedDict, total=False):
 class MemoryAskInput(TypedDict, total=False):
     "Ask a question and get a grounded answer synthesized from the caller's"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -25298,6 +25589,7 @@ class RecentMessage(TypedDict, total=False):
 class MemoryAskBody(TypedDict, total=False):
     "Ask a question and get a grounded answer synthesized from the caller's"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -25555,6 +25847,7 @@ class MemoryAssignCategoryOutput(TypedDict, total=False):
 class MemoryAutoRetirementsInput(TypedDict, total=False):
     "The memories Loom retired on its own (the conflict resolver, `newest_wins`),"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     since: NotRequired[Optional[str]]
@@ -25565,6 +25858,7 @@ class MemoryAutoRetirementsInput(TypedDict, total=False):
 class MemoryAutoRetirementsBody(TypedDict, total=False):
     "The memories Loom retired on its own (the conflict resolver, `newest_wins`),"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     since: NotRequired[Optional[str]]
@@ -25601,6 +25895,7 @@ class MemoryAutoRetirement(TypedDict, total=False):
 class MemoryBacklinksInput(TypedDict, total=False):
     "What points at one memory: its version chain, the"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -25614,6 +25909,7 @@ class MemoryBacklinksInput(TypedDict, total=False):
 class MemoryBacklinksBody(TypedDict, total=False):
     "What points at one memory: its version chain, the"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -25663,6 +25959,7 @@ class BacklinkRelated(TypedDict, total=False):
 class MemoryBriefInput(TypedDict, total=False):
     "A task or question to orient on. Same identity as every memory op."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -25677,6 +25974,7 @@ class MemoryBriefInput(TypedDict, total=False):
 class MemoryBriefBody(TypedDict, total=False):
     "A task or question to orient on. Same identity as every memory op."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -25715,6 +26013,7 @@ class BriefEvidence(TypedDict, total=False):
 class MemoryBulkGetInput(TypedDict, total=False):
     "Fetch many memory entries by key in one CH round-trip."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -25731,6 +26030,7 @@ class MemoryBulkGetInput(TypedDict, total=False):
 class MemoryBulkGetBody(TypedDict, total=False):
     "Fetch many memory entries by key in one CH round-trip."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -26016,6 +26316,7 @@ class MemoryBulkSetBody(TypedDict, total=False):
 class MemoryChainInput(TypedDict, total=False):
     "The rows a memory rests on and the evidence about it, or the rows resting on it."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     memory_key: Required[str]
@@ -26026,6 +26327,7 @@ class MemoryChainInput(TypedDict, total=False):
 class MemoryChainBody(TypedDict, total=False):
     "The rows a memory rests on and the evidence about it, or the rows resting on it."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     memory_key: Required[str]
@@ -26098,6 +26400,7 @@ class ChainSuggestion(TypedDict, total=False):
 class MemoryChangesInput(TypedDict, total=False):
     "List the keys of a namespace that changed between two record times, how each"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     since: Required[str]  # date-time as ISO-8601 text
@@ -26113,6 +26416,7 @@ class MemoryChangesInput(TypedDict, total=False):
 class MemoryChangesBody(TypedDict, total=False):
     "List the keys of a namespace that changed between two record times, how each"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     since: Required[str]  # date-time as ISO-8601 text
@@ -26324,6 +26628,7 @@ class MemoryCopyRuleDeleteOutput(TypedDict, total=False):
 class MemoryCopyRuleListInput(TypedDict, total=False):
     "List the namespace's copy rules by id, or the one named."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     rule_id: NotRequired[Optional[str]]
@@ -26332,6 +26637,7 @@ class MemoryCopyRuleListInput(TypedDict, total=False):
 class MemoryCopyRuleListBody(TypedDict, total=False):
     "List the namespace's copy rules by id, or the one named."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     rule_id: NotRequired[Optional[str]]
@@ -26666,6 +26972,7 @@ class MemoryDedupResolveOutput(TypedDict, total=False):
 class MemoryDefinitionsDisputesInput(TypedDict, total=False):
     "Names whose current definitions differ; none is preferred, so show both or ask which applies."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     term: NotRequired[Optional[str]]
@@ -26674,6 +26981,7 @@ class MemoryDefinitionsDisputesInput(TypedDict, total=False):
 class MemoryDefinitionsDisputesBody(TypedDict, total=False):
     "Names whose current definitions differ; none is preferred, so show both or ask which applies."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     term: NotRequired[Optional[str]]
@@ -26864,6 +27172,7 @@ class MemoryDeleteVersionOutput(TypedDict, total=False):
 
 
 class MemoryDemonstrateInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -26877,6 +27186,7 @@ class MemoryDemonstrateInput(TypedDict, total=False):
 
 
 class MemoryDemonstrateBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -26932,6 +27242,7 @@ class MemoryDemoteOutput(TypedDict, total=False):
 class MemoryDigestsInput(TypedDict, total=False):
     "List the session digests of a namespace. `session_id`"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -26944,6 +27255,7 @@ class MemoryDigestsInput(TypedDict, total=False):
 class MemoryDigestsBody(TypedDict, total=False):
     "List the session digests of a namespace. `session_id`"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -26971,6 +27283,7 @@ class DigestRow(TypedDict, total=False):
 class MemoryEvidenceInput(TypedDict, total=False):
     "List the source turns a memory was extracted from, with the supporting"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -26984,6 +27297,7 @@ class MemoryEvidenceInput(TypedDict, total=False):
 class MemoryEvidenceBody(TypedDict, total=False):
     "List the source turns a memory was extracted from, with the supporting"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -27026,6 +27340,7 @@ class MemoryEvidenceItem(TypedDict, total=False):
 
 
 class MemoryExportEvidenceInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     kind: NotRequired[str]
@@ -27036,6 +27351,7 @@ class MemoryExportEvidenceInput(TypedDict, total=False):
 
 
 class MemoryExportEvidenceBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     kind: NotRequired[str]
@@ -27151,6 +27467,7 @@ class MemoryExtractionRetryMineOutput(TypedDict, total=False):
 class MemoryExtractionStatusInput(TypedDict, total=False):
     "State of deferred set_from_messages batches."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -27165,6 +27482,7 @@ class MemoryExtractionStatusInput(TypedDict, total=False):
 class MemoryExtractionStatusBody(TypedDict, total=False):
     "State of deferred set_from_messages batches."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -27200,6 +27518,7 @@ class ExtractionQueueRow(TypedDict, total=False):
 class MemoryExtractionStatusMineInput(TypedDict, total=False):
     "Your deferred memory.set_from_messages batches, by the queue_id each call returned."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     queue_ids: Required[list[str]]
@@ -27208,6 +27527,7 @@ class MemoryExtractionStatusMineInput(TypedDict, total=False):
 class MemoryExtractionStatusMineBody(TypedDict, total=False):
     "Your deferred memory.set_from_messages batches, by the queue_id each call returned."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     queue_ids: Required[list[str]]
@@ -27221,6 +27541,7 @@ class MemoryExtractionStatusMineOutput(TypedDict, total=False):
 
 
 class MemoryForFileInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     path: Required[str]
@@ -27236,6 +27557,7 @@ class MemoryForFileInput(TypedDict, total=False):
 
 
 class MemoryForFileBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     path: Required[str]
@@ -27429,6 +27751,7 @@ class RepositoryDocumentsOut(TypedDict, total=False):
 
 
 class MemoryGetInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -27449,6 +27772,7 @@ class MemoryGetInput(TypedDict, total=False):
 
 
 class MemoryGetBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -27469,6 +27793,7 @@ class MemoryGetBody(TypedDict, total=False):
 
 
 class MemoryGetByIdInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     memory_id: Required[str]
     known_as_of: NotRequired[Optional[str]]
@@ -27479,6 +27804,7 @@ class MemoryGetByIdInput(TypedDict, total=False):
 
 
 class MemoryGetByIdBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     memory_id: Required[str]
     known_as_of: NotRequired[Optional[str]]
@@ -27563,6 +27889,7 @@ class MemoryGetByIdOutput(TypedDict, total=False):
 class MemoryHealthInput(TypedDict, total=False):
     "Knowledge-base health for (org, namespace): how much of what is stored"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -27578,6 +27905,7 @@ class MemoryHealthInput(TypedDict, total=False):
 class MemoryHealthBody(TypedDict, total=False):
     "Knowledge-base health for (org, namespace): how much of what is stored"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -27711,6 +28039,7 @@ class MemoryHealthIdentity(TypedDict, total=False):
 class MemoryHistoryInput(TypedDict, total=False):
     "Enumerate the version history of one memory_key. Returns rows"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -27727,6 +28056,7 @@ class MemoryHistoryInput(TypedDict, total=False):
 class MemoryHistoryBody(TypedDict, total=False):
     "Enumerate the version history of one memory_key. Returns rows"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -27949,6 +28279,7 @@ class MemoryImportEvidenceOutput(TypedDict, total=False):
 class MemoryInspectInput(TypedDict, total=False):
     "Inspect one user, agent or session of a namespace, read-only."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     subject: Required[Literal["user", "agent", "session"]]
@@ -27960,6 +28291,7 @@ class MemoryInspectInput(TypedDict, total=False):
 class MemoryInspectBody(TypedDict, total=False):
     "Inspect one user, agent or session of a namespace, read-only."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     subject: Required[Literal["user", "agent", "session"]]
@@ -28057,6 +28389,7 @@ class InspectSettings(TypedDict, total=False):
 class MemoryInstructionsPlanInput(TypedDict, total=False):
     "Plan the rules from Loom for one instruction file of a repository."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespaces: NotRequired[list[str]]
     optional_namespaces: NotRequired[list[str]]
@@ -28080,6 +28413,7 @@ class InstructionFile(TypedDict, total=False):
 class MemoryInstructionsPlanBody(TypedDict, total=False):
     "Plan the rules from Loom for one instruction file of a repository."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespaces: NotRequired[list[str]]
     optional_namespaces: NotRequired[list[str]]
@@ -28253,12 +28587,14 @@ class MemoryInstructionsSyncOutput(TypedDict, total=False):
 
 
 class MemoryKeysInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     limit: NotRequired[int]
 
 
 class MemoryKeysBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     limit: NotRequired[int]
@@ -28279,6 +28615,7 @@ class MemoryKeyRef(TypedDict, total=False):
 class MemoryLineageInput(TypedDict, total=False):
     "Assemble the provenance chain for a SHARED memory."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -28293,6 +28630,7 @@ class MemoryLineageInput(TypedDict, total=False):
 class MemoryLineageBody(TypedDict, total=False):
     "Assemble the provenance chain for a SHARED memory."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -28416,6 +28754,7 @@ class KeptOldEdge(TypedDict, total=False):
 class MemoryListInput(TypedDict, total=False):
     "List memory keys under this identity, optionally filtered."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -28455,6 +28794,7 @@ class MemoryListInput(TypedDict, total=False):
 class MemoryListBody(TypedDict, total=False):
     "List memory keys under this identity, optionally filtered."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -28758,6 +29098,7 @@ class MemoryOutcomeRunOutput(TypedDict, total=False):
 class MemoryOutlineInput(TypedDict, total=False):
     "A namespace's table of contents, read from structure alone: row counts by type,"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -28772,6 +29113,7 @@ class MemoryOutlineInput(TypedDict, total=False):
 class MemoryOutlineBody(TypedDict, total=False):
     "A namespace's table of contents, read from structure alone: row counts by type,"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -28815,6 +29157,7 @@ class OutlineCommunity(TypedDict, total=False):
 class MemoryOwnerReportInput(TypedDict, total=False):
     "The owner's view of their memory: what they own, who"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     user_id: NotRequired[Optional[str]]
     namespace: NotRequired[Optional[str]]
@@ -28825,6 +29168,7 @@ class MemoryOwnerReportInput(TypedDict, total=False):
 class MemoryOwnerReportBody(TypedDict, total=False):
     "The owner's view of their memory: what they own, who"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     user_id: NotRequired[Optional[str]]
     namespace: NotRequired[Optional[str]]
@@ -29047,6 +29391,7 @@ class CitedDocument(TypedDict, total=False):
 
 
 class MemoryProposalsInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     prefix: NotRequired[str]
@@ -29063,6 +29408,7 @@ class MemoryProposalsInput(TypedDict, total=False):
 
 
 class MemoryProposalsBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     prefix: NotRequired[str]
@@ -29173,6 +29519,7 @@ class ProposalPolicy(TypedDict, total=False):
 class MemoryProvenanceInput(TypedDict, total=False):
     "Resolve a memory's origin for user-facing provenance."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -29185,6 +29532,7 @@ class MemoryProvenanceInput(TypedDict, total=False):
 class MemoryProvenanceBody(TypedDict, total=False):
     "Resolve a memory's origin for user-facing provenance."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -29232,6 +29580,7 @@ class MemoryProvenanceLink(TypedDict, total=False):
 class MemoryRecallInput(TypedDict, total=False):
     "Search the raw conversation turns behind this namespace's memories \u2014"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -29255,6 +29604,7 @@ class MemoryRecallInput(TypedDict, total=False):
 class MemoryRecallBody(TypedDict, total=False):
     "Search the raw conversation turns behind this namespace's memories \u2014"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -29301,6 +29651,7 @@ class RecallTurn(TypedDict, total=False):
 class MemoryRecordConflictsInput(TypedDict, total=False):
     "Field-level disagreements recorded when a typed record superseded the"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     schema_name: NotRequired[str]
@@ -29312,6 +29663,7 @@ class MemoryRecordConflictsInput(TypedDict, total=False):
 class MemoryRecordConflictsBody(TypedDict, total=False):
     "Field-level disagreements recorded when a typed record superseded the"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     schema_name: NotRequired[str]
@@ -29340,6 +29692,7 @@ class MemoryRecordConflictRow(TypedDict, total=False):
 
 
 class MemoryRecordHistoryInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     record_id: Required[str]
@@ -29347,6 +29700,7 @@ class MemoryRecordHistoryInput(TypedDict, total=False):
 
 
 class MemoryRecordHistoryBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     record_id: Required[str]
@@ -29374,6 +29728,7 @@ class MemoryRecordRow(TypedDict, total=False):
 
 
 class MemoryRecordQueryInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     schema_name: Required[str]
@@ -29396,6 +29751,7 @@ class RecordPredicate(TypedDict, total=False):
 
 
 class MemoryRecordQueryBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     schema_name: Required[str]
@@ -29544,6 +29900,7 @@ class MemoryRejectOutput(TypedDict, total=False):
 class MemoryRelatedInput(TypedDict, total=False):
     "Find memories sharing entities with the source memory."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -29558,6 +29915,7 @@ class MemoryRelatedInput(TypedDict, total=False):
 class MemoryRelatedBody(TypedDict, total=False):
     "Find memories sharing entities with the source memory."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -29652,6 +30010,7 @@ class MemoryRestoreOutput(TypedDict, total=False):
 class MemorySearchInput(TypedDict, total=False):
     "Search the namespace's memories."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -29761,6 +30120,7 @@ class MemorySearchInput(TypedDict, total=False):
 class MemorySearchBody(TypedDict, total=False):
     "Search the namespace's memories."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -29929,6 +30289,7 @@ class MemorySearchOutput(TypedDict, total=False):
 class MemorySearchTraceInput(TypedDict, total=False):
     "Same shape as memory.search, less `coverage`; returns the vector leg's"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -30037,6 +30398,7 @@ class MemorySearchTraceInput(TypedDict, total=False):
 class MemorySearchTraceBody(TypedDict, total=False):
     "Same shape as memory.search, less `coverage`; returns the vector leg's"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -30167,6 +30529,7 @@ class SearchTraceHit(TypedDict, total=False):
 class MemorySearchTraceLogInput(TypedDict, total=False):
     "Read loom.search_trace_log for a namespace (requires the telemetry"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     since_hours: NotRequired[int]
@@ -30178,6 +30541,7 @@ class MemorySearchTraceLogInput(TypedDict, total=False):
 class MemorySearchTraceLogBody(TypedDict, total=False):
     "Read loom.search_trace_log for a namespace (requires the telemetry"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     since_hours: NotRequired[int]
@@ -30376,6 +30740,7 @@ class RefusedFact(TypedDict, total=False):
 class MemoryStackInput(TypedDict, total=False):
     "Compose a token-budgeted recall bundle for agent wake-up."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -30394,6 +30759,7 @@ class MemoryStackInput(TypedDict, total=False):
 class MemoryStackBody(TypedDict, total=False):
     "Compose a token-budgeted recall bundle for agent wake-up."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -30440,6 +30806,7 @@ class StackEntry(TypedDict, total=False):
 class MemoryStatusesInput(TypedDict, total=False):
     "The current status of some memories, by id: which automatic retirements still"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     memory_ids: Required[list[str]]
@@ -30448,6 +30815,7 @@ class MemoryStatusesInput(TypedDict, total=False):
 class MemoryStatusesBody(TypedDict, total=False):
     "The current status of some memories, by id: which automatic retirements still"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     memory_ids: Required[list[str]]
@@ -30509,6 +30877,7 @@ class SuggestionEdge(TypedDict, total=False):
 class MemorySuggestionsInput(TypedDict, total=False):
     "Pending link and kind suggestions in the caller's read scope, newest first."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     mine: NotRequired[bool]
@@ -30524,6 +30893,7 @@ class MemorySuggestionsInput(TypedDict, total=False):
 class MemorySuggestionsBody(TypedDict, total=False):
     "Pending link and kind suggestions in the caller's read scope, newest first."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     mine: NotRequired[bool]
@@ -30604,6 +30974,7 @@ class MemorySweepExpiredOutput(TypedDict, total=False):
 class MemoryTimelineInput(TypedDict, total=False):
     "Return memories about an entity (or matching a tag filter) in strict"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -30622,6 +30993,7 @@ class MemoryTimelineInput(TypedDict, total=False):
 class MemoryTimelineBody(TypedDict, total=False):
     "Return memories about an entity (or matching a tag filter) in strict"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -30958,6 +31330,7 @@ class MemoryUserCorrectionsDismissOutput(TypedDict, total=False):
 class MemoryUserCorrectionsListInput(TypedDict, total=False):
     "List the user corrections session captures recorded in a namespace, with the"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     scope: NotRequired[Literal["mine", "all"]]
@@ -30970,6 +31343,7 @@ class MemoryUserCorrectionsListInput(TypedDict, total=False):
 class MemoryUserCorrectionsListBody(TypedDict, total=False):
     "List the user corrections session captures recorded in a namespace, with the"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     scope: NotRequired[Literal["mine", "all"]]
@@ -31116,6 +31490,7 @@ class MemorySchemaApproveOutput(TypedDict, total=False):
 
 
 class MemorySchemaListInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     include_proposed: NotRequired[bool]
@@ -31123,6 +31498,7 @@ class MemorySchemaListInput(TypedDict, total=False):
 
 
 class MemorySchemaListBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     include_proposed: NotRequired[bool]
@@ -31195,6 +31571,7 @@ class MemorySchemaRegisterOutput(TypedDict, total=False):
 class MentorBriefInput(TypedDict, total=False):
     "One agent's usage profile and the store's hints. `agent` defaults"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -31204,6 +31581,7 @@ class MentorBriefInput(TypedDict, total=False):
 class MentorBriefBody(TypedDict, total=False):
     "One agent's usage profile and the store's hints. `agent` defaults"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -31276,6 +31654,7 @@ class UsageRung(TypedDict, total=False):
 class MentorGuideInput(TypedDict, total=False):
     "The agent guide this server ships; the same for every caller."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     part: NotRequired[Literal["skill", "reference", "all"]]
 
@@ -31283,6 +31662,7 @@ class MentorGuideInput(TypedDict, total=False):
 class MentorGuideBody(TypedDict, total=False):
     "The agent guide this server ships; the same for every caller."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     part: NotRequired[Literal["skill", "reference", "all"]]
 
@@ -31296,6 +31676,7 @@ class MentorGuideOutput(TypedDict, total=False):
 class NamespaceAuditInput(TypedDict, total=False):
     "Usage report for one namespace: is it being used as a memory, or as an"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     window_seconds: NotRequired[int]
@@ -31305,6 +31686,7 @@ class NamespaceAuditInput(TypedDict, total=False):
 class NamespaceAuditBody(TypedDict, total=False):
     "Usage report for one namespace: is it being used as a memory, or as an"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     window_seconds: NotRequired[int]
@@ -31365,6 +31747,7 @@ class NamespaceAuditFinding(TypedDict, total=False):
 
 
 class NamespaceBrowseInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     query: NotRequired[str]
     limit: NotRequired[int]
@@ -31373,6 +31756,7 @@ class NamespaceBrowseInput(TypedDict, total=False):
 
 
 class NamespaceBrowseBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     query: NotRequired[str]
     limit: NotRequired[int]
@@ -31445,6 +31829,7 @@ class NamespaceDeleteOutput(TypedDict, total=False):
 class NamespaceFindingsHistoryInput(TypedDict, total=False):
     "Read a namespace's stored finding counts by day, newest first: how many findings"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     days: NotRequired[int]
@@ -31453,6 +31838,7 @@ class NamespaceFindingsHistoryInput(TypedDict, total=False):
 class NamespaceFindingsHistoryBody(TypedDict, total=False):
     "Read a namespace's stored finding counts by day, newest first: how many findings"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     days: NotRequired[int]
@@ -31496,11 +31882,13 @@ class StoredFindingDay(TypedDict, total=False):
 
 
 class NamespaceGetInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
 
 
 class NamespaceGetBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
 
@@ -31561,6 +31949,7 @@ class NamespaceGetOutput(TypedDict, total=False):
 
 
 class NamespaceGuideGetInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     revision: NotRequired[int]
@@ -31568,6 +31957,7 @@ class NamespaceGuideGetInput(TypedDict, total=False):
 
 
 class NamespaceGuideGetBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     revision: NotRequired[int]
@@ -31588,12 +31978,14 @@ class NamespaceGuideGetOutput(TypedDict, total=False):
 
 
 class NamespaceGuideHistoryInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     limit: NotRequired[int]
 
 
 class NamespaceGuideHistoryBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     limit: NotRequired[int]
@@ -31640,6 +32032,7 @@ class NamespaceGuideSetOutput(TypedDict, total=False):
 class NamespaceHistoryCoverageInput(TypedDict, total=False):
     "State what a read of a namespace at another time can answer for, without reading"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     known_as_of: NotRequired[Optional[str]]
@@ -31651,6 +32044,7 @@ class NamespaceHistoryCoverageInput(TypedDict, total=False):
 class NamespaceHistoryCoverageBody(TypedDict, total=False):
     "State what a read of a namespace at another time can answer for, without reading"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     known_as_of: NotRequired[Optional[str]]
@@ -31668,6 +32062,7 @@ class NamespaceHistoryCoverageOutput(TypedDict, total=False):
 class NamespaceInventoryInput(TypedDict, total=False):
     "What one namespace holds and who appears in it, with what was not counted."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
@@ -31679,6 +32074,7 @@ class NamespaceInventoryInput(TypedDict, total=False):
 class NamespaceInventoryBody(TypedDict, total=False):
     "What one namespace holds and who appears in it, with what was not counted."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
@@ -31823,11 +32219,13 @@ class NamespaceEntry(TypedDict, total=False):
 
 
 class NamespaceListCategoriesInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
 
 
 class NamespaceListCategoriesBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
 
@@ -31844,12 +32242,14 @@ class CategoryEntry(TypedDict, total=False):
 
 
 class NamespaceListMineInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     subject: NotRequired[Optional[str]]
     include_review_counts: NotRequired[bool]
 
 
 class NamespaceListMineBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     subject: NotRequired[Optional[str]]
     include_review_counts: NotRequired[bool]
@@ -31890,6 +32290,7 @@ class CompletableEntry(TypedDict, total=False):
 
 
 class NamespaceListOntologyInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
@@ -31898,6 +32299,7 @@ class NamespaceListOntologyInput(TypedDict, total=False):
 
 
 class NamespaceListOntologyBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
@@ -32363,6 +32765,7 @@ class NamespaceRollbackOutput(TypedDict, total=False):
 
 
 class NamespaceSearchCategoriesInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     query: Required[str]
@@ -32370,6 +32773,7 @@ class NamespaceSearchCategoriesInput(TypedDict, total=False):
 
 
 class NamespaceSearchCategoriesBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     query: Required[str]
@@ -32410,6 +32814,7 @@ class NamespaceSnapshotBody(TypedDict, total=False):
 class NamespaceSummaryInput(TypedDict, total=False):
     "Aggregated read-only metadata for one namespace, for a single-shot"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     top_entities_limit: NotRequired[int]
@@ -32419,6 +32824,7 @@ class NamespaceSummaryInput(TypedDict, total=False):
 class NamespaceSummaryBody(TypedDict, total=False):
     "Aggregated read-only metadata for one namespace, for a single-shot"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     top_entities_limit: NotRequired[int]
@@ -32451,6 +32857,7 @@ class NamespaceTopEntity(TypedDict, total=False):
 class NamespaceTaxonomyInput(TypedDict, total=False):
     "The de-facto taxonomy of a namespace \u2014 tags + entities across its"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     top_n_tags: NotRequired[int]
@@ -32461,6 +32868,7 @@ class NamespaceTaxonomyInput(TypedDict, total=False):
 class NamespaceTaxonomyBody(TypedDict, total=False):
     "The de-facto taxonomy of a namespace \u2014 tags + entities across its"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     top_n_tags: NotRequired[int]
@@ -32494,6 +32902,7 @@ class TaxonomyCommunity(TypedDict, total=False):
 class NamespaceTuneInput(TypedDict, total=False):
     "Draft changes to a namespace's rules, categories, guide, ontology and document"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     window_seconds: NotRequired[int]
@@ -32507,6 +32916,7 @@ class NamespaceTuneInput(TypedDict, total=False):
 class NamespaceTuneBody(TypedDict, total=False):
     "Draft changes to a namespace's rules, categories, guide, ontology and document"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     window_seconds: NotRequired[int]
@@ -32684,6 +33094,7 @@ class TuneUndo(TypedDict, total=False):
 class NamespaceValidateInput(TypedDict, total=False):
     "Integrity report for one namespace, in one call, shaped for the agent"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     sample_limit: NotRequired[int]
@@ -32697,6 +33108,7 @@ class NamespaceValidateInput(TypedDict, total=False):
 class NamespaceValidateBody(TypedDict, total=False):
     "Integrity report for one namespace, in one call, shaped for the agent"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     sample_limit: NotRequired[int]
@@ -32743,6 +33155,7 @@ class NamespaceValidateFinding(TypedDict, total=False):
 class NamespaceWorklistInput(TypedDict, total=False):
     "List what waits for a person's decision in one namespace, by kind."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     window_days: NotRequired[int]
@@ -32756,6 +33169,7 @@ class NamespaceWorklistInput(TypedDict, total=False):
 class NamespaceWorklistBody(TypedDict, total=False):
     "List what waits for a person's decision in one namespace, by kind."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     window_days: NotRequired[int]
@@ -32948,6 +33362,7 @@ class ObserveRecordOutput(TypedDict, total=False):
 class OpsCapabilitiesInput(TypedDict, total=False):
     "Identity is optional: a client discovers the surface with whatever"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     consumer: NotRequired[str]
 
@@ -32955,6 +33370,7 @@ class OpsCapabilitiesInput(TypedDict, total=False):
 class OpsCapabilitiesBody(TypedDict, total=False):
     "Identity is optional: a client discovers the surface with whatever"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     consumer: NotRequired[str]
 
@@ -33025,12 +33441,14 @@ class OpsHealthCheck(TypedDict, total=False):
 class OpsIncidentsInput(TypedDict, total=False):
     "Whether Loom is degraded now, from its checks, providers, workers and calls."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
 
 
 class OpsIncidentsBody(TypedDict, total=False):
     "Whether Loom is degraded now, from its checks, providers, workers and calls."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
 
 
@@ -33622,6 +34040,7 @@ class OrgUpdateBody(TypedDict, total=False):
 class PolicyCheckInput(TypedDict, total=False):
     "A hypothetical call: what would the rules decide right now?"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     operation: Required[str]
@@ -33636,6 +34055,7 @@ class PolicyCheckInput(TypedDict, total=False):
 class PolicyCheckBody(TypedDict, total=False):
     "A hypothetical call: what would the rules decide right now?"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     operation: Required[str]
@@ -33660,6 +34080,7 @@ class PolicyCheckOutput(TypedDict, total=False):
 
 
 class PolicyDecisionsInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     decision: NotRequired[Optional[Literal["allow", "deny"]]]
@@ -33667,6 +34088,7 @@ class PolicyDecisionsInput(TypedDict, total=False):
 
 
 class PolicyDecisionsBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     decision: NotRequired[Optional[Literal["allow", "deny"]]]
@@ -33712,12 +34134,14 @@ class PolicyDeleteOutput(TypedDict, total=False):
 
 
 class PolicyListInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     include_disabled: NotRequired[bool]
 
 
 class PolicyListBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     include_disabled: NotRequired[bool]
@@ -33912,6 +34336,7 @@ class ProcedureForkOutput(TypedDict, total=False):
 
 
 class ProcedureListInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -33923,6 +34348,7 @@ class ProcedureListInput(TypedDict, total=False):
 
 
 class ProcedureListBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -33946,6 +34372,7 @@ class ProcedureSummary(TypedDict, total=False):
 
 
 class ProcedureLocateInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -33960,6 +34387,7 @@ class ProcedureLocateInput(TypedDict, total=False):
 
 
 class ProcedureLocateBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -33992,6 +34420,7 @@ class ProcedureLocateOutput(TypedDict, total=False):
 
 
 class ProcedureMatchInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -34011,6 +34440,7 @@ class ProcedureMatchInput(TypedDict, total=False):
 
 
 class ProcedureMatchBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -34138,6 +34568,7 @@ class ProcedureReviseOutput(TypedDict, total=False):
 class ProfileActivityInput(TypedDict, total=False):
     'Recent profile reads per agent \u2014 "which AI client read my profile, when?".'
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -34150,6 +34581,7 @@ class ProfileActivityInput(TypedDict, total=False):
 class ProfileActivityBody(TypedDict, total=False):
     'Recent profile reads per agent \u2014 "which AI client read my profile, when?".'
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -34207,6 +34639,7 @@ class ProfileMutationOutput(TypedDict, total=False):
 class ProfileRenderInput(TypedDict, total=False):
     "Render every section in (org, namespace) into one prompt fragment."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -34222,6 +34655,7 @@ class ProfileRenderInput(TypedDict, total=False):
 class ProfileRenderBody(TypedDict, total=False):
     "Render every section in (org, namespace) into one prompt fragment."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -34294,6 +34728,7 @@ class ProfileSetBody(TypedDict, total=False):
 
 
 class ProfileStructuredInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -34304,6 +34739,7 @@ class ProfileStructuredInput(TypedDict, total=False):
 
 
 class ProfileStructuredBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -34323,12 +34759,12 @@ class ProfileStructuredOutput(TypedDict, total=False):
     schema_sha256: NotRequired[str]
 
 
-class ProfileSchemaInput(TypedDict, total=False):
+class ProfileSchemaClearInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
 
 
-class ProfileSchemaBody(TypedDict, total=False):
+class ProfileSchemaClearBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
 
@@ -34339,6 +34775,18 @@ class ProfileSchemaOutput(TypedDict, total=False):
     schema_sha256: NotRequired[str]
     updated_by: NotRequired[str]
     updated_at: NotRequired[Optional[str]]
+
+
+class ProfileSchemaGetInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
+    org: Required[str]
+    namespace: Required[str]
+
+
+class ProfileSchemaGetBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
 
 
 class ProfileSchemaSetInput(TypedDict, total=False):
@@ -34541,6 +34989,7 @@ class RequirementRecordOutput(TypedDict, total=False):
 
 
 class RunActiveInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     namespaces: NotRequired[list[str]]
@@ -34571,6 +35020,7 @@ class RunActiveInput(TypedDict, total=False):
 
 
 class RunActiveBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     namespaces: NotRequired[list[str]]
@@ -34774,6 +35224,7 @@ class RunBeginOutput(TypedDict, total=False):
 class RunCompareRevisionsInput(TypedDict, total=False):
     "Two revisions of one memory, document or skill compared by the runs each was"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     kind: NotRequired[Literal["memory", "document", "skill"]]
@@ -34798,6 +35249,7 @@ class RunCompareRevisionsTaskSet(TypedDict, total=False):
 class RunCompareRevisionsBody(TypedDict, total=False):
     "Two revisions of one memory, document or skill compared by the runs each was"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     kind: NotRequired[Literal["memory", "document", "skill"]]
@@ -35001,12 +35453,14 @@ class RunCompleteOutput(TypedDict, total=False):
 
 
 class RunGetInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     run_id: Required[str]
 
 
 class RunGetBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     run_id: NotRequired[str]
@@ -35274,6 +35728,7 @@ class TrunkChange(TypedDict, total=False):
 
 
 class RunListInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -35300,6 +35755,7 @@ class RunListInput(TypedDict, total=False):
 
 
 class RunListBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -35385,6 +35841,7 @@ class RunProgressOutput(TypedDict, total=False):
 class RunRelianceInput(TypedDict, total=False):
     "What run `run_id`, or the one request `request_id`, was served, at which revisions, and"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     run_id: NotRequired[str]
@@ -35397,6 +35854,7 @@ class RunRelianceInput(TypedDict, total=False):
 class RunRelianceBody(TypedDict, total=False):
     "What run `run_id`, or the one request `request_id`, was served, at which revisions, and"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     run_id: NotRequired[str]
@@ -35502,6 +35960,7 @@ class RunRetractCreditOutput(TypedDict, total=False):
 class RunRevisionRunsInput(TypedDict, total=False):
     "The revisions of one memory, document or skill that reads were served in a window,"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     kind: NotRequired[Literal["memory", "document", "skill"]]
@@ -35516,6 +35975,7 @@ class RunRevisionRunsInput(TypedDict, total=False):
 class RunRevisionRunsBody(TypedDict, total=False):
     "The revisions of one memory, document or skill that reads were served in a window,"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     kind: NotRequired[Literal["memory", "document", "skill"]]
@@ -35601,6 +36061,7 @@ class RunRevisionRunsListedRun(TypedDict, total=False):
 class SearchQueryInput(TypedDict, total=False):
     "Search every plane of the caller's Loom content in one call."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -35642,6 +36103,7 @@ class SearchQueryInput(TypedDict, total=False):
 class SearchQueryBody(TypedDict, total=False):
     "Search every plane of the caller's Loom content in one call."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -35776,6 +36238,7 @@ class SessionBriefDeleteOutput(TypedDict, total=False):
 class SessionBriefGetInput(TypedDict, total=False):
     "Load a brief: by `brief_key`, else the newest brief a given session"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -35794,6 +36257,7 @@ class SessionBriefGetInput(TypedDict, total=False):
 class SessionBriefGetBody(TypedDict, total=False):
     "Load a brief: by `brief_key`, else the newest brief a given session"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -35878,6 +36342,7 @@ class BriefFile(TypedDict, total=False):
 
 
 class SessionBriefListInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -35896,6 +36361,7 @@ class SessionBriefListInput(TypedDict, total=False):
 
 
 class SessionBriefListBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -36043,6 +36509,7 @@ class SessionBriefStats(TypedDict, total=False):
 class SkillCheckInput(TypedDict, total=False):
     "Report whether a skill folder passes the package rules (not whether its text is"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     files: Required[list["SkillFile"]]
@@ -36066,6 +36533,7 @@ class SkillMemoryRef(TypedDict, total=False):
 class SkillCheckBody(TypedDict, total=False):
     "Report whether a skill folder passes the package rules (not whether its text is"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     files: Required[list["SkillFile"]]
@@ -36239,6 +36707,7 @@ class SkillForkedFrom(TypedDict, total=False):
 class SkillGetInput(TypedDict, total=False):
     "Read one skill: its `SKILL.md`, its frontmatter and the files beside it."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     name: Required[str]
@@ -36254,6 +36723,7 @@ class SkillGetInput(TypedDict, total=False):
 class SkillGetBody(TypedDict, total=False):
     "Read one skill: its `SKILL.md`, its frontmatter and the files beside it."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: Required[str]
@@ -36358,6 +36828,7 @@ class SkillHistoryEntry(TypedDict, total=False):
 class SkillListInput(TypedDict, total=False):
     "List skills: the ones the caller's namespaces hold, then the ones built into the"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
@@ -36373,6 +36844,7 @@ class SkillListInput(TypedDict, total=False):
 class SkillListBody(TypedDict, total=False):
     "List skills: the ones the caller's namespaces hold, then the ones built into the"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
@@ -36464,6 +36936,7 @@ class SkillSaveOutput(TypedDict, total=False):
 class SkillUsageInput(TypedDict, total=False):
     "Report which revisions of a namespace's skills were fetched, and which skills"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     name: NotRequired[str]
@@ -36474,6 +36947,7 @@ class SkillUsageInput(TypedDict, total=False):
 class SkillUsageBody(TypedDict, total=False):
     "Report which revisions of a namespace's skills were fetched, and which skills"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: NotRequired[str]
@@ -36590,6 +37064,7 @@ class StewardshipReview(TypedDict, total=False):
 class StewardshipGetInput(TypedDict, total=False):
     "One target's assignment, state and newest reviews."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     target_kind: Required[Literal["memory", "document", "namespace"]]
@@ -36600,6 +37075,7 @@ class StewardshipGetInput(TypedDict, total=False):
 class StewardshipGetBody(TypedDict, total=False):
     "One target's assignment, state and newest reviews."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     target_kind: Required[Literal["memory", "document", "namespace"]]
@@ -36626,6 +37102,7 @@ class StewardshipReviewRow(TypedDict, total=False):
 class StewardshipListInput(TypedDict, total=False):
     "The namespace's items under stewardship: who maintains what, and what needs"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     state: NotRequired[
@@ -36651,6 +37128,7 @@ class StewardshipListInput(TypedDict, total=False):
 class StewardshipListBody(TypedDict, total=False):
     "The namespace's items under stewardship: who maintains what, and what needs"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     state: NotRequired[
@@ -36868,6 +37346,7 @@ class TaskCompleteBody(TypedDict, total=False):
 
 
 class TaskCountsInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -36876,6 +37355,7 @@ class TaskCountsInput(TypedDict, total=False):
 
 
 class TaskCountsBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -36994,6 +37474,7 @@ class TaskFailBody(TypedDict, total=False):
 
 
 class TaskGetInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -37001,6 +37482,7 @@ class TaskGetInput(TypedDict, total=False):
 
 
 class TaskGetBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -37031,6 +37513,7 @@ class TaskHeartbeatBody(TypedDict, total=False):
 
 
 class TaskHistoryInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -37039,6 +37522,7 @@ class TaskHistoryInput(TypedDict, total=False):
 
 
 class TaskHistoryBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -37071,6 +37555,7 @@ class TaskEventPayload(TypedDict, total=False):
 class TaskListInput(TypedDict, total=False):
     "Tasks in ``inbox`` (owner side) or, with ``posted_by_me``, the tasks"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -37103,6 +37588,7 @@ class TaskListInput(TypedDict, total=False):
 class TaskListBody(TypedDict, total=False):
     "Tasks in ``inbox`` (owner side) or, with ``posted_by_me``, the tasks"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -37294,6 +37780,7 @@ class TaskUpdateOutput(TypedDict, total=False):
 class TaskUpdatesInput(TypedDict, total=False):
     "The sender's cursor: events on tasks this caller posted (or, with"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -37307,6 +37794,7 @@ class TaskUpdatesInput(TypedDict, total=False):
 class TaskUpdatesBody(TypedDict, total=False):
     "The sender's cursor: events on tasks this caller posted (or, with"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -37326,6 +37814,7 @@ class TaskUpdatesOutput(TypedDict, total=False):
 class TrackerAnswerInput(TypedDict, total=False):
     "Answer a tracker question in prose \u2014 or from an artefact's"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: Required[str]
     question: NotRequired[str]
@@ -37337,6 +37826,7 @@ class TrackerAnswerInput(TypedDict, total=False):
 class TrackerAnswerBody(TypedDict, total=False):
     "Answer a tracker question in prose \u2014 or from an artefact's"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     question: NotRequired[str]
@@ -37358,6 +37848,7 @@ class TrackerAnswerOutput(TypedDict, total=False):
 class TrackerBindingInput(TypedDict, total=False):
     "What this namespace may ask the tracker plane: a QA"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: Required[str]
 
@@ -37365,6 +37856,7 @@ class TrackerBindingInput(TypedDict, total=False):
 class TrackerBindingBody(TypedDict, total=False):
     "What this namespace may ask the tracker plane: a QA"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
 
@@ -37381,6 +37873,7 @@ class TrackerBindingOutput(TypedDict, total=False):
 class TrackerComponentInput(TypedDict, total=False):
     "One component's risk snapshot and its open issues, most severe first."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: Required[str]
     component: Required[str]
@@ -37390,6 +37883,7 @@ class TrackerComponentInput(TypedDict, total=False):
 class TrackerComponentBody(TypedDict, total=False):
     "One component's risk snapshot and its open issues, most severe first."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     component: Required[str]
@@ -37407,6 +37901,7 @@ class TrackerComponentOutput(TypedDict, total=False):
 class TrackerContractInput(TypedDict, total=False):
     "The record contract as the register page shows it before anyone"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     database: NotRequired[str]
     source: NotRequired[str]
@@ -37415,6 +37910,7 @@ class TrackerContractInput(TypedDict, total=False):
 class TrackerContractBody(TypedDict, total=False):
     "The record contract as the register page shows it before anyone"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     database: NotRequired[str]
     source: NotRequired[str]
@@ -37463,6 +37959,7 @@ class TierFilter(TypedDict, total=False):
 class TrackerDuplicateCheckInput(TypedDict, total=False):
     "Does this draft already exist? Give the draft as a"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: Required[str]
     title: NotRequired[str]
@@ -37484,6 +37981,7 @@ class TrackerDuplicateCheckInput(TypedDict, total=False):
 class TrackerDuplicateCheckBody(TypedDict, total=False):
     "Does this draft already exist? Give the draft as a"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     title: NotRequired[str]
@@ -37543,6 +38041,7 @@ class TrackerLegStatus(TypedDict, total=False):
 class TrackerFlakyInput(TypedDict, total=False):
     "Is this test a known flaky? The flaky-test issues that name it. With"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: Required[str]
     test_name: Required[str]
@@ -37554,6 +38053,7 @@ class TrackerFlakyInput(TypedDict, total=False):
 class TrackerFlakyBody(TypedDict, total=False):
     "Is this test a known flaky? The flaky-test issues that name it. With"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     test_name: Required[str]
@@ -37575,6 +38075,7 @@ class TrackerFlakyOutput(TypedDict, total=False):
 class TrackerItemInput(TypedDict, total=False):
     "The tracker record of up to ten issue / PR numbers: component, severity,"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: Required[str]
     numbers: Required[list[int]]
@@ -37583,6 +38084,7 @@ class TrackerItemInput(TypedDict, total=False):
 class TrackerItemBody(TypedDict, total=False):
     "The tracker record of up to ten issue / PR numbers: component, severity,"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     numbers: Required[list[int]]
@@ -37597,6 +38099,7 @@ class TrackerItemOutput(TypedDict, total=False):
 class TrackerLinksInput(TypedDict, total=False):
     "Which PR probably fixed this issue \u2014 or which issue this PR probably"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: Required[str]
     issue_number: NotRequired[int]
@@ -37608,6 +38111,7 @@ class TrackerLinksInput(TypedDict, total=False):
 class TrackerLinksBody(TypedDict, total=False):
     "Which PR probably fixed this issue \u2014 or which issue this PR probably"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     issue_number: NotRequired[int]
@@ -37629,6 +38133,7 @@ class TrackerLinksOutput(TypedDict, total=False):
 class TrackerReleaseInput(TypedDict, total=False):
     "Release readiness for one version (`26.3`): the blocker rows with"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: Required[str]
     version: Required[str]
@@ -37637,6 +38142,7 @@ class TrackerReleaseInput(TypedDict, total=False):
 class TrackerReleaseBody(TypedDict, total=False):
     "Release readiness for one version (`26.3`): the blocker rows with"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     version: Required[str]
@@ -37653,6 +38159,7 @@ class TrackerReleaseOutput(TypedDict, total=False):
 class TrackerSimilarInput(TypedDict, total=False):
     "The reports that already say it: duplicate and"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: Required[str]
     text: NotRequired[str]
@@ -37666,6 +38173,7 @@ class TrackerSimilarInput(TypedDict, total=False):
 class TrackerSimilarBody(TypedDict, total=False):
     "The reports that already say it: duplicate and"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     text: NotRequired[str]
@@ -37764,6 +38272,7 @@ class AudienceCheck(TypedDict, total=False):
 class TrackerSourceCheckInput(TypedDict, total=False):
     "Run the record-contract check on a configured tracker source now:"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     name: Required[str]
 
@@ -37771,6 +38280,7 @@ class TrackerSourceCheckInput(TypedDict, total=False):
 class TrackerSourceCheckBody(TypedDict, total=False):
     "Run the record-contract check on a configured tracker source now:"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     name: Required[str]
 
@@ -37800,6 +38310,7 @@ class DanglingEdges(TypedDict, total=False):
 class TrackerSourceInspectInput(TypedDict, total=False):
     "Connect with a read-only credential and say what the"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     name: NotRequired[str]
     host: NotRequired[str]
@@ -37814,6 +38325,7 @@ class TrackerSourceInspectInput(TypedDict, total=False):
 class TrackerSourceInspectBody(TypedDict, total=False):
     "Connect with a read-only credential and say what the"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     name: NotRequired[str]
     host: NotRequired[str]
@@ -37836,6 +38348,7 @@ class TrackerSourceInspectOutput(TypedDict, total=False):
 class TrackerSourceListInput(TypedDict, total=False):
     "The tracker sources of an org: every configured source with"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     fresh: NotRequired[bool]
 
@@ -37843,6 +38356,7 @@ class TrackerSourceListInput(TypedDict, total=False):
 class TrackerSourceListBody(TypedDict, total=False):
     "The tracker sources of an org: every configured source with"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     fresh: NotRequired[bool]
 
@@ -37956,6 +38470,7 @@ class TrackerSourceSetMappingOutput(TypedDict, total=False):
 class TrackerTestSignalInput(TypedDict, total=False):
     "Flaky, regression or infrastructure? One test's own CI history from"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: Required[str]
     test_name: Required[str]
@@ -37969,6 +38484,7 @@ class TrackerTestSignalInput(TypedDict, total=False):
 class TrackerTestSignalBody(TypedDict, total=False):
     "Flaky, regression or infrastructure? One test's own CI history from"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     test_name: Required[str]
@@ -38297,6 +38813,7 @@ class WorkingMemoryDeleteOutput(TypedDict, total=False):
 
 
 class WorkingMemoryGetInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -38307,6 +38824,7 @@ class WorkingMemoryGetInput(TypedDict, total=False):
 
 
 class WorkingMemoryGetBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -38327,6 +38845,7 @@ class WorkingMemoryGetOutput(TypedDict, total=False):
 
 
 class WorkingMemoryRenderInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -38339,6 +38858,7 @@ class WorkingMemoryRenderInput(TypedDict, total=False):
 
 
 class WorkingMemoryRenderBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]

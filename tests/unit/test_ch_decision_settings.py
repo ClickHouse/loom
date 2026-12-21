@@ -45,6 +45,7 @@ from server.knowledge.store import (
     source_controls,
     source_governance,
     source_retirements,
+    transcribed_audio,
 )
 from server.knowledge.store import sources as source_store
 
@@ -436,6 +437,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "idempotency replay": lambda c: idempotency._stored("key-1"),
+    "transcription quota read": lambda c: transcribed_audio.seconds_today(
+        "acme",
+        "docs",
+        operation="worker.knowledge_transcribe",
+        private=False,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "control state read": lambda c: control_state.KeeperControlState(c).read("f:k"),
     "control state prefix read": lambda c: control_state.KeeperControlState(c).read_prefix("f:"),
     # A reconcile after a Postgres restore ends a transfer by this read.
