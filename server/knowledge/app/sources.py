@@ -140,6 +140,7 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
 )
 from server.knowledge.domain.discussion import TurnMap
+from server.knowledge.domain.kinds.slack import AUDIENCE_ATTESTATION
 from server.knowledge.domain.mcp_identity import ResourceIdentity
 from server.knowledge.domain.mcp_worker_source import (
     HINTED_AT,
@@ -314,19 +315,27 @@ def options_shown(src: KnowledgeSource, *, shown: bool = True) -> dict[str, Any]
     }
 
 
+def _private_sent(options: KnowledgeSourceKindOptions | None) -> bool:
+    """Whether a call sends a Slack source's `private_channels` option."""
+    return options is not None and options.private_channels is not None
+
+
 def _items_of(
     kind: str,
     items: list[dict[str, Any]],
     links: list[str],
     prefix: str = "",
     held: KnowledgeSource | None = None,
+    *,
+    private: bool = False,
 ) -> list[dict[str, Any]]:
     """`items` and the items `links` name, checked, a refusal naming the fields they
     came in (`<prefix>items`, `<prefix>links`); BAD_LINK names the first links that
     name none or one of another kind, and counts the rest. A link to something `held`
     holds takes the held form (a recursive folder, a drive at its root); an item given
-    for the same thing wins over the link."""
-    given = domain.parse_items(kind, items, f"{prefix}items") if items else []
+    for the same thing wins over the link. A Slack source of private channels
+    (`private`) takes their ids as items."""
+    given = domain.parse_items(kind, items, f"{prefix}items", private=private) if items else []
     linked: list[dict[str, Any]] = []
     unread: list[str] = []
     for parsed in parse_links(links):
@@ -393,7 +402,10 @@ def _registration(
         return domain.options_in(kind, config), domain.items_from_config(kind, config)
     if kind == "recording":
         raise BadConfigError("a recording source takes config, not items")
-    items = _without_drive_folders(_items_of(kind, input.items or [], input.links or []))
+    private = kind == "slack" and _private_sent(input.kind_options)
+    items = _without_drive_folders(
+        _items_of(kind, input.items or [], input.links or [], private=private)
+    )
     if not items:
         raise BadConfigError(f"{' and '.join(sent)}: 1 to {domain.max_items(kind)} items")
     _require_count(kind, items, sent)
@@ -406,15 +418,20 @@ async def _probe_new(
     items: list[dict[str, Any]],
     config: dict[str, Any],
     backfill_days: int,
+    *,
+    private: bool = False,
 ) -> tuple[KnowledgeSourceProbe, list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
     """A new source's probe, its items and config as stored, and the sync state it
-    starts with: a slack source's channels stamped and its workspace in its config."""
+    starts with: a slack source's channels stamped and its workspace in its config. A
+    slack source of private channels (`private`) is probed as one."""
     if kind != "slack":
         probe, items = await _probe_items(kind, items, config, input.credential)
         return probe, items, config, {}
     from server.knowledge.app import slack_sources
 
-    probe, config, found = await slack_sources.probe_for_add(items, backfill_days, input.credential)
+    probe, config, found = await slack_sources.probe_for_add(
+        items, backfill_days, input.credential, private=private
+    )
     items = slack_sources.stamp(items, utc_now())
     return probe, items, config, slack_sources.initial_state(items, found, config)
 
@@ -557,20 +574,15 @@ async def _fresh_under_lease(src: KnowledgeSource, op: str) -> KnowledgeSource:
 
 
 def _require_served(src: KnowledgeSource) -> None:
-    """This build's ops serve only sources shown to every reader of the namespace; its
-    sync worker writes a mirrored `gdrive` one into the mirror (`mirror_synced`), and
-    a later build serves it."""
-    if not domain.served(src):
+    """This build's ops serve sources shown to every reader of the namespace, and a slack
+    source of private channels kept for their members; its sync worker writes a mirrored
+    `gdrive` one into the mirror (`mirror_synced`), and a later build serves it."""
+    if not (domain.served(src) or domain.slack_mirrored(src)):
         raise ValidationError(
             f"source {src.name!r} is not served by this server yet (access "
             f"{src.access!r}); retry once the deployment's upgrade completes",
             code="SOURCE_NOT_SERVED",
         )
-
-
-def _wire_kind(src: KnowledgeSource) -> str:
-    # Any worker marker reads as `mcp`, so a client can tell every worker row apart.
-    return "mcp" if domain.is_worker_source(src) else src.kind
 
 
 async def _require_source_admin(
@@ -1211,17 +1223,19 @@ async def handle_knowledge_source_list(
             if details
             else {}
         )
+        # A slack source answers the items its viewer is shown.
+        items = slack.pop("items", s.items) if details else []
         entries.append(
             KnowledgeSourceEntry(
                 name=s.name,
-                kind=_wire_kind(s),
+                kind=domain.wire_kind(s),
                 credential_mode=s.credential_mode,
                 access=s.access,
                 owner_subject=await _owner_shown(s, details, viewer),
                 crawl_options=s.crawl_options if details and s.credential_mode == "crawl" else {},
                 owned_by_caller=owned or registration.owned,
                 paused=registration.paused or bool(assignment and assignment.paused),
-                **(assigned or {"items": s.items if details else []}),
+                **(assigned or {"items": items}),
                 include=_answered_include(s) if details else [],
                 config=(domain.id_list_config(s) or {}) if details else {},
                 created_by=s.created_by if details else "",
@@ -1256,13 +1270,27 @@ async def handle_knowledge_source_list(
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
+    accepts = await place_refusal(input.org, input.namespace) is None
+    self_service = bool(settings.knowledge_source_self_service_enabled)
     return KnowledgeSourceListOutput(
-        accepts_sources=await place_refusal(input.org, input.namespace) is None,
+        accepts_sources=accepts,
         sources=entries,
         copy_counts=_copy_counts(found, entries, now),
         enabled=bool(settings.knowledge_source_sync_enabled),
-        self_service=bool(settings.knowledge_source_self_service_enabled),
+        self_service=self_service,
+        slack_private_channels=await _private_channels_offered(input, accepts and self_service),
     )
+
+
+async def _private_channels_offered(input: KnowledgeSourceListInput, adds: bool) -> bool:
+    """Whether a list answers that a slack source of private channels may be added here:
+    the deployment's switch is on and the caller may add sources (`adds`, and namespace
+    administration). Whether the namespace is restricted is namespace.get's to say."""
+    if not (settings.knowledge_slack_private_channels_enabled and adds):
+        return False
+    from server.knowledge.app import source_controls  # it imports this module
+
+    return await source_controls.is_admin(input.org, input.namespace)
 
 
 async def _governance(
@@ -1433,19 +1461,21 @@ async def handle_knowledge_source_inspect(
             if details
             else {}
         )
+        # A slack source answers the items its viewer is shown.
+        items = slack.pop("items", src.items) if details else []
         cards = await catalog_admin.cards_of(
             [src], op="knowledge.source.inspect", admin=lambda: viewer.admin(src), items=True
         )
         output = KnowledgeSourceInspectOutput(
             name=src.name,
-            kind=_wire_kind(src),
+            kind=domain.wire_kind(src),
             credential_mode=src.credential_mode,
             access=src.access,
             owner_subject=await _owner_shown(src, details, viewer),
             crawl_options=src.crawl_options if details and src.credential_mode == "crawl" else {},
             owned_by_caller=owned or registration.owned,
             paused=registration.paused or bool(assignment and assignment.paused),
-            **(assigned or {"items": src.items if details else []}),
+            **(assigned or {"items": items}),
             include=_answered_include(src) if details else [],
             config=(domain.id_list_config(src) or {}) if details else {},
             created_by=src.created_by if details else "",
@@ -1814,6 +1844,8 @@ async def _add_shared(
     from server.knowledge.app import slack_sources  # it imports this module
 
     await _require_source_admin(input.org, input.namespace)
+    if kind == "slack":
+        await slack_sources.require_private_allowed(input, options)
     # Before any Slack request: the notice is what the person must post first.
     await slack_sources.require_attested(
         input, kind, backfill, items, retention_days=_retention_days(controls)
@@ -1847,7 +1879,14 @@ async def _add_shared(
         if card_sent
         else None
     )
-    probe, items, config, initial = await _probe_new(input, kind, items, config, backfill)
+    private = domain.private_access(kind, options)
+    probe, items, config, initial = await _probe_new(
+        input, kind, items, config, backfill, private=bool(private)
+    )
+    if kind == "slack":
+        await slack_sources.require_one_audience(
+            input.org, input.namespace, config["team_id"], private=bool(private), name=name
+        )
     src = KnowledgeSource(
         org=input.org,
         namespace=input.namespace,
@@ -1862,6 +1901,9 @@ async def _add_shared(
         rate_budget=budget,
         discover_org_wide=bool(input.discover_org_wide),
         created_by=acting_subject(),
+        # Member access keeps each copy in the namespace's mirror, for the channel's
+        # current members.
+        access=domain.MIRRORED_ACCESS if private == "members" else domain.NAMESPACE_ACCESS,
     )
     src = _with_credential(src, input.credential)
     _require_governable_add(src, controls, rules)
@@ -1886,6 +1928,9 @@ async def _add_shared(
     )
     if input.dry_run:
         return out
+    # Made before the lease, which making it takes: a mirrored source's channels start
+    # under the mirror, so no channel's name is written in the namespace row.
+    mirror = await _mirror_for_add(src)
     async with sources_lease(input.org, input.namespace):
         # Under the lease nothing else writes this namespace's sources, so the checks
         # hold until the insert: the probe took seconds and ran outside it.
@@ -1895,17 +1940,30 @@ async def _add_shared(
             await _require_source_namespace(input.org, input.namespace)
             await _require_no_erasure(input.org, input.namespace)
         await _require_free(input.org, input.namespace, name)
+        if kind == "slack":
+            await slack_sources.require_one_audience(
+                input.org, input.namespace, config["team_id"], private=bool(private), name=name
+            )
         card_changes = await catalog_admin.add_card_changes(src, card_sent) if card_sent else {}
         # A new source starts with a full listing, never on the stamp an earlier
         # source of this name left; reset before the row goes active. A slack source's
         # starts with its channels' entries and the copy of its config.
+        if mirror:
+            await store.write_state(
+                input.org,
+                mirror,
+                src.source_id,
+                source_id=src.source_id,
+                state_value="",
+                detail=initial,
+            )
         await store.write_state(
             input.org,
             input.namespace,
             name,
             source_id=src.source_id,
             state_value="",
-            detail=initial,
+            detail={} if mirror else initial,
         )
         await _insert_add_controls(src, controls)
         await _insert_add_rules(src, rules)  # both before the row goes active
@@ -1913,6 +1971,20 @@ async def _add_shared(
             await catalog_admin.insert_add_card(src, card_changes)
         await store.insert_source(src)
     return out
+
+
+async def _mirror_for_add(src: KnowledgeSource) -> str:
+    """The mirror a new mirrored slack source's channels start in, made when the namespace
+    has none; '' for every other source."""
+    if not domain.slack_mirrored(src):
+        return ""
+    from server.knowledge.app import mirrors  # it imports this module
+
+    async def still_current() -> None:
+        await _require_source_namespace(src.org, src.namespace)
+        await _require_no_erasure(src.org, src.namespace)
+
+    return await mirrors.ensure_mirror(src.org, src.namespace, still_current=still_current)
 
 
 def _retention_days(controls: tuple[controls_domain.Controls, str] | None) -> int:
@@ -2234,7 +2306,11 @@ async def _check(
     checked = source_probes.sample(src.items, src.kind)
     try:
         found = await source_probes.probe(
-            src.kind, await _probe_config(src), credential, items=checked
+            src.kind,
+            await _probe_config(src),
+            credential,
+            items=checked,
+            private=domain.private_slack(src),
         )
     except source_probes.CredentialRefused as e:
         return KnowledgeSourceCheckOutput(
@@ -2316,7 +2392,9 @@ async def _rotate(
     checked = source_probes.sample(src.items, src.kind)
     config = await _probe_config(src)
     with _store_refusals():
-        found = await source_probes.probe(src.kind, config, input.credential, items=checked)
+        found = await source_probes.probe(
+            src.kind, config, input.credential, items=checked, private=domain.private_slack(src)
+        )
     probe = _probe_answer(found, len(checked), _probed_of(src))
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: the source may have been removed, or removed
@@ -2349,7 +2427,16 @@ async def _rotate(
 
 async def _stop_revoked_clock(src: KnowledgeSource) -> None:
     """Clear a running revoked-token clock, under the sources lease the caller holds: a
-    rotation's new credential deletes nothing for the old one's refusals."""
+    rotation's new credential deletes nothing for the old one's refusals. The clock is in
+    the sync state the source's turn writes it to: its namespace row, or a member-access
+    slack source's own row under the namespace's mirror (`slack_sources.state_of`)."""
+    if domain.slack_mirrored(src):
+        from server.knowledge.app import slack_sources  # it imports this module
+
+        state = await slack_sources.state_of(src)
+        if keys := domain.revoked_clock_cleared(domain.json_object(state.get("detail", ""))):
+            await slack_sources.write_own(src, state, keys)
+        return
     state = await _read_state(src)
     if keys := domain.revoked_clock_cleared(domain.json_object(state.get("detail", ""))):
         await _update_state(src, state, keys)
@@ -4027,6 +4114,9 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         # so a recorded one always names a text the caller was shown.
         if response["notice"]:
             subject["notice_sha256"] = sha256_text(response["notice"])
+        if input.kind_options is not None and input.kind_options.audience_attested:
+            # Which statement the person attested, by its hash; the row's time is when.
+            subject["audience_attestation"] = {"sha256": sha256_text(AUDIENCE_ATTESTATION)}
     return subject
 
 

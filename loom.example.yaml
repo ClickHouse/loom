@@ -4079,6 +4079,11 @@ settings:
   # Off does not lift protection while the deployment latch remains set. [restart]
   # knowledge_mirrored_sources_enabled: false
 
+  # Let an admin of a restricted namespace add a slack source that reads private
+  # channels. Off refuses every private-channel option and stops private sources' turns.
+  # [restart]
+  # knowledge_slack_private_channels_enabled: false
+
   # Path to the operator's source worker routes file. Empty disables the worker
   # directory. Ignored, with a startup warning, unless LOOM_STORAGE_AUTHORITY is
   # postgres. [restart]
@@ -6166,9 +6171,10 @@ settings:
   # ~70 s behind a write). [live]
   # memory_search_bm25_live_tail: true
 
-  # Seconds a parked page (a `paging=true` search's tail) stays fetchable before the TTL
-  # merge reclaims it. [live]
-  # memory_search_page_ttl_s: 1800
+  # Seconds a parked page stays readable: a `paging=true` memory search's ranked tail,
+  # or the hits a reply budget cut from a search. A page past it answers `page_expired`.
+  # [live]
+  # search_page_ttl_s: 1800
 
   # Entity-boost candidate shape (server/memory/app/search/ann_entity_boosts.py).
   # loom.entity_vectors holds one row per (entity, memory_key) edge, so the lookup ranks

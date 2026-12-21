@@ -41,7 +41,7 @@ import os
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, Protocol
 
 from clickhouse_connect.driver.external import ExternalData
 
@@ -1721,23 +1721,35 @@ async def sources_with_gap_above(
     ]
 
 
-# The sync states of the org's sources shown to every reader of their namespace
-# (`domain.served`), after a statement's own `not_reserved_sql()` and scope terms. The state
-# of a removed source stays, so the registry's active row is joined in; a mirrored or
-# worker source's and an inactive namespace's are left out. `pg_sources._served` repeats
-# these filters for the Postgres reads: a filter changed here changes there too.
-_SERVED_STATES = f"""
+def _served_states(*, mirrored_slack: bool = False) -> str:
+    """The sync states of the org's sources shown to every reader of their namespace
+    (`domain.served`), after a statement's own `not_reserved_sql()` and scope terms. The
+    state of a removed source stays, so the registry's active row is joined in; a
+    mirrored or worker source's and an inactive namespace's are left out. With
+    `mirrored_slack` also a shared Slack source whose copies sit in the namespace's
+    mirror, whose namespace row holds only codes and a waiting time, never a channel's id
+    or name. `pg_sources._served` repeats these filters for the Postgres reads: a filter
+    changed here changes there too."""
+    access = f"access = '{NAMESPACE_ACCESS}'"
+    if mirrored_slack:
+        access = f"({access} OR (access = '{MIRRORED_ACCESS}' AND source_kind = 'slack'))"
+    return f"""
   AND (namespace, state_key) IN (
       SELECT namespace, concat({{prefix:String}}, name)
       FROM {TABLE} FINAL
       WHERE org = {{org:String}} AND active
-        AND access = '{NAMESPACE_ACCESS}' AND credential_mode = 'shared'
+        AND {access} AND credential_mode = 'shared'
         AND NOT {WORKER_HISTORY}
   )
   AND namespace NOT IN (
       SELECT namespace FROM loom.namespaces FINAL
       WHERE org = {{org:String}} AND active = false
   )"""
+
+
+_SERVED_STATES = _served_states()
+# The notice-waiting read's.
+_WAITING_STATES = _served_states(mirrored_slack=True)
 
 
 # The served sources whose last turn failed, newest failure first, each row with how many
@@ -1762,7 +1774,8 @@ LIMIT {{limit:UInt64}}
 # The served sources whose oldest followed channel waits for its notice since `cutoff` or
 # earlier, the longest waiting first, each row with how many there are. The sync turn and a
 # confirmation keep `follow_pending_oldest` ({id, name, since}, `since` ISO UTC to the
-# second), so text order is time order.
+# second), so text order is time order. A source of private channels keeps `since` alone
+# there (`slack_follow.pending_summary`), so its row answers an empty channel id and name.
 def _notice_waiting_sql(scope: str) -> str:
     return f"""
 SELECT
@@ -1777,7 +1790,7 @@ WHERE org = {{org:String}}
   AND startsWith(state_key, {{prefix:String}})
   AND JSONExtractString(detail, 'follow_pending_oldest', 'since') != ''
   AND JSONExtractString(detail, 'follow_pending_oldest', 'since') <= {{cutoff:String}}
-  AND {not_reserved_sql()}{scope}{_SERVED_STATES}
+  AND {not_reserved_sql()}{scope}{_WAITING_STATES}
 ORDER BY waiting_since, namespace, source_name
 LIMIT {{limit:UInt64}}
 """
@@ -1843,6 +1856,64 @@ def _pg_readable(scope: str, scope_params: dict[str, Any]) -> dict[str, Any] | N
     if scope_params.keys() != {"col_prefix", "col_readable"}:
         raise ValueError("a served-source read takes collection_clause's scope alone")
     return scope_params
+
+
+class OrgScope(pg.Scope, Protocol):
+    """A caller's org scope over `namespace` (`server.auth.context.OrgScopeFilter`): its
+    ClickHouse filter and parameters, beside the same filter as Postgres terms."""
+
+    @property
+    def where(self) -> str: ...
+
+    @property
+    def params(self) -> Mapping[str, Any]: ...
+
+
+# An org's active sources past a (namespace, name) key, in that order, in the namespaces
+# `scope` admits, but for an inactive namespace's: the sorting key's prefix
+# `(org, namespace, name)`, so a page costs one range read whatever the org's size.
+def _org_page_sql(scope: str) -> str:
+    return f"""
+SELECT {_COLUMNS}
+FROM {TABLE} FINAL
+WHERE org = {{org:String}} AND active
+  AND {not_reserved_sql()}{scope}
+  AND namespace NOT IN (
+      SELECT namespace FROM loom.namespaces FINAL
+      WHERE org = {{org:String}} AND active = false
+  )
+  AND (namespace, name) > ({{after_ns:String}}, {{after_name:String}})
+ORDER BY namespace, name
+LIMIT {{limit:UInt32}}
+"""
+
+
+async def org_sources_page(
+    org: str,
+    scope: OrgScope,
+    after: tuple[str, str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[KnowledgeSource]:
+    """A page of the org's active sources in the namespaces `scope` admits (a
+    `resolve_org_scope` filter on `namespace`), `limit` at most, ordered by (namespace,
+    name) after `after`; ("", "") starts at the first. Every mirror is out of every scope;
+    an inactive namespace's sources are left out."""
+    if pg.enabled():
+        rows = await pg_sources.org_page(org, scope, after, limit=limit)
+        return [_source(r) for r in rows]
+    found = await (ch or _default_client()).query_all(
+        _org_page_sql(scope.where),
+        params={
+            **scope.params,
+            "org": org,
+            "after_ns": after[0],
+            "after_name": after[1],
+            "limit": limit,
+        },
+    )
+    return [_source(r) for r in found]
 
 
 async def notice_waiting_sources(

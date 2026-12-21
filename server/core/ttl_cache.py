@@ -196,6 +196,8 @@ CACHE_NAMES = frozenset(
         "knowledge.query_history_breakers",
         "knowledge.repo_docs",
         "knowledge.screen_fleet",
+        "knowledge.slack_member_directories",
+        "knowledge.slack_member_identities",
         "knowledge.slack_people",
         "knowledge.unread_rate_budgets",
         "knowledge.worker_screen_policy",

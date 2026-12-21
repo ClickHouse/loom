@@ -3,7 +3,7 @@ import { flushView, installVitals, startView } from "./lib/vitals";
 import { ReloadBar } from "./components/ReloadBar";
 import { sharedMine, sharedHealth } from "./lib/sharedReads";
 import { SkeletonCard } from "./components/Skeleton";
-import { Loading, LoadingSkeleton } from "./components/ui";
+import { Loading, LoadingSkeleton } from "./components/ui/Loading";
 import {
   getSavedNamespace,
   authOffWhoami,
