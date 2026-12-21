@@ -4681,25 +4681,28 @@ async def test_a_late_batch_leaves_a_file_a_later_build_compiled_to_no_rows(
 
 
 @pytest.mark.asyncio
-async def test_a_late_batch_leaves_a_file_whose_last_row_a_later_build_moved_away(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("kept", [False, True], ids=["last-row", "one-row"])
+async def test_a_late_batch_leaves_a_file_a_row_of_which_a_later_build_moved_away(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kept: bool
 ) -> None:
     """`web/old.ts` defines `moved` at `base`, `a` replaces it with `transient` and `b`
-    leaves the file with no declaration and defines `moved` in `web/new.ts`. The batch of
-    `b`, built from `a`, applies first: the file held a row, and its last row moved to
-    another file, which a merge of the table can leave as the key's only row. The build
-    is kept as `b`'s all the same, and the late batch of `a`, after the merge, leaves the
-    file, with no rows, marked stale at `a`: written, `transient` would read as the newest
+    defines `moved` in `web/new.ts` instead, leaving the old file with no declaration, or
+    with `stay`, which it held all along. The batch of `b`, built from `a`, applies first:
+    the old file's row of `moved` went to another file, which a merge of the table can
+    leave as the key's only row, so the retirement is no record of `b`. The build is kept
+    as `b`'s all the same, recorded where the file holds no row and its unchanged row
+    written again at `b` where it holds one, and the late batch of `a`, after the merge,
+    leaves the file, marked stale at `a`: written, `transient` would read as the newest
     build's."""
     old, new = "web/old.ts", "web/new.ts"
     root = tmp_path / "mirror"
-    moved = "export function moved() {}\n"
+    moved, stay = "export function moved() {}\n", "export function stay() {}\n" if kept else ""
     c = _commits(
         root,
         [
-            ("base", {TS: "f()\n", old: moved}),
-            ("a", {old: "export function transient() {}\n"}),
-            ("b", {old: "// moved out\n", new: moved}),
+            ("base", {TS: "f()\n", old: moved + stay}),
+            ("a", {old: "export function transient() {}\n" + stay}),
+            ("b", {old: "// moved out\n" + stay, new: moved}),
         ],
     )
     org, ns = unique_org("scip-ts-moved-out"), "code-ts-moved-out"
@@ -4708,18 +4711,20 @@ async def test_a_late_batch_leaves_a_file_whose_last_row_a_later_build_moved_awa
     paths = [TS, old, new]
     blobs = {p: _git(root, "rev-parse", f"{c['b']}:{p}") for p in paths}
     _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["b"], blobs)
-    seeded = ScipDelta(
-        commit=c["base"], files=[_symbol_file(TS, "app.f"), _symbol_file(old, "moved")]
-    )
+    held = [ScipSymbol(qualified_name="stay", line_start=3, line_end=4)] if kept else []
+
+    def old_file(*names: str) -> ScipFile:
+        defined = [ScipSymbol(qualified_name=n, line_start=1, line_end=2) for n in names]
+        return ScipFile(path=old, symbols=[*defined, *held])
+
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(TS, "app.f"), old_file("moved")])
     await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 150)
-    built = ScipDelta(
-        commit=c["b"], base=c["a"], files=[ScipFile(path=old), _symbol_file(new, "moved")]
-    )
+    built = ScipDelta(commit=c["b"], base=c["a"], files=[old_file(), _symbol_file(new, "moved")])
     await _stage_and_apply(repo, org, ns, monkeypatch, built, 120)
     ch_client.command("OPTIMIZE TABLE loom.code_symbols FINAL")
-    taken = ScipDelta(commit=c["a"], base=c["base"], files=[_symbol_file(old, "transient")])
+    taken = ScipDelta(commit=c["a"], base=c["base"], files=[old_file("transient")])
     await _stage_and_apply(repo, org, ns, monkeypatch, taken, 60)
-    assert await _names(repo, org, ns, old) == set()
+    assert await _names(repo, org, ns, old) == ({"stay"} if kept else set())
     assert await _names(repo, org, ns, new) == {"moved"}
     assert old in await repo.scip_stale_marks(org, ns, "typescript", value=c["a"])
 

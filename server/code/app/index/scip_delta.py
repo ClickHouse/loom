@@ -477,18 +477,18 @@ async def _written_past(
     whose rows a late delta of `commit` leaves (`apply_delta`'s `late`). A build wrote a
     path when the newest version of one of its compiler rows is the build's
     (`scip_row_commits`): a retirement, as one that only retired an edge leaves no live
-    row of its commit, and the row a build that found the file's rows unchanged writes
-    again (`_apply_file`) count. It also wrote it when the newest version of the key of a
-    symbol the path's document holds is the build's, at any path (`scip_key_commits`): the
-    key holds no path, so a build that moved the symbol to another file wrote the row the
-    document would replace. A row of a commit `later` does not contain, as a retirement
-    at a commit a push rewrote away, is no build the watermark stood for. A build that
+    row of its commit, and the row a build that found the file's rows unchanged, but for
+    symbols it retired, writes again (`_apply_file`) count. It also wrote it when the
+    newest version of the key of a symbol the path's document holds is the build's, at any
+    path (`scip_key_commits`): the key holds no path, so a build that moved the symbol to
+    another file wrote the row the document would replace. A row of a commit `later` does
+    not contain, as a retirement at a commit a push rewrote away, is no build the
+    watermark stood for. A build that
     deleted the path, or compiled it to a document with no symbol or edge (`_rowless`),
     wrote it too (`SCIP_DROPPED_PREFIX`), as one whose config stopped naming the file
     does, though its last row moved to another file. Raises where no mirror here holds
-    `commit`, which
-    `watermark_past` read: the batch fails, its files marked; `OrderUnread` where a read of
-    the mirror fails, and the batch waits."""
+    `commit`, which `watermark_past` read: the batch fails, its files marked;
+    `OrderUnread` where a read of the mirror fails, and the batch waits."""
     from server.code.app.index import gitrepo
 
     if not files:
@@ -1911,12 +1911,12 @@ async def _with_rows_to_retire(
 
 
 def _rowless(files: list[ScipFile]) -> set[str]:
-    """The paths of `files` an apply leaves with no row of the build: each deleted one, and
-    each whose document holds no symbol or edge once its held edges are settled
-    (`_settle_held_edges`), whether or not the file held rows. A retirement is no record
-    of the build where the file's last row moved to another file: a merge of the table
-    can leave that file's row as the key's only one."""
-    return {f.path for f in files if f.deleted or not (f.symbols or f.edges or f.held_edges)}
+    """The paths of `files`, as an apply left them, their held edges settled
+    (`_settle_held_edges`), that hold no row of the build: each deleted one, and each whose
+    document holds no symbol or edge, whether or not the file held rows. A retirement is
+    no record of the build where the file's last row moved to another file: a merge of
+    the table can leave that file's row as the key's only one."""
+    return {f.path for f in files if f.deleted or not (f.symbols or f.edges)}
 
 
 async def _apply_files(
@@ -1930,8 +1930,8 @@ async def _apply_files(
     restamp: bool = True,
 ) -> None:
     """One round of files: one read and insert per table where the store has the round
-    reads, else file by file. With `restamp`, a file whose rows are all unchanged writes
-    one of them again at `commit` (`_apply_file`)."""
+    reads, else file by file. With `restamp`, a file whose rows are all unchanged, but
+    for symbols it retires, writes one of them again at `commit` (`_apply_file`)."""
     # A pass that lost its workers' lease writes no further round.
     pass_context.check_stop()
     await _settle_held_edges(repo, org, ns, files, stats)
@@ -2083,7 +2083,8 @@ async def _apply_file(
     """One file's key-diff. Alone it reads its own live rows and inserts;
     inside a round (`_apply_round`) the live rows and chunk spans come in
     and the rows go to `sink` for the round's insert. With `restamp`, a file whose rows
-    are all unchanged writes one of them again at `commit`."""
+    are all unchanged, but for symbols it retires, writes one of them again at
+    `commit`."""
     # ---- symbols ---------------------------------------------------------
     if existing is None:
         existing = await repo.live_symbols_for_path(org, ns, f.path, "scip")
@@ -2134,11 +2135,13 @@ async def _apply_file(
         fn_symbol_spans=fn_symbol_spans,
     )
     at_commit = edge_at_commit or any(sha_text(r.get("indexed_commit")) == commit for r in existing)
-    if restamp and not (sym_rows or tombstones or edge_rows or at_commit):
+    if restamp and not (sym_rows or edge_rows or at_commit):
         # A file the build found unchanged gets one of its rows again at the build's commit,
         # unless one holds it already: a late delta of an older commit then reads the file as
         # this build's (`_written_past`), and its answers, which may differ, do not replace
-        # this one's.
+        # this one's. A symbol's retirement is no such row: its key holds no path, so where
+        # the build moved the symbol to another file, a merge keeps that file's row of the
+        # key in its place.
         if kept is not None:
             sym_rows.append(_symbol_row(org, ns, commit, f.path, *kept))
         elif kept_edge is not None:

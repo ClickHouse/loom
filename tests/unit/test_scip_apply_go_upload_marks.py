@@ -665,14 +665,22 @@ async def test_a_manifest_check_compares_a_shared_set_with_the_manifests_ahead_o
             taken.append("&")
             return super().__and__(other)
 
+        def intersection(self, *others: Any) -> frozenset[str]:
+            taken.append("intersection")
+            return super().intersection(*others)
+
     class Ahead(set[str]):
         def isdisjoint(self, other: Any) -> bool:
             taken.append("isdisjoint")
             return super().isdisjoint(other)
 
-        def __rand__(self, other: Any) -> set[str]:
+        def __and__(self, other: Any) -> set[str]:
             taken.append("&")
-            return super().__rand__(other)
+            return super().__and__(other)
+
+        def intersection(self, *others: Any) -> set[str]:
+            taken.append("intersection")
+            return super().intersection(*others)
 
     modules = sorted(f"m{i:04}" for i in range(2048))
     manifests = [f"{m}/go.mod" for m in modules]
