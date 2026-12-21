@@ -3262,7 +3262,7 @@ Attest or revoke, refusing content other than `if_match_sha256` with 409 `PRECON
 | `memory_key` | `str` | `''` | With `namespace` and the writer identity, the row to attest when no `memory_id` is sent. |
 | `revoke` | `bool` | `False` | True clears the attestation instead of making one. |
 | `if_match_sha256` | `str` | `''` | The `content_sha256` `memory.get` or `memory.get_by_id` returned for the content being attested or revoked: another live hash answers 409 `PRECONDITION_FAILED` and writes nothing; '' checks nothing. |
-| `actor` | `str` | `''` | Attester recorded without auth (`human:` / `process:` + subject; '' is `human:you` on a single-user server's own HTTP call), while under auth the token decides. |
+| `actor` | `str` | `''` | Attester recorded without auth (`human:` / `process:` + subject; '' is `human:you` on an HTTP call from the machine that runs a single-user server only that machine reaches), while under auth the token decides. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

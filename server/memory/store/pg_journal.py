@@ -200,13 +200,11 @@ async def prepare() -> None:
 
 
 async def start(*, migrating: bool) -> None:
-    """Ready the journal for this process's commits and claims, each step needing the one
-    before: the partitions ahead (`prepare`), each delivery an older build wrote pointed at
-    a journal copy of its revision (`pg_memory.point_old_deliveries`) and, in a process
-    that migrates, a delivery's `committed_at` made NOT NULL (`require_commit_times`). A
-    server's boot, and `loom migrate`, after which a server may boot without migrating."""
+    """Ready the journal for this process's commits and claims: the partitions ahead
+    (`prepare`) and, in a process that migrates, a delivery's `committed_at` made NOT NULL
+    (`require_commit_times`). A server's boot, and `loom migrate`, after which a server may
+    boot without migrating."""
     await prepare()
-    await pg_memory.point_old_deliveries()
     if migrating:
         await require_commit_times()
 
@@ -427,12 +425,12 @@ def commit_time_steps(required: bool, checked: bool) -> list[str]:
 
 async def require_commit_times() -> bool:
     """Make `memory_deliveries.committed_at` NOT NULL (`commit_time_steps`) once every
-    delivery an older build wrote points at the journal (`pg_memory.point_old_deliveries`):
-    a process that migrates (`start`), under the Postgres migrations' lock, so one does it
-    and the others find it done. Each step waits LOCK_TIMEOUT at most for its lock, so a
-    commit queued behind it waits no longer, and is tried five times; one still refused is
-    left to the next process that migrates, since every writer sets the column. Whether the
-    column is NOT NULL."""
+    delivery an older build wrote points at the journal (migration 137): a process that
+    migrates (`start`), under the Postgres migrations' lock, so one does it and the others
+    find it done. Each step waits LOCK_TIMEOUT at most for its lock, so a commit queued
+    behind it waits no longer, and is tried five times; one still refused is left to the
+    next process that migrates, since every writer sets the column. Whether the column is
+    NOT NULL."""
     import asyncpg
 
     from server.core.schema import pg_migrate

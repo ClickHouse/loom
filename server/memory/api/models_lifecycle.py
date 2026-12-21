@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -16,6 +16,7 @@ from pydantic import (
     model_serializer,
 )
 
+from server.core.content_tag import CONTENT
 from server.core.read_envelope import Coverage
 from server.memory.api.models_common import IdentityName, _Identity
 from server.memory.api.models_kinds import KindStateOptional
@@ -107,7 +108,7 @@ class MemoryDefinitionsListInput(BaseModel):
 
 
 class LostName(BaseModel):
-    name: str  # as the definition writes it
+    name: Annotated[str, CONTENT]  # as the definition writes it
     winner: str  # the key of the definition that holds it
 
 
@@ -117,8 +118,8 @@ class DefinitionEntry(BaseModel):
     # Beyond the ceiling's most recently promoted: its source is not read and the fields
     # below stay empty.
     capped: bool = False
-    term: str | None = None
-    aliases: list[str] = Field(default_factory=list)
+    term: Annotated[str | None, CONTENT] = None
+    aliases: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # None for a capped entry.
     verdict: Literal["governed", "lapsed"] | None = None
     # Why a lapsed definition lapsed (docs/concepts/identities-and-namespaces.md).
@@ -181,8 +182,9 @@ class DefinitionClaim(BaseModel):
     version: int
     # The hash memory.promote takes as `approved_sha256`.
     content_sha256: str
-    term: str  # as the definition writes it
-    aliases: list[str] = Field(default_factory=list)  # as the definition writes them
+    term: Annotated[str, CONTENT]  # as the definition writes it
+    # as the definition writes them
+    aliases: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # The definition's `body`; None when it is not a string, and the definition is then
     # compared by its whole value.
     body: str | None = None
@@ -192,7 +194,7 @@ class DefinitionClaim(BaseModel):
     # as written, trimmed; a blank one is left out. Two definitions are told apart by
     # teams, products or periods that do not overlap, never by the note. Empty when it
     # declares none, and when `applies_to_invalid` is true.
-    applies_to: dict[str, str] = Field(default_factory=dict)
+    applies_to: Annotated[dict[str, str], CONTENT] = Field(default_factory=dict)
     # True when the definition's `applies_to` is not one the read accepts: it then
     # declares nothing and separates the definition from no other.
     applies_to_invalid: bool = False
@@ -220,7 +222,7 @@ class DefinitionException(BaseModel):
     allowed_at: datetime
     # The actor of the token that recorded it.
     allowed_by: str
-    reason: str
+    reason: Annotated[str, CONTENT]
     # True while both definitions read as they did when the decision was recorded. False
     # once either was edited: the decision then allows nothing, and the pair is decided
     # again.
@@ -237,7 +239,7 @@ class DefinitionConfirmation(BaseModel):
     confirmed_at: datetime
     # The actor of the token that recorded it.
     confirmed_by: str
-    reason: str
+    reason: Annotated[str, CONTENT]
     # True while both definitions read as they did when the disagreement was confirmed.
     # False once either was edited: the confirmation then counts for nothing, and the
     # pair is looked at again.
@@ -247,7 +249,7 @@ class DefinitionConfirmation(BaseModel):
 class DefinitionDispute(BaseModel):
     # Every name (folded, sorted) exactly these definitions hold. A name is in at most one
     # dispute, so any of them is what `term` takes.
-    names: list[str]
+    names: Annotated[list[str], CONTENT]
     # Two or more, by key; the order prefers none.
     claims: list[DefinitionClaim]
     # `alternatives` when every two claims whose texts differ both declare a `team` or a
@@ -286,7 +288,7 @@ class MemoryDefinitionsDisputesOutput(BaseModel):
     # Folded names two or more compared definitions hold whose text was not read (the
     # request's text bound); a call with `term` set to one reads it when its definitions
     # fit the bound.
-    unread_names: list[str] = Field(default_factory=list)
+    unread_names: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # True when the correction requests could not be read: every claim's `reports` is
     # then empty whatever is filed, and the disputes are served as they are.
     reports_unread: bool = False
@@ -458,7 +460,7 @@ class MemoryEvidenceItem(BaseModel):
     char_start: int = 0
     char_end: int = 0
     # The supporting substring when the link carries a span.
-    span: str = ""
+    span: Annotated[str, CONTENT] = ""
     # The recorded conversation the turn is in, when the caller can open it; "" otherwise.
     thread_id: str = ""
     # The turn's message id in that conversation while the message is live; "" otherwise.
@@ -503,11 +505,11 @@ class MemoryProvenanceLink(BaseModel):
     direction: str  # "out" = this → other; "in" = other → this
     memory_key: str  # the other endpoint
     relation: str = ""
-    label: str = ""
+    label: Annotated[str, CONTENT] = ""
     # The edge's justification as written; '' / [] / 1.0 when the author gave
     # none.
-    explanation: str = ""
-    evidence: list[str] = Field(default_factory=list)
+    explanation: Annotated[str, CONTENT] = ""
+    evidence: Annotated[list[str], CONTENT] = Field(default_factory=list)
     confidence: float = 1.0
     author: str = ""
     run_id: str = ""
@@ -536,7 +538,7 @@ class MemoryProvenanceOutput(BaseModel):
     thread_exists: bool = False
     # The live thread's title; empty when the thread is not live for the caller or is
     # untitled.
-    thread_title: str = ""
+    thread_title: Annotated[str, CONTENT] = ""
     agent: str = ""
     session_id: str = ""
     run_id: str = ""

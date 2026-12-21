@@ -1127,7 +1127,8 @@ definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
 the memories resting on a memory that changed since
 ([below](#changed-upstreams-in-the-worklist)), the `stale_section` kind the
 document sections that may be stale ([below](#stale-document-sections-in-the-worklist)),
-the `report`
+the `stale_term` kind the team vocabulary terms whose code changed
+([below](#possibly-stale-terms-in-the-worklist)), the `report`
 kind the open [problem reports](../architecture/knowledge-reports.md)
 ([below](#reports-in-the-worklist)), the `curator_draft` kind the answers the curator
 drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
@@ -1147,7 +1148,8 @@ pending [link and kind suggestions](memory/link-suggestions.md) that a writer ac
 rejects with `memory.suggestion_decide`
 ([below](#link-suggestions-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
-changed evidence, changed upstreams, stale document sections, reports, stale
+changed evidence, changed upstreams, stale document sections, possibly stale terms,
+reports, stale
 verifications, reviews, meeting and chat decisions,
 proposals, link suggestions, duplicates, learnings, drafted answers, skill drafts,
 document drafts, suite drafts, channels waiting for their notice, questions, then
@@ -1196,8 +1198,8 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
-`report`, `duplicate`, `curator_draft`, `suite_draft` and `channel_pending_notice`, which
-are listed to an admin.
+`stale_term`, `report`, `duplicate`, `curator_draft`, `suite_draft` and
+`channel_pending_notice`, which are listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit
 and read scope (two under the Postgres memory authority, where a call that waited for
@@ -1501,6 +1503,23 @@ the sections publishing it clears, which the writer leaves to the draft
 ([reviewing drafts](./living-documents.md#reviewing-drafts)). It is null to a viewer and
 when the drafts could not be read, which the answer's `degraded` names as
 `open_drafts_unread`.
+
+#### Possibly stale terms in the worklist
+
+The `stale_term` kind lists the namespace's accepted
+[team vocabulary](team-vocabulary.md#when-the-code-changes) terms with a code ref that
+reads renamed, changed or missing, to its admins, every admin answered the same, the
+oldest flag first. Each one is an entry: its `target_kind` is `ontology`, its
+`target_key` and `ref` are `<kind>/<name>`, `state` the worst state of its stale refs
+(`missing`, then `changed`, then `renamed`), `label` the term's name, and
+`waiting_since` when its first stale ref took its state. An entry names no repository,
+path or symbol; `namespace.list_ontology` serves those to a reader of the repository.
+Only the rows of a ref the accepted term still stores are counted, so a term retired or
+a ref removed leaves the list at once. The count stops at 1,000 and is then `capped`. An
+admin settles a term by confirming it with `namespace.confirm_ontology` after reading
+the change, or by editing its refs with `namespace.register_ontology`. `loom worklist`
+names `loom ontology show` to read one, and `loom ontology stale` lists them all with
+the command that confirms each.
 
 #### Reports in the worklist
 
@@ -1954,7 +1973,11 @@ or an admin of the namespace, the operator extraction policy in force, and draft
 to the settings that create its memories. It reads the whole namespace, not one user,
 agent or session (`memory.inspect` shows one), and applies nothing. It calls no model,
 except for the entity types an admin asks for ([ontology drafts](#ontology-drafts)), and
-`model_used` says when it did. Each proposal names:
+`model_used` says when it did. `sources` says where the drafts come from: `memories` (the
+default), every draft below, and `code`, entity types from the domain types in the code
+index of the namespace's repositories ([drafts from code](#drafts-from-code)). With
+`["code"]` alone, the audit and every read of the namespace's rows are skipped. Each
+proposal names:
 
 - **`target`**: the setting it changes. `extraction_instructions.request` (the
   instructions a `memory.set_from_messages` request sends; no user, agent or session
@@ -1975,9 +1998,10 @@ except for the entity types an admin asks for ([ontology drafts](#ontology-draft
   none of them flagged, or the tagged rows another category already holds; null when that
   count could not be read, and for a guide, which changes no stored row).
 - **`affected_agents`**: the writers the change shapes, at most 20, with
-  `affected_agents_total`: for extraction instructions, the agents whose rows extraction
-  wrote; for a category or the guide, every agent that wrote live rows;
-  `affected_agents_total` is null when the namespace's writers could not be read.
+  `affected_agents_total`: for extraction instructions and an ontology draft, the agents
+  whose rows extraction wrote; for a category or the guide, every agent that wrote live
+  rows; `affected_agents_total` is null when the namespace's writers were not read: their
+  read failed, or `sources` is `["code"]` alone.
 - **`effect`** (`future`) and **`historical`**: a setting shapes the memories written
   after it changes; reworking stored rows (`memory.move`, `memory.assign_category`) is a
   separate action with its own approval.
@@ -2063,7 +2087,15 @@ and writes nothing either.
 From a terminal, `loom namespace tune <namespace>` prints one line a draft and writes
 nothing, `--out <file>` keeps the drafts with the values they were read with, and
 `loom namespace tune <namespace> --from <file> --only <index>` prints the chosen drafts
-and with `--apply` sends their ids, never a text.
+and with `--apply` sends the guide and category drafts' ids, never a text. `--only` takes
+a list of indexes and ranges (`--only 3,5,10-24`) and is repeated for more. An ontology
+draft is chosen only by `--only`, so the default set stays the guide and category drafts:
+with `--apply` each chosen one is one `namespace.register_ontology` with the draft's
+`apply` arguments, which accepts it, or with `--reject` its `reject` arguments, and the
+command prints `registered customer (accepted)` or `rejected customer` per draft, or the
+refusal. With `--from`, `--json` prints
+`{"tune_apply": …, "register_ontology": [...]}`: the bodies a dry run would send, or the
+answers once sent.
 
 ### Ontology drafts
 
@@ -2086,8 +2118,12 @@ stops at 5,000,000 rows read: where one row in ten states a triple, the type sam
 section is named in `skipped` as past a row cap. Once a namespace accepts any verb,
 extraction answers its writers with an `ontology_warnings` entry for each verb it uses
 that is not accepted. The built-in assistant's `namespace.tune` call drafts no ontology
-entries; the tune card's own read drafts them, shows each with Accept and Reject, and asks
-for entity type drafts when an admin presses its **Draft entity types**.
+entries and reads no code; the tune card's own read drafts them, shows each with Accept,
+Reject and a tick box for Accept selected and Reject selected, asks for entity type drafts
+when an admin presses its **Draft entity types**, and for [drafts from
+code](#drafts-from-code) when one presses **Draft from code**. A reject, of one draft or
+many, is held while its Undo notice shows and sent when the notice leaves, before the card
+is read again, when the card closes, or as the page goes; Undo sends nothing.
 
 - **Relation verbs**, with no model: each relation the triples of at least `min_rows`
   rows state, across at least `min_rows` distinct subject and object pairs, most rows
@@ -2140,7 +2176,9 @@ for entity type drafts when an admin presses its **Draft entity types**.
   timeout each draft nothing and are listed in `skipped` under `ontology.entity_types`.
 
 A draft's `apply` is `namespace.register_ontology` with `status: "accepted"` and its
-`reject` the same write with `status: "tombstoned"`, both an admin's. Accepting a verb
+`reject` the same write with `status: "tombstoned"`, both an admin's and both with the
+drafted description, so a rejected draft restored from Settings → Structure comes back as
+it was drafted. Accepting a verb
 draft is refused with 422 `relations_max` once the namespace holds
 `knowledge_relations_max` live relation verbs; rejecting one is not. Either write of a
 verb replaces the entry's status, description and cardinality, keeps the relation fields
@@ -2148,6 +2186,53 @@ stored for the name, and is refused with 422 `relation_unreadable` when this ser
 cannot read them ([relation registry](../architecture/links.md#relation-registry)).
 Accepting changes no stored row; memories written after it are extracted with the new
 entry. `namespace.tune_apply` answers `not_applicable` for these drafts.
+
+### Drafts from code
+
+With `"code"` in `sources`, `namespace.tune` drafts entity types from the code index, with
+no model call: a table, view or model, any type a schema file (SQL, proto, Thrift,
+GraphQL, Prisma) defines, and a struct or record qualify as they are, and a class, enum,
+type or interface once 5 definitions outside tests use it, since most classes are
+machinery, not domain terms. Definitions in tests, fixtures, vendored, generated and build
+paths, and infrastructure names (`…Config`, `…Client`, `…Error`, `Base…`, a leading `_`),
+are left out. Each definition drafts its name folded as vocabulary names compare
+([team vocabulary](team-vocabulary.md#finding-a-term-by-name)): a `customers` table, a
+`Customer` Prisma model and a `Customer` message all draft `customer`, one draft whose
+members, at most 8 and at most 2 from one file, become its code refs. Drafts are ranked by
+their best member, schema types first and more used types higher, and the order is the
+same on every read. A `.sql` file's tables are in the index only with
+`LOOM_CODE_SQL_STATEMENT_RECORDS` on ([code index](code-index/overview.md)).
+
+- **Repositories.** The namespace's own repository, the document repository of its anchor
+  rules and the repositories its terms' refs point at, those the caller can read, at most
+  8; `code_repos` (at most 8, each as `--repo` takes it) names others instead.
+- **Names.** A name the namespace holds at any status, of any kind, as a name or an alias,
+  is never drafted, and neither is a name a draft from memories holds in the same answer:
+  the two share their ids. An Accept of a pending name would replace the description and
+  refs an admin gave it.
+- **Count.** At most `max_code_proposals` drafts (default 20, at most 50). A repository's
+  first 20000 candidate types are read, schema types first; past that, `skipped` says so.
+  The candidates are read without merging each definition's versions, so one can be
+  listed from an older version; then each draft's members are read again by key, and a
+  member that is gone or no longer qualifies leaves its draft, so twice
+  `max_code_proposals` drafts are read again and the first left are drafted.
+- **A draft.** Its `proposed` is the name and its `current` is empty, as for a draft from
+  memories; `apply.args` carry the description (the first sentence of the first member's
+  doc comment, printable ASCII, at most 160 characters) and `code_refs` in id form, so
+  each ref names the repository it was drafted from. `evidence.code_symbols` lists the
+  members (repository, path, qualified name, kind and uses), `evidence.supporting_count`
+  counts them, and `evidence.code_only` is true for a common-word name (`order`), which
+  a prompt names to agents only as code. Its `reject` registers the name tombstoned with
+  the same description and refs. `affected_agents` names extraction's writers when
+  `sources` holds `"memories"` too; with code alone, which reads no memory row, it is
+  empty and `affected_agents_total` is null.
+
+Each cause of drafting nothing, or less, is a `skipped` line starting `code:` and a
+`code_skipped` entry: `rollout_incomplete` (a replica cannot store code refs yet),
+`no_repository`, `repository_unknown` (a `code_repos` entry names no repository you can
+read), `not_indexed`, `all_taken` (every name the code suggests is registered) and
+`none_qualify`. A repository whose read fails is named in `skipped` as `code.<repo>` and
+the others still draft. A server a release behind names `sources` in `ignored_args`.
 
 ### Document drafts
 

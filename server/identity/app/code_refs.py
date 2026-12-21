@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, TypedDict
 
 from server.auth import machines
 from server.code.app import memory_links
@@ -20,9 +20,10 @@ from server.code.app.repo_scope import (
     namespace_repo_tag,
     readable_repository,
     repositories_by_id,
+    stored_repository,
 )
 from server.code.app.repos import repo_slug
-from server.code.domain.anchor import bare_name, names_symbol
+from server.code.domain.anchor import Definition, bare_name, names_symbol
 from server.code.domain.declaration import CONTAINER_KINDS
 from server.code.domain.index.remote import (
     entry_host_owner_name,
@@ -41,7 +42,7 @@ from server.identity.domain.code_refs import (
     split_stored,
     stored_ref,
 )
-from server.identity.domain.vocabulary import VOCABULARY_MIGRATION
+from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from server.identity.store import ontology as store
 
 # not settings: how many names a refusal lists, out of how many a file's read holds
@@ -116,10 +117,12 @@ class ResolvedRef:
 
 
 async def code_refs_writable() -> bool:
-    """Whether a code ref may be stored: every live replica runs `VOCABULARY_MIGRATION`,
-    read at most once per `machines.FLEET_CACHE_S` per process. Every writer of refs asks
-    this gate, so the migrations refs need are listed in one place."""
-    return await machines.fleet_at_cached(VOCABULARY_MIGRATION)
+    """Whether a code ref may be stored: every live replica runs the vocabulary columns'
+    migration and the refs table's (`CODE_REFS_MIGRATION`), so no build writes an entry's
+    refs without the rows that follow them; read at most once per `machines.FLEET_CACHE_S`
+    per process. Every writer of refs asks this gate, so the migrations refs need are
+    listed in one place."""
+    return await machines.fleet_at_cached(max(VOCABULARY_MIGRATION, CODE_REFS_MIGRATION))
 
 
 async def require_code_refs_writable() -> None:
@@ -217,17 +220,7 @@ async def _resolve(
         raise refused("ref_path_missing", repo=repo.name, head=head[:12])
     if not parsed.symbol:
         return ref.resolved("", def_kind="file", head=head)
-    found = await memory_links.indexed_file_definitions(
-        org,
-        repo.code_namespace,
-        parsed.path,
-        names=[bare_name(parsed.symbol)],
-        qualified_names=[parsed.symbol],
-    )
-    # The exact qualified name first, else every definition the symbol is a suffix of.
-    named = [(d, s) for d, s in found if d.qualified_name == parsed.symbol] or [
-        (d, s) for d, s in found if names_symbol(parsed.symbol, d.qualified_name, d.path)
-    ]
+    named = await _named(org, repo.code_namespace, parsed.path, parsed.symbol)
     if len(named) > 1:
         names = [d.qualified_name for d, _ in named]
         raise refused("ref_symbol_ambiguous", n=len(names), names=names[:_LISTED])
@@ -239,13 +232,59 @@ async def _resolve(
         closest = sorted(defined, key=lambda n: (_edits(written, n), n))[:_LISTED]
         raise refused("ref_symbol_missing", repo=repo.name, names=closest)
     [(definition, signature)] = named
-    return ref.resolved(
-        definition.qualified_name,
-        symbol_kind=definition.kind,
-        def_kind="container" if definition.kind in CONTAINER_KINDS else "leaf",
-        head=head,
-        signature=signature,
+    return ref.resolved(definition.qualified_name, head=head, **_found(definition, signature))
+
+
+async def resolve_stored(org: str, stored: str) -> ResolvedRef | None:
+    """A stored ref resolved in the index with no caller: the system path of the reconcile
+    and of a register's refs that were not resolved in its request (kept, hidden, or
+    another register's). Its repository comes from `stored_repository`, whose answer is
+    written into a row and returned to no one. None when the repository is no longer
+    configured or has no indexed head: no row is written, and the reconcile tries again.
+    A place the index no longer holds still answers, with no symbol kind, so its pending
+    row's baseline settles it unresolved, or missing for a file. RegistryUnread
+    propagates."""
+    repo_id, path, symbol = split_stored(stored)
+    repo = stored_repository(org, repo_id)
+    if repo is None:
+        return None
+    head = await memory_links.indexed_head(org, repo.code_namespace)
+    if not head:
+        return None
+    ref = _Place(repo, ParsedRef(repo=f"repo:{repo_id}", path=path, symbol=symbol))
+    if not symbol:
+        return ref.resolved("", def_kind="file", head=head)
+    present = path in await memory_links.present_paths(org, repo.code_namespace, [path])
+    named = await _named(org, repo.code_namespace, path, symbol) if present else []
+    if len(named) != 1:
+        return ref.resolved(symbol, def_kind="leaf", head=head)
+    [(definition, signature)] = named
+    return ref.resolved(definition.qualified_name, head=head, **_found(definition, signature))
+
+
+async def _named(org: str, cns: str, path: str, symbol: str) -> list[tuple[Definition, str]]:
+    """The indexed definitions `symbol` names in `path`, each with its signature: the
+    exact qualified name first, else every definition the symbol is a suffix of."""
+    found = await memory_links.indexed_file_definitions(
+        org, cns, path, names=[bare_name(symbol)], qualified_names=[symbol]
     )
+    return [(d, s) for d, s in found if d.qualified_name == symbol] or [
+        (d, s) for d, s in found if names_symbol(symbol, d.qualified_name, d.path)
+    ]
+
+
+class _Found(TypedDict):
+    symbol_kind: str
+    def_kind: str
+    signature: str
+
+
+def _found(d: Definition, signature: str) -> _Found:
+    return {
+        "symbol_kind": d.kind,
+        "def_kind": "container" if d.kind in CONTAINER_KINDS else "leaf",
+        "signature": signature,
+    }
 
 
 @dataclass(frozen=True, slots=True)

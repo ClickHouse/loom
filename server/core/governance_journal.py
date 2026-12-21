@@ -134,7 +134,6 @@ _MEMORY = frozenset(
         "loom.memory_embeddings",
         "loom.memory_vectors",
         "pg:loom.memory_current",
-        "pg:loom.memory_revisions",
     }
 )
 # A memory's delete retires what it derived too: a procedure's run ledger.
@@ -173,14 +172,13 @@ _DATASETS = frozenset({"loom.datasets", "loom.dataset_rows", "pg:loom.knowledge_
 _DOCUMENT_REMOVAL = _DOCUMENTS | _DATASETS
 _SOURCES = _DOCUMENT_REMOVAL | {"loom.knowledge_sources", "loom.knowledge_source_listings"}
 _EVERY = frozenset({ALL})
-# The Postgres tables an authority migration's pre-copy holds of a scope
-# (`authority_copy.SCOPE_TABLES`).
+# The Postgres tables an authority migration's pre-copy holds a scope's content in
+# (`authority_copy.SCOPE_TABLES`); its journal floor (`SUMMARY_TABLES`) holds none.
 _AUTHORITY_COPY = frozenset(
     {
         "pg:loom.knowledge_datasets",
         "pg:loom.knowledge_heads",
         "pg:loom.memory_current",
-        "pg:loom.memory_revisions",
     }
 )
 
@@ -449,9 +447,8 @@ _PATHS: dict[str, PathRule] = {
         _AUTHORITY_COPY,
         "cli",
         reason=(
-            "replaces a scope's Postgres memory and document heads, revisions and datasets "
-            "with the copy ClickHouse holds, which serves in their place, run by the "
-            "authority mover"
+            "replaces a scope's Postgres memory and document heads and datasets with the "
+            "copy ClickHouse holds, which serves in their place, run by the authority mover"
         ),
     ),
     "instance.import": PathRule(
@@ -729,8 +726,15 @@ def outbox_store() -> Literal["clickhouse", "postgres"] | None:
     return pg.authority()
 
 
+# A lone surrogate (half a UTF-16 pair, as in a token subject) has no UTF-8 form.
+_LONE_SURROGATE: Final = re.compile("[\ud800-\udfff]")
+
+
 def _dumps(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    """`value` as JSON text: sorted keys, no spaces, UTF-8. A lone surrogate is written as
+    its JSON escape, as a control character is, and reads back as itself."""
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return _LONE_SURROGATE.sub(lambda m: f"\\u{ord(m[0]):04x}", text)
 
 
 def canonical(body: Mapping[str, Any]) -> str:
@@ -785,9 +789,9 @@ def text_field(key: str, value: str) -> dict[str, Any]:
     """A free-text value of a body (an erasure's scope, a blacklist pattern): `{key: value}`,
     or for one over TEXT_RECORD_MAX bytes as JSON, its SHA-256 and length in characters
     under `<key>_sha256` and `<key>_length`. JSON, since a control character takes six."""
-    if len(json.dumps(value, ensure_ascii=False).encode()) <= TEXT_RECORD_MAX:
+    if len(_dumps(value).encode()) <= TEXT_RECORD_MAX:
         return {key: value}
-    digest = hashlib.sha256(value.encode()).hexdigest()
+    digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
     return {f"{key}_sha256": digest, f"{key}_length": len(value)}
 
 
@@ -1276,7 +1280,7 @@ async def governed_write[T](
     (which records nothing), is counted with the guard's bypasses; under STRICT it raises
     KeyError."""
     for name in fields:
-        if unclassified_fields(table, None, {name: None}) or (table, name) in GOVERNED_FIELDS:
+        if unclassified_fields(table, {name: None}) or (table, name) in GOVERNED_FIELDS:
             _unclassified(table, name)
     restrictive: list[Change] = []
     widening: list[Change] = []
@@ -1289,7 +1293,7 @@ async def governed_write[T](
         restrictive, widening = _changes(table, pairs, actor=_actor(), default=default)
     else:
         for r in rows if sets is None else [sets]:
-            for name in unclassified_fields(table, None, r):
+            for name in unclassified_fields(table, r):
                 _unclassified(table, name)
     with _governing(frozenset({table})):
         if restrictive:

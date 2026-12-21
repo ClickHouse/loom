@@ -234,6 +234,9 @@ export interface OntologyEntry extends Partial<RelationFields> {
   code_refs_declared: string[];
   /** How many refs point into repositories the caller cannot read (never named). */
   code_refs_hidden: number;
+  /** Set by `marked()`, not the server: the listing could not read every repository or
+   *  grant, so the hidden count may hold refs a save would read and, unsent, drop. */
+  code_refs_unread: boolean;
   /** A relation verb followed as a closure. */
   transitive: boolean;
   /** Tombstoned and never accepted: restored as pending, not accepted. */
@@ -253,33 +256,41 @@ function served(e: Partial<OntologyEntry> & Pick<OntologyEntry, "kind" | "name" 
     code_refs: [],
     code_refs_declared: [],
     code_refs_hidden: 0,
+    code_refs_unread: false,
     transitive: false,
     rejected: false,
     ...e,
   };
 }
 
+/** A listing answer's entries, each marked when the answer is degraded and hid some of its
+ *  refs: every read whose terms the dialog can edit goes through here. */
+function marked(r: { entries: OntologyEntry[]; degraded?: string[] }): OntologyEntry[] {
+  const unread = Boolean(r.degraded?.length);
+  return r.entries.map((e) => served({ ...e, code_refs_unread: unread && Boolean(e.code_refs_hidden) }));
+}
+
 /** Every term at every status, seed relations included, in the server's order (kind, then
  *  name): the view filters by status. */
 export async function listOntology(id: Scope, opts: RequestOpts = {}): Promise<OntologyEntry[]> {
-  const r = await post<{ entries: OntologyEntry[] }>(
+  const r = await post<{ entries: OntologyEntry[]; degraded?: string[] }>(
     "/v1/namespace.list_ontology",
     { ...scope(id), status: null },
     opts.signal,
   );
-  return r.entries.map(served);
+  return marked(r);
 }
 
 /** The terms of every status and kind whose name or alias the server folds as one of
  *  `names` (case, `-`, `_`, spaces, CamelCase and plurals). A server that ignores `names`
  *  would answer every term: that answer throws NotAppliedError instead. */
 export async function listOntologyNames(id: Scope, names: string[], opts: RequestOpts = {}): Promise<OntologyEntry[]> {
-  const r = await post<{ entries: OntologyEntry[]; ignored_args?: string[] }>(
+  const r = await post<{ entries: OntologyEntry[]; degraded?: string[]; ignored_args?: string[] }>(
     "/v1/namespace.list_ontology",
     { ...scope(id), status: null, names },
     opts.signal,
   );
-  return requireApplied("namespace.list_ontology", r, ["names"]).entries.map(served);
+  return marked(requireApplied("namespace.list_ontology", r, ["names"]));
 }
 
 /** What a save changes of a term; a field left out keeps the stored value. */

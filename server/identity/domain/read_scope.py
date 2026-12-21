@@ -520,6 +520,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "namespace.register_category": "registers a category",
     "namespace.list_ontology": "the registered ontology",
     "namespace.register_ontology": "registers an ontology",
+    "namespace.confirm_ontology": "confirms an ontology entry against its code",
     # Writes that answer with what they wrote (ids, versions, counts). Each looks its target
     # row up inside the read scope, so another user's row is absent, and the transport
     # refuses a body naming a user other than the token's pin. Not here: writes to tables

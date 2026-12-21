@@ -48,11 +48,9 @@ pytestmark = pytest.mark.asyncio
 _SEQUENTIAL = {"select_sequential_consistency": 1}
 # The ClickHouse tables one org's memory lives in, the copy a drill restores.
 _CH_TABLES = ("memory", "memory_versions", "memory_embeddings", "erasure_requests")
-# The Postgres tables that hold an org's rows. The journal holds the revisions; the
-# revisions table holds only what an older build wrote.
+# The Postgres tables that hold an org's rows. The journal holds the revisions.
 _PG_TABLES = (
     "scope_generations",
-    "memory_revisions",
     "memory_current",
     "memory_deliveries",
     "memory_journal",

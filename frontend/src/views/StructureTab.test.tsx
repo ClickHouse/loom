@@ -11,6 +11,8 @@ import { must } from "../test/must";
 import { StructureTab } from "./StructureTab";
 
 const listMine = vi.hoisted(() => vi.fn());
+// The card's read stays in flight: what it was asked is what is checked.
+const tuneNamespace = vi.hoisted(() => vi.fn((..._args: unknown[]) => new Promise(() => {})));
 /** A listed term with every field at its default. */
 const term = vi.hoisted(
   () =>
@@ -27,6 +29,7 @@ const term = vi.hoisted(
       code_refs: [],
       code_refs_declared: [],
       code_refs_hidden: 0,
+      code_refs_unread: false,
       transitive: false,
       rejected: false,
       ...extra,
@@ -35,12 +38,20 @@ const term = vi.hoisted(
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   listMine: (org: string) => listMine(org),
+  tuneNamespace: (...args: unknown[]) => tuneNamespace(...args),
 }));
 vi.mock("../lib/sharedReads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/sharedReads")>()),
   sharedCodeRepos: vi.fn(async () => []),
 }));
 vi.mock("../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
+vi.mock("../lib/assistantDock", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/assistantDock")>()),
+  openAssistantSoon: vi.fn(),
+}));
+import { openAssistantSoon, useDock } from "../lib/assistantDock";
+import { useChat } from "./assistant/chatStore";
+import type { Turn } from "./assistant/conversations";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { ApiError } from "../lib/errors";
@@ -111,6 +122,8 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+  useChat.setState({ id: null, namespace: null, turns: [] });
+  useDock.setState({ working: false });
   window.history.replaceState(null, "", "/");
 });
 
@@ -133,6 +146,7 @@ describe("StructureTab", () => {
       ["Accept works_at", admin],
       ["Edit works_at", admin],
       ["Add term", admin],
+      ["Draft from code", admin],
       ["Add category", writer],
     ]) {
       const control = await screen.findByRole("button", { name });
@@ -245,7 +259,11 @@ describe("StructureTab", () => {
     signIn("admin");
     render(<StructureTab />);
     expect(await screen.findByText("No record schema yet. Add one with New schema.")).toBeInTheDocument();
-    expect(await screen.findByText("No term yet. Add a term.")).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        "No term yet. Add a term, or use Draft from code to start from your code's domain types.",
+      ),
+    ).toBeInTheDocument();
     expect(await screen.findByText("No category yet. Add one below.")).toBeInTheDocument();
     cleanup();
     resetNamespaceRoleCache();
@@ -254,6 +272,33 @@ describe("StructureTab", () => {
     expect(await screen.findByText("No record schema yet.")).toBeInTheDocument();
     expect(await screen.findByText("No term yet.")).toBeInTheDocument();
     expect(await screen.findByText("No category yet.")).toBeInTheDocument();
+  });
+
+  it("opens the Assistant on a tune card of code drafts alone, in a conversation about this namespace", async () => {
+    signIn("admin");
+    // A conversation about another namespace gives way to a new one, kept in History.
+    const turn: Turn = { id: "t1", question: "q", answer: "a", state: "done", at: 0 };
+    useChat.setState({ id: "c-other", namespace: "other", turns: [turn] });
+    render(<StructureTab />);
+    const button = await screen.findByRole("button", { name: "Draft from code" });
+    await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+    await userEvent.click(button);
+    await waitFor(() => expect(openAssistantSoon).toHaveBeenCalledTimes(1));
+    const chat = useChat.getState();
+    expect(chat.id).not.toBe("c-other");
+    expect(chat.namespace).toBe("team");
+    expect(chat.turns).toHaveLength(1);
+    expect(chat.turns[0].question).toBe("Which terms does this namespace's code define?");
+    expect(chat.turns[0].card).toMatchObject({ op: "namespace.tune", args: { sources: ["code"] }, busy: true });
+    expect(tuneNamespace).toHaveBeenCalledTimes(1);
+    expect(tuneNamespace.mock.calls[0][1]).toMatchObject({ sources: ["code"] });
+
+    // While an answer comes in no card can join the conversation: the button says so.
+    useDock.setState({ working: true });
+    await waitFor(() => expect(button).toHaveAttribute("aria-disabled", "true"));
+    expect(button).toHaveAccessibleDescription("An answer is still coming in.");
+    await userEvent.click(button);
+    expect(tuneNamespace).toHaveBeenCalledTimes(1);
   });
 
   it("lets a writer add a category", async () => {

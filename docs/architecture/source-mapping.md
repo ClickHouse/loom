@@ -105,16 +105,16 @@ a default out.
 
 `fetch` and `list` both carry `tool`, `definition_sha256`, `arguments` and `result`.
 
-| `fetch` key                                                                             | Meaning                                                              |
-| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `id_path`, `text_path`                                                                  | Required for a JSON result; the id must equal the requested one      |
-| `title_path`, `link_path`, `revision_path`                                              | Optional paths into a JSON result                                    |
-| `tags_path`                                                                             | Optional path to the list of the document's tags in a JSON result    |
-| `access_emails_path`, `access_groups_path`, `access_domains_path`, `access_anyone_path` | Optional paths to the document's access list in a JSON result        |
-| `text_frame` (`start`, `end`)                                                           | In a `text` result, the document is the text between the two markers |
-| `title_regex`                                                                           | In a `text` result, a pattern with one group for the title           |
-| `link_template`                                                                         | A link with `{id}` once, used when no other link is known            |
-| `truncated_marker`                                                                      | Text that marks a result the server cut short                        |
+| `fetch` key                                                                             | Meaning                                                                                            |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `id_path`, `text_path`                                                                  | Required for a JSON result, `text_path` only without `fields`; the id must equal the requested one |
+| `title_path`, `link_path`, `revision_path`                                              | Optional paths into a JSON result                                                                  |
+| `tags_path`                                                                             | Optional path to the list of the document's tags in a JSON result                                  |
+| `access_emails_path`, `access_groups_path`, `access_domains_path`, `access_anyone_path` | Optional paths to the document's access list in a JSON result                                      |
+| `text_frame` (`start`, `end`)                                                           | In a `text` result, the document is the text between the two markers                               |
+| `title_regex`                                                                           | In a `text` result, a pattern with one group for the title                                         |
+| `link_template`                                                                         | A link with `{id}` once, used when no other link is known                                          |
+| `truncated_marker`                                                                      | Text that marks a result the server cut short                                                      |
 
 `truncated_marker` is searched in the result's text block as the server wrote it. In a
 `structured` result it is searched in the canonical JSON of the structured content:
@@ -195,6 +195,7 @@ twice ([the complexity budget](#the-complexity-budget)). Version 2 adds these ke
 | `live_ops`                                                                                                | Up to 32 named reads a live query runs, each with its parameter schema and the parameters of a run that must answer (`golden`)                                                                               |
 | `pacing`                                                                                                  | The upstream's own rate: `requests_per_second` and `concurrency`                                                                                                                                             |
 | `conformance`                                                                                             | The capability words the mapping claims and the recording they are judged on ([qualification](source-contract.md#qualification))                                                                             |
+| `fields`                                                                                                  | The field profile each fetched record is read through: `keep` paths and `redact` forms ([field profiles](mcp-source-worker.md#field-profiles))                                                               |
 
 A path is a list of object keys, as in version 1, or a JSON path: `$` followed by at
 most 16 segments, each `.name`, `['name']`, `[n]` or `[*]`. Filters, recursion (`..`),
@@ -217,6 +218,30 @@ source waits as one with no worker does; the mapped reader refuses it as well, s
 document is read in part. A file the budget or the format refuses stops the host's
 run, and the error names the file.
 
+A mapping with `fields` reads each fetched record through its field profile before any
+path of the fetch reads it, and a record the profile cannot be applied to refuses with
+`profile_refused`, which costs that document and not the turn. `load` refuses a profile
+around which the fetch reads: a `text` result, a path of the fetch outside `keep`, and a
+redaction at, above or inside a path whose value is read as the upstream holds it: the
+`id_path`, the `revision_path`, whose revision would read the same after every edit, so
+no edit would be sent, the `modified_path` and `created_path`, and the access paths,
+whose list would name `masked` or a bare domain as a reader. The refusal names the
+fetch key, as `fetch.modified_path is redacted`. Under a profile `text_path` is optional:
+without one the document's text is the profiled record's rendering, one `path: value`
+line per kept value, and its media type `text/plain`. A rendering that would write NaN
+or an infinity, which a `json_text` result may hold as the token `NaN` or as an
+exponent past the float range such as `1e999`, refuses with `protocol`, which costs
+that document. The listing gives the document only its id, revision and modified time,
+since a listed title, link, author or creation time did not pass the profile. A mapping
+without `fields` keeps its digest.
+`loom-source-sync spec-check` and `qualify` check the profile as `load` does, and a
+refused entry is named `keep[<n>]` or `redact[<n>]`, never by its path. The credential
+rules do not read `fields`, in a mapping or a table profile: no request of a mapping
+carries its paths, and a table profile's statement carries a kept name only as a column
+name, a plain identifier with no space or dash, which can neither hold a scheme and its
+token nor start a PEM block. A field named like a credential, which a redaction is for,
+is no credential.
+
 A mapping's `conformance` block is qualified by the host backend, over the recording the
 block pins, with a reader of the mapping and the credential mode `connected`.
 `loom-source-sync qualify --offline --mapping FILE` builds the same subject over the
@@ -224,7 +249,10 @@ recording alone, before a host loads the file. A file that loads and holds no
 `conformance` block, as every version 1 file does, claims no word: the command exits 0
 and prints `spec <digest>  the mapping loads, and holds no conformance block to qualify`
 (with `--json`, `{"conformance": null, "spec_digest": "<digest>"}`), and a host loads
-the file. For a file it cannot qualify it exits 2 and prints why:
+the file. A mapping with `fields` prints, after its report, the first record its
+recording lists as it would leave the worker: the put's title, link, tags and text, and
+what the profile dropped and redacted, or the code that refused it. For a file it cannot
+qualify it exits 2 and prints why:
 
 - a line for each key `loom-source-sync spec-check` refuses, which names the file, the
   key's JSON path, the reason and a code
@@ -265,6 +293,10 @@ pasted by mistake.
 A version 1 file is held only to `size`, `version` and unique keys, and the rules after
 `version` hold a version 2 file only. A key written twice is refused right after `size`,
 as `a key written twice at <key path>`, such as `a key written twice at fetch.arguments.q`.
+Under `fields` the key path stops at the object that holds the key, `fields.keep`,
+`fields.redact` or `fields`, since a key there is a path of the upstream record; a table
+profile's `fields` is named the same way, and so is a key beside `keep` and `redact`,
+refused at `fields` as `a field profile holds only keep and redact`.
 The GraphQL rule reads the keyword of each operation the document defines at its top
 level, after it drops strings, block strings and comments, a comment ending at a line
 feed or a carriage return: `query { items(filter: "mutation") { id } }` is a read. This
@@ -650,14 +682,25 @@ sorts before the cursor, as a time column finer than a millisecond causes, raise
 full page that does not move the cursor raises `protocol` too.
 
 **Fetch.** One statement by the row's id, with the container predicate repeated, which
-reads the deleted and private marks again: no row, a row that is marked, and a row
-whose body is `NULL` refuse with `protocol`, which costs the one document. A title,
+reads the deleted and private marks again: no row, a row that is marked, a row whose
+body is `NULL`, and one whose text holds half of a surrogate pair, which is no UTF-8,
+refuse with `protocol`, which costs the one document. A title,
 link, date or revision that is `NULL`, and a date before 1970, read as none. The
 statement answers an empty body for a row over 4,000,000 bytes,
 and `fetch` raises `too_large`. The document's date is the `date` column, and the
 row's time when the profile maps none; its media type follows `body_format`. Its tags
 are the row's, without a tag over 64 characters, a tag that starts with a prefix the
 put sets itself, and any tag after the 32nd.
+
+**Field profile.** A profile with `fields` reads a row as the record of the columns its
+keep paths name, each a plain column name: the fetch statement selects those columns
+and no other content column, and reads the row's time, date, revision and marks as a
+profile without `fields` does. The record goes through the
+[field profile](mcp-source-worker.md#field-profiles), and the copy's title, link, tags
+and text are its columns of the names the profile maps, after the redactions. The text
+is the record's rendering when the body column is not kept as text. A row the profile
+cannot be applied to raises `profile_refused`, which costs the one document.
+`loom-source-sync spec-check --profile` checks the field profile as the reader does.
 
 **Removal.** `removed` answers `gone` for a row the table marks deleted or private,
 when this reader's listing read a page before it. A row that is absent by its id
@@ -746,8 +789,9 @@ A turn, in order:
 7. **Done.** The last commit is `done`, with `listing: complete` when the listing reached
    its end and, when the turn failed, its `error`. From a bound reader that is a
    `ReportsOptions` it also carries `reader_options` and `reader_stats`, and it carries
-   `absence_cut` when the turn's time cut the absence check; a server that does not
-   read them names them in `ignored_args` and records the rest.
+   `absence_cut` when the turn's time cut the absence check and `absence_checked` when
+   that check ran to its end; a server that does not read them names them in
+   `ignored_args` and records the rest.
 
 The engine reports a removal only for a copy the source holds, and only on evidence:
 
@@ -764,7 +808,8 @@ failed after the move still names the id through `moved_to`. After `over_cap` or
 `over_budget` a listed document that holds no copy is not fetched. When a full listing
 leaves a copy unnamed, the engine asks the reader's `locate` about those documents, one
 at a time in listing order, and counts each id it names as listed, until no unnamed
-copy is left.
+copy is left. A document that `over_cap` kept out and that lives at such an id also
+counts `over_cap_moved`: the copy there stays as it was made.
 
 The absence check, the read of every copy and those questions, follows what the source
 holds and lists and not what the turn stores, so the turn's deadline bounds it. A turn
@@ -785,6 +830,9 @@ end, its last page is `complete` and it named at least one document. A time-out,
 listing that was cut, a listing that is not `complete` and an empty listing report
 nothing. A turn that goes on from a pending cursor reports no absence either: its pages
 name only the rest of the listing, and the engine keeps nothing of the turn before it.
+Only a turn whose check ran to its end says so on its last commit (`absence_checked`),
+so the server takes no other complete listing as one that judged every copy it did not
+name.
 A `full` turn that starts from the checkpoint a finished listing left starts the listing
 over, so each such turn can read it whole.
 

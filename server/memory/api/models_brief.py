@@ -16,10 +16,11 @@ a memory).
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, Field, PrivateAttr
 
+from server.core.content_tag import CONTENT
 from server.memory.api.models_common import _Identity
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.operations.reply_shape import ReplyChars
@@ -75,7 +76,7 @@ class MemoryBriefOutput(BaseModel):
     evidence: list[BriefEvidence] = Field(default_factory=list)
     # What the memories did NOT cover: the abstain reason when the ask
     # abstained.
-    unknowns: list[str] = Field(default_factory=list)
+    unknowns: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Concrete next steps: the sessions the answer cited (open them), and
     # searches for the unknowns.
-    next_reads: list[str] = Field(default_factory=list)
+    next_reads: Annotated[list[str], CONTENT] = Field(default_factory=list)

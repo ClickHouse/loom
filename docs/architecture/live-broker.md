@@ -72,6 +72,19 @@ failure in the breaker; one that does not is cancelled without a wait. A caller'
 cancellation cancels every leg, writes each leg's row, and is re-raised, but a call later
 legs share runs on to its own deadline ([shared calls](#shared-calls)).
 
+A ClickHouse statement still running at its `deadline` is killed
+(`KILL QUERY WHERE query_id = … SYNC`) while its response is still open, and the response
+is closed only after: closed first, a statement that stopped on the close would leave
+nothing to kill, and the kill's answer would prove nothing. The kill goes to the leg's
+pinned host, then, unless that answer lists the statement, to every replica host at once,
+since the connection may have reached any of them; each is bounded by `request_deadline`.
+A kill draws nothing from the budget. `cancel_confirmed` in the leg's stats is true when a
+kill's answer listed the statement or the target ended it at its own time limit. A runner
+the broker cuts at `request_deadline` closes its response at once and leaves the kill
+running, whose answer then reaches only `loom.live.cancel_total`. A leg whose estimate or
+budget draw reaches its `deadline` reads `cut_off: deadline` without sending its
+statement, so nothing is killed.
+
 ## In-flight shares
 
 `live_legs_in_flight_per_org` (32) caps one org's live legs across the deployment. Each
@@ -114,6 +127,10 @@ leg draws on its registration's id as the credential and its engine as the upstr
   nobody accounts for fails closed.
 - The breaker records neither: they say nothing of the upstream's health.
 
+A ClickHouse leg of a `query` or `search` operation draws twice, once for its estimate
+and once for its statement; a refused second draw answers `rate_limited` with the
+estimate already taken, and counts one upstream call.
+
 ## Cache
 
 Each process keeps the results of operation legs (`op`, `sql`, `promql`) whose operation
@@ -122,8 +139,8 @@ under the call and its reader: the org, the registration's id, credential genera
 active spec, the operation, the digest of its parameters, the columns and row bound asked
 for, and the caller's principal set. A rotation or a new spec misses, a narrower result
 never answers a wider call, and a result read for one principal set never answers
-another. Search legs, which their hits' renewal keeps current, and Loom's own legs are not
-cached.
+another. Search legs, which their hits' renewal keeps current, Loom's own legs and a call
+for its estimate alone (`estimate_only`), which reads no rows, are not cached.
 
 A kept result answers a leg while its age, counted from before the call it came from, is
 under the leg's serve bound, the lowest of:
@@ -208,11 +225,11 @@ Each process keeps a breaker per registration (`SourceCircuit`, in the bounded c
 
 What counts:
 
-| Outcome                                                                                                                                                                                     | Breaker                     |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
-| `searched`, `partial`; `cut_off` at the engine's own bound (`bytes`, `hits`, `series`)                                                                                                      | success                     |
-| `cut_off: deadline`; `unavailable: upstream_error` of no class, `timeout` or `other`                                                                                                        | failure                     |
-| an `upstream_error` the upstream gave this one request (`unknown_identifier`, `access_denied`, `limit`, `columns_mismatch`), a refusal, a skip, `not_found`, `rate_limited`, a cancellation | no verdict: frees the probe |
+| Outcome                                                                                                                                                                                                                                                | Breaker                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------- |
+| `searched`, `partial`; `cut_off` at the engine's own bound (`bytes`, `hits`, `series`)                                                                                                                                                                 | success                     |
+| `cut_off: deadline`; `unavailable: upstream_error` of no class, `timeout` or `other`                                                                                                                                                                   | failure                     |
+| an `upstream_error` the upstream gave this one request (`unknown_identifier`, `access_denied`, `limit`, `columns_mismatch`), a refusal, a skip, `not_found`, `rate_limited`, a cancellation, an answer that sent nothing upstream (`upstream_calls` 0) | no verdict: frees the probe |
 
 Outside [private work](#private-work), each transition is written as a `live.breaker`
 audit row with its `from` and `to` states, under the registration's name and namespace as
@@ -231,7 +248,9 @@ without a token; a breaker's `live.breaker` rows are always `system:live`. Its s
 holds ids, counts and digests, never a value, a parameter or a query: `source_id`,
 `source_name`, `engine`, `credential_mode`, `operation_id`, `digest` (of the operation
 and its parameters, or of the statement), `params_digest`, `state`, `reason`, `rows`,
-`bytes`, `rows_read`, `bytes_read`, `remote_query_id`, `elapsed_ms` and `from_cache`. The
+`bytes`, `rows_read`, `bytes_read`, `remote_query_id`, `elapsed_ms`, `from_cache` and
+`estimate`: the `rows`, `marks` and `parts` of the leg's estimate, null where the caller
+was shown none, or null for a leg with no estimate. The
 rows of one run go in one fail-open insert per namespace, answered once ClickHouse queued
 them, and awaited through a shield so a late cancel never drops one.
 
@@ -600,7 +619,9 @@ no passing check. Native sources have no checklist and are not aged.
 refusal reason, empty for none and `other` for anything else, so every attribute is a
 closed set ([telemetry](../features/observability/telemetry.md#live-legs)). The alerts
 `LoomLiveLegFailing`, `LoomLiveCeilingHits` and `LoomLiveBreakerOpen` read them
-([alerts](../operations/alerts.md#loomlivelegfailing)). `kind` is the registration's
+([alerts](../operations/alerts.md#loomlivelegfailing)). `loom.live.cancel_total`
+{`confirmed`} counts the ClickHouse statements stopped at their deadline, by whether the
+target proved each stopped. `kind` is the registration's
 engine, but a `verify` leg's is its source's kind, in the leg metrics and its breaker's
 transitions alike. `loom.live.verifies` {`kind`, `outcome`} counts
 [fresh reads](#fresh-reads): `outcome` is the item's state or the reason none was read.
@@ -636,3 +657,9 @@ inbox event is written only once every live replica can erase task events, and a
 reader shows it by its type. A fresh read adds no table or column: a kind a build registers
 no reader for reads `no_binding` there, its audit row's `locators` is one more subject
 field, and its sync request is the one a delivery writes, less the delivery time.
+A call that sends `estimate_only` is refused with 422 by an earlier build, whose calls take
+no unknown key, so an estimate alone is never answered as a full read. An earlier build
+runs a ClickHouse statement with no estimate, no kill at its deadline and no refusal of a
+range that leaves out its start, and answers a too-wide range's `rewrite` with `param`,
+`schema` and `value` where this build sends `text` and `params`. A leg's `estimate` is one
+more audit subject field.

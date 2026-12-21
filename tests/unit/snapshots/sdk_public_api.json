@@ -2020,6 +2020,10 @@
               "body",
               "options"
             ],
+            "confirm_ontology": [
+              "body",
+              "options"
+            ],
             "delete": [
               "body",
               "options"
@@ -3651,7 +3655,8 @@
           "relations",
           "hub_degree",
           "hub_share",
-          "rank_by"
+          "rank_by",
+          "closure"
         ]
       }
     },

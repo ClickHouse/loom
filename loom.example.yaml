@@ -784,17 +784,20 @@ settings:
   # platform_admins: ""
 
   # True: every operation requires a valid bearer JWT. False (laptop demos only):
-  # missing tokens are not rejected, and the dashboard acts as the single user. An op
-  # call without one acts as the single user under the single-user identity provider,
-  # which auth off infers; under another, it names its org, and a code call takes
-  # code_org when that is set. identity_provider=single-user forces auth off regardless.
-  # [restart]
+  # missing tokens are not rejected, and the dashboard acts as the single user. Under
+  # the single-user identity provider, which auth off infers, an op call without one
+  # takes the install's org and acts as the single user where only this machine reaches
+  # the server (`server.auth.single_user`); under another, it names its org. Under
+  # either, a code call that names no org takes code_org, and is refused when that is
+  # unset. identity_provider=single-user forces auth off regardless. [restart]
   # auth_required: true
 
   # Where a call without a token that names no namespace lands on a single-user server,
-  # and the namespace the dashboard opens by default (provisioned at boot). Ignored when
-  # auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-`
-  # and 24 hex digits) are reserved and rejected. [restart]
+  # on the ops whose transport fills one (every MCP tool call but code.* and tracker.*,
+  # and the HTTP ops the HTTP reference lists), and the namespace the dashboard opens by
+  # default (provisioned at boot). Ignored when auth is required; `personal-*` and a
+  # mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and
+  # rejected. [restart]
   # default_namespace: "local"
 
   # MCP one-click connect: dynamic client registration and /oauth/authorize on top of
@@ -2374,6 +2377,26 @@ settings:
   # Seconds between decision-link passes, which mark documents resting on a decision
   # that changed (enabled with code_doc_anchors_enabled). [restart]
   # code_doc_decision_links_interval_seconds: 20
+
+  # --- vocabulary code refs (the ontology_code_refs worker) ---
+
+  # Follow vocabulary entries' code refs as their repositories' indexed heads move, and
+  # flag an entry whose code was renamed, changed or removed. Off stops the follow and
+  # the reconcile pass: refs keep their last state and owed entries wait; registers and
+  # confirms still write their rows. Memory code links do not read it. [restart]
+  # ontology_code_refs_enabled: true
+
+  # Seconds between ref follow passes. [restart]
+  # ontology_code_refs_interval_seconds: 60
+
+  # Seconds a follow pass may run before it stops and resumes from its cursors. Each
+  # repository is held for at most 20 s of it at a time. [restart]
+  # ontology_code_refs_max_pass_seconds: 120.0
+
+  # Seconds between reconcile passes, which make the ref rows match the entries' stored
+  # refs after a crash, a register an older replica served, or a deferral whose owed
+  # item could not be written. [restart]
+  # ontology_code_refs_reconcile_interval_seconds: 3600
 
   # --- dependents, closure repair and call guards ---
 

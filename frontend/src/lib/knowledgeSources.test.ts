@@ -561,6 +561,12 @@ describe("syncCounts", () => {
       "held by a required suite: 2; write_refused:LOCKED: 1",
     );
   });
+
+  it("a field profile's refusal has words in the not-converted detail", () => {
+    expect(unconvertedDetail({ profile_refused: 2, too_large: 1 })).toBe(
+      "refused by the field profile: 2; over the size limit: 1",
+    );
+  });
 });
 
 describe("the add form", () => {

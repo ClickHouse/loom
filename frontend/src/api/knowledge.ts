@@ -1603,7 +1603,9 @@ export interface KnowledgeIngestTranscription {
   vocabulary?: string[];
   /** Who took part, never matched to a speaker label. */
   participants?: { name: string; email?: string }[];
+  /** The recording's link. */
   recording_link?: string;
+  /** When the recording started, ISO 8601 with offset. */
   started_at?: string;
 }
 

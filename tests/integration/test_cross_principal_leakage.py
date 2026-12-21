@@ -7151,6 +7151,149 @@ def test_set_pr_decisions_needs_admin_on_the_trunk(
     assert (kept.json()["offers"], kept.json()["previous_offers"]) == (True, True)
 
 
+# ---- a vocabulary term's code refs: told only to the readers of their repository ----
+
+_CHANGED_REF, _UNRESOLVED_REF = "models/customer.py#Customer", "models/plan.py#Plan"
+
+
+async def _stale_vocabulary_entry(r: _AnchoredRepo, ns: str, commit: str) -> None:
+    """An accepted term `customer` of `ns` with two refs into `r`: one the follow found
+    changed at `commit`, one it could not resolve. Written as the register and the follow
+    leave them; the reads under test are the list, the worklist and the confirm."""
+    from server.core.datetimes import naive_utc_now_ms
+    from server.identity.domain.code_refs import ref_key
+    from server.identity.store import ontology as ontology_store
+    from server.identity.store import ontology_refs as refs_store
+    from server.identity.store.ontology_refs import ref_row
+
+    changed, unresolved = f"{r.rid}:{_CHANGED_REF}", f"{r.rid}:{_UNRESOLVED_REF}"
+    at = naive_utc_now_ms()
+    await ontology_store.insert_entry(
+        {
+            "org": r.org,
+            "namespace": ns,
+            "kind": "entity_type",
+            "name": "customer",
+            "status": "accepted",
+            "description": "A paying account.",
+            "cardinality": "",
+            "created_by": "leakage-suite",
+            "created_at": at,
+            "updated_at": at,
+            "inverse": "",
+            "direction": "",
+            "authority_class": "",
+            "from_types": [],
+            "to_types": [],
+            "attributes": "[]",
+            "aliases": [],
+            "usage_notes": "",
+            "code_refs": [changed, unresolved],
+            "transitive": 0,
+            "ever_accepted": 1,
+        }
+    )
+    entry = {
+        "org": r.org,
+        "code_namespace": r.code_ns,
+        "namespace": ns,
+        "kind": "entity_type",
+        "name": "customer",
+        "repo_id": r.rid,
+        "actor": "leakage-suite",
+        "fingerprint_version": "1",
+        "checked_commit": commit,
+    }
+    await refs_store.insert(
+        [
+            ref_row(
+                entry,
+                declared=changed,
+                ref_key=ref_key(changed),
+                path="models/customer.py",
+                qualified_name="models.customer::Customer",
+                state="changed",
+                shown_state="changed",
+                change_kind="signature",
+                last_change_commit=commit,
+                baseline_signature="class Customer:",
+                checked_signature="class Customer(Account):",
+            ),
+            ref_row(
+                entry,
+                declared=unresolved,
+                ref_key=ref_key(unresolved),
+                path="models/plan.py",
+                qualified_name="models.plan::Plan",
+                state="unresolved",
+                shown_state="unresolved",
+            ),
+        ]
+    )
+
+
+def test_a_vocabulary_terms_code_refs_are_told_only_to_readers_of_their_repository(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token
+) -> None:
+    """An admin of the vocabulary's namespace who cannot read the repository is served
+    no ref, state, path or commit of it by `namespace.list_ontology`, only the count of
+    hidden refs and `stale_hidden`; the worklist's `stale_term` entry names the term
+    alone; and `namespace.confirm_ontology` refuses without naming the ref. A reader of
+    the repository is told each ref (the positive control), `unresolved` only as an admin
+    of the namespace: a viewer reads `current`."""
+    r, base = anchored_repo, control_plane_url
+    ns, commit = f"vocab-{uuid.uuid4().hex[:6]}", uuid.uuid4().hex + uuid.uuid4().hex[:8]
+    _in_process.run(lambda: _stale_vocabulary_entry(r, ns, commit))
+    at = {"org": r.org, "namespace": ns}
+    reader = mint_test_token(org=r.org, namespaces=[ns, r.code_ns], roles=["admin"])
+    viewer = mint_test_token(org=r.org, namespaces=[ns, r.code_ns], roles=["viewer"])
+    blind = mint_test_token(org=r.org, namespaces=[ns], roles=["admin"])
+    confirm = {**at, "kind": "entity_type", "name": "customer", "seen_commits": ["0" * 12]}
+
+    def listed(token: str) -> tuple[dict[str, Any], str]:
+        answer = _post(base, token, "namespace.list_ontology", {**at, "names": ["customer"]})
+        assert answer.status_code == 200, answer.text[:300]
+        [entry] = answer.json()["entries"]
+        return entry, answer.text
+
+    def names_the_repository(text: str) -> list[str]:
+        return [s for s in (r.name, r.rid, "models/", "Customer", commit[:12]) if s in text]
+
+    told, _ = listed(reader)
+    assert [(ref["ref"], ref["state"]) for ref in told["refs"]] == [
+        (f"{r.name}:{_CHANGED_REF}", "changed"),
+        (f"{r.name}:{_UNRESOLVED_REF}", "unresolved"),
+    ]
+    assert (told["refs"][0]["commit"], told["possibly_stale"], told["stale_hidden"]) == (
+        commit,
+        True,
+        False,
+    )
+    shown, _ = listed(viewer)
+    assert [ref["state"] for ref in shown["refs"]] == ["changed", "current"]
+    named = _post(base, reader, "namespace.confirm_ontology", confirm)
+    assert named.status_code == 409, named.text[:300]
+    assert named.json()["detail"]["reason"] == "ontology_changed_since_seen", named.text
+    assert f"{r.name}:{_CHANGED_REF}" in named.text
+
+    hidden, text = listed(blind)
+    refs = (hidden["refs"], hidden["code_refs"], hidden["code_refs_declared"])
+    assert (refs, hidden["code_refs_hidden"]) == (([], [], []), 2)
+    assert (hidden["possibly_stale"], hidden["stale_hidden"]) == (True, True)
+    assert names_the_repository(text) == []
+    worklist = _post(base, blind, "namespace.worklist", {**at, "kinds": ["stale_term"]})
+    assert worklist.status_code == 200, worklist.text[:300]
+    entries = worklist.json()["entries"]
+    assert [(e["kind"], e["target_key"], e["state"]) for e in entries] == [
+        ("stale_term", "entity_type/customer", "changed")
+    ]
+    assert names_the_repository(worklist.text) == []
+    refused = _post(base, blind, "namespace.confirm_ontology", confirm)
+    assert refused.status_code == 409, refused.text[:300]
+    assert refused.json()["detail"]["reason"] == "ontology_ref_unreadable", refused.text
+    assert names_the_repository(refused.text) == []
+
+
 # ---- memory.for_file where the default scope is all_mine: the caller's rows elsewhere ----
 
 _SCOPE_SETTING = "memory_search_default_namespace_scope"

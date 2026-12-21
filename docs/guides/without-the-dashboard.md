@@ -942,6 +942,9 @@ upstream_changed: 3 waiting on 2 changed upstreams, settled by writer (memory.li
 stale_section: 4 waiting, settled by writer (knowledge.update_metadata)
   A document section may no longer match what it describes: code it is anchored to changed, moved or went, or a document it was built from changed. A writer fixes the text where it is owned (knowledge.upsert; a repository document's file, which the mirror copies) or, after reading the change, confirms it with knowledge.update_metadata.
   settle one with `loom call knowledge.update_metadata --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
+stale_term: 1 waiting, settled by admin (namespace.confirm_ontology)
+  A team vocabulary term may no longer match its code: a code ref it points at was renamed, changed or removed since the term was accepted or last confirmed. A namespace admin reads what changed, then confirms it still holds (namespace.confirm_ontology) or edits the term (namespace.register_ontology).
+  read one with `loom ontology show REF --namespace support` (REF: a row's first cell, listed with `--kind stale_term`; it prints what changed and the `loom ontology confirm` command with the commit to pass as --seen; `loom ontology stale` with the same --namespace lists them all)
 report: 2 waiting, settled by admin (knowledge.reports.update)
   Someone reported that knowledge is missing, incorrect or outdated, and the report is open, taken or waits for evidence. A namespace admin takes it, then resolves it with the revision that corrected the target or dismisses it with a reason.
   read one with `loom reports show REF --namespace support` (REF: a row's first cell, listed with `--kind report`)

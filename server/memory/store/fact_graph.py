@@ -4,6 +4,8 @@ check."""
 
 from __future__ import annotations
 
+from typing import Literal
+
 from server.memory.store.graph_support import (
     PAIRS,
     WALKED_RELATIONS,
@@ -50,11 +52,18 @@ def _traverse_hop_sql(
     supported: bool = False,
     past: bool = False,
     windowed: bool = False,
+    closure: Literal["out", "in"] | None = None,
 ) -> str:
     """One hop of facts.traverse: the aggregated bidirectional edge set out
     of `frontier`, minus `visited`, top-K pairs per parent. The forward
     half is a primary-key range on (org, namespace, entity_a); the reverse
     half scans the namespace's edges once.
+
+    `closure`, for a typed hop ranked by `co_occur` and not `windowed`: one half only,
+    `out` (the frontier is the subject) or `in` (the frontier is the object), and no
+    per-parent top-K. Each node not visited is returned once, through its strongest
+    edge (`LIMIT 1 BY dst`), and at most `cap` of them, so the cap counts nodes, not
+    rows: several relations or parents reaching one node take one place.
 
     `supported`: a pair, or with `typed` a relation, is kept only while a row stands
     behind it (`graph_support.followed_sql`; `past` for a walk with `as_of`), tested on
@@ -74,6 +83,8 @@ def _traverse_hop_sql(
     then name as the tie-break, and return the joined `degree` so the
     hub policy needs no second read. A neighbour the degree table does
     not know ranks as fully specific (degree taken as the pair itself)."""
+    if closure is not None and (not typed or windowed or rank_by != "co_occur"):
+        raise ValueError("a closure hop is typed, ranked by co_occur and not windowed")
     counts = _INTERVAL_COUNTS if supported and past else ""
     open_ended = _OPEN_ENDED if counts else ""
     fact = WALKED_RELATIONS if typed else PAIRS
@@ -81,7 +92,7 @@ def _traverse_hop_sql(
     if stated:
         counts = _FACET_ONLY + counts
     if typed:
-        edge_union = f"""
+        out_half = f"""
                 SELECT subject AS src, object AS dst, co_occur,
                        relation, 'out' AS direction, provenance,
                        valid_from, valid_to{stated}{open_ended}
@@ -90,8 +101,8 @@ def _traverse_hop_sql(
                   AND namespace = {{ns:String}}
                   AND subject IN {{frontier:Array(String)}}
                   {relation_predicate}
-                  {validity_predicate}
-                UNION ALL
+                  {validity_predicate}"""
+        in_half = f"""
                 SELECT object AS src, subject AS dst, co_occur,
                        relation, 'in' AS direction, provenance,
                        valid_from, valid_to{stated}{open_ended}
@@ -100,7 +111,14 @@ def _traverse_hop_sql(
                   AND namespace = {{ns:String}}
                   AND object IN {{frontier:Array(String)}}
                   {relation_predicate}
-                  {validity_predicate}
+                  {validity_predicate}"""
+        halves = {"out": out_half, "in": in_half}
+        if closure is None:
+            edge_union = f"""{out_half}
+                UNION ALL{in_half}
+        """
+        else:
+            edge_union = f"""{halves[closure]}
         """
     else:
         # A retired edge (invalid_at set) is not walked.
@@ -166,14 +184,23 @@ def _traverse_hop_sql(
         WHERE {followed_sql(past=past, fact=fact)}
     """
     if rank_by == "co_occur":
+        # A closure keeps no per-parent top-K: each new node once, through its strongest
+        # edge, so `cap` counts nodes.
+        limit = (
+            """ORDER BY src, pair_co_occur DESC, dst
+    LIMIT {top_k_per_hop:UInt32} BY src"""
+            if closure is None
+            else """ORDER BY pair_co_occur DESC, src, dst
+    LIMIT 1 BY dst
+    LIMIT {cap:UInt32}"""
+        )
         return f"""{reached}
     SELECT {returned}
     FROM (
 {pairs}
     )
     WHERE NOT has({{visited:Array(String)}}, dst)
-    ORDER BY src, pair_co_occur DESC, dst
-    LIMIT {{top_k_per_hop:UInt32}} BY src
+    {limit}
     """
     return f"""{reached}
     SELECT {returned}, degree

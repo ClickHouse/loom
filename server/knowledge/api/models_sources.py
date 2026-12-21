@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from server.code.domain.index.remote import OptionalRepoReference, RepoReference
+from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import (
@@ -435,7 +436,7 @@ class RuleSample(BaseModel):
     """A stored item a rule matches."""
 
     title: str = Field(..., description="The stored item's title.")
-    first_line: str = Field(
+    first_line: Annotated[str, CONTENT] = Field(
         default="",
         description="A recording's topic, or a Slack message's first line; '' otherwise.",
     )
@@ -445,7 +446,9 @@ class RuleSample(BaseModel):
         description="What matched: topic, title, first_line, participant, meeting_id, "
         "starts_at, thread, address, author, label, container, path or length.",
     )
-    matched_text: str = Field(..., description="The matched field's value, at most 200 characters.")
+    matched_text: Annotated[str, CONTENT] = Field(
+        ..., description="The matched field's value, at most 200 characters."
+    )
 
 
 class RuleUnchecked(BaseModel):
@@ -511,7 +514,7 @@ class RuleOut(BaseModel):
         description="The rule's typed value; {} when unreadable, and for a mirrored source's "
         "rule, whose address names a copy only the readers its access admits may know of.",
     )
-    note: str = Field(
+    note: Annotated[str, CONTENT] = Field(
         default="", description="Why the rule exists; a document rule's note is its title."
     )
     created_by: str = Field(default="", description="Who added it.")
@@ -687,7 +690,7 @@ class KnowledgeSourceProbe(BaseModel):
     more: bool = False
     # Up to five document titles, most recently changed first; [] for slack, whose
     # channels are in `channels`.
-    sample: list[str] = Field(default_factory=list)
+    sample: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Items the probe checked: every item of the probed set while there are at most 20,
     # else the 20 given or added last; every channel of a slack source.
     checked: int = 0
@@ -735,6 +738,24 @@ _FOLLOW = (
     "Slack only, to a caller shown the items: the follow item's patterns and its last "
     "resolution; null without a follow item."
 )
+
+
+class KnowledgeSourceSyncFields(BaseModel):
+    """What the field profile of a source's worker did in its last sync pass."""
+
+    dropped: int = Field(
+        default=0, description="Fields the profile left out of the records the reader read."
+    )
+    redactions: dict[str, int] = Field(
+        default_factory=dict,
+        description="Values redacted in the fields it kept, by form: domain (an email "
+        "address's domain kept), mask (replaced with `masked`) and drop (deleted).",
+    )
+    refused: int = Field(
+        default=0,
+        description="Documents not sent: their record does not have the shape the profile "
+        "needs, so none of it left the worker.",
+    )
 
 
 class KnowledgeSourceSync(BaseModel):
@@ -847,6 +868,22 @@ class KnowledgeSourceSync(BaseModel):
         description="Only for a source assigned to a worker subject: what its reader counted "
         "in the last sync pass that reported it, by name, such as Markdown fallbacks and "
         "redirects followed or refused. Empty for every other source.",
+    )
+    profile_changed: bool = Field(
+        default=False,
+        description="Only for a source assigned to a worker subject: the field profile its "
+        "worker's reader reads through changed after copies were made, so some may hold what "
+        "the earlier one let leave. False once a full listing that reads through the new one "
+        "completes with every document it listed sent again or already current, an absence "
+        "check that ran to its end and every copy it found absent retired, and for every "
+        "other source.",
+    )
+    fields: KnowledgeSourceSyncFields | None = Field(
+        default=None,
+        description="Only for a source assigned to a worker subject whose reader has a field "
+        "profile: what the profile left out, redacted and refused in the last sync pass. "
+        "Null when it did none of them, for every other source, and for a source whose "
+        "copies are in a mirror.",
     )
     slack_changes_reflected_at: str = Field(
         default="",
@@ -2330,7 +2367,7 @@ class KnowledgeSourceCheckOutput(BaseModel):
     # True when more documents match than were listed, so `documents` is a lower bound.
     more: bool = False
     # Up to five document titles, most recently changed first.
-    sample: list[str] = Field(default_factory=list)
+    sample: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Items the probe checked: every item while there are at most 20, else the 20
     # added last.
     checked: int = 0

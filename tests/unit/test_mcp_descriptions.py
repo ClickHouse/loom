@@ -2,7 +2,8 @@
 an unconfirmed one as a lead and name where the person confirms it: the decision itself
 (its Unconfirmed label) or `loom review show <memory_id>`, since a review queue page of
 the default window need not hold it. `namespace.register_ontology` names the vocabulary
-fields an entry takes."""
+fields an entry takes, `facts.traverse` says what a closure walks and what it does not,
+and `namespace.confirm_ontology` says what a confirmation records."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import pytest
 
 from server.transport import mcp_tools
 from server.transport.mcp_descriptions import (
+    ASSISTANT_TOOL_DESCRIPTIONS,
     EMPTY_RESULT_RULE,
     TOOL_DESCRIPTIONS,
     UNCONFIRMED_LEADS,
@@ -70,4 +72,27 @@ def test_register_ontology_names_the_vocabulary_fields_and_promises_no_delivery(
     assert TOOL_DESCRIPTIONS["namespace.register_ontology"] == (
         "Register an entity type or relation verb for a namespace's graph, with usage notes, "
         "code refs (<repo>:<path>#<Symbol>), aliases and transitive (admin)."
+    )
+
+
+def test_traverse_says_a_closure_walks_memories_not_code() -> None:
+    # Fails when an agent asked for a code dependency is not sent to the code ops, or the
+    # assistant, which has neither code.impact nor code.callers, is sent to them.
+    closure = (
+        "`closure` follows one transitive relation from the seed in one direction, out (what "
+        "it reaches) or in (what reaches it), with the chain of stored facts behind each "
+        "node; it walks facts recorded in memories, not code imports: for code dependencies "
+        "use {}"
+    )
+    assert TOOL_DESCRIPTIONS["facts.traverse"].endswith(
+        closure.format("code.impact or code.callers.")
+    )
+    assistant = ASSISTANT_TOOL_DESCRIPTIONS["facts.traverse"]
+    assert assistant.endswith(closure.format("code.symbol, which leads with the callers."))
+
+
+def test_confirm_ontology_says_it_records_the_commits_read() -> None:
+    assert TOOL_DESCRIPTIONS["namespace.confirm_ontology"] == (
+        "Confirm that a possibly stale team vocabulary term still matches its code, at the "
+        "commits you read (admin)."
     )

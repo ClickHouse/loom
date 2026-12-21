@@ -69,6 +69,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person confirms a decision or withdraws their confirmation: an agent on their
         # token is them, and a confirm says the person read it.
         "decision.review",
+        # A person confirms a vocabulary entry still matches its code: an agent on their
+        # token is them, and a confirm says the person read the change.
+        "namespace.confirm_ontology",
         # A person removes a live source and its stored credential.
         "live.source.remove",
         # A person approves a live source's spec by its digest: what agents may run.
@@ -519,8 +522,12 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "namespace.worklist": {"limit": 5},
     # No ontology drafts: five of them citing five rows each nearly fill that bound, and a
     # person accepts or rejects them on the tune card, which calls namespace.tune itself.
-    # No chat turn waits on the entity-type model call either.
-    "namespace.tune": {"max_ontology_proposals": 0, "draft_entity_types": False},
+    # No chat turn waits on the entity-type model call, nor on the drafts from code.
+    "namespace.tune": {
+        "max_ontology_proposals": 0,
+        "draft_entity_types": False,
+        "sources": ["memories"],
+    },
 }
 
 # Per op, the list arguments an assistant call bounds, with the most values each takes:

@@ -9,11 +9,12 @@ site not listed fails, and so does a listed one that no longer matches.
    miss read at once.
 2. Maps with no bound: a module-level empty dict or set that a function of its module writes
    into, directly or by passing it to a parameter some function writes into directly, and
-   that the module never measures with `len()`. Callees are matched by name: a parameter
-   that any function so named writes counts as written, and as measured when every function
-   of the module so named that writes it also measures it. A map passed on through a local
-   name, or by a function that only hands it to another, is not followed. Each listed one
-   carries a reason that starts with a tag saying why it stays small.
+   that the module never measures with `len()`. A local name a function binds to the map
+   (`learned = _TRAITS`) stands for it, in a write and a `len()` alike. Callees are matched
+   by name: a parameter that any function so named writes counts as written, and as
+   measured when every function of the module so named that writes it also measures it. A
+   map handed on by a function that only hands it to another is not followed. Each listed
+   one carries a reason that starts with a tag saying why it stays small.
 3. Every `TtlCache(` call in server/ is a module-level assignment, or the argument of
    one's call (a cache handed to its wrapper), and passes `name=` as a string literal no
    other call uses, the names are `CACHE_NAMES`, and the ones whose `maxsize` is a lambda
@@ -237,6 +238,7 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/metrics_gauges.py::_worker_failure_streaks": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_worker_partial_failures": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_repair_walk_started": _CODE_KEYED,
+    "server/observability/metrics_gauges.py::_stt_queue_age": "code-keyed: one per transcribed format (audio, video)",
     "server/observability/metrics_gauges.py::_code_tier_sweeps": "code-keyed: one per compiler tier and scope",
     "server/observability/metrics_gauges.py::_code_mirror_bytes": "code-keyed: one per other workers pod, replaced whole each host round",
     "server/observability/metrics_gauges.py::_lineage_lags": "code-keyed: one per decision cascade gauge",
@@ -280,6 +282,10 @@ HAND_WRITTEN_LRU: dict[str, str] = {
         " least recently seen leaves, and its next draw starts a new share"
     ),
     "server/code/app/anchor_reads.py::self": "a parsed-file map built per follow pass",
+    "server/identity/app/ontology_refs_pass.py::released": (
+        "the repositories one ontology refs pass released with work left, each popped when"
+        " its next turn runs, and gone when the pass ends"
+    ),
     "server/knowledge/app/archive_parts.py::self._cache": (
         "one archive read's window of at most PARTS_CACHED upload parts"
     ),
@@ -486,7 +492,16 @@ def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
     # Only writes inside a function count: one at import fills the map once.
     written: set[str] = set()
     for fn, _ in functions:
-        written |= _uses(ast.walk(fn), writers)[0]
+        alias = {
+            n.targets[0].id: n.value.id
+            for n in ast.walk(fn)
+            if isinstance(n, ast.Assign)
+            and isinstance(n.targets[0], ast.Name)
+            and isinstance(n.value, ast.Name)
+            and n.value.id in maps
+        }
+        written |= {alias.get(name, name) for name in _uses(ast.walk(fn), writers)[0]}
+        measured |= {alias[name] for name in _uses(ast.walk(fn), own)[1] if name in alias}
     return {f"{rel}::{name}" for name in (maps & written) - measured}
 
 
@@ -661,6 +676,7 @@ def test_a_planted_clear_on_full_is_found(source: str) -> None:
         "_X = {}\ndef _remember(m, k):\n    return m.get(k)\n"
         "def f(k):\n    _X[k] = 1\n    return _remember(_X, k)\n",
         "_X = {}\ndef f(k, other):\n    _X[k] = 1\n    other.mark(_X, k)\n",
+        "_X = {}\ndef f(k, m=None):\n    if m is None:\n        m = _X\n    m[k] = 1\n",
     ],
 )
 def test_a_planted_unbounded_map_is_found(source: str) -> None:
@@ -673,6 +689,7 @@ def test_a_planted_unbounded_map_is_found(source: str) -> None:
     [
         "_X = {}\ndef f(org, other):\n    return org_shared_slot(other, org, 2, _X, 'x')\n",
         "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef f(m):\n    _planted_put(m, _X)\n",
+        "_X = {}\ndef f(k):\n    m = _X\n    if len(m) < 8:\n        m[k] = 1\n",
         "_X = {}\ndef _planted_put(m, k):\n    if len(m) > 8:\n        m.clear()\n    m[k] = 1\n"
         "def f(k):\n    _planted_put(_X, k)\n",
         # A helper that only hands the map on is not followed, and this case keeps it so:

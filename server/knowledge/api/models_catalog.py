@@ -11,6 +11,7 @@ from typing import Annotated, Literal, get_args
 
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
+from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import Envelope, SourceState
 from server.knowledge.domain.catalog_card import (
@@ -72,7 +73,7 @@ class CardLintFinding(BaseModel):
     # The field: description, item_descriptions.<key>, tags[<i>] or item_tags.<key>[<i>].
     field: str
     # The matched word, phrase, prefix or host; never the whole text.
-    detail: str
+    detail: Annotated[str, CONTENT]
 
 
 class CardLifecycle(BaseModel):
@@ -86,11 +87,11 @@ class CardLifecycle(BaseModel):
 
 class SourceCardSummary(BaseModel):
     # The admin's description; None when none is set or a refusing finding holds now.
-    description: str | None = None
+    description: Annotated[str | None, CONTENT] = None
     # The admin's tags of the source.
     tags: list[str] = Field(default_factory=list)
     # Item descriptions by item key; inspect, to a namespace admin only.
-    item_descriptions: dict[str, str] | None = None
+    item_descriptions: Annotated[dict[str, str] | None, CONTENT] = None
     # Item tags by item key; inspect, to a namespace admin only.
     item_tags: dict[str, list[str]] | None = None
     # Findings on the stored card, and this call's advice; to a namespace admin only. A
@@ -299,7 +300,7 @@ class CatalogItem(BaseModel):
     listing_state: str = ""
     # The admin's description of the item; null when none is set, a refusing lint finding
     # holds now, or the item is name_only.
-    description: str | None = None
+    description: Annotated[str | None, CONTENT] = None
     # The admin's tags of the item, then for a chat channel the channel:<name> facet its
     # copies carry, which knowledge.search filters by; [] when name_only.
     tags: list[str] = Field(default_factory=list)
@@ -381,7 +382,7 @@ class CatalogCard(BaseModel):
     # as a read's coverage names it.
     state: SourceState
     # The admin's description; null when none is set or a refusing lint finding holds now.
-    description: str | None = None
+    description: Annotated[str | None, CONTENT] = None
     # The admin's tags of the source.
     tags: list[str] = Field(default_factory=list)
     # What a hit's date means: updated.

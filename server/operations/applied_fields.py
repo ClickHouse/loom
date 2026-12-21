@@ -52,6 +52,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every erasure the caller may see, as though each
     # were the person's, and names `person_email` in `ignored_args`.
     "erasure.list": {"person_email": ""},
+    # A server a release behind answers a closure with a plain walk of the relation, both
+    # directions, trimmed per parent, with no chains, and names `closure` in
+    # `ignored_args`.
+    "facts.traverse": {"closure": ""},
     # A namespace's rules, the protected prefixes among them; a server that stores them
     # answers them in `document_rules`. A server that does not keep the `link_suggestions`
     # switch names it in `ignored_args`; nothing else in the answer tells. A server a
@@ -78,6 +82,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every entry, unfiltered, and names `names` in
     # `ignored_args`.
     "namespace.list_ontology": {"names": ""},
+    # A server a release behind drafts from the namespace's memories alone, none from
+    # code, and names the three fields in `ignored_args`.
+    "namespace.tune": {"code_repos": "", "max_code_proposals": "", "sources": ""},
     # A server that stores a source's card answers it in `card`. A server a release behind
     # stores no `discover_org_wide` and names it in `ignored_args`.
     "knowledge.source.add": {

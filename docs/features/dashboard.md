@@ -39,14 +39,14 @@ follows the redirect to another origin.
 
 Sign-in depends on the deployment's identity mode:
 
-| Deployment                                                                    | What the person sees                                                                                                                                                                                                                                                                                       |
-| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Auth off (`LOOM_AUTH_REQUIRED=false` or `LOOM_IDENTITY_PROVIDER=single-user`) | No sign-in and no **Sign out**; boot forgets a token a past sign-in left here, without ending its session. The page acts as the single user (`you`, in `LOOM_SELF_SIGNUP_ORG`), as a call without a token does on a `single-user` server, and the picker lists that user's namespaces. A laptop mode only. |
-| Auth on, password accounts                                                    | **Sign in** with an email or namespace and a password; the server mints the token and the page stores it without showing it.                                                                                                                                                                               |
-| Auth on, `LOOM_SELF_SIGNUP=open`                                              | A **Sign up** tab creates an account on a fresh namespace.                                                                                                                                                                                                                                                 |
-| Auth on, `LOOM_OAUTH_LOGIN_PROVIDER=oidc`                                     | One **Sign in with SSO** button to the identity provider ([single sign-on](../operations/sso.md)); no password or sign-up form.                                                                                                                                                                            |
-| A token minted with `loom mint-token`                                         | Open `<server>/me#token=<jwt>`, the sign-in landing page, which never redirects. The page scrubs the token from the URL and asks to confirm the account it names, unless it names the account already signed in. A `?token=` query is ignored and removed.                                                 |
-| Behind a reverse proxy that adds `Authorization`                              | The page sends no token of its own; the proxy's header authenticates every call.                                                                                                                                                                                                                           |
+| Deployment                                                                    | What the person sees                                                                                                                                                                                                                                                                                                                                                                   |
+| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Auth off (`LOOM_AUTH_REQUIRED=false` or `LOOM_IDENTITY_PROVIDER=single-user`) | No sign-in and no **Sign out**; boot forgets a token a past sign-in left here, without ending its session. The page acts as the single user (`you`, in `LOOM_SELF_SIGNUP_ORG`), and the picker lists that user's namespaces. On a `single-user` server a call without a token takes the same org, and the same subject where only this machine reaches the server. A laptop mode only. |
+| Auth on, password accounts                                                    | **Sign in** with an email or namespace and a password; the server mints the token and the page stores it without showing it.                                                                                                                                                                                                                                                           |
+| Auth on, `LOOM_SELF_SIGNUP=open`                                              | A **Sign up** tab creates an account on a fresh namespace.                                                                                                                                                                                                                                                                                                                             |
+| Auth on, `LOOM_OAUTH_LOGIN_PROVIDER=oidc`                                     | One **Sign in with SSO** button to the identity provider ([single sign-on](../operations/sso.md)); no password or sign-up form.                                                                                                                                                                                                                                                        |
+| A token minted with `loom mint-token`                                         | Open `<server>/me#token=<jwt>`, the sign-in landing page, which never redirects. The page scrubs the token from the URL and asks to confirm the account it names, unless it names the account already signed in. A `?token=` query is ignored and removed.                                                                                                                             |
+| Behind a reverse proxy that adds `Authorization`                              | The page sends no token of its own; the proxy's header authenticates every call.                                                                                                                                                                                                                                                                                                       |
 
 A `#token=` link signs this browser in as whoever the token names, so the page stores one
 without asking only when it answers the SSO sign-in this tab started from the sign-in screen
@@ -129,6 +129,21 @@ rule is `approval`, waits for an admin. Open **Graph** (`/graph`) from
 an entity to see its connections; the Inspector's Identity section shows which stored
 names are that entity, and `/graph?seed=<name>&panel=identity` opens it. See
 [entity graph](entity-graph.md) and [correcting identity](entity-graph.md#correcting-identity).
+
+Under the Graph's header, **Follow one relation** follows a relation the namespace marks
+transitive from the walked seed, through the facts recorded in memories, not code imports.
+Pick the relation and the direction, **What {seed} reaches** or **What reaches {seed}**,
+then **Follow**: the closure replaces the walk in the picture and the outline, as a tree
+by hop. Each outline row names its chain (`via: a -r-> b -r-> c`), hovering a node in the
+picture names it too and hovering an edge names its relation, and the Inspector lists the
+selected node's chain of facts in order.
+A line says what was reached ("checkout reaches 5 entities by depends_on, from facts
+recorded in memories."). A closure past the Graph's 200 nodes stops there and names the
+`loom ontology closure … --max-nodes N` command that reads more, up to 5000. With no
+relation marked transitive, the control says so and links to Structure, where an admin
+opens a relation from its name and ticks **Transitive** under Graph rules
+([team vocabulary](team-vocabulary.md#in-the-dashboard)). **Back to the walk** restores the walk, its selection and the focus
+([following one transitive relation](entity-graph.md#following-one-transitive-relation)).
 
 **Memories** lists and counts memories across the users and sessions your token can
 read. If its [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)
@@ -484,6 +499,13 @@ answer, took too long or answered in a form Loom could not read, or Loom failed 
 synced; any other reason is shown as sent. An assigned source's row also says how many
 documents were not imported because the source is at its document limit, or because the
 model gateway refused their embedding call for the namespace.
+
+An assigned source whose field profile changed after its copies were made carries the
+badge **Field profile changed: rewriting at next full pass** for every reader, until a
+full listing sends every document again or finds it current and runs its absence check
+([when the mark clears](knowledge.md#what-a-workers-field-profile-lets-leave)).
+A document its field profile refused counts among those not converted as "refused by
+the field profile".
 
 A source that keeps an exclusion list, one assigned to a worker subject or one added
 with a shared credential whose copies are in the namespace itself, has an **Excluded**
@@ -1864,7 +1886,10 @@ page, with its query string. There a person can:
 - add a file, which is uploaded for the server's extractor, badged beforehand with the
   format `knowledge.formats` says it is read as, and whose ingest is followed to the
   revision it publishes, with **Stop ingestion** (`knowledge.ingest_cancel`) while it
-  runs;
+  runs; an audio or video file also takes its transcription options, the spoken language,
+  speaker labels and words to recognise, which a server of the earlier build does not
+  apply: the dialog then cancels the upload and says so ([audio and video
+  uploads](knowledge.md#audio-and-video-uploads));
 - add several files at once, picked or dropped, each its own document followed in a list
   with **Retry failed** and **Stop** ([many
   files](knowledge.md#many-files-from-the-dashboard));
@@ -2378,8 +2403,8 @@ and what waits for a decision
 the Review queue, where it leads). A
 starter reads its **card** with the person's own token, gated on that read's own role and
 token scope, and shows it in the conversation: Loom's own read, so exact and with no model
-call (except the tune card's entity type drafts, below), marked "Loom's own read ·
-<time>", with **Read again**, the audit's window and the mentor's agent and window as
+call (except the tune card's entity type drafts, below; its drafts from code take none),
+marked "Loom's own read · <time>", with **Read again**, the audit's window and the mentor's agent and window as
 selects that read again, and **Open in <page>** for the page that owns it. A mentor hint
 links to the page that owns its plane, an admin page only for a
 namespace admin. One line per card goes to the assistant's live region; the focus stays
@@ -2554,10 +2579,30 @@ revision the draft wrote and keeps the guide's summary; when the guide changed s
 restores nothing and says to open the guide to merge. A guide draft also opens in the guide
 editor on top of the guide read now, on its conflict view when the guide changed since the
 draft was read, for a person who wants to change it before saving. A relation verb or
-entity type draft has **Accept** and **Reject**, which send its own
-`namespace.register_ontology` write, the name as accepted or as tombstoned, and then show
-**Accepted** or **Rejected** in their place; both are unavailable, with the reason, to a
-role below admin. The card reads without entity type drafts, which take a model call:
+entity type draft has a tick box, **Accept** and **Reject**, each named by the entry name
+("Accept customer"); above the drafts, **Select all**, **Accept selected** and **Reject
+selected** count the ones ticked. Accept sends the draft's own
+`namespace.register_ontology` write, one draft at a time, and then shows "customer:
+Accepted" in place of the buttons; a bulk accept says "Accepted 1 of 2…" as it goes and
+names each draft that failed. Reject shows "customer: Rejected" at once and raises a notice
+with **Undo**, which has no clock: the rejects are held while it shows, and Undo sends
+nothing and gives the drafts their buttons back. They are sent when the notice leaves (its
+close button, or pushed off by later notices), before the card is read again (the card
+says "Sending 1 reject…"), when the card closes, and as the page goes; a reject that fails
+gives its draft its buttons back and says why. Each ontology draft shows its drafted
+**Description** ("No description drafted" when empty). All of this is unavailable, with
+the reason, to a role below admin. **Draft from code**, a toggle drawn pressed while on,
+reads the card again with entity types drafted from the domain types in the namespace's
+indexed repositories ([drafts from code](namespaces-and-sharing.md#drafts-from-code)), with
+no model call: each shows the symbols it names, with their kind, path and the places
+outside tests that use them, and when agents are told it once accepted, or for a common
+word such as `order` that only a prompt writing it as code names it, with the alias that
+lets plain prose name it. When the code drafts nothing, the card says why (no repository,
+with a link to the Repositories page, one not indexed yet, every name registered, no
+domain type qualifying), and a server that does not draft from code yet says so. Those
+words take the place of the `code:` lines under **Skipped**, unless another `code:` line, a
+note on what was read or a failed read, is among them. A card started from code alone, as **Draft from code** in Settings → Structure starts it, says
+"Drafts from code only." and offers **Also draft from memories**. The card reads without entity type drafts, which take a model call:
 **Draft entity types**, a toggle drawn pressed while on, reads the card again with them
 (`draft_entity_types`); turning it on is unavailable, with the reason, to a role below
 admin, and turning it off is anyone's. **Read again** keeps it on until it is pressed off,
@@ -3943,7 +3988,8 @@ routes serve the dashboard; they are not an integration surface.
   user: the default's, and each one `namespace.register` or `code.repo_add` made. A
   namespace that holds data but has no registry row (an SDK write to a name never
   registered) is not listed. A pick stays in this browser: on a `single-user` server, a
-  call without a token that names no namespace still lands in `LOOM_DEFAULT_NAMESPACE`.
+  call without a token that names no namespace still lands in `LOOM_DEFAULT_NAMESPACE`,
+  on the ops whose transport fills one ([HTTP reference](../reference/http-api.md#request)).
   The picker offers no joining and no invites, and connected accounts need sign-in on.
 - With sign-in on, choosing a namespace in the picker also saves it server-side as the person's default,
   so a sign-in and a `*` token that names no namespace before `*` pick up the same

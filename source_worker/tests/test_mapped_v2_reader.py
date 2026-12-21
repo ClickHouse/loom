@@ -160,6 +160,32 @@ async def test_a_listed_creation_time_or_author_that_does_not_read_is_empty() ->
     assert (document.created_at, document.author) == ("2025-01-10T08:00:00+01:00", "Ana Example")
 
 
+class _Texts(_Upstream):
+    """The scripted server, each of its answers written as one JSON text block."""
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], *, deadline: float
+    ) -> ToolResult:
+        result = await super().call_tool(name, arguments, deadline=deadline)
+        return ToolResult(None, [json.dumps(result.structured)], False)
+
+
+async def test_a_json_text_result_with_nan_where_no_path_reads_is_read() -> None:
+    """Fails when NaN in a JSON text listing or fetch, in a field no path of the mapping
+    reads, refuses the result: a listing page refused so would stop every turn of the
+    source there."""
+    upstream = _Texts()
+    for value in (*upstream.items, *upstream.pages.values()):
+        value["score"] = float("nan")
+    raw = _raw()
+    raw["list"]["result"] = raw["fetch"]["result"] = "json_text"
+    reader = _reader(upstream, raw)
+    listed, _ = await _listed(reader)
+    assert sorted(listed) == ["d1", "d2"]
+    document = await reader.fetch("d1", deadline=_deadline())
+    assert document.text == "Roll the canary first."
+
+
 async def test_a_fetch_without_a_date_falls_back_on_the_listing() -> None:
     upstream = _Upstream()
     upstream.items[0].update(created="2025-02-01T00:00:00Z", owner="Bo Example")

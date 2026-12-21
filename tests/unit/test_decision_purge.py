@@ -657,7 +657,7 @@ async def test_the_postgres_delete_is_one_transaction_in_the_commits_order(
 
         async def fetchrow(self, sql: str, *args: Any) -> dict:
             sent.append(sql)
-            return {"n": 1, "old_revisions": 1, "left_s": [2.5], "live": 1}
+            return {"n": 1, "left_s": [2.5], "live": 1}
 
         @contextlib.asynccontextmanager
         async def transaction(self) -> AsyncIterator[None]:
@@ -694,7 +694,7 @@ async def test_the_postgres_delete_is_one_transaction_in_the_commits_order(
     one = "00000000-0000-0000-0000-000000000001"
     pairs = [("team", one), ("team", one)]
     n = await pg_memory.delete_pg_memory_keys(ORG, pairs, rows=[{"org": ORG, "namespace": "team"}])
-    assert n == 2
+    assert n == 1
     order = [
         "BEGIN",
         "lock_postgres",
@@ -716,10 +716,9 @@ async def test_the_postgres_delete_is_one_transaction_in_the_commits_order(
     ]
     at = [next(i for i, sql in enumerate(sent) if needle in sql) for needle in order]
     assert at == sorted(at)
-    # The deliveries are found by seq in the journal and the old revisions, as an erasure
-    # page's are.
+    # The deliveries are found by seq in the journal, as an erasure page's are.
     (locking,) = [sql for sql in sent if sql.startswith("SELECT 1 FROM loom.memory_deliveries d")]
-    assert f"FROM ({pg_followers.HISTORY}) r WHERE" in locking
+    assert "FROM loom.memory_journal r WHERE" in locking
     # one statement scrubs every pair's jobs
     assert sum(sql.startswith("scrub_memories") for sql in sent) == 1
     assert waited == [[2.5, 1.0]]
