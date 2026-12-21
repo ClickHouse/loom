@@ -116,6 +116,7 @@ from server.memory.api.models_crud import CodeLink
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
 from server.operations.reply_shape import ReplyChars, ReplyResume
@@ -143,7 +144,7 @@ ReplacesEntry = Annotated[str, Field(min_length=1, max_length=2048)]
 DecisionEntry = Annotated[str, Field(min_length=1, max_length=300)]
 
 
-class KnowledgeAddInput(BaseModel):
+class KnowledgeAddInput(PerItemInput):
     org: str
     namespace: str
     # The document's stable identifier in the namespace; `get`, `upsert` and `delete` name it.
@@ -557,7 +558,7 @@ class _SearchHit(Evidence):
     _lowered_by: str | None = PrivateAttr(default=None)
 
 
-class KnowledgeSearchInput(ReplyChars):
+class KnowledgeSearchInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     # Natural-language query; it is embedded for the vector leg and tokenized for BM25.
@@ -940,7 +941,7 @@ class _KnowledgeBulkEntry(BaseModel):
     )
 
 
-class KnowledgeBulkAddInput(BaseModel):
+class KnowledgeBulkAddInput(PerItemInput):
     """Batched ingestion: many documents in one CH round-trip.
 
     Same per-doc behavior as `knowledge.add`: each entry replaces the document at its
@@ -1100,7 +1101,7 @@ class CharRange(ClosedModel):
     end: int | None = Field(default=None, ge=0)
 
 
-class KnowledgeGetInput(ReplyResume):
+class KnowledgeGetInput(ReplyResume, PerItemInput):
     """Fetch a single document by source_uri.
 
     Returns the latest non-superseded version by default; set
@@ -1193,7 +1194,7 @@ class DocumentPassage(BaseModel):
     hidden: str = ""
 
 
-class KnowledgeOutlineInput(ReplyChars):
+class KnowledgeOutlineInput(ReplyChars, PerItemInput):
     """A document's table of contents, as recorded on its chunks at ingest,
     and optionally one section's assembled text.
 
@@ -1284,7 +1285,7 @@ class KnowledgeOutlineOutput(BaseModel):
     hidden_omitted: int = 0
 
 
-class KnowledgeSynthesizeInput(BaseModel):
+class KnowledgeSynthesizeInput(PerItemInput):
     """Complete a task over WHOLE documents, not a search slice:
     every active chunk of the named documents is read in order, in windows
     that respect section boundaries, each window is noted once, and the notes
@@ -1584,7 +1585,7 @@ class KnowledgeGetOutput(FetchEvidence):
     hold_ids: list[str] | None = None
 
 
-class KnowledgeListInput(ReplyChars):
+class KnowledgeListInput(ReplyChars, PerItemInput):
     """Paginated listing of the documents of one namespace or several, for curation tools."""
 
     org: str
@@ -1867,7 +1868,7 @@ class KnowledgeListOutput(BaseModel):
     _row_cursor: Callable[[int], str] | None = PrivateAttr(default=None)
 
 
-class KnowledgeDeleteInput(BaseModel):
+class KnowledgeDeleteInput(PerItemInput):
     """Soft-delete a document by source_uri: writes its tombstone.
 
     The tombstone retires the chunk versions older than it (a write committing beside
@@ -2025,7 +2026,7 @@ class KnowledgeRestoreOutput(BaseModel):
     decisions_not_restored: DecisionsNotRestored = Field(default_factory=DecisionsNotRestored)
 
 
-class KnowledgeUpdateMetadataInput(BaseModel):
+class KnowledgeUpdateMetadataInput(PerItemInput):
     """Edit doc-level metadata (title, description, tags, automatic anchors, content checks,
     the documents it replaces), or confirm that a stale section still holds after its code
     changed (`confirm`). Leaves chunk embeddings and stored context alone unless
@@ -2186,7 +2187,7 @@ class KnowledgeReadsOutput(BaseModel):
     reads: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class KnowledgeDedupListInput(BaseModel):
+class KnowledgeDedupListInput(PerItemInput):
     """List cross-URI doc duplicates and (optionally) chunk-overlap
     clusters. ADMIN-only."""
 
@@ -2361,7 +2362,7 @@ class KnowledgeIngestOutput(BaseModel):
     ignored_args: list[str] = Field(default_factory=list)
 
 
-class KnowledgeIngestStatusInput(ReplyChars):
+class KnowledgeIngestStatusInput(ReplyChars, PerItemInput):
     """A knowledge.ingest job's state, stage, coverage, failure and published
     revision."""
 
@@ -2562,7 +2563,7 @@ class DatasetOut(BaseModel):
     rows: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class KnowledgeDatasetGetInput(ReplyChars):
+class KnowledgeDatasetGetInput(ReplyChars, PerItemInput):
     """The typed datasets an ingested file's tables became: their schemas,
     what needs a person's answer, the rows rejected and, on request, the first
     rows."""
@@ -2586,7 +2587,7 @@ class KnowledgeDatasetGetOutput(BaseModel):
     datasets: list[DatasetOut] = Field(default_factory=list)
 
 
-class KnowledgeDatasetApproveInput(BaseModel):
+class KnowledgeDatasetApproveInput(PerItemInput):
     """Approve a dataset's schema, retyping the columns named: its rows are
     typed again from the stored extraction under a new snapshot. A later
     revision of the source with the same columns keeps the approval."""

@@ -48,6 +48,7 @@ Templated SQL aggregation over typed records in loom.memory.
 | `group_by` | `list[str]` | *(computed)* | Up to 3 value JSON field names to group by; empty = one row over all matches. |
 | `filter` | `dict[str, str]` | *(computed)* | Equality filter on JSON-extracted string fields; the identity tuple is always ANDed in. |
 | `limit` | `int` | `100` | SQL also hardcodes a LIMIT 1000 floor |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -101,6 +102,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `entries` | `list[_AppendBatchEntry]` | required |  |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -257,6 +259,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `recent_messages` | `list[_RecentMessage]` | *(computed)* | The turns the question sits in, supplied by the caller and never stored — rendered as a RECENT TURNS block above the evidence so "and what did she say about that?" resolves against the turn above it. |
 | `observation_date` | `str` | `''` | The question's own date (ISO yyyy-mm-dd), as memory.search takes it: "two months ago" resolves against it, for retrieval's date anchors and for the synthesizer's note. |
 | `gh_items_fallback` | `bool \| None` | `None` | Answer from loom's GitHub-items index when retrieval abstains on a question naming a PR/issue number. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -363,6 +366,7 @@ The memories Loom retired on its own (the conflict resolver, `newest_wins`), new
 | `since` | `datetime \| None` | `None` | Only records written at or after this time; unset, the last 30 days. |
 | `limit` | `int` | `50` | Retired memories per page, 1 to 200 (default 50). |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page; unset, the newest page. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -386,6 +390,7 @@ What points at one memory: its version chain, the digests whose lineage names it
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The memory whose inbound references are read. |
 | `limit` | `int` | `20` | At most this many entries in each returned list. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -419,6 +424,7 @@ A task or question to orient on.
 | `query` | `str` | required | The task or question to orient on, passed to `memory.ask`. |
 | `top_k` | `int` | `15` | How many rows `memory.ask` retrieves; also caps `evidence`. |
 | `tags` | `list[str]` | *(computed)* | Tag filter passed to `memory.ask`; empty = no tag filter. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -450,6 +456,7 @@ Fetch many memory entries by key in one CH round-trip.
 | `known_as_of` | `datetime \| None` | `None` | Record time: answer as a read at that instant would have. |
 | `as_of` | `datetime \| None` | `None` | World time: answer what held on that date. |
 | `stated_dates_only` | `bool` | `False` | With a time field: withhold a version whose world start its writer did not state. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -474,6 +481,7 @@ Insert many memory entries in one batched CH insert.
 | `entries` | `list[_BulkSetEntry]` | required | The entries to write, each with its own key, value and per-entry fields; all share the caller's identity. |
 | `contextualize` | `bool` | `False` | Treat this call's entries as one document and prepend a model-written one-line context to what each entry EMBEDS and to its content_excerpt (value untouched). |
 | `detect_updates` | `bool \| None` | `None` | See MemorySetFromMessagesInput.detect_updates (same semantics). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -508,6 +516,7 @@ The rows a memory rests on and the evidence about it, or the rows resting on it.
 | `memory_key` | `str` | required | The key of the row to start from. |
 | `direction` | `Literal['why', 'impact', 'both']` | `'why'` | why: what it rests on and the evidence for and against it; impact: what rests on it; both walks each; default why. |
 | `depth` | `int` | `3` | How many edges to follow from the seed, 1 to 4; default 3. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -538,6 +547,7 @@ List the keys of a namespace that changed between two record times, how each cha
 | `kinds` | `list[Literal['added', 'revised', 'retired', 'deleted', 'restored']]` | *(computed)* | Keep the page to these kinds. |
 | `limit` | `int` | `500` | At most this many changes a page, in key order. |
 | `cursor` | `str \| None` | `None` | `next_cursor` of the page before, sent with the same `since`, `until`, `agent`, `user_id`, `session_id` and `kinds`; `limit` may differ. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -588,6 +598,7 @@ Periodic consolidation pass — merges fragmented memories about the same subjec
 | `similarity_threshold` | `float` | `0.85` | Cosine at which two rows may cluster; they also need a shared entity unless the cosine reaches max(threshold + 0.05, 0.92). |
 | `min_age_seconds` | `int` | `3600` | Skip memories newer than this — protects in-flight writes from being consolidated away before retrieval can use them. |
 | `dry_run` | `bool` | `False` | True previews: one model call per cluster, no memory written and no consolidation run recorded; a merging call asks the model again, so its merges can differ. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -847,6 +858,7 @@ Names whose current definitions differ; none is preferred, so show both or ask w
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `term` | `str \| None` | `None` | A definition's term or one of its aliases, compared as names are (case and spacing folded): only the dispute that holds it is returned. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -868,6 +880,7 @@ The namespace's shared definitions and whether each is governed.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `known_as_of` | `datetime \| None` | `None` | A record time: the definitions the namespace shared then, each graded against its source as it stood then. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -946,6 +959,7 @@ Test-time learning from memory: the nearest memories tagged as examples (default
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'this'` | `this` searches `namespace`; `all_mine` also the caller's own namespaces (up to the fan-out cap), but labels are read from `namespace` only. |
 | `min_margin` | `float` | `0.0` | Below this normalised top-vote margin the prediction is reported but `abstain` is set, so a caller can fall back to its own reasoning. |
 | `max_block_chars` | `int` | `6000` | Character budget of `few_shot_block`; the nearest example is always included. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -995,6 +1009,7 @@ List the session digests of a namespace.
 | `session_id` | `str` | `'*'` | One session's digests; "*" or "-" = every session. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `limit` | `int` | `200` | At most this many digests, oldest session first; `truncated` says more exist. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1018,6 +1033,7 @@ List the source turns a memory was extracted from, with the supporting span and 
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The memory whose evidence to list. |
 | `limit` | `int` | `50` | At most this many links (1–200), oldest first; `truncated` says more exist. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1052,6 +1068,7 @@ The raw chunks and session digests behind a namespace's memories, as portable ro
 | `cursor` | `str` | `''` | opaque keyset cursor from a previous page |
 | `include_high` | `bool` | `False` | Include high chunks and history-held digests. |
 | `own` | `bool` | `False` | With `kind: edges`: True lists only the links the caller holds a live row of (one its token's subject authored), each with that row's fields, and leaves out a link only other authors hold. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1167,6 +1184,7 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `include_documents` | `bool` | `False` | Also answer the document sections that cover the file (`documents`), the symbols sections describe in it (`anchored_symbols`) and, for a repository's Markdown file, its open marks (`document_marks`), in the repository the request is about… |
 | `document_token_budget` | `int` | `300` | Cap in tokens on the documents part of `rendered` (0-2,000, default 300). 0 serves no `documents` and still serves `anchored_symbols`. |
 | `session_document_tokens` | `int` | `0` | Document tokens the calling plugin has printed in this session so far (sections and edit lines). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1218,6 +1236,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `follow` | `bool` | `False` | Serve the live canonical a `status='duplicate'` row points to (its `duplicate_of`, same org and namespace, up to three hops) instead of the exact row; the response then carries `resolved_from` = the key asked for and `canonical_key` = the… |
 | `include_reviews` | `bool` | `False` | True also answers the decision's review records, oldest first, with a correction's text before and after; reject reasons and notes only to writers. |
 | `include_shared` | `bool` | `False` | True also answers `shared`. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1323,6 +1342,7 @@ Fetch a memory by its UUID (not memory_key).
 | `stated_dates_only` | `bool` | `False` | With a time field: withhold a version whose world start its writer did not state. |
 | `omit_high_value` | `bool` | `False` | True answers a 'high' row without its value or hash, and audits no sensitive read. |
 | `include_reviews` | `bool` | `False` | True also answers the decision's review records, oldest first, with a correction's text before and after; reject reasons and notes only to writers. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1403,6 +1423,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `top_k` | `int` | `10` | How many entries `top_recalled` lists. |
 | `events_only` | `bool` | `False` | True skips the scan of the live rows: only `staleness.event_*`, `staleness.upstream_*` and `conflicted` are filled, and every other count is 0. |
 | `correction_weeks` | `int` | `12` | How many ISO weeks, this one included, `user_corrections` reports (1-12). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1443,6 +1464,7 @@ Enumerate the version history of one memory_key.
 | `since` | `datetime \| None` | `None` | Record time, exclusive: only versions recorded after it are listed. |
 | `until` | `datetime \| None` | `None` | Record time, inclusive: only versions recorded at or before it are listed. |
 | `cursor` | `str \| None` | `None` | `next_cursor` of the page before, sent with the same identity, key, `since` and `until`; the page continues below the last version that page covered. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1486,6 +1508,7 @@ Save each section of a curated markdown document as a memory, with a verdict per
 | `source_uri` | `str` | `''` | Stored in source_trace for lineage. |
 | `heading_level` | `int` | `2` | Heading depth to split on; h2 is the typical AGENTS.md / CLAUDE.md layout. |
 | `extra_tags` | `list[str]` | *(computed)* | Applied to every imported memory, on top of the auto source-kind + heading tags. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1537,6 +1560,7 @@ Inspect one user, agent or session of a namespace, read-only.
 | `id` | `str` | required | The user_id, agent name or session_id to inspect; the unset sentinel "-" and "*" name no one and are refused. |
 | `sample_limit` | `int` | `10` | Newest rows listed per view, 0 to 50 (default 10). |
 | `window_seconds` | `int` | `604800` | Ledger window for the activity counts, in seconds (default 7 days, 1 hour to 90 days). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1640,6 +1664,7 @@ Every live row's identity and key in one read: a set an exporter can check its p
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `100000` | The most keys to answer; `truncated` says when the namespace holds more. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1664,6 +1689,7 @@ Assemble the provenance chain for a SHARED memory.
 | `memory_key` | `str` | required | The shared memory to trace; a key with no live shared row is read from `loom.memory` tags. |
 | `scope` | `Literal['shared']` | `'shared'` | Only `shared` is accepted. |
 | `candidate_match_window_s` | `int` | `300` | Window (s) each side of promoted_at for the best-effort learnings_queue match. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1765,6 +1791,7 @@ List memory keys under this identity, optionally filtered.
 | `undecided_only` | `bool` | `False` | Only rows that read undecided (memory_stage.UNDECIDED_SQL): an idea put forward and never decided, or a coding capture's preference, decision or constraint said by the assistant alone. |
 | `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by`, `stage`, `instruction_refs` and the scope fields. |
 | `known_version` | `int \| str \| None` | `None` | The `namespace_version` a previous answer carried. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1837,6 +1864,7 @@ Rename `from_key` to `to_key`, leaving the old key answering.
 | `keep_redirect` | `bool` | `True` | true: the old key stays readable (`memory.get(from_key)` returns the old row with `canonical_key = to_key`; `follow: true` serves the new row). false: the old key is tombstoned instead. |
 | `if_match_sha256` | `str` | `''` | Precondition on the SOURCE row's content hash (409 PRECONDITION_FAILED on mismatch), the memory.set semantics. |
 | `dry_run` | `bool` | `False` | Report what would happen — destination key, type, value preview, redirect or tombstone — without writing. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1921,6 +1949,7 @@ A namespace's table of contents, read from structure alone: row counts by type, 
 | `sessions_limit` | `int` | `50` | At most this many sessions, newest first; 0 skips the session read. |
 | `hubs_limit` | `int` | `12` | At most this many hub entities, highest degree first; 0 skips the read. |
 | `communities_limit` | `int` | `8` | At most this many communities from the latest pass, largest first; 0 skips it. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1994,6 +2023,7 @@ WHAT: Save a standing fact and protect it.
 | `dry_run` | `bool` | `False` | Run the conflict check and return its verdict, peers and `next` WITHOUT writing — no loom.memory row, no embedding row, no audit hash, no usage event, no supersession. |
 | `proposed` | `bool` | `False` | Store as a proposal, searchable once an admin of the namespace accepts it; default false. |
 | `citations` | `list[Citation]` | *(computed)* | With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2086,6 +2116,7 @@ List facts on trial (memory.set proposed=true) with the graded runs that relied 
 | `mine` | `bool` | `False` | Only the session memories waiting for the caller's review: captures (`source_class` extracted, a session id) still proposed. |
 | `offered_before` | `datetime \| None` | `None` | With mine: when the caller was last offered a review, in an earlier session. |
 | `corrected` | `bool` | `False` | With count_only and mine: also count `corrected_7d` (one more read). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2114,6 +2145,7 @@ Resolve a memory's origin for user-facing provenance.
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The memory to trace. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2163,6 +2195,7 @@ Search the raw conversation turns behind this namespace's memories — the messa
 | `offset` | `int` | `0` | Turns to skip in relevance order; pass the previous page's `next_offset`. |
 | `max_chars` | `int` | `600` | Per-turn content cap; a long turn is cut and flagged `truncated`. |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | Same semantics as memory.search.read_scope. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2191,6 +2224,7 @@ Field-level disagreements recorded when a typed record superseded the active rec
 | `memory_key` | `str` | `''` | Only this logical key's conflicts; empty = every key. |
 | `open_only` | `bool` | `True` | True hides conflicts with a `resolved_at`. |
 | `limit` | `int` | `100` | At most this many rows (1–1000), newest detection first. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2210,6 +2244,7 @@ Every version of one typed record, newest first.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `record_id` | `str` | required | The record whose stored versions are listed. |
 | `limit` | `int` | `50` | Accepted and bounded (1–500), but the handler does not apply it. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2232,6 +2267,7 @@ Typed records of one schema by field filters and predicates, as of a time.
 | `as_of` | `datetime \| None` | `None` | A world time: for each logical key, the record that applied then, read from the records' version history; a record whose `valid_to` equals it is outside. |
 | `known_as_of` | `datetime \| None` | `None` | A record time: the records as the query returned them then, read from the records' version history. |
 | `limit` | `int` | `100` | At most this many records (1–1000), most recently recorded first. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2258,6 +2294,7 @@ Write one typed record (schema name + fields, optional validity window); a newer
 | `fields` | `dict[str, RecordFieldInput]` | required | Field name → value and state; names outside the schema or missing required ones are 400, and a field the server sets 422: a hypothesis record's stated_status, stated_at and stated_by, which a write keeps, or an experiment's assessment_id. |
 | `valid_at` | `datetime \| None` | `None` | When the fact became true in the world, between 1970 and 2106; closes the superseded record's `valid_to`. |
 | `valid_to` | `datetime \| None` | `None` | When the fact stops being true, between 1970 and 2106; None = open-ended. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2355,6 +2392,7 @@ Find memories sharing entities with the source memory.
 | `memory_key` | `str` | required | The source memory, looked up under the caller's full identity tuple. |
 | `top_k` | `int` | `10` | At most this many related memories (1–100), most shared entities first. |
 | `min_overlap` | `int` | `1` | Min shared source entities to qualify (a cluster counts once). 1 = any shared entity. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2504,6 +2542,7 @@ Search the namespace's memories.
 | `since` | `AwareDatetime \| None` | `None` | Keep only memory rows dated at or after this time, ISO 8601 with an offset: a row's date is its valid_at (when the fact or decision happened; a meeting decision's said time), or its write time when it has none. |
 | `until` | `AwareDatetime \| None` | `None` | Keep only rows dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary`, within 1,000 characters, or `full`. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2648,6 +2687,7 @@ Same shape as memory.search, less `coverage`; returns the vector leg's per-candi
 | `stated_dates_only` | `bool` | `False` | With a time field: drop a hit whose world start was not stated by its writer (the coverage counts it). |
 | `since` | `AwareDatetime \| None` | `None` | Keep only memory rows dated at or after this time, ISO 8601 with an offset: a row's date is its valid_at (when the fact or decision happened; a meeting decision's said time), or its write time when it has none. |
 | `until` | `AwareDatetime \| None` | `None` | Keep only rows dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2673,6 +2713,7 @@ Read loom.search_trace_log for a namespace (requires the telemetry flag).
 | `agent` | `str` | `''` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `run_id` | `str` | `''` | Only searches made under this run; "" or "-" = every run. |
 | `limit` | `int` | `100` | At most this many rows, newest first; capped at 1000. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2718,6 +2759,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `dry_run` | `bool` | `False` | Run the conflict check and return its verdict, peers and `next` WITHOUT writing — no loom.memory row, no embedding row, no audit hash, no usage event, no supersession. |
 | `proposed` | `bool` | `False` | Store as a proposal, searchable once an admin of the namespace accepts it; default false. |
 | `citations` | `list[Citation]` | *(computed)* | With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2757,6 +2799,7 @@ Set aside a requirement, hypothesis, experiment or decision the team no longer p
 | `reason` | `Literal['priority', 'constraint', 'scope', 'premise', 'other'] \| None` | `None` | Why: priority, constraint, scope, premise or other; required unless restore. |
 | `note` | `str` | `''` | A note kept on one line and cut to 300 characters; required with reason other. |
 | `restore` | `bool` | `False` | True takes the row back: its set-aside is removed and its status stays. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2802,6 +2845,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `pipeline_steps` | `list[dict[str, Any]]` | *(computed)* | Per-call workflow override. |
 | `valid_at` | `datetime \| None` | `None` | Fallback valid_at for facts the extractor gave no start, or one on a later day than their end; not taken by a fact that ended on or before it. |
 | `defer` | `bool` | `False` | Capture now, extract later. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2863,6 +2907,7 @@ Compose a token-budgeted recall bundle for agent wake-up.
 | `knowledge_top_k` | `int` | `3` | Knowledge hits to request when `include_knowledge` is set; 0 skips the section. |
 | `seed_query` | `str` | `''` | Drives the procedure.match query and the knowledge-search query. |
 | `procedure_limit` | `int` | `3` | Procedures to match on `seed_query`; 0, or no `seed_query`, skips the section. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2929,6 +2974,7 @@ Pending link and kind suggestions in the caller's read scope, newest first.
 | `fresh` | `bool` | `False` | Read with sequential consistency, so a list or count asked right after a decision holds it on whichever replica answers (the dashboard sends it after a decision it made); default false. |
 | `limit` | `int` | `20` | At most this many suggestions returned; default 20. |
 | `cursor` | `str` | `''` | The `next_cursor` of the answer before, sent with the same filters, to read the page after it; "" (the default) reads the first page. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2985,6 +3031,7 @@ Return memories about an entity (or matching a tag filter) in strict temporal or
 | `until` | `datetime \| None` | `None` | Inclusive upper bound on the same time; `None` = unbounded. |
 | `top_k` | `int` | `50` | At most this many events; `total_matching` counts them all. |
 | `order` | `Literal['desc', 'asc']` | `'desc'` | `desc` returns newest first, `asc` oldest first. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -3215,6 +3262,7 @@ List the user corrections session captures recorded in a namespace, with the nam
 | `include_dismissed` | `bool` | `False` | True also lists dismissed corrections; default false. |
 | `limit` | `int` | `50` | The most events returned, newest first (1-200); default 50. |
 | `offers_only` | `bool` | `False` | True answers the caller's open offers in place of events; default false. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

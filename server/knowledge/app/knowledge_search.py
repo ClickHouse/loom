@@ -680,7 +680,9 @@ async def _search_with_live_sources(input: KnowledgeSearchInput) -> KnowledgeSea
         name="knowledge.search.live",
     )
     try:
-        plan = await prepare(request.input.org, list(request.namespaces), keeps_stale=True)
+        plan = await prepare(
+            request.input.org, list(request.namespaces), keeps_stale=True, counts_left_out=True
+        )
         checked, sources = await beside(
             run_checked_search(request, plan),
             plan.org,
@@ -833,7 +835,9 @@ async def checked_knowledge_search(
     from server.knowledge.app.source_access import prepare
 
     request = dataclasses.replace(await resolve_search(input), gaps=gaps)
-    plan = await prepare(request.input.org, list(request.namespaces), keeps_stale=True)
+    plan = await prepare(
+        request.input.org, list(request.namespaces), keeps_stale=True, counts_left_out=True
+    )
     # The source states of the coverage are read while the search runs.
     checked, sources = await beside(
         run_checked_search(request, plan),
@@ -849,8 +853,15 @@ async def run_checked_search(request: SearchRequest, plan: ReadPlan) -> CheckedS
     if request.input.org != plan.org:
         raise ValueError("document read scope changed")
     # The search's reads count on the org's scan slots for the ops that search documents
-    # without the knowledge.search op (loom_search, memory.ask, source passages).
-    with private_work() if plan.marked else nullcontext(), scan_slots.counting(plan.org):
+    # without the knowledge.search op (loom_search, memory.ask, source passages). Under a
+    # plan prepared to count, the search counts what the request's per-item scope leaves
+    # out, none when it reads no left-out source, so the answer carries the scope's entry
+    # (`applied_entry`), with no number when the search does not finish (`ReadPlan.counting`).
+    with (
+        private_work() if plan.marked else nullcontext(),
+        scan_slots.counting(plan.org),
+        plan.counting(),
+    ):
         return await _run_search(request, plan)
 
 
@@ -881,6 +892,7 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         pool,
         dropped,
         checked=checked,
+        left_out=plan if plan.left_out_sources else None,
         after=request.after,
         literals=literals,
     )
@@ -1291,6 +1303,7 @@ def _namespaces_search(
     dropped: _Dropped,
     *,
     checked: SearchPasses | None = None,
+    left_out: ReadPlan | None = None,
     after: Position | None = None,
     literals: tuple[str, ...] = (),
 ) -> Callable[[list[str]], Awaitable[list[tuple[str, list[ChunkHit]]]]]:
@@ -1303,10 +1316,13 @@ def _namespaces_search(
     search reads the rows of its lexical hits after that check, for the hits of the page
     alone (`LegPools.read`). A search ordered by date reads after the position `after`,
     the one its cursor names, and records in `dropped` where its order statement
-    stopped."""
+    stopped. With `left_out`, a plan whose sources the request's per-item scope leaves
+    out, each search counts the copies of theirs a pass over its legs would have served
+    (`source_search.count_left_out`)."""
     from server.knowledge.app import bm25 as knowledge_bm25
-    from server.knowledge.app import pg_serving
+    from server.knowledge.app import pg_serving, source_search
     from server.knowledge.app.search_legs import collect
+    from server.knowledge.app.source_ranking import ordinary_families
     from server.knowledge.domain.exact_keys import query_keys
 
     words = knowledge_bm25.tokenize(input.query)
@@ -1357,6 +1373,16 @@ def _namespaces_search(
             hits = await _unanswered(input.org, captured[0], hits)
             cut_at = captured[0].cut_at
             dropped.ordinary = dropped.served = PageEdge(more=cut_at is not None, resume=cut_at)
+        if left_out is not None:
+            legs = captured[0]
+            # A served pass is shadowed only by the ordinary heads it reads beside the copies.
+            serving, _ = await legs.serving(hits)
+            await source_search.count_left_out(
+                left_out,
+                legs.query,
+                legs=tuple(legs.pools),
+                ordinary=ordinary_families(serving),
+            )
         if checked is not None:
             legs = captured[0]
             serving, fallback = await legs.serving(hits)

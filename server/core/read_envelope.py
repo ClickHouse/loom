@@ -218,6 +218,9 @@ class Applied(BaseModel):
     setting: str | None = None
     # Why it was served differently, as a code (`no_query`).
     reason: str | None = None
+    # The `include_per_item` entry's count of what the read left out that the caller may
+    # read: 0 when none, None when the count failed; None on every other entry.
+    left_out: int | None = Field(default=None, ge=0)
 
 
 class Cut(BaseModel):
