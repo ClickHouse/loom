@@ -1305,7 +1305,7 @@ module ClickHouse
       CODE = "SOURCE_REPLACED"
     end
 
-    # `SOURCE_RETIRING`: HTTP 409. 409 — the retirement of a removed source assigned to a worker subject is still pending, so no source takes its name yet.
+    # `SOURCE_RETIRING`: HTTP 409. 409 — the copies of a source assigned to a worker subject are still being retired.
     class SourceRetiring < Error
       CODE = "SOURCE_RETIRING"
     end

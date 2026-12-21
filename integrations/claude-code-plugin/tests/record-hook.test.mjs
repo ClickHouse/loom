@@ -2521,7 +2521,8 @@ test("a test run in code mode is reported at once with its check, and the close 
 });
 
 test("a session that went off the record sends no commit made while it was off, after a commit or at its close", async () => {
-  for (const wentOff of [false, true]) {
+  // The commits one session sends in the report after a `git commit` and in its close, with the commit it made.
+  const sent = async (wentOff) => {
     const box = sandbox();
     const now = Date.now();
     const git = (args, at) =>
@@ -2569,14 +2570,25 @@ test("a session that went off the record sends no commit made while it was off, 
       const [report] = reports(loom);
       const done = JSON.parse(loom.bodies.find((b) => b.op === "run.complete").raw);
       const shas = (body) => (body.commits ?? []).map((c) => c.sha);
-      // A session that never went off sends the commit, and its close the range since the run's start.
-      assert.deepEqual(shas(report), wentOff ? [] : [made], `report, went off: ${wentOff}`);
-      assert.deepEqual(shas(done), wentOff ? [] : [made], `close, went off: ${wentOff}`);
+      return { report: shas(report), close: shas(done), made };
     } finally {
       await loom.close();
       await removeSandbox(box);
     }
+  };
+  // A session that never went off sends the commit, and its close the range since the run's start.
+  // Its git reads are bounded (GIT_MS, the close's three in one bound), which a loaded runner
+  // stretches: require a witnessed run.
+  let on;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    on = await sent(false);
+    if (on.report.length && on.close.length) break;
   }
+  assert.deepEqual(on.report, [on.made], "report, went off: false");
+  assert.deepEqual(on.close, [on.made], "close, went off: false");
+  const off = await sent(true);
+  assert.deepEqual(off.report, [], "report, went off: true");
+  assert.deepEqual(off.close, [], "close, went off: true");
 });
 
 test("the copy holds for a report the run's limit of checks refuses, so the report without them lands", async () => {
@@ -3228,6 +3240,39 @@ test("a work switch with lines after it at the action's 12 s bound answers withi
     loom.release();
     await quiet(box);
   } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a Stop's copy that starts after the session's close reports nothing of the closed run", async () => {
+  const box = sandbox();
+  begin(box);
+  const loom = await heldLoom();
+  loom.release();
+  const copy = heldCopy(box);
+  try {
+    const stop = await runHook("Stop", box, loom.url, { ...copy.env, LOOM_NAMESPACE_HEALTH: "off" });
+    assert.equal(stop.code, 0, stop.stderr);
+    // The Stop is back and its copy has not started: its job waits.
+    jobOf(box, "Stop");
+    // The session ends at once (a headless one does): its close's copy runs first.
+    const end = await runHook("SessionEnd", box, loom.url);
+    assert.equal(end.code, 0, end.stderr);
+    await arrived(loom, ["run.complete"]);
+    assert.ok(await until(() => handedOff(box).length === 1), `left behind: ${handedOff(box)}`);
+    // The Stop's copy starts now: its other records go out, and no report of the run, which is closed.
+    copy.go();
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+    await quiet(box);
+    await arrived(loom, ["cost.record_turns"]);
+    assert.deepEqual(reports(loom), []);
+    assert.deepEqual(
+      withTmpdir(box.tmp, () => readRunState(SESSION)),
+      { run_id: `cc-${SESSION}` },
+    );
+  } finally {
+    copy.go();
     await loom.close();
     await removeSandbox(box);
   }

@@ -48,14 +48,14 @@ _DECISION = NS(
 _INDEXED = code_change.compared(["changed"])
 
 
-def _search_stub(hits: list[Any]) -> Any:
+def _search_stub(hits: list[Any], *, abstain: bool = False, confidence: float = 0.9) -> Any:
     async def _h(*a: Any, **k: Any) -> Any:
         return MemorySearchOutput.model_construct(
             results=hits,
-            abstain=False,
-            abstain_reason="",
-            retrieval_confidence=0.9,
-            retrieval_risk="low",
+            abstain=abstain,
+            abstain_reason="low_confidence" if abstain else "",
+            retrieval_confidence=confidence,
+            retrieval_risk="abstain" if abstain else "low",
             route_agreement=1.0,
         )
 
@@ -145,6 +145,32 @@ def test_record_fetch_failure_falls_back_to_the_excerpt(monkeypatch: pytest.Monk
     )
     assert out.sections["decisions"] == "- [ns/d1 by=unknown] we chose clickhouse"
     assert "memories" not in out.sections  # the only hit was a decision
+
+
+@pytest.mark.parametrize(("abstain", "confidence"), [(True, 0.1), (False, 0.9)])
+def test_a_decisions_section_carries_its_search_verdict(
+    monkeypatch: pytest.MonkeyPatch, abstain: bool, confidence: float
+) -> None:
+    """When every hit is a decision the pack has no memories section, whose meta
+    otherwise carries the search's verdict: the decisions meta carries it too, so a
+    client that drops an abstaining answer drops these lines."""
+    _dead_other_sections(monkeypatch)
+    monkeypatch.setattr(
+        "server.memory.app.search.handle_memory_search",
+        _search_stub([_DECISION], abstain=abstain, confidence=confidence),
+    )
+
+    async def _records(ch: Any, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr("server.memory.app.decision._decision_records", _records)
+    out = asyncio.run(
+        handle_context_pack(ContextPackInput(org="o", namespace="ns", agent="a", query="q"))
+    )
+    assert "memories" not in out.section_meta
+    meta = out.section_meta["decisions"]
+    verdict = (meta["abstain"], meta["retrieval_confidence"], meta["retrieval_risk"])
+    assert verdict == (abstain, confidence, "abstain" if abstain else "low")
 
 
 def test_a_decision_line_names_its_writer_also_when_the_reader_wrote_it(

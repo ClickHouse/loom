@@ -139,10 +139,12 @@ def test_inspect_prints_each_section_of_an_assigned_source(
         "max_documents: 2000",
         f"uri_prefix: {PREFIX}",
         "mine_decisions: no",
+        "discover_org_wide: no",
         "access_rule:",
         "  reader_policy: collection_wide",
         "  stores_copy: yes",
         "  later_matches: yes",
+        "  capped: no",
         "sync:",
         "  status: failed",
         "  reason: rate_limited",
@@ -309,6 +311,7 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
         "paused: no",
         "access: namespace",
         "mine_decisions: no",
+        "discover_org_wide: no",
     ]
     # The empty `sync` a caller without the source's details is answered holds
     # `silent: false`: it prints no header.
@@ -325,6 +328,7 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
         "access_rule:",
         "  reader_policy: unavailable",
         "  stores_copy: no",
+        "  capped: no",
     ]
 
     newer = {

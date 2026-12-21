@@ -432,6 +432,18 @@ def refuse_unstorable(values: Mapping[str, Any]) -> None:
             )
 
 
+class Args:
+    """A statement's parameters, numbered as they are bound: `args(value)` binds `value`
+    and answers its placeholder, `$n`."""
+
+    def __init__(self, *first: Any) -> None:
+        self.values: list[Any] = list(first)
+
+    def __call__(self, value: Any) -> str:
+        self.values.append(value)
+        return f"${len(self.values)}"
+
+
 # A JSON value Loom writes in place of text Postgres cannot store (a NUL character, a lone
 # surrogate): the text's UTF-8 bytes, surrogates kept, in base64.
 ENCODED = "$loom_base64"

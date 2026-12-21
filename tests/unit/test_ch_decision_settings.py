@@ -38,7 +38,7 @@ from server.erasure.store import (
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
-from server.identity.app import namespace_classification
+from server.identity.app import direct_roles, namespace_classification
 from server.identity.store import instance_transfers
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
 from server.knowledge.app import access_explain, source_access, source_search
@@ -53,6 +53,10 @@ from server.knowledge.store import (
     source_retirements,
 )
 from server.knowledge.store import sources as source_store
+
+# Imported before the unit suite's stand-in replaces the module's function for every read
+# of copy stamps (`_no_assigned_sources`).
+from server.knowledge.store.source_retirements import switched_in
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
 from server.memory.app import decision_people_read, decision_versions_read
@@ -434,6 +438,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
+    # The grants a widening's confirm hashes.
+    "namespace grants": lambda c: direct_roles.namespace_grants("acme", "team"),
     "org deletion count": _org_deletion_count,
     "provisioning decision": _provisioning_decision,
     "scim deactivation check": _scim_deactivation,
@@ -453,6 +459,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "access explanation": _access_explanation,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]
+    "retirement switches": lambda c: switched_in(  # type: ignore[arg-type]
+        "acme", ["docs", "wiki"], limit=5, ch=c
+    ),
     "removal copy page": lambda c: source_governance.stored_addresses(
         "acme",
         "docs",

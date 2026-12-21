@@ -71,6 +71,23 @@
    }
   ]
  ],
+ "retirements_switched_in": [
+  [
+   "query_all",
+   "SELECT namespace, state_key FROM loom.code_index_state FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND startsWith(state_key, {prefix:String}) AND state_value = 'pending' AND JSONExtractString(detail, 'reason') = {reason:String} LIMIT {limit:UInt32}",
+   "",
+   {
+    "limit": 5,
+    "names": [
+     "team",
+     "wiki"
+    ],
+    "org": "acme",
+    "prefix": "knowledge_source_retire:",
+    "reason": "access_changed"
+   }
+  ]
+ ],
  "exclusions_read": [
   [
    "query_all",

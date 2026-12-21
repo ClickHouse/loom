@@ -8138,6 +8138,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "kind_options": "",
         "preferred_sources": "",
         "tags": "card",
+        "discover_org_wide": "",
     },
     "knowledge.source.update": {
         "repo": "",
@@ -8156,6 +8157,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "kind_options": "",
         "preferred_sources": "",
         "tags": "card",
+        "discover_org_wide": "",
     },
     "knowledge.add": {
         "change_note": "",
@@ -8214,8 +8216,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_turns": "",
         "lifecycle": "",
     },
-    "knowledge.source.worker_assign": {"access": "", "permission_lag_bound_s": ""},
-    "knowledge.source.worker_assign_preview": {"access": "", "permission_lag_bound_s": ""},
+    "knowledge.source.worker_assign": {
+        "access": "",
+        "permission_lag_bound_s": "",
+        "discover_org_wide": "",
+    },
+    "knowledge.source.worker_assign_preview": {
+        "access": "",
+        "permission_lag_bound_s": "",
+        "discover_org_wide": "",
+    },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     "knowledge.update_metadata": {
         "auto_anchors": "",
@@ -17537,6 +17547,7 @@ class KnowledgeAccessExplainOutput(TypedDict, total=False):
                 "listed_group",
                 "membership_stale",
                 "not_listed",
+                "not_discoverable",
             ]
         ]
     ]
@@ -17740,6 +17751,9 @@ class AccessListIn(TypedDict, total=False):
     domains: NotRequired[list[str]]
     anyone: NotRequired[bool]
     checked_at: Required[str]  # date-time as ISO-8601 text
+    discoverability: NotRequired[
+        Optional[Literal["owner", "named", "group", "org", "link", "public"]]
+    ]
 
 
 class KnowledgeBulkAddBody(TypedDict, total=False):
@@ -21685,6 +21699,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     archived_on: NotRequired[Union[str, Literal[""], None]]
     preferred_sources: NotRequired[Optional[list[str]]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
+    discover_org_wide: NotRequired[Optional[bool]]
     dry_run: NotRequired[bool]
 
 
@@ -21781,6 +21796,7 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     archived_on: NotRequired[Union[str, Literal[""], None]]
     preferred_sources: NotRequired[Optional[list[str]]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
+    discover_org_wide: NotRequired[Optional[bool]]
     dry_run: NotRequired[bool]
 
 
@@ -22039,6 +22055,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     max_documents: NotRequired[int]
     uri_prefix: NotRequired[str]
     mine_decisions: NotRequired[bool]
+    discover_org_wide: NotRequired[bool]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     author_tag_types: NotRequired[Optional[list[str]]]
@@ -22080,6 +22097,9 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     archive_imports: NotRequired[list["KnowledgeSourceArchiveImport"]]
+    access_missing: NotRequired[Optional[int]]
+    access_stale: NotRequired[Optional[int]]
+    withheld_n1: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -22331,6 +22351,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     max_documents: NotRequired[int]
     uri_prefix: NotRequired[str]
     mine_decisions: NotRequired[bool]
+    discover_org_wide: NotRequired[bool]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     author_tag_types: NotRequired[Optional[list[str]]]
@@ -22366,6 +22387,9 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     cascade: NotRequired[Optional["CascadeCounts"]]
     card: NotRequired[Optional["SourceCardSummary"]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
+    access_missing: NotRequired[Optional[int]]
+    access_stale: NotRequired[Optional[int]]
+    withheld_n1: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):
@@ -22782,6 +22806,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     secret_policy: NotRequired[Optional[Literal["", "redact", "hold", "refuse"]]]
     secret_allow_patterns: NotRequired[Optional[list[str]]]
+    discover_org_wide: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -22821,6 +22846,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     secret_policy: NotRequired[Optional[Literal["", "redact", "hold", "refuse"]]]
     secret_allow_patterns: NotRequired[Optional[list[str]]]
+    discover_org_wide: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):
@@ -22896,10 +22922,18 @@ class KnowledgeSourceWorkerTurn(TypedDict, total=False):
     excluded: NotRequired[list[str]]
     access: NotRequired[Literal["namespace", "mirrored"]]
     permission_lag_bound_s: NotRequired[int]
+    qualify: NotRequired[Optional["KnowledgeSourceWorkerQualify"]]
 
 
 class KnowledgeSourceWorkerItem(TypedDict, total=False):
     id: Required[str]
+
+
+class KnowledgeSourceWorkerQualify(TypedDict, total=False):
+    "The server asks the turn to qualify its source's spec: run the conformance harness"
+
+    stage: NotRequired[Literal["live"]]
+    reason: Required[Literal["first", "retry"]]
 
 
 class KnowledgeSourceWorkerAttention(TypedDict, total=False):
@@ -22939,6 +22973,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
     ]
     reader_stats: NotRequired[Optional[dict[str, int]]]
+    qualification: NotRequired[Optional["KnowledgeSourceWorkerQualification"]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -22963,6 +22998,50 @@ class KnowledgeSourceWorkerObservation(TypedDict, total=False):
 
     document_id: Required[str]
     kind: Required[Literal["gone", "absent", "denied"]]
+
+
+class KnowledgeSourceWorkerQualification(TypedDict, total=False):
+    "The conformance report of the spec a turn ran: every capability word once."
+
+    spec_digest: Required[str]
+    stage: Required[Literal["offline", "live"]]
+    api_version: NotRequired[str]
+    results: Required[list["KnowledgeSourceWorkerWordResult"]]
+    checks: NotRequired[list["KnowledgeSourceWorkerCheck"]]
+    ran_at: Required[str]  # date-time as ISO-8601 text
+
+
+class KnowledgeSourceWorkerWordResult(TypedDict, total=False):
+    "One capability word as the conformance harness judged it."
+
+    word: Required[
+        Literal[
+            "listing",
+            "search",
+            "revisions",
+            "removal_evidence",
+            "subscriptions",
+            "list_changes",
+            "complete_enumeration",
+            "document_permissions",
+            "identities",
+            "service_auth",
+            "live_ops",
+            "relations",
+            "facets",
+        ]
+    ]
+    outcome: Required[Literal["proven", "failed", "not_claimed"]]
+    reason: NotRequired[str]
+    fixture: NotRequired[str]
+
+
+class KnowledgeSourceWorkerCheck(TypedDict, total=False):
+    "A check the report carries beside its words, which proves no word."
+
+    name: Required[Literal["mcp_conformance"]]
+    outcome: Required[Literal["passed", "failed", "not_run"]]
+    reason: NotRequired[str]
 
 
 class KnowledgeSourceWorkerRateLimitAnswer(TypedDict, total=False):
@@ -22991,6 +23070,7 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
     ]
     reader_stats: NotRequired[Optional[dict[str, int]]]
+    qualification: NotRequired[Optional["KnowledgeSourceWorkerQualification"]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -23001,6 +23081,7 @@ class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):
     source_id: NotRequired[str]
     retired: NotRequired[int]
     absent_held: NotRequired[int]
+    qualification: NotRequired[Literal["", "stored", "other_digest", "not_last_commit"]]
     budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
 
 
@@ -23213,6 +23294,8 @@ class KnowledgeSourceWorkerAssignInput(TypedDict, total=False):
     paused: NotRequired[bool]
     access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
     permission_lag_bound_s: NotRequired[Optional[int]]
+    discover_org_wide: NotRequired[Optional[bool]]
+    preview_sha256: NotRequired[str]
 
 
 class KnowledgeSourceAssignedItem(TypedDict, total=False):
@@ -23237,6 +23320,8 @@ class KnowledgeSourceWorkerAssignBody(TypedDict, total=False):
     paused: NotRequired[bool]
     access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
     permission_lag_bound_s: NotRequired[Optional[int]]
+    discover_org_wide: NotRequired[Optional[bool]]
+    preview_sha256: NotRequired[str]
 
 
 class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
@@ -23244,6 +23329,7 @@ class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
     source_id: Required[str]
     created: NotRequired[bool]
     changed: NotRequired[bool]
+    switch: NotRequired[Literal["", "narrow", "widen"]]
 
 
 class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
@@ -23264,6 +23350,8 @@ class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
     paused: NotRequired[bool]
     access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
     permission_lag_bound_s: NotRequired[Optional[int]]
+    discover_org_wide: NotRequired[Optional[bool]]
+    preview_sha256: NotRequired[str]
 
 
 class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
@@ -23284,6 +23372,8 @@ class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
     paused: NotRequired[bool]
     access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
     permission_lag_bound_s: NotRequired[Optional[int]]
+    discover_org_wide: NotRequired[Optional[bool]]
+    preview_sha256: NotRequired[str]
 
 
 class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
@@ -23298,6 +23388,11 @@ class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
     permission_lag_bound_min_s: NotRequired[int]
     permission_lag_bound_max_s: NotRequired[int]
     permission_lag_bound_default_s: NotRequired[int]
+    switch: NotRequired[Literal["", "narrow", "widen"]]
+    copies: NotRequired[int]
+    access_stale: NotRequired[int]
+    readers: NotRequired[int]
+    preview_sha256: NotRequired[str]
 
 
 class KnowledgeSourceWorkerCapabilitiesInput(TypedDict, total=False):

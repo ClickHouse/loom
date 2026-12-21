@@ -8,8 +8,12 @@
  * field of an assignment as typed, and creates a source, never changing one that exists.
  * In both, no assignment is saved without a review of exactly that request: the review
  * asks the server who will read the copies, and a save sends the reviewed request again.
- * Who reads the copies is chosen on create alone, once every replica stores access lists:
- * an edit sends no `access`, so the source keeps its own and its bound.
+ * Who reads the copies is chosen on create, and an edit switches it: the edit sends
+ * `access` only when its choice differs from the source's, so an edit that leaves it keeps
+ * the source's access and bound. Only the people each list names is offered once every
+ * replica stores access lists. A switch to everyone widens who reads the copies, so its
+ * save confirms it with the hash its review answered, and a review that no longer holds
+ * is run again.
  * A changed declared rate alone saves with no review, since it changes no reader of the
  * copies. Loaded on first use, behind `lazy()`.
  */
@@ -90,9 +94,16 @@ interface Props {
 }
 
 // `rate`: the stored declared rate, answered to a namespace admin alone; null hides the field.
+// `access`: who reads the copies now, as the server answered it.
 type Read =
   | { kind: "loading" }
-  | { kind: "ready"; held: SourceAssignment; options: string[]; rate: KnowledgeSourceRateBudget | null }
+  | {
+      kind: "ready";
+      held: SourceAssignment;
+      options: string[];
+      rate: KnowledgeSourceRateBudget | null;
+      access: string;
+    }
   | { kind: "uneditable" }
   | { kind: "failed"; error: string };
 
@@ -103,6 +114,10 @@ interface Shown {
   lines: string[];
   /** The review answered a change to a source that exists. */
   savable: boolean;
+  /** A widening's `preview_sha256`, which its save sends to confirm it; "" otherwise. */
+  confirm: string;
+  /** The deployment's limits on a mirrored source's bound; null when the answer has none. */
+  bounds: { min: number; max: number; fallback: number } | null;
 }
 
 /** The assignment the server answered the subject that assigned the source; null when the
@@ -200,13 +215,21 @@ function copyLines(out: AssignmentPreview): string[] {
   ];
 }
 
+/** What a reviewed switch of who reads the copies does, as of the review; none for no switch. */
+function switchLines(out: AssignmentPreview, noun: PlaceNoun): string[] {
+  if (out.switch === "widen") return [ASSIGN_WORDS.widens(out.copies ?? 0, out.readers ?? 0, noun)];
+  if (out.switch === "narrow") return [ASSIGN_WORDS.narrows];
+  return [];
+}
+
 function shownOf(held: SourceAssignment, body: SourceAssignment, out: AssignmentPreview, noun: PlaceNoun): Shown {
   // The source was removed after the dialog read it: a save would assign a new one.
-  if (out.created) return { body, lines: [GONE], savable: false };
+  if (out.created) return { body, lines: [GONE], savable: false, confirm: "", bounds: null };
   const rule = accessRuleWords(out.access_rule, noun);
   return {
     body,
     lines: [
+      ...switchLines(out, noun),
       rule.policy,
       ...rule.limits,
       ...copyLines(out),
@@ -215,7 +238,19 @@ function shownOf(held: SourceAssignment, body: SourceAssignment, out: Assignment
       out.changed ? "" : "Nothing would change.",
     ].filter(Boolean),
     savable: out.changed,
+    confirm: out.switch === "widen" ? (out.preview_sha256 ?? "") : "",
+    bounds: boundsOf(out),
   };
+}
+
+/** Whether a refused save is a widening whose review no longer holds, or that was sent
+ *  without one: the review is run again. */
+function reviewAgain(e: unknown): boolean {
+  return (
+    e instanceof ApiError &&
+    e.code === "PRECONDITION_FAILED" &&
+    (e.detail.reason === "preview_changed" || e.detail.reason === "preview_required")
+  );
 }
 
 /** Keyed by who is signed in and by the source: another subject, or another source, starts
@@ -233,6 +268,8 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
   const limitError = useId();
   const rateNote = useId();
   const rateError = useId();
+  const trustNote = useId();
+  const trustError = useId();
   // An ended session keeps the dialog and what was typed; a review or a save waits for sign-in.
   const expired = useStore((s) => s.sessionExpired);
   const [nonce, setNonce] = useState(0);
@@ -244,6 +281,20 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
   const [error, setError] = useState("");
   const [unserved, setUnserved] = useState(false);
   const [rate, setRate] = useState("");
+  // Who reads the copies, as chosen; the bound a switch to the people each list names sends.
+  const [access, setAccess] = useState<"namespace" | "mirrored">("namespace");
+  const [trust, setTrust] = useState("");
+  const [trustUnit, setTrustUnit] = useState<"hours" | "minutes">("hours");
+  // Whether every replica stores access lists; until it is read, no switch to lists is offered.
+  const [listsReady, setListsReady] = useState(false);
+  useAbortableEffect(async (signal, live) => {
+    try {
+      const ready = await accessListsEnforced(signal);
+      if (live()) setListsReady(ready);
+    } catch {
+      /* unread: the choice stays unavailable */
+    }
+  }, []);
   // The review in flight, for a dialog closed under it.
   const review = useRef<AbortController | null>(null);
   useEffect(() => () => review.current?.abort(), []);
@@ -259,10 +310,17 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
           setText(held.items.map((item) => item.id).join("\n"));
           setLimit(String(held.max_documents));
           setRate(stored?.declared_rps == null ? "" : String(stored.declared_rps));
+          setAccess(detail.access === "mirrored" ? "mirrored" : "namespace");
         }
         setRead(
           held
-            ? { kind: "ready", held, options: readerOptionLines(detail.reader_options), rate: stored }
+            ? {
+                kind: "ready",
+                held,
+                options: readerOptionLines(detail.reader_options),
+                rate: stored,
+                access: detail.access,
+              }
             : { kind: "uneditable" },
         );
       } catch (e) {
@@ -279,10 +337,21 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
   const idsWrong = held ? idsProblem(ids, listed) : "";
   const max = limitOf(limit);
   const limitWrong = held && max === null ? LIMIT_WRONG : "";
+  // A source of an access this build does not know keeps it: the choice is not offered.
+  const stored = read.kind === "ready" ? read.access : "";
+  const switchable = stored === "namespace" || stored === "mirrored";
+  const switched = switchable && access !== stored;
+  // A switch to the people each list names: the one edit that sends a bound.
+  const narrowing = switched && access === "mirrored";
+  const trustValue = trust.trim() === "" ? null : limitOf(trust);
+  const trustWrong = narrowing && trust.trim() !== "" && trustValue === null ? ASSIGN_WORDS.trustWrong : "";
   const differs =
     !!held &&
-    (max !== held.max_documents || ids.length !== held.items.length || ids.some((id, n) => id !== held.items[n]?.id));
-  const reviewable = !!held && phase === "idle" && !unserved && !idsWrong && !limitWrong && differs;
+    (switched ||
+      max !== held.max_documents ||
+      ids.length !== held.items.length ||
+      ids.some((id, n) => id !== held.items[n]?.id));
+  const reviewable = !!held && phase === "idle" && !unserved && !idsWrong && !limitWrong && !trustWrong && differs;
   const storedRate = read.kind === "ready" ? read.rate : null;
   const declared = rpsOf(rate);
   const kept = storedRate?.burst ?? null;
@@ -297,9 +366,25 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
     setError("");
   };
 
-  const runReview = async () => {
+  /** Review the request the fields hold; `lead` is said above the review's lines. */
+  const runReview = async (lead = "") => {
     if (!held || !reviewable || expired || max === null) return;
-    const body = { ...held, items: ids.map((id) => ({ id })), max_documents: max };
+    const body: SourceAssignment = {
+      ...held,
+      items: ids.map((id) => ({ id })),
+      max_documents: max,
+      // Sent only for a switch: without it the source keeps its access and its bound.
+      ...(switched ? { access } : {}),
+      // A mirrored source lists everything on each pass, so it asks for no changes alone.
+      ...(narrowing
+        ? {
+            changed_since: false,
+            ...(trustValue !== null
+              ? { permission_lag_bound_s: trustValue * (trustUnit === "hours" ? 3600 : 60) }
+              : {}),
+          }
+        : {}),
+    };
     const running = new AbortController();
     review.current = running;
     setPhase("reviewing");
@@ -307,7 +392,9 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
     setError("");
     try {
       const out = await previewAssignment({ org, namespace }, body, { signal: running.signal });
-      if (!running.signal.aborted) setShown(shownOf(held, body, out, noun));
+      if (running.signal.aborted) return;
+      const next = shownOf(held, body, out, noun);
+      setShown(lead ? { ...next, lines: [lead, ...next.lines] } : next);
     } catch (e) {
       if (running.signal.aborted) return;
       if (isOpAbsentNotMissing(e)) {
@@ -341,6 +428,8 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
     if (!savable || expired) return;
     setPhase("saving");
     setError("");
+    // A widening whose review no longer holds is reviewed again, once the save lets go.
+    let again = false;
     try {
       if (!differs || !shown) {
         if (!(await saveRate(""))) return;
@@ -349,7 +438,10 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
         onOpenChange(false);
         return;
       }
-      const out = await assignSource({ org, namespace }, shown.body);
+      const out = await assignSource(
+        { org, namespace },
+        shown.confirm ? { ...shown.body, preview_sha256: shown.confirm } : shown.body,
+      );
       if (!mounted.current) return;
       const saved = out.name || name;
       if (!(await saveRate(RATE_NOT_SAVED))) {
@@ -370,17 +462,23 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
       onOpenChange(false);
     } catch (e) {
       if (!mounted.current) return;
-      setError(humanizeError(e));
-      // The answer was lost, so the assignment may be stored: the list is read again, and
-      // the next review says whether anything would still change. A refusal wrote nothing
-      // and keeps the review.
-      if (writeWarning(e)) {
+      if (reviewAgain(e)) {
         setShown(null);
-        onSaved();
+        again = true;
+      } else {
+        setError(humanizeError(e));
+        // The answer was lost, so the assignment may be stored: the list is read again, and
+        // the next review says whether anything would still change. A refusal wrote nothing
+        // and keeps the review.
+        if (writeWarning(e)) {
+          setShown(null);
+          onSaved();
+        }
       }
     } finally {
       if (mounted.current) setPhase("idle");
     }
+    if (again && mounted.current) await runReview(ASSIGN_WORDS.reviewChanged);
   };
 
   const retry = () => {
@@ -396,7 +494,7 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
         if (phase !== "saving") onOpenChange(v);
       }}
       title={`Edit the assignment of ${name}`}
-      description="Change the documents and the document limit. A review says who will read the copies before anything is saved."
+      description="Change the documents, the document limit and who reads the copies. A review says who will read the copies before anything is saved."
       footer={
         <>
           <CancelButton disabled={phase === "saving"} />
@@ -421,7 +519,7 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
                 disabled={!savable}
                 onClick={() => void save()}
               >
-                Save
+                {differs && shown?.confirm ? "Confirm" : "Save"}
               </Button>
             </Unavailable>
           )}
@@ -503,6 +601,61 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
               {LIMIT_NOTE}
             </p>
           </div>
+          {switchable && (
+            <ChoiceGroup
+              label={ASSIGN_WORDS.whoReads}
+              value={access}
+              onChange={(value) => {
+                setAccess(value);
+                edited();
+              }}
+              disabled={phase !== "idle"}
+              options={[
+                { value: "namespace", label: ASSIGN_WORDS.everyone },
+                {
+                  value: "mirrored",
+                  label: ASSIGN_WORDS.listedPeople,
+                  // A source that is mirrored already keeps the choice it holds.
+                  unavailable: stored === "namespace" && !listsReady ? ASSIGN_WORDS.needsFleet : undefined,
+                },
+              ]}
+            />
+          )}
+          {/* Only a switch to the lists sends a bound: a mirrored source keeps its own. */}
+          {narrowing && (
+            <div className="space-y-2">
+              <NumberField
+                label={ASSIGN_WORDS.trust}
+                value={trust}
+                onChange={(value: string) => {
+                  setTrust(value);
+                  edited();
+                }}
+                disabled={phase !== "idle"}
+                {...fieldError(trustError, trustWrong)}
+                aria-describedby={trustWrong ? `${trustError} ${trustNote}` : trustNote}
+              />
+              <ChoiceGroup
+                label={ASSIGN_WORDS.trustUnit}
+                inline
+                value={trustUnit}
+                onChange={(value) => {
+                  setTrustUnit(value);
+                  edited();
+                }}
+                disabled={phase !== "idle"}
+                options={[
+                  { value: "hours", label: ASSIGN_WORDS.hours },
+                  { value: "minutes", label: ASSIGN_WORDS.minutes },
+                ]}
+              />
+              <p id={trustNote} className="mt-1 text-xs text-text-muted">
+                {shown?.bounds
+                  ? ASSIGN_WORDS.limits(shown.bounds.min, shown.bounds.max, shown.bounds.fallback)
+                  : ASSIGN_WORDS.limitsLater}
+              </p>
+            </div>
+          )}
           {/* A namespace admin's; a server that answers no declared rate shows no field. */}
           {storedRate && (
             <div>

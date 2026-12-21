@@ -335,8 +335,9 @@ export function recalledDataBlock(text, { shared = true } = {}) {
 
 /** The sections of a pack the prompt gets, each with text. The memory planes follow
  *  memory's own verdict: none when it abstains or its retrieval_confidence is under
- *  `minConfidence`. The verdict is on the memories printed, so a memories section
- *  that cites none (the line for a name a person marked not an entity) gates nothing.
+ *  `minConfidence`. The verdict is on the rows memory's search printed. A memories
+ *  section that cites none (the line for a name a person marked not an entity)
+ *  gates nothing.
  *  Past-session turns are matched by words and carry no confidence: they come when
  *  the pack counts a turn that matched (`lexical_hits`), which an older server does
  *  not send. The taken-up namespaces' rows come with their text, whatever
@@ -345,9 +346,13 @@ export function recalledDataBlock(text, { shared = true } = {}) {
 export function acceptedSections(res, minConfidence = 0.5) {
   const accepted = new Set();
   if (!res || !Array.isArray(res.blocks)) return accepted;
-  const memory = res.section_meta?.memories;
+  const { memories, decisions } = res.section_meta || {};
+  // Both entries carry the verdict of the one search behind them. The decisions entry
+  // has it also when the memories entry is absent or holds only the not-an-entity
+  // lines; an older server's has none.
+  const verdict = decisions?.abstain !== undefined ? decisions : memories;
   const memoryTrusted =
-    !memory?.citations?.length || (!memory.abstain && Number(memory.retrieval_confidence ?? 0) >= minConfidence);
+    !verdict?.citations?.length || (!verdict.abstain && Number(verdict.retrieval_confidence ?? 0) >= minConfidence);
   const turnsMatched = Number(res.section_meta?.conversations?.lexical_hits) > 0;
   for (const b of res.blocks) {
     if (!String(b.rendered || "").trim()) continue;

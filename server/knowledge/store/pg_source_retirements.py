@@ -90,6 +90,22 @@ async def pending(item: Retirement) -> bool:
     return found is not None
 
 
+async def switched_in(org: str, namespaces: Sequence[str], *, limit: int) -> set[tuple[str, str]]:
+    """`(home, source id)` of the rows of `org` under one of `namespaces` for `reason`
+    `access_changed`, `limit` at most: one statement."""
+    names = pg.storable(sorted(set(namespaces)))
+    if not names or pg.unstorable(org):
+        return set()
+    rows = await pg.fetch(
+        f"SELECT namespace, source_id FROM {TABLE} WHERE org = $1 "
+        "AND namespace = ANY($2::text[]) AND reason = 'access_changed' LIMIT $3",
+        org,
+        names,
+        limit,
+    )
+    return {(str(r["namespace"]), str(r["source_id"])) for r in rows}
+
+
 def _ch_row(record: Any) -> dict[str, Any]:
     queued_at = record["queued_at"]
     detail = {
@@ -146,4 +162,4 @@ async def copy(conn: Any, values: Sequence[list[Any]]) -> int:
     return len(inserted)
 
 
-__all__ = ["TABLE", "copy", "finish", "page", "pending", "put", "values_of"]
+__all__ = ["TABLE", "copy", "finish", "page", "pending", "put", "switched_in", "values_of"]

@@ -90,8 +90,10 @@ _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
 _access_withheld: Any = None
+_access_stale_sources: Any = None
 _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
+_source_qualification: Any = None
 _source_clock_lag: Any = None
 _revalidation: Any = None
 _decision_cascade: Any = None
@@ -510,19 +512,28 @@ def _init_governance_instruments(meter: Any) -> None:
 
 
 def _init_access_instruments(meter: Any) -> None:
-    """The instrument of the uploads an access list kept out of the store."""
-    global _access_withheld
+    """The instruments of the uploads an access list kept from their readers, and of the
+    mirrored sources the copy age scan finds with stale lists."""
+    global _access_withheld, _access_stale_sources
     _access_withheld = meter.create_counter(
         name="loom.knowledge.access.withheld",
         description="Uploads to a mirrored source not stored because their access list was "
-        "absent, too long or read ahead of the server's clock, by reason",
+        "absent, too long or read ahead of the server's clock, or sent with a list already "
+        "past the source's bound (acl_stale), by reason",
         unit="1",
+    )
+    _access_stale_sources = meter.create_counter(
+        name="loom.knowledge.access.stale_sources",
+        description="Mirrored sources assigned to a worker subject, not paused, that the copy "
+        "age scan found holding a copy whose access list is past the source's bound, so no "
+        "reader is shown it; each pass adds the sources of the page it read",
+        unit="{source}",
     )
 
 
 def _init_catalog_instruments(meter: Any) -> None:
     """The instruments of the source card lint, the catalogue's reads and its clocks."""
-    global _catalog_lint_findings, _catalog_requests, _source_clock_lag
+    global _catalog_lint_findings, _catalog_requests, _source_clock_lag, _source_qualification
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
@@ -532,6 +543,12 @@ def _init_catalog_instruments(meter: Any) -> None:
     _catalog_requests = meter.create_counter(
         name="loom.catalog.requests",
         description="knowledge.catalog reads, by result (ok or failed)",
+        unit="1",
+    )
+    _source_qualification = meter.create_counter(
+        name="loom.source.qualification",
+        description="Capability word results stored from a qualification, by stage, word "
+        "and outcome",
         unit="1",
     )
     _source_clock_lag = meter.create_histogram(
@@ -2010,12 +2027,24 @@ def record_governance_removals(
 
 @public_only
 def record_access_withheld(reason: str, n: int) -> None:
-    """Add `n` uploads to a mirrored source an access list kept out of the store.
-    `reason`: absent, too_many_entries or checked_at. No org, namespace, source or
+    """Add `n` uploads to a mirrored source an access list kept from its readers.
+    `reason`: absent, too_many_entries or checked_at for one not stored; acl_stale for
+    one sent with a list already past the source's bound. No org, namespace, source or
     address. Never raises."""
     try:
         if _access_withheld is not None and n > 0:
             _access_withheld.add(n, attributes={"reason": reason[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_access_stale_sources(n: int) -> None:
+    """Add `n` mirrored sources a pass of the copy age scan found with a copy whose list is
+    past the source's bound. No org, namespace, source or address. Never raises."""
+    try:
+        if _access_stale_sources is not None and n > 0:
+            _access_stale_sources.add(n)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2038,6 +2067,21 @@ def record_catalog_request(result: str) -> None:
     try:
         if _catalog_requests is not None:
             _catalog_requests.add(1, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_source_qualification(stage: str, word: str, outcome: str) -> None:
+    """Add one capability word result of a stored qualification report. `stage`: offline
+    or live; `word`: the capability word, as `kind`; `outcome`: proven, failed or
+    not_claimed. No org or source; one stored inside a private scope is not counted.
+    Never raises."""
+    try:
+        if _source_qualification is not None:
+            _source_qualification.add(
+                1, attributes={"stage": stage, "kind": word, "outcome": outcome}
+            )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -43,15 +43,15 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceSyncNowInput,
 )
+from server.knowledge.app import conformance, source_sync, suite_checks
 from server.knowledge.app import document_gate as gate_ops
 from server.knowledge.app import source_retirements as cleanup
-from server.knowledge.app import source_sync, suite_checks
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app import writes as kh
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.domain import access_list
+from server.knowledge.domain import access_list, source_contract
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_observations as observations
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -76,6 +76,7 @@ from server.observability.budget_shape import current_budget_shape
 from server.observability.events import AgentEvent
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from server.transport import arg_check
 from tests.unit.embedder_tokens import CountsTokens
 from tests.unit.principals import acting_as, principal
 from tests.unit.source_claims_fake import FakeLeases
@@ -3346,3 +3347,92 @@ def test_a_record_that_cannot_be_written_still_answers_the_refusal(
     assert set(world.detail()["checks_held"]) == {_key(src, "page-1"), _key(src, "page-2")}
     assert _put(claim, first).status == "unchanged"
     assert list(world.detail()["checks_held"]) == [_key(src, "page-2")]
+
+
+def _qualification(digest: str = DIGEST, **changes: Any) -> dict[str, Any]:
+    """A live report of every word, `listing` proven and the rest not claimed."""
+    results: list[dict[str, Any]] = [
+        {"word": word, "outcome": "not_claimed"} for word in source_contract.WORDS
+    ]
+    results[0] = {"word": "listing", "outcome": "proven", "fixture": "fixtures"}
+    report = {
+        "spec_digest": digest,
+        "stage": "live",
+        "results": results,
+        "ran_at": "2026-03-10T11:58:00+00:00",
+    }
+    return {**report, **changes}
+
+
+def test_a_turn_qualifies_until_its_report_is_stored(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claim does not ask a turn to qualify a spec with no report, when a
+    report on a commit that does not end the turn, or for another digest, is stored or
+    counted, when a `document_permissions` pass is stored or counted as proven, or when
+    a stored report leaves the next claim asking again."""
+    counted: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        turns.metrics, "record_source_qualification", lambda *result: counted.append(result)
+    )
+    world.assign()
+    answer = _claim()
+    assert conformance.CONTRACT_V2 in answer.server_features
+    assert answer.source.qualify is not None and answer.source.qualify.reason == "first"
+    claim = answer.claim
+    assert _commit(claim, qualification=_qualification()).qualification == "not_last_commit"
+    assert conformance.REPORT_KEY not in world.detail()
+    report = _qualification()
+    permissions = source_contract.WORDS.index("document_permissions")
+    report["results"][permissions] = {"word": "document_permissions", "outcome": "proven"}
+    assert _done(claim, 2, qualification=report).qualification == "stored"
+    stored = world.detail()[conformance.REPORT_KEY]
+    assert (stored["spec_digest"], stored["results"][0]["outcome"]) == (DIGEST, "proven")
+    held = stored["results"][permissions]
+    assert (held["outcome"], held["reason"]) == ("failed", conformance.LEAK_PROBE_PENDING)
+    assert len(counted) == len(source_contract.WORDS)
+    assert {("live", "listing", "proven"), ("live", "document_permissions", "failed")} <= set(
+        counted
+    )
+    world.tick(3600 * 24 * 3)
+    following = _claim()
+    assert following.status == "claimed" and following.source.qualify is None
+    other = _qualification("cd" * 32)
+    assert _done(following.claim, qualification=other).qualification == "other_digest"
+    assert world.detail()[conformance.REPORT_KEY] == stored
+    assert _done(following.claim).qualification == ""
+    assert len(counted) == len(source_contract.WORDS)
+
+
+def test_a_report_outside_its_bounds_is_refused_without_its_values(world: _World) -> None:
+    """Fails when a report with more results than words, a word twice, a reason that is
+    no code, an unknown key or a digest that is no SHA-256 is admitted, or when the
+    refusal echoes what was sent."""
+    world.assign()
+    claim = _claim().claim
+    fourteen = _qualification()
+    fourteen["results"] = [*fourteen["results"], {"word": "facets", "outcome": "not_claimed"}]
+    twice = _qualification()
+    twice["results"][1] = {"word": "listing", "outcome": "not_claimed"}
+    shouting = _qualification()
+    shouting["results"][0] = {"word": "listing", "outcome": "failed", "reason": "Failed-cnry"}
+    for bad in (
+        fourteen,
+        twice,
+        shouting,
+        _qualification(extra="cnry-value"),
+        _qualification("e" * 63),
+    ):
+        with pytest.raises(pydantic.ValidationError) as invalid:
+            _done(claim, qualification=bad)
+        for sent in ("cnry", "e" * 63, claim):
+            assert sent not in str(invalid.value)
+    assert conformance.REPORT_KEY not in world.detail()
+
+
+def test_the_report_reads_as_no_misspelling_to_the_build_before() -> None:
+    """Fails when `qualification` is a close match of a commit field the build before
+    declares: a replica of that build would refuse the turn's last commit 422
+    UNKNOWN_ARGUMENT, instead of naming the field in `ignored_args`."""
+    before = sorted(set(KnowledgeSourceWorkerCommitInput.model_fields) - {"qualification"})
+    assert arg_check.closest_field("qualification", before) is None

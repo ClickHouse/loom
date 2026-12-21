@@ -839,20 +839,22 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   user erasure's step that blanks the admin who added an attribution opt-out entry
   (`namespaces.forget_optout_adder`, which rewrites the registry head and records itself
   in no ledger row, so it runs with every such erasure and changes only a list that still
-  names the user on an entry added by the second the erasure completed in) on the restored
-  copy, and every redaction ClickHouse records after the point; a redacted version that is
-  the copy's live head again (the write that replaced it was lost) is scrubbed in place. A
-  user erasure's replay ends with the Postgres side of the rewrite of the user's name on
-  other writers' documents (`document_people.scrub`), whatever the restored ledger row
-  records: `<erased>` stands in for a name set up to the second the erasure completed in,
-  in the restored heads and owed rows but those of a held document the erasure waits on
-  (one it skipped keeps the name until its release). A name set after that second stays,
+  names the user on an entry added by the second the erasure completed in) on the
+  restored copy, and every redaction ClickHouse records after the point; a redacted
+  version that is the copy's live head again (the write that replaced it was lost) is
+  scrubbed in place, and so is the plan item of the correction that published it, which
+  the copy may still hold. A user erasure's replay ends with the Postgres side of the
+  rewrite of the user's name on other writers' documents (`document_people.scrub`),
+  whatever the restored ledger row records: `<erased>` stands in for a name set up to
+  the second the erasure completed in, in the restored heads and owed rows but those of a
+  held document the erasure waits on (one it skipped keeps the name until its release)
+  or that ClickHouse still names the user on. A name set after that second stays,
   ClickHouse is sent no rewrite, and the erasure's restored ledger row reads completed,
   and the reconcile reports the erasure completed, only once the rewrite ran. What was
-  written after the point is lost, as with any point-in-time
-  restore; ClickHouse still holds copies of it. Search serves none under a key Postgres
-  no longer holds; under a key it still holds, a hit and `memory.history` can show the
-  lost rewrite ([storage authority](../architecture/storage-authority.md#erasure));
+  written after the point is lost, as with any point-in-time restore; ClickHouse still
+  holds copies of it. Search serves none under a key Postgres no longer holds; under a
+  key it still holds, a hit and `memory.history` can show the lost rewrite
+  ([storage authority](../architecture/storage-authority.md#erasure));
 - after a restore of either store, once the erasures ran: resets every document vector index
   with the reason `restore`, in one Postgres statement; the listing, in the dry run too,
   prints how many. The index's state is in Postgres and its partitions in ClickHouse, so a

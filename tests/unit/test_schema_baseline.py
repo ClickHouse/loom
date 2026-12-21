@@ -370,6 +370,8 @@ def test_the_journal_files() -> None:
         "307_control_state.sql",
         "308_access_lists_in_mirrors.sql",
         "309_document_screening.sql",
+        "310_discoverability_gate.sql",
+        "311_access_switch_gate.sql",
     ]
 
 

@@ -301,8 +301,31 @@ _SECRET_ALLOW_PATTERNS = (
     "How many allow patterns the source keeps: identifiers that look like credentials and "
     "are kept as written. The patterns themselves are not answered."
 )
+# A source read's counts of an assigned source's access lists, answered only to a namespace
+# admin and dropped when None, and what each says.
+ACCESS_COUNT_FIELDS = ("access_missing", "access_stale", "withheld_n1")
+_ACCESS_MISSING = (
+    "Documents the source's last turn could not store for want of a usable access list "
+    "(mirrored sources); namespace admins only."
+)
+_ACCESS_STALE = (
+    "Copies whose access list is past the source's bound now, so no reader is shown them "
+    "(mirrored sources; 0 for a namespace source); namespace admins only, and left out when "
+    "the count could not be read."
+)
+_WITHHELD_N1 = (
+    "Documents the worker kept back in its last turn because the server stored no access "
+    "lists; namespace admins only."
+)
 # The fields a source read answers only to a namespace admin, dropped when None.
-_ADMIN_FIELDS = (*HOLD_FIELDS, "store_check", "retirements", "rate", "rate_budget")
+_ADMIN_FIELDS = (
+    *HOLD_FIELDS,
+    *ACCESS_COUNT_FIELDS,
+    "store_check",
+    "retirements",
+    "rate",
+    "rate_budget",
+)
 _RETENTION_UNREADABLE = (
     "True when Loom could not read the source's stored retention: retention_days and "
     "retention_scope then show the defaults, not the stored values, and the source stays "
@@ -642,6 +665,11 @@ _OPTOUT_REACTION = (
     "slack only: the emoji name whose reaction on a thread's first message keeps the "
     "thread out of Loom; '' when none is set, for other kinds, and when the source's "
     "controls cannot be read."
+)
+_DISCOVER_ORG_WIDE = (
+    "Namespace admins only, and on a crawl source one who also holds org_admin or "
+    "platform_admin: true shows the source's org-wide and link-shared copies in search and "
+    "listing to every reader their access list admits"
 )
 
 
@@ -1244,6 +1272,10 @@ class KnowledgeSourceEntry(BaseModel):
     # shared source with mining turned off, and for a mirrored source and one assigned
     # to a worker subject, which are never mined.
     mine_decisions: bool = False
+    # Whether search and listing show the source's org-wide and link-shared copies to
+    # every reader their access list admits (`discover_org_wide`); false while they show
+    # them only to a reader the list names.
+    discover_org_wide: bool = False
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
@@ -1341,6 +1373,9 @@ class KnowledgeSourceEntry(BaseModel):
     )
     card: SourceCardSummary | None = Field(default=None, description=_CARD)
     rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
+    access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)
+    access_stale: int | None = Field(default=None, description=_ACCESS_STALE)
+    withheld_n1: int | None = Field(default=None, description=_WITHHELD_N1)
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1604,6 +1639,9 @@ class KnowledgeSourceAddInput(BaseModel):
         description="Namespace admins only: the source's declared upstream rate; refused for "
         "a crawl source. Default none: each request runs at its documented rate.",
     )
+    discover_org_wide: bool | None = Field(
+        None, description=_DISCOVER_ORG_WIDE + "; default false."
+    )
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
@@ -1845,6 +1883,9 @@ class KnowledgeSourceUpdateInput(BaseModel):
         "RE2 patterns of identifiers that look like credentials and are not; a detected "
         "value a pattern matches whole is kept as written. [] clears them; null leaves them "
         "as stored.",
+    )
+    discover_org_wide: bool | None = Field(
+        None, description=_DISCOVER_ORG_WIDE + "; null leaves it as stored."
     )
 
 
@@ -2116,6 +2157,10 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # shared source with mining turned off, and for a mirrored source and one assigned
     # to a worker subject, which are never mined.
     mine_decisions: bool = False
+    # Whether search and listing show the source's org-wide and link-shared copies to
+    # every reader their access list admits (`discover_org_wide`); false while they show
+    # them only to a reader the list names.
+    discover_org_wide: bool = False
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
@@ -2241,6 +2286,9 @@ class KnowledgeSourceInspectOutput(BaseModel):
         description="A chat source's newest five archive import jobs, newest first; namespace "
         "admins only, [] for anyone else.",
     )
+    access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)
+    access_stale: int | None = Field(default=None, description=_ACCESS_STALE)
+    withheld_n1: int | None = Field(default=None, description=_WITHHELD_N1)
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -2501,8 +2549,15 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
     the namespace reads its copies, or with `access: mirrored` into the namespace's
     mirror, where each copy is read by the readers its upload's access list admits; a
     mirrored assignment answers 503 OVERLOADED `rollout_incomplete` until every live
-    process stores access lists, and a source's `access` is not changed in place. A
-    namespace administrator other than the worker
+    process stores access lists. Another `access` switches a held source: its copies at
+    the previous home are retired and its next turn, once they are gone, sends every
+    document again to the new one. A switch to `mirrored` applies at once; a switch to
+    `namespace` widens who reads the copies, so it needs the `preview_sha256` of
+    knowledge.source.worker_assign_preview for the switch (409 PRECONDITION_FAILED,
+    `reason` `preview_required` without it, `preview_changed` when the preview no longer
+    holds); a switch while the previous one's copies are being retired answers
+    SOURCE_RETIRING, and one that waits for every live process to read a switch answers
+    503 OVERLOADED `rollout_incomplete`. A namespace administrator other than the worker
     subject assigns, and the subject's kind decides the namespace
     (SOURCE_WORKER_NAMESPACE): an agent's subject syncs only the agent's own namespace;
     any other subject, a service account that runs a worker for a team, syncs only a
@@ -2586,6 +2641,22 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
         "LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS raised to twice the sync interval, and a "
         "call that leaves access out keeps the held source's bound.",
     )
+    discover_org_wide: bool | None = Field(
+        None, description=_DISCOVER_ORG_WIDE + "; null: off for a new source, kept for a held one."
+    )
+    preview_sha256: str = Field(
+        "",
+        pattern=r"^([0-9a-f]{64})?$",
+        description="Required when the call widens who reads the copies (mirrored to "
+        "namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the "
+        "switch, which holds while the source's version, the access and the live grants made "
+        "on the namespace itself are unchanged. Ignored by the preview and by any other call.",
+    )
+
+
+# How an assignment switches a held source's access: `narrow`, namespace to mirrored;
+# `widen`, mirrored to namespace; '' for none.
+AccessSwitch = Literal["", "narrow", "widen"]
 
 
 class KnowledgeSourceWorkerAssignOutput(BaseModel):
@@ -2597,6 +2668,13 @@ class KnowledgeSourceWorkerAssignOutput(BaseModel):
     created: bool = False
     # Whether this call wrote a row; false when the assignment was already as sent.
     changed: bool = False
+    switch: AccessSwitch = Field(
+        "",
+        description="How this call switched who reads the source's copies: `narrow` "
+        "(namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. The "
+        "copies at the previous home are being retired, and the next turn, once they are "
+        "gone, sends every document again.",
+    )
 
 
 class KnowledgeSourceWorkerAssignPreviewInput(KnowledgeSourceWorkerAssignInput):
@@ -2604,8 +2682,11 @@ class KnowledgeSourceWorkerAssignPreviewInput(KnowledgeSourceWorkerAssignInput):
     Send the exact input of knowledge.source.worker_assign: the call makes every check
     the assignment makes, answers the refusal the assignment would, and otherwise says
     who will read the source's copies, whether a copy is stored, whether documents that
-    match later are included and how many items are named. It takes no lease, so it
-    describes the moment it read: the assignment makes every check again."""
+    match later are included and how many items are named. For a switch of a held
+    source's `access` it also says which way, the copies the source holds now and, for a
+    switch to `namespace`, the readers it adds and the `preview_sha256` the assignment
+    confirms it with. It takes no lease, so it describes the moment it read: the
+    assignment makes every check again."""
 
 
 class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
@@ -2635,3 +2716,32 @@ class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
     permission_lag_bound_min_s: int = 0
     permission_lag_bound_max_s: int = 0
     permission_lag_bound_default_s: int = 0
+    switch: AccessSwitch = Field(
+        "",
+        description="How the assignment switches a held source's access: `narrow` "
+        "(namespace to mirrored: the copies stop being shown to every reader at once, and "
+        "each document is sent again with its list), `widen` (mirrored to namespace: every "
+        "reader of the namespace then reads the copies); '' for no switch.",
+    )
+    copies: int = Field(
+        0, description="With a switch: the source's live copies now, where they live now."
+    )
+    access_stale: int = Field(
+        0,
+        description="With a switch of a mirrored source: of `copies`, those whose access list "
+        "is past the source's bound now; 0 otherwise.",
+    )
+    readers: int = Field(
+        0,
+        description="With a widening: the live grants made on the namespace itself, whose "
+        "holders then read the copies; 0 otherwise. Readers by another path (a group's "
+        "members, a grant on a collection the namespace sits under, a service account that "
+        "inherits its creator's grants, a token's own claims) are not counted.",
+    )
+    preview_sha256: str = Field(
+        "",
+        description="With a widening: send it with knowledge.source.worker_assign to confirm "
+        "the switch; '' otherwise. It covers the source, its version, the access it takes "
+        "and the live grants made on the namespace itself (those `readers` counts), never "
+        "the counts.",
+    )

@@ -6,8 +6,10 @@ cite that marks the section, a rename that came with a docstring edit and marks 
 a cited member's edit that marks nothing, a signature edit read as a body edit, a
 companion row that raises the document-level part twice, a move written over a row a
 write replaced since it was read, a busy document's move lost instead of retried, a
-retry cut short that drops the documents it had not written yet, and rows checked past
-the pass's head (ahead rows) followed back to an older commit."""
+retry cut short that drops the documents it had not written yet, rows checked past the
+pass's head (ahead rows) followed back to an older commit, and a lost row a full recheck
+covers stamped with the pass's time, which restarts the days it is searched for in other
+files."""
 
 from __future__ import annotations
 
@@ -26,7 +28,7 @@ from server.knowledge.app import anchor_subject, mark_writes, source_claims
 from server.knowledge.app.anchor_pass import AnchorPassResult
 from server.knowledge.app.anchor_subject import DocumentAnchors
 from server.knowledge.app.mark_writes import WavePlan
-from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row
+from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, version_after
 from server.knowledge.domain.sections import SectionCol
 from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
 from tests.unit.source_claims_fake import FakeLeases
@@ -287,6 +289,28 @@ async def test_a_move_of_a_row_a_write_replaced_is_dropped(world: dict[str, Any]
     await _subject(world).write_moves(ORG, CNS, [Move(row, _changed())], HEAD)
     (wave,) = world["waves"]
     assert wave.anchors == [] and not wave.marks
+
+
+async def test_a_covered_lost_row_keeps_the_time_it_was_lost_at(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full recheck (a force-push) covers every row it finds unchanged. A lost one keeps
+    its `checked_at`, which `lost_rows` counts its search days from."""
+    lost_at, now = datetime(2025, 1, 1), datetime(2026, 1, 1)
+    missing, unresolved, fresh = rows = [
+        _row(anchor_key=key, state=state, checked_at=lost_at)
+        for key, state in (("k1", "missing"), ("k2", "unresolved"), ("k3", "fresh"))
+    ]
+    world["stored"][DOC] = rows
+    monkeypatch.setattr(anchor_subject, "naive_utc_now_ms", lambda: now)
+    await _subject(world).write_covered(ORG, CNS, rows, HEAD)
+    (wave,) = world["waves"]
+    version = version_after(100, now)
+    assert wave.anchors == [
+        anchor_row(missing, version=version, covered=1),
+        anchor_row(unresolved, version=version, covered=1),
+        anchor_row(fresh, version=version, covered=1, checked_commit=HEAD, checked_at=now),
+    ]
 
 
 async def test_a_busy_document_goes_to_the_retry_cursor(world: dict[str, Any]) -> None:

@@ -320,18 +320,20 @@ columns of `FollowRow` (`server/code/domain/anchor_rows.py`) with these names an
 The engine asks it for:
 
 - the rows to recheck: every row of a code namespace, the rows on some paths, the rows
-  last checked at some commits, the rows lost for some days, and a page of the rows no
-  pass has covered;
+  last checked at some commits, the rows that became lost at most some days ago, and a
+  page of the rows no pass has covered;
 - what each file anchor reads at the head (`FileRead`): the fingerprint of the lines
   that hold a name its subject cites, and the definitions that replace it;
 - the moves still current: a move of a row its writer replaced since the engine read it
   is dropped;
 - the writes: one new version per moved row, and the rows found unchanged written
-  covered.
+  covered. A lost row found unchanged keeps the time it was lost at, so the days it is
+  looked for in other files count from its loss, not from a full recheck.
 
 A subject keeps its own version arithmetic and decides what a move writes beyond the
 follow columns. `anchor_follow.former_of`, `baseline_moved`, `checked_at` and `anchored`
-compute the follow columns of a moved row the same way for every subject.
+compute the follow columns of a moved row, and `check_time` the `checked_at` time of a
+covered one, the same way for every subject.
 
 Memories' code links are the subject `code_link_recheck.MEMORY_LINKS` over
 `loom.memory_code_links`. `LinkRow` adds the memory's columns to `FollowRow`. Documents'
