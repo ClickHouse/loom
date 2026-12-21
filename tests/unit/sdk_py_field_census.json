@@ -154,6 +154,7 @@
   "knowledge.add::original_bytes_b64": 1,
   "knowledge.add::original_filename": 1,
   "knowledge.add::source_class": 1,
+  "knowledge.formats::reply_chars": 1,
   "knowledge.get::reply_chars": 1,
   "knowledge.grep::reply_chars": 1,
   "knowledge.ingest::recheck_hidden": 1,

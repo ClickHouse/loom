@@ -116,6 +116,7 @@ from server.core import (
 )
 from server.core.ch_params import chunks
 from server.core.datetimes import to_naive_utc
+from server.core.document_formats import MEDIA_FORMATS
 from server.core.grant_sql import LIVE_GRANT
 from server.core.principals import personal_name
 from server.erasure.domain.held_scope import DocFilter
@@ -132,6 +133,7 @@ from server.erasure.store.predicates import (
 from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.domain import reports as report_rules
 from server.knowledge.domain.conversations import STATE_PUBLISH_KIND, THREAD_PUBLISH_KIND
+from server.knowledge.domain.owed_originals import OPEN_JOB
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER, SYNC_STATE_COPY
 from server.knowledge.domain.suites import PG_TABLES
@@ -764,6 +766,22 @@ async def delete_pg_memory_by_user(org: str, user_id: str) -> int:
     if pg.unstorable((org, user_id)):
         return 0  # no row holds what Postgres cannot store
     return await _erase(org, None, user_id)
+
+
+async def open_media_jobs(org: str, namespace: str | Sequence[str]) -> int:
+    """The scope's audio and video jobs not yet ended under the Postgres authority, which
+    `pg_knowledge.delete` deletes (`steps_memory.open_media_jobs`)."""
+    names = _storable(namespace)
+    if pg.unstorable(org) or not names:
+        return 0  # no row holds what Postgres cannot store
+    n = await pg.fetchval(
+        "SELECT count(*) FROM loom.knowledge_jobs WHERE org = $1 AND namespace = ANY($2::text[])"
+        f" AND {OPEN_JOB} AND row->>'format' = ANY($3::text[])",
+        org,
+        names,
+        list(MEDIA_FORMATS),
+    )
+    return int(n or 0)
 
 
 async def _erase_knowledge(org: str, namespaces: list[str] | None, user_id: str | None) -> int:

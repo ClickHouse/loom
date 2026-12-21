@@ -25,6 +25,8 @@ import {
   ingestClock,
   ingestFile,
   ingestStep,
+  isMediaJob,
+  lostLabels,
   stopFoundPublished,
   titleFromName,
 } from "./fileIngest";
@@ -465,6 +467,12 @@ async function cancelRow(
 /** A finished job's row state and line. */
 function ended(status: KnowledgeIngestStatus, row: BatchRow): Partial<BatchRow> {
   if (!status.found) return { state: "failed", line: "Loom no longer knows this job" };
+  // A transcript is partial for what it does not carry: the recording was read whole.
+  if (isMediaJob(status) && (status.state === "ready" || status.state === "partial")) {
+    const lost = status.coverage?.lost ?? [];
+    const missing = lost.length ? `; not in the transcript: ${lostLabels(lost)}` : "";
+    return { state: "done", line: `Revision ${status.revision}, transcribed${missing}` };
+  }
   if (status.state === "ready") return { state: "done", line: `Revision ${status.revision}` };
   if (status.state === "partial") {
     const lost = status.coverage?.lost?.length ? status.coverage.lost.join(", ") : "part of it";

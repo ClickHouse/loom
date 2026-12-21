@@ -575,6 +575,18 @@ async def _step_retire_pg_knowledge_sources_by_ns(org: str, namespace: _NS) -> i
     return retired + await pg_steps.retire_pg_sources_by_namespace(org, names)
 
 
+async def _step_count_media_jobs_by_ns(org: str, namespace: _NS) -> int:
+    """The scope's audio and video jobs not yet ended, in the store that holds the jobs:
+    the transcriptions whose calls the step that deletes the jobs cuts (`pg_knowledge.delete`
+    under the Postgres authority, else `documents.tombstone`), as a running call's watch
+    reads its job gone. After the sources' retirement, so no turn queues another. It
+    changes nothing, so a resumed saga that skips it loses only the count."""
+    names = namespaces_of(namespace)
+    if pg.enabled():
+        return await pg_steps.open_media_jobs(org, names)
+    return await memory_steps.open_media_jobs(org, names)
+
+
 async def _step_revoke_worker_credentials_by_ns(org: str, namespace: _NS) -> int:
     """Before the step that deletes the namespace's worker account rows, the only record
     of where a person's upstream token is: each account's worker deletes the token, and
@@ -1557,6 +1569,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # ClickHouse; the push setup likewise.
     ("pg_knowledge_sources.retire", _step_retire_pg_knowledge_sources_by_ns),
     ("knowledge_sources.retire", _step_retire_knowledge_sources_by_ns),
+    # Before the first step that deletes jobs in either store.
+    ("media_jobs.cut", _step_count_media_jobs_by_ns),
     # After the sources' retirement, so no further turn writes a job row.
     ("archive_imports.delete", _step_delete_archive_imports_by_ns),
     ("knowledge_source_push.delete", ledger_steps.delete_source_push_by_namespace),

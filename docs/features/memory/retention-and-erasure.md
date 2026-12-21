@@ -587,6 +587,11 @@ flowchart TD
   each source's sync turn still running (up to 30 seconds in all; a turn still running
   fails the step with `OVERLOADED`, and `erasure_recovery` retries the saga), so no sync
   writes back a document or a mined decision after the later steps erase them.
+- **Running transcriptions are cut and counted.** Right after the sources stop,
+  `media_jobs.cut` counts the scope's open audio and video jobs, its mirrors' too, as its
+  `rows_affected`. The step that deletes the jobs then cuts each running call within 15
+  seconds, and the call books nothing ([transcription
+  jobs](../../architecture/document-extraction.md#transcription-jobs)).
 - **Code links wait for the link worker.** `code_links.delete` takes the code-link
   worker's queue lease, so no pass publishes a cursor it read before the erasure: across
   hosts with Keeper, within one process without it. It waits up to 15 minutes for a pass

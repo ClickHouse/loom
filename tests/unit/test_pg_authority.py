@@ -2652,10 +2652,12 @@ def test_the_authoritys_erasure_step_leads_the_erasing_steps_and_runs_only_under
     # the Postgres rows, then the rows the first boot left in ClickHouse.
     names = [name for name, _ in authority_steps(NAMESPACE_STEPS)]
     # The workers delete the tokens before the step that deletes the account rows.
-    assert names[:10] == [
+    assert names[:11] == [
         "memory.refusals",
         "pg_knowledge_sources.retire",
         "knowledge_sources.retire",
+        # Counted before the next step that deletes jobs in either store.
+        "media_jobs.cut",
         "archive_imports.delete",
         "knowledge_source_push.delete",
         "pg_source_push.delete",

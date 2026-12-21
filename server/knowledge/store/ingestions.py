@@ -22,6 +22,8 @@ from server.core import governance_journal, org_registry
 from server.core.cell_ch import WHOLE_SETTINGS
 from server.core.ch import query_tag, sequential_reads
 from server.core.ch_params import chunks
+from server.core.datetimes import to_naive_utc
+from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
 
 UPLOADS = "loom.knowledge_uploads"
@@ -436,6 +438,19 @@ async def running_in_lane(
             },
         )
     return int(row["n"]) if row else 0
+
+
+async def oldest_open(lane: Lane, *, ch: _CHClient | None = None) -> datetime | None:
+    """When the oldest unexpired open job of `lane` across every org was queued (naive
+    UTC); None with none. Mirrors are left out: a figure read here leaves the mirror. A scan
+    of the open jobs, as `due` reads them."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        f"SELECT count() AS n, min(created_at) AS oldest FROM {INGESTIONS} FINAL"
+        f" WHERE state IN ('pending', 'processing') AND {UNEXPIRED} AND {lane_sql(lane)}"
+        f" AND {not_reserved_sql()}"
+    )
+    return to_naive_utc(row["oldest"]) if row and int(row["n"]) else None
 
 
 async def upload_ended(

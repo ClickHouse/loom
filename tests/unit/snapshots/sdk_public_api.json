@@ -3780,6 +3780,10 @@
           "source_uri",
           "wait",
           "timeout_s",
+          "language",
+          "diarize",
+          "vocabulary",
+          "participants",
           "ingest_args"
         ],
         "ingest_status": [
@@ -3895,7 +3899,8 @@
         "wait_for_ingest": [
           "ingestion_id",
           "timeout_s",
-          "poll_s"
+          "poll_s",
+          "max_poll_s"
         ]
       }
     },

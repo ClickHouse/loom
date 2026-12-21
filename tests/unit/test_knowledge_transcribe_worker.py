@@ -1,6 +1,6 @@
 """The transcribe worker and what its runs book: a deployment that routes no audio or video
-reads nothing; a pass reads the gate before the queue and the queue before any slot, once
-at every fill, runs each due job on a slot of its own, never twice, and leaves the rest
+reads nothing; a pass reads the queue's age at most once a minute, behind the gate too, and
+the gate before the queue and the queue before any slot, once at every fill, runs each due job on a slot of its own, never twice, and leaves the rest
 waiting; its deadline follows the live settings; a store that cannot answer mid-pass starts
 nothing and cuts no running call, and a cancelled pass cancels its runs; a mirror's job
 runs inside the private scope, books into the mirror's private events and charges no
@@ -27,7 +27,7 @@ from server.knowledge.domain.media import MediaCapabilities
 from server.knowledge.store import transcribed_audio
 from server.knowledge.store.ingestions import Lane
 from server.knowledge.workers import transcribe
-from server.observability import budget, events, metrics
+from server.observability import budget, events, metrics, metrics_gauges
 from server.observability.events import AgentEvent
 from server.workers import cost_event, pass_context
 
@@ -78,6 +78,14 @@ class Fleet:
         self.due_fails = 0  # due reads that fail next
         self.take_fails: set[str] = set()  # slot names whose take fails
         self.read: dict[str, asyncio.Event] = {"gate": asyncio.Event(), "due": asyncio.Event()}
+        self.aged: list[float] = []  # each queue-age reading, as the gauge was set
+
+        async def oldest_open(lane: Lane) -> Any:
+            assert lane is Lane.TRANSCRIBE
+            return None
+
+        async def media_route(fmt: str, media_type: str = "") -> Any:
+            return ROUTE
 
         async def fleet_at(ch: Any, migration: int) -> bool:
             self.reads.append("gate")
@@ -122,6 +130,12 @@ class Fleet:
         monkeypatch.setattr(leases, "take", take)
         monkeypatch.setattr(ingest_run, "take_and_run", take_and_run)
         monkeypatch.setattr(org_registry, "work_refused", work_refused)
+        monkeypatch.setattr(ingest_jobs, "oldest_open", oldest_open)
+        monkeypatch.setattr(extractors, "media_route", media_route)
+        monkeypatch.setattr(
+            metrics_gauges, "set_stt_queue_age", lambda age, *, route_up: self.aged.append(age)
+        )
+        monkeypatch.setattr(transcribe, "_aged_at", None)
 
 
 @pytest.fixture
@@ -139,6 +153,21 @@ def test_a_pass_reads_the_gate_before_the_queue_and_runs_nothing_behind_it(fleet
     result = asyncio.run(transcribe.run_pass())
     assert result == transcribe.TranscribeResult(started=0, ended=0, gated=True)
     assert fleet.reads == ["gate"] and fleet.ran == []
+
+
+def test_a_pass_reads_the_queues_age_behind_the_gate_too_at_most_once_a_minute(
+    fleet: Fleet,
+) -> None:
+    """The alert on an old queue works while an upgrade holds the gate shut; a deployment
+    that routes no audio or video reads nothing."""
+    fleet.ready = False
+    asyncio.run(transcribe.run_pass())
+    asyncio.run(transcribe.run_pass())
+    assert fleet.aged == [0.0]
+    transcribe._aged_at = None
+    fleet.routed = False
+    asyncio.run(transcribe.run_pass())
+    assert fleet.aged == [0.0]
 
 
 def test_an_idle_pass_takes_no_slot(fleet: Fleet) -> None:

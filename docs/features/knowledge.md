@@ -6582,9 +6582,11 @@ reference](../reference/typescript-sdk.md#files)). In Python,
 `agent.knowledge.upload(data, filename)` sends the bytes with their `sha256`,
 `agent.knowledge.ingest(upload_id, source_uri=...)` starts the job, and
 `agent.knowledge.wait_for_ingest(ingestion_id)` polls `knowledge.ingest_status` until the
-job ends (a `TimeoutError` after `timeout_s`, 600 by default, with the job still running).
+job ends (a `TimeoutError` after `timeout_s`, 600 by default, with the job still running),
+less often while the job is in its `transcribe` stage, up to `max_poll_s` (30) apart.
 `agent.knowledge.ingest_file(path)` does all three for a local file, named
-`file://<absolute path>` unless `source_uri` says otherwise:
+`file://<absolute path>` unless `source_uri` says otherwise; it waits 600 seconds for a
+document and longer for [audio or video](#audio-and-video-uploads):
 
 ```python
 status = await agent.knowledge.ingest_file("specs/q3.pdf", tags=["rfc"], allow_partial=True)
@@ -6678,6 +6680,20 @@ and one Loom cannot read (out of the extractor contract, `invalid_artifact`, or 
 `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`, `resource_limit`) is booked at the length
 bound, the most the call may have cost. A call that answers nothing (an error, a timeout,
 a cut) books nothing, and a job makes at most `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` calls.
+
+The dashboard's **Add document** follows an audio or video file through its transcribe
+stage: **Queued for transcription…**, then **Transcribing…**, read every 5 seconds while
+the call runs. A job that waits shows `Waiting (<error_code>): <message>` and the local
+time of its next attempt, and the dialog goes on following it; a failed one shows `Failed
+(<error_code>): <message>`, with the codes above. Both `ready` and `partial` finish as
+success, "Added <source>: revision N, transcribed.", followed by what the transcript does
+not carry ("Not in the transcript: the video's picture (audio only)."); among several
+files, the file's row is done. A file over the
+upload cap is refused before it is sent; for audio or video the refusal adds that an
+audio-only export is a fraction of the video's size, and that long recordings are read
+from a [recording source](#a-recording-source). An erasure of the namespace or of the
+uploader cuts a running call ([transcription
+jobs](../architecture/document-extraction.md#transcription-jobs)).
 
 ### Many files from the dashboard
 

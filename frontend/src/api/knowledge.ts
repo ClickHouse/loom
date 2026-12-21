@@ -1548,6 +1548,22 @@ export interface KnowledgeIngestFields extends RevisionGuard {
   /** The document's source link and source date, as `addKnowledge` takes them. */
   source_link?: string;
   source_modified_at?: string;
+  /** An audio or video file's speech-to-text options; no effect on any other format. */
+  transcription?: KnowledgeIngestTranscription;
+}
+
+/** `knowledge.ingest`'s `transcription`: how an audio or video file is transcribed. */
+export interface KnowledgeIngestTranscription {
+  /** A language tag (`en`, `pt-BR`), or `auto`. */
+  language?: string;
+  /** Label speakers; unset follows the transcriber. */
+  diarize?: boolean;
+  /** Words the transcriber should prefer. */
+  vocabulary?: string[];
+  /** Who took part, never matched to a speaker label. */
+  participants?: { name: string; email?: string }[];
+  recording_link?: string;
+  started_at?: string;
 }
 
 /** Have the server's extractor parse an upload and publish it as `source_uri`'s next revision. */
@@ -1566,6 +1582,7 @@ export async function ingestKnowledge(
     allow_partial: !!opts.allow_partial,
     ...(opts.source_link ? { source_link: opts.source_link } : {}),
     ...(opts.source_modified_at ? { source_modified_at: opts.source_modified_at } : {}),
+    ...(opts.transcription ? { transcription: opts.transcription } : {}),
     ...guardOf(opts),
   });
 }
@@ -1586,6 +1603,11 @@ export interface KnowledgeIngestStatus {
   warnings: string[];
   chunks: number;
   revision: number;
+  /** An audio or video job's media: its length in seconds and its transcriber, once
+   *  transcribed; absent from a server that predates transcription. */
+  media?: { seconds: number | null; transcribed_by: { backend: string; model: string; lost: string[] } | null } | null;
+  /** A pending job's next try, while it waits or after a transient failure. */
+  next_attempt_at?: string | null;
 }
 
 export async function knowledgeIngestStatus(

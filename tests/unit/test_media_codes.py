@@ -80,7 +80,7 @@ STORED = (
         *map(
             _failed_codes,
             (
-                ingest_run._transcribe,
+                ingest_run._transcribe_once,
                 ingest_run._media_call,
                 ingest_run._hand_on,
                 ingest_run._watched,

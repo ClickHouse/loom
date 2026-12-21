@@ -60,6 +60,8 @@ import {
   type IngestPhase,
   ingestFile,
   ingestStep,
+  isMediaJob,
+  lostLabels,
   stopFoundPublished,
   tagsFrom,
   titleFromName,
@@ -597,7 +599,11 @@ export function AddDocumentDialog({
       );
       if (status.state === "ready" || status.state === "partial") {
         const what = `${adds ? "Added" : "Replaced"} ${uri}: revision ${status.revision}`;
-        if (status.state === "ready") finish(what);
+        // A transcript is partial for what it does not carry: the recording was read whole.
+        if (isMediaJob(status)) {
+          const lost = status.coverage?.lost ?? [];
+          finish(`${what}, transcribed.${lost.length ? ` Not in the transcript: ${lostLabels(lost)}.` : ""}`);
+        } else if (status.state === "ready") finish(what);
         else {
           const lost = status.coverage?.lost?.length ? ` (lost: ${status.coverage.lost.join(", ")})` : "";
           finish(`${what}, partial: part of the file could not be read${lost}`, "info");

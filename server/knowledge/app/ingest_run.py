@@ -149,6 +149,7 @@ from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, Old
 from server.knowledge.store.ingestions import Lane
 from server.knowledge.store.pg_documents import HeadMoved
 from server.observability import metrics
+from server.observability.otel import traced
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -1741,23 +1742,31 @@ async def _media_call(
     factor = settings.knowledge_stt_timeout_factor
     opts = media.parse_media_options(json.loads(job["options"]).get("transcription") or {})
     options, _ = media.request_options(opts, route, max_seconds=max_s, factor=factor)
-    try:
-        async with app_media.open_stream(job, stored) as stream:
-            call = extract(
-                stream.chunks,
-                size=stream.size,
-                name=job["filename"] or f"media.{fmt}",
-                media_type=job["content_type"],
-                declared_format=fmt,
-                options=options,
-                timeout_s=media.call_deadline_s(max_s, factor),
-            )
-            artifact, job = await _watched(job, call)
-    except ExtractionFailed as e:
-        if e.answered:
-            await app_media.ledger_row(job, route, float(max_s), started, outcome=e.code)
-        raise
-    seconds = float(artifact.coverage.total)
+    # The call's span names the route, the media's length and the outcome, never the file.
+    with traced("knowledge.transcribe", backend=route.backend, model=route.model) as span:
+        try:
+            async with app_media.open_stream(job, stored) as stream:
+                call = extract(
+                    stream.chunks,
+                    size=stream.size,
+                    name=job["filename"] or f"media.{fmt}",
+                    media_type=job["content_type"],
+                    declared_format=fmt,
+                    options=options,
+                    timeout_s=media.call_deadline_s(max_s, factor),
+                )
+                artifact, job = await _watched(job, call)
+        except ExtractionFailed as e:
+            if span is not None:
+                span.set_attribute("outcome", e.code)
+            if e.answered:
+                await app_media.ledger_row(job, route, float(max_s), started, outcome=e.code)
+            raise
+        seconds = float(artifact.coverage.total)
+        if span is not None:
+            span.set_attribute("seconds", seconds)
+            span.set_attribute("outcome", "answered")
+    metrics.record_stt_seconds(seconds=seconds, backend=route.backend)
     diarize = options.get("diarize", str(route.speakers).lower()) == "true"
     try:
         upload, by = await asyncio.to_thread(
@@ -1802,15 +1811,51 @@ async def _hand_on(
     return "pending"
 
 
+# The transcribe stage's ends as `loom.knowledge.stt.jobs` counts them, by the state a
+# failure left the job in (`_after_failure`, `_retry_or_fail`): back to pending, or an insert
+# that may yet land, runs again; a cancel cut the call.
+_STT_FAILED = {"pending": "retried", "processing": "retried", "cancelled": "cut"}
+
+
+@dataclass
+class _SttRun:
+    """The backend of the route a transcribe-stage run read, which its end is counted under:
+    `none` before one was read."""
+
+    backend: str = "none"
+
+
 async def _transcribe(job: dict[str, Any]) -> str:
-    """The transcribe stage of an audio or video job: admitted (`app_media.admit`), its
-    media sent to its route and the call booked (`_media_call`), the transcript stored
-    before the hand-off (`_hand_on`). A wait goes back to pending, the attempt refunded; a transient
-    failure is retried (`_retry_or_fail`); anything else ends it."""
+    """The transcribe stage of an audio or video job (`_transcribe_once`), each run's end
+    counted once in loom.knowledge.stt.jobs: transcribed, waiting, retried, failed, or cut
+    by a cancel or by an erasure that deleted the job while it ran (`JobGone`). A run that
+    lost its lease is another run's, and counts nothing."""
+    run = _SttRun()
+    try:
+        state, end = await _transcribe_once(job, run)
+    except JobGone:
+        metrics.record_stt_job(state="cut", backend=run.backend)
+        raise
+    metrics.record_stt_job(state=end, backend=run.backend)
+    return state
+
+
+def _failure_end(state: str) -> tuple[str, str]:
+    """The state a failure left the job in, and the end it counts as (`_STT_FAILED`)."""
+    return state, _STT_FAILED.get(state, state)
+
+
+async def _transcribe_once(job: dict[str, Any], run: _SttRun) -> tuple[str, str]:
+    """One run of the transcribe stage: admitted (`app_media.admit`), its media sent to its
+    route and the call booked (`_media_call`), the transcript stored before the hand-off
+    (`_hand_on`). A wait goes back to pending, the attempt refunded; a transient failure is
+    retried (`_retry_or_fail`); anything else ends it. Answers the job's state and the end
+    `_transcribe` counts."""
     if int(job["attempts"]) >= settings.knowledge_ingest_max_attempts:
-        return await _end(
+        ended = await _end(
             job, "failed", "retries_exhausted", "earlier runs stopped before they finished"
         )
+        return ended, "failed"
     job = await _save(
         job,
         state="processing",
@@ -1830,22 +1875,23 @@ async def _transcribe(job: dict[str, Any]) -> str:
             route = await extractors.media_route(str(job["format"]), job["content_type"])
         except ExtractorUnavailable:
             wait = app_media.Wait(media.Waits.EXTRACTOR_UNAVAILABLE, _now() + _ROUTE_WAIT)
-            return await _wait(job, wait)
+            return await _wait(job, wait), "waiting"
         if route is None:
             raise JobFailed("no_extractor", media.CODE_TEXT["no_extractor"])
+        run.backend = route.backend
         stored = await app_media.stored_upload(job)
         w = await app_media.admit(job, route, size=stored.size, lease_s=JOB_LEASE_S)
         if w is not None:
-            return await _wait(job, w)
+            return await _wait(job, w), "waiting"
         max_s = media.effective_max_seconds(setting_s, route)
         upload, by, seconds, job = await _media_call(job, route, max_s, stored, started)
-        return await _hand_on(job, upload, by, seconds)
+        return await _hand_on(job, upload, by, seconds), "transcribed"
     except ExtractorBusy as e:  # the transcriber's slots are taken: no failure of the call
         wait_until = _now() + timedelta(seconds=e.retry_after_s)
-        return await _wait(job, app_media.Wait(media.Waits.EXTRACTOR_BUSY, wait_until))
+        return await _wait(job, app_media.Wait(media.Waits.EXTRACTOR_BUSY, wait_until)), "waiting"
     except FormatUnavailable:  # the route stopped declaring the format since it was read
         failed = JobFailed("no_extractor", media.CODE_TEXT["no_extractor"])
-        return await _after_failure(job, failed)
+        return _failure_end(await _after_failure(job, failed))
     except ExtractionFailed as e:  # too_long, no_speech, corrupt, format_mismatch, ...
         if e.code == "too_long" and max_s is not None and route is not None:
             text = media.too_long_text(max_s, setting_s, route)
@@ -1853,13 +1899,13 @@ async def _transcribe(job: dict[str, Any]) -> str:
         else:  # Loom's text of a code it names, else the transcriber's own bounded message;
             # a too_large here met the transcriber's own byte bound, which stores no bound
             failed = JobFailed(e.code, media.CODE_TEXT.get(e.code) or str(e))
-        return await _after_failure(_bounded(job, failed.bound), failed)
+        return _failure_end(await _after_failure(_bounded(job, failed.bound), failed))
     except JobFailed as e:  # stt_unpriced, too_large past the bound `admit` read, ...
-        return await _after_failure(_bounded(job, e.bound), e)
+        return _failure_end(await _after_failure(_bounded(job, e.bound), e))
     except (SourceReadFailed, SourceSizeMismatch) as e:  # the store's read, not the media
-        return await _retry_or_fail(job, e)
+        return _failure_end(await _retry_or_fail(job, e))
     except Exception as e:  # noqa: BLE001 — every failure ends in a job state (`_after_failure`)
-        return await _after_failure(job, e)
+        return _failure_end(await _after_failure(job, e))
 
 
 # ---- Hidden-text recheck (`knowledge.ingest recheck_hidden`) ----

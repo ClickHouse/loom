@@ -20,10 +20,17 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import leases, object_store, pg
 from server.core.background import gather_or_cancel
-from server.core.ch import class_timeout_s, own_write_reads, sequential_reads, statement_timeout
+from server.core.ch import (
+    class_timeout_s,
+    decision_reads,
+    own_write_reads,
+    sequential_reads,
+    statement_timeout,
+)
 from server.core.ch_errors import error_code
 from server.core.ch_params import chunks, chunks_multi, fits, pair_widths, rendered_width
 from server.core.datetimes import naive_utc_now
+from server.core.document_formats import MEDIA_FORMATS
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.preflight import ACCESS_DENIED, lacks
@@ -2466,6 +2473,34 @@ async def delete_ingestions_by_namespace(
     for table in _INGESTION_TABLES:
         n += await delete_scoped(table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch)
     return n
+
+
+# The scope's audio and video jobs not yet ended, unexpired as `ingestions.due` reads them.
+_OPEN_MEDIA_JOBS = (
+    "SELECT count() AS n FROM loom.knowledge_ingestions FINAL"
+    f" WHERE org = {{org:String}} AND {NS_IN} AND state IN {{open:Array(String)}}"
+    " AND format IN {media:Array(String)} AND updated_at >= now64(3) - INTERVAL 30 DAY"
+)
+
+
+async def open_media_jobs(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The scope's audio and video jobs not yet ended: what a running transcription holds,
+    which `delete_ingestions_by_namespace` deletes. Read sequentially consistent, as the
+    census reads: a job a run saved moments ago on another replica counts."""
+    ch = ch or _default_client()
+    with sequential_reads(), decision_reads():
+        row = await ch.query_one(
+            _OPEN_MEDIA_JOBS,
+            params={
+                "org": org,
+                "ns": namespaces_of(namespace),
+                "open": list(OPEN_STATES),
+                "media": list(MEDIA_FORMATS),
+            },
+        )
+    return int(row["n"]) if row else 0
 
 
 # A cancel the user asked for on another writer's open job still cancels it: the row is

@@ -58,6 +58,7 @@ import { dayAt, dayBound } from "../components/DateRange";
 import { invalidateSharedCollections } from "../lib/collectionPlaces";
 import { holdLink } from "../lib/legalHolds";
 import { ingestClock } from "../lib/fileIngest";
+import { absoluteTime } from "../lib/format";
 import { ApiError } from "../lib/errors";
 import { MAX_READ } from "../lib/folderUpload";
 import { useStore } from "../lib/state";
@@ -620,6 +621,119 @@ describe("AddDocumentDialog", () => {
       "Added spec.pdf: revision 1, partial: part of the file could not be read (lost: formula_values)",
       "info",
     ]);
+  });
+
+  describe("an audio or video file", () => {
+    const withMedia = (audio: boolean | null) =>
+      vi.mocked(knowledgeFormats).mockResolvedValue({
+        formats: [
+          { format: "pdf", extensions: ["pdf"], media_types: ["application/pdf"], available: true },
+          { format: "text", extensions: ["txt"], media_types: ["text/plain"], available: true },
+          { format: "audio", extensions: ["m4a", "mp3"], media_types: ["audio/mp4"], available: audio },
+          { format: "video", extensions: ["mp4"], media_types: ["video/mp4"], available: true },
+        ],
+        max_upload_bytes: 1_000_000,
+        refused_extensions: ["doc", "ppt", "xls"],
+        default_format: "text",
+      });
+    const media = (state: string, more: Partial<KnowledgeIngestStatus> = {}) =>
+      status(state, { source_uri: "standup.m4a", format: "audio", ...more });
+
+    async function send(name: string, type: string) {
+      const opened = mount();
+      await waitFor(() => expect(knowledgeFormats).toHaveBeenCalled());
+      const user = await pick(name, type);
+      await user.click(within(opened.dialog).getByRole("button", { name: "Upload" }));
+      return opened;
+    }
+
+    beforeEach(() => withMedia(true));
+
+    it("shows the transcribe stage, then adds the transcript", async () => {
+      // Each pause waits until the test releases it.
+      let release = () => {};
+      ingestClock.sleep = () => new Promise<void>((r) => (release = r));
+      vi.mocked(knowledgeIngestStatus)
+        .mockResolvedValueOnce(media("pending", { stage: "transcribe" }))
+        .mockResolvedValueOnce(media("processing", { stage: "transcribe" }))
+        .mockResolvedValueOnce(media("ready", { chunks: 5 }));
+      const { dialog, onAdded } = await send("standup.m4a", "audio/mp4");
+      expect(await within(dialog).findByRole("status")).toHaveTextContent("Queued for transcription…");
+      release();
+      await waitFor(() => expect(within(dialog).getByRole("status")).toHaveTextContent("Transcribing…"));
+      expect(await axeViolations(dialog)).toEqual([]);
+      release();
+      await waitFor(() => expect(onAdded).toHaveBeenCalled());
+      expect(vi.mocked(toast).mock.calls.at(-1)).toEqual(["Added standup.m4a: revision 1, transcribed.", "ok"]);
+    });
+
+    // Fails when a video, whose transcript never carries the picture, reads as a file Loom
+    // could read only in part.
+    it("a video's transcript is added, naming the picture it does not carry", async () => {
+      vi.mocked(knowledgeIngestStatus).mockResolvedValue(
+        media("partial", { source_uri: "demo.mp4", format: "video", coverage: { lost: ["visual"] } }),
+      );
+      const { onAdded } = await send("demo.mp4", "video/mp4");
+      await waitFor(() => expect(onAdded).toHaveBeenCalled());
+      const said = vi.mocked(toast).mock.calls.at(-1);
+      expect(said).toEqual([
+        "Added demo.mp4: revision 1, transcribed. Not in the transcript: the video's picture (audio only).",
+        "ok",
+      ]);
+      expect(said?.[0]).not.toMatch(/partial|could not be read|visual/);
+    });
+
+    it("a transcript without word scores is added, saying so", async () => {
+      vi.mocked(knowledgeIngestStatus).mockResolvedValue(media("partial", { coverage: { lost: ["word_confidence"] } }));
+      const { onAdded } = await send("standup.m4a", "audio/mp4");
+      await waitFor(() => expect(onAdded).toHaveBeenCalled());
+      expect(vi.mocked(toast).mock.calls.at(-1)).toEqual([
+        "Added standup.m4a: revision 1, transcribed. Not in the transcript: word confidence.",
+        "ok",
+      ]);
+    });
+
+    it("says a transcription that failed with its code", async () => {
+      const message = "the recording is 5 hours long; this deployment transcribes up to 4 hours";
+      vi.mocked(knowledgeIngestStatus).mockResolvedValue(
+        media("failed", { stage: "transcribe", error_code: "too_long", error_message: message }),
+      );
+      const { dialog, onAdded } = await send("standup.m4a", "audio/mp4");
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(`standup.m4a: Failed (too_long): ${message}`);
+      expect(onAdded).not.toHaveBeenCalled();
+    });
+
+    // Fails when a wait ends the following: the job runs once the wait is over.
+    it("shows a wait with its code and next try, and goes on following", async () => {
+      ingestClock.sleep = () => new Promise<void>(() => {});
+      const message = "the namespace used its daily audio quota; the job runs when the 24-hour window allows";
+      const at = "2026-03-01T14:30:00Z";
+      vi.mocked(knowledgeIngestStatus).mockResolvedValue(
+        media("pending", {
+          stage: "transcribe",
+          error_code: "over_quota",
+          error_message: message,
+          next_attempt_at: at,
+        }),
+      );
+      const { dialog, onAdded } = await send("standup.m4a", "audio/mp4");
+      expect(await within(dialog).findByRole("status")).toHaveTextContent(
+        `Waiting (over_quota): ${message} until ${absoluteTime(at)}`,
+      );
+      expect(within(dialog).queryByRole("alert")).toBeNull();
+      expect(within(dialog).getByRole("button", { name: "Stop ingestion" })).toBeInTheDocument();
+      expect(onAdded).not.toHaveBeenCalled();
+    });
+
+    it("refuses audio before anything is sent where no transcriber reads it", async () => {
+      withMedia(false);
+      const { dialog } = mount();
+      await waitFor(() => expect(knowledgeFormats).toHaveBeenCalled());
+      await pick("standup.m4a", "audio/mp4");
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("This deployment cannot read audio files");
+      expect(within(dialog).getByRole("button", { name: "Upload" })).toBeDisabled();
+      expect(uploadKnowledgeFile).not.toHaveBeenCalled();
+    });
   });
 
   it("can close while following: the job goes on, and no poll follows it", async () => {

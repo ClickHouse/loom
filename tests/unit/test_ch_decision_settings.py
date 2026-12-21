@@ -29,7 +29,7 @@ from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
-from server.erasure.store import census
+from server.erasure.store import census, steps_memory
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
@@ -562,6 +562,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "decision people read": lambda c: decision_people_read.naming(
         "acme", ["team"], ["k1"], limit=10
+    ),
+    # A namespace erasure's receipt counts the transcriptions it cuts by this read.
+    "open media jobs of an erased namespace": lambda c: steps_memory.open_media_jobs(
+        "acme",
+        ["team", "acl-" + "0" * 24],
+        ch=c,  # type: ignore[arg-type]
     ),
 }
 

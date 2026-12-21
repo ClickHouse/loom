@@ -1058,6 +1058,27 @@ supervisor then counts the pass in its private streak and publishes no failure s
 mirror job hides a pass-level failure of the public jobs beside it from the streak alert. Each job still ends in its own
 state, and every job failure ends in one, so a pass-level failure is rare.
 
+An erasure of a running transcription cuts its call. A namespace erasure deletes the jobs of the namespace and of
+every mirror it had, in the step that deletes jobs in the store that holds them (`pg_knowledge.delete` under the
+Postgres authority, else `documents.tombstone`), and a user erasure deletes the user's. A running call reads its job
+within 15 s, finds it gone and closes its stream, so the transcriber stops the job and frees its slot; the run stores
+no transcript and books no call. Before those steps, right after the sources' retirement, so no turn queues another,
+the namespace step `media_jobs.cut` counts the scope's open audio and video jobs: its `rows_affected`, on the
+receipt's `steps` and on the `erasure.completed` audit row, is how many transcriptions the erasure cut or kept from
+starting. A mirror-marked receipt shows it to a platform admin only. The step changes nothing, so a saga a build
+without it resumes skips it, and that receipt has no `media_jobs.cut` row, which reads as not counted. A job row a
+run saves back after the delete is residue of the job store's census key (`loom.knowledge_ingestions`, or
+`pg:loom.knowledge_jobs` under the Postgres authority), which runs the deleting step again.
+
+The stage reports itself without a file's name or text. `loom.knowledge.stt.jobs` counts each run's end by `state`
+(`transcribed`, `waiting`, `retried`, `failed` or `cut`) and the route's `backend`, and
+`loom.knowledge.stt.audio_seconds` the seconds each answered call measured. The span `knowledge.transcribe` covers
+the call, with its backend, model, seconds and outcome. Every minute, behind the rollout gate too, the pass reads
+the age of the oldest open job waiting for its transcript and whether a route declares audio or video
+(`loom.knowledge.stt.queue_age_seconds`, `route` up or down); `LoomTranscriberQueueOld` fires when it passes an
+hour with the route down. A job in a mirror records none of them, and the age leaves mirrors out
+([alerts](../operations/alerts.md#loomtranscriberqueueold)).
+
 ## Faults
 
 Each fault below meets the next revision of a source that already serves one: the job ends in the state shown, its

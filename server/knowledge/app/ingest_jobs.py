@@ -15,6 +15,7 @@ deleted, which ClickHouse's TTL drops at a later merge.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 from server.core import pg
@@ -131,3 +132,11 @@ async def running_in_lane(
     return await ingestions.running_in_lane(
         org, namespace, lane=lane, stale_after_s=stale_after_s, other_than=other_than
     )
+
+
+async def oldest_open(lane: Lane) -> datetime | None:
+    """When the oldest open job of `lane` was queued, across every org with mirrors left out
+    (naive UTC; None with none), from the store that holds the jobs."""
+    if pg.enabled():
+        return await pg_jobs.oldest_open(lane)
+    return await ingestions.oldest_open(lane)

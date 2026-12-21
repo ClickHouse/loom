@@ -315,6 +315,26 @@ Causes and remedies:
   lists its channels: the running sync writes back the oldest waiting channel it found
   from the confirmations it read when it started.
 
+## LoomTranscriberQueueOld
+
+The oldest audio or video job waiting for its transcript was queued more than an hour ago,
+and no route of the deployment declares audio or video, for 10 minutes (gauge
+`loom.knowledge.stt.queue_age_seconds`, `route="down"`). The `knowledge_transcribe` pass
+reads both every minute, behind the rollout gate too. Jobs in a mirror are left out. A job
+that waits is never dropped: it runs once a transcriber answers. A namespace past its daily
+audio quota or its spend share waits on purpose, with the route up, and pages no one.
+
+First steps:
+
+- The routes: the keys `audio` and `video` of `document_extractors_json` name the
+  transcriber, and each must declare its format in `/v1/capabilities`.
+- The transcriber's readiness: its pod or process, its `/healthz`, and the server's token
+  for it.
+- `knowledge.formats` answers `audio` and `video` with `available` null while their route
+  cannot be read, and false while it does not declare them.
+- `knowledge.ingest_status` of a waiting job answers `extractor_unavailable` and the next
+  try in `next_attempt_at`.
+
 ## LoomCatalogCardProbeFailing
 
 One or more active sources have a card whose examples last failed, for 30 minutes (gauge

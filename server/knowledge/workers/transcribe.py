@@ -8,11 +8,16 @@ at once, each under its own lease, filling a freed slot from the queue again. No
 until every live replica transcribes (`media.MEDIA_MIGRATION`), which each fill reads
 first, so jobs wait rather than run once a replica that does not transcribe appears. A
 deployment that routes no audio or video reads nothing: no such job is queued there.
+
+Every AGE_EVERY_S, gated or not, a pass reads the age of the lane's oldest open job and
+whether a route answers for audio or video, which the queue-age gauge reports
+(`LoomTranscriberQueueOld` fires on an old job while no route answers).
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -20,16 +25,22 @@ from typing import Any
 from server.auth import machines
 from server.core import leases, org_registry
 from server.core.ch import get_client
+from server.core.datetimes import naive_utc_now
+from server.core.document_formats import MEDIA_FORMATS
 from server.knowledge.app import extractors, ingest_jobs, ingest_run
 from server.knowledge.app import media as app_media
 from server.knowledge.domain import media
 from server.knowledge.store.ingestions import Lane
+from server.observability import metrics_gauges
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
 
 # Due jobs one fill reads.
 _CANDIDATES = 8  # not a setting: only jobs another process holds are passed over
+AGE_EVERY_S = 60.0  # not a setting: the cadence of the queue-age reading
+# When this process last read the queue's age (monotonic): idle passes run more often.
+_aged_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +81,34 @@ def _may_fill(running: int, began: float) -> bool:
         and time.monotonic() - began < longest
         and pass_context.time_left() > longest
     )
+
+
+async def _route_up() -> bool:
+    """Whether a route of the deployment declares audio or video now; one whose
+    capabilities cannot be read is down. Capabilities are cached per route."""
+    for fmt in MEDIA_FORMATS:
+        with contextlib.suppress(extractors.ExtractorUnavailable, TimeoutError):
+            if await extractors.media_route(fmt) is not None:
+                return True
+    return False
+
+
+async def _read_queue_age() -> None:
+    """The queue-age gauge's reading, at most once an AGE_EVERY_S: the age of the lane's
+    oldest open job, mirrors left out, and whether a route answers. A store that cannot
+    answer sets nothing: the gauge goes stale rather than wrong."""
+    global _aged_at
+    now = time.monotonic()
+    if _aged_at is not None and now - _aged_at < AGE_EVERY_S:
+        return
+    _aged_at = now
+    try:
+        oldest = await ingest_jobs.oldest_open(Lane.TRANSCRIBE)
+    except app_media.STORE_ERRORS as e:
+        pass_context.note_failure(e, "transcribe.queue_age")
+        return
+    age = 0.0 if oldest is None else max(0.0, (naive_utc_now() - oldest).total_seconds())
+    metrics_gauges.set_stt_queue_age(age, route_up=await _route_up())
 
 
 async def _run_one(slot: leases.Lease, job: dict[str, Any]) -> str | None:
@@ -125,6 +164,7 @@ async def run_pass() -> TranscribeResult:
         filled: int | None = 0  # what the last fill started; None behind the gate
         try:
             while True:
+                await _read_queue_age()  # behind the gate too: the alert reads it then
                 if _may_fill(len(running), began):
                     filled = await _fill(running)
                     started += filled or 0

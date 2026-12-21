@@ -86,6 +86,8 @@ _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
 _hidden_recheck: Any = None
+_stt_jobs: Any = None
+_stt_audio_seconds: Any = None
 _document_purge: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
@@ -226,6 +228,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_document_purge_instruments(meter)
         _init_lineage_instruments(meter)
         _init_discussion_instruments(meter)
+        _init_stt_instruments(meter)
         _init_procedure_instruments(meter)
         _init_run_instruments(meter)
         _init_build_cost_instruments(meter)
@@ -659,6 +662,25 @@ def _init_discussion_instruments(meter: Any) -> None:
         description="Turn maps written beside a stored meeting or chat document, by outcome: "
         "written, or deferred when the map insert failed after the document's row",
         unit="1",
+    )
+
+
+def _init_stt_instruments(meter: Any) -> None:
+    """The instruments of the transcribe stage of audio and video jobs."""
+    global _stt_jobs, _stt_audio_seconds
+    _stt_jobs = meter.create_counter(
+        name="loom.knowledge.stt.jobs",
+        description="Transcribe-stage runs of audio and video jobs, by how each ended "
+        "(transcribed: handed to the ingest queue; waiting: back to pending, the attempt "
+        "refunded; retried; failed; cut: erased or cancelled while it ran) and by the "
+        "route's backend (none when no route was read); a job in a mirror is not counted",
+        unit="1",
+    )
+    _stt_audio_seconds = meter.create_counter(
+        name="loom.knowledge.stt.audio_seconds",
+        description="Seconds of audio or video the transcriber's answered calls measured, by "
+        "backend; a job in a mirror is not counted",
+        unit="s",
     )
 
 
@@ -2211,6 +2233,29 @@ def record_hidden_recheck(*, outcome: str) -> None:
         return
     try:
         _hidden_recheck.add(1, attributes={"outcome": str(outcome)[:16]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_stt_job(*, state: str, backend: str) -> None:
+    """One transcribe-stage run ended as `state`: transcribed, waiting, retried, failed or
+    cut."""
+    if _stt_jobs is None:
+        return
+    try:
+        _stt_jobs.add(1, attributes={"state": str(state)[:16], "backend": str(backend)[:24]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_stt_seconds(*, seconds: float, backend: str) -> None:
+    """The seconds of media an answered transcription call measured."""
+    if _stt_audio_seconds is None:
+        return
+    try:
+        _stt_audio_seconds.add(max(0.0, float(seconds)), attributes={"backend": str(backend)[:24]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
