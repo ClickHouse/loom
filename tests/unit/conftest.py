@@ -1815,19 +1815,24 @@ def _no_code_lead(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_doctor_tier_read(request: pytest.FixtureRequest) -> Iterator[None]:
-    """`loom doctor` reads the failing code-index tiers from ClickHouse with the server's
-    client (`_doctor_tier_failures`): off in unit tests, which would otherwise reach a
-    ClickHouse listening on this host and refresh process-wide snapshots from it, unless
-    a test is marked `doctor_tier_read`."""
-    if request.node.get_closest_marker("doctor_tier_read"):
-        yield
-        return
+    """`loom doctor` reads the failing code-index tiers (`_doctor_tier_failures`) and the
+    runtime setting overrides (`_doctor_overrides`) from ClickHouse with the server's
+    client: off in unit tests, which would otherwise reach a ClickHouse listening on this
+    host and refresh process-wide snapshots from it, unless a test is marked
+    `doctor_tier_read`. Its override read is cached per process, so a marked test starts
+    and leaves it unread."""
     from server.cli import doctor
 
-    original = doctor._doctor_tier_failures
+    if request.node.get_closest_marker("doctor_tier_read"):
+        doctor._doctor_overrides.cache_clear()
+        yield
+        doctor._doctor_overrides.cache_clear()
+        return
+    tiers, overrides = doctor._doctor_tier_failures, doctor._doctor_overrides
     doctor._doctor_tier_failures = lambda: None  # type: ignore[assignment]
+    doctor._doctor_overrides = lambda: None  # type: ignore[assignment]
     yield
-    doctor._doctor_tier_failures = original
+    doctor._doctor_tier_failures, doctor._doctor_overrides = tiers, overrides
 
 
 # Why `_no_doctor_models_read`'s stub says the saved model configurations are not read.

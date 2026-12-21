@@ -350,9 +350,9 @@ def test_the_doctor_reads_the_failing_tiers_once_and_none_when_clickhouse_is_dow
         assert rows is None and calls == []
     else:
         assert rows is not None and [r["namespace"] for r in rows] == ["code-a"]
-        assert calls == ["registry", "overrides", "tiers"] and not client.connected
+        assert calls == ["overrides", "registry", "tiers"] and not client.connected
         assert doctor._doctor_tier_failures() == rows  # `--json` asks twice: one read
-        assert calls == ["registry", "overrides", "tiers"]
+        assert calls == ["overrides", "registry", "tiers"]
 
 
 @pytest.mark.asyncio

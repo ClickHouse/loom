@@ -1215,22 +1215,58 @@ def _doctor_reader_probe(settings: Any) -> tuple[str, str]:
     return "ok", ""
 
 
+@functools.cache  # read once a run: every line that needs them asks
+def _doctor_overrides() -> None:
+    """Adopt the deployment's runtime setting overrides, read once from its stores
+    (`settings_overrides.refresh`), as a server's refresh adopts them, so a LIVE setting
+    reads what a running server reads. Bounded at 5 s; where ClickHouse is not configured
+    or the read fails, the environment's values stand, as at a server's boot before its
+    first refresh."""
+    import asyncio
+
+    from server.core import settings_overrides
+    from server.core.ch import get_client
+    from server.settings import settings
+
+    if not settings.ch_host:
+        return
+
+    async def read() -> None:
+        client = get_client()
+        try:
+            await connect_declared(client, org_free=reads("reads"))
+            await settings_overrides.refresh()
+        finally:
+            first = sys.exception()
+            try:
+                await disconnect(client)
+            except BaseException:  # keep the diagnostic failure when close also fails
+                if first is None:
+                    raise
+
+    try:
+        asyncio.run(asyncio.wait_for(read(), timeout=5))
+    except Exception:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return
+
+
 @functools.cache  # `--json` builds the problem list twice; read once
 def _doctor_tier_failures() -> tuple[Any, ...] | None:
     """The failing code-index tiers as `/v1/health` reports them, read once from
     ClickHouse; None when they cannot be read (ClickHouse down or slow past 5 s, or the
     registry unread): the doctor then says nothing of them. The same read fills the
-    out-of-date coverage gaps (`event_coverage_gaps.gaps`)."""
+    out-of-date coverage gaps (`event_coverage_gaps.gaps`), graded with the deployment's
+    runtime overrides (`_doctor_overrides`)."""
     import asyncio
 
     from server.code.app.index import repo_registry, tier_health
-    from server.core import settings_overrides
     from server.core.ch import get_client
     from server.memory.app import event_coverage_gaps
     from server.settings import settings
 
     if not settings.code_intel_enabled or not settings.ch_host:
         return None  # nothing runs a tier, or no ClickHouse to read
+    _doctor_overrides()  # the thresholds `/v1/health` grades with
 
     async def read() -> tuple[Any, ...] | None:
         client = get_client()
@@ -1238,7 +1274,6 @@ def _doctor_tier_failures() -> tuple[Any, ...] | None:
             await connect_declared(client, org_free=reads("reads"))
             if not repo_registry.registry_read():
                 return None  # which entries are configured is unknown: say nothing
-            await settings_overrides.refresh()  # the thresholds `/v1/health` grades with
             await tier_health.refresh_failing()
             await event_coverage_gaps.refresh()
             return tier_health.problem_rows()
@@ -1346,13 +1381,15 @@ def _doctor_models_served() -> _Served:
     the environment's embedder is, as the saved one replaces it. Where the gateway check
     refuses the saved configuration the server keeps the environment's settings, holds
     model work and starts without the embedder check, so they are graded as served. That
-    check reads live settings, so the deployment's runtime overrides are adopted first
-    (`_doctor_tier_failures`), whichever doctor line asks first, as the server reads them."""
+    check reads LIVE settings, such as `model_endpoint_insecure_allowed`, so the
+    deployment's runtime overrides are adopted first (`_doctor_overrides`), whichever doctor
+    line asks first: it grades as a running server's configuration refresh does, while a
+    boot checks before it adopts them."""
     from server.insights.app.provider_credentials import open_configuration
     from server.insights.app.provider_runtime import gateway_refusal, setup_embedder
     from server.insights.domain.provider_setup import saved_configuration
 
-    _doctor_tier_failures()  # first: it adopts the runtime overrides
+    _doctor_overrides()  # first: the gateway check reads LIVE settings
     rows = _doctor_saved_configurations()
     if isinstance(rows, str):
         return _Served(None, unread=rows)
@@ -1445,10 +1482,9 @@ def _doctor_problems() -> list[Any]:
     code-index tiers, out-of-date coverage gaps and calls to unlisted outbound hosts read
     once from ClickHouse, with their repositories, forge hosts and outbound hosts named,
     and whether a saved model configuration serves instead of the environment's —
-    no probed dim, breaker or lease before boot. When the code-index read runs (code
-    intelligence on, ClickHouse and the registry read) it first adopts the deployment's
-    runtime setting overrides, so every problem is graded as the server grades it;
-    otherwise the environment's values.
+    no probed dim, breaker or lease before boot. It first adopts the deployment's runtime
+    setting overrides (`_doctor_overrides`), so every problem is graded as a running server
+    grades it; with ClickHouse unconfigured or not answering, the environment's values.
     Empty when settings do not load (the `settings_load` check already says so)."""
     try:
         from server.code.app.index.sandbox import job_owed, layout_refusal, sandbox_available
@@ -1458,7 +1494,8 @@ def _doctor_problems() -> list[Any]:
         from server.observability.problems import HealthState, Problem, collect_problems
         from server.settings import OUTBOUND_HOSTS_MODE_SETTING, settings
 
-        tiers = _doctor_tier_failures()  # first: it adopts the runtime overrides
+        _doctor_overrides()  # first: every problem is graded with them
+        tiers = _doctor_tier_failures()
         status, detail = _doctor_reader_probe(settings)
         served = _doctor_models_served()
         egress_refusals, egress_pending = _doctor_egress()

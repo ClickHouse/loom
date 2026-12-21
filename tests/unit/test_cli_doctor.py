@@ -535,29 +535,60 @@ def test_a_saved_configuration_the_gateway_refuses_is_graded_as_the_server_holds
 
 
 @pytest.mark.doctor_models_read
+@pytest.mark.doctor_tier_read
+@pytest.mark.parametrize(
+    ("stored", "refused"),
+    [
+        (
+            {},
+            "Use a loopback host or list the local LLM host in LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED",
+        ),
+        ({("model_endpoint_insecure_allowed",): '{"10.0.0.5": "lab model server"}'}, ""),
+    ],
+    ids=["not-listed", "listed-by-an-override"],
+)
 def test_a_saved_configuration_a_runtime_override_lets_through_is_graded_as_served(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, stored: dict[tuple[str, ...], str], refused: str
 ) -> None:
-    """The gateway check reads live settings, such as `model_endpoint_insecure_allowed`, which
-    the server reads with the deployment's runtime overrides. Fails when the doctor grades
-    the saved configuration, as its session line does first, before it adopts them
-    (`_doctor_tier_failures`): the configuration the server applies would read as refused."""
+    """A saved local LLM on a host outside loopback passes the gateway check only where
+    `model_endpoint_insecure_allowed` lists it, a LIVE setting a running server reads with
+    the deployment's runtime overrides. With code intelligence off, so no code-index read
+    adopts them, fails when the doctor grades the saved configuration before it reads the
+    stored override back: the configuration a server applies would read as refused."""
     from server.cli import doctor
+    from server.core import runtime_overrides, settings_overrides
+    from server.insights.api.models_provider_setup import ProviderSetupInput
+    from server.insights.app.provider_credentials import seal_configuration
     from server.settings import settings
 
-    client = _ConfigurationCH([_saved_row(monkeypatch)])
-    _keyless_environment(monkeypatch, client)
-    adopted: list[bool] = []
-    monkeypatch.setattr(doctor, "_doctor_tier_failures", lambda: adopted.append(True))
-    monkeypatch.setattr(
-        type(settings),
-        "gateway_refusal",
-        lambda self, values, **_: "" if adopted else "the endpoint is plain HTTP",
+    row = _saved_row(monkeypatch)  # seals under this test's secret
+    setup = ProviderSetupInput.model_validate(
+        {
+            "llm": {
+                "provider": "local",
+                "model": "qwen3:4b",
+                "base_url": "http://10.0.0.5:11434/v1",
+            },
+            "embedding": {"provider": "openai", "model": "text-embedding-3-large"},
+            "keys": {"openai": "sk-test-not-real"},
+        }
     )
+    row["envelope"] = seal_configuration(setup, {})
+    client = _ConfigurationCH([row])
+    _keyless_environment(monkeypatch, client)
+    monkeypatch.setattr(settings, "code_intel_enabled", False)
+    monkeypatch.setattr(settings, "model_endpoint_insecure_allowed", "")
 
-    served = doctor._doctor_models_served()
-    assert adopted
-    assert (served.models_served, served.refused) == (False, "")
+    async def load(*, ch: Any = None) -> runtime_overrides.Snapshot:
+        return {settings_overrides.KIND: dict(stored)}
+
+    monkeypatch.setattr(runtime_overrides, "load", load)
+    try:
+        served = doctor._doctor_models_served()
+    finally:
+        settings_overrides.reset()
+    assert (served.models_served, served.refused) == (bool(refused), refused)
+    assert not client.connected
 
 
 @pytest.mark.doctor_models_read

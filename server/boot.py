@@ -1,10 +1,10 @@
 """The lifespan's boot and shutdown steps: the embedder check before the process enrolls, the
-fenced boot migration, the seal of the rows stored plain and the pg_repack check, the model
+pg_repack check, the fenced boot migration, the seal of the rows stored plain, the model
 configuration's load and the embedder check after it, the leader's tracker namespace rows,
 the one-shot boot tasks, the revocation snapshot and signing keyring, the embedder build and
-the startup heap freeze, the supervisor lease loop, the provider report, the saved model
-configuration's refresh, the vector capability probes, the similarity-gate calibration and
-the write drain before the ClickHouse client closes. `server.main.lifespan` runs them in
+the startup heap freeze, the supervisor lease loop, the provider report, the vector
+capability probes, the similarity-gate calibration, the saved model configuration's refresh,
+and the write drain before the ClickHouse client closes. `server.main.lifespan` runs them in
 order."""
 
 from __future__ import annotations
