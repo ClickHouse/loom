@@ -8,7 +8,8 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
@@ -1581,11 +1582,25 @@ async def test_a_whole_purge_deletes_inside_the_workers_path(
     assert set(document_purge.WHOLE_ONLY) | {"loom.link_audit_labels"} <= _deleted_from(ch)
 
 
-@pytest.mark.parametrize("path", ["knowledge.source.held", "namespace.attribution_opt_out"])
-async def test_a_purge_below_a_floor_deletes_retracted_keys_inside_its_removal(
+@asynccontextmanager
+async def _inside(path: str) -> AsyncIterator[None]:
+    """Inside the journal path `path`: a removal records a.md first, a replace nothing."""
+    if governance_journal.REMOVAL_PATHS[path].cls != "removal":
+        with governance_journal.not_journalled(path):
+            yield
+        return
+    body = {"addresses": [address_sha256("a.md")]}
+    async with governance_journal.removal(path, org=ORG, namespace=NS, body=body):
+        yield
+
+
+@pytest.mark.parametrize(
+    "path", ["knowledge.source.held", "namespace.attribution_opt_out", "knowledge.rewrite_purge"]
+)
+async def test_a_purge_below_a_floor_deletes_retracted_keys_inside_its_path(
     world: _World, census_guard: Callable[[Any], None], path: str
 ) -> None:
-    """The removals that purge below a floor hold every table the purge takes there: the
+    """The paths that purge below a floor hold every table the purge takes there: the
     retracted link, alias and facet keys too."""
     world.heads = {"a.md": _head(3, "A", live=True)}
 
@@ -1598,8 +1613,7 @@ async def test_a_purge_below_a_floor_deletes_retracted_keys_inside_its_removal(
 
     ch = _client(world, retracted=retracted)
     census_guard(ch)
-    body = {"addresses": [address_sha256("a.md")]}
-    async with governance_journal.removal(path, org=ORG, namespace=NS, body=body):
+    async with _inside(path):
         await document_purge.purge_documents(
             ORG, NS, ["a.md"], below_revision={"a.md": 3}, vectors="window", ch=ch
         )

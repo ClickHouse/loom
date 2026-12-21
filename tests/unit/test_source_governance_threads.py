@@ -20,6 +20,8 @@ from typing import Any
 
 import pytest
 
+from server.core import governance_journal
+from server.core.governance_journal import REMOVAL_PATHS
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeUpsertOutput
 from server.knowledge.app import document_state, speaker_documents
@@ -85,6 +87,8 @@ class Chat:
     writes: list[dict[str, Any]] = field(default_factory=list)
     audited: list[dict[str, Any]] = field(default_factory=list)
     purges: list[dict[str, Any]] = field(default_factory=list)
+    # The tables of the journal path each purge ran inside.
+    scopes: list[frozenset[str]] = field(default_factory=list)
     # The heads whose delivery to ClickHouse is owed: committed, not published yet.
     unpublished: set[str] = field(default_factory=set)
     purge_fails: BaseException | None = None
@@ -217,6 +221,7 @@ class Chat:
             if len(uris) > document_purge.MAX_ADDRESSES:  # as the real one refuses them
                 raise ValueError("a purge takes at most MAX_ADDRESSES addresses a call")
             c.purges.append({"uris": list(uris), **kw})
+            c.scopes.append(governance_journal.scope_tables())
             if c.purge_fails is not None and len(c.purges) > c.purge_fails_after:
                 raise c.purge_fails
             return PurgeResult(done=list(uris), left=[], statements=1)
@@ -296,6 +301,7 @@ def test_a_long_lived_thread_loses_its_messages_past_retention_and_every_earlier
     assert write["read_version"] == 10 and write["review_route"] == "internal:retention"
     # Every version below the new head, its chunks and vectors, now.
     assert chat.purges == [{"uris": [uri], "below_revision": {uri: 2}, "vectors": "now"}]
+    assert chat.scopes == [REMOVAL_PATHS["knowledge.rewrite_purge"].tables]
     (row,) = chat.audited
     assert row["event"] == "knowledge.document.rewritten"
     # Ben's one message was past retention: he leaves the participant list.

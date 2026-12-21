@@ -233,7 +233,7 @@ async def test_a_left_batch_is_marked_failed_and_its_parts_deleted(repo: CodeRep
     assert (await repo.get_paths_batch(ORG, NS, complete) or {})["status"] == "pending"
 
 
-async def test_a_left_batch_s_parts_are_deleted_inside_a_journal_path(
+async def test_the_parts_of_a_left_batch_are_deleted_inside_a_journal_path(
     repo: CodeRepo, census_guard: Callable[[Any], None]
 ) -> None:
     """The guard, which refuses a delete from a content table outside its path, lets the

@@ -24,7 +24,9 @@ import pytest
 from server.clients import slack as slack_client
 from server.code.app.index import pass_budget
 from server.code.app.index.pass_budget import PassBudget
+from server.core import governance_journal
 from server.core.datetimes import parse_iso_aware
+from server.core.governance_journal import REMOVAL_PATHS
 from server.knowledge.api.models_sources import KnowledgeSourceRotateInput
 from server.knowledge.app import (
     document_state,
@@ -97,6 +99,8 @@ class _Docs:
         # The cause and the mechanism of each privacy removal and each page retired.
         self.decided: list[tuple[str, str]] = []
         self.purges: list[dict[str, Any]] = []
+        # The tables of the journal path each purge ran inside.
+        self.scopes: list[frozenset[str]] = []
         # The addresses whose removal a hold deferred, as `deferred_uris` reads them.
         self.deferred: set[str] = set()
         self.deferred_reads = 0
@@ -219,6 +223,7 @@ class _Docs:
     ) -> PurgeResult:
         """`document_purge.purge_documents`, keyword for keyword: each version below an
         address's floor goes, or every version of an address purged whole."""
+        self.scopes.append(governance_journal.scope_tables())
         if self.purge_error is not None:
             raise self.purge_error
         asked = {
@@ -516,6 +521,7 @@ def test_a_deleted_reply_rewrites_the_thread_and_purges_its_older_versions_an_ho
     world.advance(3601)
     _turn(world, src, monkeypatch)
     assert docs.purges == [{"uris": [uri], "below_revision": {uri: 2}, "vectors": "window"}]
+    assert docs.scopes == [REMOVAL_PATHS["knowledge.rewrite_purge"].tables]
     detail = json.loads(world.store.states["eng-slack"]["detail"])
     assert detail["slack_purge_below"] == {}
 
@@ -549,6 +555,7 @@ def test_a_day_whose_only_message_moved_into_a_thread_is_retired_and_purged_whol
     assert purge["uris"] == [day] and purge["removed_doc_ids"] == {day: {doc_id}}
     assert purge["vectors"] == "window" and "below_revision" not in purge
     assert purge["removed_at"][day].tzinfo is None
+    assert docs.scopes == [REMOVAL_PATHS["knowledge.document_purge"].tables]
 
 
 def test_a_day_that_lost_a_message_with_no_thread_in_its_span_is_removed(
