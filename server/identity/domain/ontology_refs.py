@@ -26,8 +26,8 @@ DATA_LEAF_KINDS: Final = frozenset({"table", "view", "model", "type"})
 # The display states that flag an entry as possibly stale, worst first.
 STALE_SHOWN: Final = ("missing", "changed", "renamed")
 # not a setting: what a reviewer reads of a container's members or a table's columns. A
-# ref row keeps the list it was written with, so a list read under another bound would
-# differ from it where the code does not
+# ref row keeps the list it was written with, so a list read under another bound, or a
+# line under another cut (`MEMBER_CHARS`), would differ from it where the code does not
 MEMBERS_MAX: Final = 30
 MEMBER_CHARS: Final = 120
 

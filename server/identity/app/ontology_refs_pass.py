@@ -45,14 +45,14 @@ log = logging.getLogger(__name__)
 TAG: Final = "identity.ontology_refs.follow"
 # not a setting: the takeover wait once a pass's holder dies, as the document anchors'
 LEASE_TTL_S: Final = 900
-# not a setting: seconds one repository's lease is held for at a time; a confirm's wait
-# and retry and the erasure step's wait are sized to it
+# not a setting: seconds one repository's lease is held for at a time, before its owed
+# tail; a confirm's wait and retry and the erasure step's wait are sized to it
 REPO_SLICE_S: Final = 20
 # not a setting: seconds a released repository is not taken again, longer than a waiting
 # writer's 2 s poll ceiling (leases._POLL_MAX_S)
 REPO_YIELD_S: Final = 3
-# not a setting: the most the last owed settle adds to a slice: an owed entry is one
-# registry read, one rows read and one insert
+# not a setting: the most the last owed settle adds to a slice: an owed entry is a few
+# point reads and one insert
 OWED_TAIL_S: Final = 5
 
 # follow_all passes so far: each starts one repository further on
