@@ -7489,6 +7489,18 @@ type EntityHistoryOutput struct {
 	NextCursor             Optional[string]             `json:"next_cursor,omitempty"`
 }
 
+// EntitySpec is a model used by Loom operations.
+type EntitySpec struct {
+	KeyPattern         string          `json:"key_pattern"`
+	Names              *[]string       `json:"names,omitempty"`
+	MatchKeys          *[]MatchKeySpec `json:"match_keys,omitempty"`
+	Context            *[]string       `json:"context,omitempty"`
+	IdentityAttributes *[]string       `json:"identity_attributes,omitempty"`
+	TieRule            *TieRule        `json:"tie_rule,omitempty"`
+	SuggestMinScore    *float64        `json:"suggest_min_score,omitempty"`
+	Person             *bool           `json:"person,omitempty"`
+}
+
 // EntityView is a model used by Loom operations.
 type EntityView struct {
 	Name         string                    `json:"name"`
@@ -11064,6 +11076,9 @@ type KnowledgeSearchInput struct {
 	SinceSeconds       Optional[int64]  `json:"since_seconds,omitempty"`
 	Since              Optional[string] `json:"since,omitempty"`
 	Until              Optional[string] `json:"until,omitempty"`
+	Date               *string          `json:"date,omitempty"`
+	Sources            *[]string        `json:"sources,omitempty"`
+	Kinds              *[]string        `json:"kinds,omitempty"`
 	TopK               *int64           `json:"top_k,omitempty"`
 	NamespaceScope     *string          `json:"namespace_scope,omitempty"`
 	Namespaces         *[]string        `json:"namespaces,omitempty"`
@@ -13420,6 +13435,12 @@ type MarkTrendDay struct {
 type MarkedWrong struct {
 	Actor string `json:"actor"`
 	At    string `json:"at"`
+}
+
+// MatchKeySpec is a model used by Loom operations.
+type MatchKeySpec struct {
+	Name    string `json:"name"`
+	Contact *bool  `json:"contact,omitempty"`
 }
 
 // MemoriesWrittenLeft is a model used by Loom operations.
@@ -18034,6 +18055,7 @@ type NamespaceRegisterOntologyInput struct {
 	ToTypes        Optional[[]string]              `json:"to_types,omitempty"`
 	Attributes     Optional[[]RelationAttributeIn] `json:"attributes,omitempty"`
 	Aliases        Optional[[]string]              `json:"aliases,omitempty"`
+	Entity         Optional[EntitySpec]            `json:"entity,omitempty"`
 	IncludePerItem json.RawMessage                 `json:"include_per_item,omitempty"`
 }
 
@@ -18554,6 +18576,7 @@ type OntologyEntry struct {
 	StaleHidden      *bool                `json:"stale_hidden,omitempty"`
 	Rejected         *bool                `json:"rejected,omitempty"`
 	Delivered        *bool                `json:"delivered,omitempty"`
+	Entity           Optional[EntitySpec] `json:"entity,omitempty"`
 }
 
 // OntologyRef is a model used by Loom operations.
@@ -22273,6 +22296,10 @@ type SearchInput struct {
 	AsOf           Optional[string]   `json:"as_of,omitempty"`
 	Since          Optional[string]   `json:"since,omitempty"`
 	Until          Optional[string]   `json:"until,omitempty"`
+	Date           *string            `json:"date,omitempty"`
+	Sources        *[]string          `json:"sources,omitempty"`
+	Kinds          *[]string          `json:"kinds,omitempty"`
+	Order          Optional[string]   `json:"order,omitempty"`
 	Recipe         *string            `json:"recipe,omitempty"`
 	Bodies         *string            `json:"bodies,omitempty"`
 	Explain        *bool              `json:"explain,omitempty"`
@@ -22299,6 +22326,7 @@ type SearchOutput struct {
 	Live          Optional[LiveSearchResults]          `json:"live,omitempty"`
 	Applied       *[]Applied                           `json:"applied,omitempty"`
 	AbstainCode   Optional[string]                     `json:"abstain_code,omitempty"`
+	SetChanged    Optional[bool]                       `json:"set_changed,omitempty"`
 	Memory        *SearchSection                       `json:"memory,omitempty"`
 	Knowledge     *SearchSection                       `json:"knowledge,omitempty"`
 	Profile       *map[string]json.RawMessage          `json:"profile,omitempty"`
@@ -24322,6 +24350,12 @@ type TextRange struct {
 	CharEnd   int64           `json:"char_end"`
 	LineStart Optional[int64] `json:"line_start,omitempty"`
 	LineEnd   Optional[int64] `json:"line_end,omitempty"`
+}
+
+// TieRule is a model used by Loom operations.
+type TieRule struct {
+	Context Optional[string] `json:"context,omitempty"`
+	WindowS *int64           `json:"window_s,omitempty"`
 }
 
 // TierFilter is a model used by Loom operations.

@@ -273,9 +273,10 @@ class ContextClient:
             unfiltered.
           include_vocabulary: the "Team vocabulary" section, the terms this
             namespace's admins defined that the query names (at startup, an
-            index of every term). None follows the mode and `only_sections`;
-            True adds it and always answers `section_meta["vocabulary"]`;
-            False leaves it out. Sent only when set.
+            index of every term). None serves it in every mode unless
+            `only_sections` leaves it out; True adds it and always answers
+            `section_meta["vocabulary"]`; False leaves it out. Sent only when
+            set.
           include_per_item: per-item content, the documents read through their own
             access lists and the rows derived from them. Unset or False, the pack
             serves none; "own" serves the rows you wrote; True serves all your access

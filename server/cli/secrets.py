@@ -49,6 +49,7 @@ SEALED: tuple[tuple[str, str, tuple[str, ...], str, str], ...] = (
     ),
     ("loom.analysis_secrets", "sealed", (), "analysis.secrets", ""),
     ("loom.knowledge_hold_key", "sealed", (), "knowledge.hold_key", ""),
+    ("loom.entity_hash_key", "sealed", (), "entity.hash_key", ""),
     ("loom.knowledge_held_items", "sealed_span", (), "knowledge.held_span", ""),
     ("loom.assistant_service", "sealed", (), "assistant.service", ""),
     # A live session's identity-provider refresh token. Sign-in state's sealed copies (a
@@ -117,6 +118,7 @@ _KEYS = {
     "loom.analysis_secrets": ("id",),
     "loom.assistant_service": ("id",),
     "loom.knowledge_hold_key": ("id",),
+    "loom.entity_hash_key": ("id",),
     "loom.knowledge_held_items": ("org", "namespace", "source_uri", "match_hmac"),
 }
 
@@ -139,15 +141,20 @@ async def _assistant_lease(ch: Any) -> AsyncIterator[None]:
             yield
 
 
-@contextlib.asynccontextmanager
-async def _hold_key_lease(ch: Any) -> AsyncIterator[None]:
-    from server.core import leases
-    from server.core.ch import statement_timeout
+def _hold_key_lease(ch: Any) -> contextlib.AbstractAsyncContextManager[None]:
+    from server.core import sealed_keys
+    from server.knowledge.app.screening import HOLD_KEY
 
     # The first write that holds a value draws the key under this lease.
-    async with leases.cluster_lease("knowledge.hold_key", ttl_s=60, wait_s=120, ch=ch):
-        with statement_timeout(leases.statement_bound(60)):
-            yield
+    return sealed_keys.lease(HOLD_KEY, wait_s=120, ch=ch)
+
+
+def _entity_key_lease(ch: Any) -> contextlib.AbstractAsyncContextManager[None]:
+    from server.core import sealed_keys
+    from server.memory.app.entity_key import KEY
+
+    # A boot or the first entity write draws the key under this lease.
+    return sealed_keys.lease(KEY, wait_s=120, ch=ch)
 
 
 # The rows a boot or a first write writes under a cluster lease, which the reseal takes too.
@@ -155,6 +162,7 @@ _LEASED = {
     "loom.analysis_secrets": _analysis_lease,
     "loom.assistant_service": _assistant_lease,
     "loom.knowledge_hold_key": _hold_key_lease,
+    "loom.entity_hash_key": _entity_key_lease,
 }
 
 

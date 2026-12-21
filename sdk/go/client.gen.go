@@ -1694,6 +1694,9 @@ type EntityHistoryInput = wire.EntityHistoryInput
 // EntityHistoryOutput is the response from entity.history.
 type EntityHistoryOutput = wire.EntityHistoryOutput
 
+// EntitySpec is a model used by Loom operations.
+type EntitySpec = wire.EntitySpec
+
 // EntityView is a model used by Loom operations.
 type EntityView = wire.EntityView
 
@@ -3217,6 +3220,9 @@ type MarkTrendDay = wire.MarkTrendDay
 
 // MarkedWrong is a model used by Loom operations.
 type MarkedWrong = wire.MarkedWrong
+
+// MatchKeySpec is a model used by Loom operations.
+type MatchKeySpec = wire.MatchKeySpec
 
 // MemoriesWrittenLeft is a model used by Loom operations.
 type MemoriesWrittenLeft = wire.MemoriesWrittenLeft
@@ -5851,6 +5857,9 @@ type TextOwner = wire.TextOwner
 
 // TextRange is a model used by Loom operations.
 type TextRange = wire.TextRange
+
+// TieRule is a model used by Loom operations.
+type TieRule = wire.TieRule
 
 // TierFilter is a model used by Loom operations.
 type TierFilter = wire.TierFilter
@@ -15075,7 +15084,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.list":                         {{"cause", ""}, {"deleted_only", ""}, {"delimiter", ""}, {"exclude_replaced", ""}, {"has_open_draft", ""}, {"hidden_not_checked", ""}, {"holds_hidden_text", ""}, {"mine", ""}, {"my_drafts", ""}, {"property_equals", ""}, {"protected", ""}, {"repo", ""}, {"rests_on", ""}, {"stale", ""}},
 	"knowledge.ingest":                       {{"recheck_hidden", ""}, {"transcription", ""}},
 	"knowledge.outline":                      {{"include_hidden", ""}},
-	"knowledge.search":                       {{"contains_whole", ""}, {"exclude_tags", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lifecycle", ""}, {"page", ""}, {"reply_chars", ""}},
+	"knowledge.search":                       {{"contains_whole", ""}, {"date", ""}, {"exclude_tags", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"page", ""}, {"reply_chars", ""}, {"sources", ""}},
 	"knowledge.source.worker_assign":         {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}},
 	"knowledge.source.worker_assign_preview": {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}},
 	"knowledge.synthesize":                   {{"include_hidden", ""}, {"include_turns", ""}},
@@ -15090,7 +15099,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.worklist":                     {{"upstream_key", ""}},
 	"ops.capabilities":                       {{"cursor", ""}},
 	"run.active":                             {{"my_repos", ""}, {"pr_number", ""}},
-	"search.query":                           {{"contains", ""}, {"contains_whole", ""}, {"exclude_tags", ""}, {"include_turns", ""}, {"lifecycle", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"reply_chars", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}},
+	"search.query":                           {{"contains", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude_tags", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"order", ""}, {"reply_chars", ""}, {"since", ""}, {"sources", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}},
 	"session.brief_list":                     {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}},
 	"skill.decide":                           {{"dry_run", "dry_run"}},
 	"task.counts":                            {{"question_namespaces", ""}},

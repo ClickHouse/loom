@@ -141,6 +141,14 @@ Then it writes from each build and reads from the other, and checks:
   serves every set of the whole answer once and in order; a base build sent N's
   cursor reads on as N does or names `cursor` in `ignored_args` (skipped where the
   base build has no catalogue, beside which no set is counted);
+- a `search.query` naming a source the caller cannot read is refused `unknown_source` by
+  N, and served by a base build without the field, which names `sources` in
+  `ignored_args` and the Python SDK raises as `NotAppliedError`; N lists newest first a
+  `search.query` with an empty `query` under a filter, which such a base build refuses on
+  `query`; N serves a `knowledge.search` by date in `hybrid` mode lexical, naming the
+  mode in `applied`, which such a base build refuses; such a base build answers N's page
+  of a search by date `page_expired` with no hits, and refuses N's page of a listing with
+  no word on `query` (a base build that knows the fields answers as N does);
 - N lists `knowledge.get` over MCP as `loom_fetch` and not as
   `loom_knowledge_get`, and answers a call to `loom_knowledge_get` as it answers
   `loom_fetch`; a base build serves `loom_knowledge_get`, and answers
@@ -659,6 +667,13 @@ def _hits_at(answer: dict[str, Any], path: str) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
+def _on_query(detail: dict[str, Any] | None) -> bool:
+    """Whether the 422 `detail` lists an error of the field `query`."""
+    return detail is not None and any(
+        error.get("loc") == ["query"] for error in detail.get("errors") or []
+    )
+
+
 def _answers_past_time(answer: dict[str, Any]) -> bool:
     """Whether `answer` carries a past-time coverage block, one whose `clock` is set, as
     the SDKs check: some ops answer a present-time block on every request."""
@@ -750,6 +765,7 @@ class Scenario:
         self.cost_turns_across()
         self.cost_measures_across()
         self.literal_filters_across()
+        self.search_filters_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -4086,8 +4102,9 @@ class Scenario:
                     "ignored_args",
                 )
         if not base_knows:
+            body = {"query": "x-ab-12 rollout notes", "contains": "x-ab-12"}
             self.check(
-                asyncio.run(self.literal_filter_not_applied()),
+                asyncio.run(self.not_applied(body, "contains")),
                 "the Python SDK raises NotAppliedError for the literal filter N-1 did not apply",
             )
         for label in self.builds:
@@ -4103,20 +4120,144 @@ class Scenario:
             else:
                 self.check(named, "N-1 names phrase, which it has no field for, in ignored_args")
 
-    async def literal_filter_not_applied(self) -> bool:
-        """Whether the Python SDK raises `NotAppliedError` for `contains` sent to N-1."""
+    async def not_applied(self, body: dict[str, Any], field: str) -> bool:
+        """Whether the Python SDK raises `NotAppliedError` naming `field` for the
+        `search.query` `body` sent to N-1."""
         sys.path.insert(0, str(ROOT / "sdk" / "python"))
         from loom import Agent, NotAppliedError
 
         base = self.builds["N-1"].url
         async with Agent(**self.ident, base_url=base, api_key=self.token) as agent:
             try:
-                await agent.client.search.query(
-                    {"query": "x-ab-12 rollout notes", "contains": "x-ab-12"}
-                )
+                await agent.client.search.query(body)
             except NotAppliedError as e:
-                return "contains" in e.fields
+                return field in e.fields
         return False
+
+    def search_filters_across(self) -> None:
+        """`search.query` filtered by source and with an empty `query`, and a
+        `knowledge.search` by date in `hybrid` mode, over three dated documents N wrote.
+        N refuses a source the caller cannot read (`unknown_source`), lists newest first
+        under a filter with no query word, and serves the hybrid search lexical, naming the
+        mode in `applied`. A base build without these fields names `sources` in
+        `ignored_args`, which the Python SDK raises as `NotAppliedError`, and refuses the
+        empty `query` and the hybrid search by date. A base build that knows them answers
+        as N does. Then the pages of a search by date (`listing_pages_across`)."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_loom_search.py"
+        base_knows = "\n    sources:" in models.read_text()
+        prefix = "gate://filters/"
+        scope = {**self.ident, "namespace_scope": "this"}
+        try:
+            for day in (10, 11, 12):
+                document = {
+                    "source_uri": f"{prefix}{day}",
+                    "content": f"The ferrule gauge reads true on March {day}.",
+                    "source_modified_at": f"2024-03-{day}T09:00:00Z",
+                }
+                self.call("N", "knowledge.add", {**self.ident, **document})
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N answers knowledge.add")
+            return
+        wordless = {**scope, "query": "", "uri_prefix": [prefix], "sections": ["knowledge"]}
+        newest = [f"{prefix}{day}" for day in (12, 11, 10)]
+        deadline = time.monotonic() + LINK_WAIT_S
+        served: list[Any] = []
+        while served != newest and time.monotonic() < deadline:
+            out = self.call("N", "search.query", wordless)
+            served = [hit.get("source_uri") for hit in _hits_at(out, "knowledge.results")]
+            if served != newest:
+                time.sleep(0.5)  # a document is searchable once its insert lands
+        self.check(served == newest, "N lists a search.query with an empty query newest first")
+        sourced = {**scope, "query": "ferrule", "sections": ["knowledge"], "sources": ["absent"]}
+        hybrid = {**scope, "query": "ferrule", "order": "recent", "search_mode": "hybrid"}
+        for label in self.builds:
+            if label == "N" or base_knows:
+                detail = self.refused(label, "search.query", sourced) or {}
+                self.check(
+                    detail.get("reason") == "unknown_source",
+                    f"{label} refuses a source the caller cannot read as unknown_source",
+                )
+                out = self.call(label, "knowledge.search", hybrid)
+                modes = [a for a in out.get("applied") or [] if a.get("field") == "search_mode"]
+                self.check(
+                    [a.get("served") for a in modes] == ["lexical"],
+                    f"{label} serves a hybrid search by date lexical and names it in applied",
+                )
+                continue
+            ignored = self.call(label, "search.query", sourced).get("ignored_args") or []
+            self.check("sources" in ignored, "N-1 names sources in ignored_args")
+            self.check(
+                asyncio.run(
+                    self.not_applied({"query": "ferrule", "sources": ["absent"]}, "sources")
+                ),
+                "the Python SDK raises NotAppliedError for the sources N-1 did not apply",
+            )
+            self.check(
+                _on_query(self.refused(label, "search.query", wordless)),
+                "N-1 refuses an empty query on the field",
+            )
+            detail = self.refused(label, "knowledge.search", hybrid) or {}
+            self.check(
+                detail.get("code") == "ORDER_RECENT_NEEDS_LEXICAL",
+                "N-1 refuses a hybrid search by date",
+            )
+        self.listing_pages_across(wordless, base_knows)
+
+    def listing_pages_across(self, wordless: dict[str, Any], base_knows: bool) -> None:
+        """The page N's `search.query` names in `knowledge.cut.next` for a search by date
+        with a word and for the listing `wordless`, each at one document a page. A base
+        build without date order answers the first `page_expired` with no hits, and
+        refuses the second on `query`, which its page call sends empty as the first call
+        did; a base build that knows date order serves both."""
+        worded = {**wordless, "query": "ferrule", "order": "recent", "uri_prefix": []}
+        for body, kind in ((worded, "search by date"), (wordless, "listing with no word")):
+            arguments = self.next_listing_page({**body, "top_k": 1}, kind)
+            if arguments is None:
+                continue
+            if base_knows:
+                page = self.call("N-1", "search.query", arguments)
+                self.check(
+                    bool(_hits_at(page, "knowledge.results")),
+                    f"N-1 serves N's next page of a {kind}",
+                )
+            elif kind == "search by date":
+                page = self.call("N-1", "search.query", arguments)
+                self.check(
+                    page.get("abstain_code") == "page_expired"
+                    and not _hits_at(page, "knowledge.results"),
+                    "N-1 answers N's page of a search by date page_expired with no hits",
+                )
+            else:
+                self.check(
+                    _on_query(self.refused("N-1", "search.query", arguments)),
+                    "N-1 refuses N's page of a listing with no word on query",
+                )
+
+    def next_listing_page(self, body: dict[str, Any], kind: str) -> dict[str, Any] | None:
+        """The arguments of the page N's `search.query` `body` names in `knowledge.cut.next`,
+        once N serves it; None, the check failed, when N names no page or never serves it.
+        `kind` names the search in the checks."""
+        out = self.call("N", "search.query", body)
+        cut = (out.get("knowledge") or {}).get("cut") or {}
+        arguments = (cut.get("next") or {}).get("arguments") or {}
+        self.check(bool(arguments.get("page")), f"N names the next page of a {kind}")
+        if not arguments.get("page"):
+            return None
+        deadline = time.monotonic() + LINK_WAIT_S
+        while True:
+            page = self.call("N", "search.query", arguments)
+            served = bool(_hits_at(page, "knowledge.results"))
+            if served or time.monotonic() > deadline:
+                break
+            time.sleep(0.5)  # the list is parked by an unwaited insert
+        self.check(served, f"N serves the next page of a {kind}")
+        return arguments if served else None
+
+    def refused(self, build: str, op: str, body: dict[str, Any]) -> dict[str, Any] | None:
+        """The detail of `build`'s 422 to `op` `body`; None for any other answer."""
+        status, detail = self.answer(build, op, body)
+        return detail if status == 422 else None
 
     def agent_turn_prompts_across(self) -> None:
         """A client turn's prompt id is N's: N-1 records a turn that names one without the

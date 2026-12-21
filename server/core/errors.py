@@ -80,8 +80,15 @@ class ValidationError(LoomServerError):
     `alias_taken` or `name_taken` (with the `other` entry they name); or, for a code ref,
     `ref_syntax`, `ref_repository_required`, `ref_repository_unknown`,
     `ref_repository_ambiguous`, `ref_not_indexed`, `ref_path_missing`, `ref_symbol_missing`
-    or `ref_symbol_ambiguous`, with the ref's 1-based `index` and `text`; and nothing was
-    written. `facts.traverse` with `closure` answers it with `reason`
+    or `ref_symbol_ambiguous`, with the ref's 1-based `index` and `text`; or, for an entity
+    kind's spec (`entity`), `field_not_allowed` for one sent with another kind,
+    `kind_name_invalid` for a name no entity address holds, or the spec's first refusal
+    (`key_pattern_invalid`, `field_name_invalid`, `duplicate_name`, `contact_attribute`,
+    `tie_context_undeclared`, `contact_needs_person_kind` or `person_needs_contact_key`)
+    with its `field` and every refusal in `refusals`; and nothing was written.
+    `entity.decide` and `entity.history` answer it with `reason`
+    `entity_address_unsupported` and `field` for an `entity:` value on a build without
+    entity address decisions. `facts.traverse` with `closure` answers it with `reason`
     `closure_needs_one_relation`, or `relation_not_transitive` with `relation`.
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
@@ -149,7 +156,17 @@ class ValidationError(LoomServerError):
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or one character of its
-    text, or an answer that is never cut does not fit whole."""
+    text, or an answer that is never cut does not fit whole.
+    `search.query` and `knowledge.search` answer it with `reason` `limit_exceeded`
+    (`LimitExceededError`) and `field`, `setting`, `limit` and `sent` for a `top_k`, or a
+    count of `sources` or `kinds`, past the setting that bounds it (`search_top_k_max`,
+    `search_sources_max`), and with `reason` `unknown_source`, `field`, the 0-based `index`
+    of the first refused entry and `nearest` (up to five readable source names close to
+    it, which the message lists too) for a source name that is not one the caller can
+    read: the same answer whether the source does not exist or sits where the caller
+    cannot read. `search.query` answers it with `reason` `sources_without_section` and
+    `field` for `sources` or `kinds` sent with `sections` that hold no section they
+    filter (`knowledge`, or the live sources)."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -269,29 +286,66 @@ class PastTimeUnsupportedError(ValidationError):
     status_code = 422
 
 
-class OrderRecentNeedsLexicalError(ValidationError):
-    """422 — a `knowledge.search` asks for `order: "recent"` in a mode with a vector
-    leg: set `search_mode` to `"lexical"`."""
-
-    code = "ORDER_RECENT_NEEDS_LEXICAL"
-    status_code = 422
-
-
-class OrderRecentNoRerankError(ValidationError):
-    """422 — a `knowledge.search` asks for `order: "recent"` with a reranker or with
-    `narrow_spans`: leave both out, or send `order: "relevance"`."""
-
-    code = "ORDER_RECENT_NO_RERANK"
-    status_code = 422
-
-
 class OrderRecentNeedsAWordError(ValidationError):
-    """422 — a `knowledge.search` asks for `order: "recent"` with a query that holds no
-    word to match and no `contains`: add one, or read documents by date with
-    `knowledge.list`."""
+    """422 — a search ordered by date (`knowledge.search` with `order: "recent"`, or a
+    `search.query` whose query holds no word) names no word, no `contains` and no filter
+    that says which documents to list. `detail.admits` names the filters that count and
+    `detail.list_op` the op that reads documents by date without any: add a word or one
+    of them, or call `knowledge.list`."""
 
     code = "ORDER_RECENT_NEEDS_A_WORD"
     status_code = 422
+
+
+class LimitExceededError(ValidationError):
+    """422 `VALIDATION_FAILED`, `reason` `limit_exceeded` — a request names more of a list,
+    or a larger count, than the setting that bounds it: `field` is the request field,
+    `setting` the setting, `limit` its value and `sent` what the request named. Send at
+    most `limit`, or ask a platform admin to raise the setting."""
+
+    def __init__(self, *, field: str, setting: str, limit: int, sent: int) -> None:
+        super().__init__(
+            f"{field}: {sent} sent, at most {limit} (setting {setting}).",
+            reason="limit_exceeded",
+            field=field,
+            setting=setting,
+            limit=limit,
+            sent=sent,
+        )
+
+
+# The refusal of a source name a search cannot read. It never holds the name sent, so an
+# unknown name and one in a namespace the caller cannot read answer the same bytes.
+UNKNOWN_SOURCE: Final = (
+    "A source in `{field}` is not one this caller can read. {close} "
+    "knowledge.catalog lists the sources you can read."
+)
+NEAREST_SOME: Final = (
+    "Readable sources close to it: {names}; send one of them or leave `{field}` out."
+)
+NEAREST_NONE: Final = "No readable source name is close to it; leave `{field}` out."
+# The most readable names the refusal suggests.
+NEAREST_SOURCES_MAX: Final = 5  # not a setting: a hint's length, read by a model
+
+
+def unknown_source(field: str, index: int, nearest: Sequence[str]) -> ValidationError:
+    """The refusal of the source name at `index` of `field`, with `nearest`: readable names
+    only, chosen by the caller from the readable set. The message lists them too, since a
+    tool's text carries the message and never `detail`; the refusal is the same for a
+    name that does not exist and one the caller cannot read, because `nearest` is ranked
+    over readable names alone."""
+    close = (
+        NEAREST_SOME.format(names=", ".join(nearest), field=field)
+        if nearest
+        else NEAREST_NONE.format(field=field)
+    )
+    return ValidationError(
+        UNKNOWN_SOURCE.format(field=field, close=close),
+        reason="unknown_source",
+        field=field,
+        index=index,
+        nearest=list(nearest),
+    )
 
 
 class ReplyBudgetTooSmallError(ValidationError):
@@ -1495,7 +1549,7 @@ class OverloadedError(LoomServerError):
     `collection.settings_set` that sets an archive field (`archived_on`,
     `preferred_namespaces`, `archived_down_rank_factor`) or changes the attribution
     opt-out list (its dry run too), a
-    `namespace.register_ontology` that sends a relation field,
+    `namespace.register_ontology` that sends a relation field or an entity kind's spec,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
