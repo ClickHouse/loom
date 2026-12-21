@@ -190,7 +190,7 @@ export function CatalogueCard({
       {probe && <p className="text-warn">{probe}</p>}
       {card.tags_pending && <p className="text-text-muted">{TAGS_PENDING}</p>}
       {(card.cost_30d || rate || findings.length > 0) && (
-        <div className="space-y-1 border-t border-border pt-2">
+        <div role="group" aria-label="Admin details" className="space-y-1 border-t border-border pt-2">
           {card.cost_30d && (
             <p>
               {costLine(card.cost_30d)}

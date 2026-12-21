@@ -145,8 +145,10 @@ describe("CatalogueCard", () => {
   // Fails when an admin's card with no spend (its ledger read failed), no rate (a
   // connected source) and no finding draws an empty admin block.
   it("draws no admin block with nothing to put in it", () => {
+    expect(within(show(RUNBOOKS)).getByRole("group", { name: "Admin details" })).toBeInTheDocument();
+    cleanup();
     const card = show({ ...RUNBOOKS, cost_30d: null, rate: null, card_lint: [] });
-    expect(card.querySelector(".border-t")).toBeNull();
+    expect(within(card).queryByRole("group", { name: "Admin details" })).toBeNull();
   });
 
   // Fails when a paused rate does not name its time as the Library row does.

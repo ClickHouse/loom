@@ -167,15 +167,15 @@ A namespace admin reads each source's spend over the last 30 days on its catalog
 `loom sources catalog`): the sum of the ledger rows of the source's namespace that its
 turns and its own operations book to it (`args['source_id']`, as the
 [`source` dimension](#by-bot-by-source-and-by-identity-provider-group) reads it), that is
-its sync turns' and mining's worker rows and the calls of `knowledge.source.*`
-operations, such as a source worker's calls that prove its turns. A search or another
-call that only names the source is not its spend. `embedding_usd` is the rows'
-`embedding` entries of `cost_by_model` (a row with no breakdown counts whole when it
-made no model call), and `extraction_usd` the rest, the model calls'. A mirrored
-source's turn writes its spend to its mirror's private ledger
-(`loom.agent_events_private`), booked to the source as well; only a platform admin's
-card counts those rows (`includes_mirrors`), since they follow items a namespace admin
-may not be admitted to.
+its sync turns' and mining's worker rows, the rows of a `loom rechunk --source` run, and
+the calls of `knowledge.source.*` operations, such as a source worker's calls that prove
+its turns. A search or another call that only names the source is not its spend.
+`embedding_usd` is the rows' `embedding` entries of `cost_by_model` (a row with no
+breakdown counts whole when it made no model call), and `extraction_usd` the rest, the
+model calls'. A mirrored source's turns and a rechunk run of its copies write their spend
+to its mirror's private ledger (`loom.agent_events_private`), booked to the source as
+well; only a platform admin's card counts those rows (`includes_mirrors`), since they
+follow items a namespace admin may not be admitted to.
 
 ### Storage, index memory and compute
 

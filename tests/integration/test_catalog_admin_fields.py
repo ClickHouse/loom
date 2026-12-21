@@ -1,20 +1,26 @@
 """`knowledge.catalog`'s admin fields on the test's own ClickHouse, through the real HTTP
 transport in this process on a server that requires a token: a viewer reads no spend, rate
-or lint and has `lint` named in `ignored_args`, a namespace admin reads all three; and the
+or lint and has `lint` named in `ignored_args`, a namespace admin reads all three; the
 spend over the window, summed from the ledger rows booked to each source, split into
 embedding and extraction by the rows' model entries, with a mirrored source's mirror rows
-(written by the mirrored turn's own path) counted for a platform admin alone."""
+(written by the mirrored turn's own path) counted for a platform admin alone; and a viewer
+no access list of a mirror admits, who finds no trace of its private channel over HTTP or
+in `loom sources catalog --json`."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
+from loom import cli_catalog
 
 from tests.integration import _mirrored_copy
-from tests.integration._catalog import post
+from tests.integration._catalog import PRIVATE_KEY, PRIVATE_NAME, post, private_channel
 from tests.integration._catalog import served as served  # the fixture
 from tests.integration._resources import unique_org
 
@@ -123,6 +129,50 @@ def _named(answer: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {card["name"]: card for card in answer["sources"]}
 
 
+async def _printed(
+    served: Any,
+    bearer: str,
+    argv: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> list[dict[str, Any]]:
+    """The answers `loom sources catalog <argv> --json` prints for `bearer`; a non-zero exit
+    fails. The command runs in a thread on its own event loop, and each request it sends is
+    answered by the in-process server on this loop."""
+    import httpx
+    from loom import cli
+
+    loop = asyncio.get_running_loop()
+    for name in ("LOOM_PROFILE", "LOOM_MENTOR_BRIEF", "LOOM_AUTO_RUN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LOOM_BASE_URL", "http://loom.invalid")
+    monkeypatch.setenv("LOOM_API_KEY", bearer)
+    monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
+    monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp_path / "token")
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent = served.request(
+            request.method, request.url.path, content=request.content, headers=request.headers
+        )
+        r = asyncio.run_coroutine_threadsafe(sent, loop).result(timeout=60)
+        return httpx.Response(r.status_code, content=r.content, headers=r.headers)
+
+    real_client = httpx.AsyncClient
+
+    def client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(answer)
+        kwargs.pop("http2", None)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr("loom.transport.httpx.AsyncClient", client)
+    capsys.readouterr()
+    code = await asyncio.to_thread(cli.main, ["sources", "catalog", *argv, "--json"], "loom")
+    printed = capsys.readouterr()
+    assert code == 0, printed.err[:500]
+    return list(json.loads(printed.out))
+
+
 # Fails when a viewer is sent a spend, rate or lint part, or its `lint` is not named
 # ignored; or when a namespace admin's card lacks any of the three.
 async def test_a_viewer_reads_no_admin_part_and_a_namespace_admin_reads_all_three(
@@ -214,3 +264,41 @@ async def test_the_spend_sums_the_rows_booked_to_each_source_and_a_mirrors_for_a
     assert private["includes_mirrors"] is True
     # A member the mirror's lists admit is a viewer: no spend, as for any other.
     assert all(card["cost_30d"] is None for card in viewer.values())
+
+
+# Fails when a viewer no access list of the mirror admits finds a trace of its private
+# channel, as an item, a waiting channel, a name or a count, over HTTP or in
+# `loom sources catalog --source private --json`, which asks for the source's items; or
+# when the two serve the card otherwise.
+async def test_a_viewer_the_mirror_does_not_admit_finds_no_trace_of_its_private_channel(
+    served: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    org, ns = unique_org("catalog-private"), "team"
+    member = f"member-{uuid.uuid4().hex[:6]}"
+    await private_channel(org, ns, member)
+    # What the command sends with --json and one --source.
+    body = {
+        "org": org,
+        "namespace": ns,
+        "sources": ["private"],
+        "fields": list(cli_catalog.PRINTED_PARTS),
+        "include_items": True,
+    }
+    # The member the mirror's lists admit reads the channel and its count.
+    [card] = (await _cards(served, _person(org, ns, member, "viewer"), body))["sources"]
+    assert [(item["key"], item["documents"]) for item in card["items"]] == [(PRIVATE_KEY, 4)]
+
+    viewer = _person(org, ns, "viewer-n", "viewer")
+    http = await _cards(served, viewer, body)
+    argv = ["--org", org, "--namespace", ns, "--source", "private"]
+    [printed] = await _printed(served, viewer, argv, monkeypatch, tmp_path, capsys)
+
+    [card] = http["sources"]
+    assert (card["items"], card["pending_notice"], card["documents"]) == ([], [], 0)
+    assert printed["sources"] == http["sources"]
+    for answer in (http, printed):
+        text = json.dumps(answer)
+        assert PRIVATE_KEY not in text and PRIVATE_NAME not in text
