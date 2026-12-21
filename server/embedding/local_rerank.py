@@ -176,7 +176,7 @@ class _Turns:
         self.running_ends = None if rate is None else now + rate * chars
 
     async def admit(
-        self, alias: str, deadline: float, chars: int, org: str, *, since: float
+        self, alias: str, deadline: float, chars: int, *, org: str, since: float
     ) -> None:
         """Take the slot for `org`'s inference of `alias` over `chars` characters (as `rate`
         counts them) that must end by `deadline`, in a rerank called at `since`, both in loop
@@ -278,16 +278,16 @@ class _Turns:
         self._hold(alias, chars, org)
 
     def _too_slow(
-        self, alias: str, deadline: float, chars: int, starts: float | None = None
+        self, alias: str, ends_by: float, chars: int, starts: float | None = None
     ) -> bool:
         """Whether `alias`'s last inference here, at its rate, says an inference over
-        `chars` characters started now, or at `starts` if later, ends past `deadline`, in
+        `chars` characters started now, or at `starts` if later, ends past `ends_by`, in
         loop time."""
         rate = self.rate.get(alias)
         if rate is None:
             return False
         now = asyncio.get_running_loop().time()
-        return deadline - (now if starts is None else max(now, starts)) < rate * chars
+        return ends_by - (now if starts is None else max(now, starts)) < rate * chars
 
 
 _TURNS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _Turns] = weakref.WeakKeyDictionary()
@@ -364,7 +364,7 @@ class LocalReranker:
         chars = sum(len(query) + len(p) + PAIR_CHARS for p in passages)
         loop = asyncio.get_running_loop()
         turns = _turns()
-        await turns.admit(self.alias, deadline, chars, org, since=since)
+        await turns.admit(self.alias, deadline, chars, org=org, since=since)
         # Nothing suspends from here until `_done` is attached, which alone releases the slot,
         # so no cancellation can leave it held.
         started = loop.time()

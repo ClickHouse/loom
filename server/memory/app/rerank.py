@@ -400,14 +400,15 @@ async def _rerank_with_builtin_local(
     each carrying its score as `rank_score`, then the rest in input order. Each reads the
     first `excerpt_chars` of its excerpt, as builtin:openai does.
 
-    The deadline is `timeout_s` from this call, None for LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S,
-    or `left_s` from it when that is sooner (a caller's own cut, code.search's stage). The
-    slot judges a search by it (`_Turns.admit`, which also says when the checks before the
-    inference, which can wait on a store read, leave a free slot's inference too little of
-    it), and a caller that cuts at its end is not judged by a later one. A timeout that cuts
-    an inference counts a provider failure, as memory search's does, unless `own_deadline`
-    says it is the caller's own deadline (knowledge.search's); a cut at `left_s` is the
-    caller's, whose timer, started first, cancels this call.
+    The deadline is `timeout_s` from this call, or LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S when
+    `timeout_s` is None. When `left_s` is shorter (a caller's own cut, code.search's stage),
+    the deadline is `left_s` from this call. The slot judges the search's turn by the
+    deadline (`_Turns.admit`), so a caller that cuts at it is not judged by a later time.
+    The checks before the inference can wait on a store read; when they leave a free
+    slot's inference too little time to the deadline, none starts (`Spent`). A timeout that
+    cuts an inference counts a provider failure, as memory search's does, unless
+    `own_deadline` says it is the caller's own deadline (knowledge.search's). A cut at
+    `left_s` is the caller's: its timer, started first, cancels this call.
 
     Fail-open: an alias this install does not serve (`local_rerankers` does not list it, or
     fastembed is missing), a model still loading or that failed to load, a busy slot, a
