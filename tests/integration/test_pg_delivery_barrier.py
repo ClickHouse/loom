@@ -18,6 +18,7 @@ import pytest
 from server.core import pg, unconfirmed
 from server.memory.store import pg_memory
 from tests.integration._pg_database import own_database
+from tests.integration._stored_memory import seal_as_boot
 
 pytestmark = pytest.mark.asyncio
 
@@ -234,6 +235,7 @@ async def test_a_keys_owed_revisions_are_read_through_the_index_once(
             ORG,
             owing,
         )
+        await seal_as_boot(conn)
         claims = await pg_memory.claim_due(10, scope=(ORG, "a"), seqs=[owing], refused=[])
     finally:
         await transaction.rollback()
@@ -266,6 +268,7 @@ async def test_the_scoped_claim_reads_the_owed_deliveries_through_their_index(
             "UPDATE loom.memory_deliveries SET lease_until = now() - interval '1 second' "
             "WHERE NOT settled AND lease_until <> 'infinity'"
         )
+        await seal_as_boot(conn)
         claims = await pg_memory.claim_due(10, scope=(ORG, "a"), refused=[])
     finally:
         await transaction.rollback()

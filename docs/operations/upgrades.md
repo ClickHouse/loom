@@ -1500,7 +1500,14 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    `loom.knowledge_deliveries` and `loom.idempotency` anew, with its indexes, before it
    drops its old files. Plan free space of a little over twice the largest of the six tables
    with its indexes, plus the size of the other five; a volume that runs out fails the boot
-   mid-`VACUUM FULL`.
+   mid-`VACUUM FULL`. Before `VACUUM FULL` the boot waits, with no time limit, for every
+   session of the database and every standby whose snapshot is older than its seal, every
+   replication slot whose xmin is older, and every transaction of any database, prepared
+   ones included, that holds an older xid, and logs each holder every 30 s: end the
+   transaction; for a slot, drop it if its standby is gone, or end the query on the standby
+   that holds the older snapshot; or commit or roll back the prepared transaction the log
+   names (`COMMIT PREPARED` or `ROLLBACK PREPARED` with its id)
+   ([vacuum and wraparound](./postgres.md#vacuum-and-wraparound)).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
      `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's
