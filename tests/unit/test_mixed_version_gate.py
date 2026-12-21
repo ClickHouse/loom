@@ -1553,3 +1553,252 @@ def test_n_that_stores_a_guarded_write_fails_as_such(
     failed, _ = _guarded_writes({"N-1": _GUARDED, "N": (upsert, {"outcomes": [upsert]})})
     assert failed == ["N stores no write that names a revision that is not live"]
     assert "skip" not in capsys.readouterr().out
+
+
+_RELATION_FIELDS = "    inverse: str | None = None\n    aliases: list[str] | None = None\n"
+_VOCABULARY_FIELDS = _RELATION_FIELDS + "    usage_notes: str | None = None\n"
+_ALIASES_REFUSED = (422, {"code": "VALIDATION_ERROR", "reason": "relation_fields_on_kind"})
+
+
+@pytest.mark.parametrize(
+    ("declared", "refused", "stored", "route", "failures"),
+    [
+        # A base build with the relation fields refuses aliases on another kind.
+        pytest.param(_RELATION_FIELDS, _ALIASES_REFUSED, {}, "answer", 0, id="relation-fields"),
+        pytest.param(_RELATION_FIELDS, (200, {}), {}, "answer", 1, id="relation-fields-stores"),
+        # One with neither has no field for it: it stores the entry and names the key.
+        pytest.param("", (200, {}), {"ignored_args": ["aliases"]}, "call", 0, id="neither"),
+        pytest.param("", (200, {}), {"registered": True}, "call", 1, id="neither-silent"),
+        pytest.param(None, (200, {}), {"ignored_args": ["aliases"]}, "call", 0, id="no-models"),
+        pytest.param(_VOCABULARY_FIELDS, _ALIASES_REFUSED, {}, "", 0, id="base-declares-them"),
+    ],
+)
+def test_an_entity_type_s_aliases_are_checked_as_the_base_build_declares_them(
+    tmp_path,
+    declared: str | None,
+    refused: tuple[int, dict[str, object]],
+    stored: dict[str, object],
+    route: str,
+    failures: int,
+) -> None:
+    """Fails when a base build that declares the relation fields stores an entity type's
+    `aliases`, when one that declares none serves them without naming the key, when the
+    refusal is asked of a base build that has no such field, or when anything is sent
+    beside a base build that declares the vocabulary fields."""
+    models = tmp_path / "server" / "identity" / "api" / "models_namespace_catalog.py"
+    if declared is not None:
+        models.parent.mkdir(parents=True)
+        models.write_text(declared)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    aliases: list[tuple[str, str]] = []
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        if "aliases" in body:
+            aliases.append(("call", build))
+            return stored
+        if build == "N":
+            return {"entries": [{"name": "depends_on", "usage_notes": "", "transitive": False}]}
+        named = {"usage_notes", "code_refs", "transitive", "names"} & set(body)
+        return {"ignored_args": sorted(named)}
+
+    def answer(build: str, _op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        if build == "N":
+            return _ROLLOUT
+        assert "aliases" in body
+        aliases.append(("answer", build))
+        return refused
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.vocabulary_fields_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert aliases == ([(route, "N-1")] if route else [])
+
+
+_CARD_TABLE = "284_knowledge_source_cards.sql"
+_ARCHIVE_NAMED = {"ignored_args": ["archived_on", "preferred_sources"]}
+_NOTHING_TO_CHANGE = (422, {"code": "BAD_CONFIG"})
+
+
+@pytest.mark.parametrize(
+    ("carried", "wrote", "refused", "route", "failures"),
+    [
+        # A base build with the card table stores the description and names the rest.
+        pytest.param((_CARD_TABLE,), _ARCHIVE_NAMED, (200, {}), "call", 0, id="card-table"),
+        pytest.param((_CARD_TABLE,), {}, (200, {}), "call", 1, id="card-table-silent"),
+        # One without it knows no card field, so the write names nothing to change.
+        pytest.param((), {}, _NOTHING_TO_CHANGE, "answer", 0, id="no-card-table"),
+        pytest.param((), {}, (200, {}), "answer", 1, id="no-card-table-serves"),
+        pytest.param(
+            (), {}, (422, {"code": "VALIDATION_ERROR"}), "answer", 1, id="no-card-table-other"
+        ),
+        pytest.param(
+            (_CARD_TABLE, "304_source_lifecycle.sql"), {}, (200, {}), "", 0, id="base-at-lifecycle"
+        ),
+    ],
+)
+def test_a_card_write_is_checked_as_the_base_build_holds_the_card_table(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    wrote: dict[str, object],
+    refused: tuple[int, dict[str, object]],
+    route: str,
+    failures: int,
+) -> None:
+    """Fails when a base build with the card table stores a card write without naming
+    the archive fields, when one without the table is asked for `ignored_args`, which
+    its refusal does not carry, or answers the write with anything but 422 `BAD_CONFIG`,
+    or when anything is sent beside a base build that carries the lifecycle migration."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    cards: list[tuple[str, dict[str, object]]] = []
+    inserted: list[str] = []
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        if op == "knowledge.source.update":
+            assert build == "N-1"
+            cards.append(("call", body))
+            return wrote
+        return {"ignored_args": ["lifecycle"]} if build == "N-1" else {"archived_on": None}
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        if build == "N":
+            assert op == "namespace.register"
+            return _ROLLOUT
+        assert op == "knowledge.source.update"
+        cards.append(("answer", body))
+        return refused
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.answer = answer  # type: ignore[method-assign]
+    monkeypatch.setattr(mixed_version, "sql", lambda _port, query: inserted.append(query) or "")
+    scenario.lifecycle_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert [how for how, _ in cards] == ([route] if route else [])
+    for _, card in cards:
+        # The write names card fields alone: the source row is stored before it.
+        assert set(card) == {
+            "org",
+            "namespace",
+            "name",
+            "description",
+            "archived_on",
+            "preferred_sources",
+        }
+        assert len(inserted) == 1 and card["name"] in inserted[0]
+    if not route:
+        assert inserted == []
+
+
+_CLAIM = "knowledge.source.worker.claim"
+
+
+@pytest.mark.parametrize("case", ["qualification_across", "put_dates_across"])
+@pytest.mark.parametrize(
+    ("claimed", "failures", "skipped"),
+    [
+        # A base build with no claim op serves no worker turn.
+        pytest.param(404, 0, "N-1 serves no worker turn", id="no-claim-op"),
+        # A claim it refuses another way is a failure, not a build without the op.
+        pytest.param(403, 1, "", id="claim-refused"),
+        pytest.param(
+            {"server_features": ["contract_v2", "put_dates"]}, 0, "N-1 lists", id="base-knows"
+        ),
+    ],
+)
+def test_a_worker_turn_is_not_checked_beside_a_base_build_that_serves_none(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+    claimed: int | dict[str, object],
+    failures: int,
+    skipped: str,
+) -> None:
+    """Fails when a base build with no claim op fails the case, when N is asked to assign
+    a source beside it, or when a claim the base build refuses with another status is
+    read as a build without the op."""
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_kw: "token")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = dict.fromkeys(("N-1", "N"))  # type: ignore[assignment]
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    asked: list[tuple[str, str]] = []
+
+    def call(build: str, op: str, body: dict[str, object], _token: str) -> dict[str, object]:
+        asked.append((build, op))
+        if op == "knowledge.source.remove":
+            raise AssertionError(f'head {op}: 404 {{"detail":{{"code":"NOT_FOUND"}}}}')
+        assert (build, op) == ("N-1", _CLAIM)
+        # A digest no source holds, so the base build's answer is `none`.
+        assert body["profile_digests"] == ["0" * 64] and body["readers"] == ["pages"]
+        if isinstance(claimed, int):
+            raise AssertionError(f'base {op}: {claimed} {{"detail":"refused"}}')
+        return claimed
+
+    scenario.call = call  # type: ignore[method-assign]
+    getattr(scenario, case)()
+    assert len(scenario.failures) == failures, scenario.failures
+    # Nothing is assigned or claimed on N: only the source's removal, which finds none.
+    assert asked == [("N-1", _CLAIM), ("N", "knowledge.source.remove")]
+    out = capsys.readouterr().out
+    assert (skipped in out) if skipped else ("skip" not in out)
+
+
+_SEARCH_WITH_PHRASE = "    phrase: str | None = None\n"
+_SEARCH_WITH_FILTERS = "    contains: LiteralText = None\n"
+_FILTERS_SKIP = {
+    "coverage": {"legs": [{"leg": "memory", "state": "skipped", "reason": "filtered_out"}]}
+}
+_PHRASE_OFFERED = {"ignored_args": ["phrase"], "did_you_mean": {"phrase": "contains"}}
+
+
+@pytest.mark.parametrize(
+    ("declared", "phrase_answer", "failures"),
+    [
+        # A base build with `phrase` and no literal filter reads it.
+        pytest.param(_SEARCH_WITH_PHRASE, {}, 0, id="reads-phrase"),
+        pytest.param(_SEARCH_WITH_PHRASE, {"ignored_args": ["phrase"]}, 1, id="drops-phrase"),
+        # One with neither has no field for it, and names the key.
+        pytest.param("", {"ignored_args": ["phrase"]}, 0, id="no-phrase-field"),
+        pytest.param("", {}, 1, id="no-phrase-field-silent"),
+        pytest.param(_SEARCH_WITH_FILTERS, _PHRASE_OFFERED, 0, id="base-knows-the-filters"),
+    ],
+)
+def test_phrase_is_checked_as_the_base_build_declares_it(
+    tmp_path, declared: str, phrase_answer: dict[str, object], failures: int
+) -> None:
+    """Fails when a base build that declares `phrase` does not read it, or when one that
+    declares neither `phrase` nor the literal filters serves it without naming it."""
+    models = tmp_path / "server" / "memory" / "api" / "models_loom_search.py"
+    models.parent.mkdir(parents=True)
+    models.write_text(declared)
+    base_knows = "contains:" in declared
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        assert op == "search.query"
+        if "phrase" in body:
+            return _PHRASE_OFFERED if build == "N" else phrase_answer
+        if build == "N" or base_knows:
+            return _FILTERS_SKIP
+        return {"ignored_args": ["contains", "match", "uri_prefix"]}
+
+    async def not_applied() -> bool:
+        return True
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.literal_filter_not_applied = not_applied  # type: ignore[method-assign]
+    scenario.literal_filters_across()
+    assert len(scenario.failures) == failures, scenario.failures

@@ -52,7 +52,6 @@ from server.core.diagnostics import private_work
 from server.core.errors import (
     AuthInsufficientError,
     BadConfigError,
-    OverloadedError,
     PreconditionFailedError,
     SourceReplacedError,
     SourceRetiringError,
@@ -221,14 +220,12 @@ async def _require_place(org: str, namespace: str, worker_subject: str, trust: s
 
 
 async def _require_fleet() -> None:
-    """Refuse while a live process of any deployment may run a build without the
-    `worker_subject` column: its rewrite would drop the subject
-    (docs/architecture/rolling-upgrades.md). An unread fleet refuses too."""
-    if not await machines.fleet_at(ch.get_client(), domain.ASSIGNED_SOURCE_MIGRATION):
-        raise OverloadedError(
-            "not every Loom process reads an assigned source yet; retry once the rollout is done",
-            retry_after_s=30,
-        )
+    """Refuse, 503 `rollout_incomplete`, while a live process of any deployment may run a
+    build without the `worker_subject` column: its rewrite would drop the subject
+    (docs/architecture/rolling-upgrades.md). An unread fleet refuses too. This gate
+    answers before the access lists one, so a mirrored assignment names the same reason
+    beside any older build."""
+    await machines.require_fleet(ch.get_client(), domain.ASSIGNED_SOURCE_MIGRATION)
 
 
 def _kept(request: _Request, held: KnowledgeSource) -> KnowledgeSource:

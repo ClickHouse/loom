@@ -431,7 +431,7 @@ the audience is fixed where the source is assigned, the assignment checks it the
 | Any other `worker_subject`, and the namespace takes no shared source           | 422 `PERSONAL_NAMESPACE` or `NAMESPACE_INACTIVE`, as for `add`                 |
 | No `worker_subject`                                                            | 422 `SOURCE_WORKER_NAMESPACE`                                                  |
 | The agent has lent the namespace to another agent (`grants.share_agent`)       | 409 `SOURCE_WORKER_NAMESPACE_SHARED`                                           |
-| A live process reports a schema below the migration that adds `worker_subject` | 503 `OVERLOADED`, retry after 30 s                                             |
+| A live process reports a schema below the migration that adds `worker_subject` | 503 `OVERLOADED`, `reason: rollout_incomplete`, retry after 30 s               |
 | `access: mirrored` while a live process does not store access lists            | 503 `OVERLOADED`, `reason: rollout_incomplete`, retry after 30 s               |
 | `access: mirrored` with `changed_since`                                        | 422 `BAD_CONFIG`: a mirrored source lists every document each turn             |
 | `permission_lag_bound_s` without `access: mirrored`, or below its floor        | 422 `BAD_CONFIG` naming the field and the limit                                |

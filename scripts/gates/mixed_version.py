@@ -70,15 +70,18 @@ Then it writes from each build and reads from the other, and checks:
   (skipped where N-1 declares the field);
 - an ontology entry's `usage_notes`, `code_refs` and `transitive` sent to
   `namespace.register_ontology` on N-1 are named in `ignored_args` and not stored, an
-  entity type's `aliases` is refused with a 422 `relation_fields_on_kind`, and the list's
-  `names` is named in `ignored_args`; while N-1 serves, N refuses each of the four with a
-  503, a 30-second retry and reason `rollout_incomplete` (skipped where N-1 declares
-  the fields);
+  entity type's `aliases` is refused with a 422 `relation_fields_on_kind` by a base
+  build that declares the relation fields and named in `ignored_args` by one that
+  declares none, and the list's `names` is named in `ignored_args`; while N-1 serves, N
+  refuses each of the four with a 503, a 30-second retry and reason
+  `rollout_incomplete` (skipped where N-1 declares the fields);
 - a search's `lifecycle` option sent to a base build that does not know it is named in
   `ignored_args`, as a source's `archived_on` and `preferred_sources` are on a card write
-  that build stores; while such a base build serves, N refuses a `namespace.register`
-  that sets `archived_on` with a 503, a 30-second retry and reason `rollout_incomplete`,
-  and stores no date (skipped where N-1 carries the lifecycle migration);
+  that build stores, and a base build without the card table refuses that write, which
+  names no field it knows, with a 422 `BAD_CONFIG`; while such a base build serves, N
+  refuses a `namespace.register` that sets `archived_on` with a 503, a 30-second retry
+  and reason `rollout_incomplete`, and stores no date (skipped where N-1 carries the
+  lifecycle migration);
 - a report filed through N that cites a schema check's result as evidence
   (`schema_check:<result id>`) is served by N with the reference, and N takes more
   evidence on it; a base build that does not know the reference kind serves the report
@@ -144,12 +147,13 @@ Then it writes from each build and reads from the other, and checks:
 - a worker turn N claimed lists `contract_v2` and asks to qualify; its last commit,
   carrying a report and served by a base build that lists no `contract_v2` in its
   claim answer, is answered `ok` with `qualification` in `ignored_args`, and N's next
-  claim of the source asks again (skipped where N-1 lists `contract_v2`);
+  claim of the source asks again (skipped where N-1 lists `contract_v2` or serves no
+  worker turn);
 - a worker turn N claimed lists `put_dates`; a put carrying `created_at` and
   `source_author` that a base build serves is `stored` without them, with both in
   `ignored_args`, N then holds the copy at that revision and searchable, so the
   worker's next turn puts nothing for it, and N stores both with the next revision
-  (skipped where N-1 lists `put_dates`);
+  (skipped where N-1 lists `put_dates` or serves no worker turn);
 - `cost.summary` grouped by `model` on N books the ledger row of an op each build
   served, which named no model, under `''`, and splits a row written with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op
@@ -166,7 +170,8 @@ Then it writes from each build and reads from the other, and checks:
   sections that cannot apply them skipped, and N names `phrase` in `ignored_args`,
   offering `contains`; a base build that does not know the filters serves every section,
   names them in `ignored_args`, so makes the Python SDK raise `NotAppliedError`, and
-  still reads `phrase` (a base build that knows them answers as N);
+  still reads `phrase` where it declares it, naming it in `ignored_args` where it does
+  not (a base build that knows them answers as N);
 - a client turn posted to N-1 with a prompt id is recorded and reads on N under the
   undeclared prompt `''`; N groups the turns by `prompt_id` and N-1 refuses the value
   with a 422 (where N-1 groups by it, the turn keeps its id);
@@ -1776,13 +1781,15 @@ class Scenario:
     def vocabulary_fields_across(self) -> None:
         """An ontology entry's vocabulary fields. N-1 does not know them: it names the three
         register fields and the list's `names` in `ignored_args` and stores the rest of the
-        call, and refuses an entity type's `aliases` as a relation field on another kind.
-        N-1 would rewrite a row without them, so while it serves N refuses each with a
-        503, a 30-second retry and reason `rollout_incomplete`. Skipped where N-1's models
-        declare the fields: it then stores them as N does."""
+        call. An entity type's `aliases` it refuses as a relation field on another kind
+        where its models declare the relation fields, and names in `ignored_args` where
+        they declare none. N-1 would rewrite a row without them, so while it serves N
+        refuses each with a 503, a 30-second retry and reason `rollout_incomplete`.
+        Skipped where N-1's models declare the fields: it then stores them as N does."""
         models = self.builds["N-1"].tree / "server" / "identity" / "api"
         models /= "models_namespace_catalog.py"
-        if models.is_file() and "usage_notes:" in models.read_text():
+        declared = models.read_text() if models.is_file() else ""
+        if "usage_notes:" in declared:
             print("  skip  vocabulary fields on N-1: N-1 declares them")
             return
         scope = {"org": self.org, "namespace": self.ident["namespace"]}
@@ -1809,11 +1816,18 @@ class Scenario:
             "N-1 stores the entry without the vocabulary fields",
         )
         typed = {**scope, "kind": "entity_type", "name": "account", "aliases": ["client"]}
-        status, detail = self.answer("N-1", "namespace.register_ontology", typed)
-        self.check(
-            (status, detail.get("reason")) == (422, "relation_fields_on_kind"),
-            "N-1 refuses an entity type's aliases with a 422 relation_fields_on_kind",
-        )
+        if "aliases:" in declared:
+            status, detail = self.answer("N-1", "namespace.register_ontology", typed)
+            self.check(
+                (status, detail.get("reason")) == (422, "relation_fields_on_kind"),
+                "N-1 refuses an entity type's aliases with a 422 relation_fields_on_kind",
+            )
+        else:
+            old = self.call("N-1", "namespace.register_ontology", typed)
+            self.check(
+                "aliases" in (old.get("ignored_args") or []),
+                "N-1 names an entity type's aliases, which it has no field for, in ignored_args",
+            )
         sends = [(name, {**verb, name: value}) for name, value in fields.items()]
         for name, body in [*sends, ("an entity type's aliases", typed)]:
             status, detail = self.answer("N", "namespace.register_ontology", body)
@@ -1826,11 +1840,12 @@ class Scenario:
     def lifecycle_across(self) -> None:
         """An archive on a mixed fleet. N-1 does not know a search's `lifecycle` option
         and names it in `ignored_args`; on a card write of a source it stores the
-        description it knows and names `archived_on` and `preferred_sources` there. While
-        N-1 serves, N refuses a `namespace.register` that sets `archived_on` with a 503, a
-        30-second retry and reason `rollout_incomplete`, before it writes, so no date is
-        stored. Skipped where N-1 carries the lifecycle migration: the fleet is then at
-        it."""
+        description it knows and names `archived_on` and `preferred_sources` there. A base
+        build without the card table knows none of the three, so the write names nothing
+        it can change and it refuses it with a 422 `BAD_CONFIG`. While N-1 serves, N
+        refuses a `namespace.register` that sets `archived_on` with a 503, a 30-second
+        retry and reason `rollout_incomplete`, before it writes, so no date is stored.
+        Skipped where N-1 carries the lifecycle migration: the fleet is then at it."""
         from server.knowledge.domain.sources import KnowledgeSource
         from server.knowledge.store import sources as sources_store
 
@@ -1863,11 +1878,19 @@ class Scenario:
             "archived_on": "2026-01-31",
             "preferred_sources": ["gate-handbook"],
         }
-        wrote = self.call("N-1", "knowledge.source.update", card)
-        self.check(
-            {"archived_on", "preferred_sources"} <= set(wrote.get("ignored_args") or []),
-            "N-1 names a source's archive fields it does not know in ignored_args",
-        )
+        if any(migrations.glob("*_knowledge_source_cards.sql")):
+            wrote = self.call("N-1", "knowledge.source.update", card)
+            self.check(
+                {"archived_on", "preferred_sources"} <= set(wrote.get("ignored_args") or []),
+                "N-1 names a source's archive fields it does not know in ignored_args",
+            )
+        else:
+            status, detail = self.answer("N-1", "knowledge.source.update", card)
+            self.check(
+                (status, detail.get("code")) == (422, "BAD_CONFIG"),
+                "N-1, which has no source card, refuses a write of card fields alone with a "
+                f"422 BAD_CONFIG ({status} {detail.get('code')})",
+            )
         register = {**scope, "owner_email": "owner@example.com", "archived_on": "2026-01-31"}
         status, detail = self.answer("N", "namespace.register", register)
         self.check(
@@ -2653,12 +2676,26 @@ class Scenario:
             "the preview sent to N-1 answers 404 and neither build lists a source of the name",
         )
 
+    def base_worker_features(self, poll: dict[str, Any], worker: str) -> list[str] | None:
+        """The `server_features` N-1's claim answer lists, asked with a digest no source
+        holds, so the answer is `none`. None from a base build with no claim op: it
+        serves no worker turn, so a turn N claimed has no call that build answers."""
+        op = "knowledge.source.worker.claim"
+        try:
+            answer = self.call("N-1", op, {**poll, "profile_digests": ["0" * 64]}, worker)
+        except AssertionError as refusal:
+            if not _no_such_op(refusal, op):
+                raise
+            return None
+        return list(answer.get("server_features") or [])
+
     def qualification_across(self) -> None:
         """A worker turn N claimed names `qualify` and lists `contract_v2`. Its last
         commit, carrying a report and served by a base build that does not store one,
         is answered `ok` with `qualification` in `ignored_args`, and since that build
         records no try, N's next claim of the source asks again. A base build whose
-        claim answer lists `contract_v2` stores reports and is not checked."""
+        claim answer lists `contract_v2` stores reports and is not checked, nor is one
+        that serves no worker turn."""
         scope = {"org": self.org, "namespace": "mixed-qualify"}
         admin = mint(self.org, scope["namespace"])
         subject = "sa:mixed-version-qualifier"
@@ -2668,11 +2705,11 @@ class Scenario:
         poll = {"org": self.org, "readers": ["pages"], "profile_digests": [digest]}
         claim = "knowledge.source.worker.claim"
         try:
-            # A digest no source holds: the answer is `none`, and lists the features.
-            none = {**poll, "profile_digests": ["0" * 64]}
-            if "contract_v2" in (
-                self.call("N-1", claim, none, worker).get("server_features") or []
-            ):
+            features = self.base_worker_features(poll, worker)
+            if features is None:
+                print("  skip  qualification: N-1 serves no worker turn")
+                return
+            if "contract_v2" in features:
                 print("  skip  qualification: N-1 lists contract_v2 and stores reports")
                 return
             assign = {
@@ -2741,7 +2778,7 @@ class Scenario:
         then answers that copy at its revision and searchable, which is what makes the
         worker's next turn count it `unchanged` and send no put, and N stores both with
         the document's next revision. A base build whose claim answer lists `put_dates`
-        stores them and is not checked."""
+        stores them and is not checked, nor is one that serves no worker turn."""
         scope = {"org": self.org, "namespace": "mixed-dates"}
         admin = mint(self.org, scope["namespace"])
         subject = "sa:mixed-version-dater"
@@ -2781,9 +2818,11 @@ class Scenario:
             return list(json.loads(row)) if row else []
 
         try:
-            # A digest no source holds: the answer is `none`, and lists the features.
-            none = {**poll, "profile_digests": ["0" * 64]}
-            if "put_dates" in (self.call("N-1", claim, none, worker).get("server_features") or []):
+            features = self.base_worker_features(poll, worker)
+            if features is None:
+                print("  skip  put dates: N-1 serves no worker turn")
+                return
+            if "put_dates" in features:
                 print("  skip  put dates: N-1 lists put_dates and stores them")
                 return
             assign = {
@@ -3419,9 +3458,11 @@ class Scenario:
         `filtered_out`, and names `phrase` in `ignored_args`, offering `contains`. A base
         build that does not know the filters serves every section without them and names
         them in `ignored_args`, which the Python SDK raises as `NotAppliedError`, and still
-        reads `phrase`. A base build that knows them answers as N does."""
+        reads `phrase` where its model declares it; one that declares neither names
+        `phrase` in `ignored_args` too. A base build that knows them answers as N does."""
         models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_loom_search.py"
-        base_knows = "contains:" in models.read_text()
+        declared = models.read_text()
+        base_knows = "contains:" in declared
         filters = {"contains": "x-ab-12", "match": "all", "uri_prefix": ["gate://"]}
         search = {**self.ident, "query": "x-ab-12 rollout notes", "namespace_scope": "this"}
         for label in self.builds:
@@ -3456,8 +3497,10 @@ class Scenario:
                 self.check(
                     named and offered, f"{label} names phrase in ignored_args, offering contains"
                 )
-            else:
+            elif "phrase:" in declared:
                 self.check(not named, "N-1 reads phrase")
+            else:
+                self.check(named, "N-1 names phrase, which it has no field for, in ignored_args")
 
     async def literal_filter_not_applied(self) -> bool:
         """Whether the Python SDK raises `NotAppliedError` for `contains` sent to N-1."""

@@ -787,11 +787,16 @@ def test_every_source_op_but_list_inspect_remove_and_sync_now_refuses_an_assigne
 
 
 def test_assignment_waits_for_the_fleet(registry: _Registry) -> None:
+    """Fails when an assignment is written beside a process without the `worker_subject`
+    column, or when its refusal does not say the rollout holds it back: a 503 without
+    `rollout_incomplete` reads as load."""
     registry.fleet_ready = False
     with pytest.raises(LoomServerError) as refused:
         _assign()
-    assert (refused.value.status_code, refused.value.to_detail()["code"]) == (503, "OVERLOADED")
-    assert refused.value.to_detail()["retry_after_s"] == 30
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["code"]) == (503, "OVERLOADED")
+    assert (detail["reason"], detail["retry_after_s"]) == ("rollout_incomplete", 30)
+    assert detail["message"] == machines.ROLLOUT_INCOMPLETE
     assert registry.written == []
     assert registry.fleet_asked == [domain.ASSIGNED_SOURCE_MIGRATION]
     # A change waits too: a build without the column would drop the subject.
@@ -1275,6 +1280,24 @@ def test_a_mirrored_assignment_waits_for_every_process_to_store_lists(
         assert (refused.value.status_code, refused.value.to_detail()["code"]) == (503, "OVERLOADED")
     assert len(registry.written) == written
     assert registry.queue == {}
+
+
+def test_a_mirrored_assignment_names_the_rollout_beside_a_process_without_the_subject_column(
+    registry: _Registry,
+) -> None:
+    """Fails when a mirrored assignment, or its preview, held back by the gate that
+    answers first beside a process older than the `worker_subject` column does not name
+    `rollout_incomplete`, the reason a mirrored assignment gives until every process
+    stores access lists."""
+    registry.fleet_ready = False
+    for call in (_assign, _preview):
+        with pytest.raises(LoomServerError) as refused:
+            call(access="mirrored")
+        detail = refused.value.to_detail()
+        assert (refused.value.status_code, detail["code"]) == (503, "OVERLOADED")
+        assert (detail["reason"], detail["retry_after_s"]) == ("rollout_incomplete", 30)
+    assert registry.written == []
+    assert registry.fleet_asked == [domain.ASSIGNED_SOURCE_MIGRATION] * 2
 
 
 def test_a_mirrored_assignment_stores_its_access_and_bound(
