@@ -750,8 +750,8 @@ def test_the_model_reads_the_rest_of_a_cut_document_search_by_its_cut_next(
             turn.sent = turn.usage_complete = True
             turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
             # The page is read from `cut.next` alone: the model is never offered it.
-            offered = {t["function"]["name"]: t for t in descriptors}
-            assert "page" not in json.dumps(offered["loom_knowledge_search"])
+            offered = {t["function"]["name"]: t["function"] for t in descriptors}
+            assert "page" not in offered["loom_knowledge_search"]["parameters"]["properties"]
             if not searches:
                 call = '{"query":"deploy runbook"}'
                 turn.calls = [model.ToolCall("a", "loom_knowledge_search", call)]

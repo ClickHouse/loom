@@ -129,6 +129,83 @@ def test_an_expired_page_is_the_tools_answer(monkeypatch: pytest.MonkeyPatch) ->
     }
 
 
+def _answering_each(monkeypatch: pytest.MonkeyPatch, results: list[dict[str, Any]]) -> None:
+    """Each `tools/call` answered with the next of `results`, in order."""
+    left = iter(results)
+
+    def client(**kw: Any) -> httpx.AsyncClient:
+        async def answer(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": next(left)})
+
+        return httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url=kw["base_url"])
+
+    monkeypatch.setattr(tools, "new_client", client)
+
+
+def _structured(payload: dict[str, Any]) -> dict[str, Any]:
+    return {"content": [], "isError": False, "structuredContent": payload}
+
+
+def test_after_an_expired_page_the_search_runs_again_and_its_page_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the search an expired page names, or the page that search parks under the
+    same handle while its hits have not changed, is refused as a repeated request."""
+    follow = {
+        "page": "page/0123456789abcdef0123@0",
+        "org": "acme",
+        "namespace": "team",
+        "query": "deploy runbook",
+        "reply_chars": 4_000,
+    }
+    cut = {"results": [{"source_uri": "doc/runbook"}], "cut": {"next": {"arguments": follow}}}
+    rest = {"results": [{"source_uri": "doc/deploy"}]}
+    _answering_each(
+        monkeypatch,
+        [_structured(cut), page_expired_result(), _structured(cut), _structured(rest)],
+    )
+    tool = tools.Tools("acme", "team", "token", "run")
+
+    def call(arguments: dict[str, Any]) -> dict[str, Any]:
+        receipt = asyncio.run(tool.call("loom_knowledge_search", arguments, origin="model"))
+        return receipt.result
+
+    assert call({"query": "deploy runbook"}) == cut
+    assert call(follow)["reason"] == "page_expired"
+    assert call({"query": "Deploy  runbook"}) == cut
+    assert call(follow) == rest
+    # A page that was read is a completed request again.
+    with pytest.raises(AssistantUpstreamError, match="repeated"):
+        call(follow)
+
+
+@pytest.mark.parametrize("name", ["loom_help_search", "loom_code_search", "loom_memory_get"])
+def test_a_page_is_refused_on_a_tool_that_takes_none(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Fails when a tool whose input declares no `page` accepts one, which on a search
+    would also run the same search again under another repeat key."""
+    sent = _sent(monkeypatch)
+    tool = tools.Tools("acme", "team", "token", "run")
+    with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
+        asyncio.run(tool.call(name, {"query": "x", "page": "page/x@0"}, origin="model"))
+    assert sent == []
+
+
+def test_the_rows_after_a_cut_document_list_are_read_by_its_cut_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the `cursor` a cut `knowledge.list` reply names in `cut.next` (the call's
+    arguments with the cursor after the last row kept, `document_reads.list_resume`) is
+    refused as an input outside the tool's schema."""
+    sent = _sent(monkeypatch)
+    tool = tools.Tools("acme", "team", "token", "run")
+    first = asyncio.run(tool.call("loom_knowledge_list", {"limit": 50}, origin="model"))
+    follow = {**first.arguments, "cursor": "c1"}
+    asyncio.run(tool.call("loom_knowledge_list", follow, origin="model"))
+    assert sent[1] == follow
+
+
 @pytest.mark.parametrize(
     "structured",
     [{"code": "ACCESS_DENIED"}, {"code": "VALIDATION_FAILED", "reason": "other"}, None],

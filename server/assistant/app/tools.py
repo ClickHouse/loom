@@ -53,10 +53,13 @@ _INPUTS = frozenset(
         "kinds",
     }
 )
-# What a cut result's `cut.next` names so the model can read on: accepted as it is sent and
-# never offered to the model. `reply_chars` is always the host's bound (`Tools.call`);
-# `page` reads the hits a cut search reply left out.
-_CONTINUED = frozenset({"reply_chars", "reply_offset", "reply_set", "page"})
+# What a cut result's `cut.next` names so the model can read on: accepted as it is sent on
+# an op whose input declares it, and never offered to the model. `reply_chars` is always
+# the host's bound (`Tools.call`); `page` reads the hits a cut search reply left out, and
+# `cursor` the rows after those a cut `knowledge.list` reply kept.
+_CONTINUED = frozenset({"reply_chars", "reply_offset", "reply_set", "page", "cursor"})
+# The inputs of a search that read a later page of its hits.
+_PAGES = ("page", "cursor")
 
 
 def set_app(app: Any) -> None:
@@ -90,7 +93,9 @@ class Tools:
             op.mcp_tool_name: op for op in assistant_ops() if sql or op.name != "insights.query"
         }
         self.receipts: list[Receipt] = []
-        self.seen: set[str] = set()
+        # Each completed request's signature, mapped to the signature of the search it
+        # reads a page of (its own for any other request).
+        self.seen: dict[str, str] = {}
 
     def descriptors(self, names: set[str]) -> list[dict[str, Any]]:
         tools: list[dict[str, Any]] = []
@@ -155,7 +160,7 @@ class Tools:
             *ASSISTANT_DROPPED_ARGS,
             *ASSISTANT_FORCED_ARGS.get(op.name, {}),
         }
-        if set(raw) - _INPUTS - _CONTINUED - hidden:
+        if set(raw) - _INPUTS - (_CONTINUED & op.input_model.model_fields.keys()) - hidden:
             raise AssistantUpstreamError(
                 "a tool requested an input outside its bounded schema", reason="model_failed"
             )
@@ -198,18 +203,17 @@ class Tools:
         )
         # A search repeats one by its query whatever its other arguments, and a page of
         # its hits is another request.
-        dedup = args
+        dedup, page = args, {}
         if op.name.endswith(".search") and isinstance(args.get("query"), str):
-            dedup = {
-                "query": " ".join(args["query"].casefold().split()),
-                "page": args.get("page") or "",
-            }
-        signature = json.dumps([op.name, dedup], sort_keys=True, separators=(",", ":"))
+            dedup = {"query": " ".join(args["query"].casefold().split())}
+            page = {k: args[k] for k in _PAGES if args.get(k)}
+        search = _signature(op.name, dedup)
+        signature = _signature(op.name, {**dedup, **page})
         if signature in self.seen:
             raise AssistantUpstreamError(
                 "the answer repeated a completed tool request", reason="model_failed"
             )
-        self.seen.add(signature)
+        self.seen[signature] = search
         started = time.monotonic()
 
         # ASGI requests bind fresh auth, work and cost context. A child task prevents
@@ -250,6 +254,11 @@ class Tools:
             quoted_records=frozenset(quoted.records),
         )
         self.receipts.append(receipt)
+        # An expired page names the search to run again, whose pages may carry the same
+        # handles while its hits have not changed (`search_pages.store_page`): neither the
+        # search nor any of its pages is a completed request any more.
+        if result.get("reason") == "page_expired":
+            self.seen = {s: of for s, of in self.seen.items() if of != search}
         return receipt
 
     async def _request(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -303,6 +312,11 @@ class Tools:
             raise AssistantUpstreamError(
                 "an assistant tool returned a malformed result", reason="tool_failed"
             ) from e
+
+
+def _signature(op: str, arguments: dict[str, Any]) -> str:
+    """The key a request is compared by to the answer's completed ones."""
+    return json.dumps([op, arguments], sort_keys=True, separators=(",", ":"))
 
 
 def _answered_refusal(result: dict[str, Any]) -> dict[str, Any] | None:
