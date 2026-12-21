@@ -5830,6 +5830,16 @@ export interface ErasureStepResult {
   notes?: string;
 }
 
+export interface CopyReachedOut {
+  store: string;
+  label?: string;
+  residue: number | null;
+  rows?: number | null;
+  step?: string;
+  gone_by?: string | null;
+  note?: string;
+}
+
 export interface MemoriesWrittenLeft {
   namespace: string;
   memories: number;
@@ -5845,6 +5855,7 @@ export interface ErasureRequestOutput {
   residue?: Record<string, number>;
   verified_at?: string | null;
   census?: Record<string, number> | null;
+  copies_reached?: CopyReachedOut[] | null;
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
@@ -6039,6 +6050,7 @@ export interface ErasureStatusOutput {
   residue?: Record<string, number>;
   verified_at?: string | null;
   census?: Record<string, number> | null;
+  copies_reached?: CopyReachedOut[] | null;
   storage_clear_at?: string | null;
   purge?: boolean;
   sources_without_reader?: SourceWithoutReader[] | null;
