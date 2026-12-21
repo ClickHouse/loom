@@ -385,6 +385,19 @@ def test_another_kind_refuses_excluded_authors(
     assert controls == [] and provenance_fleet["asked"] == []
 
 
+def test_a_caller_who_is_no_admin_is_refused_before_the_kind_is_named(
+    controls: list[Controls], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def not_admin(*_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(app.authz, "row_in_scope", not_admin)
+    with pytest.raises(LoomServerError) as e:
+        asyncio.run(app.handle_knowledge_source_update(_update(exclude_authors=["U0123ABCD"])))
+    assert e.value.status_code == 403 and "chat" not in str(e.value)
+    assert controls == []
+
+
 def test_the_audit_counts_excluded_authors_and_names_none() -> None:
     body = _update(exclude_authors=["answer_app", "U0123ABCD"], secret_policy="hold")
     assert app._screening_audit(body) == {"secret_policy": "hold", "exclude_author_count": 2}

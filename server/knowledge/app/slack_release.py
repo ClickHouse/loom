@@ -23,9 +23,10 @@ Registered at import for the release leg of `knowledge_source_governance`
   rotation, a token that passed, a refusal with another word), it is kept (`cancel`),
   even when a newer clock runs: that one's purge hands the document again once it is due.
 - `excluded_author`: a thread every message of which an author the source leaves out
-  wrote (`exclude_authors`) is removed while the source still leaves authors out, and
-  when the source is gone; once its list is empty the thread is kept (`cancel`), as the
-  next pass would write it again.
+  wrote (`exclude_authors`) is removed while the source's list still names every entry
+  that left its messages out (the record's `rule_id`, `slack_domain.excluded_by`), and
+  when the source is gone; once the list drops one of them the thread is kept (`cancel`),
+  as the next pass writes it again.
 """
 
 from __future__ import annotations
@@ -166,17 +167,24 @@ def _revoked_verdict(r: Removal, since: datetime | None) -> Verdict:
 async def excluded_author(
     src: KnowledgeSource | None, removals: Sequence[Removal]
 ) -> dict[str, Verdict]:
-    """Remove each record unless an active Slack source has since emptied its
-    `exclude_authors` (`cancel`); `keep` (asked next pass) when the controls cannot be
-    read. No Slack request."""
+    """Remove each record while an active Slack source's `exclude_authors` still names
+    every entry that left the thread's messages out (the record's `rule_id`), so the
+    next pass would leave it empty again; `cancel` once the list drops one of them, as
+    the next pass writes the thread again. `keep` (asked next pass) when the controls
+    cannot be read. No Slack request."""
     if src is None or not src.active or src.kind != "slack":
         return {r.removal_id: "remove" for r in removals}
     try:
         controls = await source_controls.controls_of(src)
     except ControlsUnreadable:
         return {r.removal_id: "keep" for r in removals}
-    verdict: Verdict = "remove" if controls.exclude_authors else "cancel"
-    return {r.removal_id: verdict for r in removals}
+    listed = set(controls.exclude_authors)
+    return {r.removal_id: _excluded_verdict(r, listed) for r in removals}
+
+
+def _excluded_verdict(r: Removal, listed: set[str]) -> Verdict:
+    named = set(filter(None, r.rule_id.split(",")))  # `slack_domain.excluded_by`
+    return "remove" if named and named <= listed else "cancel"
 
 
 hold_release.register("slack", "store_deleted", store_deleted)

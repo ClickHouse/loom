@@ -1902,7 +1902,8 @@ async def _write_thread(
     rendered = await _render(t, cid, messages, "slack_thread", ts, cutoff=cutoff)
     if rendered is None:
         if prior is not None:
-            t.remove(uri, cause=_empty_cause(t, messages, cutoff), shown=True)
+            cause, rule_id = _empty_cause(t, messages, cutoff)
+            t.remove(uri, cause=cause, rule_id=rule_id, shown=True)
         return "unchanged"
     replies = _reply_count(messages)
     return await _write(
@@ -1948,18 +1949,22 @@ def _within(messages: list[dict[str, Any]], cutoff: datetime | None) -> list[dic
     ]
 
 
-def _empty_cause(t: _Turn, messages: list[dict[str, Any]], cutoff: datetime | None) -> str:
-    """Why a thread with no message left to write is removed: deleted at the store when
-    none is written; an author the source leaves out wrote every message retention keeps
-    (`excluded_author`); else every message is past retention, the opt-out reaction on its
-    first message ahead of retention."""
+def _empty_cause(
+    t: _Turn, messages: list[dict[str, Any]], cutoff: datetime | None
+) -> tuple[str, str]:
+    """Why a thread with no message left to write is removed, and the removal's rule id:
+    deleted at the store when none is written; an author the source leaves out wrote every
+    message retention keeps (`excluded_author`, with the entries that left them out,
+    `slack_domain.excluded_by`); else every message is past retention, the opt-out
+    reaction on its first message ahead of retention."""
     if not slack_domain.shape(messages)[0]:
-        return "store_deleted"
-    if slack_domain.shape(_within(messages, cutoff))[0]:
-        return "excluded_author"  # `_render` left out every message it kept
+        return "store_deleted", ""
+    kept = _within(messages, cutoff)
+    if slack_domain.shape(kept)[0]:  # `_render` left out every message it kept
+        return "excluded_author", slack_domain.excluded_by(kept, t.exclude_authors)
     if t.optout and t.optout in slack_domain.reaction_names(messages[0]):
-        return "optout"
-    return "retention"
+        return "optout", ""
+    return "retention", ""
 
 
 async def _render(
@@ -2076,8 +2081,9 @@ async def _day_item(
         return True
     rendered = await _render(t, cid, kept, "slack_channel_day", "")
     if rendered is None:
-        if prior is not None and slack_domain.shape(kept)[0]:
-            t.remove(uri, cause="excluded_author")  # it left out every message it kept
+        if prior is not None and slack_domain.shape(kept)[0]:  # it left out every one it kept
+            excluded = slack_domain.excluded_by(kept, t.exclude_authors)
+            t.remove(uri, cause="excluded_author", rule_id=excluded)
         return True
     listing = "" if slack_domain.mentioned(kept) & t.users.failed else key
     write = functools.partial(
@@ -3021,7 +3027,8 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
     cutoff = await _rewrite_cutoff(t, uri)
     rendered = await _render(t, cid, messages, "slack_thread", ts, cutoff=cutoff)
     if rendered is None:
-        t.remove(uri, cause=_empty_cause(t, messages, cutoff), shown=True)
+        cause, rule_id = _empty_cause(t, messages, cutoff)
+        t.remove(uri, cause=cause, rule_id=rule_id, shown=True)
         return "removed"
     f = _thread_item(
         t, cid, ts, max(ts, str(messages[0].get("latest_reply") or ts), key=slack_domain.ts_key)

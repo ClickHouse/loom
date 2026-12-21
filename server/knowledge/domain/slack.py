@@ -503,18 +503,32 @@ def readable(message: Mapping[str, Any]) -> bool:
     )
 
 
-def excluded_author(message: Mapping[str, Any], entries: Collection[str]) -> bool:
-    """Whether a source whose `exclude_authors` are `entries` leaves the message out: a
-    post marked `loom_answer` (its metadata's event type) under the `answer_app` entry, or a
-    message of a member or bot an entry names."""
+def excluding_entries(message: Mapping[str, Any], entries: Collection[str]) -> frozenset[str]:
+    """The entries of a source's `exclude_authors` that leave the message out: `answer_app`
+    for a post marked `loom_answer` (its metadata's event type), and the member or bot id
+    of its author; none when the source keeps it."""
     meta = message.get("metadata")
-    if (
-        ANSWER_APP_AUTHOR in entries
-        and isinstance(meta, Mapping)
-        and meta.get("event_type") == ANSWER_APP_EVENT
-    ):
-        return True
-    return any(str(message.get(k) or "") in entries for k in ("user", "bot_id"))
+    marked = isinstance(meta, Mapping) and meta.get("event_type") == ANSWER_APP_EVENT
+    named = (
+        ANSWER_APP_AUTHOR if marked else "",
+        str(message.get("user") or ""),
+        str(message.get("bot_id") or ""),
+    )
+    return frozenset(entry for entry in named if entry and entry in entries)
+
+
+def excluded_author(message: Mapping[str, Any], entries: Collection[str]) -> bool:
+    """Whether a source whose `exclude_authors` are `entries` leaves the message out
+    (`excluding_entries`)."""
+    return bool(excluding_entries(message, entries))
+
+
+def excluded_by(messages: Sequence[Mapping[str, Any]], entries: Collection[str]) -> str:
+    """What left the written messages of `messages` out of a source's copy: the entries of
+    its `exclude_authors` that name their authors (`excluding_entries`), sorted and joined
+    by commas, as the removal of a copy they emptied records them (its `rule_id`)."""
+    named = set().union(*(excluding_entries(m, entries) for m in _written(messages)))
+    return ",".join(sorted(named))
 
 
 MEMBER_RE = re.compile(r"[UW][A-Z0-9]{6,20}")  # a workspace member's id
@@ -1484,6 +1498,8 @@ __all__ = [
     "day_start",
     "day_title",
     "excluded_author",
+    "excluded_by",
+    "excluding_entries",
     "iso_second",
     "listing_sha256",
     "listed_ids",

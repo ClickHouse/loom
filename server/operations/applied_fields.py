@@ -146,7 +146,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # passages answers alike with or without `include_hidden`, and a document that is no
     # meeting or chat answers no turns with or without `include_turns`. A server a
     # release behind serves the whole text for `chars`, and the first page again for a
-    # continuation's `reply_offset`.
+    # continuation's `reply_offset`; one before `machine_authored` serves the text bots and
+    # agents wrote, as `include` does.
     "knowledge.get": {
         "chars": "",
         "draft": "",
@@ -154,6 +155,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_hidden": "",
         "include_turns": "",
         "lines": "",
+        "machine_authored": "",
         "reply_offset": "",
         "turns_cursor": "",
     },
@@ -191,13 +193,15 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A meeting's or chat's hit answers its first and last cited turns with or without
     # `include_turns`: `ignored_args` alone tells. A server that does not match whole
     # identifiers answers every chunk that holds the literal anywhere, and one a release
-    # behind leaves no tag out. One a release behind answers past `reply_chars`.
+    # behind leaves no tag out. One a release behind answers past `reply_chars`, and one
+    # before `machine_authored` ranks the passages bots and agents wrote as `include` does.
     "knowledge.search": {
         "contains_whole": "",
         "exclude_tags": "",
         "include_hidden": "",
         "include_turns": "",
         "lifecycle": "",
+        "machine_authored": "",
         "reply_chars": "",
     },
     # A server a release behind assigns a source every reader of the namespace reads, and

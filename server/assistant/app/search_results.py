@@ -1,9 +1,9 @@
 """The documents a read returned, as the provider search results a route with citations
 sends in place of the read's text: each with its text split into blocks and the citation
 marker Loom writes where a provider span cites it, and the rest of the read as details.
-The read arrives fenced too (`prompt_fence.fence_untrusted`): an item copied from outside
-Loom or read live keeps its fence in the blocks, its title and the details, and its marker
-names its section as the read holds it."""
+The read arrives fenced (`prompt_fence.fence_untrusted`): an item copied from outside Loom
+or read live keeps its fence in the blocks, its title and the details, and its marker names
+its section, which no fence wraps."""
 
 from __future__ import annotations
 
@@ -28,65 +28,50 @@ _BLANK_RUN = re.compile(r"\n[^\S\n]*\n\s*")
 _LAST_SPACE = re.compile(r"\s(?=\S*\Z)")
 
 
-def documents(
-    op: str, result: Mapping[str, Any], fenced: Mapping[str, Any] | None = None
-) -> tuple[list[SearchResult], str]:
+def documents(op: str, fenced: Mapping[str, Any]) -> tuple[list[SearchResult], str]:
     """The documents a `knowledge.search` or `knowledge.get` result read, as search
     results, and the result as JSON with each sent document's `content` replaced by
-    `"search_result": <its index among them>`; ([], "") when it sends none. `fenced`:
-    `result` with its untrusted items fenced (`prompt_fence.fence_untrusted`), whose text,
-    titles and details are sent; each marker names the section `result` holds, which no
-    fence wraps.
+    `"search_result": <its index among them>`; ([], "") when it sends none. `fenced`: the
+    result as `prompt_fence.fence_untrusted` fenced it, so the text of an item copied from
+    outside Loom or read live is a fence block.
 
     A search sends each hit with text, at most MAX_RESULTS; a read sends its document when
     it was found with text. A document whose marker would not parse back to its address
     and section is not sent, and keeps its text in the details, as every later hit does."""
-    sent_result = result if fenced is None else fenced
-    nodes, sections = _nodes(op, sent_result), [_section(n) for n in _nodes(op, result)]
-    if not nodes:
+    if op == "knowledge.search":
+        hits = fenced.get("results")
+        nodes = hits if isinstance(hits, list) else []
+    elif op == "knowledge.get" and fenced.get("found") is True:
+        nodes = [fenced]
+    else:
         return [], ""
     sent: list[SearchResult] = []
     shown: dict[int, int] = {}  # a node's position -> its index among `sent`
-    for position, (node, section) in enumerate(zip(nodes, sections, strict=True)):
+    for position, node in enumerate(nodes):
         if len(sent) == MAX_RESULTS:
             break
-        document = _document(node, section)
+        document = _document(node)
         if document is not None:
             shown[position] = len(sent)
             sent.append(document)
     if not sent:
         return [], ""
     if op == "knowledge.get":
-        details = _detail(sent_result, 0)
+        details = _detail(fenced, 0)
     else:
-        results = [_detail(n, shown.get(p)) for p, n in enumerate(nodes)]
-        details = {**sent_result, "results": results}
+        details = {**fenced, "results": [_detail(n, shown.get(p)) for p, n in enumerate(nodes)]}
     return sent, json.dumps(details, ensure_ascii=False)
 
 
-def _nodes(op: str, result: Mapping[str, Any]) -> list[Any]:
-    """The documents of `result` a read of `op` sends: a search's hits, a found read's
-    document; none for any other."""
-    if op == "knowledge.search":
-        hits = result.get("results")
-        return hits if isinstance(hits, list) else []
-    if op == "knowledge.get" and result.get("found") is True:
-        return [result]
-    return []
-
-
-def _section(node: Any) -> str:
-    section = node.get("section") if isinstance(node, Mapping) else None
-    return section if isinstance(section, str) else ""
-
-
-def _document(node: Any, section: str) -> SearchResult | None:
+def _document(node: Any) -> SearchResult | None:
     if not isinstance(node, Mapping):
         return None
-    source, content, title = (node.get(k) for k in ("source_uri", "content", "title"))
+    source, content, title, section = (
+        node.get(k) for k in ("source_uri", "content", "title", "section")
+    )
     if not isinstance(source, str) or not isinstance(content, str) or not content.strip():
         return None
-    cite = marker(source, section)
+    cite = marker(source, section if isinstance(section, str) else "")
     if cite is None:
         return None
     title = title if isinstance(title, str) and title.strip() else source

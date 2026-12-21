@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,6 +17,7 @@ from server.knowledge.app import writes
 from server.knowledge.domain import provenance
 from server.knowledge.domain.discussion import Turn, TurnMap
 from server.knowledge.store.documents import DocumentRow, build_document_row
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 WHEN = datetime(2031, 5, 6, 9, 0, tzinfo=UTC)
 
@@ -268,3 +270,110 @@ def test_only_an_internal_rewrite_keeps_the_heads_kind(
             writes.handle_knowledge_upsert(body, stamp=stamp, rewrite=rewrite, screened=screened)
         )
     assert (seen["keep_kind"], seen["writer_kind"], len(reads)) == (kept, "person", 1)
+
+
+@pytest.mark.parametrize(
+    ("bundled", "stored"),
+    [
+        ({"author_kind": "bot", "evidence_class": "reported"}, ("bot", "reported")),
+        ({"author_kind": "person", "evidence_class": ""}, ("person", "")),
+        ({}, ("", "")),  # a bundle of a build before them
+    ],
+)
+def test_an_instance_import_stores_the_kind_and_class_its_bundle_brings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bundled: dict[str, Any],
+    stored: tuple[str, str],
+) -> None:
+    """The export bundles every column of a document row: the target stores who wrote it
+    and how its writer knew it on the source, never the importer's own kind."""
+    from tests.unit.test_hidden_carry_on_same_text import imported
+
+    async def fleet(_: int) -> bool:
+        return True
+
+    monkeypatch.setattr(writes, "fleet_at_cached", fleet)
+    store = imported(tmp_path, monkeypatch, bundled)
+    row = store.documents[-1]
+    assert (row["author_kind"], row["evidence_class"]) == stored
+    assert {c["author_kind"] for c in store.chunks if c["doc_version"] == row["version"]} == {
+        stored[0]
+    }
+
+
+AGENT_ACTOR = "process:ci-bot"
+
+
+def test_a_draft_keeps_the_kind_and_class_its_writer_declared() -> None:
+    """The person who publishes a draft did not write it: the draft stores its writer's
+    kind, as the body declares it, and the body's class, past the gate only."""
+    from server.knowledge.app import drafts as drafts_app
+    from server.knowledge.domain.drafts import Live
+    from server.knowledge.store import document_drafts
+
+    declared = writes.proposal_of(
+        _body(author_kind="bot", evidence_class="reported"), kind="person"
+    )
+    assert (declared.author_kind, declared.evidence_class) == ("bot", "reported")
+    assert writes.proposal_of(_body(), kind="agent").author_kind == "agent"
+    before = writes.proposal_of(_body(author_kind="bot", evidence_class="reported"), kind=None)
+    assert (before.author_kind, before.evidence_class) == ("", "")
+    stamp = {"agent": "ci-bot", "user_id": "-", "session_id": "s1", "actor": AGENT_ACTOR}
+    row = drafts_app._draft_row(
+        "acme",
+        "team",
+        "kb://a.md",
+        None,
+        {**stamp, "source_class": "asserted"},
+        declared,
+        "a" * 64,
+        (),
+        Live(False, 0),
+        drafts_app._DryRun(),
+        WHEN.replace(tzinfo=None),
+    )
+    read = document_drafts.decoded(document_drafts.encoded(row))
+    assert (read.author_kind, read.evidence_class) == ("bot", "reported")
+
+
+@pytest.mark.parametrize(
+    ("stored", "published"),
+    [
+        (("bot", "reported"), ("bot", "reported")),
+        # A draft stored before the gate: its writer's kind, no class.
+        (("", ""), ("agent", "")),
+    ],
+)
+def test_a_published_draft_stores_its_writers_kind_and_class(
+    monkeypatch: pytest.MonkeyPatch, stored: tuple[str, str], published: tuple[str, str]
+) -> None:
+    """Past the gate a publish writes the draft as its writer wrote it, not as the
+    publisher's text."""
+    from server.knowledge.app import drafts as drafts_app
+    from tests.unit.test_document_drafts import _row
+
+    seen: dict[str, Any] = {}
+
+    async def fleet(_: int) -> bool:
+        return True
+
+    async def prepare(body: Any, **kw: Any) -> Any:
+        seen.update(kw, body=body)
+        return "prepared"
+
+    async def screened(body: Any) -> Any:
+        return body, SimpleNamespace(drop_original=False)
+
+    async def no_links(_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(writes, "fleet_at_cached", fleet)
+    monkeypatch.setattr(writes, "prepare_text", prepare)
+    monkeypatch.setattr(writes, "screened_body", screened)
+    monkeypatch.setattr(drafts_app, "_links", no_links)
+    draft = _row(author_kind=stored[0], evidence_class=stored[1], actor=AGENT_ACTOR)
+    asyncio.run(drafts_app._prepared(draft, SimpleNamespace()))
+    stamp = drafts_app._author_stamp(draft)
+    plan = writes._plan(None, seen["body"], stamp, kind=seen["writer_kind"])
+    assert (plan.author_kind, plan.evidence_class) == published

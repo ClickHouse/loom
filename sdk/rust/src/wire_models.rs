@@ -3012,6 +3012,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("include_hidden", ""),
             ("include_turns", ""),
             ("lines", ""),
+            ("machine_authored", ""),
             ("reply_offset", ""),
             ("turns_cursor", ""),
         ],
@@ -3061,6 +3062,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("include_hidden", ""),
             ("include_turns", ""),
             ("lifecycle", ""),
+            ("machine_authored", ""),
             ("reply_chars", ""),
         ],
     ),
@@ -102967,6 +102969,13 @@ impl<'de> Deserialize<'de> for LiveSearchHitLive {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSearchHitSourceClass {
+    #[serde(rename = "external")]
+    External,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveSearchHit {
@@ -102978,6 +102987,8 @@ pub struct LiveSearchHit {
     pub content: String,
     #[serde(default = "default_live_search_hit_live")]
     pub live: LiveSearchHitLive,
+    #[serde(default = "default_live_search_hit_source_class")]
+    pub source_class: LiveSearchHitSourceClass,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -130132,6 +130143,9 @@ fn default_live_search_hit_content() -> String {
 }
 fn default_live_search_hit_live() -> LiveSearchHitLive {
     serde_json::from_str("true").expect("schema default")
+}
+fn default_live_search_hit_source_class() -> LiveSearchHitSourceClass {
+    serde_json::from_str("\"external\"").expect("schema default")
 }
 fn default_live_search_results_results() -> Vec<LiveSearchHit> {
     serde_json::from_str("[]").expect("schema default")

@@ -10,10 +10,14 @@ ALTER TABLE loom.documents
     ADD COLUMN IF NOT EXISTS `evidence_class` LowCardinality(String) DEFAULT '';
 ALTER TABLE loom.chunks
     ADD COLUMN IF NOT EXISTS `author_kind` LowCardinality(String) DEFAULT '';
--- An ingestion's author kind is decided when the job is queued, where the uploader's token
--- is read: the worker that publishes the job holds no request.
+-- An ingestion's author kind is decided when the job is queued, and a draft's when it is
+-- written, where the writer's token is read: the worker that publishes the job holds no
+-- request, and the person who publishes a draft did not write it.
 ALTER TABLE loom.knowledge_ingestions
     ADD COLUMN IF NOT EXISTS `author_kind` LowCardinality(String) DEFAULT '';
+ALTER TABLE loom.document_drafts
+    ADD COLUMN IF NOT EXISTS `author_kind` LowCardinality(String) DEFAULT '',
+    ADD COLUMN IF NOT EXISTS `evidence_class` LowCardinality(String) DEFAULT '';
 ALTER TABLE loom.memory
     ADD COLUMN IF NOT EXISTS `evidence_class` LowCardinality(String) DEFAULT '';
 ALTER TABLE loom.memory_versions

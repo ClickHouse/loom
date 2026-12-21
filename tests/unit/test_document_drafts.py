@@ -877,7 +877,7 @@ async def test_a_retry_of_a_write_that_took_its_drafts_links_is_the_same_draft(
     assert [s.model_dump() for s in built.derived_from or []] == json.loads(sources)
     batch = app.DraftBatch("o", "ns", ["a.md"], stamp=STAMP, at=AT)
     head = _head("a.md").model_copy(update={"revision": 3})
-    stored = await batch.store("a.md", head, writes.proposal_of(built))
+    stored = await batch.store("a.md", head, writes.proposal_of(built, kind=None))
     assert isinstance(stored, app.DraftStored)
     assert stored.outcome == "draft" and stored.draft == second
 

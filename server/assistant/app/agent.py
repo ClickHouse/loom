@@ -218,9 +218,8 @@ def _append(
     Loom or read live fenced with the answer's `nonce` (`prompt_fence.fence_untrusted`).
     On a route that sends search results, a document read's message also carries the
     documents it read as `search_results`, the provider's own document blocks, and the
-    rest of its result as `details`, all built from the fenced result but the citation
-    markers, which name each section as the read holds it; its `content` stays whole, for
-    the context bound."""
+    rest of its result as `details`, both built from the fenced result; its `content`
+    stays whole, for the context bound."""
     message: dict[str, Any] = {
         "role": "assistant",
         "content": "",
@@ -237,7 +236,7 @@ def _append(
             "content": json.dumps(fenced, ensure_ascii=False),
         }
         if sends_search_results:
-            sent, details = documents(receipt.op, receipt.result, fenced)
+            sent, details = documents(receipt.op, fenced)
             if sent:
                 tool_message |= {"search_results": sent, "details": details}
         messages.append(tool_message)
@@ -296,11 +295,12 @@ def _arguments(
     call: models.ToolCall,
     offered: set[str],
     seen: set[str],
-    planned: Mapping[str, set[str]] | None = None,
+    planned: Mapping[str, set[str]],
 ) -> dict[str, Any]:
     """The arguments of a model's tool call: refused for a tool outside the answer's
     offered set, fixed before any tool result existed, a reused call id, arguments that
-    are no object, and an address argument (`_ADDRESS_ARGS`) the plan did not send."""
+    are no object, and an address argument (`_ADDRESS_ARGS`) the plan did not send
+    (`planned`, `planned_addresses`)."""
     if call.name not in offered:
         raise AssistantUpstreamError(
             "the model requested a tool outside its context", reason="model_failed"
@@ -316,7 +316,7 @@ def _arguments(
             "the model returned malformed tool arguments", reason="model_failed"
         ) from e
     for key in _ADDRESS_ARGS:
-        if key in arguments and str(arguments[key]) not in (planned or {}).get(key, ()):
+        if key in arguments and str(arguments[key]) not in planned.get(key, ()):
             raise AssistantUpstreamError("this answer cannot call that tool", reason="model_failed")
     seen.add(call.id)
     return arguments

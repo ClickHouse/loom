@@ -1254,10 +1254,16 @@ def _prepared_draft(
 
 
 def proposal_of(
-    body: KnowledgeAddInput | _KnowledgeBulkEntry, screened: screening.Screened | None = None
+    body: KnowledgeAddInput | _KnowledgeBulkEntry,
+    screened: screening.Screened | None = None,
+    *,
+    kind: str | None,
 ) -> drafts.Proposal:
     """What a write held as a draft proposes, its link fields as sent; with `screened`, the
-    screen of its text, each value held there masked (`screening.draft_text`)."""
+    screen of its text, each value held there masked (`screening.draft_text`). `kind`: the
+    writer's author kind (`writer_author_kind`), which the body may declare machine-written
+    and the draft keeps with the body's evidence class for its publish, since the person
+    who publishes it did not write it; None stores neither."""
     sources = body.derived_from
     return drafts.Proposal(
         title=body.title,
@@ -1273,6 +1279,8 @@ def proposal_of(
             if sources is not None
             else ""
         ),
+        author_kind="" if kind is None else provenance.declared_kind(body.author_kind, kind),
+        evidence_class="" if kind is None else body.evidence_class,
     )
 
 
@@ -1407,7 +1415,7 @@ async def commit_text(
             source_uri=uri,
             prior=head,
             stamp=p.stamp,
-            proposal=proposal_of(body, p.screened),
+            proposal=proposal_of(body, p.screened, kind=p.writer_kind),
             at=naive_utc_now_ms(),
         )
     if p.text is None or p.admission is None:
@@ -1634,7 +1642,7 @@ async def _rebuild(
             source_uri=uri,
             prior=head,
             stamp=stamp,
-            proposal=proposal_of(body),
+            proposal=proposal_of(body, kind=kind),
             at=naive_utc_now_ms(),
         )
     ctx = WriteContext(org, ns, uri, route, stamp["actor"], head, head, None, links)
@@ -1954,18 +1962,16 @@ async def handle_knowledge_upsert(
     worker's put hashes what the write stores). `rewrite`: an internal rewrite of a
     stored document (a speaker erasure's, a rechunk's, a reindex's, an instance
     import's), screened with no `screen_policy` under that of the source its tags name,
-    where a refuse policy masks (`screening.owner_policy`). `author_kind`: the kind a sync
-    states of its item ('' unknown, as for a worker's item); None takes the writer's; a
-    rewrite (`stamp`, `rewrite`) keeps the head's. None is a field of the op.
+    where a refuse policy masks (`screening.owner_policy`). `author_kind`: a sync item's kind
+    ('' for a worker's), else the writer's; a rewrite keeps the head's. None is a field of the op.
     """
     _refuse_upsert_args(input, stamp, author, moved_from)
     keep_kind = stamp is not None or rewrite  # before the stamp below is the caller's
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     input, refused = _with_decisions(input)
-    if author and author_kind is None:  # a worker's item, as a sync's, states no kind
-        author_kind = ""
+    stated = "" if author and author_kind is None else author_kind  # a worker's item: none
     input, stamp = _upsert_stamp(input, stamp, author=author, drafted_by=drafted_by)
-    writer_kind = await writer_author_kind(stamp["actor"], author_kind)
+    writer_kind = await writer_author_kind(stamp["actor"], stated)
     input = await _building_on_draft(input, stamp)
     if screened is None:
         if screen_policy is None and rewrite:
@@ -3329,7 +3335,7 @@ async def _hold_drafts(
     for e in entries:
         uri, head = e.source_uri, heads.get(e.source_uri)
         try:
-            d = await batch.store(uri, head, proposal_of(e, b.screens.get(uri)))
+            d = await batch.store(uri, head, proposal_of(e, b.screens.get(uri), kind=b.writer_kind))
         except DraftLimitError as no:
             why = _KnowledgeEntryRefusal(code=no.code, reason=str(no.extra.get("reason") or ""))
             b.outcomes[uri] = _entry_outcome(

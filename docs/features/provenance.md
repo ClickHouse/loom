@@ -15,7 +15,7 @@ Every document and memory says where its text came from (`source_class`), and a 
 | `author_kind`    | documents, each chunk of a document | '' (unknown), `person`, `bot`, `agent`                                                | the server: a source states each item's (each turn's for a chat or meeting); a direct write takes `person` for a person's token and `agent` for any other |
 | `evidence_class` | documents, memories                 | '' (not stated), `firsthand` (seen or done), `reported` (told by someone), `inferred` | the writer, on `knowledge.add`, `knowledge.upsert`, `knowledge.bulk_add`, `memory.set`, `memory.bulk_set` and `memory.update_by_id`                       |
 
-A direct write's token is a person's when it is a sign-in, a personal token or a user token. A machine identity's token (an `sa:` subject) and any other token that stands for no person, such as a service account an agent runs under, write `agent` text. A writer may declare its own text machine-written with `author_kind: "bot"` or `"agent"` on a knowledge write. It cannot declare a person's: `person` is refused. A write that keeps a live document's text keeps its author kind. `memory.update_by_id` keeps the row's evidence class unless it sends one. A `memory.set` states its own, so a set of a new value that sends none stores '', and a set that restates the live value without a class keeps the class that value holds.
+A direct write's token is a person's when it is a sign-in, a personal token or a user token. A machine identity's token (an `sa:` subject) and any other token that stands for no person, such as a service account an agent runs under, write `agent` text. A writer may declare its own text machine-written with `author_kind: "bot"` or `"agent"` on a knowledge write. It cannot declare a person's: `person` is refused. A write that keeps a live document's text keeps its author kind. A write held as a draft ([Agent drafts](living-documents.md#agent-drafts)) keeps its writer's kind and class, and publishing it stores them, whoever publishes; a document drafted from code is `agent` text. `memory.update_by_id` keeps the row's evidence class unless it sends one. A `memory.set` states its own, so a set of a new value that sends none stores '', and a set that restates the live value without a class keeps the class that value holds.
 
 A chat or meeting document holds turns by people and by bots, so each chunk carries the kind its turns share: `bot` for a chunk only bots wrote, `person` for one where people and bots both speak, and the document's kind outside every turn.
 
@@ -38,7 +38,7 @@ The dashboard shows them as one line above a document's text, such as "Imported 
 The order is applied before the page is cut, so a person's passage ranked below ten bot passages is on the first page. A search ordered by date (`order: "recent"`) keeps its order under `demote`; `exclude` still leaves the hits out.
 
 ```bash
-loom call knowledge.search namespace=team query="refund policy" machine_authored=exclude
+loom docs search 'refund policy' --namespace team --machine-authored exclude
 ```
 
 ## Authors a chat source leaves out
@@ -52,7 +52,7 @@ loom call knowledge.source.update namespace=team name=support exclude_authors=an
 loom call knowledge.source.update namespace=team name=support 'exclude_authors:=[]'
 ```
 
-A changed list applies from the next sync pass. A copy already stored changes when its thread or day next changes. Only chat sources take the field; another kind refuses it with 422 `BAD_CONFIG`. A legal hold defers the removal of a thread the list emptied; once the hold is released the copy is removed, unless the list is empty by then.
+A changed list applies from the next sync pass. A copy already stored changes when its thread or day next changes. Only chat sources take the field; another kind refuses it with 422 `BAD_CONFIG`. A legal hold defers the removal of a thread the list emptied; once the hold is released the copy is removed, unless the list no longer names every author whose messages it left out, in which case the next pass writes the thread again.
 
 ## Copied text reaching a model
 

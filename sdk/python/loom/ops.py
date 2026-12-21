@@ -8284,6 +8284,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_hidden": "",
         "include_turns": "",
         "lines": "",
+        "machine_authored": "",
         "reply_offset": "",
         "turns_cursor": "",
     },
@@ -8321,6 +8322,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_hidden": "",
         "include_turns": "",
         "lifecycle": "",
+        "machine_authored": "",
         "reply_chars": "",
     },
     "knowledge.source.worker_assign": {
@@ -36691,6 +36693,7 @@ class LiveSearchHit(TypedDict, total=False):
     provider: Required[Literal["gdrive", "notion", "linear"]]
     content: NotRequired[str]
     live: NotRequired[Literal[True]]
+    source_class: NotRequired[Literal["external"]]
 
 
 SearchSection = dict[str, Any]

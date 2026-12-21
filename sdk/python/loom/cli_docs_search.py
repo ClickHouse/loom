@@ -3,14 +3,15 @@ first, with the stored session.
 
   loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]
       [--until DATE] [--folder PREFIX ...] [--exact TEXT] [--order relevance|recent]
-      [--cursor C] [--explain] [--namespace NS] [--org O] [--server URL] [--profile P]
-      [--json] [name=value ...]
+      [--machine-authored demote|include|exclude] [--cursor C] [--explain]
+      [--namespace NS] [--org O] [--server URL] [--profile P] [--json] [name=value ...]
 
   loom docs search 'token validation'
   loom docs search 'token validation' --all-tags adr --all-tags security --since 2026-12-01
   loom docs search 'rollback' --folder runbooks/ --exact ERR_42
   loom docs search 'release notes' --order recent
   loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>
+  loom docs search 'refund policy' --machine-authored exclude
   loom docs search 'token validation' brute_force=true --explain
 
 A hit is a block of lines. The first is the document's address, its date (the source's
@@ -26,6 +27,8 @@ After the hits, `ranked by:` names what ranked them: a namespace's vector index 
 exact scan (brute force) with why an indexed namespace was scanned, what ranked the
 words, and the reranker. `brute_force=true` ranks by the exact scan where a namespace has
 an index. A page ordered by date ends with `more: --cursor <cursor>` when another follows.
+`--machine-authored` places the passages bots and agents wrote: `demote` (the server's
+default) after the rest, `include` where they rank, `exclude` not at all.
 
 Every other field of the operation is a `name=value` token after the query, such as
 `match=all`, `search_mode=lexical`, `rerank=none`, `formats=sql formats=toml` or
@@ -119,6 +122,12 @@ def add_search_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         "passage a document",
     )
     p.add_argument(
+        "--machine-authored",
+        choices=("demote", "include", "exclude"),
+        help="the passages bots and agents wrote: after the rest (demote, the default), "
+        "where they rank (include) or left out (exclude)",
+    )
+    p.add_argument(
         "--cursor",
         metavar="C",
         help="the next page of a search ordered by date: the cursor the page before printed",
@@ -145,6 +154,7 @@ def _search_body(args: argparse.Namespace, agent: Agent) -> dict[str, Any]:
         "contains": args.exact,
         "cursor": args.cursor,
         "order": args.order,
+        "machine_authored": args.machine_authored,
     }
     flags.update({name: value for name, value in given.items() if value is not None})
     body = with_flags(flags, args.token_fields)

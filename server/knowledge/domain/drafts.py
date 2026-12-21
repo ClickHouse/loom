@@ -28,6 +28,7 @@ from datetime import datetime, timedelta
 from typing import Literal, NamedTuple
 from urllib.parse import urlencode
 
+from server.core.ifc import EvidenceClass
 from server.knowledge.domain.marks import Mark, open_parts, section_address
 from server.knowledge.domain.sections import SectionLookup
 
@@ -83,6 +84,10 @@ class DraftRow:
     updated_at: datetime
     version: int
     bytes: int  # the size of `content` in bytes, read without the text
+    # Who wrote the text and how its writer knows it, as its publish stores them
+    # (`provenance`); '' for a draft stored before every live process stores them.
+    author_kind: str = ""
+    evidence_class: EvidenceClass = ""
 
 
 @dataclass(frozen=True)

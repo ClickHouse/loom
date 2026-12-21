@@ -2475,10 +2475,11 @@ async def _set_screening(
             f"call: send them without {', '.join(other)}",
             reason="screening_alone",
         )
+    await _require_source_admin(input.org, input.namespace)
+    # After the role check: the refusal names the source's kind.
     authors = None if input.exclude_authors is None else tuple(input.exclude_authors)
     if authors is not None and src.kind not in controls_domain.AUTHORED_KINDS:
         raise BadConfigError("exclude_authors applies to a chat source", reason="exclude_authors")
-    await _require_source_admin(input.org, input.namespace)
     await source_controls.require_controls_fleet()
     await screening.require_open()
     if authors is not None:

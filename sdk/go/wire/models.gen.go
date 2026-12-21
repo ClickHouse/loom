@@ -12808,12 +12808,13 @@ type LiveQueryOutput struct {
 
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit struct {
-	ID       string  `json:"id"`
-	Title    string  `json:"title"`
-	URL      string  `json:"url"`
-	Provider string  `json:"provider"`
-	Content  *string `json:"content,omitempty"`
-	Live     *bool   `json:"live,omitempty"`
+	ID          string  `json:"id"`
+	Title       string  `json:"title"`
+	URL         string  `json:"url"`
+	Provider    string  `json:"provider"`
+	Content     *string `json:"content,omitempty"`
+	Live        *bool   `json:"live,omitempty"`
+	SourceClass *string `json:"source_class,omitempty"`
 }
 
 // LiveSearchResults is a model used by Loom operations.

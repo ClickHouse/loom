@@ -45,6 +45,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_document_text
+from server.core.ifc import EvidenceClass
 from server.core.repo_base import _CHClient
 from server.knowledge.api.models_anchors import (
     DerivedFromIn,
@@ -140,6 +141,10 @@ class Proposal:
     expected_draft_sha256: str | None
     replaces: tuple[str, ...] | None = None  # as sent; None when not sent
     derived_from: str = ""  # JSON as sent; '' when not sent
+    # Who wrote the text and how its writer knows it (`writes.proposal_of`); '' before
+    # every live process stores them.
+    author_kind: str = ""
+    evidence_class: EvidenceClass = ""
 
     def sends_links(self) -> bool:
         """Whether it sends links a stored draft carries: `derived_from`, or entries of
@@ -573,6 +578,8 @@ def _draft_row(
         updated_at=at,
         version=documents_repo.version_past(own.version if own is not None else 0),
         bytes=len(p.content.encode()),
+        author_kind=p.author_kind,
+        evidence_class=p.evidence_class,
     )
 
 
@@ -1180,9 +1187,8 @@ async def _writes_revision(row: DraftRow, prior: DocumentRow | None) -> bool:
 
     if drafts.creates(row) or not drafts.carries_links(row):
         return True
-    stamp = _author_stamp(row)
-    kind = await writes.writer_author_kind(stamp["actor"])
-    settled = writes.settle_text(await _body(row), prior, stamp, kind=kind)
+    kind = await _writer_kind(row)
+    settled = writes.settle_text(await _body(row), prior, _author_stamp(row), kind=kind)
     return settled is None or not _relinks(row, settled)
 
 
@@ -1330,6 +1336,16 @@ def _landed(draft: DraftRow, prior: DocumentRow | None, rows: Sequence[DraftRow]
     )
 
 
+async def _writer_kind(draft: DraftRow) -> str | None:
+    """The author kind a publish of `draft` writes its text as: the one stored with it,
+    decided where its writer's token was read (`writes.proposal_of`), else, for a draft
+    stored before every live process stored kinds, its writer's
+    (`writes.writer_author_kind`)."""
+    from server.knowledge.app import writes
+
+    return await writes.writer_author_kind(draft.actor, draft.author_kind or None)
+
+
 def _author_stamp(draft: DraftRow) -> dict[str, str]:
     return {
         "agent": draft.agent,
@@ -1341,8 +1357,8 @@ def _author_stamp(draft: DraftRow) -> dict[str, str]:
 
 
 async def _body(draft: DraftRow) -> KnowledgeUpsertInput:
-    """The draft as the upsert its publish writes, guarded by its base, with the links its
-    write sent."""
+    """The draft as the upsert its publish writes, guarded by its base, with the links and
+    the evidence class its write sent."""
     return KnowledgeUpsertInput(
         org=draft.org,
         namespace=draft.namespace,
@@ -1356,6 +1372,7 @@ async def _body(draft: DraftRow) -> KnowledgeUpsertInput:
         change_note=draft.change_note,
         derived_from=_sent_sources(draft),
         replaces=await _sent_replaces(draft),
+        evidence_class=draft.evidence_class,
     )
 
 
@@ -1531,16 +1548,15 @@ async def _prepared(
 
     body, screened = await writes.screened_body(await _body(draft))
     links = await _links(body)
-    stamp = _author_stamp(draft)
     p = await writes.prepare_text(
         body,
         route="knowledge.upsert",
-        stamp=stamp,
+        stamp=_author_stamp(draft),
         links=links,
         publish=publish,
         carry_original=not screened.drop_original,
         screened=screened,
-        writer_kind=await writes.writer_author_kind(stamp["actor"]),
+        writer_kind=await _writer_kind(draft),
     )
     return p, links
 

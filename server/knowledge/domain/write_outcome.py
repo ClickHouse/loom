@@ -136,9 +136,9 @@ class Proposed:
     # The class a write that decides it stores (one that sends `derived_from`); '' keeps
     # the live document's.
     source_class: str = ""
-    # How the writer knows the text, as it declares it ('' unknown); None keeps the live
-    # document's: a draft's, which carries none, and any write before every live process
-    # stores the class.
+    # How the writer knows the text, as it declares it ('' unknown); None leaves it out of
+    # the comparison: a write before every live process stores the class keeps the live
+    # document's, and a draft is compared with the live document by its text fields.
     evidence_class: str | None = None
     # The write carries an original's bytes.
     sends_original: bool = False

@@ -558,7 +558,8 @@ class KnowledgeClient:
         `machine_authored="exclude"` leaves out the text bots or agents wrote: a meeting's
         or chat's turns they wrote, or the whole text of a document one of them wrote,
         counted in `machine_omitted`; `demote` (the default) and `include` serve the whole
-        text."""
+        text. Raises `NotAppliedError` when the server that answered does not know
+        `machine_authored`."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
@@ -1159,7 +1160,8 @@ class KnowledgeClient:
         `NotAppliedError` when the server that answered does not know it.
         `machine_authored` places the passages bots or agents wrote: `demote` (the
         default) ranks them after the rest, `include` where they rank, `exclude` leaves
-        them out; each hit carries its `author_kind`. `**extra`
+        them out; each hit carries its `author_kind`. Another value than `demote` raises
+        `NotAppliedError` when the server that answered does not know it. `**extra`
         rides the body as-is: any field the server accepts is reachable without an
         SDK release; `loom.ops.KnowledgeSearchInput` names them.
 
