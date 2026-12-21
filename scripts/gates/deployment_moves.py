@@ -1109,7 +1109,12 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
     later = {"org": "umbrella", "namespace": "team", "agent": "agent-u", "memory_key": "after-live"}
     _call(team.url, token, "memory.set", {**later, "value": "landed late"})
     # The operator's wait: the source's queues to its ClickHouse empty before it stops.
-    _wait(lambda: not _absorb_api(central, body, live=True)["result"]["owed"], "drain")
+    # Each check is a dry run, and one that fails ends the gate with its report.
+    deadline = time.monotonic() + 600
+    while owed := _absorb_api(central, body, live=True)["result"]["owed"]:
+        if time.monotonic() > deadline:
+            raise GateFailed(f"the source's queues to its ClickHouse did not drain: {owed}")
+        time.sleep(2)
     team.stop()
     _absorb_api(central, body, apply=True)
     print(f"absorbed umbrella in {time.monotonic() - started:.0f} s")
