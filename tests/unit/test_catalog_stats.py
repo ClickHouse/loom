@@ -1,6 +1,6 @@
 """`catalog_stats.refresh`: one generation of a source's catalogue rows, its items and
 their states, its copies counted per item and access list, and its four clocks, with the
-stores faked and the time passed in."""
+stores and the time faked."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def _group(
 
 
 def _refresh(src: KnowledgeSource, **kw: Any) -> int:
-    return asyncio.run(catalog_stats.refresh(src, **{"now": NOW, **kw}))
+    return asyncio.run(catalog_stats.refresh(src, **kw))
 
 
 def _raises_incident(body: dict[str, Any], at: datetime = NOW) -> bool:
@@ -117,20 +117,18 @@ def test_a_mirrored_source_keeps_every_row_in_its_mirror_per_access_list(
     assert stores.count_reads[0]["tags"] == ["source-id:src-chat"]
 
 
-def test_a_refresh_with_no_time_stamps_its_rows_once_it_has_counted_the_copies(
+def test_a_refresh_stamps_its_rows_once_it_has_counted_the_copies(
     stores: Stores, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With no `now`, the rows carry the time the refresh's own count of the copies ended,
-    not the time it began: a row stamped before a long count lands after a catalogue's
-    first page read the stats, yet a later page of that chain, which reads the rows
-    stamped by its first page's time, would read it. The count is still judged due, and
-    read, as of the refresh's start."""
-    clock = [NOW]
-    monkeypatch.setattr(catalog_stats, "utc_now", lambda: clock[0])
+    """The rows carry the time the refresh's own count of the copies ended, not the time
+    it began: a row stamped before a long count lands after a catalogue's first page read
+    the stats, yet a later page of that chain, which reads the rows stamped by its first
+    page's time, would read it. The count is still judged due, and read, as of the
+    refresh's start."""
     count_rows = catalog_stats.catalog_store.count_rows  # the fake `stores` installed
 
     async def slow_count(org: str, namespace: str, **kw: Any) -> Any:
-        clock[0] = NOW + timedelta(seconds=20)  # a count statement that ran 20 s
+        stores.now = NOW + timedelta(seconds=20)  # a count statement that ran 20 s
         return await count_rows(org, namespace, **kw)
 
     monkeypatch.setattr(catalog_stats.catalog_store, "count_rows", slow_count)
@@ -225,8 +223,8 @@ def test_a_source_with_too_many_groups_gets_no_count_rows(
     _refresh(source())
     assert len(stores.count_reads) == 1
     stores.refreshed(NOW)
-    later = NOW + timedelta(seconds=catalog_stats.STATS_REWRITE_S)
-    _refresh(source(), now=later)
+    later = stores.now = NOW + timedelta(seconds=catalog_stats.STATS_REWRITE_S)
+    _refresh(source())
     assert stores.clocks()["counts"] == {"read_at": later.isoformat(), "mark": "8:80", "at": None}
     assert len(stores.count_reads) == 2
 
@@ -268,17 +266,19 @@ def test_a_count_kept_through_failed_reads_stops_standing_a_day_before_the_ttl(
     stores.groups = [_group("channel:C1", 3)]
     _refresh(source())
     stores.refreshed(NOW)
-    almost = NOW + timedelta(seconds=catalog_stats.STANDS_MAX_S - 1)
-    _refresh(source(), now=almost, read_counts=False)
+    stores.now = NOW + timedelta(seconds=catalog_stats.STANDS_MAX_S - 1)
+    _refresh(source(), read_counts=False)
     assert stores.clocks()["counts"]["at"] == NOW.isoformat()
     cadence = timedelta(seconds=catalog_stats.REFRESH_AFTER_S)
     expired = NOW + timedelta(seconds=catalog_stats.STANDS_MAX_S)
     stores.refreshed(expired - cadence)
-    _refresh(source(), now=expired, read_counts=False)
+    stores.now = expired
+    _refresh(source(), read_counts=False)
     assert stores.clocks()["counts"] is None
     assert catalog_stats.STANDS_MAX_S < catalog_stats.STATS_TTL_S
     stores.refreshed(expired)
-    _refresh(source(), now=expired + cadence)
+    stores.now = expired + cadence
+    _refresh(source())
     counts = stores.clocks()["counts"]
     assert counts["read_at"] == (expired + cadence).isoformat() and counts["at"] is not None
 

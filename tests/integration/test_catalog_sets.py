@@ -11,6 +11,8 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
+
 from tests.fixtures.catalog import WAITING_FOR, private_waiting
 from tests.integration._catalog import counted, post
 from tests.integration._catalog import served as served  # the fixture
@@ -166,7 +168,9 @@ async def _public_follow(org: str, ns: str, waiting: str, since: datetime) -> An
         detail={"slack_channels": {waiting: entry}},
     )
     earlier = datetime.now(UTC) - timedelta(seconds=catalog_stats.REFRESH_AFTER_S + 5)
-    assert await catalog_stats.refresh(src, now=earlier) > 0
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(catalog_stats, "utc_now", lambda: earlier)
+        assert await catalog_stats.refresh(src) > 0
     return src
 
 
@@ -178,7 +182,6 @@ def _waiting(answer: dict[str, Any]) -> dict[str, list[str]]:
 async def test_a_waiting_channel_shows_to_whom_it_may_until_it_is_confirmed(
     served: Any, mint_test_token: Any
 ) -> None:
-    from server.core.datetimes import utc_now
     from server.knowledge.app import catalog_stats
 
     org, ns = unique_org("catalog-waiting"), "support"
@@ -218,7 +221,7 @@ async def test_a_waiting_channel_shows_to_whom_it_may_until_it_is_confirmed(
     )
     assert r.status_code == 200, r.text[:500]
     assert r.json()["confirmed"] == ["C0PUBLIC1"]
-    assert await catalog_stats.refresh(src, now=utc_now()) > 0
+    assert await catalog_stats.refresh(src) > 0
 
     after = (await post(served, viewer, {**body, "sources": ["chat"]})).json()
     [card] = after["sources"]

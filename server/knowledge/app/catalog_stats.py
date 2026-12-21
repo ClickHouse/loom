@@ -639,26 +639,22 @@ def deletion_incident_at(
 
 
 async def refresh(
-    src: KnowledgeSource,
-    *,
-    now: datetime | None = None,
-    counted: Counted | None = None,
-    read_counts: bool = True,
+    src: KnowledgeSource, *, counted: Counted | None = None, read_counts: bool = True
 ) -> int:
     """One generation of the source's rows, in its copies' namespace (`domain.home`): its
     items, its copies counted when due, and its clocks; the rows it wrote. `counted` is a
     count the caller read for it; without one, `read_counts` counts the copies here when
     their count is due. A source whose newest clocks row is younger than REFRESH_AFTER_S,
-    or whose copies have no known namespace, writes nothing. `now` stamps the rows; with
-    none, they are stamped once everything they hold is read. A catalogue's later pages
-    read the rows stamped by their first page's time (`catalog`), so a row stamped before
-    a long count would land after that page yet be read by the pages after it."""
+    or whose copies have no known namespace, writes nothing. The rows are stamped once
+    everything they hold is read: a catalogue's later pages read the rows stamped by
+    their first page's time (`catalog`), so a row stamped before a long count would land
+    after that page yet be read by the pages after it."""
     owner = catalog_tags.source_owner(src)
     if owner is None:
         return 0
     at = owner.copies[0]
     mirrored = src.access != NAMESPACE_ACCESS
-    judged = to_whole_ms(now if now is not None else utc_now())  # the column's precision
+    judged = to_whole_ms(utc_now())  # the column's precision
     newest = (await catalog_store.newest_clocks_of(src.org, [at], [src.source_id])).get(
         (at, src.source_id)
     )
@@ -671,7 +667,7 @@ async def refresh(
     if counted is None and read_counts:
         found = await count_owners(src.org, at, [(owner, before.counts)], judged)
         counted = found.get(src.source_id)
-    now = judged if now is not None else to_whole_ms(utc_now())
+    now = to_whole_ms(utc_now())
     clocks = clocks_of(src, detail, listed_at=listed_at, now=now)
 
     def row(kind: catalog_store.StatKind, **columns: Any) -> StatRow:
