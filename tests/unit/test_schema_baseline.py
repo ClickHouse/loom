@@ -389,7 +389,8 @@ def test_the_journal_files() -> None:
         "319_code_paths_staging.sql",
         "320_slack_private_channels_gate.sql",
         "321_bot_flags.sql",
-        "322_code_repo_name_stem.sql",
+        "322_egress_implicit_gate.sql",
+        "323_code_repo_name_stem.sql",
     ]
 
 
