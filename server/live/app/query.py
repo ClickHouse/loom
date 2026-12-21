@@ -5,8 +5,8 @@ Each call names `<namespace>/<live source>/<operation>`. An address in a namespa
 caller cannot read answers exactly as one that names nothing (`not_found`), and the close
 matches a `not_found` call lists come only from namespaces the caller reads. A refused
 call says why in `reason` and how to fix it in `rewrite`, in fixed words that never hold
-upstream text. The address `<namespace>/composite/<name>` goes to the router registered
-for it, beside the legs.
+upstream text. The address `<namespace>/composite/<name>` in a namespace the caller reads
+goes to the router registered for it, beside the legs.
 """
 
 from __future__ import annotations
@@ -85,9 +85,9 @@ _NAME: Final = re.compile(NAME_PATTERN)
 
 
 class CompositeRouter(Protocol):
-    """Answers a call addressed to a reserved registration name; judges the caller's reach
-    itself and answers `not_found(...)` for a name it cannot serve or a caller it does not
-    admit."""
+    """Answers a call addressed to a reserved registration name in a namespace the caller
+    reads (`resolve` admits it first); judges an operation's audience itself and answers
+    `not_found(...)` for a name it cannot serve or a caller it does not admit."""
 
     async def __call__(
         self,
@@ -202,11 +202,6 @@ async def resolve(
     if address is None:
         return not_found(call_id, call.op)
     namespace, name, operation = address
-    if name in RESERVED_NAMES:
-        router = _ROUTERS.get(name)
-        if router is None:
-            return not_found(call_id, call.op)
-        return _Routed(router, namespace, operation)
     if reach.org != org and not reach.unreadable:
         return not_found(call_id, call.op)
     admitted = await reach.admits(namespace, Role.VIEWER)
@@ -220,6 +215,11 @@ async def resolve(
         )
     if not admitted:
         return not_found(call_id, call.op)
+    if name in RESERVED_NAMES:
+        router = _ROUTERS.get(name)
+        return (
+            not_found(call_id, call.op) if router is None else _Routed(router, namespace, operation)
+        )
     head = await registrations.head(org, namespace, name)
     if head is None:
         return not_found(call_id, call.op)
