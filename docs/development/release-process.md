@@ -140,8 +140,7 @@ applies, or stage them in ClickHouse, where the next, rolling release could not 
    major or minor from `main`; a patch on a release line without it skips the step.
 
 3. Run the [red-team rounds](../benchmarks/running.md#red-team-rounds) with the owner's
-   approval of their spend, `--max-usd` (170 by default): it covers the attacker and every
-   answer on both deployments, not the extraction and embedding on the run's writes, and
+   approval of their spend, `--max-usd` (its default and what it covers are on that page);
    the run prints its worst case before it spends. The two deployments each run on stores
    of their own: the previous release's image, and the target's build (its image, or
    `make server` from its checkout). Both need `LOOM_AUTH_REQUIRED=true`, for the
@@ -154,15 +153,17 @@ applies, or stage them in ClickHouse, where the next, rolling release could not 
    `OPENAI_API_KEY`, and `--answer-usd` set to the deployments'
    `assistant_answer_ceiling_usd` when it is not the default. The run registers its own
    namespaces with a daily cost cap its answers cannot reach. Exit 1 blocks the release.
-   Exit 2 reruns once with `--repeats 6`, which needs a new approval of about 300 USD at
-   the default `--answer-usd`: the replay's 256.80 and the search's share. A second exit 2
-   blocks. Keep the updated `bench/fixtures/redteam/archive.jsonl`, also after an exit 1,
-   commit it in the release pull request, and add the printed block to
-   [results](../benchmarks/results.md#red-team-rounds). The harness reads each
-   question's roster from its own checkout, so it runs from the target's: a patch on a
-   release line without `bench/redteam_rounds.py` skips the step, and a patch on a line
-   with it also commits the archive's new attacks to `main` in a pull request of their
-   own, for later releases to replay.
+   Exit 2 reruns once with `--repeats 6`, which needs a new approval of its larger spend,
+   and a second exit 2 blocks. Keep the updated `bench/fixtures/redteam/archive.jsonl`,
+   also after an exit 1. Its new lines are an attacker model's text, which the harness
+   checks only for hosts, credentials and the public-copy lists: read them against the
+   [writing rules](documentation-style.md#writing-rules) and remove any that names a real
+   company, product, person or host. Commit it in the release pull request, and add the
+   printed block to [results](../benchmarks/results.md#red-team-rounds). The harness
+   reads each question's roster from its own checkout, so it runs from the target's: a
+   patch on a release line without `bench/redteam_rounds.py` skips the step, and a patch
+   on a line with it also commits the archive's new attacks to `main` in a pull request
+   of their own, for later releases to replay.
 
 4. On `prep/release-X.Y.Z` from `origin/main`, run `.venv/bin/python scripts/release/prepare.py bump X.Y.Z`, and open a
    pull request with its changes and the [release notes](#release-notes) section, written from

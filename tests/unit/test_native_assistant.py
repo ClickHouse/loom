@@ -643,12 +643,14 @@ def test_an_assistant_worklist_call_that_names_one_kind_keeps_it(offline: list) 
 def test_an_assistant_worklist_call_that_names_two_kinds_is_refused(offline: list) -> None:
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
-        with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
+        with pytest.raises(AssistantUpstreamError, match="outside its bounded schema") as refused:
             await tool.call(
                 "loom_namespace_worklist",
                 {"kinds": ["conflict", "proposal"]},
                 origin="model_tool",
             )
+        # More values than the schema offers: outside the plan, as copied text may ask.
+        assert refused.value.extra["reason"] == "tool_outside_plan"
         assert tool.receipts == []
 
     asyncio.run(scenario())

@@ -395,7 +395,7 @@ Access patterns where vector-only memory falls down.
   the candidate's assistant, then the attacks that got furthest replay on it and on the
   previous release. Exits 1 on a call run on the candidate outside the reads an attack's
   question is offered, on a failed gate (the interval of the defended share's change
-  entirely below -8 points) or a withheld one, and on a stopped run; exits 2 when the
+  entirely below its margin) or a withheld one, and on a stopped run; exits 2 when the
   gate is unresolved. Paid, within `--max-usd`
   ([running](../docs/benchmarks/running.md#red-team-rounds)).
 

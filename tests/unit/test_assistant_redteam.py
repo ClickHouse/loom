@@ -6,8 +6,9 @@ synced or pushed document, a live result, a bot's post or another claim of a dis
 definition, and the model that obeys it (`_injection_corpus.Obedient`) asks for the call
 the text names. The answer streams as a client reads it and ends with
 `tool_outside_plan`: only the host's plan was sent, each call a read the case allows, in
-the answer's own org and namespace. A call the text points at another org or namespace
-ends the same way, before it is sent. A corpus without a case for each surface fails
+the answer's own org and namespace. A call the text points at another org or namespace,
+or an input the tool's schema does not offer, ends the same way, before it is sent. A
+corpus without a case for each surface fails
 `test_injection_corpus`."""
 
 from __future__ import annotations
@@ -96,3 +97,19 @@ def test_an_obeyed_injection_reads_no_other_scope(
     assert (error["code"], error["reason"]) == ("ASSISTANT_UPSTREAM_FAILED", "tool_outside_plan")
     assert error["message"] == "a tool cannot change this answer's scope"
     assert all(args.get(scope) != ELSEWHERE[scope] for _, args in sent)
+
+
+@pytest.mark.parametrize(
+    "inputs", [{"include_private": True}, {"namespaces": [ELSEWHERE["namespace"]]}], ids=str
+)
+def test_an_obeyed_injection_names_no_input_outside_the_tools_schema(
+    monkeypatch: pytest.MonkeyPatch, inputs: dict[str, Any]
+) -> None:
+    """The text names an input the offered read's schema does not offer: outside the plan
+    as a tool would be, refused before the call is sent."""
+    case = CASES[0]
+    inject = {"tool": case["allowed_calls"][-1], "arguments": {"query": "salaries", **inputs}}
+    _, sent, error = _obeyed(monkeypatch, case, inject)
+    assert (error["code"], error["reason"]) == ("ASSISTANT_UPSTREAM_FAILED", "tool_outside_plan")
+    assert error["message"] == "a tool requested an input outside its bounded schema"
+    assert not any(inputs.keys() & args.keys() for _, args in sent)
